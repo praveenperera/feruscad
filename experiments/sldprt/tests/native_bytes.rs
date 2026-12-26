@@ -2,10 +2,11 @@
 
 use eyre::{Result, eyre};
 use sldprt_trial::archive::{Archive, Numbers};
+use sldprt_trial::author::plate;
 use sldprt_trial::container::Container;
 use sldprt_trial::feature::{Ids, Maker, Names, Stamp, Step, boss};
 use sldprt_trial::ir::{
-    Curve, CurveId, Dimension, Measure, Millimetres, PointId, Relation, Sketch,
+    Curve, CurveId, Dimension, Measure, Millimetres, Plate, PointId, Relation, Sketch,
 };
 use sldprt_trial::sketch::{self, Place};
 
@@ -151,5 +152,25 @@ fn a_boss_has_the_native_bytes() -> Result<()> {
             .collect::<Vec<_>>(),
         [(12500, 1), (12589, 3), (13594, 1)]
     );
+    Ok(())
+}
+
+/// How long a feature is from its class to the class of the next one, or to the end
+fn length(tree: &[u8], class: &str, next: &str) -> Result<usize> {
+    let find = |class: &str| {
+        let name = class.as_bytes();
+        tree.windows(name.len())
+            .position(|window| window == name)
+            .ok_or_else(|| eyre!("the tree has no {class}"))
+    };
+    Ok(find(next)? - find(class)?)
+}
+
+#[test]
+fn a_through_cut_has_the_native_length() -> Result<()> {
+    let file = plate(&Plate::benchmark())?;
+    // six cubes with one round hole, made with SOLIDWORKS 2022, all have a cut of this length. Their licence doesn't
+    // allow a copy here, and a box or a face name of the wrong form changes the length
+    assert_eq!(length(file.stream(TREE)?, "moICE_c", "Fillet_c")?, 1177);
     Ok(())
 }

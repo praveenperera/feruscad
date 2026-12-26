@@ -216,13 +216,27 @@ impl Names {
         }
     }
 
-    /// Names a face by itself and the faces around it
-    fn face_ref(&mut self, archive: &mut Archive, faces: &[Face]) {
+    /// Names a face by itself and the faces along each of its loops
+    ///
+    /// A side has one loop. The wall of a through hole has two, one at each end
+    fn face_ref(&mut self, archive: &mut Archive, purpose: FaceUse, face: Face, loops: &[&[Face]]) {
         archive.open("moFaceRef_c");
         archive.raw("01 0*7");
-        archive.u32(faces.len() as u32 + 1);
-        archive.raw("0 03 0*6 7d c3 94 25 ad 49 b2 54 7d c3 94 25 ad 49 b2 54 0*2");
-        faces.iter().for_each(|face| self.face(archive, *face));
+        // the count has the face, its neighbours, the gaps between the loops and one more for the end
+        let neighbours: usize = loops.iter().map(|faces| faces.len()).sum();
+        archive.u32((1 + neighbours + loops.len()) as u32);
+        archive.raw(match purpose {
+            FaceUse::Body => "0*8",
+            FaceUse::Face => "0 03 0*6",
+        });
+        archive.raw("7d c3 94 25 ad 49 b2 54 7d c3 94 25 ad 49 b2 54 0*2");
+        self.face(archive, face);
+        for (place, faces) in loops.iter().enumerate() {
+            if place > 0 {
+                archive.u16(0);
+            }
+            faces.iter().for_each(|face| self.face(archive, *face));
+        }
         archive.raw("0*10");
         archive.u32(VERSION.number);
         archive.raw("0*8");
@@ -240,6 +254,15 @@ impl Names {
     }
 }
 
+/// What a face name stands for
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FaceUse {
+    /// The face itself
+    Face,
+    /// The whole body that the face is on
+    Body,
+}
+
 /// A body after one step of the tree. `Config-0` holds these objects
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
@@ -255,24 +278,30 @@ fn display_tail(archive: &mut Archive) {
     archive.raw("01 0*2 01 0*58 01 0*11");
 }
 
-fn box_around(
-    archive: &mut Archive,
-    owner: Object,
-    from: [f64; 3],
-    to: [f64; 3],
-    end: &'static str,
-) {
+/// What a box is around, because the record of a boss has one word more
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Boxed {
+    /// The material that a boss adds
+    Added,
+    /// The material that a cut takes away
+    Removed,
+}
+
+fn box_around(archive: &mut Archive, owner: Object, from: [f64; 3], to: [f64; 3], boxed: Boxed) {
     archive.open("moBBoxCenterData_c");
     archive.u32(1);
     let centre = [0, 1, 2].map(|axis| (from[axis] + to[axis]) / 2.0);
     let reach = [0, 1, 2].map(|axis| to[axis] - from[axis]);
     archive.f64s(centre);
     archive.f64s([reach.iter().map(|side| side * side).sum::<f64>().sqrt()]);
-    archive.raw("0*8 01 0*9");
+    archive.raw(match boxed {
+        Boxed::Added => "0*8 01 0*9",
+        Boxed::Removed => "0*14",
+    });
     archive.refer(owner);
     archive.raw("01 0 01 0*3");
     archive.refer(owner);
-    archive.raw(end);
+    archive.raw("0*8 01 0*7 01 0*3");
 }
 
 /// Writes the boss over `profile`
@@ -323,9 +352,10 @@ pub fn boss(
     };
     let last = CurveId(sketch.curves.len() - 1);
     for (end, step) in [(End::Start, -1), (End::Far, 1)] {
-        let mut faces = vec![Face::End(maker, end)];
-        faces.extend(sides(last, step).map(|side| Face::Side(maker, side)));
-        names.face_ref(archive, &faces);
+        let faces: Vec<_> = sides(last, step)
+            .map(|side| Face::Side(maker, side))
+            .collect();
+        names.face_ref(archive, FaceUse::Face, Face::End(maker, end), &[&faces]);
     }
     // no edges, and one body
     archive.raw("0*2 01 0");
@@ -334,7 +364,7 @@ pub fn boss(
         object,
         [0.0; 3],
         [far[0], far[1], depth],
-        "0*8 01 0*7 01 0*3",
+        Boxed::Added,
     );
     archive.open("moPMarkRecord_c");
     archive.u32(step.mark);
@@ -442,38 +472,30 @@ pub fn cut_through_all(
     archive.u32(after.body);
     archive.raw("03 0*3 01 0*3 01 0");
 
-    // the body to cut, named by its last side and the four faces around that
+    // the last side of the boss names the body, with the faces around it. They run counter-clockwise as seen from
+    // outside, and start at the start face
+    let side = |curve| Face::Side(boss, CurveId(curve));
+    let (start_face, far_face) = (Face::End(boss, End::Start), Face::End(boss, End::Far));
+    let kept = side(3);
+    let around = [start_face, side(0), far_face, side(2)];
     archive.open("moCompSolidBody_c");
     archive.open("moUnitComponent_c");
     archive.raw("02 0*6");
     archive.u32(before.body);
     archive.u32(before.body);
     archive.raw("0*28 ff*16 0*20");
-    let side = |curve| Face::Side(boss, CurveId(curve));
-    names.face_ref(
-        archive,
-        &[
-            side(3),
-            side(0),
-            Face::End(boss, End::Far),
-            side(2),
-            Face::End(boss, End::Start),
-        ],
-    );
+    names.face_ref(archive, FaceUse::Body, kept, &[&around]);
     archive.u32(1);
     archive.u32(before.body);
     archive.u32(boss.id);
     archive.raw("0*8 01 0*3 01 0 01 0");
 
-    // the piece that goes away, named by its two ends
+    // the bodies that the cut can leave behind: the wall of the hole names it, and then the same side as before
     archive.open("moPerBodyChooserData_c");
     archive.u16(2);
-    for end in [End::Start, End::Far] {
-        names.face_ref(
-            archive,
-            &[Face::End(boss, end), Face::CutSide(maker, CurveId(0))],
-        );
-    }
+    let wall = Face::CutSide(maker, CurveId(0));
+    names.face_ref(archive, FaceUse::Face, wall, &[&[far_face], &[start_face]]);
+    names.face_ref(archive, FaceUse::Face, kept, &[&around]);
     archive.raw("0*2 01 0");
     let [x, y] = centre.map(Millimetres::metres);
     let far = [x + radius, y + radius, depth.metres()];
@@ -482,7 +504,7 @@ pub fn cut_through_all(
         object,
         [x - radius, y - radius, 0.0],
         far,
-        "0*8 01 0*7 01 0*3",
+        Boxed::Removed,
     );
     archive.open("moPMarkRecord_c");
     archive.u32(after.mark);
@@ -495,7 +517,7 @@ pub fn cut_through_all(
     archive.raw("0*4");
     display_tail(archive);
     archive.open("moFromEndSpec_c");
-    archive.raw("0*28 ff*4 0*4");
+    archive.raw("0*28 01 0*7");
     Ok(())
 }
 
@@ -638,7 +660,13 @@ pub fn fillet(
     for (place, edge) in fillet.edges.iter().enumerate() {
         component(archive, "moCompFace_c", Some((step.body, step.body)));
         let [a, b, start, far] = faces(edge);
-        names.face_ref(archive, &[Face::Round(maker, place), a, start, b, far]);
+        // counter-clockwise as seen from outside, from the start face
+        names.face_ref(
+            archive,
+            FaceUse::Face,
+            Face::Round(maker, place),
+            &[&[start, b, far, a]],
+        );
         archive.raw("0*2");
         component(archive, "moCompEdge_c", Some((step.body, step.body)));
         names.edge_ref(archive, faces(edge));

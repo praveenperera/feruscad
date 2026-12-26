@@ -38,7 +38,7 @@ Press Ctrl+Q for a full rebuild first. Until then, SOLIDWORKS may show the body 
 
 ## Checks
 
-`cargo test` compares the sketch and the boss with bytes that SOLIDWORKS wrote for the same features. It lists each byte that differs, with the reason. The cut and the fillet have no such test, because there is no free part with the same ones.
+`cargo test` compares the sketch and the boss with bytes that SOLIDWORKS wrote for the same features. It lists each byte that differs, with the reason. There is no free part with the same cut or fillet, so these were compared by hand with public parts that can't be copied here. One test keeps the length of the cut at that of the real ones.
 
 ## Sources
 
