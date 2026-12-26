@@ -36,6 +36,13 @@ the fillet to its four edges. Independent readers see the fillet and its radius,
 `set` does not update what depends on the size: other parameters that use it, the solid, and the graphics keep their
 old values until Inventor updates the file.
 
+## Which files it reads
+
+`survey` rebuilt 512 real files (504 distinct), 391 parts and 121 assemblies, without losing a byte of content. They were
+saved by Inventor 2014 to 2026. Files of 2026 pack their segments with Zstandard and older ones with zlib, and a
+rebuilt file keeps its packing. `set` changed one length in 262 real parts of the same releases. `write` makes files of
+Inventor 2021 only.
+
 ## Sources
 
 The record layouts come from the public notes of [cadmpeg](https://github.com/cadmpeg/cadmpeg) (code under Apache-2.0,

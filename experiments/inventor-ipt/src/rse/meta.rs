@@ -2,7 +2,7 @@
 
 use color_eyre::eyre::{Context as _, Result, ensure};
 
-use super::{Version, deflate, inflate};
+use super::{Packing, Version};
 use crate::bytes::{Id, Reader, Writer};
 
 const REVERSE_SECTIONS: usize = 7;
@@ -50,6 +50,8 @@ pub struct Meta {
     pub state: [u8; 12],
     /// When the segment was made and saved, as text
     pub times: [Vec<u8>; 2],
+    /// How the body is packed
+    pub packing: Packing,
     /// Seven numbers of unknown use at the start of the body
     pub body_header: [u8; 14],
     /// Section 1
@@ -85,8 +87,7 @@ impl Meta {
             Ok(r.take(count)?.to_vec())
         };
         let times = [time()?, time()?];
-        let method = r.u8()?;
-        let body = inflate(method, r.rest())?;
+        let (packing, body) = Packing::read(&mut r)?;
 
         // sections 5 to 11 can only be found from the end, as each one tells the length of the one before it
         let mut end = body
@@ -145,6 +146,7 @@ impl Meta {
             segment,
             state,
             times,
+            packing,
             body_header,
             blocks,
             section2,
@@ -167,7 +169,7 @@ impl Meta {
         Version(self.header[10..18].try_into().expect("eight bytes"))
     }
 
-    /// Writes the head and a body packed with zlib
+    /// Writes the head and the packed body
     pub fn write(&self) -> Vec<u8> {
         let mut w = Writer::default();
         w.len(self.marker.len())
@@ -178,7 +180,7 @@ impl Meta {
         for time in &self.times {
             w.len(time.len()).put(time);
         }
-        w.u8(1).put(&deflate(&self.body()));
+        self.packing.write(&mut w, &self.body());
         w.into_bytes()
     }
 

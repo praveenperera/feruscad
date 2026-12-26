@@ -69,6 +69,7 @@ fn find(segment: &Segment, name: &str) -> Result<Found> {
         15..=22 => 22,
         23..=24 => 26,
         25..=27 => 30,
+        28..=30 => 34,
         major => {
             return Err(eyre!(
                 "parameters of version {major} are laid out in another way"

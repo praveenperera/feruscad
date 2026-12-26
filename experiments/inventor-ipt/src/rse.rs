@@ -10,6 +10,12 @@ use std::io::{Read as _, Write as _};
 
 use color_eyre::eyre::{Result, bail, ensure};
 use flate2::{Compression, bufread::ZlibDecoder, write::ZlibEncoder};
+use ruzstd::{
+    decoding::StreamingDecoder,
+    encoding::{CompressionLevel, compress_to_vec},
+};
+
+use crate::bytes::{Reader, Writer};
 
 /// The revision, minor and major number of the program that saved something, with five bytes of unknown use
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,27 +28,57 @@ impl Version {
     }
 }
 
-fn inflate(method: u8, packed: &[u8]) -> Result<Vec<u8>> {
-    match method {
-        1 => {
-            let mut decoder = ZlibDecoder::new(packed);
-            let mut body = Vec::new();
-            decoder.read_to_end(&mut body)?;
-            ensure!(
-                decoder.total_in() == packed.len() as u64,
-                "bytes follow the zlib member"
-            );
-            Ok(body)
-        }
-        2 => bail!("Zstandard bodies are not part of this trial"),
-        _ => bail!("unknown compression method {method}"),
-    }
+/// How a body is packed, which a byte in front of it tells
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packing {
+    /// One zlib member, in files of older releases
+    Zlib,
+    /// One Zstandard frame, in files of newer releases
+    Zstd,
 }
 
-fn deflate(body: &[u8]) -> Vec<u8> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(body)
-        .and_then(|()| encoder.finish())
-        .expect("writing to memory does not fail")
+impl Packing {
+    fn read(r: &mut Reader<'_>) -> Result<(Self, Vec<u8>)> {
+        let packing = match r.u8()? {
+            1 => Self::Zlib,
+            2 => Self::Zstd,
+            other => bail!("unknown compression method {other}"),
+        };
+        Ok((packing, packing.unpack(r.rest())?))
+    }
+
+    fn unpack(self, packed: &[u8]) -> Result<Vec<u8>> {
+        let mut body = Vec::new();
+        let rest = match self {
+            Self::Zlib => {
+                let mut decoder = ZlibDecoder::new(packed);
+                decoder.read_to_end(&mut body)?;
+                packed.len() - decoder.total_in() as usize
+            }
+            Self::Zstd => {
+                let mut decoder = StreamingDecoder::new(packed)?;
+                decoder.read_to_end(&mut body)?;
+                decoder.into_inner().len()
+            }
+        };
+        ensure!(rest == 0, "{rest} bytes follow the packed body");
+        Ok(body)
+    }
+
+    fn write(self, w: &mut Writer, body: &[u8]) {
+        match self {
+            Self::Zlib => {
+                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+                let packed = encoder
+                    .write_all(body)
+                    .and_then(|()| encoder.finish())
+                    .expect("writing to memory does not fail");
+                w.u8(1).put(&packed);
+            }
+            Self::Zstd => {
+                w.u8(2)
+                    .put(&compress_to_vec(body, CompressionLevel::Fastest));
+            }
+        }
+    }
 }

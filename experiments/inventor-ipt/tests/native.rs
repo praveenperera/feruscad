@@ -5,12 +5,13 @@ use std::f64::consts::PI;
 use inventor_ipt::{
     assembly::{self, Assembly, Axis, Constraint, Face, Fit, Occurrence, OccurrenceId},
     class,
-    document::Container,
+    document::{Container, Segment},
     edit,
     graph::{Graph, LineId, Parameter, Plate, PointId, Relation, Sketch},
     links::Target,
     package::Identity,
     part,
+    rse::Packing,
     solid::Prism,
 };
 
@@ -198,4 +199,31 @@ fn property_sets_go_by_the_names_that_real_files_use() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_file_of_a_newer_release_keeps_its_zstandard_bodies() {
+    let old = Container::read(&written(&Plate::default())).unwrap();
+    let is_design = |it: &Segment| it.kind == "PmDcSegmentType";
+    let mut design = old.segments().unwrap().into_iter().find(is_design).unwrap();
+    design.meta.packing = Packing::Zstd;
+    design.bulk.packing = Packing::Zstd;
+    let new = old.clone().with_segment(&design);
+    let packed = new
+        .stream(&format!("/RSeStorage/B{}", design.token))
+        .unwrap();
+    // the method byte, then the magic number of a Zstandard frame
+    assert_eq!(packed[17..22], [2, 0x28, 0xb5, 0x2f, 0xfd]);
+    let again = Container::read(&new.write().unwrap()).unwrap();
+    let again = again
+        .segments()
+        .unwrap()
+        .into_iter()
+        .find(is_design)
+        .unwrap();
+    assert_eq!(
+        (again.meta, again.bulk),
+        (design.meta.clone(), design.bulk.clone())
+    );
+    assert_eq!(design.bulk.records.len(), 131);
 }

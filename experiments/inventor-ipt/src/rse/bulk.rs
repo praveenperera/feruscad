@@ -2,7 +2,7 @@
 
 use color_eyre::eyre::{Context as _, Result, bail, ensure};
 
-use super::{deflate, inflate, meta::Meta};
+use super::{Packing, meta::Meta};
 use crate::bytes::{Id, Reader, Writer};
 
 /// One record with the envelope that Inventor puts around it
@@ -29,6 +29,8 @@ pub struct Bulk {
     pub prefix: [u8; 16],
     /// Low byte of the form
     pub envelope: u8,
+    /// How the body is packed
+    pub packing: Packing,
     /// All records in the order of their blocks
     pub records: Vec<Record>,
     /// What follows the last record
@@ -41,8 +43,7 @@ impl Bulk {
         let mut r = Reader::new(stream);
         let prefix = r.array()?;
         let envelope = r.u8()?;
-        let method = r.u8()?;
-        let body = inflate(method, r.rest())?;
+        let (packing, body) = Packing::read(&mut r)?;
         let mut r = Reader::new(&body);
         let mut records = Vec::new();
         for (block, entry) in meta
@@ -89,6 +90,7 @@ impl Bulk {
         let bulk = Self {
             prefix,
             envelope,
+            packing,
             records,
             trailer,
         };
@@ -99,13 +101,11 @@ impl Bulk {
         Ok(bulk)
     }
 
-    /// Writes the stream packed with zlib
+    /// Writes the stream
     pub fn write(&self) -> Vec<u8> {
         let mut w = Writer::default();
-        w.put(&self.prefix)
-            .u8(self.envelope)
-            .u8(1)
-            .put(&deflate(&self.body()));
+        w.put(&self.prefix).u8(self.envelope);
+        self.packing.write(&mut w, &self.body());
         w.into_bytes()
     }
 

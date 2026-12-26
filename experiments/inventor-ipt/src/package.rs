@@ -8,7 +8,7 @@ use crate::{
     links::Links,
     properties,
     rse::{
-        Version,
+        Packing, Version,
         bulk::{Bulk, Record},
         meta::{Block, Meta, Section, TypeEntry},
         registry::{Entry, Registry},
@@ -250,6 +250,7 @@ fn segment(identity: Identity, index: usize, draft: Draft) -> Segment {
         segment: id,
         state: [0; 12],
         times: [Vec::new(), Vec::new()],
+        packing: Packing::Zlib,
         body_header: body_header.into_bytes().try_into().expect("14 bytes"),
         blocks,
         section2: vec![],
@@ -278,6 +279,7 @@ fn segment(identity: Identity, index: usize, draft: Draft) -> Segment {
     let bulk = Bulk {
         prefix: id.0,
         envelope: 4,
+        packing: Packing::Zlib,
         records: stored,
         trailer: vec![0xff; 4],
     };
