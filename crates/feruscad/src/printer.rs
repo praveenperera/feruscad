@@ -15,7 +15,7 @@ pub use margin::{BedEdges, BedMargin};
 pub use material::Material;
 
 use crate::checks::OVERHANG_DEGREES;
-use crate::digest::{Digested, Digester};
+use crate::digest::{Digest, Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::filament::Filament;
 use crate::joint::Joint;
@@ -183,6 +183,9 @@ impl Digested for Printer {
         }
     }
 }
+
+/// Comes first in the digest of a profile, with the number of the way that values are written into it
+const PROFILE_MARK: &str = "feruscad printer 1";
 
 /// The least gap for a part that goes in by hand, in mm. A check of a clearance allows 0.02 mm of
 /// error, and has to tell the gap from none
@@ -371,6 +374,30 @@ impl Printer {
             name: Some(name.trim().into()),
             ..self
         }
+    }
+
+    /// The digest of the whole profile: every value, whether somebody gave it, and the name
+    ///
+    /// Equal profiles have equal digests on every machine. It is for telling profiles apart, as in
+    /// the `profile_digest` of a [print record](crate::feedback::Setup), and covers no settings of
+    /// the slicer
+    ///
+    /// ```
+    /// use feruscad::{Printer, mm};
+    ///
+    /// # fn main() -> feruscad::Result<()> {
+    /// let usual = Printer::unmeasured();
+    /// let own = usual.clone().with_hole_allowance(mm(0.15))?;
+    /// assert_eq!(own.digest(), own.clone().digest());
+    /// assert_ne!(own.digest(), usual.digest());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn digest(&self) -> Digest {
+        let mut d = Digester::default();
+        d.text(PROFILE_MARK);
+        self.digest_into(&mut d);
+        d.end()
     }
 
     /// The name, if it has one

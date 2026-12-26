@@ -40,6 +40,7 @@ mod extrude;
 mod face;
 mod fault;
 mod feature;
+pub mod feedback;
 mod field;
 mod filament;
 mod finder;
@@ -352,6 +353,10 @@ struct PicturesGuide;
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/reference-parts.md")]
 struct ReferencePartsGuide;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/feedback.md")]
+struct FeedbackGuide;
 
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/printers.md")]

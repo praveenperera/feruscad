@@ -32,4 +32,6 @@ If the runner cannot remove the run directory after 1.5 seconds of retries,
 The command `feruscad` is in the crate [feruscad-cli](https://crates.io/crates/feruscad-cli). It needs no compiler for its models. The
 [pages about the SDK](https://github.com/praveenperera/feruscad/tree/master/docs) have more examples.
 
+[Fit coupons and print records](https://github.com/praveenperera/feruscad/blob/master/docs/feedback.md) show how to check a fit and use caliper readings to estimate the next print.
+
 It is early, and names still change.
