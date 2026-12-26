@@ -1,0 +1,22 @@
+[package]
+name = "inventor-ipt"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Feasibility trial: write Autodesk Inventor part files without Inventor"
+
+# stands apart from the workspace above, so that a trial never touches the engine or its lock file
+[workspace]
+
+[dependencies]
+cfb = "0.14"
+clap = { version = "4.6", features = ["derive"] }
+color-eyre = "0.6"
+flate2 = "1.1"
+mimalloc = "0.1"
+uuid = "1"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
