@@ -68,3 +68,8 @@ bin-dir = "feruscad-{ version }-macos-x64/{ bin }{ binary-ext }"
 pkg-url = "{ repo }/releases/download/v{ version }/feruscad-{ version }-windows-x64.zip"
 bin-dir = "feruscad-{ version }-windows-x64/{ bin }{ binary-ext }"
 pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/feruscad-{ version }-windows-x64.zip"
+bin-dir = "feruscad-{ version }-windows-x64/{ bin }{ binary-ext }"
+pkg-fmt = "zip"

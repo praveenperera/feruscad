@@ -1317,11 +1317,10 @@ There are three ways to get them. Each gives the same command `feruscad`:
 | Way | Line | Needs |
 | --- | --- | --- |
 | a script | `curl ... \| sh` or `irm ... \| iex`, as below | nothing else |
-| [Cargo](#with-cargo) | `cargo install --locked feruscad-cli` or `cargo binstall feruscad-cli` | Rust |
+| [Cargo](#with-cargo) | `cargo binstall feruscad-cli` or `cargo install --locked feruscad-cli` | Rust |
 | [npm](#with-npm) | `npm i -g feruscad` or `npx feruscad` | Node 18 or newer |
 
-FerusCAD 0.1.0 has yet to ship. Until the first release is out, none of them finds anything. [Build from source](https://github.com/praveenperera/feruscad/blob/master/README.md#build) to try
-FerusCAD before the release or to use it on another system.
+To use FerusCAD on another system or try unreleased changes, [build from source](https://github.com/praveenperera/feruscad/blob/master/README.md#build).
 
 ## Linux and macOS
 
@@ -1365,9 +1364,10 @@ cargo binstall feruscad-cli          # takes the program out of the release
 cargo install --locked feruscad-cli  # builds it from its source
 ```
 
-The first one needs [cargo-binstall](https://github.com/cargo-bins/cargo-binstall). The second one works on any system that Rust builds for.
-The compiler takes up to 6 GB for it, so add `-j 2` with little memory. The crates `feruscad-check` and `feruscad-view` have the programs that
-judge and draw finished files.
+The first one needs [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) and installs the prebuilt release binary without
+compiling on Linux (`x86_64`, `arm64`), macOS (`arm64`, `x86_64`), and Windows (`x86_64`). The second one builds from source on any system
+that Rust builds for. The compiler takes up to 6 GB for it, so add `-j 2` with little memory. The crates `feruscad-check` and
+`feruscad-view` have the programs that judge and draw finished files.
 
 ## With npm
 

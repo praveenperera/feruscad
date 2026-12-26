@@ -55,6 +55,7 @@
       <div class="tabs" role="tablist" aria-label="Installation method">
         <button role="tab" id="t-curl" aria-controls="p-curl" aria-selected="true">curl</button>
         <button role="tab" id="t-npm" aria-controls="p-npm" aria-selected="false" tabindex="-1">npm</button>
+        <button role="tab" id="t-binstall" aria-controls="p-binstall" aria-selected="false" tabindex="-1">binstall</button>
         <button role="tab" id="t-cargo" aria-controls="p-cargo" aria-selected="false" tabindex="-1">cargo</button>
         <button role="tab" id="t-ps" aria-controls="p-ps" aria-selected="false" tabindex="-1">PowerShell</button>
         <button role="tab" id="t-git" aria-controls="p-git" aria-selected="false" tabindex="-1">Source</button>
@@ -62,11 +63,10 @@
     </div>
     <div class="cmd" role="tabpanel" id="p-curl" aria-labelledby="t-curl"><code>curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | sh</code><button class="copy" type="button">Copy</button></div>
     <div class="cmd" role="tabpanel" id="p-npm" aria-labelledby="t-npm" hidden><code>npm i -g feruscad</code><button class="copy" type="button">Copy</button></div>
+    <div class="cmd" role="tabpanel" id="p-binstall" aria-labelledby="t-binstall" hidden><code>cargo binstall feruscad-cli</code><button class="copy" type="button">Copy</button></div>
     <div class="cmd" role="tabpanel" id="p-cargo" aria-labelledby="t-cargo" hidden><code>cargo install --locked feruscad-cli</code><button class="copy" type="button">Copy</button></div>
     <div class="cmd" role="tabpanel" id="p-ps" aria-labelledby="t-ps" hidden><code>irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1 | iex</code><button class="copy" type="button">Copy</button></div>
     <div class="cmd" role="tabpanel" id="p-git" aria-labelledby="t-git" hidden><code>cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-cli</code><button class="copy" type="button">Copy</button></div>
-    <!-- PRE-RELEASE NOTE: remove this paragraph once the release, the npm package and the crate are published -->
-    <p class="note"><b>FerusCAD 0.1.0 has yet to ship.</b> Use the curl, npm, cargo, or PowerShell commands once their release assets or packages are published. You can <button class="link" type="button" data-open="t-git">install from source</button> today.</p>
   </div>
   <div class="installer">
     <div class="bar"><h2>Install Agent Skill</h2></div>

@@ -4,19 +4,20 @@
 
 FerusCAD is early software under Apache-2.0. For most parts, read `llms-full.txt` once and look up the rest with `feruscad guide`, `feruscad calls` and `feruscad explain`. Never guess a call.
 
-**Install from source. This works today, with a current stable Rust:**
-
-```sh
-cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-cli
-```
-
-**Install a release.** FerusCAD 0.1.0 has yet to ship. Use these commands once the corresponding release assets or packages are published. Releases appear at https://github.com/praveenperera/feruscad/releases.
+**Install a release.** Releases appear at https://github.com/praveenperera/feruscad/releases.
 
 ```sh
 curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | sh   # Linux and macOS
+cargo binstall feruscad-cli                                                                      # prebuilt binary via Cargo
 npm i -g feruscad
-cargo install --locked feruscad-cli
+cargo install --locked feruscad-cli                                                              # build from source
 irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1 | iex        # PowerShell
+```
+
+**Install from git:**
+
+```sh
+cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-cli
 ```
 
 **Install the agent skill:**

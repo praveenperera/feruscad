@@ -196,8 +196,6 @@ fn the_cli_has_the_root_notices() {
 #[test]
 fn cargo_binstall_finds_the_archive_of_each_system() {
     let all = manifests();
-    let binstall = &all["feruscad-cli"]["metadata"]["binstall"];
-    let overrides = binstall["overrides"].as_object().expect("systems");
     let targets = [
         ("x86_64-unknown-linux-musl", "linux-x64"),
         ("x86_64-unknown-linux-gnu", "linux-x64"),
@@ -206,27 +204,46 @@ fn cargo_binstall_finds_the_archive_of_each_system() {
         ("aarch64-apple-darwin", "macos-arm64"),
         ("x86_64-apple-darwin", "macos-x64"),
         ("x86_64-pc-windows-msvc", "windows-x64"),
+        ("x86_64-pc-windows-gnu", "windows-x64"),
     ];
-    assert_eq!(overrides.len(), targets.len());
-    let mut found = Vec::new();
-    for (target, system) in targets {
-        let own = &overrides[target];
-        // as release/pack.sh names the archive and the folder in it
-        let name = format!("feruscad-{{ version }}-{system}");
-        let (ending, format) = match system {
-            "windows-x64" => ("zip", "zip"),
-            _ => ("tar.gz", "tgz"),
-        };
-        let url = format!("{{ repo }}/releases/download/v{{ version }}/{name}.{ending}");
-        assert_eq!(own["pkg-url"], url);
-        assert_eq!(own["bin-dir"], format!("{name}/{{ bin }}{{ binary-ext }}"));
-        let said = own.get("pkg-fmt").unwrap_or(&binstall["pkg-fmt"]);
-        assert_eq!(said, format);
-        found.push(system.to_owned());
-    }
+    let published_bins: Vec<String> = names("packages")
+        .into_iter()
+        .filter(|name| all[name]["publish"].is_null())
+        .collect();
+    assert_eq!(
+        published_bins,
+        ["feruscad-cli", "feruscad-check", "feruscad-view"]
+    );
     let mut systems = names("systems");
     systems.sort();
-    found.sort();
-    found.dedup();
-    assert_eq!(found, systems);
+    for package in published_bins {
+        let binstall = &all[&package]["metadata"]["binstall"];
+        let overrides = binstall["overrides"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{package} has no binstall overrides"));
+        assert_eq!(overrides.len(), targets.len(), "{package} target count");
+        let mut found = Vec::new();
+        for (target, system) in targets {
+            let own = &overrides[target];
+            // as release/pack.sh names the archive and the folder in it
+            let name = format!("feruscad-{{ version }}-{system}");
+            let (ending, format) = match system {
+                "windows-x64" => ("zip", "zip"),
+                _ => ("tar.gz", "tgz"),
+            };
+            let url = format!("{{ repo }}/releases/download/v{{ version }}/{name}.{ending}");
+            assert_eq!(own["pkg-url"], url, "{package} {target} pkg-url");
+            assert_eq!(
+                own["bin-dir"],
+                format!("{name}/{{ bin }}{{ binary-ext }}"),
+                "{package} {target} bin-dir"
+            );
+            let said = own.get("pkg-fmt").unwrap_or(&binstall["pkg-fmt"]);
+            assert_eq!(said, format, "{package} {target} pkg-fmt");
+            found.push(system.to_owned());
+        }
+        found.sort();
+        found.dedup();
+        assert_eq!(found, systems, "{package} systems");
+    }
 }
