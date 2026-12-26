@@ -1,7 +1,7 @@
 //! The bytes of STEP files
 
 use feruscad_files::{
-    PartName, RoundFaces, StepChild, StepGroup, StepPart, StepWriteError, write_step,
+    PartName, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, StepWriteError, write_step,
 };
 use feruscad_kernel::{Affine, Color, Painted, Placement, Solid, v3};
 
@@ -30,7 +30,11 @@ fn named<'a>(name: &str, shape: &'a Painted, places: Vec<Placement>) -> StepChil
 
 fn digest_step(name: &str, children: Vec<StepChild>) -> String {
     let name: PartName = name.parse().unwrap_or_default();
-    match write_step(&StepGroup { name, children }, RoundFaces::Facets) {
+    match write_step(
+        &StepGroup { name, children },
+        RoundFaces::Facets,
+        StepSchema::Ap214,
+    ) {
         Ok(f) => {
             let mut h = Hash::new();
             for b in f.text().bytes() {
@@ -41,6 +45,7 @@ fn digest_step(name: &str, children: Vec<StepChild>) -> String {
             format!("{} {} {done}", f.bodies, f.faces)
         }
         Err(StepWriteError::Empty) => "Empty".into(),
+        Err(e @ StepWriteError::TooLarge { .. }) => e.to_string(),
         Err(StepWriteError::Faces(e)) => e.to_string(),
         Err(StepWriteError::TooThin(at)) => {
             let mut h = Hash::new();

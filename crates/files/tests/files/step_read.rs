@@ -7,7 +7,7 @@ use feruscad_files::ImportErrorKind::{
 };
 use feruscad_files::{
     FilePlace, ImportErrorKind, PartName, RoundFaces, StepChild, StepFault, StepGroup, StepMissing,
-    StepModel, StepPart, read_step, write_step,
+    StepModel, StepPart, StepSchema, read_step, write_step,
 };
 use feruscad_kernel::ShapeErrorKind::InsideOut;
 use feruscad_kernel::{
@@ -235,7 +235,12 @@ fn what_feruscad_writes_comes_back_the_same() {
         }),
     ];
     let name = part("all");
-    let file = write_step(&StepGroup { name, children }, RoundFaces::Facets).unwrap();
+    let file = write_step(
+        &StepGroup { name, children },
+        RoundFaces::Facets,
+        StepSchema::Ap214,
+    )
+    .unwrap();
     let m = read(file.text()).unwrap();
     let told: Vec<_> = m
         .bodies

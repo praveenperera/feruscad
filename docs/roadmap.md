@@ -19,8 +19,10 @@ What the [language](language.md) may get after the first release. The order of f
   - **3MF** export and import: multi-plate layouts (`<design>.3mf`, `plate-N.3mf`, `assembly.3mf`,
     per-part files), assemblies, colors/materials, and preserved OrcaSlicer settings.
   - **STL** export and import: per-part print and assembled meshes.
-  - **STEP AP214** (`AUTOMOTIVE_DESIGN`) export and import: closed `MANIFOLD_SOLID_BREP` solids
-    with analytic and B-spline surfaces, assemblies, names, and colors.
+  - **STEP AP214** (`AUTOMOTIVE_DESIGN`, the default) and **STEP AP242**
+    (`AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF`, with
+    [`--step-schema ap242`](command.md#a-step-file-beside-an-export)) export and import: closed
+    `MANIFOLD_SOLID_BREP` solids with analytic and B-spline surfaces, assemblies, names, and colors.
   - **2D and mesh imports:** DXF (`read_dxf`), SVG (`read_svg`), GLB (`read_glb`), and OBJ
     (`read_obj` and library `write_obj`).
 
@@ -42,14 +44,8 @@ What the [language](language.md) may get after the first release. The order of f
 ## CAD and exchange formats
 
 Current coverage is listed under **Available** above (3MF plates/assemblies/materials, STL, STEP
-AP214, and DXF/SVG/GLB/OBJ readers plus library OBJ writing). Planned export and interoperability
-work is prioritized below:
-
-### Essential
-
-- **STEP AP242.** Emit `AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF` alongside existing AP214
-  output, preserving valid closed solid B-Reps, smooth analytic and NURBS surfaces, assemblies,
-  names, and colors, verified with independent CAD readers and direct-edit tests.
+AP214 and AP242, and DXF/SVG/GLB/OBJ readers plus library OBJ writing). Planned export and
+interoperability work is prioritized below:
 
 ### Very high
 

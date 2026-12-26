@@ -1133,7 +1133,7 @@ fn a_step_file_holds_the_finished_object_for_a_cad_program() {
     let (_, json) = folder.told(&[&export[..], &["--json"]].concat());
     let told =
         r#""step":{"file":"old.step","bodies":1,"faces":3,"exact_curves":1,"faceted_curves":0,"#;
-    assert_has(&json, &[told]);
+    assert_has(&json, &[told, r#""schema":"AP214""#]);
     let (_, listing) = folder.told(&["listing", "old.step"]);
     assert_has(&listing, &["block"]);
 
@@ -1168,6 +1168,58 @@ fn a_step_file_holds_the_finished_object_for_a_cad_program() {
     assert_eq!(exit, 1);
     let after = fs::read_to_string(folder.0.join("old.step")).expect("a file");
     assert!(before == after, "the file is of the design before");
+}
+
+#[test]
+fn a_step_file_comes_in_the_schema_that_the_caller_names() {
+    let round = BLOCK.replace(
+        "box(width, depth: 5mm, height: 5mm, center: (0mm, 0mm, 2.5mm))?",
+        "cylinder(radius: width / 2, height: 5mm, at: (0mm, 0mm, 0mm))?",
+    );
+    let folder = Folder::new("step-schema", &[("disk.fcad", &round)]);
+    let export = |file: &str, more: &[&str]| {
+        let named = ["export", "disk.fcad", "--json", "--step", file];
+        let (exit, json) = folder.told(&[&named[..], more].concat());
+        assert_eq!(exit, 0, "{json}");
+        let text = fs::read_to_string(folder.0.join(file)).expect("a STEP file");
+        (json, text)
+    };
+    let (json, new) = export("new.step", &["--step-schema", "ap242"]);
+    assert_has(&json, &[r#""exact_curves":1,"#, r#""schema":"AP242""#]);
+    assert_has(
+        &new,
+        &[
+            "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));",
+        ],
+    );
+    let (_, named) = export("named.step", &["--step-schema", "ap214"]);
+    let (_, usual) = export("usual.step", &[]);
+    assert_has(&usual, &["FILE_SCHEMA(('AUTOMOTIVE_DESIGN {"]);
+    assert!(named == usual, "AP214 is the usual schema");
+
+    // both hold the same body
+    let listed = |file: &str| {
+        let (exit, listing) = folder.told(&["listing", file]);
+        assert_eq!(exit, 0, "{listing}");
+        listing.replace(file, "the file")
+    };
+    let listing = listed("new.step");
+    assert_has(&listing, &["1 body", "\"block\""]);
+    assert_eq!(listing, listed("usual.step"));
+
+    // a schema without a file says nothing, and there are only two
+    let alone = folder.run(&["export", "disk.fcad", "--step-schema", "ap242"]);
+    assert_eq!(alone.status.code(), Some(2));
+    let old = [
+        "export",
+        "disk.fcad",
+        "--step",
+        "a.step",
+        "--step-schema",
+        "ap203",
+    ];
+    assert_eq!(folder.run(&old).status.code(), Some(2));
+    assert!(!folder.0.join("a.step").exists());
 }
 
 #[test]

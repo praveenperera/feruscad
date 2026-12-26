@@ -7,8 +7,9 @@ use std::fmt::{self, Display, Formatter, Write as _};
 use feruscad_kernel::{Color, Placement, PointId, Table, V3};
 
 use super::flat::{Anchor, FlatBody, FlatFace, decimals_for, steps_of};
+use super::schema::StepSchema;
 use super::text::{Number, PLACE_DECIMALS, Quoted, TURN_DECIMALS, triple};
-use super::write::{Node, Shape, ShapeForm, Shown};
+use super::write::{CornerForm, Node, Shape, ShapeForm, Shown};
 use crate::PartName;
 
 /// The number of a line, by which later lines name it
@@ -57,6 +58,7 @@ struct Frame {
 pub(super) struct Lines {
     out: String,
     last: usize,
+    schema: StepSchema,
     form: ShapeForm,
     /// Directions by their text, as parallel edges are common
     directions: HashMap<String, Line>,
@@ -116,7 +118,12 @@ mod exact;
 
 impl Lines {
     /// The whole file. The same shapes give the same file on every day, so its date is no date
-    pub(super) fn write(shapes: &[Shape], forms: &[ShapeForm], root: &Node) -> String {
+    pub(super) fn write(
+        shapes: &[Shape],
+        forms: &[ShapeForm],
+        root: &Node,
+        schema: StepSchema,
+    ) -> String {
         let name = match root {
             Node::Shape(i) => &shapes[*i].name,
             Node::Group { name, .. } => name,
@@ -134,10 +141,12 @@ impl Lines {
             out: format!(
                 "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('{what}'),'2;1');\n\
                  FILE_NAME({},'1970-01-01T00:00:00',(''),(''),'FerusCAD','FerusCAD','');\n\
-                 FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n",
-                Quoted(&name.to_string())
+                 FILE_SCHEMA(('{}'));\nENDSEC;\nDATA;\n",
+                Quoted(&name.to_string()),
+                schema.identifier()
             ),
             last: 0,
+            schema,
             form: ShapeForm::Edges,
             directions: HashMap::new(),
             vectors: HashMap::new(),
@@ -155,10 +164,11 @@ impl Lines {
 
     /// Exact byte size of one shape serialized in `form`, used to pick flat-only compaction counts
     /// without repeatedly serializing the whole assembly
-    pub(super) fn shape_size(shape: &Shape, form: ShapeForm) -> usize {
+    pub(super) fn shape_size(shape: &Shape, form: ShapeForm, schema: StepSchema) -> usize {
         let mut t = Self {
             out: String::new(),
             last: 0,
+            schema,
             form,
             directions: HashMap::new(),
             vectors: HashMap::new(),
@@ -177,13 +187,12 @@ impl Lines {
     }
 
     fn frame(&mut self) -> Frame {
-        let app = line!(
-            self,
-            "APPLICATION_CONTEXT('core data for automotive mechanical design processes')"
-        );
+        let application = self.schema.application();
+        let app = line!(self, "APPLICATION_CONTEXT('{application}')");
+        let (protocol, year) = self.schema.protocol();
         line!(
             self,
-            "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,{app})"
+            "APPLICATION_PROTOCOL_DEFINITION('international standard','{protocol}',{year},{app})"
         );
         let product = line!(self, "PRODUCT_CONTEXT('',{app},'mechanical')");
         let definition = line!(
@@ -253,14 +262,16 @@ impl Lines {
     }
 
     /// The entry of a part or group in the list of products. Gives its definition and its shape
-    fn product(&mut self, name: &PartName, frame: &Frame) -> (Line, Line) {
+    fn product(&mut self, name: &PartName, categories: &[&str], frame: &Frame) -> (Line, Line) {
         let name = name.to_string();
         let text = Quoted(&name);
         let product = line!(self, "PRODUCT({text},{text},'',({}))", frame.product);
-        line!(
-            self,
-            "PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,({product}))"
-        );
+        for category in categories {
+            line!(
+                self,
+                "PRODUCT_RELATED_PRODUCT_CATEGORY('{category}',$,({product}))"
+            );
+        }
         let version = line!(self, "PRODUCT_DEFINITION_FORMATION('','',{product})");
         let definition = line!(
             self,
@@ -273,7 +284,7 @@ impl Lines {
 
     fn part(&mut self, s: &Shape, form: ShapeForm, frame: &Frame) -> Product {
         self.form = form;
-        let (definition, shown) = self.product(&s.name, frame);
+        let (definition, shown) = self.product(&s.name, &["part"], frame);
         let origin = self.axes(Placement::STILL);
         let name = s.name.to_string();
         let name = Quoted(&name);
@@ -285,11 +296,8 @@ impl Lines {
         let space = self.space(frame);
         let kind = match form {
             ShapeForm::Edges => "ADVANCED_BREP_SHAPE_REPRESENTATION",
-            // the list of a `FACETED_BREP_SHAPE_REPRESENTATION` may have nothing else in it
-            ShapeForm::Corners if s.bodies.iter().any(|b| b.shown(form).has_hollows()) => {
-                "SHAPE_REPRESENTATION"
-            }
-            ShapeForm::Corners => "FACETED_BREP_SHAPE_REPRESENTATION",
+            ShapeForm::Corners(CornerForm::Faceted) => "FACETED_BREP_SHAPE_REPRESENTATION",
+            ShapeForm::Corners(CornerForm::Ap214WithVoids) => "SHAPE_REPRESENTATION",
         };
         let shape = line!(self, "{kind}({name},{},{space})", List(&items));
         line!(self, "SHAPE_DEFINITION_REPRESENTATION({shown},{shape})");
@@ -317,7 +325,7 @@ impl Lines {
         for c in children {
             made.push(self.node(&c.node, products, frame));
         }
-        let (definition, shown) = self.product(name, frame);
+        let (definition, shown) = self.product(name, self.schema.assembly_categories(), frame);
         let origin = self.axes(Placement::STILL);
         let mut items = vec![origin];
         for c in children {
@@ -439,7 +447,7 @@ impl Lines {
                 line!(self, "BREP_WITH_VOIDS({name},{outside},{})", List(&hollows))
             }
             ShapeForm::Edges => line!(self, "MANIFOLD_SOLID_BREP({name},{outside})"),
-            ShapeForm::Corners => line!(self, "FACETED_BREP({name},{outside})"),
+            ShapeForm::Corners(_) => line!(self, "FACETED_BREP({name},{outside})"),
         };
         BodyLine { id, looks: b.looks }
     }
@@ -467,7 +475,7 @@ impl Lines {
             }
             let around = match self.form {
                 ShapeForm::Edges => self.edge_loop(b, &walk),
-                ShapeForm::Corners => self.corner_loop(b, &walk),
+                ShapeForm::Corners(_) => self.corner_loop(b, &walk),
             };
             let kind = if i == 0 {
                 "FACE_OUTER_BOUND"
@@ -494,7 +502,7 @@ impl Lines {
                 let plane = line!(self, "PLANE('',{axes})");
                 line!(self, "ADVANCED_FACE('',{bounds},{plane},.T.)")
             }
-            ShapeForm::Corners => {
+            ShapeForm::Corners(_) => {
                 let axes = line!(self, "AXIS2_PLACEMENT_3D('',{at},{z},$)");
                 let plane = line!(self, "PLANE('',{axes})");
                 line!(self, "FACE_SURFACE('',{bounds},{plane},.T.)")
@@ -509,7 +517,7 @@ impl Lines {
         let place = self.point(b.body.points[p]);
         let corner = match self.form {
             ShapeForm::Edges => line!(self, "VERTEX_POINT('',{place})"),
-            ShapeForm::Corners => place,
+            ShapeForm::Corners(_) => place,
         };
         let made = CornerLines { place, corner };
         b.corners[p] = Some(made);

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use feruscad_files::{
     CurvedFaces, PartName, RoundFaces, StepChild, StepFile, StepForm, StepGroup, StepPart,
-    StepWriteError, read_step, write_step,
+    StepSchema, StepWriteError, read_step, write_step,
 };
 use feruscad_kernel::trig::{acos, atan2, sin_cos_degrees};
 use feruscad_kernel::{
@@ -23,7 +23,7 @@ fn try_written(shape: &Painted, round: RoundFaces) -> Result<StepFile, StepWrite
         places: vec![Placement::STILL],
     };
     let children = vec![StepChild::Part(part)];
-    write_step(&StepGroup { name, children }, round)
+    write_step(&StepGroup { name, children }, round, StepSchema::Ap214)
 }
 
 fn written(shape: &Painted) -> StepFile {
@@ -342,8 +342,8 @@ fn a_part_without_round_faces_is_written_as_with_facets() {
         name: name(),
         children,
     };
-    let [exact, facets] =
-        [RoundFaces::Exact, RoundFaces::Facets].map(|r| write_step(&group, r).unwrap());
+    let [exact, facets] = [RoundFaces::Exact, RoundFaces::Facets]
+        .map(|r| write_step(&group, r, StepSchema::Ap214).unwrap());
     assert_eq!(exact.text(), facets.text());
     assert_eq!(exact.curved, CurvedFaces::default());
 }
@@ -1023,7 +1023,7 @@ fn assembly_above_45mb_preserves_smooth_geometry_names_groups_colors_and_placeme
         ],
     };
 
-    let file = write_step(&root, RoundFaces::Exact).unwrap();
+    let file = write_step(&root, RoundFaces::Exact, StepSchema::Ap214).unwrap();
     assert_eq!(file.form, StepForm::Mixed);
     assert!(file.curved.exact > 0);
     assert_eq!(file.curved.facets, 0);

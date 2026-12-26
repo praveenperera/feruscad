@@ -728,7 +728,7 @@ fn step_text(out: &mut String, step: &StepWritten) {
     }
     if own.is_mixed() {
         out.push_str(
-            ". Flat-only parts list only corners to stay within 45 MB, while parts with exact curves keep full B-Rep",
+            ". Some parts list only corners to reduce the file size. Other parts keep full edges",
         );
     } else if own.is_short() {
         out.push_str(
@@ -747,6 +747,7 @@ fn step_json(step: &StepWritten) -> Json {
         ("exact_curves", own.exact_curve_count().into()),
         ("faceted_curves", own.faceted_curve_count().into()),
         ("lists_only_corners", Json::Bool(own.is_short())),
+        ("schema", own.schema().to_string().into()),
     ])
 }
 

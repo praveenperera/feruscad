@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 
 use feruscad_files::{
-    FileUnit, PartName, RoundFaces, StepChild, StepGroup, StepPart, read_obj, read_step, read_stl,
-    read_threemf, write_step,
+    FileUnit, PartName, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, read_obj,
+    read_step, read_stl, read_threemf, write_step,
 };
 use feruscad_kernel::trig::sin_cos;
 use feruscad_kernel::{
@@ -145,7 +145,12 @@ fn step(s: &Solid) -> Solid {
         shape: &shape,
         places: vec![Placement::STILL],
     })];
-    let file = write_step(&StepGroup { name, children }, RoundFaces::Facets).unwrap();
+    let file = write_step(
+        &StepGroup { name, children },
+        RoundFaces::Facets,
+        StepSchema::Ap214,
+    )
+    .unwrap();
     let millimeters = "SI_UNIT(.MILLI.,.METRE.)";
     assert!(file.text().contains(millimeters));
     let text = file.text().replace(millimeters, "SI_UNIT($,.METRE.)");

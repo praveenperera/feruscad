@@ -88,7 +88,7 @@ narrower, such as one for a key. Copies that lie another way round have a line t
 For printing you do not need a STEP file: give the slicer the exported design.
 
 ```rust
-use feruscad::{Color, Move, Solid, StepAssembly, mm, write_step};
+use feruscad::{Color, Move, Solid, StepAssembly, StepSchema, mm, write_step};
 
 fn main() -> feruscad::Result<()> {
     let plate = Solid::block(mm(40.0), mm(20.0), mm(4.0), (mm(0.0), mm(0.0), mm(2.0)))?;
@@ -110,6 +110,10 @@ fn main() -> feruscad::Result<()> {
     assert_eq!((mount.exact_curve_count(), mount.faceted_curve_count()), (1, 0));
     assert!(mount.text().starts_with("ISO-10303-21;"));
     // std::fs::write("mount.step", mount.text()) saves it
+
+    // the same part for a program that asks for AP242
+    let new = StepAssembly::new("plate")?.with("plate", &plate)?.write_as(StepSchema::Ap242)?;
+    assert_eq!((new.body_count(), new.schema()), (1, StepSchema::Ap242));
     Ok(())
 }
 ```
@@ -145,16 +149,20 @@ such copies are one body with several places, under the name of the first. Only 
 - A corner of the solid between two facets moves onto the exact surface, mostly by less than 0.01 mm. In the file, corners, edges
   and faces fit within 0.0000001 mm. `off()` has the largest difference
 - Every separate body is a solid of its own, and hollows stay hollow
-- The file is in millimeters, in the format AP214, which almost all programs read
+- The file is in millimeters, in the format AP214, which almost all programs read. `write_as(StepSchema::Ap242)` on a `StepAssembly`, or
+  `--step-schema ap242` of the command, writes AP242 instead, with the same solids, surfaces, places, names and colors. It names the first
+  edition, of 2014. It has no tolerances or notes, as a design has none to give
 
 `with_group` puts an assembly into another one at a place. A place only turns and moves. A mirrored part is another part, so
 mirror the solid itself.
 
 ### Large files
 
-A curved surface that is not exact costs about 0.7 kB for each facet. Shapes with exact or smooth curved surfaces always keep full
-`ADVANCED_BREP_SHAPE_REPRESENTATION` and never lose their exact surfaces because another part is large. If a file would exceed 45 MB,
-only flat-only shapes compact to corner lists (`FACETED_BREP`), largest face count first, and `is_short()` / `is_mixed()` report that.
+A curved surface that is not exact costs about 0.7 kB for each facet. If a file would exceed 45 MB, the writer tries to save space
+by listing only the corners of flat faces. It starts with the part that has the most faces. Parts with exact or smooth curved surfaces
+always keep full edges (`ADVANCED_BREP_SHAPE_REPRESENTATION`). In AP242, parts with enclosed hollows also keep full edges.
+
+`is_short()` tells you if any part uses corner lists. `is_mixed()` tells you if the file has both forms.
 Open CASCADE reads both, and with it FreeCAD. How other programs take the shorter form is not tested. If one refuses it, use fewer
 cells for a texture.
 
@@ -174,6 +182,8 @@ When reading:
 When writing:
 
 - `file` when there is no part
+- `file_too_large` when an AP242 file with enclosed hollows still exceeds 45 MB after the other parts compact. Use fewer facets
+  or write the parts to separate files
 - `bad_mesh` with the place where an edge, a wall or a slit is thinner than about 0.0000003 mm. A program would take both sides for
   one and make a broken solid of it
 - `bad_place` for a place that stretches or mirrors

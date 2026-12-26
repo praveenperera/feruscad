@@ -6,7 +6,7 @@ use feruscad::{
     Body, Color, Design, Direction, DrawingFile, DxfOptions, Exceptions, Face, Fault, FaultCode,
     FaultPlace, Filament, FilePlace, FileUnit, HeightPicture, Length, MeshFile, Move, Part,
     PictureChannel, Plane, Point3, Printer, Result, ScaleSource, Solid, StepAssembly, StepFile,
-    degrees, faces, features, mm, write_obj, write_step, write_stl_text,
+    StepSchema, degrees, faces, features, mm, write_obj, write_step, write_stl_text,
 };
 use tempfile::TempDir;
 
@@ -304,6 +304,32 @@ fn a_part_goes_through_a_step_file_with_the_sizes_of_its_holes() {
     assert!(listing.contains(told), "{listing}");
     let back = file.body("plate").unwrap().solid().unwrap();
     let found = back.find_features(&features().holes().with_radius(mm(1.7)));
+    assert_eq!(found.unwrap().len(), 1);
+}
+
+#[test]
+fn an_assembly_goes_through_ap242_as_well_as_through_ap214() {
+    let hole = Solid::cylinder(mm(1.7), mm(30.0), (mm(0.0), mm(0.0), mm(-15.0))).unwrap();
+    let plate = block([40.0, 20.0, 6.0], [0.0; 3]).cut(&hole).unwrap();
+    let pin = Solid::cylinder(mm(1.6), mm(12.0), (mm(0.0), mm(0.0), mm(-6.0))).unwrap();
+    let steel = Color::rgb(160, 165, 170);
+    let places = [0.0, 50.0].map(|x| Move::shift((mm(x), mm(0.0), mm(0.0))));
+    let mount = StepAssembly::new("mount")
+        .and_then(|own| own.with("plate", &plate))
+        .and_then(|own| own.with_copies("pin", pin.painted().with_color(steel), places))
+        .unwrap();
+    let usual = mount.write().unwrap();
+    assert_eq!(usual.schema(), StepSchema::Ap214);
+    let new = mount.write_as(StepSchema::Ap242).unwrap();
+    assert_eq!(new.schema(), StepSchema::Ap242);
+    assert_eq!((new.body_count(), new.exact_curve_count()), (2, 2));
+
+    let [old, new] = [&usual, &new].map(|own| StepFile::read(own.text().as_bytes()).unwrap());
+    assert_eq!(new.listing("mount.step"), old.listing("mount.step"));
+    let pin = new.body("pin").unwrap();
+    assert_eq!(pin.placed().unwrap().len(), 2);
+    let plate = new.body("plate").unwrap().solid().unwrap();
+    let found = plate.find_features(&features().holes().with_radius(mm(1.7)));
     assert_eq!(found.unwrap().len(), 1);
 }
 

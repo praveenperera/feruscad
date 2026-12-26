@@ -11,10 +11,10 @@ use thiserror::Error;
 use super::exact::{ExactBody, Rounds};
 use super::flat::{FlatBody, FlatFace};
 use super::lines::Lines;
+use super::schema::StepSchema;
 use crate::PartName;
 
-/// Most bytes of a file that describes its faces by their edges. The next larger ones get the short
-/// form
+/// Above this size, compact eligible shapes and refuse AP242 files with hollows that still exceed it
 const MOST_LONG: usize = 45_000_000;
 
 /// Fewest bytes that a face takes in the long form
@@ -26,6 +26,12 @@ pub enum StepWriteError {
     /// No part to write, or only groups without any
     #[error("there is no part to write")]
     Empty,
+    /// An AP242 file still exceeds the limit with full edges around its hollows
+    #[error("AP242 requires full edges for hollow parts and the file exceeds {limit} bytes")]
+    TooLarge {
+        /// Maximum file size in bytes
+        limit: usize,
+    },
     /// An edge, a wall or a slit at this place is thinner than about 0.0000003 mm. Programs that
     /// read STEP files take places so close to each other for one
     #[error(
@@ -112,10 +118,9 @@ pub enum StepForm {
     /// Every shape describes its faces with edges and corners (`MANIFOLD_SOLID_BREP` /
     /// `ADVANCED_BREP_SHAPE_REPRESENTATION`). All CAD programs read it
     Edges,
-    /// Shapes with exact curved surfaces keep `ADVANCED_BREP_SHAPE_REPRESENTATION`, while
-    /// flat-only shapes compact to corner lists (`FACETED_BREP`) to stay within the size limit
+    /// Some shapes keep full edges and others list only face corners
     Mixed,
-    /// Every shape lists only face corners (`FACETED_BREP`, or `BREP_WITH_VOIDS` around a hollow)
+    /// Every shape lists only face corners (`FACETED_BREP`, or `BREP_WITH_VOIDS` in AP214)
     Corners,
 }
 
@@ -126,6 +131,8 @@ pub enum StepForm {
 #[derive(Clone, Debug)]
 pub struct StepFile {
     pub(super) text: String,
+    /// The application protocol of the file
+    pub schema: StepSchema,
     /// How the faces are described across shapes (`Edges`, `Mixed`, or `Corners`)
     pub form: StepForm,
     /// Bodies in the file. A part with several places counts once
@@ -190,7 +197,14 @@ pub enum StepChild<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ShapeForm {
     Edges,
-    Corners,
+    Corners(CornerForm),
+}
+
+/// The representation that can hold the compact solids of a part
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CornerForm {
+    Faceted,
+    Ap214WithVoids,
 }
 
 /// A shape that some place of the file shows
@@ -198,6 +212,33 @@ pub(super) struct Shape<'a> {
     pub(super) name: PartName,
     pub(super) paint: &'a Painted,
     pub(super) bodies: Vec<Body>,
+}
+
+impl Shape<'_> {
+    fn has_hollows(&self) -> bool {
+        self.bodies
+            .iter()
+            .any(|b| b.shown(ShapeForm::Edges).has_hollows())
+    }
+
+    fn corners(&self, schema: StepSchema) -> Option<CornerForm> {
+        if self
+            .bodies
+            .iter()
+            .any(|b| matches!(b.rounds, Rounds::Exact(_)))
+        {
+            return None;
+        }
+        if !self.has_hollows() {
+            return Some(CornerForm::Faceted);
+        }
+        // a faceted representation cannot hold BREP_WITH_VOIDS, and AP242 forbids
+        // solid items in a plain SHAPE_REPRESENTATION
+        match schema {
+            StepSchema::Ap214 => Some(CornerForm::Ap214WithVoids),
+            StepSchema::Ap242 => None,
+        }
+    }
 }
 
 /// A body in the ways that the file can describe it
@@ -233,15 +274,21 @@ pub(super) struct Placed {
 /// Every separate body is a solid of its own in the file, and hollows stay hollow. Several parts, or one at several places, make an
 /// assembly called like the group. A single part that stays where it is needs none. Groups without
 /// any part are left out. Fails with `Empty` when nothing is left, and with `TooThin` for a solid
-/// that programs could not read right
-pub fn write_step(group: &StepGroup, round: RoundFaces) -> Result<StepFile, StepWriteError> {
-    write_within(group, round, MOST_LONG)
+/// that programs could not read right. An AP242 file with hollows that still exceeds 45 MB after
+/// compaction fails with `TooLarge`
+pub fn write_step(
+    group: &StepGroup,
+    round: RoundFaces,
+    schema: StepSchema,
+) -> Result<StepFile, StepWriteError> {
+    write_within(group, round, schema, MOST_LONG)
 }
 
 /// The same with `most` bytes for the long form
 fn write_within(
     group: &StepGroup,
     round: RoundFaces,
+    schema: StepSchema,
     most: usize,
 ) -> Result<StepFile, StepWriteError> {
     let mut shapes: Vec<Shape> = Vec::new();
@@ -259,31 +306,23 @@ fn write_within(
     {
         root = Node::Shape(0);
     }
-    let has_exact = |s: &Shape| {
-        s.bodies
-            .iter()
-            .any(|b| matches!(b.rounds, Rounds::Exact(_)))
-    };
     let edge_faces = |s: &Shape| -> usize {
         s.bodies
             .iter()
             .map(|b| b.shown(ShapeForm::Edges).face_count())
             .sum()
     };
-    // only flat-only shapes may compact to corner lists; shapes with exact surfaces always stay
-    // `Edges` so exact geometry is never stripped
-    let mut compactable: Vec<(usize, usize)> = shapes
+    let mut compactable: Vec<_> = shapes
         .iter()
         .enumerate()
-        .filter(|(_, s)| !has_exact(s))
-        .map(|(i, s)| (i, edge_faces(s)))
+        .filter_map(|(i, s)| Some((i, edge_faces(s), s.corners(schema)?)))
         .collect();
     compactable.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
     let forms_for = |compacted: usize| -> Vec<ShapeForm> {
         let mut forms = vec![ShapeForm::Edges; shapes.len()];
-        for &(i, _) in &compactable[..compacted] {
-            forms[i] = ShapeForm::Corners;
+        for &(i, _, corners) in &compactable[..compacted] {
+            forms[i] = ShapeForm::Corners(corners);
         }
         forms
     };
@@ -298,13 +337,13 @@ fn write_within(
 
     let (forms, text) = if compactable.is_empty() {
         let forms = forms_for(0);
-        let text = Lines::write(&shapes, &forms, &root);
+        let text = Lines::write(&shapes, &forms, &root, schema);
         (forms, text)
     } else {
         let all_edges = forms_for(0);
         // fast path: serialize once when the full edge form can plausibly fit within `most`
         let first_pass = (edges_face_sum(&all_edges) * LONG_FACE <= most)
-            .then(|| Lines::write(&shapes, &all_edges, &root));
+            .then(|| Lines::write(&shapes, &all_edges, &root, schema));
         match first_pass {
             Some(text) if text.len() <= most => (all_edges, text),
             oversized => {
@@ -314,14 +353,14 @@ fn write_within(
                     Some(full) => full.len(),
                     None => shapes
                         .iter()
-                        .map(|s| Lines::shape_size(s, ShapeForm::Edges))
+                        .map(|s| Lines::shape_size(s, ShapeForm::Edges, schema))
                         .sum(),
                 };
                 let savings: Vec<usize> = compactable
                     .iter()
-                    .map(|&(i, _)| {
-                        let e = Lines::shape_size(&shapes[i], ShapeForm::Edges);
-                        let c = Lines::shape_size(&shapes[i], ShapeForm::Corners);
+                    .map(|&(i, _, corners)| {
+                        let e = Lines::shape_size(&shapes[i], ShapeForm::Edges, schema);
+                        let c = Lines::shape_size(&shapes[i], ShapeForm::Corners(corners), schema);
                         e.saturating_sub(c)
                     })
                     .collect();
@@ -333,20 +372,25 @@ fn write_within(
                     k += 1;
                 }
                 let mut forms = forms_for(k);
-                let mut text = Lines::write(&shapes, &forms, &root);
+                let mut text = Lines::write(&shapes, &forms, &root, schema);
                 // adjust by at most one step if `#id` digit lengths shifted across the boundary
                 while text.len() > most && k < compactable.len() {
                     k += 1;
                     forms = forms_for(k);
-                    text = Lines::write(&shapes, &forms, &root);
+                    text = Lines::write(&shapes, &forms, &root, schema);
                 }
                 (forms, text)
             }
         }
     };
 
+    if text.len() > most && schema == StepSchema::Ap242 && shapes.iter().any(Shape::has_hollows) {
+        return Err(StepWriteError::TooLarge { limit: most });
+    }
     let has_edges = forms.contains(&ShapeForm::Edges);
-    let has_corners = forms.contains(&ShapeForm::Corners);
+    let has_corners = forms
+        .iter()
+        .any(|form| matches!(form, ShapeForm::Corners(_)));
     let form = match (has_edges, has_corners) {
         (true, true) => StepForm::Mixed,
         (false, true) => StepForm::Corners,
@@ -361,6 +405,7 @@ fn write_within(
     let patch_exports = shown_bodies().flat_map(|(b, f)| b.outcomes(f)).collect();
     Ok(StepFile {
         text,
+        schema,
         form,
         bodies: shown_bodies().count(),
         faces: shown_bodies().map(|(b, f)| b.shown(f).face_count()).sum(),
@@ -450,7 +495,7 @@ impl Body {
     fn curved(&self, form: ShapeForm) -> CurvedFaces {
         match (&self.rounds, form) {
             (Rounds::Exact(body), ShapeForm::Edges) => body.curved,
-            (Rounds::Exact(body), ShapeForm::Corners) => CurvedFaces {
+            (Rounds::Exact(body), ShapeForm::Corners(_)) => CurvedFaces {
                 exact: 0,
                 facets: body.curved.exact + body.curved.facets,
             },
@@ -464,11 +509,12 @@ impl Body {
     fn outcomes(&self, form: ShapeForm) -> Vec<PatchExport> {
         match (&self.rounds, form) {
             (Rounds::Exact(body), ShapeForm::Edges) => body.outcomes.clone(),
-            (Rounds::Exact(body), ShapeForm::Corners) => vec![
+            (Rounds::Exact(body), ShapeForm::Corners(_)) => vec![
                 PatchExport::Faceted {
                     reason: FacetReason::RequestedFacets,
                 };
-                body.curved.exact + body.curved.facets
+                body.curved.exact
+                    + body.curved.facets
             ],
             (Rounds::Facets { outcomes, .. }, _) => outcomes.clone(),
         }
@@ -483,7 +529,7 @@ impl Shown<'_> {
         }
     }
 
-    pub(super) fn has_hollows(&self) -> bool {
+    fn has_hollows(&self) -> bool {
         match self {
             Self::Flat(b) => !b.hollows.is_empty(),
             Self::Exact(b) => b.shells.len() > 1,
@@ -528,7 +574,13 @@ mod tests {
             places: vec![Placement::STILL],
         };
         let children = vec![StepChild::Part(part)];
-        write_within(&StepGroup { name, children }, RoundFaces::Facets, most).unwrap()
+        write_within(
+            &StepGroup { name, children },
+            RoundFaces::Facets,
+            StepSchema::Ap214,
+            most,
+        )
+        .unwrap()
     }
 
     fn brick(x: f64, y: f64, z: f64, at: V3) -> Solid {
@@ -572,6 +624,54 @@ mod tests {
             ("FACETED_BREP", 0),
         ] {
             assert_eq!(f.text().matches(kind).count(), count, "{kind}");
+        }
+    }
+
+    #[test]
+    fn ap242_keeps_hollow_parts_in_full_edges_when_an_assembly_compacts() {
+        let inside = brick(6.0, 6.0, 6.0, v3(2.0, 2.0, 2.0));
+        let shell = brick(10.0, 10.0, 10.0, ORIGIN)
+            .cut(&inside)
+            .unwrap()
+            .painted();
+        let block = brick(1.0, 2.0, 3.0, ORIGIN).painted();
+        let group = StepGroup {
+            name: "assembly".parse().unwrap(),
+            children: vec![
+                StepChild::Part(StepPart {
+                    name: "shell".parse().unwrap(),
+                    shape: &shell,
+                    places: vec![Placement::STILL],
+                }),
+                StepChild::Part(StepPart {
+                    name: "block".parse().unwrap(),
+                    shape: &block,
+                    places: vec![Placement::shift(v3(20.0, 0.0, 0.0)).unwrap()],
+                }),
+            ],
+        };
+        for round in [RoundFaces::Exact, RoundFaces::Facets] {
+            let write = |most| write_within(&group, round, StepSchema::Ap242, most);
+            // the hollow has more faces so it would compact first if eligible
+            let full = write(MOST_LONG).unwrap();
+            let mixed = write(full.text().len() - 1).unwrap();
+            assert_eq!(mixed.form, StepForm::Mixed);
+            let text = mixed.text();
+            assert!(text.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION('shell',"));
+            assert!(text.contains("=BREP_WITH_VOIDS('shell',"));
+            assert!(text.contains("=FACETED_BREP_SHAPE_REPRESENTATION('block',"));
+            assert_eq!(text.matches("=SHAPE_REPRESENTATION(").count(), 1);
+            assert!(text.contains("=SHAPE_REPRESENTATION('assembly',"));
+            let back =
+                crate::read_step(text.as_bytes(), feruscad_kernel::Tolerance::STANDARD).unwrap();
+            let volume = back.body("shell").unwrap().solid().unwrap().volume();
+            assert!((volume - 784.0).abs() < 1e-6);
+            let limit = text.len();
+            assert_eq!(write(limit).unwrap().text(), text);
+            assert_eq!(
+                write(limit - 1).err(),
+                Some(StepWriteError::TooLarge { limit: limit - 1 })
+            );
         }
     }
 
@@ -621,7 +721,7 @@ mod tests {
         };
         // force compaction with `most = 0`: the flat block compacts to `FACETED_BREP`, while the
         // exact shaft MUST stay `ADVANCED_BREP_SHAPE_REPRESENTATION` with its exact cylinder
-        let f = write_within(&root, RoundFaces::Exact, 0).unwrap();
+        let f = write_within(&root, RoundFaces::Exact, StepSchema::Ap214, 0).unwrap();
         assert_eq!(f.form, StepForm::Mixed);
         assert_eq!(f.curved.exact, 1);
         assert_eq!(f.curved.facets, 0);

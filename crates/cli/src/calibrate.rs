@@ -1,6 +1,6 @@
 //! The plate that measures a printer
 
-use crate::args::{CalibrateArgs, ExportArgs, LayoutArgs, ModelArgs};
+use crate::args::{CalibrateArgs, ExportArgs, LayoutArgs, ModelArgs, StepArgs};
 use crate::model::{Session, export_of};
 use crate::{Answer, End};
 
@@ -21,7 +21,7 @@ pub fn calibrate(args: &CalibrateArgs) -> Answer {
             ..ModelArgs::of(FILE.into(), args.json)
         },
         layout: LayoutArgs::anew(args.anew),
-        step: None,
+        step: StepArgs::default(),
         certificate: None,
         viewer_only: false,
     };

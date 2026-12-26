@@ -17,7 +17,7 @@ pub use bought::{StepBody, StepFile};
 pub use mesh::{MeshFile, ScannedPart, write_obj, write_stl_text};
 pub use outline::{DrawingFile, FileOutline};
 pub use picture::HeightPicture;
-pub use step::{StepAssembly, WrittenStep, write_step};
+pub use step::{StepAssembly, StepSchema, WrittenStep, write_step};
 
 /// Says why a file cannot be read, and what helps
 fn refused(format: &str, e: ImportError) -> Fault {

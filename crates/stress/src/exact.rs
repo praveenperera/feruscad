@@ -5,8 +5,8 @@ use std::path::Path;
 
 use eyre::Result;
 use feruscad_files::{
-    PartName, RoundFaces, StepChild, StepFile, StepGroup, StepPart, StepWriteError, read_step,
-    write_step,
+    PartName, RoundFaces, StepChild, StepFile, StepGroup, StepPart, StepSchema, StepWriteError,
+    read_step, write_step,
 };
 use feruscad_kernel::{
     Bounds, FaceNumber, Placement, ShapeError, Solid, Surface, Table, Tolerance, V3,
@@ -105,6 +105,7 @@ fn written(part: &Solid, form: RoundFaces) -> Result<Option<StepFile>, StepWrite
             children,
         },
         form,
+        StepSchema::Ap214,
     ) {
         Ok(file) => Ok(Some(file)),
         Err(StepWriteError::TooThin(_)) => Ok(None),

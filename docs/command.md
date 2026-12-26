@@ -15,6 +15,7 @@ feruscad export models/starter.fcad width=80mm --out out/starter    # the same, 
 feruscad optimize models/starter.fcad --goal mass --orientations    # find a lighter verified design within a budget
 feruscad ready models/starter.fcad                                   # everything before a print, with OrcaSlicer. Only then the files
 feruscad export models/starter.fcad --step starter.step               # also a STEP file of the finished object, for a CAD program
+feruscad export models/starter.fcad --step starter.step --step-schema ap242 # the same as AP242, for a program that asks for it
 feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, which feruscad-check proves again
 feruscad export models/starter.fcad --viewer-only                    # only viewer.html and report.json, for a quick look
 feruscad look models/starter.fcad --view front --cut y=0            # a picture, for a look between two checks
@@ -365,6 +366,18 @@ somebody changed. Such a file has the parts as they lay before, so do not use it
 pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step` or `--certificate`. `is_preview` in `report.json`
 is true then, and `check` calls older files in the folder stale until the next export, or changed where somebody changed them. More is in
 [motion.md](motion.md#a-quick-look).
+
+## A STEP file beside an export
+
+`--step FILE.step` also writes the finished object for a CAD program: every part where it goes, as a closed solid with its name and color.
+[step.md](step.md#what-is-exact-and-what-is-not) says which faces are exact. The file is AP214, which old programs read too.
+`--step-schema ap242` writes AP242 instead, for a program or a customer that asks for it. Both have the same solids, surfaces, places,
+names and colors. AP242 adds no tolerances or notes to them. `listing`, `measure` and models read either one.
+AP242 keeps full edges on parts with enclosed hollows. If the file has such a part and still exceeds 45 MB after the other parts
+compact, the command reports `file_too_large`.
+
+`step` in `export` of the JSON has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
+`AP214` or `AP242`.
 
 ## Proofs beside a check or an export
 

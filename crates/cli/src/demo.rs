@@ -7,14 +7,14 @@ use std::io::{self, ErrorKind, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Program, Stdio};
 
-use feruscad::Verified;
+use feruscad::{StepSchema, Verified};
 use feruscad_lang::diagnostic::Code;
 use feruscad_lang::json::Json;
 
 use crate::args::{DemoArgs, ModelArgs};
 use crate::file::{create, read};
 use crate::list::shell_word;
-use crate::model::{Done, Files, Judged, Scope, Session, Wanted};
+use crate::model::{Done, Files, Judged, Scope, Session, StepWanted, Wanted};
 use crate::show::{
     Command, corner, counts_json, failure, in_ms, line, ms, pieces_json, with_warnings,
 };
@@ -72,7 +72,10 @@ fn make(args: &DemoArgs) -> Result<Answer, Answer> {
     let step = folder.join(NAME).with_extension("step");
     let (all, end) = session.export(&Wanted {
         scope: Scope::Export(feruscad::LayoutPolicy::Preserve),
-        step: Some(&step),
+        step: Some(StepWanted {
+            path: &step,
+            schema: StepSchema::default(),
+        }),
     });
     let Some(made) = Made::of(&folder, &file, &all) else {
         // a printer.json in the folder can have a bed that is too small

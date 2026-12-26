@@ -4,8 +4,10 @@ use std::path::PathBuf;
 
 use clap::error::ErrorKind;
 use clap::{Args as ClapArgs, CommandFactory, Parser, Subcommand, ValueEnum, value_parser};
-use feruscad::{BedMargin, LayoutPolicy, Length};
+use feruscad::{BedMargin, LayoutPolicy, Length, StepSchema};
 use feruscad_lang::Limits;
+
+use crate::model::StepWanted;
 
 /// Checked models for a 3D printer, from text files that end in .fcad
 #[derive(Parser)]
@@ -395,10 +397,8 @@ pub struct ExportArgs {
     pub model: ModelArgs,
     #[command(flatten)]
     pub layout: LayoutArgs,
-    /// Also write the finished object into this STEP file, for a CAD program: every part where it goes, with its name and color. It
-    /// replaces a file that is there
-    #[arg(long, value_name = "FILE", value_parser = step_file)]
-    pub step: Option<PathBuf>,
+    #[command(flatten)]
+    pub step: StepArgs,
     /// Also write a certificate into this JSON file: proofs for the gaps, the contacts and that no parts overlap, which
     /// `feruscad-check certificate` proves again from the files of an export. It replaces a file that is there
     #[arg(long, value_name = "FILE", value_parser = json_file)]
@@ -407,6 +407,48 @@ pub struct ExportArgs {
     /// no pictures, and places in the files of an earlier export do not count
     #[arg(long, conflicts_with_all = ["anew", "layout", "step", "certificate"])]
     pub viewer_only: bool,
+}
+
+/// The STEP file beside an export
+#[derive(ClapArgs, Clone, Default)]
+pub struct StepArgs {
+    /// Also write the finished object into this STEP file, for a CAD program: every part where it goes, with its name and color. It
+    /// replaces a file that is there
+    #[arg(long, value_name = "FILE", value_parser = step_file)]
+    step: Option<PathBuf>,
+    /// The schema of the STEP file. Without it, `ap214`, which old programs read too
+    #[arg(long, value_enum, value_name = "SCHEMA", requires = "step")]
+    step_schema: Option<Schema>,
+}
+
+impl StepArgs {
+    /// The file that the caller wants, if any
+    pub fn wanted(&self) -> Option<StepWanted<'_>> {
+        self.step.as_deref().map(|path| StepWanted {
+            path,
+            schema: self
+                .step_schema
+                .map_or_else(StepSchema::default, StepSchema::from),
+        })
+    }
+}
+
+/// The words of a caller for a [`StepSchema`]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Schema {
+    /// ISO 10303-214, `AUTOMOTIVE_DESIGN`
+    Ap214,
+    /// ISO 10303-242, `AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF`, for a program that asks for it
+    Ap242,
+}
+
+impl From<Schema> for StepSchema {
+    fn from(own: Schema) -> Self {
+        match own {
+            Schema::Ap214 => Self::Ap214,
+            Schema::Ap242 => Self::Ap242,
+        }
+    }
 }
 
 /// How the files go on from those of an export before

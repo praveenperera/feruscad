@@ -9,6 +9,7 @@ mod files {
     mod step_list;
     mod step_read;
     mod step_sample;
+    mod step_schema;
     mod step_spline;
     mod step_write;
     mod stl;

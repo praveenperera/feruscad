@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use feruscad_files::{
-    PartName, RoundFaces, StepChild, StepFile, StepForm, StepGroup, StepPart, StepWriteError,
-    write_step,
+    PartName, RoundFaces, StepChild, StepFile, StepForm, StepGroup, StepPart, StepSchema,
+    StepWriteError, write_step,
 };
 use feruscad_kernel::{
     Affine, Color, Direction, Id, Loop, Mesh, ORIGIN, Painted, Placement, Profile, RingOptions,
@@ -112,6 +112,7 @@ fn try_step(s: &Solid) -> Result<StepFile, StepWriteError> {
     write_step(
         &group("part", vec![part("part", &shape, &[Placement::STILL])]),
         RoundFaces::Facets,
+        StepSchema::Ap214,
     )
 }
 
@@ -218,6 +219,7 @@ fn a_file_starts_and_ends_as_the_format_wants_in_millimeters() {
     let f = write_step(
         &group(title, vec![part(title, &shape, &[Placement::STILL])]),
         RoundFaces::Facets,
+        StepSchema::Ap214,
     )
     .unwrap();
     let name = r"'Bob''s \\ \X2\00D8\X0\ \X2\65E5\X0\'";
@@ -333,6 +335,7 @@ fn colors_split_a_flat_face_and_places_make_an_assembly() {
     let one = write_step(
         &group("part", vec![part("slab", &slab, &[still])]),
         RoundFaces::Facets,
+        StepSchema::Ap214,
     )
     .unwrap();
     let r = Lines::of(&one);
@@ -352,6 +355,7 @@ fn colors_split_a_flat_face_and_places_make_an_assembly() {
     let twice = write_step(
         &group("pair", vec![part("slab", &slab, &[still, up])]),
         RoundFaces::Facets,
+        StepSchema::Ap214,
     )
     .unwrap();
     let r = Lines::of(&twice);
@@ -385,7 +389,7 @@ fn an_assembly_keeps_its_groups_and_leaves_out_empty_ones() {
             StepChild::Group(empty, Placement::STILL),
         ],
     );
-    let f = write_step(&machine, RoundFaces::Facets).unwrap();
+    let f = write_step(&machine, RoundFaces::Facets, StepSchema::Ap214).unwrap();
     let r = Lines::of(&f);
     // the machine has the arm, which has the peg and its own shape
     assert_eq!(f.bodies, 2);
@@ -404,7 +408,7 @@ fn parts_of_one_shape_are_in_the_file_once_with_a_name_each() {
         part("right", &peg, &[up]),
         part("other", &same, &[up.inverse()]),
     ];
-    let f = write_step(&group("pegs", parts), RoundFaces::Exact).unwrap();
+    let f = write_step(&group("pegs", parts), RoundFaces::Exact, StepSchema::Ap214).unwrap();
     let r = Lines::of(&f);
     // only what is borrowed from one place is known to be one shape
     assert_eq!(f.bodies, 2);
@@ -459,7 +463,12 @@ fn nothing_to_write_and_shapes_that_are_too_thin_are_refused() {
     assert!(words.ends_with("near (-2.5, 3, 8)"), "{words}");
     let shape = plate(1.0, 1.0, 1.0).painted();
     for children in [vec![], vec![part("nowhere", &shape, &[])]] {
-        let refused = write_step(&group("nothing", children), RoundFaces::Facets).err();
+        let refused = write_step(
+            &group("nothing", children),
+            RoundFaces::Facets,
+            StepSchema::Ap214,
+        )
+        .err();
         assert_eq!(refused, Some(StepWriteError::Empty));
     }
     let at = too_thin(&uneven(9.0, |_, _| 0.000_000_1));

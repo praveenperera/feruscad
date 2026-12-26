@@ -34,7 +34,7 @@ pub use picture::{MOST_PIXELS, PictureChannel, PictureError, PictureHeights, rea
 pub use step::{
     BodyNumber, CurvedFaces, FacetReason, MOST_EDGE_GAP, NoSuchBody, PatchExport, RoundFaces,
     StepBody, StepChild, StepFault, StepFile, StepForm, StepGroup, StepMissing, StepModel,
-    StepPart, StepShape, StepWriteError, read_step, write_step,
+    StepPart, StepSchema, StepShape, StepWriteError, read_step, write_step,
 };
 pub use stl::{read_stl, read_stl_facets, write_stl_text};
 pub use svg::{Svg, SvgScale, SvgShape, read_svg, read_svg_path};

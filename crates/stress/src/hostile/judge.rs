@@ -1,7 +1,9 @@
 //! What a run of Booleans has to give, from nothing but the solids that went in
 
 use feruscad_check::{Fault, Limits, read_bytes};
-use feruscad_files::{PartName, RoundFaces, StepChild, StepGroup, StepPart, write_step};
+use feruscad_files::{
+    PartName, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step,
+};
 use feruscad_kernel::{
     FileError, FileMesh, Mesh, Placement, ShapeErrorKind, Solid, Triangle, V3, point_in_file,
 };
@@ -473,7 +475,7 @@ fn has_step(s: &Solid) -> bool {
         name: PartName::default(),
         children: vec![StepChild::Part(part)],
     };
-    write_step(&group, RoundFaces::default()).is_ok()
+    write_step(&group, RoundFaces::default(), StepSchema::Ap214).is_ok()
 }
 
 /// A place close to a corner, an edge or a triangle of a solid

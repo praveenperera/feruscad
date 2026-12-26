@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use feruscad::{
     Budget, Design, Exceptions, Export, Fault, FaultCode, FilesIn, LayoutPolicy, Look, LookError,
-    Looked, Name, ReadyExport, Refused, Report, Verified, WrittenStep,
+    Looked, Name, ReadyExport, Refused, Report, StepSchema, Verified, WrittenStep,
 };
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::nearest::nearest;
@@ -305,11 +305,18 @@ pub enum Scope {
     Viewer,
 }
 
+/// A STEP file that a caller wants
+#[derive(Clone, Copy)]
+pub struct StepWanted<'a> {
+    pub path: &'a Path,
+    pub schema: StepSchema,
+}
+
 /// What a caller wants
 pub struct Wanted<'a> {
     pub scope: Scope,
     /// The STEP file to write
-    pub step: Option<&'a Path>,
+    pub step: Option<StepWanted<'a>>,
 }
 
 /// All files of an export, which their folder takes. Nothing is written yet
@@ -324,9 +331,9 @@ pub struct ReadyFiles {
 impl ReadyFiles {
     fn of(verified: &Verified, folder: &Path, wanted: &Wanted<'_>) -> Result<Self, Fault> {
         let step = match wanted.step {
-            Some(path) => Some(StepWritten {
+            Some(StepWanted { path, schema }) => Some(StepWritten {
                 path: path.into(),
-                contents: verified.step_assembly()?.write()?,
+                contents: verified.step_assembly()?.write_as(schema)?,
             }),
             None => None,
         };
@@ -1057,7 +1064,8 @@ pub fn export_of(
     layout: LayoutPolicy,
 ) -> Result<Answer, Answer> {
     let json = args.model.json;
-    if args.step.is_some() {
+    let step = args.step.wanted();
+    if step.is_some() {
         session.only_one("--step", json)?;
     }
     if args.certificate.is_some() {
@@ -1072,7 +1080,7 @@ pub fn export_of(
         } else {
             Scope::Export(layout)
         },
-        step: args.step.as_deref(),
+        step,
     };
     let (all, end) = session.export_with_certificate(&wanted, args.certificate.as_deref());
     Ok(session.answer(session.results(all), Command::Export, json, end))

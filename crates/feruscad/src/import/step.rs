@@ -1,5 +1,6 @@
 //! Parts for CAD programs, as STEP files
 
+pub use feruscad_files::StepSchema;
 use feruscad_files::{
     self as files, PartName, RoundFaces, StepChild, StepForm, StepGroup, StepPart, StepWriteError,
 };
@@ -49,6 +50,11 @@ impl WrittenStep {
         self.0.into_text()
     }
 
+    /// The application protocol of the file
+    pub fn schema(&self) -> StepSchema {
+        self.0.schema
+    }
+
     /// How many bodies there are. A part with several places counts once
     pub fn body_count(&self) -> usize {
         self.0.bodies
@@ -81,8 +87,7 @@ impl WrittenStep {
         Length::mm(self.0.off)
     }
 
-    /// Whether any flat-only part lists only the corners of each face, which files above 45 MB do.
-    /// Not every CAD program reads that
+    /// Whether any part lists only the corners of each face. Not every CAD program reads that
     pub fn is_short(&self) -> bool {
         self.0.form != StepForm::Edges
     }
@@ -119,6 +124,8 @@ fn refused(name: &PartName, e: StepWriteError) -> Fault {
         StepWriteError::Empty => {
             fault(FaultCode::File, &e.to_string()).hint("add at least one part")
         }
+        StepWriteError::TooLarge { .. } => fault(FaultCode::FileTooLarge, &e.to_string())
+            .hint("use fewer facets or write the parts to separate files"),
         // the fault says the place itself
         StepWriteError::TooThin(place) => fault(
             FaultCode::BadMesh,
@@ -172,13 +179,21 @@ impl StepAssembly {
         Ok(self)
     }
 
-    /// The file in millimeters
+    /// The file in millimeters, as AP214. [`write_as`](Self::write_as) takes another schema
     ///
     /// Every separate body is a solid of its own in it, and hollows stay hollow. Fails without any
     /// part, and with the place where a wall, a slit or an edge is thinner than 0.0000003 mm, as
     /// CAD programs take its two sides for one
     pub fn write(&self) -> Result<WrittenStep> {
-        let written = files::write_step(&self.group(), RoundFaces::Exact);
+        self.write_as(StepSchema::default())
+    }
+
+    /// The same file in a schema of your choice, such as AP242 for a program that asks for it
+    ///
+    /// AP242 keeps full edges for hollow parts and fails with `file_too_large` if a file with
+    /// hollows still exceeds 45 MB after the other parts compact
+    pub fn write_as(&self, schema: StepSchema) -> Result<WrittenStep> {
+        let written = files::write_step(&self.group(), RoundFaces::Exact, schema);
         written.map(WrittenStep).map_err(|e| refused(&self.name, e))
     }
 
@@ -202,7 +217,8 @@ impl StepAssembly {
     }
 }
 
-/// One solid as a STEP file in millimeters. [`StepAssembly`] takes several, or copies
+/// One solid as a STEP file in millimeters. [`StepAssembly`] takes several, copies, or another
+/// schema than AP214
 pub fn write_step(name: &str, part: impl Into<Painted>) -> Result<WrittenStep> {
     StepAssembly::new(name)?.with(name, part)?.write()
 }
