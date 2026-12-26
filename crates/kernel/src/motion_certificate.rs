@@ -13,7 +13,7 @@ use interval::I;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Track {
     /// No motion.
-    Still,
+    Still {},
     /// Translation along the given vector, in mm per unit of the drive.
     Slide {
         /// Direction vector as stored by the model.
@@ -293,7 +293,7 @@ fn prepare(claim: &Claim) -> Option<Vec<Prepared<'_>>> {
                 angular_speed: I::ZERO,
             };
             match part.track {
-                Track::Still => {}
+                Track::Still {} => {}
                 Track::Slide {
                     direction: d,
                     ratio,
@@ -340,7 +340,7 @@ enum Pose {
 impl Prepared<'_> {
     fn pose(&self, at: f64) -> Pose {
         match self.part.track {
-            Track::Still => Pose::Still,
+            Track::Still {} => Pose::Still,
             Track::Slide { .. } => Pose::Slide(scale(self.velocity, I::of(at))),
             Track::Turn { through, ratio, .. } => {
                 let degrees = I::of(at) * I::of(ratio);

@@ -10,11 +10,21 @@ feruscad-check first.stl second.stl 0.05     # are both surfaces within 0.05 mm 
 feruscad-check over first.stl second.stl     # the same, after a turn and a move that lay one over the other
 feruscad-check parts folder                  # the parts of a kit, and whether they overlap
 feruscad-check certificate folder own.json   # does a certificate prove the gaps between the parts of a kit
+feruscad-check motion proof.json             # replay a clearance path or a contact at one pose
 feruscad-check facts part.stl facts.txt      # does a part have what a list of facts says
 ```
 
 The exit status is 0 when all is well, 1 when something is wrong or could not be told, and 2 for a wrong command line or when
 no fact was measured. A reader that leaves early, such as `head`, does not change it.
+
+`feruscad certify-motion request.json > proof.json` produces a standalone proof.
+`feruscad-check motion proof.json` checks the embedded geometry, including whole convex hulls,
+prism covers of closed meshes and chained slides and turns. A stationary contact proof checks
+nonpenetration and a maximum gap at one pose, including a tip resting on a level face.
+Both commands limit a standalone proof to 16 MiB. The checker reports unreadable files and invalid
+JSON separately from rejected proofs. All three give exit status 1.
+See [motion certificates](https://github.com/praveenperera/feruscad/blob/master/docs/motion-certificates.md)
+for examples and limits.
 
 [FACTS.md](https://github.com/praveenperera/feruscad/blob/master/crates/check/FACTS.md) describes the lines of a list, and `feruscad-check facts --kinds` prints them all.
 [docs/certificates.md](https://github.com/praveenperera/feruscad/blob/master/docs/certificates.md) says what a certificate proves and how that is looked at.

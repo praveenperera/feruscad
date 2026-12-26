@@ -20,6 +20,13 @@ pub enum Command {
     /// Check a model, build it, and look at everything that it has to hold
     #[command(group(clap::ArgGroup::new("range_mode").args(["ends", "all_sizes"])))]
     Check(CheckArgs),
+    /// Certify a JSON clearance path or stationary contact and print its proof as JSON
+    CertifyMotion {
+        file: PathBuf,
+        /// Print JSON (already the default for this command)
+        #[arg(long)]
+        json: bool,
+    },
     /// Run the tests declared beside a model
     Test(TestArgs),
     /// The same, and write files for a slicer if all of it holds
@@ -94,7 +101,7 @@ impl Command {
             Self::Optimize(own) => vec![own.file.clone()],
             Self::List(own) => vec![own.file.clone()],
             Self::Fmt { files, .. } => files.clone(),
-            Self::Listing { file, .. } => vec![file.clone()],
+            Self::CertifyMotion { file, .. } | Self::Listing { file, .. } => vec![file.clone()],
             Self::Measure(own) => own.files.clone(),
             Self::New(_)
             | Self::Init(_)
@@ -109,6 +116,7 @@ impl Command {
 
     pub fn is_json(&self) -> bool {
         match self {
+            Self::CertifyMotion { .. } => true,
             Self::Check(own) => own.model.json,
             Self::Test(own) => own.json,
             Self::Export(own) => own.model.json,

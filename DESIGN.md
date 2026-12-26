@@ -234,13 +234,19 @@ Inputs (declared sizes with ranges) + Printer
 
 ## Continuous motion certificates
 
-The opt-in motion certificate is a claim about the convex hulls of placed facet vertices over a
-closed drive range. The kernel's checker recomputes each plane's midpoint separation and
-conservative projected loss. Translation uses relative velocity, and rotation uses a checked
-radius and arc length. Every pair must cover the full range. Finding planes and diagnosing
-failed searches can use the usual kernel geometry queries, while the checker uses only the
-claim, the bound witnesses and outward-rounded arithmetic. See the
-[motion certificate coverage](docs/motion-certificates.md).
+The SDK asks the kernel for single-hull candidates. It can also search for planes between
+full-depth convex prisms and chain slides and turns. `feruscad-check` replays all three
+forms from the embedded geometry, with no dependency on the engine. It checks nonzero
+facet area, balanced directed edges, triangle coverage and the entire product of sub-hulls.
+Each plane must cover its span after accounting
+for projected relative translation and the arc lengths of rotating vertices. The checker
+carries the interval enclosure of each endpoint into the next segment in world coordinates.
+
+Stationary contact has a separate witness. A supporting coordinate plane excludes penetration.
+Two interval-enclosed barycentric points can bound a positive gap from above. For zero or
+positive gaps, the checker can also use exact projections of two parallel facets or a vertex
+and a level facet, then compare the axial distance exactly. None of these proofs establishes
+mesh provenance or manufacturing tolerances. See [motion certificates](docs/motion-certificates.md).
 
 ## The language
 

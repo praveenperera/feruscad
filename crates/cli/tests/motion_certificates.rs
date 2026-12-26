@@ -4,6 +4,7 @@
 mod folder;
 
 use feruscad::motion_certificate::{Certificate, verify};
+use feruscad_check::MAX_TEXT_BYTES;
 use folder::{Folder, assert_has};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -67,4 +68,176 @@ fn clearance_certification_is_opt_in_and_refuses_an_unproven_gap() {
         &output,
         &["motion not_clear", "motion clearance was not certified"],
     );
+}
+
+#[test]
+fn a_pin_slides_inside_a_slot() {
+    let model = r#"
+fn build() -> Result<Design> {
+    let stock = box(width: 12mm, depth: 12mm, height: 4mm, center: (0mm, 0mm, 2mm))?
+    let slot = box(width: 6mm, depth: 12mm, height: 8mm, center: (0mm, 2mm, 2mm))?
+    let guide = part("guide", stock.cut(slot)?)?
+    let pin = part("pin", regular(sides: 64, across: 2 * 1.5mm * cos(180deg / 64))?.extrude(2mm)?.moved((0mm, 0mm, 1mm))?, least_contact: 7mm2)?
+    let motion = slide_clearance(moving: pin, still: guide, along: Y, from: 0mm, to: 3mm, gap: 1mm)?
+    design(parts: [pin, guide], requirements: [motion])
+}
+"#;
+    let folder = Folder::new("slot-motion", &[("slot.fcad", model)]);
+    let (exit, data) = folder.told(&["check", "slot.fcad", "--certify-motion", "--json"]);
+    assert_eq!(exit, 0, "{data}");
+    let out: Output<'_> = serde_json::from_str(&data).unwrap();
+    let c: Certificate =
+        serde_json::from_str(out.motion_certificates[0].certificate.get()).unwrap();
+    assert!(verify(&c));
+    let mut broken = c.clone();
+    let pin = c.claim.parts.iter().find(|p| p.name == "pin").unwrap();
+    assert_eq!(pin.vertices.len(), 128);
+    assert!(pin.partition.is_none());
+    assert_eq!(c.pairs.len(), 28);
+    let cover = broken
+        .claim
+        .parts
+        .iter_mut()
+        .find(|p| p.name == "guide")
+        .unwrap()
+        .partition
+        .as_mut()
+        .unwrap();
+    assert!(cover.hulls.len() > 1);
+    cover.hulls[0][0] = cover.hulls[1][0];
+    assert!(!verify(&broken));
+    let mut missing = c.clone();
+    missing
+        .claim
+        .parts
+        .iter_mut()
+        .find(|p| p.name == "guide")
+        .unwrap()
+        .partition
+        .as_mut()
+        .unwrap()
+        .hulls
+        .pop();
+    assert!(!verify(&missing));
+    let mut missing = c;
+    missing.pairs.pop();
+    assert!(!verify(&missing));
+}
+
+#[test]
+fn the_second_leg_starts_at_the_first_legs_end() {
+    let json = r#"{
+        "range":[0,1],"gap":0.1,
+        "parts":[{"name":"pin","vertices":[[0,0,0],[1,1,1]],"track":{"kind":"still"}},
+                 {"name":"stop","vertices":[[4,0,4],[5,1,5]],"track":{"kind":"still"}}],
+        "segments":[{"range":[0,0.4],"tracks":[{"kind":"slide","direction":[1,0,0],"ratio":4},{"kind":"still"}]},
+                    {"range":[0.4,1],"tracks":[{"kind":"slide","direction":[0,0,1],"ratio":2},{"kind":"still"}]}]
+    }"#;
+    let collision = json.replace("\"ratio\":2", "\"ratio\":8");
+    let folder = Folder::new(
+        "path-motion",
+        &[("path.json", json), ("blocked.json", &collision)],
+    );
+    let (exit, data) = folder.told(&["certify-motion", "path.json"]);
+    assert_eq!(exit, 0, "{data}");
+    let mut c: Certificate = serde_json::from_str(&data).unwrap();
+    assert!(verify(&c));
+    c.claim.segments[1].range[0] = 0.41;
+    assert!(!verify(&c));
+    c.claim.segments[1].range[0] = 0.4;
+    c.claim.segments.pop();
+    assert!(!verify(&c));
+    let mut c: Certificate = serde_json::from_str(&data).unwrap();
+    c.claim = serde_json::from_str(&collision).unwrap();
+    assert!(!verify(&c));
+    assert_eq!(folder.told(&["certify-motion", "blocked.json"]).0, 1);
+}
+
+#[test]
+fn contact_replays_against_both_triangles() {
+    use feruscad_check::motion_certificate::{Contact, ContactWitness, Witness, verify_contact};
+    fn points(c: &mut Contact) -> &mut [Witness; 2] {
+        let ContactWitness::Points(points) = &mut c.witnesses else {
+            panic!("expected points")
+        };
+        points
+    }
+    let json = r#"{"surfaces":[[[[0,0,0],[4,0,0],[0,4,0]]],[[[1,1,0.125],[2,1,0.125],[1,2,0.125]]]],"target_gap":0.13}"#;
+    let folder = Folder::new("contact-motion", &[("rest.json", json)]);
+    let (exit, data) = folder.told(&["certify-motion", "rest.json"]);
+    assert_eq!(exit, 0, "{data}");
+    let c: Contact = serde_json::from_str(&data).unwrap();
+    assert!(verify_contact(&c));
+    let changes: [fn(&mut Contact); 4] = [
+        |c| points(c)[0].triangle = 1,
+        |c| points(c)[1].point[0] += 0.1,
+        |c| points(c)[0].weights = [-1., 1., 1.],
+        |c| c.target_gap = 0.12,
+    ];
+    for change in changes {
+        let mut forged = c.clone();
+        change(&mut forged);
+        assert!(!verify_contact(&forged));
+    }
+}
+
+#[test]
+fn standalone_file_errors_exit_two() {
+    let folder = Folder::new("motion-read", &[]);
+    for path in ["missing.json", "."] {
+        assert_eq!(folder.told(&["certify-motion", path]).0, 2);
+    }
+}
+
+#[test]
+fn standalone_accepts_json_output() {
+    let json =
+        r#"{"surfaces":[[[[0,0,0],[4,0,0],[0,4,0]]],[[[1,1,0],[2,1,0],[1,2,0]]]],"target_gap":0}"#;
+    let folder = Folder::new("motion-json", &[("contact.json", json)]);
+    let (exit, data) = folder.told(&["certify-motion", "contact.json", "--json"]);
+    assert_eq!(exit, 0, "{data}");
+    assert!(feruscad_check::motion_certificate::verify_contact(
+        &serde_json::from_str(&data).unwrap()
+    ));
+}
+
+#[test]
+fn malformed_contact_reports_the_contact_field() {
+    let folder = Folder::new(
+        "motion-malformed",
+        &[("bad.json", r#"{"surfaces":[[],[]]}"#)],
+    );
+    let (exit, data) = folder.told(&["certify-motion", "bad.json"]);
+    assert_eq!(exit, 1);
+    assert_has(&data, &["contact", "target_gap"]);
+}
+
+#[test]
+fn standalone_refuses_a_proof_one_byte_over_the_checker_limit() {
+    let folder = Folder::new("motion-size", &[]);
+    let request = r#"{"range":[0,1],"gap":1,"parts":[
+        {"name":"a","vertices":[[0,0,0]],"track":{"kind":"still"}},
+        {"name":"b","vertices":[[0,0,2]],"track":{"kind":"still"}}]}"#;
+    let run = |extra: usize| {
+        let data = request.replace("\"a\"", &format!("\"a{}\"", "x".repeat(extra)));
+        std::fs::write(folder.0.join("claim.json"), data).unwrap();
+        folder.told(&["certify-motion", "claim.json"])
+    };
+    let (exit, small) = run(0);
+    assert_eq!(exit, 0, "{small}");
+    let room = MAX_TEXT_BYTES - small.len();
+    let (exit, proof) = run(room);
+    assert_eq!(exit, 0);
+    assert_eq!(proof.len(), MAX_TEXT_BYTES);
+    let (exit, error) = run(room + 1);
+    assert_eq!(exit, 1);
+    let error: serde_json::Value = serde_json::from_str(&error).unwrap();
+    assert_eq!(error["status"], "unsupported");
+    assert!(
+        error["reason"]
+            .as_str()
+            .unwrap()
+            .contains(&MAX_TEXT_BYTES.to_string())
+    );
+    assert!(error.get("claim").is_none());
 }

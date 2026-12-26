@@ -369,4 +369,4 @@ struct ToleranceGuide;
 struct SketchesGuide;
 
 /// Data and independent checker for continuous motion clearance certificates
-pub use feruscad_kernel::motion_certificate;
+pub mod motion_certificate;

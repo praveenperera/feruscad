@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use feruscad::MotionCertification;
 use feruscad::motion_certificate::{Certificate, NotClear, Outcome, Track};
+use feruscad_check::MAX_TEXT_BYTES;
 use feruscad_kernel::Limit;
 use feruscad_lang::json::Json;
 
@@ -109,7 +110,7 @@ fn numbers(array: impl IntoIterator<Item = f64>) -> Json {
 
 fn track_json(track: Track) -> Json {
     let fields = match track {
-        Track::Still => vec![("kind", "still".into())],
+        Track::Still {} => vec![("kind", "still".into())],
         Track::Slide { direction, ratio } => vec![
             ("kind", "slide".into()),
             ("direction", numbers(direction)),
@@ -131,14 +132,32 @@ fn track_json(track: Track) -> Json {
 
 fn certificate_json(c: &Certificate) -> Json {
     let parts = c.claim.parts.iter().map(|p| {
-        Json::Object(vec![
+        let mut fields = vec![
             ("name", p.name.as_str().into()),
             (
                 "vertices",
                 Json::List(p.vertices.iter().copied().map(numbers).collect()),
             ),
             ("track", track_json(p.track)),
-        ])
+        ];
+        if let Some(partition) = &p.partition {
+            let indices = |row: &[usize]| Json::List(row.iter().copied().map(Json::from).collect());
+            fields.push((
+                "partition",
+                Json::Object(vec![
+                    ("axis", partition.axis.into()),
+                    (
+                        "triangles",
+                        Json::List(partition.triangles.iter().map(|t| indices(t)).collect()),
+                    ),
+                    (
+                        "hulls",
+                        Json::List(partition.hulls.iter().map(|h| indices(h)).collect()),
+                    ),
+                ]),
+            ));
+        }
+        Json::Object(fields)
     });
     let pairs = c.pairs.iter().map(|pair| {
         let spans = pair.spans.iter().map(|s| {
@@ -158,17 +177,128 @@ fn certificate_json(c: &Certificate) -> Json {
             ("spans", Json::List(spans.collect())),
         ])
     });
+    let mut claim = vec![
+        ("range", numbers(c.claim.range)),
+        ("gap", Json::Number(c.claim.gap)),
+        ("parts", Json::List(parts.collect())),
+    ];
+    if !c.claim.segments.is_empty() {
+        claim.push((
+            "segments",
+            Json::List(
+                c.claim
+                    .segments
+                    .iter()
+                    .map(|s| {
+                        Json::Object(vec![
+                            ("range", numbers(s.range)),
+                            (
+                                "tracks",
+                                Json::List(s.tracks.iter().copied().map(track_json).collect()),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ));
+    }
     Json::Object(vec![
-        (
-            "claim",
-            Json::Object(vec![
-                ("range", numbers(c.claim.range)),
-                ("gap", Json::Number(c.claim.gap)),
-                ("parts", Json::List(parts.collect())),
-            ]),
-        ),
+        ("claim", Json::Object(claim)),
         ("pairs", Json::List(pairs.collect())),
     ])
+}
+
+pub(crate) fn standalone(path: &std::path::Path) -> crate::Answer {
+    use crate::{Answer, End};
+    use feruscad::motion_certificate::{
+        Options, Surface, certify, certify_contact, is_contact_json,
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Rest {
+        surfaces: [Surface; 2],
+        target_gap: f64,
+    }
+
+    let failure = |end, status: &str, reason: String| Answer {
+        end,
+        text: format!("{}\n", serde_json::json!({"status":status,"reason":reason})),
+    };
+    let data = match crate::file::read(path) {
+        Ok(data) => data,
+        Err(e) => {
+            return failure(
+                End::Failed,
+                "failed",
+                format!("cannot read {}: {e}", path.display()),
+            );
+        }
+    };
+    let contact = match is_contact_json(&data) {
+        Ok(contact) => contact,
+        Err(e) => {
+            return failure(
+                End::Refused,
+                "unsupported",
+                format!("invalid request JSON: {e}"),
+            );
+        }
+    };
+    let text = if contact {
+        let rest = match serde_json::from_slice::<Rest>(&data) {
+            Ok(rest) => rest,
+            Err(e) => {
+                return failure(
+                    End::Refused,
+                    "unsupported",
+                    format!("invalid contact request: {e}"),
+                );
+            }
+        };
+        match certify_contact(rest.surfaces, rest.target_gap) {
+            Ok(c) => serde_json::to_string(&c),
+            Err(_) => {
+                return failure(
+                    End::Refused,
+                    "unsupported",
+                    "no verified supporting plane and contact point pair".into(),
+                );
+            }
+        }
+    } else {
+        let claim = match serde_json::from_slice(&data) {
+            Ok(c) => c,
+            Err(e) => {
+                return failure(
+                    End::Refused,
+                    "unsupported",
+                    format!("invalid clearance request: {e}"),
+                );
+            }
+        };
+        match certify(claim, Options::default()) {
+            Outcome::Holds(c) => serde_json::to_string(&c),
+            other => {
+                let (status, why) = description(&other);
+                return failure(End::Refused, status, why);
+            }
+        }
+    };
+    let mut text = text.expect("a verified finite certificate");
+    text.push('\n');
+    if text.len() > MAX_TEXT_BYTES {
+        return failure(
+            End::Refused,
+            "unsupported",
+            format!(
+                "motion certificate exceeds the feruscad-check limit of {MAX_TEXT_BYTES} bytes"
+            ),
+        );
+    }
+    Answer {
+        end: End::Done,
+        text,
+    }
 }
 
 #[cfg(test)]

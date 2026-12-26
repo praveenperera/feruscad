@@ -3,12 +3,12 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::motion_certificate::{Options, Outcome, Unsupported};
 use feruscad_kernel::{
     self as kernel, Direction as Way, MayTouch, MotionError, MotionReport, PartMove, PartTrack,
     ShapeErrorKind,
 };
 use feruscad_units::{Angle, Length, Volume};
-use kernel::motion_certificate::{Options, Outcome, Unsupported};
 
 use super::{Drive, Motion, rough};
 use crate::digest::{Digest, Digested, Digester};

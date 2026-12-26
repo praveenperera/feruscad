@@ -1847,11 +1847,26 @@ the name of a type it lists what makes it and what works on it.
 was built without the file says so and exits with 2. With `--json`, the text is in `notices`. The
 licences of the libraries in the program lie beside it in the archive of a release, in the files that `libraries` names.
 
-## Certify motion clearance
+## Certify motion clearance or contact
 
 Add `--certify-motion` to `feruscad check` to require independently checkable proofs of motion
 clearance. With `--json`, each certified entry in `motion_certificates` includes the proof.
-See [motion clearance certificates](https://github.com/praveenperera/feruscad/blob/master/docs/motion-certificates.md) for model syntax and coverage.
+The proof can use a whole convex hull for a pin and several prisms for a closed guide.
+
+Use a JSON request for a single drive, a chain of slides and turns, or a contact claim
+at one fixed pose. The following commands produce and replay one proof.
+
+```sh
+feruscad certify-motion request.json --json > proof.json
+feruscad-check motion proof.json
+```
+
+`certify-motion` always prints JSON. If the proof exceeds 16 MiB including the final
+newline, the command prints an error instead. It exits with 1 for a refused request
+or an oversized proof and 2 if it cannot read the file.
+The checker reads the geometry in the proof. It exits with 0 on
+acceptance, 1 for an unreadable, malformed or rejected proof and 2 for incorrect usage.
+See [motion certificates](https://github.com/praveenperera/feruscad/blob/master/docs/motion-certificates.md) for the request formats and limits.
 
 
 <!-- source: feruscad --help -->
@@ -1864,25 +1879,26 @@ Checked models for a 3D printer, from text files that end in .fcad
 Usage: feruscad <COMMAND>
 
 Commands:
-  check      Check a model, build it, and look at everything that it has to hold
-  test       Run the tests declared beside a model
-  export     The same, and write files for a slicer if all of it holds
-  ready      Do everything before a print: all checks, the ends of the ranges, and OrcaSlicer without a network. Only then write the files
-  look       Draw a picture of a model, from any side, cut open or with its parts apart. It looks at nothing that `check` does
-  optimize   Search declared input ranges for the best design found that passes verification
-  list       Say what a model takes: each size with its default, its range and what it is for
-  fmt        Format models in place
-  explain    Say what a code in an error means, with an example. Without a code, list all of them
-  listing    Say what is in a STEP file, such as one of a motor: bodies with their sizes, holes and shafts
-  measure    Measure the parts of an STL, 3MF, OBJ, GLB or STEP file: size, volume, thinnest wall and narrowest gap, and between two parts how far apart they are
-  guide      Look something up: a task in a few words, a call, an error, or a section of the guide. Without a topic, say what there is
-  init       Set a folder up for a printer: its profile, and a first model if there is none yet
-  demo       Write a clamp for a tube, check it, export it and open its viewer, to see what comes out
-  new        Start a model from a box with a lid
-  calibrate  Write the files of a plate that measures a printer. What it shows goes into printer.json
-  notices    Print the notices of others whose work is in this program, as their licences want
-  calls      List what a model can call: all of it, what works on a type such as Solid, or what has a word in it
-  help       Print this message or the help of the given subcommand(s)
+  check           Check a model, build it, and look at everything that it has to hold
+  certify-motion  Certify a JSON clearance path or stationary contact and print its proof as JSON
+  test            Run the tests declared beside a model
+  export          The same, and write files for a slicer if all of it holds
+  ready           Do everything before a print: all checks, the ends of the ranges, and OrcaSlicer without a network. Only then write the files
+  look            Draw a picture of a model, from any side, cut open or with its parts apart. It looks at nothing that `check` does
+  optimize        Search declared input ranges for the best design found that passes verification
+  list            Say what a model takes: each size with its default, its range and what it is for
+  fmt             Format models in place
+  explain         Say what a code in an error means, with an example. Without a code, list all of them
+  listing         Say what is in a STEP file, such as one of a motor: bodies with their sizes, holes and shafts
+  measure         Measure the parts of an STL, 3MF, OBJ, GLB or STEP file: size, volume, thinnest wall and narrowest gap, and between two parts how far apart they are
+  guide           Look something up: a task in a few words, a call, an error, or a section of the guide. Without a topic, say what there is
+  init            Set a folder up for a printer: its profile, and a first model if there is none yet
+  demo            Write a clamp for a tube, check it, export it and open its viewer, to see what comes out
+  new             Start a model from a box with a lid
+  calibrate       Write the files of a plate that measures a printer. What it shows goes into printer.json
+  notices         Print the notices of others whose work is in this program, as their licences want
+  calls           List what a model can call: all of it, what works on a type such as Solid, or what has a word in it
+  help            Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help     Print help
@@ -1916,6 +1932,21 @@ Options:
       --builds <N>          Most builds at the ends (default 40) or across all sizes (default 256)
       --certificate <FILE>  Also write a certificate into this JSON file: proofs for the gaps, the contacts and that no parts overlap, which `feruscad-check certificate` proves again from the files of an export. It replaces a file that is there
   -h, --help                Print help
+```
+
+## feruscad certify-motion
+
+```text
+Certify a JSON clearance path or stationary contact and print its proof as JSON
+
+Usage: feruscad certify-motion [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>
+
+Options:
+      --json  Print JSON (already the default for this command)
+  -h, --help  Print help
 ```
 
 ## feruscad test

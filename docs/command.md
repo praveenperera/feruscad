@@ -425,8 +425,23 @@ the name of a type it lists what makes it and what works on it.
 was built without the file says so and exits with 2. With `--json`, the text is in `notices`. The
 licences of the libraries in the program lie beside it in the archive of a release, in the files that `libraries` names.
 
-## Certify motion clearance
+## Certify motion clearance or contact
 
 Add `--certify-motion` to `feruscad check` to require independently checkable proofs of motion
 clearance. With `--json`, each certified entry in `motion_certificates` includes the proof.
-See [motion clearance certificates](motion-certificates.md) for model syntax and coverage.
+The proof can use a whole convex hull for a pin and several prisms for a closed guide.
+
+Use a JSON request for a single drive, a chain of slides and turns, or a contact claim
+at one fixed pose. The following commands produce and replay one proof.
+
+```sh
+feruscad certify-motion request.json --json > proof.json
+feruscad-check motion proof.json
+```
+
+`certify-motion` always prints JSON. If the proof exceeds 16 MiB including the final
+newline, the command prints an error instead. It exits with 1 for a refused request
+or an oversized proof and 2 if it cannot read the file.
+The checker reads the geometry in the proof. It exits with 0 on
+acceptance, 1 for an unreadable, malformed or rejected proof and 2 for incorrect usage.
+See [motion certificates](motion-certificates.md) for the request formats and limits.

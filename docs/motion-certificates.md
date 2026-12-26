@@ -1,4 +1,4 @@
-# Motion clearance certificates
+# Motion clearance and contact certificates
 
 `feruscad check model.fcad --certify-motion` asks for a certificate for each motion clearance
 requirement. The command succeeds when the regular checks pass and every requested motion claim
@@ -21,26 +21,137 @@ accepted by `feruscad::motion_certificate::verify(&certificate)` proves the gap 
 claim. To read a CLI proof into `motion_certificate::Certificate`, deserialize the `certificate`
 field of a certified entry using `serde_json` with its `float_roundtrip` feature.
 
-## What the proof covers
+## Replay and scope
+
+Run `feruscad-check motion proof.json` on an individual certificate, including the
+`certificate` object from a model check. The checker reads up to 16 MiB and exits with
+status 0 on acceptance, 1 for an unreadable file, invalid JSON or a rejected proof, and
+2 for a usage error. Invalid input has a diagnostic. A failed proof prints `rejected`.
+The Rust entry points are
+`feruscad_check::motion_certificate::{verify, verify_contact}`. Both use the embedded
+geometry alone. Compare the meshes, names, tracks, ranges and gap with the intended model.
+The checker tests edge closure for partitioned parts. It does not establish manifold
+topology, freedom from self-intersections or identity with an exported file. A changed
+claim may have a valid proof of its own.
 
 | Request | Coverage |
 | --- | --- |
-| A stationary part, one linear slide or one fixed-axis turn per part | All positions in the closed drive range, in either traversal direction. Each unordered pair is checked, including stationary and co-moving pairs |
-| Positive clearance | The distance between the convex hulls of the listed facet vertices is at least the requested gap in mm |
-| Zero clearance | The convex hulls are strictly separated throughout |
-| Compound moves on one part, sampled paths or substituted bent shapes | Unsupported |
-| Contact permissions, joined parts, press fits between distinct parts, rest and climb | Unsupported |
-| Parts with interleaved convex hulls, including many pins in bores and nested bodies | The plane search can end without a proof even when the faceted bodies are clear |
-| Exact curved surfaces, deformation, physical tolerances or exported file identity | Outside the claim |
+| Single drive | A stationary part, fixed-direction slide or fixed-axis turn per part, in either traversal direction |
+| Interleaved parts | Closed, edge-balanced triangle partitions whose full-depth prisms can be separated |
+| Sequential path | Closed segments covering the unit interval, one drive per part on each segment |
+| Positive clearance | At least the requested distance in mm between every pair, including co-moving and stationary parts |
+| Zero clearance | Strict separation throughout |
+| Contact | Nonpenetration and an upper gap bound at one supplied pose |
+| Simultaneous moves on one part, sampled paths, bent shapes, contact permissions during motion, joins, press fits, rest and climb | Unsupported |
+| Exact curved surfaces, deformation and physical tolerances | Outside the claim |
 
-The claim is about the vertices of the placed, modeled facets before export rounding. A convex
-hull contains the whole faceted body, so a plane that separates the hulls also covers concave
-parts whenever a plane exists. Compare the claim's vertices, part list, tracks, range and gap
-with the intended model before relying on it. The verifier accepts a sound proof about the
-geometry it receives and does not identify which geometry a model was meant to use.
+## Covering a slot
+
+An ordinary part represents the convex hull of all its vertices. A part with a
+`partition` also lists `triangles` (triples of zero-based vertex indices), `hulls`
+(nonempty groups of triangle indices) and an extrusion `axis` (0, 1 or 2).
+Each facet must occur exactly once and every vertex must be used. Each triangle must
+have nonzero area. For every directed edge, its reverse must occur equally often.
+Endpoints match by exact coordinates, even across different vertex indices. Removing
+the two caps of a cube leaves all eight vertices in use but fails this closure check.
+
+The checker constructs each convex hull from the group's corners at both extremes
+of the **whole part** along
+that axis. Each triangle lies inside its prism. A ray from an interior point along the
+axis reaches a boundary triangle with the same projection, so its prism contains the
+interior point too. This prevents a false clearance for a body hidden inside a solid.
+
+For example, a U-shaped guide extruded along Z can leave a central channel open even
+when the guide's outer hull encloses the pin. After an inconclusive whole-hull search,
+the SDK keeps convex parts whole. It tries splitting one concave part at a time into
+single-triangle prisms, then all concave parts together. It tries Z, Y and X only if
+the pair count fits the interval budget. Use `partitioned` for an explicit
+cover. The checker consumes `pairs` in segment order, then lexicographic unordered part
+order, then nested hull order with the second hull varying fastest. Each combination
+requires a complete proof, even if two prisms coincide.
+
+## Chaining motion
+
+Use `feruscad::motion_certificate::certify(claim, options)` or supply the claim as JSON.
+
+```sh
+feruscad certify-motion path.json > proof.json
+feruscad-check motion proof.json
+```
+
+`certify-motion` writes a proof only if it fits the checker's 16 MiB limit,
+including the final newline. If the proof is larger, the command returns status 1
+and prints a JSON error with status `unsupported`. Check the exit status before
+you use the redirected output as a proof.
+
+This example slides a point along X, then turns it about Z. Replace the vertex lists
+with the full geometry of the parts for a solid clearance claim.
+
+```json
+{
+  "range": [0, 1], "gap": 1,
+  "parts": [
+    {"name":"tip", "vertices":[[1,0,0]], "track":{"kind":"still"}},
+    {"name":"post", "vertices":[[0,8,0]], "track":{"kind":"still"}}
+  ],
+  "segments": [
+    {"range":[0,0.4], "tracks":[
+      {"kind":"slide","direction":[1,0,0],"ratio":4}, {"kind":"still"}]},
+    {"range":[0.4,1], "tracks":[
+      {"kind":"turn","through":[0,0,0],"direction":[0,0,1],"ratio":90}, {"kind":"still"}]}
+  ]
+}
+```
+
+In a chain all base tracks are still. A stationary track takes only `{"kind":"still"}`.
+Segment boundaries meet exactly from 0 to 1.
+Local drive always runs from 0 to 1, so a ratio specifies the full signed travel
+in mm along the stored slide vector or in degrees around the normalized turn axis.
+Each increment acts in world space. The checker applies the previous endpoint
+transform to every vertex with outward rounding before preparing the next segment.
+There is no independent restart pose. An absent or empty segment list preserves the
+original single-drive format. Existing SDK moves driven simultaneously by one parameter
+keep their original semantics.
+
+## Contact at a fixed pose
+
+Run the same commands with a contact request or call `certify_contact([surface(&a),
+surface(&b)], target_gap)` on placed solids. Each surface lists its triangles directly.
+This small example uses two facets.
+
+```json
+{"surfaces":[[[[0,0,0],[4,0,0],[0,4,0]]],[[[1,1,0.125],[2,1,0.125],[1,2,0.125]]]],"target_gap":0.125}
+```
+
+The checker requires all corners of the two surfaces to lie on opposite closed sides
+of a coordinate plane. The proof's `witnesses` field gives one of three kinds of evidence.
+
+- For zero gap, two zero-based triangle indices select facets on that same plane.
+  The checker uses exact two-dimensional orientation tests to prove the facets overlap.
+  A shared point, a shared edge or two crossing edges suffice. Parallel facets can
+  also prove a positive gap if their projections overlap and the exact distance
+  between their planes is at most the target.
+- A vertex can rest on a level facet or lie above it. For example,
+  `{"triangles":[0,0],"corner":{"second":0}}` selects triangle 0 on each surface
+  and corner 0 of the second triangle. Use `first` for a corner of the first triangle.
+  The opposite triangle must have nonzero area and be perpendicular to the chosen
+  axis. The checker tests exactly that the vertex projects inside the triangle or
+  on its boundary and that the distance along the axis is at most the target.
+- For positive gaps, two point records can instead give a `triangle` index, three
+  barycentric `weights` in [0, 1] with exact sum one, and an approximate `point`.
+  The checker encloses each weighted point with outward rounding. The supplied
+  coordinates must lie in those intervals. Only the recomputed points determine
+  the upper bound on distance, which must be at most the target. If the interval
+  straddles the target, the checker compares squared distances exactly.
+
+The search considers vertex-to-triangle and edge-to-edge pairs for meshes with at
+most one million triangle pairs. Oblique support and sustained contact are outside
+this check. A pose supplied separately carries no proof that a path ends there.
 
 ## How a span is proved
 
+Before splitting a drive interval, the search tries wider gaps between the hulls at
+the midpoint if the first plane leaves too little room for motion.
 Each subinterval supplies a plane normal. At its midpoint the verifier projects every vertex
 of both moved hulls onto that normal. The lowest projection of the second hull minus the highest
 of the first gives a separation lower bound. The verifier then subtracts the largest possible
@@ -65,7 +176,7 @@ witnesses are rejected. The checker performs no geometry search.
 `Unsupported` identifies a track, claim or numeric input outside the subset. The checker accepts
 finite coordinates, drive endpoints, rates and nonnegative gaps bounded in magnitude by one
 million in their respective units. The default search examines at most 4,096 subintervals per
-motion across all pairs, and subdivides at most 24 times down any branch. A failed search returns
+search attempt across all pairs and segments, and subdivides at most 24 times down any branch. A failed search returns
 `NotClear`. It can report a drive value and a measured gap as a diagnostic when it finds a
 possible violation. That diagnostic is separate from the independently verified clearance
 proof. A time, work or precision limit also yields `NotClear`, so it never passes as certified.

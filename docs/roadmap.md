@@ -4,6 +4,10 @@ What the [language](language.md) may get after the first release. The order of f
 
 ## Available
 
+- **[Motion certificates](motion-certificates.md).** Replay slide and turn clearance, including
+  interleaved parts with convex prism covers. The SDK and JSON interface also support chained
+  segments and contact at a fixed pose.
+
 - **Bounded design optimization.** [`feruscad optimize`](command.md#optimize-a-design) searches explicit
   input ranges and print orientations with strict design verification, recorded uncertainty and
   explicit stopping reasons. The SDK accepts a slicer hook. CLI integration with user slicer
@@ -26,8 +30,8 @@ What the [language](language.md) may get after the first release. The order of f
 - **[Kinds of evidence](command.md#what-a-check-answers).** Reports name the kind of evidence for each answer, and the Rust SDK can require a proof or minimum evidence level.
 ## Later
 
-- **Motion verification over whole ranges.** [Continuous clearance certificates](motion-certificates.md) cover fixed-direction
-  slides and fixed-axis turns of faceted hulls. Extending coverage to interleaved hulls, compound tracks and contact claims remains open.
+- **Broader motion proofs.** Extend the language to describe sequential tracks and investigate
+  simultaneous compound drives, more general solid decompositions and sustained contact.
 - **Geometry proofs over input ranges.** [`check --all-sizes`](command.md#all-sizes-at-once) checks finite products, bounds supported
   scalar guards and samples continuous geometry. Extend proofs to dimensional requirements derived from the geometry itself
 - **Names of faces where a wall vanishes.** When a wall thinner than 0.00002 mm goes away between two flush faces, a triangle can cover both

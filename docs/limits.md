@@ -126,6 +126,9 @@ unsupported or uncertain requirement blocks feasibility.
 
 ## Continuous motion certificates
 
-`check --certify-motion` covers clearance between convex hulls of modeled facets for stationary
-parts, straight slides and fixed-axis turns. The [motion certificate guide](motion-certificates.md)
-lists unsupported claims, numeric limits and what happens when the search reaches its budget.
+`check --certify-motion` covers stationary parts, straight slides and fixed-axis turns.
+It can use a whole convex hull or a cover of full-depth prisms from a closed triangle mesh.
+The `certify-motion` command also accepts JSON requests for chained slides and turns or contact
+at one fixed pose with a separating coordinate plane. A contact proof covers only that pose.
+Use `feruscad-check motion` to replay a proof against its embedded geometry.
+The [motion certificate guide](motion-certificates.md) lists numeric and search limits.

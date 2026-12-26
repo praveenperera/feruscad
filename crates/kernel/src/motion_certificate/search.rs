@@ -30,7 +30,7 @@ impl Motion {
                 return Outside(Unsupported::Track);
             };
             let track = match moves.as_slice() {
-                [] => Track::Still,
+                [] => Track::Still {},
                 [PartMove::Slide { along, ratio }] => Track::Slide {
                     direction: coordinates(along.vector()),
                     ratio: *ratio,

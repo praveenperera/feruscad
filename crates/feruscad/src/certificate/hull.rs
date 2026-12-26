@@ -15,9 +15,9 @@ pub(super) const SPARE: f64 = 1e-9;
 
 /// A plane with room on both sides
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Slab {
+pub(crate) struct Slab {
     /// From the first cloud to the second one, 1 long
-    pub(super) normal: V3,
+    pub(crate) normal: V3,
     /// Where the first cloud ends along the normal, and where the second one begins
     pub(super) from: f64,
     pub(super) to: f64,
@@ -36,7 +36,8 @@ impl Slab {
         }
     }
 
-    pub(super) fn gap(&self) -> f64 {
+    /// Projected separation between the two clouds in mm
+    pub(crate) fn gap(&self) -> f64 {
         self.to - self.from
     }
 
@@ -56,7 +57,7 @@ struct Way {
 
 /// The direction along which two clouds are at least `want` apart, or none when their hulls are
 /// closer than that
-pub(super) fn slab(first: &[V3], second: &[V3], want: f64) -> Option<Slab> {
+pub(crate) fn slab(first: &[V3], second: &[V3], want: f64) -> Option<Slab> {
     let corner = |first: V3, second: V3| Way {
         way: first - second,
         first,
@@ -113,7 +114,7 @@ fn farthest(points: &[V3], way: V3) -> V3 {
 ///
 /// Each group of corners is asked for its nearest place, and only one between its corners counts. So
 /// flat and doubled corners are no special case
-pub(super) fn nearest(corners: &[V3]) -> Vec<f64> {
+pub(crate) fn nearest(corners: &[V3]) -> Vec<f64> {
     let mut best = (f64::INFINITY, vec![0.0; corners.len()]);
     for group in 1_u32..1 << corners.len() {
         let own: Vec<usize> = (0..corners.len())

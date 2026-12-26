@@ -8,9 +8,9 @@ use std::process::ExitCode;
 use std::{fmt, fs::File, io};
 
 use feruscad_check::{
-    Answer, BadFacts, CertificateError, Deviation, Fault, InsideOut, Limits, Mesh, Model,
-    NamedMesh, Point, ReadError, Report, SAME, TooFine, Unchecked, check_certificate, check_parts,
-    fixed, kinds, overlapping, read_file,
+    Answer, BadFacts, CertificateError, Deviation, Fault, InsideOut, Limits, MAX_TEXT_BYTES, Mesh,
+    Model, NamedMesh, Point, ReadError, Report, SAME, TooFine, Unchecked, check_certificate,
+    check_parts, fixed, kinds, overlapping, read_file,
 };
 use mimalloc::MiMalloc;
 
@@ -20,6 +20,7 @@ static ALLOCATOR: MiMalloc = MiMalloc;
 const USAGE: &str = "usage: feruscad-check FILE                               is it closed, without crossings, folds and walls of no thickness
        feruscad-check A B LIMIT_MM [SPACING_MM]         do two surfaces agree within a limit
        feruscad-check over A B [LIMIT_MM [SPACING_MM]]  the same, after a turn and a move that lay A over B
+       feruscad-check motion FILE.json                  replay one continuous clearance or stationary contact certificate
        feruscad-check parts FOLDER                      the same for a folder with parts.json, and do parts overlap
        feruscad-check certificate FOLDER FILE.json      does a certificate prove that the parts of a folder are clear of each other
        feruscad-check facts PART FACTS.txt              does a part have what a list of facts says
@@ -43,6 +44,7 @@ enum Command {
         limits: Agreement,
     },
     Parts(PathBuf),
+    Motion(PathBuf),
     Certificate {
         folder: PathBuf,
         file: PathBuf,
@@ -121,6 +123,7 @@ impl Command {
         let path = |i: usize| PathBuf::from(&args[i]);
         match args.len() {
             1 => Some(Self::File(path(0))),
+            2 if word(0) == Some("motion") => Some(Self::Motion(path(1))),
             2 if word(0) == Some("parts") => Some(Self::Parts(path(1))),
             3 if word(0) == Some("certificate") => Some(Self::Certificate {
                 folder: path(1),
@@ -163,9 +166,6 @@ anywhere on it. A line with ???? would take too long to prove, so nobody knows, 
 The exit status is 0 when all facts hold, 1 when one does not or cannot be told, and 2 when nothing
 was measured";
 
-/// The most bytes that a list of facts may have
-const MOST_TEXT: u64 = 16 << 20;
-
 /// Why there is no verdict about a file
 #[derive(Debug, thiserror::Error)]
 enum Failure {
@@ -179,6 +179,10 @@ enum Failure {
     Several { path: PathBuf, count: usize },
     #[error(transparent)]
     NotMeasured(#[from] NotMeasured),
+    #[error(transparent)]
+    Text(#[from] TextError),
+    #[error("invalid motion certificate JSON: {0}")]
+    MotionJson(#[from] serde_json::Error),
     #[error("the answer could not be written: {0}")]
     Write(io::Error),
 }
@@ -188,14 +192,20 @@ enum Failure {
 enum NotMeasured {
     #[error("check: {0}")]
     Part(#[from] ReadError),
-    #[error("check: cannot read {}", .0.display())]
-    Io(PathBuf),
-    #[error("check: {} has more than {MOST_TEXT} bytes, the most that is read", .0.display())]
-    TooLong(PathBuf),
-    #[error("check: {} is not a text file", .0.display())]
-    NotText(PathBuf),
+    #[error("check: {0}")]
+    Text(#[from] TextError),
     #[error("{0}\n\nnothing was measured")]
     Facts(#[from] BadFacts),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum TextError {
+    #[error("cannot read {}", .0.display())]
+    Io(PathBuf),
+    #[error("{} has more than {MAX_TEXT_BYTES} bytes, the most that is read", .0.display())]
+    TooLong(PathBuf),
+    #[error("{} is not a text file", .0.display())]
+    NotText(PathBuf),
 }
 
 /// The exit status for a wrong command line, and when nothing was measured
@@ -264,10 +274,7 @@ fn main() -> ExitCode {
 fn measure(part: &Path, list: &List) -> Result<Said, NotMeasured> {
     let text = match list {
         List::StandardInput => read_text(stdin().lock(), Path::new("-"))?,
-        List::File(path) => read_text(
-            File::open(path).map_err(|_| NotMeasured::Io(path.clone()))?,
-            path,
-        )?,
+        List::File(path) => read_text_file(path)?,
     };
     let judged = Model::load(part, &Limits::USUAL)?.measure(&text)?;
     Ok(Said {
@@ -276,15 +283,22 @@ fn measure(part: &Path, list: &List) -> Result<Said, NotMeasured> {
     })
 }
 
-fn read_text(from: impl io::Read, path: &Path) -> Result<String, NotMeasured> {
+fn read_text_file(path: &Path) -> Result<String, TextError> {
+    read_text(
+        File::open(path).map_err(|_| TextError::Io(path.to_owned()))?,
+        path,
+    )
+}
+
+fn read_text(from: impl io::Read, path: &Path) -> Result<String, TextError> {
     let mut bytes = Vec::new();
-    from.take(MOST_TEXT + 1)
+    from.take(MAX_TEXT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| NotMeasured::Io(path.to_owned()))?;
-    if bytes.len() as u64 > MOST_TEXT {
-        return Err(NotMeasured::TooLong(path.to_owned()));
+        .map_err(|_| TextError::Io(path.to_owned()))?;
+    if bytes.len() > MAX_TEXT_BYTES {
+        return Err(TextError::TooLong(path.to_owned()));
     }
-    String::from_utf8(bytes).map_err(|_| NotMeasured::NotText(path.to_owned()))
+    String::from_utf8(bytes).map_err(|_| TextError::NotText(path.to_owned()))
 }
 
 fn run(command: &Command) -> Result<Said, Failure> {
@@ -294,6 +308,17 @@ fn run(command: &Command) -> Result<Said, Failure> {
         Command::HelpOnFacts => return Ok(Said::well(format!("{FACTS_USAGE}\n"))),
         Command::Kinds => return Ok(Said::well(kinds())),
         Command::Facts { part, list } => return Ok(measure(part, list)?),
+        Command::Motion(path) => {
+            use feruscad_check::motion_certificate::{is_contact_json, verify, verify_contact};
+            let data = read_text_file(path)?;
+            let valid = if is_contact_json(data.as_bytes())? {
+                verify_contact(&serde_json::from_str(&data)?)
+            } else {
+                verify(&serde_json::from_str(&data)?)
+            };
+            text.push_str(if valid { "certified\n" } else { "rejected\n" });
+            valid
+        }
         Command::File(path) => judge(&mut text, &read_file(path, &Limits::USUAL)?),
         Command::Compare { a, b, limits } => {
             let (a, b) = (single(a)?, single(b)?);

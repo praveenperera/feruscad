@@ -12,6 +12,7 @@ mod double;
 mod facts;
 mod farthest;
 mod mesh;
+pub mod motion_certificate;
 mod overlap;
 mod overlay;
 mod parts;
@@ -48,3 +49,6 @@ pub use read::{
 };
 pub use report::{Answer, Fault, InsideOut, Pairs, Report, Sound, USUAL_WORK, Unchecked, Verdict};
 pub use text::fixed;
+
+/// Maximum file size in bytes for a motion certificate or facts list, including trailing whitespace
+pub const MAX_TEXT_BYTES: usize = 16 << 20;

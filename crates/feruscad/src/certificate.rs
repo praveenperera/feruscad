@@ -6,7 +6,7 @@
 //! becomes a [`Certificate`]
 
 mod format;
-mod hull;
+pub(crate) mod hull;
 mod search;
 mod shape;
 mod way_out;

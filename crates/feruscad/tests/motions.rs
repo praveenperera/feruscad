@@ -476,3 +476,235 @@ fn sampled_paths_are_outside_sdk_certification() {
         Outcome::Unsupported(Unsupported::Track)
     );
 }
+
+#[test]
+fn a_pin_inside_the_outer_hull_needs_the_slot_cover() {
+    use feruscad::motion_certificate::{
+        Claim, Options, Outcome, Track, certify, partitioned, verify,
+    };
+    let pin = block([2.; 3], Point3::ORIGIN);
+    let guide = block([12., 12., 4.], Point3::ORIGIN)
+        .cut(&block([6., 12., 8.], at(0., 2., 0.)))
+        .unwrap();
+    let track = Track::Slide {
+        direction: [0., 1., 0.],
+        ratio: 3.,
+    };
+    let mut claim = Claim {
+        range: [0., 1.],
+        gap: 1.,
+        segments: vec![],
+        parts: vec![
+            partitioned("pin", pin.kernel(), track, 2),
+            partitioned("guide", guide.kernel(), Track::Still {}, 2),
+        ],
+    };
+    claim.parts[0].partition = None;
+    let Outcome::Holds(mut c) = certify(claim.clone(), Options::default()) else {
+        panic!("slot should clear")
+    };
+    assert!(verify(&c));
+    c.pairs.pop();
+    assert!(!verify(&c));
+    claim.parts[1].partition = None;
+    assert!(matches!(
+        certify(claim, Options::default()),
+        Outcome::NotClear(_)
+    ));
+}
+
+#[test]
+fn a_turn_carries_the_slide_and_a_slide_carries_the_turn() {
+    use feruscad::motion_certificate::{
+        Claim, Options, Outcome, Part, Segment, Track, certify, verify,
+    };
+    let slide = Track::Slide {
+        direction: [1., 0., 0.],
+        ratio: 4.,
+    };
+    let turn = Track::Turn {
+        direction: [0., 0., 1.],
+        through: [0.; 3],
+        ratio: 90.,
+    };
+    let part = |name: &str, p| Part {
+        name: name.into(),
+        vertices: vec![p],
+        partition: None,
+        track: Track::Still {},
+    };
+    for [first, second] in [[slide, turn], [turn, slide]] {
+        let claim = Claim {
+            range: [0., 1.],
+            gap: 1.,
+            parts: vec![part("arm", [1., 0., 0.]), part("post", [0., 8., 0.])],
+            segments: vec![
+                Segment {
+                    range: [0., 0.25],
+                    tracks: vec![first, Track::Still {}],
+                },
+                Segment {
+                    range: [0.25, 1.],
+                    tracks: vec![second, Track::Still {}],
+                },
+            ],
+        };
+        let Outcome::Holds(mut c) = certify(claim, Options::default()) else {
+            panic!("expected clearance")
+        };
+        assert!(verify(&c));
+        if first == slide {
+            assert!(c.pairs[1].radii[0] >= 5.)
+        }
+        c.pairs[1].spans[0].range[0] = 0.1;
+        assert!(!verify(&c));
+    }
+}
+
+#[test]
+fn contact_at_rest_needs_a_support_and_a_close_pair() {
+    use feruscad::motion_certificate::{certify_contact, surface, verify_contact};
+    let cube = |x| surface(&block([2.; 3], at(x, 0., 0.)));
+    let mut contact = certify_contact([cube(0.), cube(2.)], 0.).unwrap();
+    assert!(verify_contact(&contact));
+    contact.witnesses = feruscad::motion_certificate::ContactWitness::Facets([usize::MAX, 0]);
+    assert!(!verify_contact(&contact));
+    assert!(certify_contact([cube(0.), cube(1.)], 2.).is_err());
+    assert!(certify_contact([cube(0.), cube(3.)], 0.99).is_err());
+}
+
+#[test]
+fn an_enclosed_pin_cannot_clear_a_cube_by_omitting_its_caps() {
+    use feruscad::motion_certificate::{
+        Claim, Options, Outcome, Track, Unsupported, certify, partitioned, verify,
+    };
+    let mut pin = partitioned(
+        "pin",
+        block([2.; 3], Point3::ORIGIN).kernel(),
+        Track::Slide {
+            direction: [0., 0., 1.],
+            ratio: 2.,
+        },
+        2,
+    );
+    pin.partition = None;
+    let cube = partitioned(
+        "cube",
+        block([20.; 3], Point3::ORIGIN).kernel(),
+        Track::Still {},
+        2,
+    );
+    let mut claim = Claim {
+        range: [0., 1.],
+        gap: 1.,
+        segments: vec![],
+        parts: vec![pin, cube],
+    };
+    assert!(matches!(
+        certify(claim.clone(), Options::default()),
+        Outcome::NotClear(_)
+    ));
+    let cube = &mut claim.parts[1];
+    let cover = cube.partition.as_mut().unwrap();
+    cover.triangles.retain(|t| {
+        let [a, b, c] = t.map(|v| cube.vertices[v][2]);
+        a != b || b != c
+    });
+    assert_eq!(cover.triangles.len(), 8);
+    cover.hulls.truncate(8);
+    let result = certify(claim, Options::default());
+    if let Outcome::Holds(c) = &result {
+        assert!(!verify(c), "accepted a pin inside the uncapped cube");
+    }
+    assert_eq!(result, Outcome::Unsupported(Unsupported::Input));
+}
+
+#[test]
+fn a_small_block_rests_on_a_large_plate() {
+    use feruscad::motion_certificate::{certify_contact, surface, verify_contact};
+    let plate = surface(&block([20., 20., 2.], at(0., 0., -1.)));
+    let top = surface(&block([2.; 3], at(0., 0., 1.)));
+    assert!(verify_contact(&certify_contact([plate, top], 0.).unwrap()));
+}
+
+#[test]
+fn a_decimal_block_has_a_bounded_gap() {
+    use feruscad::motion_certificate::{certify_contact, surface, verify_contact};
+    let plate = surface(&block([20.3, 20.9, 2.], at(0., 0., -1.)));
+    let mut top = surface(&block([2.3, 3.7, 2.], at(0., 0., 1.)));
+    for point in top.iter_mut().flatten() {
+        point[2] += 0.1;
+    }
+    for target in [0.1, 0.11] {
+        let c = certify_contact([plate.clone(), top.clone()], target).unwrap();
+        assert!(verify_contact(&c));
+    }
+}
+
+#[test]
+fn crossed_bars_can_rest_edge_to_edge() {
+    use feruscad::motion_certificate::{certify_contact, surface, verify_contact};
+    for gap in [0., 1.] {
+        let lower = surface(&block([20., 2., 2.], at(0., 0., -1.)));
+        let upper = surface(&block([2., 20., 2.], at(0., 0., 1. + gap)));
+        assert!(verify_contact(
+            &certify_contact([lower, upper], gap).unwrap()
+        ));
+    }
+}
+
+#[test]
+fn skew_edges_supply_the_closest_pair_at_a_positive_gap() {
+    use feruscad::motion_certificate::{ContactWitness, certify_contact, verify_contact};
+    let a = [[-4., 0., 0.], [4., 0., 0.], [0., -1., -2.]];
+    let b = [[0., -5., 0.09], [0., 5., 0.09], [1., 0., 2.]];
+    let mut c = certify_contact([vec![a], vec![b]], 0.1).unwrap();
+    assert!(matches!(c.witnesses, ContactWitness::Points(_)));
+    assert!(verify_contact(&c));
+    c.target_gap = 0.08;
+    assert!(!verify_contact(&c));
+}
+
+#[test]
+fn neither_track_reader_accepts_motion_on_a_stationary_part() {
+    let data = r#"{"kind":"still","direction":[1,0,0],"ratio":50}"#;
+    assert!(serde_json::from_str::<feruscad_kernel::motion_certificate::Track>(data).is_err());
+    assert!(serde_json::from_str::<feruscad::motion_certificate::Track>(data).is_err());
+}
+
+#[test]
+fn a_wider_midpoint_plane_can_cover_the_slide() {
+    use feruscad::motion_certificate::{Claim, Options, Outcome, certify, verify};
+    let mut claim: Claim = serde_json::from_str(
+        r#"{
+        "range":[0,1],"gap":0,
+        "parts":[{"name":"a","vertices":[[4,4,3],[1,0,1],[1,4,3],[3,3,2]],
+                  "track":{"kind":"slide","direction":[1,0,0],"ratio":8}},
+                 {"name":"b","vertices":[[2,5,2],[0,5,2],[0,4,1],[-1,6,2]],
+                  "track":{"kind":"still"}}]
+    }"#,
+    )
+    .unwrap();
+    for gap in [0.5, 0.] {
+        claim.gap = gap;
+        let Outcome::Holds(proof) = certify(claim.clone(), Options::default()) else {
+            panic!("the slide should clear a gap of {gap}");
+        };
+        assert_eq!(proof.claim, claim);
+        assert!(verify(&proof));
+    }
+}
+
+#[test]
+fn a_tip_above_a_plate_can_meet_the_exact_gap() {
+    use feruscad::motion_certificate::{certify_contact, verify_contact};
+    let plate = [[0., 0., 0.], [10., 0., 0.], [0., 10., 0.]];
+    for gap in [0.1, 0.] {
+        let tip = [[1.3, 2.1, gap], [2.3, 2.1, 2.], [1.3, 3.1, 3.]];
+        for surfaces in [[vec![plate], vec![tip]], [vec![tip], vec![plate]]] {
+            let proof = certify_contact(surfaces, gap).unwrap();
+            assert_eq!(proof.target_gap, gap);
+            assert!(verify_contact(&proof));
+        }
+    }
+}
