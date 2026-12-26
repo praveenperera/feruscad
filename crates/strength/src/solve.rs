@@ -7,8 +7,8 @@ use feruscad_units::Length;
 
 use crate::answer::{Answer, Numbers, Weakest, Weakness};
 use crate::bend::{
-    Asks, Bent, Effort, Elastic, HOLLOW, Mistakes, Patch, Rises, Setup, Shell, ShellBudget, Skin,
-    Surface, Trouble, Turn, bend, thinnest,
+    Asks, Bent, Effort, Elastic, HOLLOW, Mistakes, Patch, Rises, Setup, Shell, ShellBudget,
+    ShellSamples, Skin, Surface, Trouble, Turn, bend, thinnest,
 };
 use crate::decide::{Coverage, Finding, Findings, LimitRange, Range, Safety, Standing};
 use crate::gap::{Beyond, Gap, Need};
@@ -113,14 +113,12 @@ impl Known<'_> {
             Some(_) => Finding::NoRange,
             None => Finding::NoLimit,
         };
-        // under a prescribed opening both ratios are independent of the modulus. Under
-        // force even a small turn or loss of stability can grow as the plastic softens
-        let depends_on_stiffness = matches!(q.ask(), Ask::Carries(_))
-            && bent.is_some_and(|b| b.turns.high() > 0.0 || b.stays_at.high() > 0.0);
+        // every force needs a bound on later turning and buckling, even on a short block
+        // a prescribed opening fixes the movement regardless of the modulus
+        let depends_on_stiffness =
+            matches!(q.ask(), Ask::Carries(_)) && (q.most_move().is_some() || bent.is_some());
         let missing_stiffness = match q.service().lasts {
-            lasts @ Lasts::For(_) if q.most_move().is_some() || depends_on_stiffness => {
-                Some(Need::StiffnessAfter(lasts))
-            }
+            lasts @ Lasts::For(_) if depends_on_stiffness => Some(Need::StiffnessAfter(lasts)),
             _ => None,
         };
         let mut out = Judged {
@@ -158,9 +156,19 @@ impl Known<'_> {
             Ask::Carries(_) => safety,
             Ask::Opens { .. } => 1.0,
         };
-        out.far = times(bent.moves, scale.soft);
-        let turned = bent.turns.high() * scale.soft.high() * more;
         let aside = bent.stays_at.high() * scale.soft.high() * more;
+        // compression increases bending. Movement is judged at the working load,
+        // stress and rotation at the safety load
+        let amplification = |ratio: f64| 1.0 / (1.0 - ratio.min(STAYS));
+        let more_bent = amplification(aside);
+        let (movement, rotation) = match q.ask() {
+            Ask::Carries(_) => (amplification(aside / safety), more_bent),
+            Ask::Opens { .. } => (1.0, 1.0),
+        };
+        let linear = times(bent.moves, scale.soft);
+        out.far = linear.and_then(|r| Range::new(r.low(), r.high() * movement));
+        let turn = bent.turns.high() * scale.soft.high();
+        let turned = turn * more * rotation;
         out.coverage = Coverage::Within;
         let stays_turned = bent.turns.low() * scale.soft.high() * more > TURNS;
         let stays_buckling = bent.stays_at.low() * scale.soft.high() * more > STAYS;
@@ -177,12 +185,12 @@ impl Known<'_> {
             let times = more / aside;
             out.beyond.push(Beyond::Buckling { times });
         }
-        // a push that brings the part nearer to jumping aside also bends it more
-        let more_bent = 1.0 / (1.0 - aside.min(STAYS));
         let mut breaks = false;
         // a limit that may be nothing is used without end, so no other place is the weakest one
         let mut is_endless = false;
-        let mut used: f64 = (turned / TURNS).max(aside / STAYS) / more;
+        // for a load multiple x, x * linear / (1 - x * ratio) reaches the
+        // limit at x = 1 / (linear / limit + ratio)
+        let mut used = (turn / TURNS + aside / more).max(aside / STAYS / more);
         let mut found = [None; 2];
         for peak in &bent.peaks {
             let k = usize::from(peak.what != Weakness::Plastic);
@@ -228,7 +236,8 @@ impl Known<'_> {
         out.bonds = found[1].unwrap_or(out.bonds);
         if let (Some(most), Some(far), None) = (q.most_move(), out.far, missing_stiffness) {
             let most = most.get().in_mm();
-            used = used.max(far.high() / most / safety);
+            let plain = far.high() / movement;
+            used = used.max((plain / most + aside / more) / safety);
             out.moves = LimitRange::new(most, most)
                 .zip(Safety::new(1.0))
                 .map(|(limit, once)| Finding::Stands(Standing::of(far, once, limit)));
@@ -263,6 +272,8 @@ impl Known<'_> {
 
 /// Why nothing can be computed
 enum Stop {
+    /// The shell could not be resolved within the work limit
+    WorkLimit,
     /// The model does not cover it
     Beyond(Beyond),
     /// No range came out
@@ -297,6 +308,10 @@ impl Question {
             match self.bent(&known, effort, mistakes) {
                 Ok(bent) => bent,
                 Err(Stop::NoRange) => None,
+                Err(Stop::WorkLimit) => {
+                    numbers.gaps.push(Gap::WorkLimit);
+                    None
+                }
                 Err(Stop::Beyond(beyond)) => {
                     numbers.gaps.push(Gap::Model(beyond));
                     None
@@ -304,7 +319,7 @@ impl Question {
             }
         };
         let judged = known.judge(self, bent.as_ref());
-        let is_outside = !numbers.gaps.is_empty();
+        let is_outside = numbers.gaps.iter().any(|g| matches!(g, Gap::Model(_)));
         numbers
             .gaps
             .extend(judged.beyond.into_iter().map(Gap::Model));
@@ -385,26 +400,32 @@ impl Question {
         let mut all: Option<Bent> = None;
         // nobody hears that a part holds before cells that lie in another way say the same
         let mut confirmed = 0;
-        let mut budget = ShellBudget::default();
+        let budget = ShellBudget::default();
         for number in 0..Turn::COUNT {
+            let setup = self.setup(Turn::number(number), mistakes)?;
+            let surface = Surface::new(&setup.skin);
+            if number == 0 {
+                self.check_walls(&surface)?;
+            }
+            let shared = rises.get_or_insert_with(|| Arc::new(Rises::new(&setup.skin)));
+            let near = surface.with_rises(Arc::clone(shared));
+            let measures = self.measures(&setup.skin);
+            let mut samples = setup
+                .shell
+                .map(|shell| ShellSamples::new(&budget, shell, &near));
             let mut each = Vec::with_capacity(fillings.len());
-            for (fill_idx, &filling) in fillings.iter().enumerate() {
-                let setup = self.setup(Turn::number(number), filling, mistakes)?;
-                let surface = Surface::new(&setup.skin);
-                if number == 0 && fill_idx == 0 {
-                    self.check_walls(&surface)?;
-                }
-                let shared = rises.get_or_insert_with(|| Arc::new(Rises::new(&setup.skin)));
-                let near = surface.with_rises(Arc::clone(shared));
+            for &filling in fillings {
                 let one = match bend(
                     &setup,
                     &near,
-                    &self.measures(&setup.skin),
+                    &measures,
                     effort,
-                    &mut budget,
+                    samples.as_mut(),
+                    filling,
                     is_clear,
                 ) {
                     Ok(Some(bent)) => Some(bent),
+                    Err(Trouble::WorkLimit) => return Err(Stop::WorkLimit),
                     Ok(None) | Err(Trouble::Unsettled) => return Err(Stop::NoRange),
                     Err(Trouble::TooClose) => None,
                     Err(Trouble::Loose) => return Err(Stop::Beyond(Beyond::Loose)),
@@ -453,7 +474,7 @@ impl Question {
         all
     }
 
-    fn setup(&self, turn: Turn, filling: f64, mistakes: Mistakes) -> Result<Setup, Stop> {
+    fn setup(&self, turn: Turn, mistakes: Mistakes) -> Result<Setup, Stop> {
         let skin = Skin::new(self.part(), turn);
         let patch = |place: &Place| {
             let (patch, off) = Patch::new(self.part(), &skin, *place);
@@ -505,7 +526,6 @@ impl Question {
             loads,
             elastic: Elastic::new(THINNER),
             shell,
-            filling,
             piece: thinnest * thinnest * thinnest,
             mistakes,
             skin,
@@ -778,7 +798,6 @@ mod tests {
             loads: vec![(skin.turn.there(toward), vec![patch(on)])],
             elastic: Elastic::new(THINNER),
             shell: None,
-            filling: 1.0,
             piece: 1.0,
             mistakes: Mistakes::default(),
             skin,
@@ -838,7 +857,6 @@ mod tests {
                 loads: vec![(skin.turn.there(v3(0.0, 0.0, 1.0)), vec![load])],
                 elastic: Elastic::new(THINNER),
                 shell: None,
-                filling: 1.0,
                 piece: 1.0,
                 mistakes: Mistakes {
                     holds_on_average,
@@ -930,5 +948,29 @@ mod tests {
         // below-limit stresses with outside coverage must not trigger turn-1 confirmation
         assert_eq!(j.lines, Finding::Stands(Standing::Below));
         assert_eq!(j.bonds, Finding::Stands(Standing::Below));
+
+        // the working load uses 10% of the buckling load and the safety load uses 20%
+        let q = q
+            .with_safety(Safety::new(2.0).unwrap())
+            .moving_at_most(Positive::new(Length::mm(0.75)).unwrap());
+        let compressed = Bent {
+            stays_at: Range::new(200.0, 200.0).unwrap(),
+            moves: Range::new(1000.0, 1800.0).unwrap(),
+            ..buckling
+        };
+        let j = known.judge(&q, Some(&compressed));
+        assert!((j.far.unwrap().high() - 1.0).abs() < 1e-12);
+        // 0.9 x / (1 - 0.1 x) = 0.75 at x = 1 / 1.3
+        assert!((j.takes.unwrap() - 1.0 / 1.3).abs() < 1e-12);
+        let turning = Bent {
+            turns: Range::new(200.0, 220.0).unwrap(),
+            ..compressed
+        };
+        let j = known.judge(&q, Some(&turning));
+        assert!(
+            matches!(j.beyond.as_slice(), [Beyond::LargeBend { turns, .. }]
+            if (turns.to_radians() - 0.275).abs() < 1e-12)
+        );
+        assert!((j.takes.unwrap() - 1.0 / 1.3).abs() < 1e-12);
     }
 }

@@ -16,7 +16,7 @@ careful crates/strength/src/careful.rs fn averages d8114e7544485a5b
 careful crates/strength/src/careful.rs fn lowest 8d521fe22b1bb921
 evidence crates/strength/src/limit.rs const HEAT_OFF 52947d10d797a952
 evidence crates/strength/src/limit.rs fn weigh 3e1b0e55210b3a70
-evidence crates/strength/src/limit.rs fn stiffness 9912a0199f5cb170
+evidence crates/strength/src/limit.rs fn stiffness ea59b235fc8d7da3
 evidence crates/strength/src/limit.rs fn strength 56c75e42b5c1387e
 evidence crates/strength/src/limit.rs fn weigh<'a> e64fac3cf569240b
 evidence crates/strength/src/limit.rs fn pulls 4eb41356ab8db78e
@@ -94,8 +94,8 @@ net crates/strength/src/bend/narrow.rs fn hull 371b9ca9da9193b5
 net crates/strength/src/bend/narrow.rs fn after 9dba35f8058f53ba
 net crates/strength/src/bend/narrow.rs fn bent aefba605a4fd9f7b
 net crates/strength/src/bend/narrow.rs fn least_of 12eb62efcca02123
-net crates/strength/src/bend/narrow.rs fn bend 5a7091b5708160cc
+net crates/strength/src/bend/narrow.rs fn bend abeaf2f2ba4ab160
 net crates/strength/src/solve.rs fn can_scale 481e574095c59664
-net crates/strength/src/solve.rs fn judge 0d5dfcf6051e30e3
-net crates/strength/src/solve.rs fn answer_with 9eb60bd6a4f54e28
-net crates/strength/src/solve.rs fn bent 7c05b605ef3128c5
+net crates/strength/src/solve.rs fn judge 019241cb2fbf9cbc
+net crates/strength/src/solve.rs fn answer_with 7c76aac85e8eca72
+net crates/strength/src/solve.rs fn bent 50c277372f6cdec0

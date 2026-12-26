@@ -147,7 +147,7 @@ impl Question {
                     .iter()
                     .flat_map(|u| &u.reasons)
                     .any(|r| *r == Unfit::NothingSure),
-                Gap::Model(_) => false,
+                Gap::Model(_) | Gap::WorkLimit => false,
             })
         };
         let service = self.service(treated);

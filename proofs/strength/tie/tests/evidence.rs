@@ -2,8 +2,8 @@
 //! `carriedFor` in Lean
 
 use feruscad_strength::{
-    Date, Known, Lasts, LineWay, Measurement, Outcome, PrintSettings, Property, Pulled, Reading,
-    Service, Specimen, Temperature, Treated, Unfit, Values, WhoseData,
+    Date, Known, Lasts, LineWay, Lines, Measurement, Outcome, PrintSettings, Property, Pulled,
+    Reading, Service, Specimen, Temperature, Treated, Unfit, Values, WhoseData,
 };
 use feruscad_strength_ties::{
     average, black, endured, hours, measured, mpa, number, profile, room, rows,
@@ -288,4 +288,27 @@ fn the_unit_of_a_limit_is_the_megapascal() {
     assert_eq!(found, Pressure::mpa(45.0).stored());
     // newtons over square millimeters
     assert_eq!(found, 45.0);
+}
+
+#[test]
+fn the_stiffness_bounds_depend_on_the_direction_of_the_lines() {
+    let service = room(Lasts::Moment);
+    let bar = |way, mean| measured(Property::Stiffness(way, average(mean)));
+    let in_layers = |way| Pulled::InLayers(Known::Is(way));
+    let mut bars = vec![
+        bar(in_layers(LineWay::Crossed), 3600.0),
+        bar(Pulled::AcrossLayers, 1500.0),
+    ];
+    let profile = black(bars.clone());
+    let crossed = profile.stiffness(Lines::Crossed, &service).unwrap();
+    assert!((1000.0 * STEPS..=1000.0).contains(&crossed.least()));
+    assert!((5400.0..=5400.0 / STEPS).contains(&crossed.most().unwrap()));
+    assert_eq!(
+        profile.stiffness(Lines::OneWay, &service).unwrap().most(),
+        None
+    );
+
+    bars.push(bar(in_layers(LineWay::Along), 3000.0));
+    let one_way = black(bars).stiffness(Lines::OneWay, &service).unwrap();
+    assert!((5400.0..=5400.0 / STEPS).contains(&one_way.most().unwrap()));
 }

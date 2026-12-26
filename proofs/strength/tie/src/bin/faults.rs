@@ -17,7 +17,7 @@ enum Finder {
     Kani,
     /// A test that compares the program with the examples or with exact numbers
     Ties,
-    /// A unit test inside the strength crate itself (for internal nets and mistakes)
+    /// A test in the strength crate for the solver or its stiffness bounds
     Crate,
     /// A theorem over the model
     Lean,
@@ -64,6 +64,38 @@ const SECTION: &str = "proofs/strength/lean/Strength/Section.lean";
 const LISTS: &str = "proofs/strength/verus/lists.rs";
 
 const FAULTS: &[Fault] = &[
+    Fault {
+        mistake: "softer upright bars do not lower the stiffness",
+        file: LIMIT,
+        old: "return Some((Worth::UNKNOWN, Some(Unfit::AcrossLayers)));",
+        new: "return None;",
+        finder: Finder::Crate,
+        check: "a_standing_post_bends_across_its_layers",
+    },
+    Fault {
+        mistake: "crossed bars bound the stiffness of one-way lines",
+        file: LIMIT,
+        old: "lines == Lines::Crossed",
+        new: "true",
+        finder: Finder::Crate,
+        check: "crossed_bars_cannot_bound_a_one_way_clip",
+    },
+    Fault {
+        mistake: "compression does not amplify sideways movement",
+        file: SOLVE,
+        old: "amplification(aside / safety)",
+        new: "1.0",
+        finder: Finder::Crate,
+        check: "compression_increases_sideways_movement",
+    },
+    Fault {
+        mistake: "a sustained force uses only the initial stiffness",
+        file: SOLVE,
+        old: "if depends_on_stiffness =>",
+        new: "if false =>",
+        finder: Finder::Crate,
+        check: "a_sustained_force_needs_later_stiffness_even_on_a_block",
+    },
     Fault {
         mistake: "warmer bars that fail are set aside beside warmer ones that carry",
         file: LIMIT,
@@ -1104,12 +1136,13 @@ const CONTRASTS: &[NetContrast] = &[
         setup_old: "let one = match bend(
                     &setup,
                     &near,
-                    &self.measures(&setup.skin),
+                    &measures,
                     effort,
-                    &mut budget,
+                    samples.as_mut(),
+                    filling,
                     is_clear,
                 ) {",
-        setup_new: "let one = match if number == 0 { Ok(None) } else { bend(&setup, &near, &self.measures(&setup.skin), effort, &mut budget, is_clear) } {",
+        setup_new: "let one = match if number == 0 { Ok(None) } else { bend(&setup, &near, &measures, effort, samples.as_mut(), filling, is_clear) } {",
         old: "Ok(None) | Err(Trouble::Unsettled) => return Err(Stop::NoRange),",
         new: "Ok(None) => None,\n                    Err(Trouble::Unsettled) => return Err(Stop::NoRange),",
         finder: Finder::Ties,
@@ -1175,8 +1208,15 @@ fn run(root: &Path, finder: Finder, check: Option<&str>) -> std::io::Result<Outc
         }
         Finder::Crate => {
             let mut c = Command::new("cargo");
-            c.current_dir(root)
-                .args(["test", "--locked", "-p", "feruscad-strength", "--lib"]);
+            c.current_dir(root).args([
+                "test",
+                "--locked",
+                "-p",
+                "feruscad-strength",
+                "--lib",
+                "--test",
+                "stiffness",
+            ]);
             c.args(check).args(["--", "--test-threads=2"]);
             c
         }

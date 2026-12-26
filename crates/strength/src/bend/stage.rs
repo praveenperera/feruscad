@@ -49,8 +49,6 @@ pub(crate) struct Setup {
     pub(crate) elastic: Elastic,
     /// Where the part is full, if it has hollows
     pub(crate) shell: Option<Shell>,
-    /// How stiff the filling is, as a share of full plastic
-    pub(crate) filling: f64,
     /// The volume of the smallest piece whose turn counts, in mm^3
     pub(crate) piece: f64,
     pub(crate) mistakes: Mistakes,
@@ -59,6 +57,8 @@ pub(crate) struct Setup {
 /// Why there is no answer
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Trouble {
+    /// The shell could not be resolved within the work limit
+    WorkLimit,
     /// The surface runs through a corner of the lattice, so that rounding decides
     TooClose,
     /// Something in the part can move freely

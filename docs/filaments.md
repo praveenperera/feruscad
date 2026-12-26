@@ -292,16 +292,17 @@ bars of Overture Easy Nylon and the upright bars of Bambu Lab ASA Aero (1,180 ±
 The 11 without untreated bars are the ones from above whose values hold for a part that is treated as their bars were.
 They are never in the same number as the first 12.
 
-**No product has enough for a load that stays**, not even for an hour. For 10 of the first 12 products one test would
-change that: at least three printed bars of the product, not treated, that hold a load at 23 °C for as long as somebody
+**No product has enough strength data for a load that stays**, even for an hour. For 10 of the first 12 products one test would
+supply the missing strength data. At least three untreated printed bars of the product must hold a load at 23 °C for as long as somebody
 asks. For a load along the layers these are flat bars with crossed lines, and for a load across the layers bars printed
 standing up. PolySonic PLA and PolySonic PLA Pro name two ways of printing (46.7 mm/s at 210 °C and 300 mm/s at 230 °C),
 so each needs a load that stays in both ways unless you name how the part prints. The other 2 of Polymaker need the word
 on treatment as well, the 7 of Overture the word on the edition, and all others a pull test. If any source of the product
 names a way of printing (also from pulls, stiffness, treated bars or values that nobody confirmed), each known way has to
 hold the load for so long unless you name how the part prints, and bars that broke within the time lower what is left.
-The answer names the ways that were tested. These counts refer to strength alone. If a sustained force can turn
-the part or cause buckling, the solver also needs the stiffness after that time.
+The answer names the ways that were tested. These counts refer to strength alone. **A sustained force cannot yet give
+`holds`.** Every sustained force also needs stiffness measurements after that time. Filament profiles currently give
+only the initial stiffness. A prescribed opening needs no later stiffness measurement.
 
 ### The stiffness that Overture does not give
 

@@ -304,6 +304,8 @@ impl fmt::Display for Beyond {
 /// Why a question has no full answer
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gap {
+    /// The solver ran out of work before it could separate the shell from the filling
+    WorkLimit,
     /// There is no evidence for something that the answer needs
     Evidence {
         /// What is missing
@@ -330,6 +332,9 @@ impl fmt::Display for Gap {
                 Ok(())
             }
             Self::Model(beyond) => beyond.fmt(f),
+            Self::WorkLimit => {
+                f.write_str("work limit reached while separating the shell from the filling")
+            }
         }
     }
 }

@@ -596,7 +596,7 @@ fn short(reason: &Unfit) -> &'static str {
 fn closest(gaps: &[Gap]) -> Option<Vec<&'static str>> {
     let unfit = gaps.iter().flat_map(|gap| match gap {
         Gap::Evidence { unfit, .. } => unfit.as_slice(),
-        Gap::Model(_) => &[],
+        Gap::Model(_) | Gap::WorkLimit => &[],
     });
     let reasons = unfit.map(|data| {
         let mut reasons: Vec<_> = data.reasons.iter().map(short).collect();
@@ -610,7 +610,7 @@ fn closest(gaps: &[Gap]) -> Option<Vec<&'static str>> {
 fn brief(gaps: &[Gap]) -> String {
     let needs = gaps.iter().map(|gap| match gap {
         Gap::Evidence { need, .. } => need.to_string(),
-        Gap::Model(beyond) => beyond.to_string(),
+        Gap::Model(_) | Gap::WorkLimit => gap.to_string(),
     });
     let needs: Vec<String> = needs.collect();
     let short = closest(gaps).map(|reasons| {

@@ -141,14 +141,20 @@ impl<'a> Near<'a> {
         Surface::new(skin).with_rises(Arc::new(Rises::new(skin)))
     }
 
-    /// Whether any triangle may lie in a cube of twice this width around a place
-    pub(crate) fn is_any_within(&self, at: V3, reach: f64) -> bool {
+    /// Triangles that a probe from any point of the cell can reach
+    pub(super) fn nearby(&self, corners: [V3; 4], reach: f64) -> Vec<u32> {
         let off = v3(reach, reach, reach);
-        let mut is_any = false;
-        each_box(at - off, at + off, |k| {
-            is_any |= self.boxes.contains_key(&k)
+        let low = corners.into_iter().fold(corners[0], V3::low);
+        let high = corners.into_iter().fold(corners[0], V3::high);
+        let mut triangles = Vec::new();
+        each_box(low - off, high + off, |k| {
+            if let Some(list) = self.boxes.get(&k) {
+                triangles.extend_from_slice(list);
+            }
         });
-        is_any
+        triangles.sort_unstable();
+        triangles.dedup();
+        triangles
     }
 
     /// Half of all ways, evenly spread

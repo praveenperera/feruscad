@@ -18,7 +18,7 @@ const STEPS: i32 = 1 << 20;
 pub(crate) struct Corner {
     pub(crate) at: V3,
     pub(crate) is_inside: bool,
-    key: [i32; 3],
+    pub(super) key: [i32; 3],
 }
 
 /// One tetrahedron

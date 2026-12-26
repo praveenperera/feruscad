@@ -45,7 +45,7 @@ fn beyond(a: &Answer) -> Vec<Beyond> {
     let gaps = a.gaps().iter();
     gaps.filter_map(|g| match g {
         Gap::Model(beyond) => Some(*beyond),
-        Gap::Evidence { .. } => None,
+        Gap::Evidence { .. } | Gap::WorkLimit => None,
     })
     .collect()
 }

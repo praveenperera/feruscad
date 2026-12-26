@@ -848,6 +848,7 @@ fn told(own: &feruscad_strength::Answer, case: &Case, version: Version) -> Strin
                 format!("no evidence for {need:?}: {}", why.join("; "))
             }
             Gap::Model(beyond) => format!("the model does not cover {beyond:?}"),
+            Gap::WorkLimit => gap.to_string(),
         };
         let _ = writeln!(out, "gap {}", text.replace(['\n', '#'], " "));
     }

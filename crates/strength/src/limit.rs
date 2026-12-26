@@ -103,7 +103,8 @@ impl Stiffness {
 
     /// The most that counts: the greatest of 1.5 times the average, the average plus three times the
     /// spread, and the stiffest bar. Nothing if the bars may have been softer than the part or their
-    /// spread is not known
+    /// spread is not known. For one-way lines only bars pulled along the lines can establish
+    /// this bound. Stiffer bars in any direction can raise it
     pub fn most(&self) -> Option<f64> {
         self.most
     }
@@ -359,7 +360,14 @@ impl Profile {
             .collect();
         let mut known = found.known;
         known.gaps = known.gaps.into_iter().map(need).collect();
-        let ceiling = bars.iter().find(|(w, _)| w.worth.is_ceiling);
+        let ceiling = bars.iter().find(|(w, _)| {
+            w.worth.is_ceiling
+                && (lines == Lines::Crossed
+                    || matches!(
+                        w.of.property.pulled(),
+                        Pulled::InLayers(Known::Is(LineWay::Along))
+                    ))
+        });
         let mut highest: Option<(f64, &Weighed)> = None;
         for (w, numbers) in &bars {
             let Some(stiffest) = numbers.as_ref().and_then(|n| n.stiffest) else {

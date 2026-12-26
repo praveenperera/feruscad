@@ -3,13 +3,16 @@
 //! Walls, lids and floors are full plastic. The filling between them counts only by its stiffness,
 //! as a share of that of full plastic, and nobody relies on it to carry anything
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use feruscad_kernel::{V3, in_parallel};
 
-use crate::bend::cut::{Bits, Moments, PAIRS};
+use crate::bend::cut::{Bits, Moments, PAIRS, volume_of};
 use crate::bend::lattice::{Frame, Lattice};
 use crate::bend::space::place;
-use crate::bend::stage::size_of;
-use crate::bend::stress::Near;
+use crate::bend::stage::{Trouble, size_of};
+use crate::bend::stress::{Near, eighths};
 
 /// Where a part is full
 #[derive(Clone, Copy, Debug)]
@@ -28,36 +31,16 @@ const AROUND: u8 = 12;
 /// The last stiffness that counts for hollow, so that the filling does not fly around
 pub(crate) const HOLLOW: f64 = 1e-3;
 
-/// Pieces left for one answer, shared by all lattices, turns and fillings
-pub(crate) struct ShellBudget(usize);
-
-impl Default for ShellBudget {
-    fn default() -> Self {
-        Self(16_000_000)
-    }
-}
-
-impl ShellBudget {
-    /// All children have the same volume, so the leaf count is known before splitting
-    fn reserve(&mut self, mut volume: f64, least: f64, cut: bool) -> Option<usize> {
-        let mut pieces = 1_usize;
-        // two rounds at least where the surface runs through the cell
-        while size_of(volume) > least || cut && pieces < 64 {
-            pieces = pieces.checked_mul(8)?;
-            if pieces > self.0 {
-                return None;
-            }
-            volume /= 8.0;
-        }
-        self.0 = self.0.checked_sub(pieces)?;
-        Some(pieces)
-    }
-}
+/// Four halvings give at most 4096 leaves for one mixed cell
+const MAX_LEVELS: u32 = 4;
 
 impl Shell {
     /// Whether a place in the material is full plastic
     pub(crate) fn is_full(&self, near: &Near, at: V3) -> bool {
-        let meets = |way: V3, most: f64| near.depth(at, way, most) < most;
+        self.probes(near, |way, most| near.depth(at, way, most) < most)
+    }
+
+    fn probes(&self, near: &Near, mut meets: impl FnMut(V3, f64) -> bool) -> bool {
         let Some(up) = self.up else {
             let least = self.walls.min(self.lids);
             return near
@@ -93,111 +76,238 @@ impl Shell {
         }
         far.min(long)
     }
+}
 
-    /// Counts the filling in each bit with a share of the stiffness
-    pub(crate) fn thin_out(
-        &self,
-        near: &Near,
+/// A triangle and the shell probe with the greatest reach normal to it
+struct Face {
+    triangle: u32,
+    at: V3,
+    normal: V3,
+    way: V3,
+    reach: f64,
+}
+
+impl Face {
+    fn new(shell: Shell, near: &Near, triangle: u32) -> Self {
+        let normal = near.skin.normal(triangle).unit();
+        let mut reach = 0.0;
+        let mut way = V3::default();
+        shell.probes(near, |w, long| {
+            let depth = w.dot(normal) * long;
+            if depth > reach {
+                reach = depth;
+                way = w;
+            }
+            false
+        });
+        Self {
+            triangle,
+            at: near.skin.places(triangle)[0],
+            normal,
+            way,
+            reach,
+        }
+    }
+}
+
+enum Region {
+    Shell,
+    Filling,
+    Mixed,
+}
+
+/// A plane can separate the piece from every probe that could hit its triangle.
+/// To count the entire piece as shell, one probe must reach the same triangle
+/// from all four corners. Its swept prism is convex
+fn region(near: &Near, faces: &[&Face], corners: [V3; 4]) -> Region {
+    let mut region = Region::Filling;
+    for face in faces {
+        let distance = corners.map(|p| (face.at - p).dot(face.normal));
+        let low = distance.into_iter().fold(f64::INFINITY, f64::min);
+        let high = distance.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        if high < 0.0 || low > face.reach {
+            continue;
+        }
+        // a surface cut can put the corners in different bits, or outside
+        if low <= 0.0 {
+            return Region::Mixed;
+        }
+        if matches!(region, Region::Shell) {
+            continue;
+        }
+        region = Region::Mixed;
+        if high < face.reach {
+            let length = face.reach / face.way.dot(face.normal);
+            if corners.iter().all(|&p| {
+                near.first_beyond(p, face.way, length)
+                    .is_some_and(|(_, t)| t == face.triangle)
+            }) {
+                region = Region::Shell;
+            }
+        }
+    }
+    region
+}
+
+/// A shared cap on pieces actually visited, including the confirmation turn
+pub(crate) struct ShellBudget(AtomicUsize);
+
+impl Default for ShellBudget {
+    fn default() -> Self {
+        Self(AtomicUsize::new(32_000_000))
+    }
+}
+
+impl ShellBudget {
+    fn reserve(&self, count: usize) -> Result<(), Trouble> {
+        self.0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(count)
+            })
+            .map(|_| ())
+            .map_err(|_| Trouble::WorkLimit)
+    }
+}
+
+#[derive(Default)]
+struct Sample {
+    full: Moments,
+    all: Moments,
+}
+
+/// Both fillings start on the same grid but may refine different cells.
+/// Ordered grid coordinates identify a cell even when its number changes
+pub(crate) struct ShellSamples<'a> {
+    budget: &'a ShellBudget,
+    shell: Shell,
+    near: &'a Near<'a>,
+    cells: HashMap<[[i32; 3]; 4], Vec<Sample>>,
+    faces: Vec<Face>,
+}
+
+impl<'a> ShellSamples<'a> {
+    pub(crate) fn new(budget: &'a ShellBudget, shell: Shell, near: &'a Near<'a>) -> Self {
+        Self {
+            budget,
+            shell,
+            near,
+            cells: HashMap::new(),
+            faces: (0..near.skin.triangles.len() as u32)
+                .map(|t| Face::new(shell, near, t))
+                .collect(),
+        }
+    }
+
+    pub(super) fn thin_out(
+        &mut self,
         l: &Lattice,
         bits: &mut Bits,
         share: f64,
-        budget: &mut ShellBudget,
-    ) -> Option<()> {
-        let least = self.walls.min(self.lids);
-        // charge the entire lattice before parallel work so a partial shell never reaches the solver
-        let mut plan = Vec::with_capacity(l.cells.len());
-        for (cell, c) in l.cells.iter().enumerate() {
-            if bits.of_cell[cell] == bits.of_cell[cell + 1] {
-                continue;
-            }
-            let volume = Frame::new(l.places(c)).volume;
-            let pieces = budget.reserve(volume, least, !c.triangles.is_empty())?;
-            plan.push((cell, pieces));
-        }
-        let parts: Vec<_> = plan.chunks(64).collect();
+    ) -> Result<(), Trouble> {
+        let key = |cell: usize| l.cells[cell].corners.map(|n| l.corners[n as usize].key);
+        let active =
+            (0..l.cells.len()).filter(|&cell| bits.of_cell[cell] != bits.of_cell[cell + 1]);
+        let plan: Vec<_> = active
+            .clone()
+            .filter(|&cell| !self.cells.contains_key(&key(cell)))
+            .collect();
+        self.budget.reserve(plan.len())?;
+        let parts: Vec<_> = plan.chunks(32).collect();
         let each = in_parallel(&parts, |part| {
-            let of = |&(cell, pieces)| self.full_parts(near, l, bits, cell, pieces);
-            part.iter().map(of).collect::<Vec<_>>()
+            part.iter()
+                .map(|&cell| self.full_parts(l, bits, cell))
+                .collect::<Result<Vec<_>, _>>()
         });
-        for (bit, full) in each.into_iter().flatten().flatten() {
-            let own = &mut bits.all[bit as usize];
-            let volume = |m: &Moments| PAIRS.iter().flatten().map(|&k| m[k]).sum::<f64>();
-            let (part, all) = (volume(&full.0), volume(&full.1));
-            // a sliver that no piece falls into lies at the surface, where all is full
-            if part >= all * (1.0 - 1e-9) {
-                continue;
-            }
-            // the pieces of a cut cell stand for its bit as a whole. Sums over places with weights
-            // above zero always resist, which a mixture of these and the exact ones may not
-            let much = volume(&own.moments) / all;
-            for (own, (full, all)) in own.moments.iter_mut().zip(full.0.iter().zip(full.1)) {
-                *own = much * (full + share * (all - full));
+        for (part, samples) in parts.into_iter().zip(each) {
+            for (&cell, sample) in part.iter().zip(samples?) {
+                self.cells.insert(key(cell), sample);
             }
         }
-        Some(())
+        for cell in active {
+            let own = bits.of_cell[cell] as usize..bits.of_cell[cell + 1] as usize;
+            let samples = &self.cells[&key(cell)];
+            assert_eq!(own.len(), samples.len());
+            for (bit, sample) in bits.all[own].iter_mut().zip(samples) {
+                let all = volume_of(&sample.all);
+                // a sliver missed by every sample lies at the surface
+                if volume_of(&sample.full) >= all * (1.0 - 1e-9) {
+                    continue;
+                }
+                // use positive samples for the whole bit to preserve stiffness
+                let much = volume_of(&bit.moments) / all;
+                for (own, (full, all)) in bit
+                    .moments
+                    .iter_mut()
+                    .zip(sample.full.iter().zip(sample.all))
+                {
+                    *own = much * (full + share * (all - full));
+                }
+            }
+        }
+        Ok(())
     }
 
-    /// For each bit of a cell, the integrals over its full pieces and over all of them
-    fn full_parts(
-        &self,
-        near: &Near,
-        l: &Lattice,
-        bits: &Bits,
-        cell: usize,
-        pieces: usize,
-    ) -> Vec<(u32, (Moments, Moments))> {
-        let own = bits.of_cell[cell]..bits.of_cell[cell + 1];
-        let mut out: Vec<(u32, (Moments, Moments))> = own
-            .map(|b| (b, (Moments::default(), Moments::default())))
+    fn full_parts(&self, l: &Lattice, bits: &Bits, cell: usize) -> Result<Vec<Sample>, Trouble> {
+        let (shell, near) = (self.shell, self.near);
+        let first = bits.of_cell[cell];
+        let mut out: Vec<_> = (first..bits.of_cell[cell + 1])
+            .map(|_| Sample::default())
             .collect();
         let corners = l.places(&l.cells[cell]);
-        let is_whole = l.cells[cell].triangles.is_empty();
-        let volume = Frame::new(corners).volume / pieces as f64;
-        // nothing of the surface nearby, so all of it is filling
-        let middle = (corners[0] + corners[1] + corners[2] + corners[3]) * 0.25;
-        let wide = corners
-            .iter()
-            .map(|p| p.distance_to(middle))
-            .fold(0.0, f64::max);
-        let reach = self.walls.max(self.lids) + wide;
-        if is_whole && !near.is_any_within(middle, reach) {
-            if let Some((bit, (_, all))) = out.first_mut() {
-                *all = bits.all[*bit as usize].moments;
-            }
-            return out;
-        }
-        let mut parts = vec![(UNIT, pieces)];
-        while let Some((of, count)) = parts.pop() {
-            if count > 1 {
-                parts.extend(crate::bend::stress::eighths(of).map(|part| (part, count / 8)));
-                continue;
-            }
-            let shares: [f64; 4] =
-                std::array::from_fn(|k| of.iter().map(|s| s[k]).sum::<f64>() / 4.0);
-            let at = place(&corners, shares);
-            let bit = if is_whole {
-                Some(bits.of_cell[cell])
+        let cut = !l.cells[cell].triangles.is_empty();
+        let volume = Frame::new(corners).volume;
+        let least = shell.walls.min(shell.lids);
+        let faces: Vec<_> = near
+            .nearby(corners, shell.walls.max(shell.lids))
+            .into_iter()
+            .map(|t| &self.faces[t as usize])
+            .collect();
+        let mut parts = vec![(UNIT, volume, 0)];
+        let size = size_of(volume);
+        while let Some((of, volume, level)) = parts.pop() {
+            let coarse = size > least * f64::from(1 << level) || cut && level < 2;
+            let known = if coarse {
+                let points = of.map(|s| place(&corners, s));
+                match region(near, &faces, points) {
+                    Region::Shell => Some(true),
+                    Region::Filling => Some(false),
+                    Region::Mixed => {
+                        // fail before building a tree too deep to resolve a thin lid
+                        if size > f64::from(1 << MAX_LEVELS) * least {
+                            return Err(Trouble::WorkLimit);
+                        }
+                        self.budget.reserve(8)?;
+                        parts.extend(eighths(of).map(|part| (part, volume / 8.0, level + 1)));
+                        continue;
+                    }
+                }
             } else {
-                bits.around(near.skin, l, cell, at)
+                None
             };
-            let Some((_, (full, all))) = out.iter_mut().find(|o| Some(o.0) == bit) else {
-                continue;
+            let sum: [f64; 4] = std::array::from_fn(|k| of.iter().map(|s| s[k]).sum());
+            let at = place(&corners, sum.map(|s| s / 4.0));
+            let bit = if cut {
+                let Some(bit) = bits.around(near.skin, l, cell, at) else {
+                    continue;
+                };
+                bit
+            } else {
+                first
             };
-            let is_full = self.is_full(near, at);
+            let sample = &mut out[(bit - first) as usize];
+            let is_full = known.unwrap_or_else(|| shell.is_full(near, at));
             for i in 0..4 {
                 for j in i..4 {
-                    // exact over the piece
-                    let sum = |k: usize| of.iter().map(|s| s[k]).sum::<f64>();
                     let both: f64 = of.iter().map(|s| s[i] * s[j]).sum();
-                    let much = volume / 20.0 * (both + sum(i) * sum(j));
-                    all[PAIRS[i][j]] += much;
+                    let much = volume / 20.0 * (both + sum[i] * sum[j]);
+                    sample.all[PAIRS[i][j]] += much;
                     if is_full {
-                        full[PAIRS[i][j]] += much;
+                        sample.full[PAIRS[i][j]] += much;
                     }
                 }
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -207,3 +317,40 @@ const UNIT: [[f64; 4]; 4] = [
     [0.0, 0.0, 1.0, 0.0],
     [0.0, 0.0, 0.0, 1.0],
 ];
+
+#[cfg(test)]
+mod tests {
+    use feruscad_kernel::{BoxPosition, block, v3};
+
+    use super::*;
+    use crate::bend::{Skin, Turn};
+
+    #[test]
+    fn only_new_cells_spend_the_shared_budget() {
+        let part = block(v3(8.0, 8.0, 8.0), BoxPosition::Center(V3::default())).unwrap();
+        let skin = Skin::new(&part, Turn::number(0));
+        let near = Near::new(&skin);
+        let grid = Lattice::new(&skin, 2.0);
+        let mut filled = Bits::new(&skin, &grid, false).unwrap();
+        let mut hollow = filled.clone();
+        let shell = Shell {
+            up: None,
+            walls: 0.8,
+            lids: 0.8,
+        };
+        let budget = ShellBudget::default();
+        let mut samples = ShellSamples::new(&budget, shell, &near);
+        samples.thin_out(&grid, &mut hollow, HOLLOW).unwrap();
+        budget.0.store(0, Ordering::Relaxed);
+        samples.thin_out(&grid, &mut filled, 0.2).unwrap();
+        let volume = |bits: &Bits| bits.all.iter().map(|b| volume_of(&b.moments)).sum::<f64>();
+        assert!(volume(&filled) > volume(&hollow) + 30.0);
+        let mut fresh = ShellSamples::new(&budget, shell, &near);
+        let mut bits = Bits::new(&skin, &grid, false).unwrap();
+        assert_eq!(
+            fresh.thin_out(&grid, &mut bits, 0.2),
+            Err(Trouble::WorkLimit)
+        );
+        assert!((volume(&bits) - 512.0).abs() < 1e-8);
+    }
+}

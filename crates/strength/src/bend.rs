@@ -21,7 +21,7 @@ mod thin;
 mod touch;
 mod worst;
 
-pub(crate) use filling::{HOLLOW, Shell, ShellBudget};
+pub(crate) use filling::{HOLLOW, Shell, ShellBudget, ShellSamples};
 pub(crate) use narrow::{Bent, Effort, bend};
 #[cfg(test)]
 pub(crate) use narrow::{Peak, held_moves, turns_in_finer_cells};
