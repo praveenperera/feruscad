@@ -1,0 +1,20 @@
+[package]
+name = "sldprt-trial"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Feasibility trial: write SOLIDWORKS parts without SOLIDWORKS"
+
+[dependencies]
+crc32fast = "1.5"
+eyre = "0.6"
+flate2 = "1.1"
+mimalloc = "0.1"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
+
+# a trial with its own lock file, so that the crates of FerusCAD do not depend on it
+[workspace]
