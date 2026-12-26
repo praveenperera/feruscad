@@ -514,7 +514,7 @@ mod tests {
     /// Bits, links, and bodies that hang together over the links
     fn cut(solid: &Solid, size: f64, rounds: u8) -> (Bits, Lattice, usize) {
         let s = Skin::new(solid, Turn::number(0));
-        let mut l = Lattice::new(&s, size);
+        let mut l = Lattice::new(&s, size).unwrap();
         l.refine_all(&s, rounds);
         let bits = Bits::new(&s, &l, false).unwrap();
         let mut groups = Groups::new(bits.all.len());

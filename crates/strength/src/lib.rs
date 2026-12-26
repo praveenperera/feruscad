@@ -43,7 +43,7 @@ pub use evidence::{
 pub use gap::{Beyond, Gap, Need, Unfit, UnfitData};
 pub use limit::{Limit, Stiffness};
 pub use pieces::{InPieces, Pieces};
-pub use profile::{Product, Profile, ProfileError, ProfileKind};
+pub use profile::{Product, Profile, ProfileError, ProfileKind, polyamide_reason};
 pub use question::{
     Ask, Lasts, Lines, Load, LoadCase, Place, Print, Question, QuestionError, Service, Stacked,
     Supports,

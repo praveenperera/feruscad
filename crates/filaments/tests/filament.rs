@@ -909,6 +909,11 @@ fn polyamides_count_as_damp() {
     assert_eq!(takes("polymaker/PVA/polysupport_for_pa12"), None);
     assert_eq!(takes("polylite/PLA/pla_pro"), None);
 
+    let mine = own_bars(r#"{"maker": "Workshop", "line": "PA6GF25", "variant": "grey"}"#);
+    let files = [UsersFile::read("mine.json", &mine).unwrap()];
+    let own = Filament::from_files("Workshop", "PA6GF25", Some("grey"), &files).unwrap();
+    assert_eq!(own.takes_water().map(str::to_owned), polyamide("PA6GF25"));
+
     // another plastic does, once damp bars of it were weaker
     let test = |id: &str, water: &str, each: &str| {
         own_bars(r#"{"catalog": "polylite/PLA/pla_pro", "variant": "black"}"#)

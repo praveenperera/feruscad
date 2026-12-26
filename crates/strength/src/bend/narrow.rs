@@ -227,7 +227,10 @@ pub(crate) fn bend(
     let bounds = skin.bounds();
     let long = bounds.high - bounds.low;
     let size = FIRST * long.x.max(long.y).max(long.z);
-    let mut lattice = Lattice::new(skin, size);
+    let size = setup
+        .shell
+        .map_or(size, |shell| shell.first_cell_size(size));
+    let mut lattice = Lattice::new(skin, size)?;
     let mut last: Option<Bent> = None;
     let mut was_clear = false;
     let mut presses = Vec::new();
@@ -303,7 +306,7 @@ pub(crate) fn bend(
 /// movement of the part
 #[cfg(test)]
 pub(crate) fn held_moves(setup: &Setup) -> f64 {
-    let lattice = Lattice::new(&setup.skin, 4.0);
+    let lattice = Lattice::new(&setup.skin, 4.0).unwrap();
     let bits = Bits::new(&setup.skin, &lattice, false).unwrap();
     let stage = Stage::new(setup, lattice, bits, &[]).unwrap();
     let pushes = stage.pushes(setup);
@@ -325,7 +328,7 @@ pub(crate) fn turns_in_finer_cells<const N: usize>(
     size: f64,
     most_bits: usize,
 ) -> Vec<[f64; N]> {
-    let mut lattice = Lattice::new(&setup.skin, size);
+    let mut lattice = Lattice::new(&setup.skin, size).unwrap();
     let mut found = Vec::new();
     loop {
         let bits = Bits::new(&setup.skin, &lattice, false).unwrap();

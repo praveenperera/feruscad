@@ -136,28 +136,31 @@ fn stiffer_hollow_bars_raise_the_stress_in_an_open_clip() {
 }
 
 #[test]
-fn thin_lids_exhaust_the_subdivision_budget() {
-    let part = boxed(v3(0.0, 0.0, 0.0), v3(40.0, 20.0, 20.0));
+fn thin_lids_exhaust_the_initial_grid_budget() {
+    let part = Arc::new(boxed(v3(0.0, 0.0, 0.0), v3(40.0, 20.0, 20.0)));
     let p = plastic(30.0, 30.0);
-    let print = Print {
-        filled: 0.2,
-        lids: Positive::new(Length::mm(0.2)).unwrap(),
-        ..full()
-    };
-    let a = Question::new(
-        &Arc::new(part),
-        force(20.0, Direction::Z, face(40.0, 10.0, 10.0)),
-        held(face(0.0, 10.0, 10.0)),
-        Service::new(Lasts::Moment, Temperature::ROOM),
-        print,
-        &p,
-    )
-    .unwrap()
-    .with_safety(Safety::new(1.0).unwrap())
-    .answer();
-    assert_eq!(a.verdict(), Verdict::NotClear, "{}", told(&a));
-    assert!(a.weakest().is_none() && a.takes().is_none());
-    assert_eq!(a.gaps(), &[Gap::WorkLimit]);
+    // the first grid needs more than 20,000 corners, the second cannot even index one row
+    for lids in [0.1, 1e-12] {
+        let print = Print {
+            filled: 0.2,
+            lids: Positive::new(Length::mm(lids)).unwrap(),
+            ..full()
+        };
+        let a = Question::new(
+            &part,
+            force(20.0, Direction::Z, face(40.0, 10.0, 10.0)),
+            held(face(0.0, 10.0, 10.0)),
+            Service::new(Lasts::Moment, Temperature::ROOM),
+            print,
+            &p,
+        )
+        .unwrap()
+        .with_safety(Safety::new(1.0).unwrap())
+        .answer();
+        assert_eq!(a.verdict(), Verdict::NotClear, "{}", told(&a));
+        assert!(a.weakest().is_none() && a.takes().is_none());
+        assert_eq!(a.gaps(), &[Gap::WorkLimit]);
+    }
 }
 
 #[test]
@@ -309,17 +312,23 @@ fn a_sustained_force_needs_later_stiffness_even_on_a_block() {
 
 #[test]
 fn ordinary_hollow_parts_get_a_range() {
-    for (x, y, z) in [(80.0, 40.0, 30.0), (100.0, 60.0, 40.0)] {
+    let cases = [
+        (150.0, 20.0, 20.0, 0.8, 1.0),
+        (200.0, 20.0, 20.0, 0.8, 1.0),
+        (80.0, 40.0, 30.0, 1.2, 20.0),
+        (100.0, 60.0, 40.0, 1.2, 20.0),
+    ];
+    for (x, y, z, lids, load) in cases {
         let part = Arc::new(boxed(v3(0.0, 0.0, 0.0), v3(x, y, z)));
         let print = Print {
             filled: 0.2,
-            lids: Positive::new(Length::mm(1.2)).unwrap(),
+            lids: Positive::new(Length::mm(lids)).unwrap(),
             line_width: Positive::new(Length::mm(0.45)).unwrap(),
             ..full()
         };
         let a = Question::new(
             &part,
-            force(20.0, Direction::Z, face(x, y / 2.0, z / 2.0)),
+            force(load, Direction::Z, face(x, y / 2.0, z / 2.0)),
             held(face(0.0, y / 2.0, z / 2.0)),
             Service::new(Lasts::Moment, Temperature::ROOM),
             print,
@@ -328,7 +337,7 @@ fn ordinary_hollow_parts_get_a_range() {
         .unwrap()
         .with_safety(Safety::new(1.0).unwrap())
         .answer();
-        assert_eq!(a.verdict(), Verdict::Holds, "{}", told(&a));
+        assert_eq!(a.verdict(), Verdict::Holds, "{x} mm {}", told(&a));
         assert!(
             a.moves().is_some() && a.weakest().is_some() && a.gaps().is_empty(),
             "{}",

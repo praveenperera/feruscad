@@ -120,7 +120,7 @@ impl Profile {
             return Err(ProfileError::BadId(id.into()));
         }
         let says_generic = |name: &str| name.trim().to_lowercase().starts_with("generic");
-        match &kind {
+        let name = match &kind {
             ProfileKind::Published(product) | ProfileKind::Users(product) => {
                 let known = [
                     &product.grade,
@@ -136,17 +136,18 @@ impl Profile {
                 if says_generic(&product.maker) || says_generic(&product.line) {
                     return Err(ProfileError::GenericName(product.line.clone()));
                 }
+                &product.line
             }
             ProfileKind::Generic(name) if !says_generic(name) => {
                 return Err(ProfileError::GenericName(name.clone()));
             }
-            ProfileKind::Generic(_) => {}
-        }
+            ProfileKind::Generic(name) => name,
+        };
         let is_empty = |m: &Measurement| matches!(m.property.values(), Some(Values::Each(bars)) if bars.is_empty());
         if measurements.iter().any(is_empty) {
             return Err(ProfileError::NoBars);
         }
-        let takes_water = is_named_polyamide(&kind).or_else(|| weaker_when_damp(&measurements));
+        let takes_water = polyamide_reason(name).or_else(|| weaker_when_damp(&measurements));
         Ok(Self {
             id: id.into(),
             kind,
@@ -199,22 +200,23 @@ impl Profile {
     }
 }
 
-/// Whether a name says that the plastic is a polyamide (nylon) or has one in it
-fn is_named_polyamide(kind: &ProfileKind) -> Option<String> {
-    let name = match kind {
-        ProfileKind::Published(product) | ProfileKind::Users(product) => &product.line,
-        ProfileKind::Generic(name) => name,
-    };
+/// Why a plastic or product line counts as damp if its name identifies a polyamide
+pub fn polyamide_reason(name: &str) -> Option<String> {
     let small = name.to_lowercase();
     // a support for PA12 goes with a polyamide, and is none
     let small = small.split(" for ").next().unwrap_or_default();
     let mut words = small.split(|c: char| !c.is_ascii_alphanumeric());
     let is_one = words.any(|word| {
-        let is_numbered = |rest: &str| rest.bytes().all(|b| b.is_ascii_digit());
-        // some of the blocks in PEBA are polyamide
-        matches!(word, "ppa" | "paht" | "copa" | "peba" | "polyamide")
-            || word.contains("nylon")
-            || word.strip_prefix("pa").is_some_and(is_numbered)
+        // some of the blocks in PEBA and Pebax are polyamide
+        matches!(
+            word,
+            "ppa" | "paht" | "copa" | "peba" | "pebax" | "polyamide"
+        ) || word.contains("nylon")
+            || word.strip_prefix("pa").is_some_and(|grade| {
+                // the grade and the fiber percentage can each be absent
+                let filler = grade.trim_matches(|c: char| c.is_ascii_digit());
+                matches!(filler, "" | "cf" | "gf")
+            })
     });
     is_one.then(|| format!("{name} is a polyamide or has one in it"))
 }

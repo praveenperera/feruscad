@@ -31,10 +31,12 @@ const AROUND: u8 = 12;
 /// The last stiffness that counts for hollow, so that the filling does not fly around
 pub(crate) const HOLLOW: f64 = 1e-3;
 
-/// Four halvings give at most 4096 leaves for one mixed cell
-const MAX_LEVELS: u32 = 4;
-
 impl Shell {
+    /// Four halvings suffice even with rounding in the volume of a mixed cell
+    pub(super) fn first_cell_size(&self, size: f64) -> f64 {
+        size.min(12.0 * self.walls.min(self.lids))
+    }
+
     /// Whether a place in the material is full plastic
     pub(crate) fn is_full(&self, near: &Near, at: V3) -> bool {
         self.probes(near, |way, most| near.depth(at, way, most) < most)
@@ -272,10 +274,6 @@ impl<'a> ShellSamples<'a> {
                     Region::Shell => Some(true),
                     Region::Filling => Some(false),
                     Region::Mixed => {
-                        // fail before building a tree too deep to resolve a thin lid
-                        if size > f64::from(1 << MAX_LEVELS) * least {
-                            return Err(Trouble::WorkLimit);
-                        }
                         self.budget.reserve(8)?;
                         parts.extend(eighths(of).map(|part| (part, volume / 8.0, level + 1)));
                         continue;
@@ -330,7 +328,7 @@ mod tests {
         let part = block(v3(8.0, 8.0, 8.0), BoxPosition::Center(V3::default())).unwrap();
         let skin = Skin::new(&part, Turn::number(0));
         let near = Near::new(&skin);
-        let grid = Lattice::new(&skin, 2.0);
+        let grid = Lattice::new(&skin, 2.0).unwrap();
         let mut filled = Bits::new(&skin, &grid, false).unwrap();
         let mut hollow = filled.clone();
         let shell = Shell {
@@ -345,12 +343,15 @@ mod tests {
         samples.thin_out(&grid, &mut filled, 0.2).unwrap();
         let volume = |bits: &Bits| bits.all.iter().map(|b| volume_of(&b.moments)).sum::<f64>();
         assert!(volume(&filled) > volume(&hollow) + 30.0);
+        // enough for every starting cell, one short of dividing the first mixed one
+        budget.0.store(samples.cells.len() + 7, Ordering::Relaxed);
         let mut fresh = ShellSamples::new(&budget, shell, &near);
         let mut bits = Bits::new(&skin, &grid, false).unwrap();
         assert_eq!(
             fresh.thin_out(&grid, &mut bits, 0.2),
             Err(Trouble::WorkLimit)
         );
+        assert_eq!(budget.0.load(Ordering::Relaxed), 7);
         assert!((volume(&bits) - 512.0).abs() < 1e-8);
     }
 }

@@ -10,6 +10,7 @@ use feruscad_strength::{
     EditionsDiffer, Endured, Known, LineWay, Measurement, OldAndNew, PrintSettings,
     Product as Named, Profile, ProfileError, ProfileKind, Property, Pulled, Source,
     Specimen as Tried, Spread, Temperature, Treated, Values, Warning, Water, WhoseData,
+    polyamide_reason,
 };
 use feruscad_units::{Length, Positive, Pressure};
 
@@ -20,7 +21,7 @@ use crate::digest::sha256;
 use crate::published::{
     Condition, Direction, Kind, Process, Published, SourceType, Specimen, Unit,
 };
-use crate::state::{is_polyamide, of_words};
+use crate::state::of_words;
 use crate::supplement::{
     About, CatalogBars, Color, Document, Edition, EditionBars, EditionResult, LargerSpread, Made,
     Measured, MeltIndex, Reading, Record, Settings, SourceFile, SourceKind, Supplement, Tested,
@@ -441,8 +442,8 @@ impl Filament {
         let measurements = facts.iter().filter_map(|f| f.measurement.clone()).collect();
         let mut profile = Profile::new(id, kind, measurements)?;
         // the solver looks at the name of the line, and the catalog knows the plastic too
-        if let Some(name) = plastic.filter(|name| is_polyamide(name)) {
-            profile = profile.that_takes_water(&format!("{name} is a polyamide or has one in it"));
+        if let Some(reason) = plastic.and_then(polyamide_reason) {
+            profile = profile.that_takes_water(&reason);
         }
         Ok(Self {
             selection,

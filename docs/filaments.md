@@ -190,8 +190,9 @@ together, and what keeps the rest from being evidence. These rules hold:
 - Only the solver judges. The last lines of the report are what it says about a part that was not treated, with
   everything that it takes for granted. `Filament::lacks` asks it again as if one more test were there, to tell which
   one would help
-- A polyamide (nylon, also with fibers) counts as damp unless its user says that it stays dry, and so does any filament
-  whose damp bars were weaker. `Filament::takes_water` gives the reason
+- A polyamide counts as damp unless its user says that it stays dry. This includes nylon with fibers
+  (`PA6-GF25`, `PA6GF25`, `PA12CF10`, `PACF`) and blends with polyamide blocks such as Pebax.
+  A filament whose damp bars were weaker also counts as damp. `Filament::takes_water` gives the reason
 - The report says what each `±` is, or that its source does not say it. A standard deviation and half of the range count
   as the spread of the bars. A standard error and a confidence tell how well the average is known and not how far
   single bars lie apart, so they count as no word on the spread. A `±` that its source does not explain may be either.

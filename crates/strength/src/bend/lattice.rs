@@ -9,9 +9,13 @@ use std::collections::HashMap;
 use feruscad_kernel::{V3, v3};
 
 use crate::bend::skin::Skin;
+use crate::bend::stage::Trouble;
 
 /// Halvings of a cube that corners can be told apart by
 const STEPS: i32 = 1 << 20;
+
+/// The first grid stores an inside flag at every corner, even outside the part
+const MAX_GRID_CORNERS: usize = 20_000;
 
 /// A corner of the lattice
 #[derive(Clone, Copy, Debug)]
@@ -91,7 +95,7 @@ pub(crate) fn crossing(s: &Skin, t: u32, a: V3, b: V3) -> Option<f64> {
 
 impl Lattice {
     /// Cubes of about this size around a part
-    pub(crate) fn new(s: &Skin, size: f64) -> Self {
+    pub(crate) fn new(s: &Skin, size: f64) -> Result<Self, Trouble> {
         let b = s.bounds();
         // off the grid of the part by an odd share, and with room on all sides
         let low = b.low - v3(0.517, 0.463, 0.541) * size;
@@ -101,6 +105,18 @@ impl Lattice {
             count(low.y, b.high.y),
             count(low.z, b.high.z),
         ];
+        // a very thin lid can exhaust the grid before the first cell is cut
+        let mut corners = 1;
+        for n in counts {
+            if !(1..=i32::MAX / STEPS).contains(&n) {
+                return Err(Trouble::WorkLimit);
+            }
+            corners *= n as usize + 1;
+            if corners > MAX_GRID_CORNERS {
+                return Err(Trouble::WorkLimit);
+            }
+        }
+        let cubes = counts.iter().product::<i32>() as usize;
         let mut out = Self {
             corners: Vec::new(),
             cells: Vec::new(),
@@ -108,11 +124,11 @@ impl Lattice {
             low,
             size,
             halves: HashMap::new(),
-            tree: vec![Node::Empty; 6 * counts.iter().product::<i32>() as usize],
+            tree: vec![Node::Empty; 6 * cubes],
             counts,
         };
         let row = |i: [i32; 3]| ((i[2] * counts[1] + i[1]) * counts[0] + i[0]) as usize;
-        let mut near: Vec<Vec<u32>> = vec![Vec::new(); counts.iter().product::<i32>() as usize];
+        let mut near: Vec<Vec<u32>> = vec![Vec::new(); cubes];
         for t in 0..s.triangles.len() as u32 {
             let [p, q, r] = s.places(t);
             let (least, most) = (p.low(q).low(r) - low, p.high(q).high(r) - low);
@@ -173,7 +189,7 @@ impl Lattice {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     fn place(&self, key: [i32; 3]) -> V3 {

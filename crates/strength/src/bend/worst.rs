@@ -533,7 +533,7 @@ mod tests {
             .flat_map(|t| (0..3u8).map(move |s| rises.at(t, s)))
             .find(|&r| rises.is_edge(r, EVENS_ACROSS))
             .expect("slot corner sharp edge");
-        let lattice = Lattice::new(&skin, 4.0);
+        let lattice = Lattice::new(&skin, 4.0).unwrap();
         let bits = Bits::new(&skin, &lattice, false).unwrap();
         let corners = vec![[[10.0, 0.0, 0.0, 0.0, 0.0, 0.0]; 4]; bits.all.len()];
         let field = Field {

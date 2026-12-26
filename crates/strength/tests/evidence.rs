@@ -1,5 +1,7 @@
 //! What may become a limit, and what stays a gap
 
+mod common;
+
 use std::sync::Arc;
 
 use feruscad_kernel::{BoxPosition, Direction, block, v3};
@@ -853,7 +855,22 @@ fn nylon_counts_as_damp() {
     };
     let is = Known::Is::<Water>;
     assert!(named("PLA Test", Known::NotSaid, Known::NotSaid));
-    for line in ["PA6-CF", "Easy Nylon", "PolyMide CoPA"] {
+    for line in ["PLA Pastel", "PLA Opaque", "PAcfake", "PA6GF25extra"] {
+        assert!(named(line, is(Water::Dry), Known::NotSaid), "{line}");
+    }
+    for line in [
+        "PA6-CF",
+        "Easy Nylon",
+        "PolyMide CoPA",
+        "PA6-GF25",
+        "PA6GF25",
+        "PA12CF10",
+        "PA6CF",
+        "PA66GF30",
+        "PACF",
+        "PAGF",
+        "Pebax 90A",
+    ] {
         assert!(!named(line, Known::NotSaid, Known::NotSaid), "{line}");
         assert!(!named(line, is(Water::Dry), Known::NotSaid), "{line}");
         assert!(named(line, is(Water::Damp), Known::NotSaid), "{line}");
@@ -870,6 +887,50 @@ fn nylon_counts_as_damp() {
     assert!(p.takes_water().is_some());
     let limit = p.strength_in_layers(Lines::Crossed, &room(Lasts::Moment));
     assert_eq!(rounded(limit.unwrap().range().careful()), 20.0);
+}
+
+#[test]
+fn dry_bars_cannot_support_a_damp_arm() {
+    let answer = |line: &str| {
+        let kind = ProfileKind::Users(Product {
+            line: line.into(),
+            ..product(Known::Is("black".into()))
+        });
+        let bars = [
+            Property::Strength(CROSSED, average(98.0)),
+            Property::Strength(Pulled::AcrossLayers, average(98.0)),
+            Property::Stiffness(CROSSED, average(2000.0)),
+        ]
+        .map(|property| Measurement {
+            water: Known::Is(Water::Dry),
+            ..measured(property)
+        });
+        let p = Profile::new("test", kind, bars.into()).unwrap();
+        let arm = common::boxed(v3(0.0, 0.0, 0.0), v3(40.0, 12.0, 8.0));
+        common::loaded(
+            arm,
+            vec![common::face(0.0, 6.0, 4.0)],
+            common::face(40.0, 6.0, 4.0),
+            Direction::Z,
+            56.0,
+            &Arc::new(p),
+        )
+        .with_safety(Safety::new(2.0).unwrap())
+        .answer()
+    };
+    assert_eq!(answer("PLA Pastel").verdict(), Verdict::Holds);
+    for line in ["PA6-GF25", "PA6GF25"] {
+        let a = answer(line);
+        assert_eq!(a.verdict(), Verdict::NotSupported, "{line}");
+        assert!(a.takes().is_none());
+        let water = Unfit::OtherWater {
+            asked: Water::Damp,
+            tested: Known::Is(Water::Dry),
+        };
+        assert!(a.gaps().iter().any(|gap| matches!(gap,
+            Gap::Evidence { unfit, .. } if unfit.iter().any(|bar| bar.reasons.contains(&water))
+        )));
+    }
 }
 
 /// A bar under a load that stayed, printed at this speed

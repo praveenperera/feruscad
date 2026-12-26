@@ -146,7 +146,7 @@ The solver compares two successive lattices. It keeps both stress intervals and 
 
 For buckling, each cut cell uses the mean stress over its material. The geometric stiffness uses the full displacement gradient. Compression increases the upper stress estimate. Under a force it also increases the estimated movement and rotation. The solver checks movement at the working load and rotation at the load times the safety. The load capacity includes this extra bending.
 
-Thin walls and lids can require many small pieces to separate solid plastic from filling. Both filling estimates use the same division of each shared cell. If this work reaches its limit, the solver gives `not_clear`, reports `Gap::WorkLimit` and gives no stress range.
+For hollow parts, the first cells are at most 12 times as wide as the thinner of the walls and lids. The solver checks that the first grid fits within 20,000 corners before it allocates space. Both filling estimates use the same division of each shared cell. If the grid is too large or separating the shell from the filling exceeds 32 million pieces, the solver gives `not_clear`, reports `Gap::WorkLimit` and gives no stress range.
 
 The cells get finer until the answer is clear or the solver reaches its work limit. If the first clear result comes at the node target or later, the solver allows one more refinement to confirm it within the limit on levels. A `holds` needs a second lattice, turned another way, that says the same. Three checks can only take an answer away: no range may end below what the forces ask of any cut through the part, the cells have to tell nearly all of it, and no held place may move.
 

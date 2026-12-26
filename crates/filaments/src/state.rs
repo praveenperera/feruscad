@@ -17,18 +17,3 @@ pub(crate) fn of_words(words: &str) -> (Known<Treated>, Known<Water>) {
     };
     (Known::Is(Treated::Was(words.into())), water)
 }
-
-/// Whether a name of a plastic is one of a polyamide
-pub(crate) fn is_polyamide(name: &str) -> bool {
-    let name = name.to_lowercase();
-    // "Support for PA12" is made to go with a polyamide, and is none
-    let name = name.split(" for ").next().unwrap_or_default();
-    let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
-    words.any(|word| {
-        let is_numbered = |rest: &str| rest.bytes().all(|b| b.is_ascii_digit());
-        // some of the blocks in PEBA are polyamide
-        matches!(word, "ppa" | "paht" | "copa" | "peba" | "polyamide")
-            || word.contains("nylon")
-            || word.strip_prefix("pa").is_some_and(is_numbered)
-    })
-}
