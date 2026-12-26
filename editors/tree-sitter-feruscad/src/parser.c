@@ -2124,28 +2124,29 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
         '=', 50,
         '>', 67,
         '?', 76,
-        'G', 131,
+        'G', 133,
         'K', 93,
-        'M', 131,
+        'M', 133,
         'N', 98,
         '[', 74,
         ']', 75,
         '^', 61,
-        'c', 126,
+        'c', 127,
         'd', 123,
-        'f', 129,
+        'f', 131,
         'g', 94,
-        'i', 127,
+        'i', 128,
         'k', 119,
         'm', 96,
+        'p', 130,
         'r', 121,
         't', 99,
-        'u', 125,
+        'u', 126,
         '{', 115,
         '|', 92,
         '}', 57,
-        0xb5, 125,
-        0x3bc, 125,
+        0xb5, 126,
+        0x3bc, 126,
         'h', 93,
         'l', 93,
         's', 93,
@@ -2153,8 +2154,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(36);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 1:
       if (lookahead == '\n') SKIP(14);
@@ -2194,8 +2195,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(4);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(104);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 3:
       ADVANCE_MAP(
@@ -2224,8 +2225,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(6);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(104);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 4:
       ADVANCE_MAP(
@@ -2252,8 +2253,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(4);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(104);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 5:
       ADVANCE_MAP(
@@ -2272,25 +2273,26 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
         '=', 18,
         '>', 67,
         '?', 76,
-        'G', 131,
+        'G', 133,
         'K', 93,
-        'M', 131,
+        'M', 133,
         'N', 98,
         '[', 74,
-        'c', 126,
+        'c', 127,
         'd', 123,
-        'f', 129,
+        'f', 131,
         'g', 94,
-        'i', 127,
+        'i', 128,
         'k', 119,
         'm', 96,
+        'p', 130,
         'r', 121,
         't', 99,
-        'u', 125,
+        'u', 126,
         '|', 24,
         '}', 57,
-        0xb5, 125,
-        0x3bc, 125,
+        0xb5, 126,
+        0x3bc, 126,
         'h', 93,
         'l', 93,
         's', 93,
@@ -2298,8 +2300,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(7);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(104);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 6:
       ADVANCE_MAP(
@@ -2325,8 +2327,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(6);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(104);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 7:
       ADVANCE_MAP(
@@ -2351,8 +2353,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(7);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(104);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 8:
       if (lookahead == '&') ADVANCE(80);
@@ -2390,11 +2392,11 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       END_STATE();
     case 11:
       if (lookahead == '*') ADVANCE(13);
-      if (lookahead == '/') ADVANCE(136);
+      if (lookahead == '/') ADVANCE(138);
       END_STATE();
     case 12:
       if (lookahead == '*') ADVANCE(12);
-      if (lookahead == '/') ADVANCE(138);
+      if (lookahead == '/') ADVANCE(140);
       if (lookahead != 0) ADVANCE(13);
       END_STATE();
     case 13:
@@ -2502,8 +2504,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(39);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 35:
       if (eof) ADVANCE(45);
@@ -2535,8 +2537,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(39);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 36:
       if (eof) ADVANCE(45);
@@ -2569,8 +2571,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(36);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 37:
       if (eof) ADVANCE(45);
@@ -2603,8 +2605,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(38);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 38:
       if (eof) ADVANCE(45);
@@ -2637,8 +2639,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(38);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 39:
       if (eof) ADVANCE(45);
@@ -2670,8 +2672,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(39);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 40:
       if (eof) ADVANCE(45);
@@ -2693,27 +2695,28 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
         '=', 18,
         '>', 67,
         '?', 76,
-        'G', 131,
+        'G', 133,
         'K', 93,
-        'M', 131,
+        'M', 133,
         'N', 98,
         '[', 74,
         ']', 75,
-        'c', 126,
+        'c', 127,
         'd', 123,
-        'f', 129,
+        'f', 131,
         'g', 94,
-        'i', 127,
+        'i', 128,
         'k', 119,
         'm', 96,
+        'p', 130,
         'r', 121,
         't', 99,
-        'u', 125,
+        'u', 126,
         '{', 56,
         '|', 24,
         '}', 57,
-        0xb5, 125,
-        0x3bc, 125,
+        0xb5, 126,
+        0x3bc, 126,
         'h', 93,
         'l', 93,
         's', 93,
@@ -2721,8 +2724,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(41);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 41:
       if (eof) ADVANCE(45);
@@ -2753,8 +2756,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(41);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 42:
       if (eof) ADVANCE(45);
@@ -2785,8 +2788,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(43);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 43:
       if (eof) ADVANCE(45);
@@ -2817,8 +2820,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(43);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 44:
       if (eof) ADVANCE(45);
@@ -2847,8 +2850,8 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (('\t' <= lookahead && lookahead <= '\r') ||
           lookahead == ' ') SKIP(44);
       if (('0' <= lookahead && lookahead <= '9')) ADVANCE(103);
-      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(133);
-      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_1, 654, lookahead)) ADVANCE(135);
+      if (set_contains(sym_identifier_character_set_1, 1176, lookahead)) ADVANCE(132);
       END_STATE();
     case 45:
       ACCEPT_TOKEN(ts_builtin_sym_end);
@@ -2901,7 +2904,7 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
     case 60:
       ACCEPT_TOKEN(anon_sym_SLASH);
       if (lookahead == '*') ADVANCE(13);
-      if (lookahead == '/') ADVANCE(136);
+      if (lookahead == '/') ADVANCE(138);
       END_STATE();
     case 61:
       ACCEPT_TOKEN(anon_sym_CARET);
@@ -3026,7 +3029,7 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       END_STATE();
     case 96:
       ACCEPT_TOKEN(sym_unit_suffix);
-      if (lookahead == 'i') ADVANCE(127);
+      if (lookahead == 'i') ADVANCE(128);
       if (lookahead == 'm') ADVANCE(100);
       if (lookahead == '2' ||
           lookahead == 'l' ||
@@ -3042,7 +3045,7 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       END_STATE();
     case 99:
       ACCEPT_TOKEN(sym_unit_suffix);
-      if (lookahead == 'u') ADVANCE(128);
+      if (lookahead == 'u') ADVANCE(129);
       END_STATE();
     case 100:
       ACCEPT_TOKEN(sym_unit_suffix);
@@ -3179,100 +3182,111 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (lookahead == 'N') ADVANCE(93);
       if (lookahead == 'P') ADVANCE(120);
       if (lookahead == 'g') ADVANCE(95);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (lookahead == 's') ADVANCE(125);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 120:
       ACCEPT_TOKEN(sym_identifier);
       if (lookahead == 'a') ADVANCE(93);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 121:
       ACCEPT_TOKEN(sym_identifier);
       if (lookahead == 'a') ADVANCE(122);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 122:
       ACCEPT_TOKEN(sym_identifier);
       if (lookahead == 'd') ADVANCE(93);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 123:
       ACCEPT_TOKEN(sym_identifier);
       if (lookahead == 'e') ADVANCE(124);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 124:
       ACCEPT_TOKEN(sym_identifier);
       if (lookahead == 'g') ADVANCE(93);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 125:
       ACCEPT_TOKEN(sym_identifier);
-      if (lookahead == 'm') ADVANCE(93);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (lookahead == 'i') ADVANCE(93);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 126:
       ACCEPT_TOKEN(sym_identifier);
-      if (lookahead == 'm') ADVANCE(100);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (lookahead == 'm') ADVANCE(93);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 127:
       ACCEPT_TOKEN(sym_identifier);
-      if (lookahead == 'n') ADVANCE(93);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (lookahead == 'm') ADVANCE(100);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 128:
       ACCEPT_TOKEN(sym_identifier);
-      if (lookahead == 'r') ADVANCE(127);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (lookahead == 'n') ADVANCE(93);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 129:
       ACCEPT_TOKEN(sym_identifier);
-      if (lookahead == 't') ADVANCE(93);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (lookahead == 'r') ADVANCE(128);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 130:
       ACCEPT_TOKEN(sym_identifier);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(130);
+      if (lookahead == 's') ADVANCE(125);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 131:
-      ACCEPT_TOKEN(sym_type_identifier);
-      if (lookahead == 'P') ADVANCE(132);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(133);
+      ACCEPT_TOKEN(sym_identifier);
+      if (lookahead == 't') ADVANCE(93);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 132:
-      ACCEPT_TOKEN(sym_type_identifier);
-      if (lookahead == 'a') ADVANCE(93);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(133);
+      ACCEPT_TOKEN(sym_identifier);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(132);
       END_STATE();
     case 133:
       ACCEPT_TOKEN(sym_type_identifier);
-      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(133);
+      if (lookahead == 'P') ADVANCE(134);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(135);
       END_STATE();
     case 134:
-      ACCEPT_TOKEN(sym_doc_comment);
-      if (lookahead == '/') ADVANCE(137);
-      if (lookahead != 0 &&
-          lookahead != '\n') ADVANCE(135);
+      ACCEPT_TOKEN(sym_type_identifier);
+      if (lookahead == 'a') ADVANCE(93);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(135);
       END_STATE();
     case 135:
-      ACCEPT_TOKEN(sym_doc_comment);
-      if (lookahead != 0 &&
-          lookahead != '\n') ADVANCE(135);
+      ACCEPT_TOKEN(sym_type_identifier);
+      if (set_contains(sym_enum_variant_name_character_set_2, 771, lookahead)) ADVANCE(135);
       END_STATE();
     case 136:
-      ACCEPT_TOKEN(sym_line_comment);
-      if (lookahead == '!') ADVANCE(135);
-      if (lookahead == '/') ADVANCE(134);
+      ACCEPT_TOKEN(sym_doc_comment);
+      if (lookahead == '/') ADVANCE(139);
       if (lookahead != 0 &&
           lookahead != '\n') ADVANCE(137);
       END_STATE();
     case 137:
-      ACCEPT_TOKEN(sym_line_comment);
+      ACCEPT_TOKEN(sym_doc_comment);
       if (lookahead != 0 &&
           lookahead != '\n') ADVANCE(137);
       END_STATE();
     case 138:
+      ACCEPT_TOKEN(sym_line_comment);
+      if (lookahead == '!') ADVANCE(137);
+      if (lookahead == '/') ADVANCE(136);
+      if (lookahead != 0 &&
+          lookahead != '\n') ADVANCE(139);
+      END_STATE();
+    case 139:
+      ACCEPT_TOKEN(sym_line_comment);
+      if (lookahead != 0 &&
+          lookahead != '\n') ADVANCE(139);
+      END_STATE();
+    case 140:
       ACCEPT_TOKEN(sym_block_comment);
       END_STATE();
     default:

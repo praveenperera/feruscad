@@ -4,7 +4,7 @@ Unit literals and numeric formats
 
 fn units() -> Number {
     let a = 12mm + 2.5in + 1.5cm + 100um + 50µm + 50μm + 1e-3mm + 10_000mm
-    let b = 50g + 0.2kg + 1t + 10N + 2kN + 3MPa + 100kPa + 2GPa
+    let b = 50g + 0.2kg + 1t + 10N + 2kN + 3MPa + 100kPa + 2GPa + 10psi + 1.5ksi
     let c = 1.24g/cm3 + 1000kg/m3 + 45deg + 1rad + 0.5turn + 10Nmm + 2Nm
     let d = 10mm2 + 2cm2 + 1m2 + 10mm3 + 2cm3 + 5ml + 1l + 5s + 10ms + 2min + 1h + 300K
     let e = 1_000 + 0.5 + 1.5e2 + 2.5.round()
@@ -61,11 +61,19 @@ fn units() -> Number {
                 left: (binary_expression
                   left: (binary_expression
                     left: (binary_expression
-                      left: (quantity_literal
-                        value: (integer_literal)
-                        unit: (unit_suffix))
+                      left: (binary_expression
+                        left: (binary_expression
+                          left: (quantity_literal
+                            value: (integer_literal)
+                            unit: (unit_suffix))
+                          right: (quantity_literal
+                            value: (float_literal)
+                            unit: (unit_suffix)))
+                        right: (quantity_literal
+                          value: (integer_literal)
+                          unit: (unit_suffix)))
                       right: (quantity_literal
-                        value: (float_literal)
+                        value: (integer_literal)
                         unit: (unit_suffix)))
                     right: (quantity_literal
                       value: (integer_literal)
@@ -83,7 +91,7 @@ fn units() -> Number {
               value: (integer_literal)
               unit: (unit_suffix)))
           right: (quantity_literal
-            value: (integer_literal)
+            value: (float_literal)
             unit: (unit_suffix))))
       (let_declaration
         target: (identifier)

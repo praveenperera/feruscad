@@ -549,6 +549,8 @@ module.exports = grammar({
       'MPa',
       'kPa',
       'GPa',
+      'psi',
+      'ksi',
       'Nmm',
       'mm',
       'um',
