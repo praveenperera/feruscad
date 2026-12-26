@@ -7,11 +7,22 @@ What the [language](language.md) may get after the first release. The order of f
 - **[Motion certificates](motion-certificates.md).** Replay slide and turn clearance, including
   interleaved parts with convex prism covers. The SDK and JSON interface also support chained
   segments and contact at a fixed pose.
-
 - **Bounded design optimization.** [`feruscad optimize`](command.md#optimize-a-design) searches explicit
   input ranges and print orientations with strict design verification, recorded uncertainty and
   explicit stopping reasons. The SDK accepts a slicer hook. CLI integration with user slicer
   profiles is part of headless slicer integration below.
+- **[Tests inside a model](language.md#tests-inside-a-model).** Run named sizes and check volumes,
+  places, gaps and refusals with `feruscad test`.
+- **[Kinds of evidence](command.md#what-a-check-answers).** Reports name the kind of evidence for
+  each answer, and the Rust SDK can require a proof or minimum evidence level.
+- **Core print and CAD exchange (shipped today).**
+  - **3MF** export and import: multi-plate layouts (`<design>.3mf`, `plate-N.3mf`, `assembly.3mf`,
+    per-part files), assemblies, colors/materials, and preserved OrcaSlicer settings.
+  - **STL** export and import: per-part print and assembled meshes.
+  - **STEP AP214** (`AUTOMOTIVE_DESIGN`) export and import: closed `MANIFOLD_SOLID_BREP` solids
+    with analytic and B-spline surfaces, assemblies, names, and colors.
+  - **2D and mesh imports:** DXF (`read_dxf`), SVG (`read_svg`), GLB (`read_glb`), and OBJ
+    (`read_obj` and library `write_obj`).
 
 ## Next
 
@@ -24,10 +35,55 @@ What the [language](language.md) may get after the first release. The order of f
 - **Frames.** A point belongs to the frame of its part or its assembly, and points of two frames do not mix without a move between them. That is
   the mistake that units cannot find
 
-## Available
+## CAD and exchange formats
 
-- **[Tests inside a model](language.md#tests-inside-a-model).** Run named sizes and check volumes, places, gaps and refusals with `feruscad test`.
-- **[Kinds of evidence](command.md#what-a-check-answers).** Reports name the kind of evidence for each answer, and the Rust SDK can require a proof or minimum evidence level.
+Current coverage is listed under **Available** above (3MF plates/assemblies/materials, STL, STEP
+AP214, and DXF/SVG/GLB/OBJ readers plus library OBJ writing). Planned export and interoperability
+work is prioritized below:
+
+### Essential
+
+- **STEP AP242.** Emit `AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF` alongside existing AP214
+  output, preserving valid closed solid B-Reps, smooth analytic and NURBS surfaces, assemblies,
+  names, and colors, verified with independent CAD readers and direct-edit tests.
+
+### Very high
+
+- **Parasolid XT (`.x_t` text and `.x_b` binary).** Shared B-Rep geometry conversion targeting
+  text `.x_t` first and binary `.x_b` second (subject to format, clean-room licensing, and real
+  Parasolid kernel import/edit validation).
+- **DXF export.** Accurate 2D profiles, sketches, sections, and projections for laser/CNC cutting
+  with exact lines, arcs, circles, splines, explicit units, and layers (complementing existing
+  `read_dxf`).
+
+### High
+
+- **SVG export.** True-scale millimeter 2D drawings, profiles, sections, and cutting paths
+  (complementing existing `read_svg`).
+- **GLB / glTF 2.0 export.** Standards-compliant web and AR previews preserving assembly hierarchy,
+  part names, PBR colors/materials, and normals (complementing existing `read_glb`).
+- **Native FreeCAD `.FCStd` export.** Editable parametric FreeCAD documents with `Sketcher`
+  sketches, geometric/dimensional constraints, and `PartDesign` / `Part` features and assemblies
+  where supported, with explicit B-Rep fallback where unsupported.
+
+### Medium
+
+- **IGES** surface/solid exchange.
+- **OBJ** CLI and `.mtl` material export polish (building on existing `write_obj`).
+- **USD / USDZ** scene and AR exchange.
+- **OpenCASCADE BREP** (`.brep`) direct B-Rep exchange.
+- **URDF** robotics assembly and joint export.
+
+### Later
+
+- **ACIS SAT / SAB** solid exchange.
+
+## FerusCAD project bundle
+
+- **Single self-contained project bundle.** Package parametric `.fcad` source, exported geometry,
+  filament and material specs, strength calculations, dimensional requirements and verification
+  results, assembly and motion constraints, and the interactive viewer into one archive that
+  supports editing, regeneration, and rechecking end to end.
 ## Later
 
 - **Broader motion proofs.** Extend the language to describe sequential tracks and investigate
