@@ -125,6 +125,58 @@ fn a_clip_is_bent_by_a_way_and_not_by_a_force() {
     assert_ne!(much.verdict(), Verdict::Holds, "{}", told(&much));
 }
 
+/// A strip held at both ends must stretch to open in the middle
+#[test]
+fn opening_a_strip_can_stretch_it_before_it_turns_far() {
+    let part = Arc::new(boxed(v3(0.0, 0.0, 0.0), v3(100.0, 10.0, 0.8)));
+    let open = |by, limit, safety, held| {
+        let ask = Ask::Opens {
+            by: Positive::new(Length::mm(by)).unwrap(),
+            toward: UP,
+            at: around(50.0, 5.0, 0.0, 6.0),
+            against: None,
+        };
+        let supports = Supports {
+            held,
+            against: Vec::new(),
+        };
+        let service = Service::new(Lasts::Moment, Temperature::ROOM);
+        Question::new(
+            &part,
+            ask,
+            supports,
+            service,
+            full(),
+            &plastic(limit, limit),
+        )
+        .unwrap()
+        .with_safety(Safety::new(safety).unwrap())
+        .answer()
+    };
+    let left = face(0.0, 5.0, 0.4);
+    let both = || vec![left, face(100.0, 5.0, 0.4)];
+    let free = open(4.0, 35.0, 1.0, vec![left]);
+    assert_eq!(free.verdict(), Verdict::Holds, "{}", told(&free));
+    let small = open(0.1, 35.0, 1.0, both());
+    assert_eq!(small.verdict(), Verdict::Holds, "{}", told(&small));
+    let large = [open(4.0, 35.0, 1.0, both()), open(8.0, 90.0, 2.0, both())];
+    assert_eq!(
+        large.each_ref().map(Answer::verdict),
+        [Verdict::NotSupported; 2],
+        "{:?}",
+        large.each_ref().map(told)
+    );
+    for a in large {
+        assert!(
+            matches!(beyond(&a).as_slice(),
+                [Beyond::Stretching { share, most }] if share > most
+            ),
+            "{}",
+            told(&a)
+        );
+    }
+}
+
 /// Two arms of a ring with a gap are pulled apart, and nothing holds it. Each bends by half the way
 #[test]
 fn a_ring_is_opened_with_nothing_to_hold_it() {

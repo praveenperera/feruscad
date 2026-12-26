@@ -441,7 +441,7 @@ impl Filament {
     ) -> Result<Self, FilamentError> {
         let measurements = facts.iter().filter_map(|f| f.measurement.clone()).collect();
         let mut profile = Profile::new(id, kind, measurements)?;
-        // the solver looks at the name of the line, and the catalog knows the plastic too
+        // the catalog can identify the plastic even when the product names do not
         if let Some(reason) = plastic.and_then(polyamide_reason) {
             profile = profile.that_takes_water(&reason);
         }

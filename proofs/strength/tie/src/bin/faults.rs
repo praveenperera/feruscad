@@ -1035,7 +1035,7 @@ const FAULTS: &[Fault] = &[
     Fault {
         mistake: "Bent::hull keeps only the first range (dropping stiffer filled bound)",
         file: NARROW,
-        old: "        Self {\n            peaks: self.peaks.iter().zip(&other.peaks).map(peak).collect(),\n            is_told: self.is_told && other.is_told,\n            moves: self.moves.hull(other.moves),\n            work: self.work.hull(other.work),\n            turns: self.turns.hull(other.turns),\n            stays_at: self.stays_at.hull(other.stays_at),\n        }",
+        old: "        Self {\n            peaks: self.peaks.iter().zip(&other.peaks).map(peak).collect(),\n            is_told: self.is_told && other.is_told,\n            moves: self.moves.hull(other.moves),\n            work: self.work.hull(other.work),\n            turns: self.turns.hull(other.turns),\n            stretch: self.stretch.hull(other.stretch),\n            stays_at: self.stays_at.hull(other.stays_at),\n        }",
         new: "        let _ = peak;\n        self.clone()",
         finder: Finder::Ties,
         check: "a_partially_filled_bar_hulls_hollow_and_filled_ranges",
@@ -1043,7 +1043,7 @@ const FAULTS: &[Fault] = &[
     Fault {
         mistake: "Bent::hull keeps only the second range (dropping higher hollow bound)",
         file: NARROW,
-        old: "        Self {\n            peaks: self.peaks.iter().zip(&other.peaks).map(peak).collect(),\n            is_told: self.is_told && other.is_told,\n            moves: self.moves.hull(other.moves),\n            work: self.work.hull(other.work),\n            turns: self.turns.hull(other.turns),\n            stays_at: self.stays_at.hull(other.stays_at),\n        }",
+        old: "        Self {\n            peaks: self.peaks.iter().zip(&other.peaks).map(peak).collect(),\n            is_told: self.is_told && other.is_told,\n            moves: self.moves.hull(other.moves),\n            work: self.work.hull(other.work),\n            turns: self.turns.hull(other.turns),\n            stretch: self.stretch.hull(other.stretch),\n            stays_at: self.stays_at.hull(other.stays_at),\n        }",
         new: "        let _ = peak;\n        other.clone()",
         finder: Finder::Ties,
         check: "a_partially_filled_bar_hulls_hollow_and_filled_ranges",

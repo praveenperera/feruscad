@@ -190,8 +190,10 @@ together, and what keeps the rest from being evidence. These rules hold:
 - Only the solver judges. The last lines of the report are what it says about a part that was not treated, with
   everything that it takes for granted. `Filament::lacks` asks it again as if one more test were there, to tell which
   one would help
-- A polyamide counts as damp unless its user says that it stays dry. This includes nylon with fibers
-  (`PA6-GF25`, `PA6GF25`, `PA12CF10`, `PACF`) and blends with polyamide blocks such as Pebax.
+- A polyamide counts as damp unless its user says that it stays dry. The solver checks the catalog material,
+  product line, grade and variant. For example, a line called `Fiberon` with grade `PA6-GF25` needs damp bars.
+  This includes joined names such as `PA6GF25`, `PAHTCF` and `PPACF`, and blends with polyamide blocks such
+  as Pebax and `PEBA95A`. The same rule applies to products from your own files.
   A filament whose damp bars were weaker also counts as damp. `Filament::takes_water` gives the reason
 - The report says what each `±` is, or that its source does not say it. A standard deviation and half of the range count
   as the spread of the bars. A standard error and a confidence tell how well the average is known and not how far

@@ -194,6 +194,7 @@ How often it gives `holds` depends on sharp inner edges pulled across the layers
 
 ## Not covered
 
+- Opening a part can stretch it even when it turns less than 14 degrees. For example, a strip held at both ends must get longer when you push its middle out. The extra tension also increases bending near the ends. For a prescribed opening, the solver estimates how much extra strain remains after free ends can move inward. It compares that strain with the linear strain over the whole part, using their elastic energies. Above 20%, it reports `not_supported` for stretching. This check does not calculate the new shape or give a bound on local stress
 - A part that turns by more than 14 degrees under its load, or that may jump aside like a thin rod
 - Walls thinner than two printed lines
 - Round holes under pure shear (equal opposite biaxial stress, such as a perforated shaft in pure torsion or a pure-shear panel): the surface-rise curve is calibrated to tension and bending fields and can read up to ~12% below the exact pure-shear peak at a smooth round hole (covered by the default safety factor of 2, but not guaranteed at safety 1)

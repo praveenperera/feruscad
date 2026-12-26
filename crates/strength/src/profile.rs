@@ -120,7 +120,7 @@ impl Profile {
             return Err(ProfileError::BadId(id.into()));
         }
         let says_generic = |name: &str| name.trim().to_lowercase().starts_with("generic");
-        let name = match &kind {
+        let polyamide = match &kind {
             ProfileKind::Published(product) | ProfileKind::Users(product) => {
                 let known = [
                     &product.grade,
@@ -136,18 +136,25 @@ impl Profile {
                 if says_generic(&product.maker) || says_generic(&product.line) {
                     return Err(ProfileError::GenericName(product.line.clone()));
                 }
-                &product.line
+                [
+                    Some(&product.line),
+                    product.grade.said(),
+                    product.variant.said(),
+                ]
+                .into_iter()
+                .flatten()
+                .find_map(|name| polyamide_reason(name))
             }
             ProfileKind::Generic(name) if !says_generic(name) => {
                 return Err(ProfileError::GenericName(name.clone()));
             }
-            ProfileKind::Generic(name) => name,
+            ProfileKind::Generic(name) => polyamide_reason(name),
         };
         let is_empty = |m: &Measurement| matches!(m.property.values(), Some(Values::Each(bars)) if bars.is_empty());
         if measurements.iter().any(is_empty) {
             return Err(ProfileError::NoBars);
         }
-        let takes_water = polyamide_reason(name).or_else(|| weaker_when_damp(&measurements));
+        let takes_water = polyamide.or_else(|| weaker_when_damp(&measurements));
         Ok(Self {
             id: id.into(),
             kind,
@@ -200,25 +207,48 @@ impl Profile {
     }
 }
 
-/// Why a plastic or product line counts as damp if its name identifies a polyamide
+/// Why a material, product line, grade or variant counts as damp if its name identifies a polyamide
 pub fn polyamide_reason(name: &str) -> Option<String> {
     let small = name.to_lowercase();
     // a support for PA12 goes with a polyamide, and is none
     let small = small.split(" for ").next().unwrap_or_default();
     let mut words = small.split(|c: char| !c.is_ascii_alphanumeric());
-    let is_one = words.any(|word| {
-        // some of the blocks in PEBA and Pebax are polyamide
-        matches!(
-            word,
-            "ppa" | "paht" | "copa" | "peba" | "pebax" | "polyamide"
-        ) || word.contains("nylon")
-            || word.strip_prefix("pa").is_some_and(|grade| {
-                // the grade and the fiber percentage can each be absent
-                let filler = grade.trim_matches(|c: char| c.is_ascii_digit());
-                matches!(filler, "" | "cf" | "gf")
-            })
-    });
-    is_one.then(|| format!("{name} is a polyamide or has one in it"))
+    words
+        .any(is_polyamide)
+        .then(|| format!("{name} is a polyamide or has one in it"))
+}
+
+fn is_polyamide(word: &str) -> bool {
+    // nylon also occurs inside trade names such as NylonPower
+    if word.contains("nylon") {
+        return true;
+    }
+    // PEBA and Pebax contain polyamide blocks. Consume the whole word so Pastel and PAcfake stay out
+    let stems = [
+        "pa",
+        "ppa",
+        "paht",
+        "copa",
+        "epa",
+        "epaht",
+        "ultrapa",
+        "peba",
+        "pebax",
+        "polyamid",
+        "polyamide",
+    ];
+    stems.iter().any(|stem| {
+        let Some(grade) = word.strip_prefix(stem) else {
+            return false;
+        };
+        let suffix = grade.trim_start_matches(|c: char| c.is_ascii_digit());
+        // Shore hardness needs a number before its scale
+        if matches!(suffix, "a" | "d") {
+            return suffix.len() < grade.len();
+        }
+        let modifier = suffix.trim_end_matches(|c: char| c.is_ascii_digit());
+        matches!(modifier, "" | "cf" | "gf" | "gb" | "esd" | "ht" | "fr")
+    })
 }
 
 /// Whether damp bars were weaker than dry ones that were tested in the same way

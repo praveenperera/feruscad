@@ -73,6 +73,8 @@ pub(crate) struct Bent {
     pub(crate) work: Range,
     /// The most that any small piece turns
     pub(crate) turns: Range,
+    /// How much the prescribed opening adds to the linear strain, as a share
+    pub(crate) stretch: Range,
     /// At what stiffness the part is about to jump aside
     pub(crate) stays_at: Range,
 }
@@ -100,6 +102,7 @@ impl Bent {
             moves: self.moves.hull(other.moves),
             work: self.work.hull(other.work),
             turns: self.turns.hull(other.turns),
+            stretch: self.stretch.hull(other.stretch),
             stays_at: self.stays_at.hull(other.stays_at),
         }
     }
@@ -131,6 +134,7 @@ impl Bent {
             moves: widen(self.moves, before.moves)?,
             work: widen(self.work, before.work)?,
             turns: widen(self.turns, before.turns)?,
+            stretch: widen(self.stretch, before.stretch)?,
             stays_at: widen(self.stays_at, before.stays_at)?,
             ..out
         })
@@ -164,6 +168,10 @@ fn bent(stage: &Stage, near: &Near, setup: &Setup, measures: &[Asks]) -> Option<
     }
     let (far, work) = (stage.farthest(), stage.work(&stage.moves));
     let turns = stage.most_turn(setup.piece);
+    // quadratic strain divided by linear strain scales once with the movement
+    let stretch = setup.opening.map_or(0.0, |by| {
+        stage.stretch(setup.elastic, work) * (by.get().in_mm() / work)
+    });
     // the rise at a corner is in a piece that is too small to jump aside
     let line = judged.worst[0].line;
     let most = (line.much + line.off) * (1.0 + judged.lacks) * SMOOTH;
@@ -174,6 +182,7 @@ fn bent(stage: &Stage, near: &Near, setup: &Setup, measures: &[Asks]) -> Option<
         moves: Range::new(far, far * slack)?,
         work: Range::new(work, work * slack)?,
         turns: Range::new(turns, turns * slack)?,
+        stretch: Range::new(stretch, stretch * slack)?,
         stays_at: Range::new(stays, stays * slack)?,
     };
     Some((bent, judged.helps))
@@ -370,6 +379,7 @@ mod tests {
             moves: Range::new(moves, moves * 1.02).unwrap(),
             work: Range::new(work, work * 1.02).unwrap(),
             turns: Range::new(turns, turns * 1.02).unwrap(),
+            stretch: Range::new(2.0 * turns, 2.04 * turns).unwrap(),
             stays_at: Range::new(stays, stays * 1.02).unwrap(),
         };
         let coarse = make(100.0, 1.0, 2.0, 0.05, 100.0);
@@ -383,6 +393,8 @@ mod tests {
         assert!((widened.work.high() - 2.8).abs() < 1e-12);
         assert!((widened.turns.low() - 0.05).abs() < 1e-12);
         assert!((widened.turns.high() - 0.09).abs() < 1e-12);
+        assert!((widened.stretch.low() - 0.10).abs() < 1e-12);
+        assert!((widened.stretch.high() - 0.18).abs() < 1e-12);
         assert!((widened.stays_at.low() - 100.0).abs() < 1e-12);
         assert!((widened.stays_at.high() - 160.0).abs() < 1e-12);
         // the old peak moves and drops. Its uncertainty still belongs to the comparison

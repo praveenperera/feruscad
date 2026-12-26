@@ -870,6 +870,11 @@ fn nylon_counts_as_damp() {
         "PACF",
         "PAGF",
         "Pebax 90A",
+        "Pebax72D",
+        "Polyamid12FR",
+        "ePAHTCF15",
+        "UltraPA-CF25",
+        "PA6HT",
     ] {
         assert!(!named(line, Known::NotSaid, Known::NotSaid), "{line}");
         assert!(!named(line, is(Water::Dry), Known::NotSaid), "{line}");
@@ -891,11 +896,7 @@ fn nylon_counts_as_damp() {
 
 #[test]
 fn dry_bars_cannot_support_a_damp_arm() {
-    let answer = |line: &str| {
-        let kind = ProfileKind::Users(Product {
-            line: line.into(),
-            ..product(Known::Is("black".into()))
-        });
+    let answer = |product: Product| {
         let bars = [
             Property::Strength(CROSSED, average(98.0)),
             Property::Strength(Pulled::AcrossLayers, average(98.0)),
@@ -903,9 +904,14 @@ fn dry_bars_cannot_support_a_damp_arm() {
         ]
         .map(|property| Measurement {
             water: Known::Is(Water::Dry),
+            of: WhoseData::ThisLine {
+                grade: product.grade.clone(),
+                variant: product.variant.clone(),
+                revision: Known::NotSaid,
+            },
             ..measured(property)
         });
-        let p = Profile::new("test", kind, bars.into()).unwrap();
+        let p = Profile::new("test", ProfileKind::Users(product), bars.into()).unwrap();
         let arm = common::boxed(v3(0.0, 0.0, 0.0), v3(40.0, 12.0, 8.0));
         common::loaded(
             arm,
@@ -918,10 +924,37 @@ fn dry_bars_cannot_support_a_damp_arm() {
         .with_safety(Safety::new(2.0).unwrap())
         .answer()
     };
-    assert_eq!(answer("PLA Pastel").verdict(), Verdict::Holds);
-    for line in ["PA6-GF25", "PA6GF25"] {
-        let a = answer(line);
-        assert_eq!(a.verdict(), Verdict::NotSupported, "{line}");
+    let named = |line: &str| Product {
+        line: line.into(),
+        ..product(Known::Is("black".into()))
+    };
+    for line in ["PLA Pastel", "PLA Opaque", "PAcfake"] {
+        assert_eq!(answer(named(line)).verdict(), Verdict::Holds, "{line}");
+    }
+    let lines = [
+        "PA6-GF25",
+        "PA6GF25",
+        "ePA-CF",
+        "PAHTCF",
+        "PPACF",
+        "PPAGF30",
+        "PEBA95A",
+        "Polyamide12",
+        "CoPA6",
+        "PA6GB30",
+        "PA6ESD",
+    ];
+    let grade = Product {
+        grade: Known::Is("PA6-GF25".into()),
+        ..named("Fiberon")
+    };
+    let variant = Product {
+        variant: Known::Is("PA6-GF25".into()),
+        ..named("Fiberon")
+    };
+    for product in lines.into_iter().map(named).chain([grade, variant]) {
+        let a = answer(product.clone());
+        assert_eq!(a.verdict(), Verdict::NotSupported, "{product}");
         assert!(a.takes().is_none());
         let water = Unfit::OtherWater {
             asked: Water::Damp,

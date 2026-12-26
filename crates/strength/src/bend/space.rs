@@ -37,7 +37,7 @@ pub(crate) fn counts(s: [f64; 4]) -> [f64; 10] {
 }
 
 /// The shares of the corners at each node
-fn node_shares(n: usize) -> [f64; 4] {
+pub(super) fn node_shares(n: usize) -> [f64; 4] {
     let mut s = [0.0; 4];
     match n.checked_sub(4) {
         None => s[n] = 1.0,

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use feruscad_kernel::{V3, v3};
+use feruscad_units::{Length, Positive};
 
 use crate::bend::cut::{Bits, Groups, PAIRS, TooClose, volume_of};
 use crate::bend::equations::{Factor, Lower, Order};
@@ -10,7 +11,7 @@ use crate::bend::filling::Shell;
 use crate::bend::lattice::{Frame, Lattice};
 use crate::bend::section::Push;
 use crate::bend::skin::Skin;
-use crate::bend::space::{Space, counts, place};
+use crate::bend::space::{Space, counts, node_shares, place};
 use crate::bend::stiff::{Elastic, Stress, resistance, slopes, stress_at_corners};
 use crate::bend::support::{Pressed, Support};
 use crate::bend::touch::{Dot, Patch};
@@ -46,6 +47,8 @@ pub(crate) struct Setup {
     pub(crate) against: Vec<Patch>,
     /// A force and where it is spread out evenly
     pub(crate) loads: Vec<(V3, Vec<Patch>)>,
+    /// A prescribed travel along the loads, which then stand for a unit pull
+    pub(crate) opening: Option<Positive<Length>>,
     pub(crate) elastic: Elastic,
     /// Where the part is full, if it has hollows
     pub(crate) shell: Option<Shell>,
@@ -391,6 +394,55 @@ impl Stage {
         let each = self.bits.pieces.iter();
         let each = each.flat_map(|p| p.outline.iter().map(|&s| self.move_at(p.bit, s).len()));
         each.fold(0.0, f64::max)
+    }
+
+    /// Extra strain that cannot relax at a fixed opening, relative to linear strain in the elastic energy norm
+    pub(crate) fn stretch(&self, e: Elastic, work: f64) -> f64 {
+        let mut load = vec![0.0; self.load.len()];
+        let mut energy = 0.0;
+        for (b, bit) in self.bits.all.iter().enumerate() {
+            // sample the gradient at the centroid of the material, including the weight of the filling
+            let volume = volume_of(&bit.moments);
+            let shares =
+                PAIRS.map(|row| row.iter().map(|&at| bit.moments[at]).sum::<f64>() / volume);
+            let corners = self.lattice.places(&self.lattice.cells[bit.cell as usize]);
+            let frame = Frame::new(corners);
+            let moves = self.space.moves_of(b, &self.moves);
+            let mean =
+                slopes(&frame).map(|s| (0..4).fold(V3::default(), |sum, k| sum + s[k] * shares[k]));
+            let mut g = [V3::default(); 3];
+            for (s, m) in mean.iter().zip(moves) {
+                for (column, slope) in g.iter_mut().zip([s.x, s.y, s.z]) {
+                    *column = *column + m * slope;
+                }
+            }
+            // the linear strain of Gᵀ(u - Gx/2) is the first-order expansion of
+            // (∇u)ᵀ∇u/2 about G. Keeping its variation lets a free arm bend without locking
+            let mut extra = [0.0; 30];
+            for (i, m) in moves.iter().enumerate() {
+                let x = place(&corners, node_shares(i)) - corners[0];
+                let affine = g[0] * x.x + g[1] * x.y + g[2] * x.z;
+                let u = *m - moves[0] - affine * 0.5;
+                for (axis, column) in g.iter().enumerate() {
+                    extra[3 * i + axis] = column.dot(u);
+                }
+            }
+            for (i, row) in resistance(bit, &frame, e).iter().enumerate() {
+                let force = row.iter().zip(&extra).map(|(k, u)| k * u).sum::<f64>();
+                energy += extra[i] * force;
+                for &(node, x) in self.space.terms(b, i / 3) {
+                    load[3 * node as usize + i % 3] += x * force;
+                }
+            }
+        }
+        // a free tip can draw in as it turns. Subtract the energy released by that motion,
+        // projecting out any change of the prescribed opening along the original load
+        let mut relax = load.clone();
+        self.factor.solve(&mut relax, 1);
+        let released = load.iter().zip(&relax).map(|(f, u)| f * u).sum::<f64>();
+        let change = self.work(&relax);
+        let left = energy - released + change * change / work;
+        (left / work).sqrt()
     }
 
     /// The most that any piece of the material turns on average, if it is as large as this

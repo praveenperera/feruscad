@@ -26,6 +26,9 @@ const OFF: f64 = 0.05;
 /// cosine is 0.97
 const TURNS: f64 = 0.25;
 
+/// At a fifth of the linear strain, stretching alone stores 4% as much energy
+const STRETCH: f64 = 0.2;
+
 /// Under this share of the load at which it would jump aside, a part stays
 const STAYS: f64 = 1.0 / 3.0;
 
@@ -173,6 +176,15 @@ impl Known<'_> {
         let stays_turned = bent.turns.low() * scale.soft.high() * more > TURNS;
         let stays_buckling = bent.stays_at.low() * scale.soft.high() * more > STAYS;
         out.stays_outside = stays_turned || stays_buckling;
+        // coarse cells can constrain the motion that relieves stretching, so keep refining
+        // until the other checks are clear too
+        if bent.stretch.high() > STRETCH {
+            out.coverage = Coverage::Outside;
+            out.beyond.push(Beyond::Stretching {
+                share: bent.stretch.high(),
+                most: STRETCH,
+            });
+        }
         if turned > TURNS {
             out.coverage = Coverage::Outside;
             out.beyond.push(Beyond::LargeBend {
@@ -249,6 +261,7 @@ impl Known<'_> {
             && is(out.bonds)
             && out.moves.is_none_or(is)
             && is_bend_clear
+            && (bent.stretch.high() <= STRETCH || bent.stretch.low() > STRETCH)
             && is_stay_clear;
         // numbers of bars that carry nothing still tell what breaks
         let carries = |l: Option<&Limit>| l.is_none_or(Limit::carries);
@@ -488,18 +501,19 @@ impl Question {
         };
         let patches = |places: &[Place]| places.iter().map(patch).collect::<Result<Vec<_>, _>>();
         let mut loads = Vec::new();
-        match self.ask() {
+        let opening = match self.ask() {
             Ask::Carries(all) => {
                 for load in all {
                     let force = load.toward.vector() * load.force.get().in_newtons();
                     loads.push((turn.there(force), patches(&load.on)?));
                 }
+                None
             }
             Ask::Opens {
+                by,
                 toward,
                 at,
                 against,
-                ..
             } => {
                 // a force of 1 N, which is scaled to the way that it bends the part
                 let way = turn.there(toward.vector());
@@ -507,8 +521,9 @@ impl Question {
                 if let Some(against) = against {
                     loads.push((-way, vec![patch(against)?]));
                 }
+                Some(*by)
             }
-        }
+        };
         let print = self.print();
         let shell = (print.filled < 1.0).then(|| Shell {
             up: match print.stacked {
@@ -524,6 +539,7 @@ impl Question {
             held: patches(&self.supports().held)?,
             against: patches(&self.supports().against)?,
             loads,
+            opening,
             elastic: Elastic::new(THINNER),
             shell,
             piece: thinnest * thinnest * thinnest,
@@ -796,6 +812,7 @@ mod tests {
             held: vec![patch(held)],
             against: Vec::new(),
             loads: vec![(skin.turn.there(toward), vec![patch(on)])],
+            opening: None,
             elastic: Elastic::new(THINNER),
             shell: None,
             piece: 1.0,
@@ -855,6 +872,7 @@ mod tests {
                 held: vec![held],
                 against: Vec::new(),
                 loads: vec![(skin.turn.there(v3(0.0, 0.0, 1.0)), vec![load])],
+                opening: None,
                 elastic: Elastic::new(THINNER),
                 shell: None,
                 piece: 1.0,
@@ -929,6 +947,7 @@ mod tests {
             moves: Range::new(0.01, 0.02).unwrap(),
             work: Range::new(0.01, 0.02).unwrap(),
             turns: Range::new(0.01, 0.02).unwrap(),
+            stretch: Range::new(0.0, 0.0).unwrap(),
             stays_at: Range::new(500.0, 800.0).unwrap(),
         };
         let j = known.judge(&q, Some(&straddling));

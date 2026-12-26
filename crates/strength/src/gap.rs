@@ -267,6 +267,13 @@ pub enum Beyond {
         /// Up to where the model holds
         most: f64,
     },
+    /// Opening the part stretches it too much for the linear model
+    Stretching {
+        /// Estimated extra strain as a share of the linear strain
+        share: f64,
+        /// The largest share the model accepts
+        most: f64,
+    },
     /// The part may jump aside under a push
     Buckling {
         /// At how many times the load, as computed
@@ -292,6 +299,12 @@ impl fmt::Display for Beyond {
             Self::LargeBend { turns, most } => write!(
                 f,
                 "a piece of the part turns by up to {turns:.0} degrees with the safety, and beyond {most:.0} it carries in another way"
+            ),
+            Self::Stretching { share, most } => write!(
+                f,
+                "opening the part adds an estimated {:.1}% to the linear strain, above the {:.0}% limit",
+                share * 100.0,
+                most * 100.0
             ),
             Self::Buckling { times } => write!(
                 f,

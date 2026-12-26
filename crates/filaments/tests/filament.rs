@@ -610,16 +610,27 @@ fn other_data_are_another_selection() {
 }
 
 #[test]
-fn every_choice_has_its_own_id() {
+fn every_choice_has_its_own_id_and_the_water_rule_of_its_material() {
     let mut ids = BTreeSet::new();
     let mut choices = 0;
     for product in catalog().products() {
+        let nylon = matches!(
+            product.material.as_str(),
+            "PA6" | "PA11" | "PA12" | "PPA" | "PEBA"
+        );
         let mut variants = vec![None];
         variants.extend(product.variants.iter().map(|v| Some(v.id.as_str())));
         for variant in variants {
             choices += 1;
+            let chosen = filament(&product.path, variant);
+            assert_eq!(
+                chosen.takes_water().is_some(),
+                nylon,
+                "{} {variant:?}",
+                product.path
+            );
             assert!(
-                ids.insert(filament(&product.path, variant).profile().id().to_string()),
+                ids.insert(chosen.profile().id().to_string()),
                 "{} {variant:?}",
                 product.path
             );
@@ -913,6 +924,11 @@ fn polyamides_count_as_damp() {
     let files = [UsersFile::read("mine.json", &mine).unwrap()];
     let own = Filament::from_files("Workshop", "PA6GF25", Some("grey"), &files).unwrap();
     assert_eq!(own.takes_water().map(str::to_owned), polyamide("PA6GF25"));
+
+    let mine = own_bars(r#"{"maker": "Workshop", "line": "Fiberon", "variant": "PAHTCF"}"#);
+    let files = [UsersFile::read("mine.json", &mine).unwrap()];
+    let own = Filament::from_files("Workshop", "Fiberon", Some("PAHTCF"), &files).unwrap();
+    assert_eq!(own.takes_water().map(str::to_owned), polyamide("PAHTCF"));
 
     // another plastic does, once damp bars of it were weaker
     let test = |id: &str, water: &str, each: &str| {
