@@ -76,6 +76,8 @@ pub enum Subject {
     MassAtMost,
     /// The size of a part
     Size,
+    /// What a part holds
+    Strength,
     /// The gap that parts keep while they move
     Motion,
     /// How far loose parts climb while they move
@@ -128,6 +130,7 @@ impl Subject {
             Self::VolumeAtLeast => "volume-at-least",
             Self::MassAtMost => "mass-at-most",
             Self::Size => "size",
+            Self::Strength => "strength",
             Self::Motion => "motion",
             Self::Rest => "rest",
             Self::Play => "play",
@@ -180,6 +183,7 @@ impl Group {
             | Subject::VolumeAtLeast
             | Subject::MassAtMost
             | Subject::Size
+            | Subject::Strength
             | Subject::Motion
             | Subject::Rest
             | Subject::Play
@@ -582,6 +586,8 @@ pub struct Answer {
     pub evidence: Option<PlayEvidence>,
     /// The bound, the samples and the contributors of a tolerance stack
     pub stack: Option<Box<StackReport>>,
+    /// Measurements and gaps for a strength calculation with a filament profile
+    pub strength: Option<Box<crate::StrengthReport>>,
 }
 
 impl Answer {
@@ -600,6 +606,7 @@ impl Answer {
             assumptions: Vec::new(),
             evidence: None,
             stack: None,
+            strength: None,
         }
     }
 
