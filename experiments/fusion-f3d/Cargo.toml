@@ -1,0 +1,25 @@
+[package]
+name = "fusion-f3d-experiment"
+description = "Feasibility experiment: a parametric part written as a Fusion .f3d file without Fusion"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# a workspace of its own, so that no released crate gains these dependencies
+[workspace]
+
+[dependencies]
+cadmpeg-codec-f3d = { git = "https://github.com/cadmpeg/cadmpeg", rev = "2b8884d9cf373f605963547cbb2cd374ba763e42" }
+cadmpeg-codec-step = { git = "https://github.com/cadmpeg/cadmpeg", rev = "2b8884d9cf373f605963547cbb2cd374ba763e42" }
+cadmpeg-core = { git = "https://github.com/cadmpeg/cadmpeg", rev = "2b8884d9cf373f605963547cbb2cd374ba763e42" }
+cadmpeg-ir = { git = "https://github.com/cadmpeg/cadmpeg", rev = "2b8884d9cf373f605963547cbb2cd374ba763e42" }
+clap = { version = "4.6", features = ["derive"] }
+color-eyre = "0.6"
+feruscad-files = { path = "../../crates/files" }
+feruscad-kernel = { path = "../../crates/kernel" }
+mimalloc = "0.1"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
