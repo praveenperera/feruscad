@@ -340,6 +340,7 @@ impl Checker<'_> {
     pub(super) fn call_core(
         &mut self,
         function: &'static CoreFunction,
+        name: &str,
         receiver: &Receiver<'_>,
         rest: Rest<'_>,
         span: Span,
@@ -348,7 +349,6 @@ impl Checker<'_> {
             value: receiver.value.clone().into_base(),
             ..*receiver
         };
-        let name = function.name;
         let ty = receiver.value.ty.clone();
         if !function.takes(&ty) {
             // an angle for a number, a length for an angle: the units say best what is wrong

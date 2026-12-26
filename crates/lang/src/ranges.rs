@@ -137,6 +137,21 @@ struct Pending {
     region: Region,
     depth: usize,
     next_axis: usize,
+    center: Option<CheckedCenter>,
+}
+
+struct CheckedCenter {
+    inputs: Assignment,
+    check: PointCheck,
+    split_axes: Vec<bool>,
+}
+
+impl CheckedCenter {
+    fn belongs_on_right(&mut self, axis: usize) -> bool {
+        // the first split puts the center on the inclusive upper edge of the left
+        // half. each later split on this axis keeps that edge on the right
+        std::mem::replace(&mut self.split_axes[axis], true)
+    }
 }
 
 impl Search<'_, '_> {
@@ -159,25 +174,27 @@ impl Search<'_, '_> {
             region,
             depth: 0,
             next_axis: 0,
+            center: None,
         }];
         while let Some(Pending {
             mut region,
             depth,
             next_axis,
+            mut center,
         }) = pending.pop()
         {
             let stop = self.can_build().err().or_else(|| {
                 (self.visited >= self.limits.regions).then_some("region budget reached")
             });
             if let Some(reason) = stop {
-                self.open(
+                self.sample(
                     Coverage {
                         region,
                         samples: 0,
                         guards: Vec::new(),
                     },
-                    reason,
-                    Vec::new(),
+                    center,
+                    Some(reason),
                 );
                 continue;
             }
@@ -202,18 +219,25 @@ impl Search<'_, '_> {
                     region: rest,
                     depth,
                     next_axis,
+                    center: None,
                 });
                 pending.push(Pending {
                     region,
                     depth,
                     next_axis,
+                    center: None,
                 });
                 continue;
             }
 
             let continuous = region.iter().any(|(_, axis)| varies(axis));
             let guards = if continuous {
-                self.syntax.bounds(self.job.source, &region)
+                self.syntax.bounds(
+                    self.job.source,
+                    &region,
+                    &self.job.printer,
+                    self.job.limits.triangles,
+                )
             } else {
                 Vec::new()
             };
@@ -222,25 +246,44 @@ impl Search<'_, '_> {
                 .any(|bound| bound.verdict == GuardVerdict::Violates);
             let unknown = guards
                 .iter()
-                .any(|bound| bound.verdict == GuardVerdict::Open);
-            // Always look inside geometry-only ranges. Spend additional depth where
-            // a scalar condition still has mixed or undefined bounds.
+                .any(|bound| matches!(bound.verdict, GuardVerdict::Mixed | GuardVerdict::Open(_)));
+            // check the interior before spending the budget on one side of
+            // a mixed dimensional condition, especially for a turning part
+            if depth == 0
+                && !refuted
+                && guards
+                    .iter()
+                    .any(|bound| bound.verdict == GuardVerdict::Mixed)
+                && self.limits.depth > 0
+                && let Some((inputs, sizes)) = Samples::new(&region).next()
+            {
+                center = Some(CheckedCenter {
+                    inputs,
+                    check: self.build(&sizes),
+                    split_axes: vec![false; region.len()],
+                });
+            }
+            // look inside every continuous region and refine unresolved conditions
             if continuous
                 && !refuted
                 && depth < self.limits.depth
                 && (depth < 2 || unknown)
-                && let Some((right, following)) = bisect(&mut region, next_axis)
+                && self.can_build().is_ok()
+                && let Some((right, axis)) = bisect(&mut region, next_axis)
             {
                 let depth = depth + 1;
+                let next_axis = (axis + 1) % region.len();
                 pending.push(Pending {
                     region: right,
                     depth,
-                    next_axis: following,
+                    next_axis,
+                    center: center.take_if(|point| point.belongs_on_right(axis)),
                 });
                 pending.push(Pending {
                     region,
                     depth,
-                    next_axis: following,
+                    next_axis,
+                    center,
                 });
                 continue;
             }
@@ -249,7 +292,7 @@ impl Search<'_, '_> {
                 samples: 0,
                 guards,
             };
-            self.sample(coverage, continuous, unknown || refuted);
+            self.sample(coverage, center, None);
         }
     }
 
@@ -261,41 +304,52 @@ impl Search<'_, '_> {
         });
     }
 
-    fn sample(&mut self, mut coverage: Coverage, continuous: bool, guard_open: bool) {
+    fn build(&mut self, sizes: &Assignment) -> PointCheck {
+        self.report.builds += 1;
+        let mut job = Job {
+            sizes,
+            printer: self.job.printer.clone(),
+            ..*self.job
+        };
+        job.limits.time = self.time_left();
+        let outcome = evaluate(
+            self.program,
+            &job,
+            Checked::default(),
+            OverrideFiles::Caller,
+        );
+        let time = self.time_left();
+        (self.judge)(outcome, time)
+    }
+
+    fn sample(
+        &mut self,
+        mut coverage: Coverage,
+        center: Option<CheckedCenter>,
+        mut stop: Option<&'static str>,
+    ) {
         let mut failures = Vec::new();
         let mut undecided = Vec::new();
-        let mut stop = None;
-        for point in Samples::new(&coverage.region) {
-            if let Err(reason) = self.can_build() {
-                stop = Some(reason);
-                break;
+        let mut record = |inputs, check| match check {
+            PointCheck::Passed => coverage.samples += 1,
+            PointCheck::Failed(problems) => failures.push(Witness { inputs, problems }),
+            PointCheck::Open(problems) => undecided.push(Witness { inputs, problems }),
+        };
+        if stop.is_none() {
+            for (shown, sizes) in Samples::new(&coverage.region) {
+                if center.as_ref().is_some_and(|point| point.inputs == shown) {
+                    continue;
+                }
+                if let Err(reason) = self.can_build() {
+                    stop = Some(reason);
+                    break;
+                }
+                record(shown, self.build(&sizes));
             }
-            self.report.builds += 1;
-            let (shown, sizes) = point;
-            let mut job = Job {
-                sizes: &sizes,
-                printer: self.job.printer.clone(),
-                ..*self.job
-            };
-            job.limits.time = self.time_left();
-            let outcome = evaluate(
-                self.program,
-                &job,
-                Checked::default(),
-                OverrideFiles::Caller,
-            );
-            let time = self.time_left();
-            match (self.judge)(outcome, time) {
-                PointCheck::Passed => coverage.samples += 1,
-                PointCheck::Failed(problems) => failures.push(Witness {
-                    inputs: shown,
-                    problems,
-                }),
-                PointCheck::Open(problems) => undecided.push(Witness {
-                    inputs: shown,
-                    problems,
-                }),
-            }
+        }
+        // the budget can run out before the corner is visited, or even before this box is split
+        if let Some(point) = center {
+            record(point.inputs, point.check);
         }
         if !failures.is_empty() {
             self.report.failed.push(FailedRegion {
@@ -312,16 +366,14 @@ impl Search<'_, '_> {
                 "a concrete check could not reach a verdict",
                 undecided,
             );
-        } else if guard_open {
-            self.open(
-                coverage,
-                "scalar guards are unresolved or refuted",
-                undecided,
-            );
-        } else if continuous {
-            self.report.sampled.push(coverage);
+        } else if coverage
+            .guards
+            .iter()
+            .any(|bound| bound.verdict != GuardVerdict::Holds)
+        {
+            self.open(coverage, "a condition is unresolved or refuted", undecided);
         } else {
-            self.report.proven.push(coverage);
+            self.report.completed(coverage);
         }
     }
 }
@@ -383,7 +435,7 @@ fn bisect(region: &mut Region, next: usize) -> Option<(Region, usize)> {
         *low = mid;
         *includes_low = false;
     }
-    Some((right, (at + 1) % count))
+    Some((right, at))
 }
 
 /// Enumerates the midpoint and then all corners without allocating the product.

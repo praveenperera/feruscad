@@ -42,6 +42,7 @@ use crate::asks::{About, Asked, Sort};
 use crate::diagnostic::{Code as ErrorCode, Diagnostic};
 use crate::host::{Given, List, Opaque, OrEnd, Outcome, Registry, WhichFault};
 use crate::machine::{Cause, Flow, Machine, Raised, Shared, halt};
+use crate::ranges::scalar::Boolean;
 use crate::source::Span;
 use crate::types::Type;
 
@@ -978,14 +979,14 @@ fn solids(all: &mut Registry) {
         "join",
         "everything in either solid",
         ["solid", "other"],
-        |solid: Solid, other: Solid| solid.join(&other),
+        |solid: Solid, other: Solid| Boolean::Join.apply(solid, other),
     )
     .in_order();
     all.function(
         "cut",
         "what is left without the other",
         ["solid", "other"],
-        |solid: Solid, other: Solid| solid.cut(&other),
+        |solid: Solid, other: Solid| Boolean::Cut.apply(solid, other),
     )
     .in_order();
     all.function(
@@ -1008,7 +1009,7 @@ fn solids(all: &mut Registry) {
         "common",
         "everything that is in both",
         ["solid", "other"],
-        |solid: Solid, other: Solid| solid.common(&other),
+        |solid: Solid, other: Solid| Boolean::Common.apply(solid, other),
     )
     .in_order();
     all.function(
@@ -1862,6 +1863,37 @@ fn printing(all: &mut Registry) {
 }
 
 fn designs(all: &mut Registry) {
+    all.function(
+        "bounds",
+        "the box around the modeled bodies before assembly placement",
+        ["part"],
+        |part: Part| part.bounds(),
+    );
+    all.function(
+        "size",
+        "the three sizes of the modeled box",
+        ["part"],
+        |part: Part| part.bounds().size(),
+    );
+    all.function(
+        "size",
+        "the three sizes of the bounding box",
+        ["solid"],
+        |solid: Solid| solid.bounds().size(),
+    );
+    all.function(
+        "volume",
+        "the sum of the modeled body volumes before print preparation",
+        ["part"],
+        |part: Part| part.volume(),
+    );
+    all.function(
+        "box_gap",
+        "a lower bound on clearance in the assembly, zero when the boxes meet",
+        ["first", "second"],
+        |first: Part, second: Part| first.box_gap(&second),
+    )
+    .in_order();
     all.function(
         "body",
         "a piece of a part. Without a `filament` of its own it takes the one of its part",

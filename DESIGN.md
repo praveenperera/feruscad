@@ -24,7 +24,7 @@ older engine is the reference that results are compared with, and its kept resul
 
 `check` shares no code with `kernel`, so a fault in one does not hide in the other. The SDK holds geometric
 requirements and their verdicts so Rust models can use the same checks. The language checks expressions
-and can bound scalar guards over declared input ranges.
+and can bound scalar and geometric conditions over declared input ranges.
 
 ## Quantities
 
@@ -272,7 +272,10 @@ verdict for every answer. A check that the design waived still permits export.
 
 ### Checking input ranges
 
-The language checker supplies evaluated input domains and the resolved scalar guards to the range search. It compiles the concrete
+The language checker supplies evaluated input domains, guards and resolved SDK calls to the range search.
+It records argument positions after overload selection and named argument binding. Model functions with the
+same spelling have no SDK interval rule. A local `require` uses the built-in guard and failure propagation.
+Top-level input rules still run before construction. It compiles the concrete
 program once and runs it at each assignment. The SDK defines the range report and still verifies every geometry sample through
 the same checks as a single build. The CLI owns budgets from the command line and presents the results.
 
@@ -280,8 +283,28 @@ Discrete products are visited one case at a time, with a compact remainder on ea
 midpoint. Each shared boundary belongs to one box. The scalar pass bounds the closed hull of each box and rounds arithmetic outward,
 so it also encloses the evaluator's rounded results. A denominator whose hull contains zero, an unbounded operation or an unsupported
 expression gives no bound. A guard proven false describes the condition if reached, and a failed region needs a concrete witness.
-A continuous box can have proven scalar guards and sampled geometry. The whole report is proven only when every region has passed
-exhaustive checking.
+For each axis the evaluator stores separate intervals for the attained minimum and maximum. Width is the
+difference of those extrema. A translation shifts both. For a turn, the sine and cosine at the midpoint
+are widened by the angular radius in radians and rounding error. This covers extrema inside the arc.
+A projected box attains its corners. For a general solid only containment follows from that projection.
+
+Round shapes use the kernel's chord limits of 0.01 mm per curved direction. The inner and outer radii bound
+facet volumes by disks, frusta and balls. Polygon extrusion uses the absolute signed area. Volume bounds
+include rounding of vertex positions and the sum of triangle determinants. A stretch scales the volume by
+the absolute determinant. The box gap uses the greatest axis separation after assembly placement.
+
+A union takes the hull and has volume between the larger volume and the sum. Intersection and difference
+only give outer boxes. Their lower span can be zero. The intersection volume cannot exceed either operand.
+The difference keeps at least the first volume less the second, clamped at zero. The kernel can merge
+nearby vertices. Binary solid operations in the language check the same enclosure on their concrete
+facets, with 0.0001 mm of position allowance and the corresponding box surface area times this distance
+for volume, plus numerical error. A result outside this contract gives `unclear`.
+
+A requirement in the returned design needs the original part binding. A new part with the same name cannot
+inherit the bound. Modeled size and volume checks leave print layout and relief to the verifier.
+The search probes the initial midpoint of a mixed condition before splitting and reuses a passing result
+at a shared corner. The SDK separates interval conclusions, successful probes and isolated assignments.
+Only exhaustive coverage of every region sets `all_proven`. A guard proof says what holds if reached.
 
 ### Model tests
 

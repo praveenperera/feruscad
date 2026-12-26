@@ -5,7 +5,7 @@ use std::fmt::Write;
 use feruscad::ranges::{
     Coverage, GuardVerdict, InputDomain, PointCheck, PointProblem, RangeReport, Region, Witness,
 };
-use feruscad::{FaultCode, Verdict};
+use feruscad::{Evidence, FaultCode, Verdict};
 use feruscad_lang::json::Json;
 use feruscad_lang::ranges::RangeCheck;
 use feruscad_lang::source::Source;
@@ -127,7 +127,8 @@ fn report_text(text: &mut String, report: &RangeReport) {
     if report.all_proven() {
         let _ = writeln!(text, "All sizes proven.");
     }
-    for region in &report.sampled {
+    for sample in &report.sampled {
+        let region = sample.coverage();
         let _ = writeln!(
             text,
             "Sampled {} ({} successful checks)",
@@ -181,13 +182,19 @@ fn witnesses_text(text: &mut String, label: &str, witnesses: &[Witness]) {
 }
 
 fn guards_text(text: &mut String, region: &Coverage) {
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     for guard in &region.guards {
         let _ = writeln!(
             text,
-            "  Line {} {} ({})",
+            "  Line {} {} ({}{}), evidence {}",
             guard.line,
-            guard.condition,
-            verdict(guard.verdict)
+            one_line(&guard.condition),
+            verdict(&guard.verdict),
+            guard
+                .verdict
+                .reason()
+                .map_or_else(String::new, |why| format!(", {}", one_line(why))),
+            guard.verdict.evidence().as_str()
         );
     }
 }
@@ -226,11 +233,11 @@ fn region_text(region: &Region) -> String {
     domains.join(", ")
 }
 
-fn verdict(verdict: GuardVerdict) -> &'static str {
+fn verdict(verdict: &GuardVerdict) -> &'static str {
     match verdict {
         GuardVerdict::Holds => "proven",
         GuardVerdict::Violates => "refuted",
-        GuardVerdict::Open => "open",
+        GuardVerdict::Mixed | GuardVerdict::Open(_) => "open",
     }
 }
 
@@ -240,16 +247,20 @@ fn report_json(report: &RangeReport) -> Json {
         ("builds", report.builds.into()),
         (
             "proven",
-            list(&report.proven, |own| Json::Object(coverage_json(own))),
+            list(&report.proven, |own| {
+                Json::Object(coverage_json(own.coverage(), Evidence::Exhaustive))
+            }),
         ),
         (
             "sampled",
-            list(&report.sampled, |own| Json::Object(coverage_json(own))),
+            list(&report.sampled, |own| {
+                Json::Object(coverage_json(own.coverage(), Evidence::Sampled))
+            }),
         ),
         (
             "failed",
             list(&report.failed, |own| {
-                let mut fields = coverage_json(&own.coverage);
+                let mut fields = coverage_json(&own.coverage, Evidence::None);
                 fields.push(("counterexamples", list(&own.counterexamples, witness_json)));
                 fields.push(("undecided", list(&own.undecided, witness_json)));
                 fields.push(("stopped", Json::text_or_null(own.stopped.as_deref())));
@@ -259,7 +270,7 @@ fn report_json(report: &RangeReport) -> Json {
         (
             "open",
             list(&report.open, |own| {
-                let mut fields = coverage_json(&own.coverage);
+                let mut fields = coverage_json(&own.coverage, Evidence::None);
                 fields.push(("reason", own.reason.as_str().into()));
                 fields.push(("undecided", list(&own.undecided, witness_json)));
                 Json::Object(fields)
@@ -272,20 +283,23 @@ fn list<T>(items: &[T], convert: impl FnMut(&T) -> Json) -> Json {
     Json::List(items.iter().map(convert).collect())
 }
 
-fn coverage_json(own: &Coverage) -> Vec<(&'static str, Json)> {
+fn coverage_json(own: &Coverage, evidence: Evidence) -> Vec<(&'static str, Json)> {
     vec![
         (
             "region",
             list(&own.region, |(name, domain)| domain_json(name, domain)),
         ),
         ("samples", own.samples.into()),
+        ("evidence", evidence.as_str().into()),
         (
             "guards",
             list(&own.guards, |guard| {
                 Json::Object(vec![
                     ("line", guard.line.into()),
                     ("condition", guard.condition.as_str().into()),
-                    ("verdict", verdict(guard.verdict).into()),
+                    ("verdict", verdict(&guard.verdict).into()),
+                    ("evidence", guard.verdict.evidence().as_str().into()),
+                    ("reason", Json::text_or_null(guard.verdict.reason())),
                 ])
             }),
         ),

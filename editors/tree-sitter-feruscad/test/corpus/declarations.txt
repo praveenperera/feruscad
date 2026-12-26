@@ -246,3 +246,47 @@ require !lid ||
       right: (binary_expression
         left: (identifier)
         right: (integer_literal)))))
+
+================================================================================
+Local rule without a reason
+================================================================================
+
+fn check() -> Bool {
+    require valid
+    valid
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameter_list)
+    return_type: (type_identifier)
+    body: (block
+      (require_declaration
+        condition: (identifier))
+      (identifier))))
+
+================================================================================
+Local rule with a reason
+================================================================================
+
+fn check() -> Bool {
+    require valid, "invalid width"
+    valid
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameter_list)
+    return_type: (type_identifier)
+    body: (block
+      (require_declaration
+        condition: (identifier)
+        reason: (string_literal
+          (string_content)))
+      (identifier))))

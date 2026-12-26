@@ -52,6 +52,7 @@ pub fn format(source: &Source) -> Result<String, Vec<Diagnostic>> {
         generics: &parsed.generics,
         where_clauses: &where_clauses,
         range_signs: &parsed.range_signs,
+        rule_continuations: &parsed.rule_continuations,
     };
     writer.run(&lexed.tokens, &lexed.comments);
     Ok(writer.out)
@@ -92,6 +93,7 @@ struct Writer<'a> {
     generics: &'a [Span],
     where_clauses: &'a [Span],
     range_signs: &'a [Span],
+    rule_continuations: &'a [Span],
 }
 
 impl Writer<'_> {
@@ -227,12 +229,7 @@ impl Writer<'_> {
 
     fn indent(&self, token: &Token) -> usize {
         let Some(open) = self.brackets.last() else {
-            // only a rule has a comma without brackets around it, in front of its reason
-            let comma = Kind::Sign(Sign::Comma);
-            let in_rule = token.kind == comma
-                || self.code == Some(comma)
-                || self.code == Some(Kind::Word(Word::Require));
-            return usize::from(in_rule || self.goes_on(token));
+            return usize::from(self.goes_on(token));
         };
         if closes(token.kind) {
             return open.indent;
@@ -242,6 +239,10 @@ impl Writer<'_> {
 
     /// Whether a line belongs to the one above
     fn goes_on(&self, token: &Token) -> bool {
+        // braces also enclose fields and match arms, whose commas start no continuation
+        if self.rule_continuations.binary_search(&token.span).is_ok() {
+            return true;
+        }
         let behind = self.text[token.span.end as usize..].trim_start();
         let next = behind.chars().next();
         let sign = |kind: Kind| match kind {

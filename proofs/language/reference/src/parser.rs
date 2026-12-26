@@ -8,7 +8,8 @@ const RESERVED: [&str; 15] = [
     "struct", "enum", "true", "false",
 ];
 
-struct Parser {
+struct Parser<'a> {
+    source: &'a str,
     tokens: Vec<Token>,
     at: usize,
 }
@@ -18,13 +19,14 @@ type Parsed<T> = Result<T, Refusal>;
 /// Reads a whole file
 pub fn parse(text: &str) -> Parsed<File> {
     Parser {
+        source: text,
         tokens: words(text)?,
         at: 0,
     }
     .file()
 }
 
-impl Parser {
+impl Parser<'_> {
     fn token(&self) -> &Token {
         &self.tokens[self.at]
     }
@@ -155,7 +157,7 @@ impl Parser {
                 }
                 Word::Name(name) => match name.as_str() {
                     "input" => file.inputs.push(self.input(told)?),
-                    "require" => file.rules.push(self.rule()?),
+                    "require" => file.rules.push(self.rule()?.0),
                     "let" => file.values.push(self.binding()?),
                     "fn" => file.functions.push(self.function()?),
                     "struct" => file.records.push(self.record()?),
@@ -211,21 +213,48 @@ impl Parser {
         })
     }
 
-    /// The reason goes nowhere, as only the words of an error have it
-    fn rule(&mut self) -> Parsed<Expr> {
+    fn rule(&mut self) -> Parsed<(Expr, Option<Expr>)> {
         self.next();
         let condition = self.expr()?;
-        if self.takes(",") {
+        let reason = if self.takes(",") {
             let is_plain = |own: &Piece| matches!(own, Piece::Letters(_));
             match &self.token().word {
-                Word::Text(pieces) if pieces.iter().all(is_plain) => self.next(),
+                Word::Text(pieces) if pieces.iter().all(is_plain) => Some(self.one()?),
                 _ => return self.wrong("a text without values inside"),
-            };
-        }
+            }
+        } else {
+            None
+        };
         if matches!(condition.kind, Kind::Tuple(_)) {
             return self.foreign("a rule has no brackets around it and its reason");
         }
-        Ok(condition)
+        Ok((condition, reason))
+    }
+
+    fn local_rule(&mut self) -> Parsed<Expr> {
+        let keyword = self.here();
+        let (condition, reason) = self.rule()?;
+        let at = keyword.to(self.before());
+        let message = reason.unwrap_or_else(|| Expr {
+            at: self.before(),
+            kind: Kind::Text(vec![TextPart::Letters(
+                self.source[condition.at.start..condition.at.end].to_owned(),
+            )]),
+        });
+        let guard = Expr {
+            at,
+            kind: Kind::Call {
+                name: ("require".into(), keyword),
+                before: None,
+                args: [condition, message]
+                    .map(|value| Arg { name: None, value })
+                    .into(),
+            },
+        };
+        Ok(Expr {
+            at,
+            kind: Kind::Ask(Box::new(guard), keyword),
+        })
     }
 
     fn field(&mut self) -> Parsed<(Named, TypeName)> {
@@ -374,6 +403,8 @@ impl Parser {
             }
             steps.push(if self.is_word("let") {
                 Step::Let(self.binding()?)
+            } else if self.is_word("require") {
+                Step::Value(self.local_rule()?)
             } else {
                 Step::Value(self.expr()?)
             });
@@ -632,7 +663,11 @@ impl Parser {
                 let part = |piece| match piece {
                     Piece::Letters(own) => Ok(TextPart::Letters(own)),
                     Piece::Value(tokens) => {
-                        let mut inner = Self { tokens, at: 0 };
+                        let mut inner = Self {
+                            source: self.source,
+                            tokens,
+                            at: 0,
+                        };
                         let value = inner.expr()?;
                         if inner.token().word != Word::End {
                             return inner.wrong("`}`");
@@ -925,6 +960,7 @@ pub enum Listed {
 /// Reads a line of the list that `feruscad calls` prints
 pub fn listed(line: &str) -> Parsed<Listed> {
     let mut parser = Parser {
+        source: line,
         tokens: words(line)?,
         at: 0,
     };

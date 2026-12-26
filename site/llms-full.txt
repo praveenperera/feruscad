@@ -1614,8 +1614,8 @@ leave `best` empty. An enclosing SDK budget can also stop an SDK search with `in
 
 `check --all-sizes` (also `--ranges`) walks the product of the declared input domains.
 It checks each integer, boolean and enum choice in combination with the other inputs.
-It divides continuous ranges into boxes, bounds supported scalar `ensure` conditions, and checks the geometry
-at the corners and midpoint of each sampled box. File inputs use their declared defaults.
+It divides continuous ranges into boxes. It bounds supported conditions across each box and runs the full build
+and verification at its corners and midpoint. File inputs use their declared defaults.
 
 The command reports four kinds of regions:
 
@@ -1626,14 +1626,42 @@ The command reports four kinds of regions:
 | Failed | At least one concrete assignment failed, with its values and the diagnostics or requirement failures |
 | Open | A budget, unsupported bound, or indeterminate check left the region unresolved |
 
-A failing `ensure` or a broken input rule is a counterexample in this mode. Each continuous region can also carry scalar guard verdicts.
-A guard can be proven or refuted throughout a box even when the box needs concrete geometry checks.
+A broken input rule, a failed local `require` or a failed `ensure` gives a counterexample with the exact inputs.
+When a bound crosses a limit, the search tries the center before it spends more work on either side.
+The search continues on both sides even if the center fails or the check cannot reach a verdict.
+The report keeps the center result in the box that contains it, even if the build budget runs out.
+
+A [condition in `build`](https://github.com/praveenperera/feruscad/blob/master/docs/language.md#conditions-across-ranges) can use dimensions of the actual model.
+
+```text
+let base = part("base", box(width, depth: 10mm, height: 4mm, center: (0mm, 0mm, 2mm))?)?
+require base.size().x <= printer.bed().x, "the base is too wide"
+require base.volume() < 2000mm3
+design(parts: [base], requirements: [fits_in(base, printer.bed())?])
+```
+
+The checker bounds boxes, upright cylinders and cones, spheres and straight extrusions of rectangles,
+circles and polygons. It follows translations, turns about X, Y or Z, mirrors through the standard planes,
+axis stretches and binary `join`, `common` and `cut`. A cut can prove an upper size limit even if it leaves
+the minimum thickness unknown. Fillets, sweeps, arbitrary axes and model functions can leave a guard open.
+A guard proof covers each size that reaches the condition. Other checks, including plate layout and printability,
+still use samples. A printer bed comparison uses the full build dimensions before margins or a brim.
+
+Return `design(...)` directly from `build` so the checker can trace `fits_in`, `volume_at_least` and
+`volume_at_most`. If you return a variable that holds the design or use a conditional list of requirements,
+the report marks each requirement it cannot trace as open.
+
 The default budget is 256 builds, 4096 visited regions and six continuous splits along a path. `--builds N` sets the build budget.
 `--seconds N` gives the whole search a shared time limit. Size assignments, sizes files, check exceptions and export-folder
 options belong to the single-size and end checks. Use those checks for feature lists and certificates too.
 
 With `--json`, `ranges` holds `all_proven`, `builds`, and the `proven`, `sampled`, `failed` and `open` lists.
-Each entry has `region`, `samples` (successful concrete checks) and `guards` with a source line, condition and verdict.
+Each entry has `region`, `samples` (successful concrete checks), `evidence` and `guards`.
+Proven regions have `exhaustive` evidence. Sampled regions have `sampled` evidence.
+Open and failed regions always have `none`, even when some samples passed.
+Each guard has a source line, condition, verdict, evidence and reason. A `proven` or `refuted` condition has
+`proof` evidence. An `open` condition has `none` and a reason. For example, a sampled region can have
+a proven volume limit. A refuted interval alone cannot produce a failed region.
 Integer bounds and quantities are exact input strings. Continuous bounds are inclusive above and use `includes_low` below.
 Failed entries include `counterexamples`, and open entries give a `reason`. Concrete checks that could not reach a verdict are
 recorded under `undecided`. `ranges` is null when compilation fails.

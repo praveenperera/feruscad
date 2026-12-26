@@ -67,7 +67,8 @@ codes! {
     StrayHole = "stray_hole",
     /// Outlines touch in a point or along an edge
     Touching = "touching",
-    /// Edges come so close to each other that inside and outside cannot be told apart
+    /// Edges are too close to tell inside from outside, or the facets after `join`, `cut` or `common`
+    /// fall outside the bounds on volume or position
     Unclear = "unclear",
     /// A size is below zero, or too small to make a difference
     BadSize = "bad_size",

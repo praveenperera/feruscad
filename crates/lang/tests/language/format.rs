@@ -59,6 +59,19 @@ fn spaces_and_indents_follow_one_rule() {
 }
 
 #[test]
+fn a_local_requirement_indents_its_condition_and_reason() {
+    let neat = r#"fn build() -> Result<Design> {
+    require
+        width < 50mm,
+        "too wide"
+    design(parts: [])
+}
+"#;
+    assert_eq!(formatted(&neat.replace("        ", "")), neat);
+    assert_eq!(formatted(neat), neat);
+}
+
+#[test]
 fn the_models_have_the_usual_look() {
     for name in [
         "starter",

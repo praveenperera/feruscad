@@ -24,6 +24,10 @@ What the [language](language.md) may get after the first release. The order of f
   - **2D and mesh imports:** DXF (`read_dxf`), SVG (`read_svg`), GLB (`read_glb`), and OBJ
     (`read_obj` and library `write_obj`).
 
+- **Size and volume limits.** [`check --all-sizes`](command.md#all-sizes-at-once) proves supported
+  limits on modeled dimensions, facet volume, printer fit and box separation across continuous inputs.
+  It lists unresolved conditions and the inputs of concrete failures.
+
 ## Next
 
 - **Rigid assembly groups.** Subassemblies that bind attached pins, screws, brackets and moving components together so transforms, motion
@@ -89,7 +93,7 @@ work is prioritized below:
 - **Broader motion proofs.** Extend the language to describe sequential tracks and investigate
   simultaneous compound drives, more general solid decompositions and sustained contact.
 - **Geometry proofs over input ranges.** [`check --all-sizes`](command.md#all-sizes-at-once) checks finite products, bounds supported
-  scalar guards and samples continuous geometry. Extend proofs to dimensional requirements derived from the geometry itself
+  dimensions and samples continuous geometry. Bounds for fillets and sweeps remain open.
 - **Names of faces where a wall vanishes.** When a wall thinner than 0.00002 mm goes away between two flush faces, a triangle can cover both
   and have the name of only one, up to some millimeters away from it. The shape is right. The old border would have to be drawn into
   the face when it is filled again

@@ -3,6 +3,9 @@
 
 /// Items and steps, with ` @@ ` between them
 pub(super) const STEPS: &str = r#"
+@@ require width > 1mm, "too narrow"\n dbg(width)
+@@ require width < 1mm\n dbg(width)
+fn ensure(_test: Bool, _message: Text) -> Result<Int> { 1 } @@ dbg(ensure(false, "ignored")?)\n require width < 1mm, "too wide"
 fn r(x: Int) -> Result<Int> { ensure(x > 0, "small")?\n x } @@ let all = [r(1), r(0)]\n dbg(all.len())
 fn r(x: Int) -> Result<Int> { ensure(x > 0, "small")?\n x } @@ dbg([r(1), r(0)].len())
 fn r(x: Int) -> Result<Int> { ensure(x > 0, "small")?\n x } @@ dbg([r(1)].is_empty())

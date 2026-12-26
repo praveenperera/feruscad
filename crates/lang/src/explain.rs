@@ -105,7 +105,7 @@ fn about(code: Code) -> (&'static str, &'static str, &'static str) {
             "/// Outside, from front to back\ninput depth: Length = 5mm in 1mm..=9mm",
         ),
         Code::BadRule => (
-            "A rule says which inputs go together, and is known before anything is built. So it reads inputs and plain values alone, computes with signs and functions such as `min`, and the defaults keep to it. What needs a `let`, a function of the model or the geometry is a matter for `ensure`.",
+            "A rule says which inputs go together, and is known before anything is built. So it reads inputs and plain values alone, computes with signs and functions such as `min`, and the defaults keep to it. What needs a `let`, a function of the model or the geometry is a matter for a local `require` or `ensure`.",
             "require width > hypot(3mm, 4mm) && printer.nozzle < width",
             "require width > 2mm, \"the wall would be too thin\"",
         ),
@@ -355,7 +355,7 @@ fn about(code: Code) -> (&'static str, &'static str, &'static str) {
             "struct Lid { part: Part, limits: List<Requirement> }\nfn lid() -> Result<Lid> {\n    let own = part(\"lid\", box(width, depth: 5mm, height: 5mm, center: (0mm, 0mm, 0mm))?)?\n    Lid(part: own, limits: [volume_at_most(own, 9cm3)?, volume_at_least(own, 0.1cm3)?])\n}\nfn build() -> Result<Design> {\n    let lid = lid()?\n    design(parts: [lid.part], requirements: lid.limits)\n}",
         ),
         Code::Refused => (
-            "An `ensure` of the model did not hold, or it gave a `fault` of its own. The text says what the author of the model asks for.",
+            "A local `require` or `ensure` did not hold, or it gave a `fault` of its own. The text says what the author of the model asks for.",
             "ensure(width < 0mm, \"the width is below zero\")?",
             "ensure(width > 0mm, \"the width is not above zero\")?",
         ),

@@ -91,7 +91,7 @@ The compiler takes up to 6 GB for the crate `lang`. With little memory, add `-j 
 
 `feruscad init --printer bambu-p1s` writes a `printer.json` with the bed of your printer beside a first model, and `feruscad init --list` shows the other printers. Fits stay defaults until you measure them with `feruscad calibrate`.
 
-`check` builds the parts and reports sizes, volumes, clearances, and printability warnings. `export` writes 3MF and STL files for a slicer, a JSON report, six-view inspection PNGs (`pictures/overview.png`), and an offline 3D viewer (`viewer.html`). A link such as `viewer.html#view=front&cut=z:12` opens the viewer at a cut. Existing `.bcad` models work alongside `.fcad`.
+`check` builds the parts and reports sizes, volumes, clearances, and printability warnings. [`check --all-sizes`](docs/command.md#all-sizes-at-once) can prove dimensional limits across input ranges and show which checks use samples. `export` writes 3MF and STL files for a slicer, a JSON report, six-view inspection PNGs (`pictures/overview.png`), and an offline 3D viewer (`viewer.html`). A link such as `viewer.html#view=front&cut=z:12` opens the viewer at a cut. Existing `.bcad` models work alongside `.fcad`.
 
 ## For AI agents
 

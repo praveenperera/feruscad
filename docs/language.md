@@ -93,7 +93,7 @@ nobody sees, such as U+200B from a page on the web, is refused with its place. A
 from the folder of the model. A path that the caller gives goes from where the command runs. The digest of a design covers what the file holds,
 and `report.json` has its SHA-256 beside the other inputs with their units.
 
-### Scalar guards across ranges
+### Conditions across ranges
 
 [`check --all-sizes`](command.md#all-sizes-at-once) can bound a direct `ensure(condition, "reason")?` in `build`
 when the condition is expressed in terms of numeric inputs, scalar bindings, arithmetic and comparisons. For example:
@@ -106,6 +106,30 @@ ensure(wall > 0.8mm, "the hole needs a thicker wall")?
 The bound applies to the scalar condition wherever the build reaches it. A model can express dimensions such as wall thickness,
 clearance and the distance between a hole and a boss this way. The geometry is still checked at concrete sizes. Unsupported
 expressions and bounds that may include a zero denominator leave the guard open. Boolean operators keep their short-circuit behavior.
+
+Inside a function, `require condition, "reason"` has the effect of the built-in `ensure(condition, "reason")?`.
+The reason is optional. If you omit it, the message shows the condition on one line with single spaces.
+The function must be able to return a failure. A direct requirement in `build` can use the geometry made so far.
+If the condition or reason starts on a new line, `feruscad fmt` indents it four spaces past `require`.
+
+```text
+let left = part("left", base)?
+let right = part("right", pin, place: (40mm, 0mm, 0mm))?
+require left.bounds().high().z <= 20mm
+require left.box_gap(right)? >= 1mm, "move the pin farther away"
+require right.volume() > 30mm3
+design(parts: [left, right], requirements: [fits_in(left, printer.bed())?])
+```
+
+- `solid.size()` and `part.size()` give `bounds().size()`. The fields `.x`, `.y`, `.z` give width, depth and height.
+  Use `bounds().low()` and `bounds().high()` for the two corners.
+- Part bounds and the sum of the body facet volumes use modeled bodies before placement, splitting and relief.
+  `box_gap` takes assembly placement into account. It returns the largest separation on any one axis,
+  or zero when the boxes meet. This gives a lower bound on the true distance. Zero alone cannot prove contact.
+- The range checker also bounds `fits_in`, `volume_at_least` and `volume_at_most` in a directly returned
+  `design`. It reports each of these requirements as open if it cannot trace the call to that design.
+  Use the same part binding in the list of parts and the requirement. A volume limit on a reference
+  or a part with relief needs a concrete check. The [command guide](command.md#all-sizes-at-once) lists supported shapes.
 
 ## Rules between inputs
 
@@ -120,7 +144,7 @@ input wall: Length = 2mm in 1mm..=10mm
 require diameter > 2 * wall, "the walls leave no hole"
 ```
 
-`require` takes a `Bool`, and behind a comma the reason for whoever breaks it, a text without values inside. It stands at the outermost level, in
+At the top level, `require` takes a `Bool`, and behind a comma the reason for whoever breaks it, a text without values inside. It stands at the outermost level, in
 any number and order. A rule is known before anything is built: `feruscad list` shows it beside the inputs, and sizes that break it are refused
 with `broken_rule` before a file is read or a line of the model runs. All broken rules are told at once, each with the values that it read.
 
@@ -128,7 +152,7 @@ with `broken_rule` before a file is read or a line of the model runs. All broken
   `abs`, `min`, `max`, `clamp`, `sqrt`, `squared`, `cubed`, `hypot`, `floor`, `ceil`, `round`, `div`, `pow`, `exp`, `ln`, those for angles, and `len` of
   a `Text`. Units are checked as everywhere
 - Anything else is refused with `bad_rule` at its place: a `let`, a function of the model, `printer`, a `Font` or a `File`, geometry, `dbg`, `if`, `match`, a loop
-  and a list. What needs one of them is a matter for `ensure` in a function
+  and a list. What needs one of them is a matter for a local `require` or `ensure` in a function
 - For what holds only sometimes, write `!lid || height > 5mm`
 - The defaults keep to every rule, or the model is refused with `bad_rule`, whatever sizes the caller gives
 - A rule that has no value for some sizes, as after a division by zero, ends the run with the error of that step, such as `not_finite`. Where another rule is broken

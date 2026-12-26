@@ -1128,6 +1128,10 @@
       "members": [
         {
           "type": "SYMBOL",
+          "name": "require_declaration"
+        },
+        {
+          "type": "SYMBOL",
           "name": "let_declaration"
         },
         {

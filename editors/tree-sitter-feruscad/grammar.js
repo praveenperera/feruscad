@@ -217,6 +217,7 @@ module.exports = grammar({
     ),
 
     _statement: $ => choice(
+      $.require_declaration,
       $.let_declaration,
       $._expression,
     ),

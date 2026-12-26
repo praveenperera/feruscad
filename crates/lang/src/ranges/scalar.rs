@@ -1,4 +1,12 @@
-//! Bounds for explicit scalar guards, drawn from the checked model.
+//! Interval evaluation of conditions and dimensional requirements in the checked model
+
+mod calls;
+mod geometry;
+pub(crate) use geometry::Boolean;
+
+use calls::{Call, Part, Requirement};
+use feruscad::Printer;
+use geometry::{Bounds, Point, Profile, Shape, Transform};
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +22,7 @@ use crate::types::Type;
 
 #[derive(Default)]
 pub(crate) struct ScalarSyntax {
+    calls: BTreeMap<Span, Call>,
     pub build: Option<Rc<Function>>,
     pub globals: Vec<Rc<Binding>>,
     pub real_bindings: BTreeSet<Span>,
@@ -29,22 +38,49 @@ pub(crate) enum Math {
 }
 
 impl ScalarSyntax {
-    pub fn binding(&mut self, value: &Expr, ty: &Type) {
+    pub(crate) fn binding(&mut self, value: &Expr, ty: &Type) {
         if matches!(ty, Type::Quantity(_)) {
             self.real_bindings.insert(value.span);
         }
     }
 
-    pub fn bounds(&self, source: &Source, region: &Region) -> Vec<GuardBound> {
-        if self.guards.is_empty() && self.divisor_checks.is_empty() {
+    pub(super) fn bounds(
+        &self,
+        source: &Source,
+        region: &Region,
+        printer: &Printer,
+        triangles: usize,
+    ) -> Vec<GuardBound> {
+        // a list or one of its items can be opaque even when other items have proofs
+        let mut requirements: BTreeMap<_, _> = self
+            .calls
+            .iter()
+            .filter(|(_, call)| call.is_requirement())
+            .map(|(&span, _)| {
+                (
+                    span,
+                    Err(Issue::Limit(
+                        "only requirements in a directly returned design are supported",
+                    )),
+                )
+            })
+            .collect();
+        if self.guards.is_empty() && self.divisor_checks.is_empty() && requirements.is_empty() {
             return Vec::new();
         }
         let mut env = Environment {
             syntax: self,
+            printer,
+            triangles,
             open_divisor: Cell::new(None),
             values: region
                 .iter()
-                .map(|(name, domain)| (name.as_str(), Value::of(domain)))
+                .map(|(name, domain)| {
+                    (
+                        name.as_str(),
+                        Value::of(domain).ok_or(Issue::Limit("the input has no numeric bounds")),
+                    )
+                })
                 .collect(),
         };
         let mut open_divisors = BTreeSet::new();
@@ -58,21 +94,21 @@ impl ScalarSyntax {
                     Statement::Let(binding) => &binding.value,
                     Statement::Do(value) => value,
                 };
-                // Only direct guards in build are handled. A call inside a loop,
-                // branch, helper or handled Result still gets an open answer.
+                // only a direct guard in build has its full environment here
                 if let ExprKind::Try { value, .. } = &value.kind
                     && let Some(condition) = self.guards.get(&value.span)
                 {
-                    let verdict = match env.eval(condition) {
-                        Some(Value::Truth(Truth::Yes)) => GuardVerdict::Holds,
-                        Some(Value::Truth(Truth::No)) => GuardVerdict::Violates,
-                        _ => GuardVerdict::Open,
-                    };
-                    answers.insert(value.span, verdict);
+                    let result = env.eval(condition).and_then(Value::truth);
+                    answers.insert(value.span, verdict(result, source));
                 }
                 if let Statement::Let(binding) = statement {
                     open_divisors.extend(env.bind(binding));
                 }
+            }
+            if let Some(result) = &build.body.result
+                && !requirements.is_empty()
+            {
+                env.resolve_requirements(result, &mut requirements);
             }
         }
         self.guards
@@ -80,26 +116,35 @@ impl ScalarSyntax {
             .map(|(span, condition)| GuardBound {
                 line: source.place(condition.span.start).line,
                 condition: source.slice(condition.span).to_string(),
-                verdict: answers.get(span).copied().unwrap_or(GuardVerdict::Open),
+                verdict: answers.remove(span).unwrap_or_else(|| {
+                    GuardVerdict::Open("only direct guards in build are supported".into())
+                }),
             })
+            .chain(requirements.into_iter().map(|(span, result)| GuardBound {
+                line: source.place(span.start).line,
+                condition: source.slice(span).to_owned(),
+                verdict: verdict(result, source),
+            }))
             .chain(open_divisors.into_iter().map(|span| GuardBound {
                 line: source.place(span.start).line,
                 condition: source.slice(span).to_string(),
-                verdict: GuardVerdict::Open,
+                verdict: GuardVerdict::Open(
+                    "the divisor is unknown, can be zero, or the result may overflow".into(),
+                ),
             }))
             .collect()
     }
 }
 
 /// The closed hull is used even at an excluded edge, which can only weaken a bound.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Interval {
     low: f64,
     high: f64,
 }
 
 impl Interval {
-    fn point(value: f64) -> Self {
+    const fn point(value: f64) -> Self {
         Self {
             low: value,
             high: value,
@@ -185,8 +230,39 @@ impl Truth {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
+enum Issue {
+    Unsupported(Span),
+    Limit(&'static str),
+}
+
+type Estimate<T> = Result<T, Issue>;
+
+fn verdict(result: Estimate<Truth>, source: &Source) -> GuardVerdict {
+    match result {
+        Ok(Truth::Yes) => GuardVerdict::Holds,
+        Ok(Truth::No) => GuardVerdict::Violates,
+        Ok(Truth::Either) => GuardVerdict::Mixed,
+        Err(Issue::Unsupported(span)) => {
+            GuardVerdict::Open(format!("no interval rule for `{}`", source.slice(span)))
+        }
+        Err(Issue::Limit(why)) => GuardVerdict::Open(why.into()),
+    }
+}
+
+#[derive(Clone)]
 enum Value {
+    Point(Point),
+    Bounds(Rc<Bounds>),
+    Shape(Rc<Shape>),
+    Profile(Profile),
+    Transform(Transform),
+    Direction(usize),
+    Plane(usize),
+    Printer,
+    Part(Rc<Part>),
+    Requirement(Requirement),
+    List(Rc<[Estimate<Value>]>),
     Real(Interval),
     Whole(i64),
     Truth(Truth),
@@ -209,14 +285,14 @@ impl Value {
         match self {
             Self::Real(bounds) => Some(bounds),
             Self::Whole(value) => Some(Interval::point(Real::from(value).get())),
-            Self::Truth(_) => None,
+            _ => None,
         }
     }
 
-    fn truth(self) -> Option<Truth> {
+    fn truth(self) -> Estimate<Truth> {
         match self {
-            Self::Truth(value) => Some(value),
-            _ => None,
+            Self::Truth(value) => Ok(value),
+            _ => Err(Issue::Limit("expected a bounded condition")),
         }
     }
 
@@ -228,6 +304,7 @@ impl Value {
 
     fn unary(self, op: Unary) -> Option<Self> {
         match (op, self) {
+            (Unary::Minus, Self::Point(p)) => Some(Self::Point(p.map(|v| -v))),
             (Unary::Minus, Self::Whole(value)) => Self::whole(-value),
             (Unary::Minus, Self::Real(Interval { low, high })) => Some(Self::Real(Interval {
                 low: -high,
@@ -241,9 +318,9 @@ impl Value {
     fn math(self, op: Math) -> Option<Self> {
         match (op, self) {
             (Math::Abs, Self::Whole(value)) => Self::whole(value.abs()),
-            (Math::Abs, _) => Some(Self::Real(self.real()?.abs())),
-            (Math::Squared, _) => {
-                let Interval { low, high } = self.real()?.abs();
+            (Math::Abs, own) => Some(Self::Real(own.real()?.abs())),
+            (Math::Squared, own) => {
+                let Interval { low, high } = own.real()?.abs();
                 Some(Self::Real(Interval::rounded(low * low, high * high)?))
             }
         }
@@ -251,6 +328,24 @@ impl Value {
 
     fn binary(self, op: Binary, other: Self) -> Option<Self> {
         let truth = match (self, other) {
+            (Self::Direction(axis), length) | (length, Self::Direction(axis))
+                if op == Binary::Multiply =>
+            {
+                let mut p = [Interval::point(0.0); 3];
+                p[axis] = length.real()?.geometric().ok()?;
+                return Some(Self::Point(p));
+            }
+            (Self::Point(a), Self::Point(b)) => {
+                let [x, y, z] = [0, 1, 2].map(|i| a[i].arithmetic(op, b[i])?.geometric().ok());
+                return Some(Self::Point([x?, y?, z?]));
+            }
+            (Self::Point(p), factor) | (factor, Self::Point(p))
+                if matches!(op, Binary::Multiply | Binary::Divide) =>
+            {
+                let by = factor.real()?;
+                let [x, y, z] = p.map(|v| v.arithmetic(op, by)?.geometric().ok());
+                return Some(Self::Point([x?, y?, z?]));
+            }
             (Self::Truth(a), Self::Truth(b)) => match (a, b) {
                 (Truth::Yes | Truth::No, Truth::Yes | Truth::No) => compare(
                     op,
@@ -268,8 +363,8 @@ impl Value {
                 Binary::Remainder => return Self::whole(a.checked_rem_euclid(b)?),
                 _ => compare(op, a, a, b, b)?,
             },
-            _ => {
-                let (a, b) = (self.real()?, other.real()?);
+            (left, right) => {
+                let (a, b) = (left.real()?, right.real()?);
                 if matches!(
                     op,
                     Binary::Add | Binary::Subtract | Binary::Multiply | Binary::Divide
@@ -317,7 +412,9 @@ fn compare<T: PartialOrd>(
 
 struct Environment<'a> {
     syntax: &'a ScalarSyntax,
-    values: BTreeMap<&'a str, Option<Value>>,
+    printer: &'a Printer,
+    triangles: usize,
+    values: BTreeMap<&'a str, Estimate<Value>>,
     open_divisor: Cell<Option<Span>>,
 }
 
@@ -328,29 +425,68 @@ impl<'a> Environment<'a> {
         match &binding.target {
             Target::Name(name) => {
                 if self.syntax.real_bindings.contains(&binding.value.span) {
-                    value = value.and_then(Value::real).map(Value::Real);
+                    value = value.and_then(|v| {
+                        v.real()
+                            .map(Value::Real)
+                            .ok_or(Issue::Unsupported(binding.value.span))
+                    });
                 }
                 self.values.insert(&name.text, value);
             }
             Target::Parts(names, _) => {
                 for name in names {
-                    self.values.insert(&name.text, None);
+                    self.values
+                        .insert(&name.text, Err(Issue::Unsupported(binding.value.span)));
                 }
             }
         }
         self.open_divisor.take()
     }
 
-    fn eval(&self, expr: &Expr) -> Option<Value> {
+    fn eval(&self, expr: &Expr) -> Estimate<Value> {
+        let unknown = Issue::Unsupported(expr.span);
         if let Some((op, input)) = self.syntax.math.get(&expr.span) {
-            return self.eval(input)?.math(*op);
+            return self.eval(input)?.math(*op).ok_or(unknown);
+        }
+        if let Some(call) = self.syntax.calls.get(&expr.span) {
+            return self.geometry(expr, call);
         }
         match &expr.kind {
-            ExprKind::Real(value) => Some(Value::Real(Interval::point(value.value))),
-            ExprKind::Whole(value) => Value::whole(*value),
-            ExprKind::Bool(value) => Some(Value::Truth((*value).into())),
-            ExprKind::Name(name) => self.values.get(&*name.text).copied().flatten(),
-            ExprKind::Unary(op, value) => self.eval(value)?.unary(*op),
+            ExprKind::Real(value) => Ok(Value::Real(Interval::point(value.value))),
+            ExprKind::Whole(value) => Value::whole(*value).ok_or(unknown),
+            ExprKind::Bool(value) => Ok(Value::Truth((*value).into())),
+            ExprKind::Name(name) => self
+                .values
+                .get(&*name.text)
+                .cloned()
+                .unwrap_or_else(|| Value::constant(&name.text).ok_or(unknown)),
+            ExprKind::Try { value, .. } => self.eval(value),
+            ExprKind::Tuple(values) => {
+                let mut point = [Interval::point(0.0); 3];
+                if !(2..=3).contains(&values.len()) {
+                    return Err(unknown);
+                }
+                for (v, slot) in values.iter().zip(&mut point) {
+                    *slot = self.eval(v)?.real().ok_or(unknown)?.geometric()?;
+                }
+                Ok(Value::Point(point))
+            }
+            ExprKind::List(values) => {
+                Ok(Value::List(values.iter().map(|v| self.eval(v)).collect()))
+            }
+            ExprKind::Field { target, name } => {
+                let Value::Point(p) = self.eval(target)? else {
+                    return Err(unknown);
+                };
+                let i = match &*name.text {
+                    "x" => 0,
+                    "y" => 1,
+                    "z" => 2,
+                    _ => return Err(unknown),
+                };
+                Ok(Value::Real(p[i]))
+            }
+            ExprKind::Unary(op, value) => self.eval(value)?.unary(*op).ok_or(unknown),
             ExprKind::Binary {
                 operator,
                 left,
@@ -363,24 +499,27 @@ impl<'a> Environment<'a> {
                         let is_or = *operator == Binary::Or;
                         let a = a.and_then(Value::truth);
                         let a = if is_or { a.map(Truth::not) } else { a };
-                        let answer = if matches!(a, Some(Truth::No)) {
+                        let answer = if matches!(a, Ok(Truth::No)) {
                             Truth::No
                         } else {
-                            // The right side may still run when the left is unknown.
+                            // the right side may still run when the left is unknown
                             let b = self.eval(right)?.truth()?;
                             a?.and(if is_or { b.not() } else { b })
                         };
-                        Some(Value::Truth(if is_or { answer.not() } else { answer }))
+                        Ok(Value::Truth(if is_or { answer.not() } else { answer }))
                     }
                     _ => {
                         let b = self.eval(right);
-                        let result = a.zip(b).and_then(|(a, b)| a.binary(*operator, b));
-                        // Keep the first possible divisor halt. A bounded division
-                        // with no result can also have overflowed.
+                        let valid = b
+                            .clone()
+                            .ok()
+                            .and_then(Value::real)
+                            .is_some_and(Interval::valid_divisor);
+                        let known = a.is_ok();
+                        let result = a.and_then(|a| a.binary(*operator, b?).ok_or(unknown));
                         if self.open_divisor.get().is_none()
                             && self.syntax.divisor_checks.contains(&expr.span)
-                            && (!b.and_then(Value::real).is_some_and(Interval::valid_divisor)
-                                || (*operator == Binary::Divide && a.is_some() && result.is_none()))
+                            && (!valid || (*operator == Binary::Divide && known && result.is_err()))
                         {
                             self.open_divisor.set(Some(expr.span));
                         }
@@ -388,7 +527,7 @@ impl<'a> Environment<'a> {
                     }
                 }
             }
-            _ => None,
+            _ => Err(unknown),
         }
     }
 }

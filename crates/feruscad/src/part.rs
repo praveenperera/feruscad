@@ -7,7 +7,7 @@ mod role;
 use std::sync::Arc;
 
 use feruscad_kernel::{self as kernel, FaceName, V2};
-use feruscad_units::{Area, Length, Typed};
+use feruscad_units::{Area, Length, Typed, Volume};
 
 use crate::bounds::Bounds3;
 use crate::digest::{Digested, Digester};
@@ -671,6 +671,27 @@ impl Part {
     /// Its name
     pub fn name(&self) -> &Name {
         &self.0.name
+    }
+
+    /// The box around the modeled bodies before placement, splitting or relief
+    pub fn bounds(&self) -> Bounds3 {
+        self.bodies()
+            .into_iter()
+            .map(|body| body.solid().bounds())
+            .reduce(|a, b| Bounds3(a.0.join(b.0)))
+            .expect("each part has a body")
+    }
+
+    /// Sum of modeled facet volumes before print preparation, counting each body once
+    pub fn volume(&self) -> Volume {
+        self.bodies().iter().map(|body| body.solid().volume()).sum()
+    }
+
+    /// Largest axis separation of the assembled bounding boxes, zero when they meet
+    pub fn box_gap(&self, other: &Self) -> Result<Length> {
+        let placed = |part: &Self| bounds_of(&part.bodies(), part.place());
+        let gap = crate::checks::box_gap(placed(self)?.0, placed(other)?.0);
+        Ok(Length::mm(gap.max(0.0)))
     }
 
     /// Its bodies as modeled, with the filaments that they print with. A part with seams is one body

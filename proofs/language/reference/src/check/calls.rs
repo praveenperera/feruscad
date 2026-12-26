@@ -55,7 +55,7 @@ pub const KNOWN: [(&str, &[&str]); 42] = [
 
 /// The calls of the product whose words say the order. The page names three of them and says "a few", so these are read from
 /// the list of the product
-pub const IN_ORDER: [&str; 38] = [
+pub const IN_ORDER: [&str; 39] = [
     "distance_to",
     "join",
     "cut",
@@ -71,6 +71,7 @@ pub const IN_ORDER: [&str; 38] = [
     "is_same",
     "rgb",
     "clearance",
+    "box_gap",
     "fit_of",
     "press",
     "seats",
@@ -209,7 +210,13 @@ impl Checker<'_> {
         // a call of the language and one of the product can have one name, and the first value tells them apart
         let first = given.iter().find(|own| own.name.is_none());
         let first_ty = first.map(|own| self.type_alone(own.value));
-        let known = KNOWN.iter().find(|own| own.0 == name.0);
+        // the keyword always selects the built-in guard, even if a model defines ensure
+        let builtin = if name.0 == "require" {
+            "ensure"
+        } else {
+            &name.0
+        };
+        let known = KNOWN.iter().find(|own| own.0 == builtin);
         let mut hosts: Vec<usize> = (0..self.host.heads.len())
             .filter(|own| self.host.heads[*own].name == name.0)
             .filter(|own| before.is_some() || !self.host.heads[*own].is_field)

@@ -559,6 +559,10 @@
           "named": true
         },
         {
+          "type": "require_declaration",
+          "named": true
+        },
+        {
           "type": "return_expression",
           "named": true
         },

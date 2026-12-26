@@ -1,5 +1,6 @@
 //! Coverage of a verification over model inputs.
 
+use crate::Evidence;
 use feruscad_units::Quantity;
 
 /// The allowed values of one input in a region.
@@ -42,15 +43,36 @@ pub type Region = Vec<(String, InputDomain)>;
 /// Values for one build, in declaration order and with units where needed.
 pub type Assignment = Vec<(String, String)>;
 
-/// What interval arithmetic could establish about a scalar condition or operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// An interval conclusion independent of all concrete samples
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuardVerdict {
     /// Every value in the region satisfies the condition if evaluated.
     Holds,
     /// Every value in the region falsifies the condition if evaluated.
     Violates,
-    /// The range crosses a limit, the expression may fail, or it cannot be bounded.
-    Open,
+    /// The interval overlaps a comparison limit
+    Mixed,
+    /// An expression may fail or has no interval rule
+    Open(String),
+}
+
+impl GuardVerdict {
+    /// Why the condition has no interval conclusion
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Mixed => Some("the interval crosses the comparison limit"),
+            Self::Open(reason) => Some(reason),
+            Self::Holds | Self::Violates => None,
+        }
+    }
+
+    /// Evidence for the condition if execution reaches it
+    pub fn evidence(&self) -> Evidence {
+        match self {
+            Self::Holds | Self::Violates => Evidence::Proof,
+            Self::Mixed | Self::Open(_) => Evidence::None,
+        }
+    }
 }
 
 /// An interval answer for a condition in the source.
@@ -128,13 +150,35 @@ pub struct FailedRegion {
     pub stopped: Option<String>,
 }
 
+/// A successful build for one isolated assignment
+#[derive(Debug)]
+pub struct Exhaustive(Coverage);
+
+impl Exhaustive {
+    /// Evidence for the single case
+    pub fn coverage(&self) -> &Coverage {
+        &self.0
+    }
+}
+
+/// Concrete checks of a continuous region
+#[derive(Debug)]
+pub struct Sampled(Coverage);
+
+impl Sampled {
+    /// The probes and any independent interval results
+    pub fn coverage(&self) -> &Coverage {
+        &self.0
+    }
+}
+
 /// A partition of the declared input space.
 #[derive(Debug, Default)]
 pub struct RangeReport {
     /// Regions checked exhaustively.
-    pub proven: Vec<Coverage>,
-    /// Continuous regions with successful samples and no unresolved scalar guards.
-    pub sampled: Vec<Coverage>,
+    pub proven: Vec<Exhaustive>,
+    /// Continuous regions with successful samples and no unresolved conditions
+    pub sampled: Vec<Sampled>,
     /// Regions with a concrete counterexample.
     pub failed: Vec<FailedRegion>,
     /// Regions for which checks could not finish.
@@ -144,6 +188,27 @@ pub struct RangeReport {
 }
 
 impl RangeReport {
+    /// Record completed checks without promoting probes of a range to an exhaustive result
+    pub fn completed(&mut self, coverage: Coverage) {
+        let single = coverage.region.iter().all(|(_, axis)| match axis {
+            InputDomain::Continuous {
+                low,
+                high,
+                includes_low,
+            } => *includes_low && low == high,
+            InputDomain::Whole { low, high } => low == high,
+            InputDomain::Truth(values) => values.len() == 1,
+            InputDomain::Choices(values) => values.len() == 1,
+            InputDomain::Fixed(_) => true,
+            InputDomain::Text { .. } => false,
+        });
+        if single && coverage.samples == 1 {
+            self.proven.push(Exhaustive(coverage));
+        } else {
+            self.sampled.push(Sampled(coverage));
+        }
+    }
+
     /// Whether the whole input space has been verified.
     pub fn all_proven(&self) -> bool {
         !self.proven.is_empty()

@@ -453,8 +453,8 @@ fn what_is_no_rule_gets_a_hint() {
         ),
         (
             "fn all() -> Result<()> {\n    require(wall > 1mm, \"thin\")\n}",
-            "a rule between inputs stands beside them, and not inside of a function",
-            "write `ensure(condition, \"reason\")?` here, or `require` in a line of its own at the outermost level",
+            "a rule is no call, so its condition and its reason stand in no brackets",
+            "write `require diameter > 2 * wall, \"the walls leave no hole\"`",
         ),
     ] {
         let source = source(lines);

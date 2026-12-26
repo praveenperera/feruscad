@@ -34,6 +34,8 @@ pub struct Parsed {
     pub generics: Vec<Span>,
     /// Unary signs after contextual words in test ranges, in source order
     pub range_signs: Vec<Span>,
+    /// First tokens of rule conditions, separating commas and reasons, in source order
+    pub rule_continuations: Vec<Span>,
 }
 
 /// Reads all of a source
@@ -53,6 +55,7 @@ pub fn parse(source: &Source) -> Parsed {
             problems: vec![problem],
             generics: Vec::new(),
             range_signs: Vec::new(),
+            rule_continuations: Vec::new(),
         };
     }
     let Lexed {
@@ -70,6 +73,7 @@ pub fn parse(source: &Source) -> Parsed {
         problems,
         generics: Vec::new(),
         range_signs: Vec::new(),
+        rule_continuations: Vec::new(),
     };
     let file = parser.file();
     let mut problems = parser.problems;
@@ -80,6 +84,7 @@ pub fn parse(source: &Source) -> Parsed {
         problems,
         generics: parser.generics,
         range_signs: parser.range_signs,
+        rule_continuations: parser.rule_continuations,
     }
 }
 
@@ -100,6 +105,7 @@ struct Parser<'a> {
     problems: Vec<Diagnostic>,
     generics: Vec<Span>,
     range_signs: Vec<Span>,
+    rule_continuations: Vec<Span>,
 }
 
 /// Words that start a statement elsewhere, with what to write here
@@ -496,7 +502,10 @@ impl<'a> Parser<'a> {
         let doc = self.doc(token);
         match token.kind {
             Kind::Word(Word::Input) => self.input(doc).map(|input| Item::Input(Rc::new(input))),
-            Kind::Word(Word::Require) => self.rule().map(|rule| Item::Require(Rc::new(rule))),
+            Kind::Word(Word::Require) => self.rule().and_then(|rule| {
+                self.line_ends()?;
+                Ok(Item::Require(Rc::new(rule)))
+            }),
             Kind::Word(Word::Let) => {
                 let (binding, read) = self.binding()?;
                 read?;
@@ -650,6 +659,7 @@ impl<'a> Parser<'a> {
 
     fn rule(&mut self) -> Read<Rule> {
         self.bump();
+        self.rule_continuations.push(self.token().span);
         let condition = self.expr()?;
         if let ExprKind::Tuple(_) = condition.kind {
             return Err(self.foreign(
@@ -661,6 +671,8 @@ impl<'a> Parser<'a> {
         let mut reason = None;
         if self.eat(Sign::Comma) {
             let token = self.token();
+            self.rule_continuations.push(self.previous());
+            self.rule_continuations.push(token.span);
             if token.kind != Kind::Text {
                 return Err(self.expected_hint(
                     "a text with the reason",
@@ -676,7 +688,6 @@ impl<'a> Parser<'a> {
                 "leave them out. Whoever breaks the rule sees the sizes beside it",
             )?);
         }
-        self.line_ends()?;
         Ok(Rule { condition, reason })
     }
 
@@ -1029,6 +1040,40 @@ impl<'a> Parser<'a> {
         self.deeper(|own| own.bracketed(false, Self::block_inside))
     }
 
+    // lower a local requirement to the built-in guard and its normal failure path
+    fn local_requirement(&mut self) -> Read<Expr> {
+        let keyword = self.token().span;
+        let Rule { condition, reason } = self.rule()?;
+        let end = self.previous();
+        let span = keyword.to(end);
+        let message = reason.unwrap_or_else(|| {
+            self.slice(condition.span)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let text = Expr::new(ExprKind::Text(vec![Piece::Letters(message)]), end);
+        let value = self.node(
+            ExprKind::Call {
+                name: Name {
+                    text: "require".into(),
+                    span: keyword,
+                },
+                arguments: [condition, text]
+                    .map(|value| Argument { name: None, value })
+                    .into(),
+            },
+            span,
+        )?;
+        self.node(
+            ExprKind::Try {
+                value: Box::new(value),
+                sign: keyword,
+            },
+            span,
+        )
+    }
+
     fn block_inside(&mut self) -> Read<Block> {
         let open = self.need(Sign::OpenCurly, "and a block")?;
         let (mut statements, mut result) = (Vec::new(), None);
@@ -1041,7 +1086,7 @@ impl<'a> Parser<'a> {
             let token = self.token();
             let is_item = matches!(
                 token.kind,
-                Kind::Word(Word::Fn | Word::Struct | Word::Enum | Word::Input | Word::Require)
+                Kind::Word(Word::Fn | Word::Struct | Word::Enum | Word::Input)
             ) || self.starts_type()
                 && self.peek(1).kind == Kind::BigName
                 && !self.peek(1).starts_line;
@@ -1053,7 +1098,10 @@ impl<'a> Parser<'a> {
                 statements.push(Statement::Do(value));
             }
             let first = self.at;
-            let read = if self.is_word(Word::Let) {
+            let read = if self.is_word(Word::Require) {
+                self.local_requirement()
+                    .map(|value| statements.push(Statement::Do(value)))
+            } else if self.is_word(Word::Let) {
                 self.binding().and_then(|(binding, read)| {
                     statements.push(Statement::Let(binding));
                     read
@@ -1588,8 +1636,8 @@ impl<'a> Parser<'a> {
             Kind::Word(Word::Require) => {
                 return Err(self.foreign(
                     token.span,
-                    "a rule between inputs stands beside them, and not inside of a function",
-                    "write `ensure(condition, \"reason\")?` here, or `require` in a line of its own at the outermost level",
+                    "a requirement is a statement",
+                    "write `require condition, \"reason\"` on its own line",
                 ));
             }
             _ => return Err(self.expected("a value")),
@@ -2104,6 +2152,7 @@ impl<'a> Parser<'a> {
             problems,
             generics: Vec::new(),
             range_signs: Vec::new(),
+            rule_continuations: Vec::new(),
         };
         let value = inner.expr().and_then(|value| {
             if inner.token().kind == Kind::End {

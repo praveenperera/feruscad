@@ -88,7 +88,12 @@ impl Checker<'_> {
             };
         }
         let candidates: Vec<Function> = self.registry.named(&name.text).cloned().collect();
-        let of_core = core::find(&name.text);
+        // require is a keyword, so a model function named ensure cannot intercept it
+        let of_core = core::find(if &*name.text == "require" {
+            "ensure"
+        } else {
+            &name.text
+        });
         if let (None, [only]) = (of_core, candidates.as_slice()) {
             return self.call_host(only, None, Values::new(arguments), span);
         }
@@ -109,7 +114,7 @@ impl Checker<'_> {
                 expr: first,
                 name: None,
             };
-            return match self.call_core(own, &receiver, Rest::Ordered(rest), span) {
+            return match self.call_core(own, &name.text, &receiver, Rest::Ordered(rest), span) {
                 Some(value) => value,
                 None => Err(self.wrong_receiver(&receiver, name, &candidates)),
             };
@@ -269,7 +274,8 @@ impl Checker<'_> {
         let is_described = !matches!(&ty, Type::List(inner) if matches!(**inner, Type::List(_)))
             && described(&ty, &works_on(&candidates), &name.text).is_some();
         if let Some(own) = core::find(&name.text).filter(|_| !is_described)
-            && let Some(result) = self.call_core(own, &receiver, Rest::Written(arguments), span)
+            && let Some(result) =
+                self.call_core(own, &name.text, &receiver, Rest::Written(arguments), span)
         {
             return result;
         }
@@ -1243,6 +1249,7 @@ impl Checker<'_> {
                             match taken {
                                 ByType::One(place, value) => {
                                     by_place |= is_first;
+                                    places[at] = Some(place);
                                     open[place] = false;
                                     let parameter = &parameters[place];
                                     if self.needs_name(parameter, argument) {
@@ -1269,6 +1276,7 @@ impl Checker<'_> {
                     }
                 }
             };
+            places[at] = Some(place);
             open[place] = false;
             let parameter = &parameters[place];
             if !named && self.needs_name(parameter, argument) {
@@ -1305,6 +1313,9 @@ impl Checker<'_> {
         }
         if told || self.has_error_since(before) {
             return None;
+        }
+        if let (Some(ranges), Some(host)) = (&mut self.ranges, host) {
+            ranges.call(span, host, receiver.is_some(), &places);
         }
         let filled = codes
             .into_iter()

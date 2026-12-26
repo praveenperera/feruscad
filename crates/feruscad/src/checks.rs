@@ -97,7 +97,7 @@ fn inside_lying(b: Bounds) -> String {
 }
 
 /// The distance between two boxes along the axis where it is largest, below zero when they meet
-fn box_gap(a: Bounds, b: Bounds) -> f64 {
+pub(crate) fn box_gap(a: Bounds, b: Bounds) -> f64 {
     let gap = |axis: fn(V3) -> f64| (axis(a.low) - axis(b.high)).max(axis(b.low) - axis(a.high));
     gap(|p| p.x).max(gap(|p| p.y)).max(gap(|p| p.z))
 }
