@@ -136,7 +136,7 @@ pub enum Assumption {
         /// The place, in the coordinates of the solid, in mm
         at: V3,
     },
-    /// The plastic is as stiff across the layers as along them, and springs back
+    /// The same range of elastic stiffness applies in all directions
     Elastic,
     /// It is printed as well as the bars that were tested, and does not get much colder
     PrintedLikeTheBars,
@@ -254,7 +254,7 @@ impl fmt::Display for Assumption {
                 at.x, at.y, at.z
             ),
             Self::Elastic => f.write_str(
-                "the plastic springs back, and is as stiff across the layers as along them",
+                "the plastic springs back and one stiffness range covers all directions",
             ),
             Self::PrintedLikeTheBars => {
                 f.write_str("it is printed as well as the bars that were tested, and gets no colder than they were")

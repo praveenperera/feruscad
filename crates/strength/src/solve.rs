@@ -7,8 +7,8 @@ use feruscad_units::Length;
 
 use crate::answer::{Answer, Numbers, Weakest, Weakness};
 use crate::bend::{
-    Asks, Bent, Effort, Elastic, HOLLOW, Mistakes, Patch, Rises, Setup, Shell, Skin, Surface,
-    Trouble, Turn, bend, thinnest,
+    Asks, Bent, Effort, Elastic, HOLLOW, Mistakes, Patch, Rises, Setup, Shell, ShellBudget, Skin,
+    Surface, Trouble, Turn, bend, thinnest,
 };
 use crate::decide::{Coverage, Finding, Findings, LimitRange, Range, Safety, Standing};
 use crate::gap::{Beyond, Gap, Need};
@@ -76,6 +76,8 @@ struct Judged {
     lines: Finding,
     bonds: Finding,
     moves: Option<Finding>,
+    /// The stiffness when the load comes cannot bound later movement or instability
+    missing_stiffness: Option<Need>,
     weakest: Option<Weakest>,
     /// Where layers are pulled apart the most, if that is on a sharp inner edge
     edge_across: Option<V3>,
@@ -111,11 +113,25 @@ impl Known<'_> {
             Some(_) => Finding::NoRange,
             None => Finding::NoLimit,
         };
+        // under a prescribed opening both ratios are independent of the modulus. Under
+        // force even a small turn or loss of stability can grow as the plastic softens
+        let depends_on_stiffness = matches!(q.ask(), Ask::Carries(_))
+            && bent.is_some_and(|b| b.turns.high() > 0.0 || b.stays_at.high() > 0.0);
+        let missing_stiffness = match q.service().lasts {
+            lasts @ Lasts::For(_) if q.most_move().is_some() || depends_on_stiffness => {
+                Some(Need::StiffnessAfter(lasts))
+            }
+            _ => None,
+        };
         let mut out = Judged {
             coverage: Coverage::Unclear,
             lines: unknown(limits[0]),
             bonds: unknown(limits[1]),
-            moves: q.most_move().map(|_| Finding::NoRange),
+            moves: missing_stiffness.map_or_else(
+                || q.most_move().map(|_| Finding::NoRange),
+                |_| Some(Finding::NoLimit),
+            ),
+            missing_stiffness,
             weakest: None,
             edge_across: None,
             far: None,
@@ -132,10 +148,6 @@ impl Known<'_> {
             return out;
         }
         let stiffness = self.stiffness.expect("checked by can_scale");
-        let is_long = matches!(q.service().lasts, Lasts::For(_));
-        if is_long && q.most_move().is_some() {
-            out.moves = Some(Finding::NoLimit);
-        }
         let Some(bent) = bent else { return out };
         let Some(scale) = Scale::of(q, stiffness, bent) else {
             return out;
@@ -214,7 +226,7 @@ impl Known<'_> {
         out.weakest = out.weakest.filter(|_| breaks || !is_endless);
         out.lines = found[0].unwrap_or(out.lines);
         out.bonds = found[1].unwrap_or(out.bonds);
-        if let (Some(most), Some(far), false) = (q.most_move(), out.far, is_long) {
+        if let (Some(most), Some(far), None) = (q.most_move(), out.far, missing_stiffness) {
             let most = most.get().in_mm();
             used = used.max(far.high() / most / safety);
             out.moves = LimitRange::new(most, most)
@@ -238,7 +250,8 @@ impl Known<'_> {
             out.moves = out.moves.map(Finding::at_best_not_clear);
             return out;
         }
-        if let Ask::Carries(loads) = q.ask()
+        if missing_stiffness.is_none()
+            && let Ask::Carries(loads) = q.ask()
             && let [load] = &loads[..]
         {
             let takes = load.force.get().in_newtons() / (used * safety);
@@ -317,9 +330,9 @@ impl Question {
         for gap in missing.into_iter().flatten() {
             numbers.add_gap(gap);
         }
-        if self.most_move().is_some() && matches!(service.lasts, Lasts::For(_)) {
+        if let Some(need) = judged.missing_stiffness {
             numbers.gaps.push(Gap::Evidence {
-                need: Need::StiffnessAfter(service.lasts),
+                need,
                 unfit: Vec::new(),
             });
         }
@@ -372,6 +385,7 @@ impl Question {
         let mut all: Option<Bent> = None;
         // nobody hears that a part holds before cells that lie in another way say the same
         let mut confirmed = 0;
+        let mut budget = ShellBudget::default();
         for number in 0..Turn::COUNT {
             let mut each = Vec::with_capacity(fillings.len());
             for (fill_idx, &filling) in fillings.iter().enumerate() {
@@ -382,7 +396,14 @@ impl Question {
                 }
                 let shared = rises.get_or_insert_with(|| Arc::new(Rises::new(&setup.skin)));
                 let near = surface.with_rises(Arc::clone(shared));
-                let one = match bend(&setup, &near, &self.measures(&setup.skin), effort, is_clear) {
+                let one = match bend(
+                    &setup,
+                    &near,
+                    &self.measures(&setup.skin),
+                    effort,
+                    &mut budget,
+                    is_clear,
+                ) {
                     Ok(Some(bent)) => Some(bent),
                     Ok(None) | Err(Trouble::Unsettled) => return Err(Stop::NoRange),
                     Err(Trouble::TooClose) => None,

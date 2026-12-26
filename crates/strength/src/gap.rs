@@ -138,6 +138,8 @@ pub enum Unfit {
     NoDirection,
     /// The bars were pulled in their layers. What holds layers together takes no more than that
     InLayers,
+    /// Upright bars alone cannot establish stiffness in the plane of the layers
+    AcrossLayers,
     /// Nobody could find or read it in the document that is named for it
     NotFound,
     /// The source does not say whether the number is an average
@@ -200,6 +202,9 @@ impl fmt::Display for Unfit {
             ),
             Self::InLayers => f.write_str(
                 "the bars were pulled in their layers, and between layers a part takes no more",
+            ),
+            Self::AcrossLayers => f.write_str(
+                "the bars were pulled across the layers, so they do not establish stiffness in the layers",
             ),
             Self::NotFound => f.write_str("nobody has found it in its source"),
             Self::NoSpread => f.write_str("nothing says how far the bars may lie apart"),

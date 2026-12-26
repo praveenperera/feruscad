@@ -155,6 +155,11 @@ impl Wanted {
                 return Some((Worth::BETTER, Some(Unfit::InLayers)));
             }
             (Self::Crossed | Self::AnyLines, Pulled::InLayers(lines)) => lines,
+            // one elastic modulus scales the whole part. Upright bars can widen its range,
+            // but cannot establish the stiffness of the lines on their own
+            (_, Pulled::AcrossLayers) if matches!(m.property, Property::Stiffness(..)) => {
+                return Some((Worth::UNKNOWN, Some(Unfit::AcrossLayers)));
+            }
             _ => return None,
         };
         let worth = match lines {
@@ -330,7 +335,7 @@ impl Profile {
         self.strength(Wanted::AcrossLayers, service)
     }
 
-    /// How stiff a part is in the plane of its layers when the load comes
+    /// How stiff a part may be when the load comes, accounting for both directions
     pub fn stiffness(&self, lines: Lines, service: &Service) -> Result<Stiffness, Gap> {
         let wanted = match lines {
             Lines::Crossed => Wanted::Crossed,
@@ -344,43 +349,43 @@ impl Profile {
             other => other,
         };
         let found = self.pulls(What::Stiffness, wanted, service).map_err(need)?;
-        // the stiffest that a part may be along its lines is that of bars like it, or with all lines
-        // along the pull
-        let mut ceilings: Vec<(Weighed, Option<Numbers>)> = (self.measurements().iter())
+        // only bars known to be at least as stiff can establish a ceiling. Even a hollow
+        // or warmer bar can contradict it, since a stiffer clip takes more force to open
+        let bars: Vec<_> = self
+            .measurements()
+            .iter()
             .filter_map(|m| self.weigh(What::Stiffness, Wanted::AnyLines, m, service))
+            .filter(|(w, _)| w.in_any_heat.is_against)
             .collect();
-        admit_heat(&mut ceilings);
-        let mut most: Option<(f64, usize)> = None;
-        let mut is_unbounded = false;
-        for (i, (w, numbers)) in ceilings.iter().enumerate() {
-            if !w.worth.is_ceiling {
-                continue;
-            }
-            let Some(stiffest) = numbers.as_ref().and_then(|n| n.stiffest) else {
-                is_unbounded = true;
-                continue;
-            };
-            if most.is_none_or(|(best, _)| stiffest > best) {
-                most = Some((stiffest, i));
-            }
-        }
         let mut known = found.known;
         known.gaps = known.gaps.into_iter().map(need).collect();
-        let most = if is_unbounded {
-            None
-        } else {
-            most.filter(|&(most, _)| most >= found.careful)
-                .map(|(most, i)| {
-                    let (w, _) = &ceilings[i];
+        let ceiling = bars.iter().find(|(w, _)| w.worth.is_ceiling);
+        let mut highest: Option<(f64, &Weighed)> = None;
+        for (w, numbers) in &bars {
+            let Some(stiffest) = numbers.as_ref().and_then(|n| n.stiffest) else {
+                if !known.evidence.contains(w.of) {
+                    known.evidence.push(w.of.clone());
+                }
+                highest = None;
+                break;
+            };
+            if highest.is_none_or(|(best, _)| stiffest > best) {
+                highest = Some((stiffest, w));
+            }
+        }
+        let most = ceiling
+            .zip(highest)
+            .and_then(|((ceiling, _), (most, highest))| {
+                for w in [ceiling, highest] {
                     if !known.evidence.contains(w.of) {
                         known.evidence.push(w.of.clone());
                     }
                     for assumption in &w.assumptions {
                         known.assume(assumption.clone());
                     }
-                    most
-                })
-        };
+                }
+                (most >= found.careful).then_some(most)
+            });
         Ok(Stiffness {
             least: found.careful,
             most,

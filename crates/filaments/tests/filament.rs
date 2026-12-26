@@ -1074,8 +1074,8 @@ fn the_guide_says_which_single_test_helps() {
         word,
         petg,
         treated_bends,
-        (Lacks::PullAlong, 2300),
-        spread(1),
+        (Lacks::PullAlong, 2299),
+        spread(2),
     ];
     assert_eq!(of(Question::Bends), (9, bends));
     let across = vec![word, edition, treated, (Lacks::PullAcross, 2288), spread(4)];
@@ -1122,7 +1122,10 @@ fn the_guide_says_which_single_test_helps() {
         ]
     );
     assert_eq!(of_wide(Question::Along), ["devil_design/PETG/petg"]);
-    assert_eq!(of_wide(Question::Bends), ["overture/PA6/easy_nylon"]);
+    assert_eq!(
+        of_wide(Question::Bends),
+        ["bambu_lab/ASA/aero", "overture/PA6/easy_nylon"]
+    );
     let shown = Totals::count().unwrap().to_string();
     assert!(
         shown.contains("one question to the maker would settle\n    polylite/"),

@@ -37,7 +37,7 @@ An id that the database has replaced is refused with the new one.
 ## Taking a newer catalog
 
 The tool reads a packed archive in memory. It unpacks nothing to the disk, runs nothing of it and uses no network, so
-get the archive first. In the folder `rust`:
+get the archive first. Run these commands from the root of the repository.
 
 ```sh
 commit=c2834d9bba51533b8867ad4dbd04632bae28161c
@@ -276,7 +276,7 @@ and stays at 23 °C:
 | --- | --- | --- |
 | a load of a moment along the layers | 12 | 2 a word on treatment, 7 a word on the edition, 11 bars that were not treated, 2,291 a pull with crossed lines, 1 a word on its `±` |
 | a load of a moment across the layers | 12 | 2 a word on treatment, 7 a word on the edition, 11 bars that were not treated, 2,288 a pull of bars printed standing up, 4 a word on their `±` |
-| how far a part bends | 9 | 2 a word on treatment, 2 a word on the edition, 10 bars that were not treated, 2,300 a pull with crossed lines, 1 a word on its `±` |
+| how far a part bends | 9 | 2 a word on treatment, 2 a word on the edition, 10 bars that were not treated, 2,299 a pull with crossed lines, 2 a word on their `±` |
 | a load that stays for an hour, along | 0 | 10 one load that stays, 2,313 more than one test, 1 a word on its `±` |
 | the same across | 0 | 10 one load that stays, 2,310 more than one test, 4 a word on their `±` |
 
@@ -286,7 +286,8 @@ for a stiffness as for a strength.
 For five products no further test helps as long as nobody says what the `±` of their published bars is. In its worse
 reading some of these bars may have carried nothing, and no good bars outweigh that. Across the layers these are ASA Aero
 and PA6-GF of Bambu Lab and Overture Silk PLA, and Devil Design PETG for bars that were pulled square to the lines, which
-counts in both directions. For Overture Easy Nylon it is the stiffness of its damp bars.
+counts in both directions. Two stiffness measurements also need an explanation of the spread. These are the damp
+bars of Overture Easy Nylon and the upright bars of Bambu Lab ASA Aero (1,180 ± 210 MPa).
 
 The 11 without untreated bars are the ones from above whose values hold for a part that is treated as their bars were.
 They are never in the same number as the first 12.
@@ -299,7 +300,8 @@ so each needs a load that stays in both ways unless you name how the part prints
 on treatment as well, the 7 of Overture the word on the edition, and all others a pull test. If any source of the product
 names a way of printing (also from pulls, stiffness, treated bars or values that nobody confirmed), each known way has to
 hold the load for so long unless you name how the part prints, and bars that broke within the time lower what is left.
-The answer names the ways that were tested.
+The answer names the ways that were tested. These counts refer to strength alone. If a sustained force can turn
+the part or cause buckling, the solver also needs the stiffness after that time.
 
 ### The stiffness that Overture does not give
 

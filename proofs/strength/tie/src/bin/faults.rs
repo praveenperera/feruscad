@@ -1101,8 +1101,15 @@ const CONTRASTS: &[NetContrast] = &[
     NetContrast {
         mistake: "skipping a net-rejected lattice turn (Ok(None) => None) lets later turns slip through to Holds",
         file: SOLVE,
-        setup_old: "let one = match bend(&setup, &near, &self.measures(&setup.skin), effort, is_clear) {",
-        setup_new: "let one = match if number == 0 { Ok(None) } else { bend(&setup, &near, &self.measures(&setup.skin), effort, is_clear) } {",
+        setup_old: "let one = match bend(
+                    &setup,
+                    &near,
+                    &self.measures(&setup.skin),
+                    effort,
+                    &mut budget,
+                    is_clear,
+                ) {",
+        setup_new: "let one = match if number == 0 { Ok(None) } else { bend(&setup, &near, &self.measures(&setup.skin), effort, &mut budget, is_clear) } {",
         old: "Ok(None) | Err(Trouble::Unsettled) => return Err(Stop::NoRange),",
         new: "Ok(None) => None,\n                    Err(Trouble::Unsettled) => return Err(Stop::NoRange),",
         finder: Finder::Ties,

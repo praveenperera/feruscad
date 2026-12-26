@@ -10,7 +10,7 @@ use feruscad_strength::{
 use feruscad_strength_ties::{average, black, endured, hours, measured, room};
 use feruscad_units::{Force, Length, Positive};
 
-/// A block of 4 by 4 by 6 mm that 80 N pull across its layers, which is 5 MPa. Good bars took
+/// A block of 4 by 4 by 6 mm pulled across its layers at a nominal 5 MPa. Good bars took
 /// 60 MPa at once, and 30 MPa for 200 hours
 fn verdict(more: Option<Measurement>, lasts: Lasts) -> Verdict {
     let crossed = || Pulled::InLayers(Known::Is(LineWay::Crossed));
@@ -50,7 +50,18 @@ fn verdict(more: Option<Measurement>, lasts: Lasts) -> Verdict {
         lids: mm(0.8),
         filled: 1.0,
     };
-    let (ask, profile) = (Ask::Carries(vec![load]), Arc::new(black(all)));
+    // hold the extension for a lasting test so the missing creep modulus cannot mask
+    // the effect of a broken bar. At 2000 MPa, an extension of 6 * 5 / 2000 gives 5 MPa
+    let ask = match lasts {
+        Lasts::Moment => Ask::Carries(vec![load]),
+        Lasts::For(_) => Ask::Opens {
+            by: mm(0.015),
+            toward: Direction::Z,
+            at: face(6.0),
+            against: None,
+        },
+    };
+    let profile = Arc::new(black(all));
     Question::new(&Arc::new(part), ask, supports, room(lasts), print, &profile)
         .expect("a question")
         .with_safety(Safety::new(1.0).expect("a safety"))

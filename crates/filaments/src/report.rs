@@ -582,6 +582,7 @@ fn short(reason: &Unfit) -> &'static str {
         Unfit::NeverHeldSoLong(_) => "printed in a way in which no bar held so long",
         Unfit::NoDirection => "direction not said",
         Unfit::InLayers => "pulled in the layers",
+        Unfit::AcrossLayers => "pulled across the layers",
         Unfit::NotFound => "nobody found it in its source",
         Unfit::NoSpread => "nothing says how far the bars lie apart",
         Unfit::NothingSure => "bars too far apart for any sure strength",

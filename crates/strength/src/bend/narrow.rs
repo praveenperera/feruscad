@@ -6,6 +6,7 @@ use crate::answer::Weakness;
 use crate::bend::aside::stiffness_to_stay;
 use crate::bend::balance::{Force, least_stress};
 use crate::bend::cut::Bits;
+use crate::bend::filling::ShellBudget;
 use crate::bend::inner::ask_at_inner_corners;
 use crate::bend::lattice::Lattice;
 use crate::bend::space::place;
@@ -218,6 +219,7 @@ pub(crate) fn bend(
     near: &Near,
     measures: &[Asks],
     effort: Effort,
+    budget: &mut ShellBudget,
     is_clear: impl Fn(&Bent) -> bool,
 ) -> Result<Option<Bent>, Trouble> {
     let skin = &setup.skin;
@@ -238,8 +240,12 @@ pub(crate) fn bend(
             }
             bits = Bits::new(skin, &lattice, false)?;
         }
-        if let Some(shell) = setup.shell {
-            shell.thin_out(near, &lattice, &mut bits, setup.filling);
+        if let Some(shell) = setup.shell
+            && shell
+                .thin_out(near, &lattice, &mut bits, setup.filling, budget)
+                .is_none()
+        {
+            return Ok(None);
         }
         let stage = Stage::new(setup, lattice, bits, &presses)?;
         presses.clone_from(&stage.presses);

@@ -113,7 +113,7 @@ Only the safety has a default. It is 2, and every answer shows it.
 | Verdict | Meaning |
 |---|---|
 | `holds` | The whole range of the stress, times the safety, stays below the careful end of the limit |
-| `fails` | Even the low end is above what bars took on average |
+| `fails` | Even the low end of the stress, times the safety factor, is above what the bars took on average |
 | `not_clear` | The range crosses a limit, or the evidence is too weak to decide |
 | `not_supported` | The model does not cover the part, or a measurement is missing. The text names it |
 
@@ -124,8 +124,10 @@ Only the safety has a default. It is 2, and every answer shows it.
 - Printed bars of the same product, tested like the part is used. A test that was colder, of another variant or of molded bars never carries a `holds`, but still counts against the part
 - The careful end is the lowest of the weakest bar, the average divided by 1.5, and the average less three times the `±`. A `±` that nobody explains counts as the error of an average too, which hides a wider spread. One bar or two show no spread
 - A pull between layers needs bars that were pulled between layers. Bars that were pulled in their layers never carry it, and a low one counts against it
+- One stiffness range applies in every direction. A low stiffness across the layers can increase movement, turning and the risk of buckling. For a clip opened by a fixed distance, a stiffer bar raises the upper stress estimate even if the bar was partly hollow. A hollow bar alone cannot set an upper bound
 - A value that nobody found in its source only counts against the part
 - A load that stays needs bars that held one for as long and as warm, and only that long. Strength for a moment says nothing about years. If you do not say how the part prints, it has to hold in every way that is known for the product. A way is known as soon as any source names it, whatever else is wrong with that source. If no bar printed in it held long enough, that is a gap
+- A creep test gives the strength after that time. It does not give the stiffness. If a sustained force can turn the part or make it buckle, or if you set a movement limit, the answer needs stiffness after that time. Profiles currently give only the initial stiffness. The report names the missing measurement and gives no load capacity
 - `Filament` tells people what to load, and its profile tells what the numbers were measured on. The two may have different names, and the report shows both
 
 ## How it works
@@ -142,6 +144,8 @@ Nobody has published bars whose notch opens the layers. Where a load pulls layer
 The solver compares two successive lattices. It keeps both stress intervals and widens the result if extrapolation of the change in peak stress goes farther. The low and high ends can come from different places. A new lattice can reveal a peak that both earlier lattices missed.
 
 For buckling, each cut cell uses the mean stress over its material. The geometric stiffness uses the full displacement gradient. The solver estimates the largest loss of stiffness and increases the upper stress estimate to account for this loss.
+
+Thin walls and lids can require many small pieces to separate solid plastic from filling. If the solver cannot cover the whole part within its work limit, it gives `not_clear` and no stress range.
 
 The cells get finer until the answer is clear or the solver reaches its work limit. If the first clear result comes at the node target or later, the solver allows one more refinement to confirm it within the limit on levels. A `holds` needs a second lattice, turned another way, that says the same. Three checks can only take an answer away: no range may end below what the forces ask of any cut through the part, the cells have to tell nearly all of it, and no held place may move.
 

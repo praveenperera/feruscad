@@ -6,7 +6,7 @@
 use feruscad_kernel::{V3, in_parallel};
 
 use crate::bend::cut::{Bits, Moments, PAIRS};
-use crate::bend::lattice::Lattice;
+use crate::bend::lattice::{Frame, Lattice};
 use crate::bend::space::place;
 use crate::bend::stage::size_of;
 use crate::bend::stress::Near;
@@ -27,6 +27,32 @@ const AROUND: u8 = 12;
 
 /// The last stiffness that counts for hollow, so that the filling does not fly around
 pub(crate) const HOLLOW: f64 = 1e-3;
+
+/// Pieces left for one answer, shared by all lattices, turns and fillings
+pub(crate) struct ShellBudget(usize);
+
+impl Default for ShellBudget {
+    fn default() -> Self {
+        Self(16_000_000)
+    }
+}
+
+impl ShellBudget {
+    /// All children have the same volume, so the leaf count is known before splitting
+    fn reserve(&mut self, mut volume: f64, least: f64, cut: bool) -> Option<usize> {
+        let mut pieces = 1_usize;
+        // two rounds at least where the surface runs through the cell
+        while size_of(volume) > least || cut && pieces < 64 {
+            pieces = pieces.checked_mul(8)?;
+            if pieces > self.0 {
+                return None;
+            }
+            volume /= 8.0;
+        }
+        self.0 = self.0.checked_sub(pieces)?;
+        Some(pieces)
+    }
+}
 
 impl Shell {
     /// Whether a place in the material is full plastic
@@ -69,12 +95,28 @@ impl Shell {
     }
 
     /// Counts the filling in each bit with a share of the stiffness
-    pub(crate) fn thin_out(&self, near: &Near, l: &Lattice, bits: &mut Bits, share: f64) {
+    pub(crate) fn thin_out(
+        &self,
+        near: &Near,
+        l: &Lattice,
+        bits: &mut Bits,
+        share: f64,
+        budget: &mut ShellBudget,
+    ) -> Option<()> {
         let least = self.walls.min(self.lids);
-        let numbers: Vec<usize> = (0..l.cells.len()).collect();
-        let parts: Vec<&[usize]> = numbers.chunks(64).collect();
+        // charge the entire lattice before parallel work so a partial shell never reaches the solver
+        let mut plan = Vec::with_capacity(l.cells.len());
+        for (cell, c) in l.cells.iter().enumerate() {
+            if bits.of_cell[cell] == bits.of_cell[cell + 1] {
+                continue;
+            }
+            let volume = Frame::new(l.places(c)).volume;
+            let pieces = budget.reserve(volume, least, !c.triangles.is_empty())?;
+            plan.push((cell, pieces));
+        }
+        let parts: Vec<_> = plan.chunks(64).collect();
         let each = in_parallel(&parts, |part| {
-            let of = |&cell: &usize| self.full_parts(near, l, bits, cell, least);
+            let of = |&(cell, pieces)| self.full_parts(near, l, bits, cell, pieces);
             part.iter().map(of).collect::<Vec<_>>()
         });
         for (bit, full) in each.into_iter().flatten().flatten() {
@@ -92,6 +134,7 @@ impl Shell {
                 *own = much * (full + share * (all - full));
             }
         }
+        Some(())
     }
 
     /// For each bit of a cell, the integrals over its full pieces and over all of them
@@ -101,7 +144,7 @@ impl Shell {
         l: &Lattice,
         bits: &Bits,
         cell: usize,
-        least: f64,
+        pieces: usize,
     ) -> Vec<(u32, (Moments, Moments))> {
         let own = bits.of_cell[cell]..bits.of_cell[cell + 1];
         let mut out: Vec<(u32, (Moments, Moments))> = own
@@ -109,7 +152,7 @@ impl Shell {
             .collect();
         let corners = l.places(&l.cells[cell]);
         let is_whole = l.cells[cell].triangles.is_empty();
-        let volume = crate::bend::lattice::Frame::new(corners).volume;
+        let volume = Frame::new(corners).volume / pieces as f64;
         // nothing of the surface nearby, so all of it is filling
         let middle = (corners[0] + corners[1] + corners[2] + corners[3]) * 0.25;
         let wide = corners
@@ -123,12 +166,10 @@ impl Shell {
             }
             return out;
         }
-        // two rounds at least where the surface runs through the cell
-        let most = if is_whole { volume } else { volume / 64.0 } * (1.0 + 1e-9);
-        let mut parts = vec![(UNIT, volume)];
-        while let Some((of, volume)) = parts.pop() {
-            if size_of(volume) > least || volume > most {
-                parts.extend(crate::bend::stress::eighths(of).map(|part| (part, volume / 8.0)));
+        let mut parts = vec![(UNIT, pieces)];
+        while let Some((of, count)) = parts.pop() {
+            if count > 1 {
+                parts.extend(crate::bend::stress::eighths(of).map(|part| (part, count / 8)));
                 continue;
             }
             let shares: [f64; 4] =
