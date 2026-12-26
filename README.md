@@ -5,8 +5,8 @@
 FerusCAD is a parametric CAD tool for 3D printing, built for AI agents. It includes a Rust geometry engine, a typed Rust SDK, and the `.fcad` modeling language. A model declares its parameters and fit rules, and `feruscad` checks that every part is closed, sits on the bed, clears its neighbors, and passes printability checks before writing 3MF or STL files for a slicer.
 
 ```sh
-# install the prebuilt command (or use curl, PowerShell, npm, or cargo install below)
-cargo binstall feruscad-cli
+# install the prebuilt command on Linux or macOS (also available via npm, cargo binstall, and PowerShell below)
+curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash
 # the skill for Claude Code, Cursor, Codex and other agents
 npx skills add praveenperera/feruscad --skill feruscad
 # a finished clamp with its checks, STL, 3MF and STEP files, and a 3D viewer
@@ -60,8 +60,8 @@ fn side_view() -> Result<Loop> {
 Each of these installs the command `feruscad`:
 
 ```sh
-# Linux and macOS
-curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | sh
+# Linux and macOS (Bash)
+curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash
 
 # Windows, in PowerShell
 irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1 | iex

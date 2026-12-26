@@ -13,7 +13,7 @@ There are three ways to get them. Each gives the same command `feruscad`:
 
 | Way | Line | Needs |
 | --- | --- | --- |
-| a script | `curl ... \| sh` or `irm ... \| iex`, as below | nothing else |
+| a script | `curl ... \| bash` or `irm ... \| iex`, as below | nothing else |
 | [Cargo](#with-cargo) | `cargo binstall feruscad-cli` or `cargo install --locked feruscad-cli` | Rust |
 | [npm](#with-npm) | `npm i -g feruscad` or `npx feruscad` | Node 18 or newer |
 
@@ -22,7 +22,7 @@ To use FerusCAD on another system or try unreleased changes, [build from source]
 ## Linux and macOS
 
 ```sh
-curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash
 ```
 
 This takes the newest release into `~/.feruscad`. The [script](../release/install.sh) is short, so read it first if you like. It finds your
@@ -34,7 +34,7 @@ At the end it prints the line that makes your shell find the programs by their n
 Another version or folder goes at the end of the command:
 
 ```sh
-curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | sh -s -- --version 0.1.0 --to ~/tools/cad
+curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash -s -- --version 0.1.0 --to ~/tools/cad
 ```
 
 The folder has to be new or empty, or have an earlier version in it.
