@@ -84,6 +84,7 @@ mod report;
 mod require;
 mod shell;
 mod sketch;
+pub mod slicer;
 mod solid;
 mod split;
 mod spring;

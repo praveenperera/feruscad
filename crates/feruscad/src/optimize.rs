@@ -56,7 +56,9 @@ impl Options {
     /// Check material settings and the objective before spending the search budget
     pub fn validate(&self) -> Result<(), ProblemError> {
         self.material.validate()?;
-        if self.objective == Objective::Cost && self.material.price_per_kg.is_none() {
+        if self.objective == Objective::Cost
+            && self.material.price_per_kg.is_none_or(|price| price == 0.0)
+        {
             return Err(ProblemError::MissingPrice);
         }
         Ok(())
@@ -110,7 +112,9 @@ impl std::fmt::Display for ProblemError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidParameter(name) => write!(f, "invalid optimization domain for {name}"),
-            Self::MissingPrice => f.write_str("the cost objective needs a price per kilogram"),
+            Self::MissingPrice => {
+                f.write_str("the cost objective needs a positive price per kilogram")
+            }
             Self::InvalidMaterial => {
                 f.write_str("material density must be positive and price nonnegative, both finite")
             }
@@ -144,6 +148,8 @@ pub struct Evaluation {
     pub checks: Vec<Check>,
     /// Slicer measurements and warnings, if a hook ran
     pub slice: Option<Slice>,
+    /// Complete headless measurements for this candidate when available
+    pub estimate: Option<crate::slicer::Estimate>,
     /// Caveats about the metric and missing measurements
     pub notes: Vec<String>,
 }
@@ -309,6 +315,7 @@ impl Search {
             report: None,
             checks: Vec::new(),
             slice: None,
+            estimate: None,
             notes: Vec::new(),
         };
         let budget = Budget {
@@ -443,7 +450,8 @@ fn measure(
 ) {
     let start = Instant::now();
     if let Some(slicer) = slicer {
-        let sliced = slicer.check(verified, remaining);
+        let (sliced, estimate) = slicer.check_with_estimate(verified, remaining);
+        evaluation.estimate = estimate;
         evaluation.checks.push(Check {
             name: "slicer".into(),
             verdict: sliced.verdict,

@@ -429,6 +429,11 @@ pub(crate) struct Bed {
 }
 
 impl Bed {
+    /// Width and depth in mm
+    pub(crate) fn dimensions(self) -> [f64; 2] {
+        [self.width, self.depth]
+    }
+
     pub(crate) fn new(width: f64, depth: f64) -> Result<Self> {
         let is_size = |x: f64| x > 0.0 && x <= MOST_DISTANCE;
         if is_size(width) && is_size(depth) {

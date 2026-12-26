@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clap::ValueEnum;
 use feruscad::optimize::{
-    Evaluation, Material, Objective, Options, Orientation, SearchBudget, SearchResult,
+    Evaluation, Material, Objective, Options, Orientation, ProblemError, SearchBudget, SearchResult,
 };
 use feruscad::{Density, Verdict};
 use feruscad_lang::diagnostic::Code;
@@ -21,7 +21,7 @@ use crate::file::read;
 use crate::list::shell_word;
 use crate::model::{design_name, read_model};
 use crate::printer::{Chosen, For};
-use crate::show::{failure, report_json};
+use crate::show::{failure, from_report, report_json};
 use crate::{Answer, End};
 
 pub fn optimize(args: &OptimizeArgs) -> Answer {
@@ -76,12 +76,19 @@ pub fn optimize(args: &OptimizeArgs) -> Answer {
         Goal::Height => Objective::Height,
         Goal::PrintTime => Objective::PrintTime,
     };
+    let slicer = match args.slicer.open(args.json) {
+        Ok(slicer) => slicer,
+        Err(answer) => return answer,
+    };
+    let price_per_kg = args
+        .price_per_kg
+        .or_else(|| slicer.as_ref()?.price_per_kg());
     let options = Options {
         orientations,
         objective,
         material: Material {
             density: Density::grams_per_cm3(args.density),
-            price_per_kg: args.price_per_kg,
+            price_per_kg,
         },
         strength: args.strength.clone(),
         budget: SearchBudget {
@@ -90,7 +97,15 @@ pub fn optimize(args: &OptimizeArgs) -> Answer {
         },
     };
     let name = design_name(&args.file.file_stem().unwrap_or_default().to_string_lossy());
-    match feruscad_lang::optimize(&job, Some(&name), options, None, None) {
+    match feruscad_lang::optimize(
+        &job,
+        Some(&name),
+        options,
+        None,
+        slicer
+            .as_ref()
+            .map(|s| s as &(dyn feruscad::optimize::SlicerCheck + Sync)),
+    ) {
         Err(OptimizeError::Model(problems)) => {
             let text = if args.json {
                 let problems = problems
@@ -112,13 +127,19 @@ pub fn optimize(args: &OptimizeArgs) -> Answer {
                 end: End::Refused,
             }
         }
+        Err(OptimizeError::Problem(ProblemError::MissingPrice)) => failure(
+            Code::BadCommand,
+            "cost requires a positive --price-per-kg or filament_cost in the filament profile",
+            "supply a price per kilogram",
+            args.json,
+        ),
         Err(OptimizeError::Problem(error)) => failure(
             Code::BadCommand,
             &error.to_string(),
             "check the bounds, material density and price",
             args.json,
         ),
-        Ok(result) => answer(args, &printer, &result),
+        Ok(result) => answer(args, &printer, &result, price_per_kg),
     }
 }
 
@@ -147,6 +168,16 @@ fn replay(args: &OptimizeArgs, evaluation: &Evaluation) -> Vec<String> {
     if let Some(printer) = &args.printer {
         command.extend(["--printer".into(), printer.display().to_string()]);
     }
+    for (flag, path) in [
+        ("--slicer", &args.slicer.slicer),
+        ("--printer-profile", &args.slicer.printer_profile),
+        ("--filament-profile", &args.slicer.filament_profile),
+        ("--process-profile", &args.slicer.process_profile),
+    ] {
+        if let Some(path) = path {
+            command.extend([flag.into(), path.display().to_string()]);
+        }
+    }
     command.extend(["--".into(), args.file.display().to_string()]);
     command.extend(
         evaluation
@@ -156,22 +187,6 @@ fn replay(args: &OptimizeArgs, evaluation: &Evaluation) -> Vec<String> {
             .map(|(name, value)| format!("{name}={value}")),
     );
     command
-}
-
-fn from_report(json: Json) -> Value {
-    match json {
-        Json::Null => Value::Null,
-        Json::Bool(flag) => flag.into(),
-        // the command prints counts without a decimal point
-        Json::Number(n) if n.fract() == 0.0 && n.abs() <= (1_u64 << 53) as f64 => (n as i64).into(),
-        Json::Number(n) => n.into(),
-        Json::Text(text) => text.into(),
-        Json::List(items) => items.into_iter().map(from_report).collect(),
-        Json::Object(fields) => fields
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), from_report(value)))
-            .collect(),
-    }
 }
 
 fn evaluation_json(evaluation: &Evaluation) -> Value {
@@ -187,6 +202,7 @@ fn evaluation_json(evaluation: &Evaluation) -> Value {
     json!({
         "candidate": evaluation.candidate,
         "metric": evaluation.metric,
+        "slice": evaluation.estimate,
         "feasible": evaluation.is_feasible(),
         "report": evaluation.report.as_ref().map(|report| from_report(report_json(report))),
         "checks": checks,
@@ -194,7 +210,12 @@ fn evaluation_json(evaluation: &Evaluation) -> Value {
     })
 }
 
-fn answer(args: &OptimizeArgs, printer: &Chosen, result: &SearchResult) -> Answer {
+fn answer(
+    args: &OptimizeArgs,
+    printer: &Chosen,
+    result: &SearchResult,
+    price_per_kg: Option<f64>,
+) -> Answer {
     let best = result.best_evaluation();
     let end = if best.is_some() {
         End::Done
@@ -217,8 +238,8 @@ fn answer(args: &OptimizeArgs, printer: &Chosen, result: &SearchResult) -> Answe
             "replay": best.map(|evaluation| replay(args, evaluation)),
             "printer": from_report(printer.json()),
             "density_g_cm3": args.density,
-            "price_per_kg": args.price_per_kg,
-            "slicer": "not_run",
+            "price_per_kg": price_per_kg,
+            "slicer": if args.slicer.printer_profile.is_some() { "OrcaSlicer" } else { "not_run" },
             "required_strength": args.strength,
         });
         format!("{value}\n")
@@ -234,8 +255,22 @@ fn answer(args: &OptimizeArgs, printer: &Chosen, result: &SearchResult) -> Answe
             result.budget.evaluations,
             result.budget.time.as_secs()
         );
-        text.push_str("No slicer check was run.\n");
-        if matches!(result.objective, Objective::Mass | Objective::Cost) {
+        if args.slicer.printer_profile.is_some() {
+            for (i, evaluation) in result.evaluations.iter().enumerate() {
+                if let Some(estimate) = &evaluation.estimate {
+                    let _ = writeln!(
+                        text,
+                        "Evaluation {i} — {}",
+                        crate::slice::describe(estimate)
+                    );
+                }
+            }
+        } else {
+            text.push_str("No slicer check was run.\n");
+        }
+        if args.slicer.printer_profile.is_none()
+            && matches!(result.objective, Objective::Mass | Objective::Cost)
+        {
             let _ = writeln!(
                 text,
                 "Rough mass uses {} g/cm³ for every filament slot and assumes a fully solid print.",

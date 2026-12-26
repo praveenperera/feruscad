@@ -205,4 +205,13 @@ pub trait SlicerCheck {
     /// Check the exact build. Implementations must enforce the remaining time, including
     /// cancelling subprocesses, and return `NotClear` on an incomplete run.
     fn check(&self, design: &Verified, remaining: Duration) -> Slice;
+
+    /// Return the full estimate alongside the verdict when the slicer provides one
+    fn check_with_estimate(
+        &self,
+        design: &Verified,
+        remaining: Duration,
+    ) -> (Slice, Option<crate::slicer::Estimate>) {
+        (self.check(design, remaining), None)
+    }
 }

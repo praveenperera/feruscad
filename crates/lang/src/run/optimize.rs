@@ -36,7 +36,7 @@ pub fn optimize(
 ) -> Result<SearchResult, OptimizeError> {
     let start = Instant::now();
     options.validate().map_err(OptimizeError::Problem)?;
-    let work = Budget::inherit(|| {
+    on_big_stack(|| {
         let budget = options.budget;
         let remaining = || budget.time.saturating_sub(start.elapsed());
         let stopped = |reason| SearchResult {
@@ -116,8 +116,7 @@ pub fn optimize(
         .map_err(OptimizeError::Problem)?;
         found.budget = budget;
         Ok(found)
-    });
-    on_big_stack(work)
+    })
 }
 
 fn domains(program: &Program, job: &Job<'_>) -> Result<Vec<Parameter>, ProblemError> {

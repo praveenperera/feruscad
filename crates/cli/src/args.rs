@@ -35,6 +35,8 @@ pub enum Command {
     Export(ExportArgs),
     /// Do everything before a print: all checks, the ends of the ranges, and OrcaSlicer without a network. Only then write the files
     Ready(ReadyArgs),
+    /// Estimate one verified build with local OrcaSlicer and three JSON profiles
+    Slice(SliceArgs),
     /// Draw a picture of a model, from any side, cut open or with its parts apart. It looks at nothing that `check` does
     Look(LookArgs),
     /// Search declared input ranges for the best design found that passes verification
@@ -98,7 +100,8 @@ impl Command {
             Self::Check(own) => vec![own.model.file.clone()],
             Self::Test(own) => vec![own.file.clone()],
             Self::Export(own) => vec![own.model.file.clone()],
-            Self::Ready(own) => vec![own.model.file.clone()],
+            Self::Ready(ReadyArgs { model: own, .. })
+            | Self::Slice(SliceArgs { model: own, .. }) => vec![own.file.clone()],
             Self::Look(own) => vec![own.file.clone()],
             Self::Optimize(own) => vec![own.file.clone()],
             Self::List(own) => vec![own.file.clone()],
@@ -122,7 +125,8 @@ impl Command {
             Self::Check(own) => own.model.json,
             Self::Test(own) => own.json,
             Self::Export(own) => own.model.json,
-            Self::Ready(own) => own.model.json,
+            Self::Ready(ReadyArgs { model: own, .. })
+            | Self::Slice(SliceArgs { model: own, .. }) => own.json,
             Self::Look(own) => own.json,
             Self::Optimize(own) => own.json,
             Self::List(own) => own.json,
@@ -168,8 +172,39 @@ pub enum Goal {
     PrintTime,
 }
 
+/// One build to estimate with OrcaSlicer
+#[derive(ClapArgs)]
+pub struct SliceArgs {
+    /// Model and verification settings
+    #[command(flatten)]
+    pub model: ModelArgs,
+    /// Executable and profiles to use for each verified design
+    #[command(flatten)]
+    pub slicer: SlicerArgs,
+}
+
+/// Local slicer flags shared with optimization
+#[derive(ClapArgs)]
+pub struct SlicerArgs {
+    /// Local OrcaSlicer executable, default orca-slicer
+    #[arg(long, value_name = "PATH", requires = "printer_profile")]
+    pub slicer: Option<PathBuf>,
+    /// OrcaSlicer machine JSON, separate from the measured --printer
+    #[arg(long, value_name = "FILE", requires_all = ["filament_profile", "process_profile"])]
+    pub printer_profile: Option<PathBuf>,
+    /// OrcaSlicer filament JSON for all slots
+    #[arg(long, value_name = "FILE", requires = "printer_profile")]
+    pub filament_profile: Option<PathBuf>,
+    /// OrcaSlicer print process JSON
+    #[arg(long, value_name = "FILE", requires = "printer_profile")]
+    pub process_profile: Option<PathBuf>,
+}
+
 #[derive(ClapArgs)]
 pub struct OptimizeArgs {
+    /// Executable and profiles to use for each verified design
+    #[command(flatten)]
+    pub slicer: SlicerArgs,
     /// The model, a file that ends in .fcad
     pub file: PathBuf,
     /// Fix an input during the search, such as width=80mm
@@ -196,8 +231,8 @@ pub struct OptimizeArgs {
     /// Uniform filament density for rough mass and cost
     #[arg(long, value_name = "G_PER_CM3", default_value = "1.24")]
     pub density: f64,
-    /// Material price per kilogram, required for the cost objective
-    #[arg(long, value_name = "PRICE", required_if_eq("goal", "cost"))]
+    /// Material price per kilogram, overriding the filament profile for scoring
+    #[arg(long, value_name = "PRICE")]
     pub price_per_kg: Option<f64>,
     /// Require evidence of strength for a named constraint. Strength verification is unavailable
     #[arg(long, value_name = "NAME")]
@@ -676,5 +711,30 @@ fn size(text: &str) -> Result<(String, String), String> {
     match text.split_once('=') {
         Some((name, value)) if !name.is_empty() => Ok((name.into(), value.into())),
         _ => Err("a size is written NAME=VALUE, such as width=80mm".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_overview_lists_every_subcommand() {
+        let overview = include_str!("../docs/command.md")
+            .split("```")
+            .nth(1)
+            .unwrap();
+        let examples: Vec<_> = overview
+            .lines()
+            .filter_map(|line| line.strip_prefix("feruscad ")?.split_whitespace().next())
+            .collect();
+        assert!(examples.contains(&"slice"));
+        for command in Args::command().get_subcommands() {
+            assert!(
+                examples.contains(&command.get_name()),
+                "missing {}",
+                command.get_name()
+            );
+        }
     }
 }

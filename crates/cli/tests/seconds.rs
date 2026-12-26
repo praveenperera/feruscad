@@ -17,18 +17,7 @@ fn build() -> Result<Design> {
 "#;
 
 /// It would build spheres for much longer than a second, in fewer steps than a run has
-const SLOW: &str = r#"//! A slow box
-
-/// How many
-input rounds: Int = 2 in 1..=300000
-
-fn build() -> Result<Design> {
-    for i in 0..rounds {
-        let _ = sphere(radius: 10mm, center: (0mm, 0mm, 1mm * i))?
-    }
-    design(parts: [part("a", box(width: 5mm, depth: 5mm, height: 5mm, center: (0mm, 0mm, 2.5mm))?)?])
-}
-"#;
+const SLOW: &str = include_str!("shared/slow.fcad");
 
 fn parsed(text: &str) -> Value {
     serde_json::from_str(text).expect("one JSON object")

@@ -29,6 +29,24 @@ use crate::printer::Chosen;
 use crate::values::Values;
 use crate::{Answer, End};
 
+/// Keep the report representation when including it with serialized SDK measurements
+pub fn from_report(json: Json) -> serde_json::Value {
+    use serde_json::Value;
+    match json {
+        Json::Null => Value::Null,
+        Json::Bool(flag) => flag.into(),
+        // the command prints counts without a decimal point
+        Json::Number(n) if n.fract() == 0.0 && n.abs() <= (1_u64 << 53) as f64 => (n as i64).into(),
+        Json::Number(n) => n.into(),
+        Json::Text(text) => text.into(),
+        Json::List(items) => items.into_iter().map(from_report).collect(),
+        Json::Object(fields) => fields
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), from_report(value)))
+            .collect(),
+    }
+}
+
 /// One JSON object on a line of its own
 pub fn line(fields: Vec<(&'static str, Json)>) -> String {
     format!("{}\n", Json::Object(fields))

@@ -27,6 +27,7 @@ mod printer;
 mod ranges;
 mod ready;
 mod show;
+mod slice;
 mod values;
 
 use std::io::{self, Write as _};
@@ -115,8 +116,11 @@ fn answer(command: Command) -> Answer {
         Command::Export(job) => model::export(&job),
         Command::Look(job) => picture::look(&job),
         Command::List(job) => list::list(&job),
+        Command::Slice(job) => job.slicer.run(job.model.json, || {
+            slice::slice(&job).unwrap_or_else(|answer| answer)
+        }),
         Command::Ready(job) => ready::ready(&job),
-        Command::Optimize(job) => optimize::optimize(&job),
+        Command::Optimize(job) => job.slicer.run(job.json, || optimize::optimize(&job)),
         Command::Measure(job) => measure::measure(&job),
         Command::Guide(job) => guide::guide(&job),
         Command::Init(job) => init::init(&job),

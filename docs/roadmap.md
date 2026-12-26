@@ -30,12 +30,14 @@ What the [language](language.md) may get after the first release. The order of f
   limits on modeled dimensions, facet volume, printer fit and box separation across continuous inputs.
   It lists unresolved conditions and the inputs of concrete failures.
 
+- **Headless slicer integration.** [`feruscad slice`](command.md#slice-a-verified-design) and
+  `optimize` run local OrcaSlicer with user printer, filament and process profiles. Estimates
+  include filament use, cost when known, print time, supports, warnings and profile digests.
+
 ## Next
 
 - **Rigid assembly groups.** Subassemblies that bind attached pins, screws, brackets and moving components together so transforms, motion
   checks, insertion checks and tests move the whole group as one unit
-- **Headless slicer integration.** Starting with OrcaSlicer and the user's printer, filament and process profiles, returning structured estimates
-  of filament mass, cost, print time and support use, along with slicer warnings and the profile details used
 - **Geometry certificates for stationary checks.** An opt-in mode that produces an independently checkable certificate for supported clearance
   and contact claims, returning an explicit unsupported result outside that set so standard checks stay fast
 - **Frames.** A point belongs to the frame of its part or its assembly, and points of two frames do not mix without a move between them. That is

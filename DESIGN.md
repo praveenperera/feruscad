@@ -317,6 +317,52 @@ exhausted budget gives `NotClear`. An expected refusal requires a definite failu
 against volume and bounds intervals and the modeled relation between two assembled parts. These measurements use the
 modeled bodies before plate layout, cuts into printable pieces and first-layer relief.
 
+## Headless slicer integration
+
+`slicer::OrcaSlicer::new` reads three named, flattened JSON profiles once. It requires
+the matching preset type and a supported origin. The machine's `printable_area`
+must describe a rectangular bed with its lower left corner at (0, 0). Both an
+array and a comma-separated string give four corners in perimeter order. The filament
+needs a positive finite `filament_density`. A process preset cannot disable
+`gcode_label_objects`. The reader checks the
+nozzle and filament dimensions, price, layer heights, wall count and infill
+when present. OrcaSlicer interprets other settings. The bytes passed to every run are
+the bytes hashed for its report. The measured printer stays part of the verified design.
+
+`OrcaSlicer::slice` takes a `Verified` and a duration. It compares the width and depth
+of the profile bed with the verified printer bed before packing. OrcaSlicer can
+silently omit parts outside its bed. The runner packs the same all-plate 3MF
+as a first export, with no reference parts, pictures or writes to the export folder.
+A temporary directory holds the project, profiles, process streams, outputs and
+the slicer's own temporary folder.
+Arrangement is off. Each plate needs G-code, loose or embedded in a sliced 3MF.
+The reader matches each object number and name to the packed plate and requires
+an extrusion move for every part. Each plate must have positive mass.
+The CLI gives slicing and optimization a shared stop flag for interrupts, including
+terminal hangups on Unix. Signals that the parent ignored stay ignored on Unix.
+The Unix runner observes exit without reaping the
+leader, so the process group ID stays reserved until the runner stops the whole
+group. It reaps the child on every exit path. After reading any results it retries
+directory removal for up to 1.5 seconds to allow AppImage mounts to detach.
+If removal fails, the error names the directory. If an enclosing budget discards
+the result, the runner also writes that error to standard error.
+The export and the child wait distinguish timeout from cancellation.
+The runner keeps OrcaSlicer's refusal code, reason and the end of each output
+stream even after a failed process exit.
+The statistics reader shared with the Docker check supplies precise mass, duration
+and support volume. G-code can supply missing measurements. An optional total
+requires evidence for every plate. Unknown support use and unknown cost stay absent.
+The reader takes the result code and reason before it interprets warnings.
+Warnings retain their source and include the fields of profile substitutions.
+A missing structured warning list is distinct from an
+empty list. The reader skips copied settings in G-code. A profile price must be
+positive to supply a cost. Slicing is opt-in and leaves `SolidEstimate` unchanged.
+
+The same runner implements `SlicerCheck`. Its verdict covers completion of slicing
+on all plates. It makes no strength or print-quality claim. An incomplete run gives
+`NotClear`. Each successful evaluation keeps the structured estimate alongside the
+hook verdict, so the report needs no second invocation.
+
 ## Automated design optimization
 
 The language checks the model once and maps its declared inputs to the SDK's typed domains. The

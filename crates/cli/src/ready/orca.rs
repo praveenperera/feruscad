@@ -89,25 +89,6 @@ struct Warning {
     text: String,
 }
 
-/// The file `plate_1.statistics.json`
-#[derive(Deserialize)]
-struct Statistics {
-    summary: Summary,
-}
-
-#[derive(Deserialize)]
-struct Summary {
-    time: f64,
-    weight: f64,
-    layer_count: u64,
-    features: std::collections::BTreeMap<String, Feature>,
-}
-
-#[derive(Deserialize)]
-struct Feature {
-    volume: f64,
-}
-
 impl Orca {
     /// Finds the image, or builds it. The first time downloads about 500 MB
     pub fn open() -> Result<Self, Trouble> {
@@ -318,19 +299,13 @@ impl Sliced {
         let mut plates = Vec::new();
         while folder.join(gcode_name(plates.len())).exists() {
             let name = format!("plate_{}.statistics.json", plates.len() + 1);
-            let own = text(&name).and_then(|own| {
-                serde_json::from_str::<Statistics>(&own).map_err(|error| format!("{name}: {error}"))
-            });
-            let own = own.map_err(refused)?.summary;
-            let is_support = |name: &str| name.starts_with("Support");
-            let supports = own.features.iter().filter(|(name, _)| is_support(name));
+            let own = feruscad::slicer::PlateStatistics::parse(&text(&name).map_err(refused)?)
+                .map_err(|error| refused(format!("{name}: {error}")))?;
             plates.push(PlateTold {
-                grams: own.weight,
-                layers: own.layer_count,
-                time: Duration::try_from_secs_f64(own.time)
-                    .map_err(|error| refused(format!("{name}: {error}")))?,
-                // a sum of nothing is -0, which would be told as one
-                support: 0.0 + supports.map(|(_, own)| own.volume).sum::<f64>(),
+                grams: own.grams,
+                layers: own.layers,
+                time: own.time,
+                support: own.support,
             });
         }
         if plates.is_empty() {

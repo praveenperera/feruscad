@@ -351,6 +351,7 @@ pub(crate) fn evaluate(
 }
 
 pub(crate) fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    let work = Budget::inherit(work);
     thread::scope(|scope| {
         let worker = thread::Builder::new()
             .stack_size(STACK)

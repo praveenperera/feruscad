@@ -135,7 +135,7 @@ impl Project {
         out + "</metadata>\n"
     }
 
-    fn project_file(&self) -> Result<File> {
+    pub(crate) fn project_file(&self) -> Result<File> {
         let mut package = Package::new(self, &self.marks(), &[]);
         let mut plates = String::new();
         let count = self.plates().len();

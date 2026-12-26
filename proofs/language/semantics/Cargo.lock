@@ -333,9 +333,12 @@ dependencies = [
  "feruscad-kernel",
  "feruscad-units",
  "feruscad-view",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+ "thiserror",
  "zip",
 ]
 

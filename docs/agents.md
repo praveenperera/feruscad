@@ -93,6 +93,7 @@ moves parts apart and `--hide NAME` leaves one out. `--json` has the path in `pi
 - Every warning has an answer: another way up, `supports:`, a `brim:`, or a reason that you tell the person
 - `feruscad export ledge.fcad` wrote the files after your last change, with the same sizes as in your last check. The first line of both
   names the printer: a `printer.json` beside the model is used by itself
+- `feruscad slice --help` lists the three OrcaSlicer profiles needed to [estimate material and print time](command.md#slice-a-verified-design)
 - `feruscad ready ledge.fcad` runs all checks in one step, and slices the file with OrcaSlicer if Docker is there. Only then it says `READY`
 - You looked at `pictures/overview.png` in `out/ledge`. Each feature of the request is there, on the right side, and open where it should be
 - Every export also writes a self-contained, offline `viewer.html` alongside `pictures/`. Show `viewer.html` inline when your interface supports HTML preview, or point the person to open `out/ledge/viewer.html` in any desktop or mobile browser so they can orbit, explode, and cross-section the 3D design interactively. [A link](pictures.md#links-into-the-viewer) such as `viewer.html#view=front&cut=z:12` opens it at the place that you talk about

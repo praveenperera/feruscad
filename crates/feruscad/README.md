@@ -14,6 +14,21 @@ fn main() -> feruscad::Result<()> {
 }
 ```
 
+`slicer::OrcaSlicer` estimates print time and material for a verified design with
+three flattened presets. The machine's rectangular `printable_area` must start at
+(0, 0) and match the printer bed. Its four corners can be an array or a
+comma-separated string. The filament needs a positive, finite
+`filament_density`. Keep `gcode_label_objects` on in the process preset.
+Each plate needs positive mass and G-code that shows
+extrusion for every packed part. An enclosing `Budget::stop_with` can interrupt a slice.
+The estimate records whether the slicer supplied structured warnings. Profile
+substitutions show the original and replacement values, even on refusal.
+Serialized profile paths use display text. The SHA-256 digest identifies the original file contents.
+Both `slicer::Error::Refused` and `slicer::Error::Exit` include the end of each output stream.
+On Unix the runner stops the slicer's process group before it reaps the child.
+If the runner cannot remove the run directory after 1.5 seconds of retries,
+`slicer::Error::Cleanup` gives its path and the operating system error.
+
 The command `feruscad` is in the crate [feruscad-cli](https://crates.io/crates/feruscad-cli). It needs no compiler for its models. The
 [pages about the SDK](https://github.com/praveenperera/feruscad/tree/master/docs) have more examples.
 

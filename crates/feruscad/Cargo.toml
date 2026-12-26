@@ -17,15 +17,19 @@ feruscad-kernel = { workspace = true }
 feruscad-units = { workspace = true }
 feruscad-view = { workspace = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sha2 = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+tempfile = "3"
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 feruscad-trig = { workspace = true }
 rayon.workspace = true
 png = "0.18"
-tempfile = "3"
 
 [lints]
 workspace = true

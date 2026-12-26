@@ -482,6 +482,11 @@ impl Session {
         })
     }
 
+    /// Measured printer used to verify the design and lay out its plates
+    pub fn printer(&self) -> &Chosen {
+        &self.printer
+    }
+
     /// The builds that the caller asks for
     pub fn runs(&self) -> &[Run] {
         self.runs.all()
@@ -560,7 +565,7 @@ impl Session {
     }
 
     /// Refuses what is for one build where the caller asks for several
-    fn only_one(&self, option: &str, json: bool) -> Result<(), Answer> {
+    pub fn only_one(&self, option: &str, json: bool) -> Result<(), Answer> {
         let Runs::Each(runs) = &self.runs else {
             return Ok(());
         };

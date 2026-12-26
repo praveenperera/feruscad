@@ -491,6 +491,11 @@ impl Verified {
         Ok(files)
     }
 
+    /// The verified first-export layout without files from an earlier export
+    pub(crate) fn slice_project(&self) -> Result<Project> {
+        self.project(&self.plates.clone()?, &Order::default())
+    }
+
     /// `order` has what somebody chose for the parts in the slicer
     fn project(&self, plates: &Plates, order: &Order) -> Result<Project> {
         let part = |l: &Laid| {
