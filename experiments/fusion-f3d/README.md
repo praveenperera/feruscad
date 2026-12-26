@@ -39,4 +39,6 @@ depends on it.
 
 - cadmpeg writes no hole or fillet items, and no item that changes an earlier solid
 - It writes no joints and no placed parts
+- It leaves the table that finds parameters by name empty, without a warning. Files from Fusion list
+  every parameter there, so named sizes may be missing or broken in Fusion
 - Autodesk's terms restrict study of its file format. Get legal advice before shipping a writer
