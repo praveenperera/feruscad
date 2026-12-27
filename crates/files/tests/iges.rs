@@ -174,6 +174,16 @@ fn validate(file: &IgesFile) {
                     .map(|j| m.point(v3(real(data[j]), real(data[j + 1]), real(data[z]))));
                 if kind == 104 {
                     assert_ne!(ends[0], ends[1]);
+                    if number(&pair[1][32..40]) == 2 {
+                        let (a, c) = (real(data[1]), real(data[3]));
+                        assert!(a > 0. && c < 0. && real(data[6]) == -1.);
+                        assert!(real(data[9]) < real(data[11]));
+                        for i in [8, 10] {
+                            let (x, y) = (real(data[i]), real(data[i + 1]));
+                            // measure the gap in millimeters, independent of the coefficient scale
+                            assert!((x - ((1. - c * y * y) / a).sqrt()).abs() < 1e-7);
+                        }
+                    }
                 }
                 curves.insert(id, ends);
             }
@@ -305,6 +315,14 @@ fn count(file: &IgesFile, kind: usize) -> usize {
         .count()
 }
 
+fn parameters(file: &IgesFile) -> String {
+    file.text()
+        .lines()
+        .filter(|s| s.as_bytes()[72] == b'P')
+        .map(|s| s[..64].trim_end())
+        .collect()
+}
+
 #[test]
 fn primitives() {
     for (name, shape, kind, n) in [
@@ -352,6 +370,134 @@ fn drilled_sphere() {
     let file = example("drilled", &drilled.painted());
     assert_eq!(count(&file, 196), 1);
     assert_eq!(count(&file, 192), 1);
+}
+
+#[test]
+fn sphere_poles_clear_the_trim_and_face_the_kept_side() {
+    let ball = sphere(5., RingOptions::default()).unwrap();
+    let cube = brick(12., 12., 12., ORIGIN);
+    let cut = ball.cut(&cube).unwrap();
+    let cavity = brick(14., 14., 14., v3(-7., -7., -7.)).cut(&cut).unwrap();
+    let wedge = brick(12., 12., 24., v3(0., 0., -12.));
+    for (solid, inside, corners) in [
+        (
+            cut,
+            v3(-1., -1., -1.),
+            vec![Direction::X, Direction::Y, Direction::Z],
+        ),
+        (
+            cavity,
+            v3(-1., -1., -1.),
+            vec![Direction::X, Direction::Y, Direction::Z],
+        ),
+        (
+            ball.intersect(&cube).unwrap(),
+            v3(1., 1., 1.),
+            vec![Direction::X, Direction::Y, Direction::Z],
+        ),
+        (
+            ball.cut(&wedge).unwrap(),
+            v3(-1., -1., 0.),
+            vec![Direction::Z],
+        ),
+    ] {
+        let file = example("trim", &solid.painted());
+        let params = parameters(&file);
+        let data: Vec<_> = params
+            .split_terminator(';')
+            .map(|v| v.split(',').collect::<Vec<_>>())
+            .collect();
+        let sphere = data.iter().find(|v| v[0] == "196").unwrap();
+        let [z, x] = [3, 4].map(|i| point(&data[number(sphere[i]) / 2][1..]));
+        assert!(z.dot(inside.unit()) > 0.99);
+        for corner in corners {
+            let p = corner.vector();
+            assert!(p.cross(z).len() > 0.5);
+            assert!(p.dot(x) < 0. || p.dot(z.cross(x)).abs() > 0.1);
+        }
+    }
+}
+
+#[test]
+fn a_plane_near_the_cone_axis_makes_hyperbolic_arcs() {
+    for (r, h, d) in [
+        (5., 10., 0.01),
+        (5., 10., 0.3),
+        (5., 10., 0.5),
+        (50., 60., 0.1),
+        (50., 60., 1.),
+    ] {
+        let cone = cone(r, 0., h, RoundOptions::default()).unwrap();
+        let cut = cone
+            .cut(&brick(200., 200., 200., v3(d, -100., -100.)))
+            .unwrap();
+        let file = example("hyperbola", &cut.painted());
+        assert_eq!(count(&file, 126), 0);
+        let forms: Vec<_> = file
+            .text()
+            .lines()
+            .filter(|row| row.as_bytes()[72] == b'D')
+            .skip(1)
+            .step_by(2)
+            .filter(|row| number(&row[..8]) == 104)
+            .map(|row| number(&row[32..40]))
+            .collect();
+        assert_eq!(forms, [2, 2]);
+    }
+}
+
+#[test]
+fn a_tip_finds_a_free_seam_before_the_cylinder() {
+    let tip = cone(
+        5.,
+        0.,
+        10.,
+        RoundOptions {
+            at: v3(0., 0., 20.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let pin = rod(5., 20., ORIGIN).union(&tip).unwrap();
+    let drill = |axis, at, length| {
+        cylinder(
+            0.8,
+            length,
+            RoundOptions {
+                axis,
+                at,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let y = v3(0., -10., 23.);
+    for length in [10., 20.] {
+        let part = pin.cut(&drill(Direction::Y, y, length)).unwrap();
+        let file = example("pin", &part.painted());
+        assert_eq!(count(&file, 194), 1);
+        assert_eq!(count(&file, 192), 2);
+    }
+    let bottom = cone(
+        0.,
+        5.,
+        10.,
+        RoundOptions {
+            at: v3(0., 0., -10.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let double = pin
+        .union(&bottom)
+        .unwrap()
+        .cut(&drill(Direction::Y, y, 20.))
+        .unwrap()
+        .cut(&drill(Direction::X, v3(-10., 0., -3.), 20.))
+        .unwrap();
+    let file = example("double", &double.painted());
+    assert_eq!(count(&file, 194), 2);
+    assert_eq!(count(&file, 192), 3);
 }
 
 #[test]
@@ -498,7 +644,7 @@ fn chamfered_nut() {
         .unwrap();
     let file = example("nut", &nut.painted());
     assert_eq!(count(&file, 194), 6);
-    assert_eq!(count(&file, 126), 12);
+    assert_eq!(count(&file, 104), 12);
 }
 
 #[test]
@@ -684,12 +830,7 @@ fn cut_cones_retain_a_pole_and_the_other_loops() {
     let notch = brick(20., 3., 6., v3(0., -1.5, -3.));
     for (tool, loops) in [(hole(-30.), 3), (hole(5.), 2), (notch, 1)] {
         let file = example("cone", &taper.cut(&tool).unwrap().painted());
-        let params = file
-            .text()
-            .lines()
-            .filter(|s| s.as_bytes()[72] == b'P')
-            .map(|s| s[..64].trim_end())
-            .collect::<String>();
+        let params = parameters(&file);
         let data: Vec<_> = params
             .split_terminator(';')
             .map(|s| s.split(',').collect::<Vec<_>>())

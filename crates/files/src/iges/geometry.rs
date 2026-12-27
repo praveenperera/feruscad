@@ -39,23 +39,9 @@ impl File {
             EdgeCurve::Ellipse { center, x, y } if y.len() > x.len() => (center, y, -x, 1),
             EdgeCurve::Ellipse { center, x, y } => (center, x, y, 1),
             EdgeCurve::Hyperbola { center, x, y } => {
-                // in homogeneous coordinates the branch is (1+t², 2t, 1-t²)
-                // and its middle Bezier control uses the product of the two parameters
-                let parameter = |p: V3| {
-                    let d = p - center;
-                    (d.dot(y) / y.dot(y)) / (1.0 + d.dot(x) / x.dot(x))
-                };
-                let (u, v) = (parameter(a), parameter(b));
-                let weights = [1.0 - u * u, 1.0 - u * v, 1.0 - v * v];
-                let middle = center + (x * (1.0 + u * v) + y * (u + v)) * (1.0 / weights[1]);
-                let spline = EdgeSpline::weighted(
-                    2,
-                    vec![a, middle, b],
-                    &[0., 0., 0., 1., 1., 1.],
-                    &weights,
-                )
-                .map_err(|_| IgesWriteError::Boundary)?;
-                return self.spline_curve(&spline, a, b);
+                // local x stays on the positive branch and y increases along the edge
+                let y = if (b - a).dot(y) < 0.0 { -y } else { y };
+                (center, x, y, 2)
             }
             EdgeCurve::Parabola { tip, x, y } => (tip, x, y, 3),
         };
@@ -76,6 +62,7 @@ impl File {
             let (u, v) = (1.0 / (rx * rx), 1.0 / (ry * ry));
             e.reals(match form {
                 1 => [u, 0.0, v, 0.0, 0.0, -1.0],
+                2 => [u, 0.0, -v, 0.0, 0.0, -1.0],
                 _ => [0.0, 0.0, v, -1.0 / rx, 0.0, 0.0],
             });
         }
@@ -92,6 +79,8 @@ impl File {
     fn spline_curve(&mut self, s: &EdgeSpline, a: V3, b: V3) -> Result<De, IgesWriteError> {
         // a recovered boundary can use just one interval of a surface's isocurve
         const GAP: f64 = 1e-7;
+        // match TrimmedEdge::over when deciding whether an interval can wrap
+        const CLOSED: f64 = 1e-4;
         let (first, last) = s.domain();
         let end = |p: V3, t| {
             if s.evaluate(t).distance_to(p) <= GAP {
@@ -104,7 +93,7 @@ impl File {
         let reversed;
         let s = if low > high {
             // on a closed curve this would choose the complementary arc across the seam
-            if s.evaluate(first).distance_to(s.evaluate(last)) <= GAP {
+            if s.evaluate(first).distance_to(s.evaluate(last)) <= CLOSED {
                 return Err(IgesWriteError::Boundary);
             }
             reversed = s.reversed();
@@ -287,6 +276,22 @@ mod tests {
         let fields: Vec<_> = data.split(',').collect();
         assert_eq!((fields[13], fields[16]), ("8.0", "0.0"));
         assert_eq!((fields[19], fields[20]), ("0.0", "1.0"));
+    }
+
+    #[test]
+    fn a_nearly_closed_spline_can_wrap_at_its_start() {
+        let a = v3(3., 0., 0.);
+        let b = v3(0., 3., 0.);
+        let s = EdgeSpline::new(
+            1,
+            vec![ORIGIN, a, b, v3(0., 0.00001, 0.)],
+            &[0., 0., 1., 2., 3., 3.],
+        )
+        .unwrap();
+        assert!(matches!(
+            File::new(3.).spline_curve(&s, b, a),
+            Err(IgesWriteError::Boundary)
+        ));
     }
 
     #[test]

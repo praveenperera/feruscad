@@ -62,6 +62,7 @@ fn main() -> feruscad::Result<()> {
 - `write_glb` writes them for a page or a phone, as [below](#a-glb-file-for-a-page-or-a-phone)
 - `Blueprint` writes flat drawings as DXF and SVG files, as [sketches.md](sketches.md#files-for-a-laser-cutter) shows
 - [step.md](step.md) shows how to read a STEP file of a maker, and how to write one for a CAD program
+- [iges.md](iges.md) shows how to write closed IGES solids with the Rust library `feruscad_files`
 - [freecad.md](freecad.md) shows how to write a FreeCAD document with sketches and features that a person can change
 
 `Painted` holds a solid with colors and tags on its faces, which `join`, `cut` and `moved` carry along.

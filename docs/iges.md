@@ -69,9 +69,17 @@ both arcs and both vertices. This keeps the ends of each arc distinct,
 including where a slanted plane cuts a cone or cylinder. A full circle
 can use one circular arc (100).
 
+When a plane cuts a cone along a hyperbola, the writer uses hyperbolic
+arcs (104 form 2). It splits the arc at the vertex if it crosses it.
+This reduces volume errors when Open CASCADE projects the edge onto
+the cone. On a sphere with several edges around an opening,
+the writer uses the borders to keep both poles away from the edges
+and the seam away from corners.
+
 The two sides of a seam share an edge in space. When the rim goes around
 a cone tip, the outer loop includes the tip vertex and both uses of the
-seam. Side holes keep their own loops. The writer can refuse a cone if
+seam. Side holes keep their own loops. The cone tip takes priority when
+it shares a rim with a cylinder. The writer can refuse a cone if
 it cannot find a seam clear of the other edges. A sphere pole also uses
 a vertex in the loop. For cones and tori the writer omits the
 optional 2D curves. The reader projects the edges onto the surface.
@@ -80,6 +88,8 @@ and order the two angles on a torus.
 
 The writer refuses a spline edge if it cannot match both vertices within
 0.0000001 mm or if the edge must cross the start of a closed spline.
+For this test the kernel treats a spline whose ends are within 0.0001 mm
+of each other as closed.
 This can affect imported curves and thread trims.
 
 The file uses printable ASCII, 80 columns per line, LF line endings and

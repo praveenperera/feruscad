@@ -3,6 +3,7 @@
 mod geometry;
 mod placement;
 mod records;
+mod sphere;
 mod topology;
 
 use feruscad_kernel::{

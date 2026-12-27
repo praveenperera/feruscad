@@ -58,7 +58,7 @@ fn recover(
     if curved.facets != 0 {
         return Err(faceted(outcomes));
     }
-    let frames = spheres
+    let mut frames: HashMap<_, _> = spheres
         .into_iter()
         .map(|(face, trim)| {
             let frame = match trim {
@@ -68,6 +68,18 @@ fn recover(
             (face, frame)
         })
         .collect();
+    for (id, face) in body.faces.numbered() {
+        if let TrimmedSurface::Plain(Surface::Sphere {
+            center,
+            radius,
+            hollow,
+        }) = face.surface
+            && !face.outlines.is_empty()
+            && let std::collections::hash_map::Entry::Vacant(slot) = frames.entry(id)
+        {
+            slot.insert(Frame::trimmed_sphere(&body, face, center, radius, hollow)?);
+        }
+    }
     let fit = outcomes
         .iter()
         .filter_map(|p| match p {

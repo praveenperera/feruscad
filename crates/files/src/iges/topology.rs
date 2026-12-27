@@ -102,19 +102,32 @@ fn band(
     let [lower, upper] = b.faces[face].outlines.as_slice() else {
         return None;
     };
-    let x = axes(z).0;
-    let rim = |wire: &[EdgeUse]| {
-        let [u] = wire else { return None };
+    let ([lower], [upper]) = (lower.as_slice(), upper.as_slice()) else {
+        return None;
+    };
+    let rims = [lower, upper].map(|u| {
+        let corner = b.edges[u.edge].from;
+        let pinned = b
+            .edges
+            .numbered()
+            .any(|(id, e)| id != u.edge && [e.from, e.to].contains(&corner));
+        (u, pinned)
+    });
+    let x = rims.into_iter().find(|&(_, pinned)| pinned).map_or_else(
+        || axes(z).0,
+        |(u, _)| {
+            z.cross(b.corners[b.edges[u.edge].from] - axis.through)
+                .cross(z)
+                .unit()
+        },
+    );
+    let rim = |(u, pinned): (&EdgeUse, bool)| {
         let e = &b.edges[u.edge];
         let EdgeCurve::Ellipse { center, x: a, y: c } = e.curve else {
             return None;
         };
         let corner = e.from;
-        if corner != e.to
-            || b.edges
-                .numbered()
-                .any(|(i, other)| i != u.edge && (other.from == corner || other.to == corner))
-        {
+        if corner != e.to {
             return None;
         }
         let n = a.cross(c).unit();
@@ -128,6 +141,16 @@ fn band(
             (p, (p - axis.through).dot(z))
         } else {
             return None;
+        };
+        // two fixed corners on different meridians must keep their separate loops
+        let point = if pinned {
+            let fixed = b.corners[corner];
+            if fixed.distance_to(point) > 1e-7 {
+                return None;
+            }
+            fixed
+        } else {
+            point
         };
         let d = point - center;
         let u0 = d.dot(a) / (a.dot(a));
@@ -147,7 +170,9 @@ fn band(
             level,
         })
     };
-    let (mut low, mut high) = (rim(lower)?, rim(upper)?);
+    let [Some(mut low), Some(mut high)] = rims.map(rim) else {
+        return None;
+    };
     if high.height < low.height {
         std::mem::swap(&mut low, &mut high);
     }
@@ -172,14 +197,28 @@ fn band(
 }
 
 impl Body {
+    fn boundaries(&mut self) -> Result<Table<FaceNumber, Boundary>, IgesWriteError> {
+        let b = &mut self.shape;
+        // a tip must clear its holes before a neighboring band fixes the shared corner
+        let mut borders: Table<FaceNumber, _> = b.faces.ids().map(|_| Boundary::Outlines).collect();
+        for face in b.faces.ids() {
+            if let TrimmedSurface::Plain(Surface::Cone { axis, hollow, .. }) = b.faces[face].surface
+                && let Some((frame, boundary)) = cone_tip(b, face, axis, hollow)?
+            {
+                self.frames.insert(face, frame);
+                borders[face] = boundary;
+            }
+        }
+        for face in self.shape.faces.ids() {
+            if matches!(borders[face], Boundary::Outlines) {
+                borders[face] = self.boundary(face)?;
+            }
+        }
+        Ok(borders)
+    }
+
     fn boundary(&mut self, face: FaceNumber) -> Result<Boundary, IgesWriteError> {
         let b = &mut self.shape;
-        if let TrimmedSurface::Plain(Surface::Cone { axis, hollow, .. }) = b.faces[face].surface
-            && let Some((frame, boundary)) = cone_tip(b, face, axis, hollow)?
-        {
-            self.frames.insert(face, frame);
-            return Ok(boundary);
-        }
         let f = &b.faces[face];
         let seam = match f.surface {
             TrimmedSurface::Plain(
@@ -276,7 +315,7 @@ fn split_conics(b: &mut TrimmedBody) -> Table<EdgeNumber, Option<EdgeNumber>> {
             EdgeCurve::Ellipse { center, x, y } if e.from == e.to && !is_circle(x, y) => {
                 center + (center - b.corners[e.from])
             }
-            // readers project a wide rational arc more accurately in two
+            // readers project a wide hyperbola more accurately in two
             // pieces, each on one side of the hyperbola's vertex
             EdgeCurve::Hyperbola { center, x, y } => {
                 let [a, b] = [e.from, e.to].map(|p| (b.corners[p] - center).dot(y.unit()));
@@ -380,12 +419,7 @@ impl File {
         name: &str,
         report: &mut IgesReport,
     ) -> Result<(), IgesWriteError> {
-        let boundaries: Table<FaceNumber, _> = body
-            .shape
-            .faces
-            .ids()
-            .map(|f| body.boundary(f))
-            .collect::<Result<_, _>>()?;
+        let boundaries = body.boundaries()?;
         let lists = self.lists(&mut body.shape)?;
         let mut msbo = Entity::new(186, 0);
         for (index, faces) in body.shells.iter().enumerate() {
