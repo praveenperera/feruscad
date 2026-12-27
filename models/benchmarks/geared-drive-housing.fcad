@@ -1,0 +1,197 @@
+//! A motor-driven Scotch yoke with a 3:5 spur reduction and a guided output tab
+
+/// Eccentricity of the output pin, half the stroke
+input throw: Length = 9mm in 7mm..=10mm
+
+let floor = 4mm
+let teeth_height = 6mm
+let lift = floor + 0.5mm
+let face = lift + teeth_height
+let rail = face + 0.5mm
+let roof = rail + 4.5mm
+let backlash = 0.25mm
+let shaft_gap = 0.1mm
+
+fn build() -> Result<Design> {
+    let driver = gear(teeth: 18, module: 1.5mm, backlash, thickness: teeth_height)?
+    let driven = driver.mate(teeth: 30, bore: 6.6mm)?
+    let mesh = driver.mesh(driven)?
+    ensure(mesh.gap >= 0.15mm && mesh.contact >= 1.2, "the teeth need running clearance and continuous contact")?
+    let center = mesh.center_distance
+    let bore = motor_shaft(gap: shaft_gap, from: lift - 1mm, to: face + 1mm)?
+    let small = driver.solid().moved((0mm, 0mm, lift))?.cut(bore)?
+    let wheel = driven.solid().moved(mesh.place)?.moved((0mm, 0mm, lift))?
+    let pin = cylinder(radius: 2.5mm, height: 5mm, at: (center + throw, 0mm, face - 1mm))?
+    let rotor = wheel.join(pin)?
+    ensure(every_tooth_drives(pinion: small, output: rotor, center)?, "every tooth must drive both ways across its face")?
+    let pinion = part("pinion", small, least_width: 0.5mm, most_overhang: 1mm2)?
+    let output = part("output", rotor, least_width: 0.5mm, most_overhang: 1mm2)?
+
+    let shell = tray(center)?
+    // both of these start inside the floor, so a missing journal or ledge fails here with its own reason
+    let journal = cylinder(radius: 2.9mm, height: lift - floor + 6mm, at: (center, 0mm, floor - 1mm))?
+    ensure(shell.common(journal)?.volume() >= journal.volume() - 0.01mm3, "the journal must carry 5 mm of the output gear")?
+    // the play check finds the height of the ledges, and this one their reach under both ends of the shuttle
+    for y in [-25.5mm, 25.5mm] {
+        let ledge = box(width: 2 * throw + 16mm, depth: 1.4mm, height: rail - floor - 1mm, center: (center, y, (floor + rail - 3mm) / 2))?
+        ensure(shell.common(ledge)?.volume() >= ledge.volume() - 0.01mm3, "both ends of the shuttle need a ledge for the full stroke")?
+    }
+    let base = part("housing", shell, least_width: 1.6mm, most_overhang: 1mm2)?
+    let cover = part("cover", cover(center)?, print: turn(180deg, around: X), least_width: 1.6mm, most_overhang: 1mm2)?
+    let bar = yoke(center + throw)?
+    ensure(rotor.bounds().high().z - bar.bounds().low().z >= 3mm, "the drive pin must enter the slot by at least 3 mm")?
+    let slide = part("shuttle", bar, least_width: 2mm, most_overhang: 1mm2)?
+
+    // the motor face locates the screws independently of the tray holes
+    let motor = reference("motor", drive_motor()?)?
+    let bolt = screw(.ButtonHead, .M3, 6mm)?
+    let bolt_seats = for y in [-12mm, 12mm] { (0mm, y, 2mm) }
+    let screws = for i in 0..2 {
+        reference("bolt-{i}", bolt.solid()?.moved(bolt.place(at: bolt_seats[i], into: -Z)?)?)?
+    }
+    let heads = for screw in screws { screw.seats(base)? }
+    let threads = for screw in screws { motor.press(screw, overlap: 0.25mm)? }
+
+    // the cover screws have places of their own too, and cut their threads in the bosses
+    let cover_screw = screw(.ButtonHead, .M3, 10mm)?
+    let corners = [(-16mm, -23mm, roof + 3mm), (-16mm, 23mm, roof + 3mm), (60mm, -23mm, roof + 3mm), (60mm, 23mm, roof + 3mm)]
+    let cover_screws = for i in 0..4 {
+        reference("cover-bolt-{i}", cover_screw.solid()?.moved(cover_screw.place(at: corners[i], into: -Z)?)?)?
+    }
+    let cover_heads = for screw in cover_screws { screw.seats(cover)? }
+    let cover_threads = for screw in cover_screws { base.press(screw, overlap: 0.2mm)? }
+    let fastened = for i in 0..4 {
+        check_fastener(cover_screw, at: corners[i], into: -Z, under: cover, last: base, medium: .Plastic, without: [cover_screws[i]])?
+    }
+    // the motor goes on before the parts that would cover its screws
+    let mounted = for i in 0..2 {
+        check_fastener(bolt, at: bolt_seats[i], into: -Z, under: base, last: motor, medium: .Metal, thread: 3mm, without: [screws[i], pinion, output, slide, cover])?
+    }
+    // both gears turn together, once around for the output
+    let gears = motion(0deg, 600deg)?
+        .with_part(pinion, [turn_around(Z)])?
+        .with_part(output, [turn_around(axis(through: (center, 0mm, 0mm), along: Z), ratio: -driver.teeth() / driven.teeth())])?
+        .with_part(base)?
+    // the pin runs across the shuttle while its tab travels along the cover slot
+    let stroke = motion(-2 * throw, 0mm)?
+        .with_part(slide, [pushed_slide(X)])?
+        .with_part(base)?
+        .with_part(cover)?
+    // seen from the shuttle, the drive pin runs from one end of the slot to the other
+    let pin_travel = motion(-throw, throw)?.with_part(slide, [pushed_slide(Y)])?.with_part(output)?
+    design(
+        parts: [base, cover, pinion, output, slide, motor].concat(screws).concat(cover_screws),
+        fits: [
+            cover.rests_on(base)?,
+            motor.seats(base)?,
+            clearance(motor, pinion, gap: shaft_gap)?,
+            clearance(cover, pinion, gap: 0.5mm)?,
+            clearance(base, pinion, gap: 0.5mm)?,
+            clearance(base, output, gap: 0.3mm)?,
+            clearance(pinion, output, gap: mesh.gap, within: 0.04mm)?,
+            clearance(output, slide, gap: 0.3mm)?,
+            clearance(cover, slide, gap: 0.4mm)?,
+            clearance(base, slide, gap: 0.4mm)?,
+        ].concat(heads).concat(threads).concat(cover_heads).concat(cover_threads),
+        requirements: [
+            gears.keeps_clear(0.2mm)?,
+            // the flat of the motor shaft turns the pinion without help from the output gear
+            part_play(pinion, around: Z, locked: 5deg, without: [output])?,
+            part_play(pinion, along: Z, locked: 0.55mm)?,
+            stroke.keeps_clear(0.3mm)?,
+            pin_travel.keeps_clear(0.28mm)?,
+            slide.stops_at(0.5mm, along: -X)?,
+            slide.stops_at(0.45mm, along: -Z, without: [output])?,
+        ].concat(mounted).concat(fastened),
+    )
+}
+
+// turning the output 1 degree ahead or behind must push its teeth into those of the pinion. Five places for
+// each of the 30 teeth include one where a single pair carries the load, so no missing tooth hides behind its neighbor
+fn every_tooth_drives(pinion: Solid, output: Solid, center: Length) -> Result<Bool> {
+    let hub = axis(through: (center, 0mm, 0mm), along: Z)
+    for i in 0..150 with drives = true {
+        let angle = i * 2.4deg
+        let small = pinion.moved(turn(angle * 30 / 18, around: Z))?
+        for lead in [-1deg, 1deg] with drives = drives {
+            // a whole pair shares at least 0.9 mm3, over the 6 mm that the faces are wide
+            drives && small.common(output.moved(turn(lead - angle, around: hub))?)?.volume() >= 0.8mm3
+        }
+    }
+}
+
+// a 5 mm D shaft, 4.5 mm across its flat as on many NEMA 17 motors
+fn motor_shaft(gap: Length, from: Length, to: Length) -> Result<Solid> {
+    let rod = cylinder(radius: 2.5mm + gap, height: to - from, at: (0mm, 0mm, from))?
+    rod.cut(box(width: 4mm, depth: 8mm, height: to - from + 2mm, center: (4mm + gap, 0mm, (from + to) / 2))?)
+}
+
+fn drive_motor() -> Result<Solid> {
+    let can = cylinder(radius: 18mm, height: 32mm, at: (0mm, 0mm, -32mm))?
+    let pilot = cylinder(radius: 6mm, height: 3mm, at: (0mm, 0mm, -1mm))?
+    let shaft = motor_shaft(gap: 0mm, from: -1mm, to: 10mm)?
+    // M3 threads, 5 mm deep
+    let taps = for y in [-12mm, 12mm] {
+        cylinder(radius: 1.25mm, height: 6mm, at: (0mm, y, -5mm))?
+    }
+    can.join(pilot)?.join(shaft)?.cut_all(taps)
+}
+
+fn tray(center: Length) -> Result<Solid> {
+    let blank = box(width: 88mm, depth: 60mm, height: roof, center: (22mm, 0mm, roof / 2))?
+    let pocket = box(width: 81mm, depth: 53.2mm, height: roof, center: (22mm, 0mm, floor + roof / 2))?
+    let journal = cylinder(radius: 3mm, height: face - floor + 0.8mm, at: (center, 0mm, floor - 1mm))?
+    let motor = cylinder(radius: 6.3mm, height: floor + 2mm, at: (0mm, 0mm, -1mm))?
+    let shell = blank.cut(pocket)?.join(journal)?.cut(motor)?
+    // ledges carry the two ends of the yoke outside the swept tooth tips
+    let shelf_top = rail - 0.4mm
+    let ledges = for y in [-26mm, 26mm] {
+        box(width: 40mm, depth: 3mm, height: shelf_top - floor + 1mm, center: (center, y, (floor - 1mm + shelf_top) / 2))?
+    }
+    let shell = shell.join_all(ledges)?
+    let shell = for y in [-12mm, 12mm] with shell = shell {
+        let screw = cylinder(radius: 1.7mm, height: floor + 2mm, at: (0mm, y, -1mm))?
+        let seat = cylinder(radius: 3.3mm, height: 3mm, at: (0mm, y, floor - 2mm))?
+        shell.cut(screw)?.cut(seat)?
+    }
+    for x in [-16mm, 60mm] with shell = shell {
+        for y in [-23mm, 23mm] with shell = shell {
+            let boss = cylinder(radius: 5mm, height: roof - floor + 1mm, at: (x, y, floor - 1mm))?
+            let tap = cylinder(radius: 1.3mm, height: 11mm, at: (x, y, roof - 10mm))?
+            shell.join(boss)?.cut(tap)?
+        }
+    }
+}
+
+fn cover(center: Length) -> Result<Solid> {
+    let plate = box(width: 88mm, depth: 60mm, height: 3mm, center: (22mm, 0mm, roof + 1.5mm))?
+    let guide = box(width: 2 * throw + 4.8mm, depth: 12.8mm, height: 5mm, center: (center + 5.5mm, 0mm, roof + 1.5mm))?
+    // this boss keeps the pinion from climbing off the shaft
+    let stop = cylinder(radius: 5mm, height: roof + 1mm - face - 0.5mm, at: (0mm, 0mm, face + 0.5mm))?
+    for x in [-16mm, 60mm] with lid = plate.cut(guide)?.join(stop)? {
+        let holes = for y in [-23mm, 23mm] {
+            cylinder(radius: 1.7mm, height: 5mm, at: (x, y, roof - 1mm))?
+        }
+        lid.cut_all(holes)?
+    }
+}
+
+fn yoke(x: Length) -> Result<Solid> {
+    let bar = box(width: 16mm, depth: 52.4mm, height: 4mm, center: (x, 0mm, rail + 2mm))?
+    let slot = box(width: 5.6mm, depth: 2 * throw + 5.6mm, height: 6mm, center: (x, 0mm, rail + 2mm))?
+    let tab = box(width: 4mm, depth: 12mm, height: 10mm, center: (x + 5.5mm, 0mm, rail + 8mm))?
+    bar.cut(slot)?.join(tab)
+}
+
+test "full extension" {
+    holds
+    part count is 12
+    high x of "shuttle" between 52.99mm and 53.01mm
+    gap between "output" and "shuttle" between 0.29mm and 0.31mm
+}
+
+test "short stroke" {
+    given throw = 7mm
+    holds
+    high x of "shuttle" between 50.99mm and 51.01mm
+}

@@ -1,0 +1,120 @@
+//! A four-position wheel for 20 mm filters on an externally supported D shaft
+
+/// Depth of the optical seats from the top face
+input pocket: Length = 2mm in 1.5mm..=3mm
+
+let radius = 35mm
+let track = 19.5mm
+let floor = 4mm
+let running = 0.6mm
+let thick = 6mm
+let bottom = floor + running
+let top = bottom + thick
+let end_play = 0.35mm
+let shaft_end = top + end_play
+let index_x = 35mm
+let flat = 2.8mm
+let drive_gap = 0.2mm
+
+fn build() -> Result<Design> {
+    let plate = cylinder(radius: 42mm, height: floor, at: (0mm, 0mm, 0mm))?
+    let window = cylinder(radius: 7mm, height: floor + 2mm, at: (track, 0mm, -1mm))?
+    let bearing = cylinder(radius: 4.5mm, height: floor + 2mm, at: (0mm, 0mm, -1mm))?
+    let socket = cylinder(radius: 2.4mm, height: 3mm, at: (index_x, 0mm, 2mm))?
+    let base = part("base", plate.cut(window)?.cut(bearing)?.cut(socket)?, least_width: 2mm, most_overhang: 1mm2)?
+    let pin = reference("index-pin", cylinder(radius: 2.2mm, height: 16mm, at: (index_x, 0mm, 2mm))?)?
+
+    let disc = cylinder(radius, height: thick, at: (0mm, 0mm, bottom))?
+    let disc = for i in 0..4 with disc = disc {
+        let angle = i * 90deg
+        let (x, y) = polar(radius: track, angle)
+        let (u, v) = polar(radius, angle)
+        let beam = cylinder(radius: 8mm, height: thick + 2mm, at: (x, y, bottom - 1mm))?
+        let seat = cylinder(radius: 10.2mm, height: pocket + 1mm, at: (x, y, top - pocket))?
+        let notch = cylinder(radius: 3mm, height: thick + 2mm, at: (u, v, bottom - 1mm))?
+        disc.cut(beam)?.cut(seat)?.cut(notch)?
+    }
+    let opening = spindle(gap: drive_gap, height: top + 1mm)?
+    let wheel = part("wheel", disc.cut(opening)?, least_width: 1.6mm, most_overhang: 1mm2)?
+
+    let filters = for i in 0..4 {
+        let (x, y) = polar(radius: track, angle: i * 90deg)
+        reference("filter-{i}", cylinder(radius: 10mm, height: pocket, at: (x, y, top - pocket))?)?
+    }
+    let seats = for filter in filters { filter.seats(wheel)? }
+    // the optical path ends at the underside of the selected glass
+    let light = reference("light", cylinder(radius: 6.8mm, height: top - pocket, at: (track, 0mm, 0mm))?)?
+
+    // bring the same pin and light path to each of the four index positions
+    let notches = for i in 0..4 {
+        let (x, y) = polar(radius: index_x, angle: i * 90deg)
+        clearance(wheel, pin, gap: 0.8mm, pulled: (x - index_x, y, 0mm))?
+    }
+    let apertures = for i in 0..4 {
+        let (x, y) = polar(radius: track, angle: i * 90deg)
+        clearance(wheel, light, gap: 1.2mm, pulled: (x - track, y, 0mm))?
+    }
+
+    // an M3 end screw seats the collar on the shaft, clear of the turning wheel
+    let tap = cylinder(radius: 1.25mm, height: 9mm, at: (0mm, 0mm, shaft_end - 8mm))?
+    let shaft = reference("shaft", spindle(gap: 0mm, height: shaft_end)?.cut(tap)?)?
+    let ring = circle(radius: 8mm)?.with_holes([circle(radius: 1.8mm)?])?.extrude(3mm)?
+    let collar = part("collar", ring.moved((0mm, 0mm, shaft_end))?, least_width: 2mm, most_overhang: 1mm2)?
+    let end_screw = screw(.ButtonHead, .M3, 8mm)?
+    let end_seat = (0mm, 0mm, shaft_end + 3mm)
+    let bolt = reference("end-bolt", end_screw.solid()?.moved(end_screw.place(at: end_seat, into: -Z)?)?)?
+    // remove the index pin before turning the shaft
+    let indexing = motion(0deg, 90deg)?
+        .with_part(base)?
+        .with_part(wheel, [turn_around(Z)])?
+        .with_part(shaft, [turn_around(Z)])?
+        .with_part(collar, [turn_around(Z)])?
+        .with_part(bolt, [turn_around(Z)])?
+    let indexing = for filter in filters with motion = indexing {
+        motion.with_part(filter, [turn_around(Z)])?
+    }
+    design(
+        parts: [base, wheel, shaft, collar, bolt, pin, light].concat(filters),
+        fits: [
+            clearance(base, wheel, gap: running)?,
+            clearance(wheel, shaft, gap: drive_gap)?,
+            clearance(wheel, collar, gap: 0.35mm)?,
+            shaft.seats(collar)?,
+            bolt.seats(collar)?,
+            shaft.press(bolt, overlap: 0.25mm)?,
+            clearance(base, light, gap: 0.2mm)?,
+            light.seats(filters[0])?,
+            pin.seats(base)?,
+            clearance(base, pin, gap: 0.2mm, pulled: Z * 0.5mm)?,
+        ].concat(seats).concat(notches).concat(apertures),
+        requirements: [
+            indexing.keeps_clear(0.25mm)?,
+            pin.slides_free(Z)?,
+            // the flat leaves 1.55 mm of metal beside the thread, just below the default for a wall
+            check_fastener(end_screw, at: end_seat, into: -Z, under: collar, last: shaft, medium: .Metal, wall: 1.5mm, without: [bolt])?,
+            wheel.stops_at(2deg, around: Z, together_with: filters, without: [shaft, light])?,
+            wheel.stops_at(12deg, around: Z, together_with: filters, without: [pin, light])?,
+            wheel.stops_at(0.5mm, along: Z, together_with: filters, without: [pin, light])?,
+        ],
+    )
+}
+
+fn spindle(gap: Length, height: Length) -> Result<Solid> {
+    let rod = cylinder(radius: 4mm + gap, height, at: (0mm, 0mm, 0mm))?
+    let shave = box(width: 6mm, depth: 12mm, height: height + 2mm, center: (flat + gap + 3mm, 0mm, height / 2))?
+    rod.cut(shave)
+}
+
+test "one index with captured shaft" {
+    holds
+    part count is 11
+    volume of "wheel" between 16600mm3 and 16650mm3
+    gap between "wheel" and "collar" between 0.34mm and 0.36mm
+    gap between "shaft" and "wheel" between 0.18mm and 0.21mm
+}
+
+test "deep filters" {
+    given pocket = 3mm
+    holds
+    size z of "wheel" between 5.99mm and 6.01mm
+}

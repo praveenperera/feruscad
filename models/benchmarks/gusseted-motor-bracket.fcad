@@ -1,0 +1,117 @@
+//! A gusseted NEMA 17 mount for a horizontal shaft with access from the rear
+
+/// Shaft height above the mounting surface
+input axis_height: Length = 34mm in 30mm..=46mm
+/// Base length along the shaft
+input length: Length = 56mm in 50mm..=72mm
+/// Thickness of each side brace
+input web: Length = 5mm in 5mm..=6mm
+
+let half_span = 31mm
+let stock = 6mm
+let root = 4mm
+let base_row = 15mm
+let socket = 6.5mm
+let front = 18mm
+
+fn build() -> Result<Design> {
+    // leave room for a 13 mm socket beside the braces and behind the fillet
+    ensure(half_span - web - base_row >= socket + 1mm && front - stock - root >= socket + 1mm, "the socket fouls the bracket")?
+    ensure(axis_height - 15.5mm >= stock + root + 4mm, "the lower motor screws need a flat seat")?
+    let flange = path(from: (0mm, 0mm))?
+        .line(to: (length, 0mm))?
+        .line(to: (length, stock))?
+        .line(to: (stock + root, stock))?
+        .tangent_arc(to: (stock, stock + root))?
+        .line(to: (stock, axis_height + 22mm))?
+        .line(to: (0mm, axis_height + 22mm))?
+        .close()?
+    let angle = flange.extrude(2 * half_span, on: FRONT.moved((0mm, half_span, 0mm))?)?
+    let braces = for y in [half_span, web - half_span] {
+        polygon([(2mm, 2mm), (length - 3mm, 2mm), (length - 3mm, stock), (stock, axis_height + 16mm), (2mm, axis_height + 16mm)])?
+            .extrude(web, on: FRONT.moved((0mm, y, 0mm))?)?
+    }
+    let frame = angle.join_all(braces)?.cut(through_face(y: 0mm, z: axis_height, radius: 11.3mm)?)?
+    let frame = for side in [-1, 1] with frame = frame {
+        let bolts = for z in [axis_height - 15.5mm, axis_height + 15.5mm] {
+            through_face(y: side * 15.5mm, z, radius: printer.hole(3.4mm) / 2)?
+        }
+        let feet = for x in [front, length - 9mm] {
+            cylinder(radius: printer.hole(5.5mm) / 2, height: stock + 2mm, at: (x, side * base_row, -1mm))?
+        }
+        frame.cut_all(bolts)?.cut_all(feet)?
+    }
+    // measure both legs away from the gussets and bolt holes
+    let legs = polygon([(0mm, 0mm), (length, 0mm), (length, 6mm), (6mm, 6mm), (6mm, axis_height + 22mm), (0mm, axis_height + 22mm)])?
+        .extrude(3mm, on: FRONT.moved((0mm, 24mm, 0mm))?)?
+    ensure(frame.common(legs)?.volume() >= legs.volume() - 0.01mm3, "the base and upright need 6 mm stock")?
+
+    // check a full height section inside each side, including the roots of the webs
+    let section = polygon([(0mm, 0mm), (length - 3mm, 0mm), (length - 3mm, 6mm), (6mm, axis_height + 16mm), (0mm, axis_height + 16mm)])?
+    for y in [half_span, 5mm - half_span] {
+        let required = section.extrude(5mm, on: FRONT.moved((0mm, y, 0mm))?)?
+        ensure(frame.common(required)?.volume() >= required.volume() - 0.01mm3, "both sides need a full 5 mm gusset")?
+    }
+    // support the horizontal pilot bore
+    let mount = part("mount", frame, supports: .Everywhere, most_overhang: 150mm2, least_width: 2mm)?
+    let nema = nema_motor(.Nema17)
+    let motor = reference("motor", tapped(nema)?.moved(turn(90deg, around: Y))?.moved(Z * axis_height)?)?
+    let screw = screw(.SocketHeadCap, .M3, 10mm)?
+    let seats = for (x, y) in nema.screw_places() { (stock, y, axis_height - x) }
+    let screws = for i in 0..4 {
+        reference("bolt-{i}", screw.solid()?.moved(screw.place(at: seats[i], into: -X)?)?)?
+    }
+    let heads = for bolt in screws { bolt.seats(mount)? }
+    let threads = for bolt in screws { motor.press(bolt, overlap: 0.25mm)? }
+    let fastened = for i in 0..4 {
+        check_fastener(screw, at: seats[i], into: -X, under: mount, last: motor, medium: .Metal, thread: 3mm, without: [screws[i]])?
+    }
+    // the foot bolts pass through the base into the surface below it
+    let foot_bolt = screw(.HexBolt, .M5, 16mm)?
+    let places = [(front, -base_row), (front, base_row), (length - 9mm, -base_row), (length - 9mm, base_row)]
+    let feet = for i in 0..4 {
+        let (x, y) = places[i]
+        reference("foot-bolt-{i}", foot_bolt.solid()?.moved(foot_bolt.place(at: (x, y, stock), into: -Z)?)?)?
+    }
+    let foot_heads = for bolt in feet { bolt.seats(mount)? }
+    let foot_room = for bolt in feet { clearance(mount, bolt, gap: (printer.hole(5.5mm) - 5mm) / 2, pulled: Z * 1mm)? }
+    design(
+        parts: [mount, motor].concat(screws).concat(feet),
+        fits: [motor.seats(mount)?, clearance(mount, motor, gap: 0.3mm, pulled: -X * 1mm)?].concat(heads).concat(threads).concat(foot_heads).concat(foot_room),
+        requirements: [mass_at_most(mount, 85g, density: 1.24g/cm3)?].concat(fastened),
+    )
+}
+
+// the solid of the motor has holes as wide as the screws, so fill them and leave M3 threads 4.5 mm deep
+fn tapped(nema: NemaMotor) -> Result<Solid> {
+    let plugs = for (x, y) in nema.screw_places() { cylinder(radius: 2mm, height: 5mm, at: (x, y, -5mm))? }
+    let taps = for (x, y) in nema.screw_places() { cylinder(radius: 1.25mm, height: 5.5mm, at: (x, y, -4.5mm))? }
+    nema.solid()?.join_all(plugs)?.cut_all(taps)
+}
+
+fn through_face(y: Length, z: Length, radius: Length) -> Result<Solid> {
+    cylinder_along(radius, from: (-1mm, y, z), to: (stock + 1mm, y, z))
+}
+
+test "motor seated" {
+    holds
+    part count is 10
+    volume of "mount" between 46660mm3 and 46730mm3
+    size z of "mount" between 55.99mm and 56.01mm
+}
+
+test "tall mount" {
+    given axis_height = 46mm
+    given length = 72mm
+    given web = 6mm
+    holds
+    size x of "mount" between 71.99mm and 72.01mm
+    size z of "mount" between 67.99mm and 68.01mm
+}
+
+test "low shaft" {
+    given axis_height = 30mm
+    given length = 50mm
+    holds
+    size z of "mount" between 51.99mm and 52.01mm
+}

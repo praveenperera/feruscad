@@ -121,6 +121,7 @@ Without a skill, paste this into `AGENTS.md` or into a rule in `.cursor/rules`:
 
 - [examples/](examples/README.md) has 15 runnable `.fcad` models, including a parametric box, hex bolt, crank-slider assembly, and lithophane vase
 - [models/ladder/](models/ladder/) has 47 more `.fcad` models, including brackets and gearboxes
+- [models/benchmarks/](models/benchmarks/) has four printable assemblies that check how parts fit and move
 - [editors/](editors/README.md) has `.fcad` syntax highlighting for Zed (Tree-sitter), TextMate/Shiki editors, and GitHub
 
 ## What it does
@@ -164,7 +165,7 @@ Print checks and inspection test bed contact, first-layer stability, overhangs, 
 | --- | --- |
 | [crates/](crates/) | Rust geometry kernel, typed `feruscad` SDK, `.fcad` language, CLI, and judge. [DESIGN.md](DESIGN.md) says what each crate holds |
 | [docs/](docs/) | Guides for the CLI, the language, and the SDK |
-| [models/](models/) | The models that the tests build, with the [ladder](models/ladder/) |
+| [models/](models/) | The models that the tests build, including the [ladder](models/ladder/) and [assembly benchmarks](models/benchmarks/) |
 | [proofs/](proofs/README.md) | Proofs about the code, the geometry, the language, and how files are written |
 | [reference/](reference/) | Kept results of the older engine, which [feruscad-compare](crates/compare/README.md) reads |
 | [release/](release/) | Scripts that pack, try, and draft a release |

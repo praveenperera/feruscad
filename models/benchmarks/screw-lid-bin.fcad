@@ -1,0 +1,68 @@
+//! A parts bin with a two-turn thread and a ribbed cap that seats on the shoulder
+
+/// From the bed to the shoulder
+input height: Length = 42mm in 28mm..=65mm
+/// Plastic under the bin and behind the threads
+input wall: Length = 2.4mm in 2mm..=3mm
+
+let neck = 21mm
+let pitch = 5mm
+let depth = 1.2mm
+let play = 0.4mm
+let socket = neck + depth + play
+let outside = socket + wall
+let rim = height + 15mm
+
+fn build() -> Result<Design> {
+    let barrel = cylinder(radius: outside, height, at: (0mm, 0mm, 0mm))?
+    let mouth = cylinder(radius: neck, height: rim - height + 1mm, at: (0mm, 0mm, height - 1mm))?
+    let cavity = cylinder(radius: neck - wall, height: rim, at: (0mm, 0mm, wall))?
+    let body = barrel.join(mouth)?.cut(cavity)?.join(lead(neck, false)?)?
+
+    // a half-turn offset puts each crest midway between the other two
+    let blank = cylinder(radius: outside, height: rim + play + wall - height, at: (0mm, 0mm, height))?
+    let recess = cylinder(radius: socket, height: rim + play - height + 1mm, at: (0mm, 0mm, height - 1mm))?
+    let inside = lead(socket, true)?.moved(turn(180deg, around: Z))?
+    let ribs = for i in 0..12 {
+        let (x, y) = polar(radius: outside, angle: i * 30deg)
+        cylinder(radius: 1.6mm, height: rim + play + wall - height, at: (x, y, height))?
+    }
+    let cap = blank.cut(recess)?.join(inside)?.join_all(ribs)?
+    let bin = part("bin", body, least_width: 1.6mm, most_overhang: 1mm2)?
+    let lid = part("lid", cap, print: turn(180deg, around: X), least_width: 1.6mm, most_overhang: 1mm2)?
+    // the shoulder touches only at the start, and three turns lift the skirt past the neck
+    let opening = motion(0deg, 1080deg)?
+        .with_part(bin)?
+        .with_part(lid, [turn_around(Z), slide_along(Z, per_turn: pitch)])?
+        .with_touching(bin, lid)?
+    design(
+        parts: [bin, lid],
+        fits: [lid.rests_on(bin)?, clearance(bin, lid, gap: play, pulled: Z * play, within: 0.03mm)?],
+        requirements: [lid.stops_at(1.2mm, along: Z)?, opening.keeps_clear(0mm)?],
+    )
+}
+
+fn lead(radius: Length, inward: Bool) -> Result<Solid> {
+    let ridge = thread_ridge(radius, pitch, height: 2 * pitch, depth, half_width: 1.6mm, crest: 0.35mm, inward)?
+    ridge.moved((0mm, 0mm, height + 2.5mm))
+}
+
+test "closed bin" {
+    holds
+    part count is 2
+    volume of "lid" between 11720mm3 and 11800mm3
+    parts "bin" and "lid" touch
+    size x of "lid" between 53.1mm and 53.3mm
+}
+
+test "shallow bin" {
+    given height = 28mm
+    holds
+    high z of "bin" between 42.99mm and 43.01mm
+}
+
+test "deep bin" {
+    given height = 65mm
+    holds
+    low z of "lid" between 64.99mm and 65.01mm
+}
