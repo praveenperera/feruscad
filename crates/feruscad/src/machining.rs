@@ -293,17 +293,17 @@ impl Solid {
             }
             (done, _) => done.map_err(|e| Fault::of_edit(step, &e))?,
         };
+        // keep the evaluated edit's triangles, names and legacy digest even when replay succeeds
+        let made = Self::fixed(made, step);
         let reason = match &edit {
-            DirectEdit::Resize(feature, radius) => match self.resized_drill(feature, *radius) {
-                Ok(Some(rebuilt)) => {
-                    // preserve the evaluated edit's triangles, names and legacy digest
-                    let result = Self::recorded(made, |_| rebuilt.history().clone());
-                    return Ok(result.constructed(rebuilt.construction().clone()));
+            DirectEdit::Resize(feature, radius) => {
+                match self.resized_drill(feature, *radius, &made) {
+                    Ok(Some(edited)) => return Ok(edited),
+                    Ok(None) => "no single drill replay reproduces the edited solid",
+                    Err(fault) if fault.code == FaultCode::OverBudget => return Err(fault),
+                    Err(_) => "the edited drill could not be replayed on its stock",
                 }
-                Ok(None) => "the selected wall does not resolve to one complete drill shaft",
-                Err(fault) if fault.code == FaultCode::OverBudget => return Err(fault),
-                Err(_) => "the edited drill could not be replayed on its stock",
-            },
+            }
             DirectEdit::Push(..) => "the selected faces have no recorded displacement constraint",
             DirectEdit::Move(..) => "the feature has no replayable placement constraint",
             DirectEdit::ChangeEdge(..) => "the finish has no replayable edge reference",
@@ -313,7 +313,7 @@ impl Solid {
             edit,
             reason,
         };
-        Ok(Self::fixed(made, step).constructed(ConstructionNode::Opaque(Arc::new(record))))
+        Ok(made.constructed(ConstructionNode::Opaque(Arc::new(record))))
     }
 }
 

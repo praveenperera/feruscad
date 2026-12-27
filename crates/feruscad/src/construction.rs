@@ -4,14 +4,18 @@ use std::f64::consts::PI;
 use std::ops::Range;
 use std::sync::Arc;
 
-use feruscad_kernel::{Id, Surface};
+use feruscad_files::{History, Step};
+use feruscad_kernel::{Id, SPECK, Surface, V3};
 use feruscad_units::{Angle, Length, Volume};
 
 use crate::digest::{Digest, Digested, Digester};
 use crate::{
     Axis, Design, Direction, Drill, EdgeFinish, Faces, Fault, FaultCode, Feature, FeatureKind,
-    Point3, Result, Solid, Verified,
+    Point3, Result, Solid, Verified, features,
 };
+
+// the kernel treats planes within this distance in mm as coincident
+const PLANE_GAP: f64 = 1e-6;
 
 /// A drill's identity within its construction chain, kept across resize and rebuild
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -128,6 +132,16 @@ pub struct BlockRecord {
     pub center: Point3,
 }
 
+impl BlockRecord {
+    fn accepts(&self, drill: Drill) -> bool {
+        let way = drill.axis.direction;
+        let start = self.center.z - self.size.z * (way.z() / 2.0);
+        let anywhere = drill.depth == DepthPolicy::Through && drill.head == DrillHead::Plain;
+        (way == Direction::Z || way == -Direction::Z)
+            && (anywhere || (drill.axis.through.z - start).in_mm().abs() <= PLANE_GAP)
+    }
+}
+
 /// The SDK operations recorded above the original stock
 #[derive(Clone, Debug)]
 pub enum ConstructionNode {
@@ -232,6 +246,30 @@ impl DrillRecord {
         }
     }
 
+    fn outer_radius(&self) -> f64 {
+        match self.head {
+            DrillHead::Plain => self.radius,
+            DrillHead::Counterbore { radius, .. } | DrillHead::Countersink { radius, .. } => radius,
+        }
+        .in_mm()
+    }
+
+    // distance between infinite axes is a lower bound even for blind tools
+    fn clears(&self, other: &Self, radius: Length) -> bool {
+        let delta = V3::from(other.axis.through - self.axis.through);
+        let a = self.axis.direction.0.vector();
+        let b = other.axis.direction.0.vector();
+        let normal = a.cross(b);
+        let distance = if a == b || a == -b {
+            delta.cross(a).len()
+        } else if normal.len() > 1e-9 {
+            delta.dot(normal).abs() / normal.len()
+        } else {
+            return false;
+        };
+        distance > self.outer_radius().max(radius.in_mm()) + other.outer_radius() + SPECK
+    }
+
     fn plate(&self) -> Result<BlockRecord> {
         let ConstructionNode::Block(block) = self.stock.construction() else {
             return Err(Fault::new(
@@ -247,8 +285,16 @@ impl DrillRecord {
 impl Solid {
     /// Rebuilds a block about its center and repeats its vertical drills from the new faces
     ///
-    /// Refuses a different base, an intervening direct edit or a drill without a known attachment
+    /// Refuses named faces, a different base, an intervening direct edit or a drill without a
+    /// known attachment
     pub fn with_plate_thickness(&self, thickness: Length) -> Result<Self> {
+        if !self.kernel().face_names().is_empty() {
+            return Err(Fault::new(
+                FaultCode::BadOptions,
+                "rebuild",
+                "a thickness change cannot preserve face names",
+            ));
+        }
         let drills: Vec<_> = self.construction().drills().collect();
         let Some(last) = drills.first() else {
             return Err(Fault::new(
@@ -257,16 +303,13 @@ impl Solid {
                 "no replayable drill on this stock",
             ));
         };
-        let BlockRecord { size, center } = last.plate()?;
+        let block = last.plate()?;
+        let BlockRecord { size, center } = block;
         let mut plate = Self::block(size.x, size.y, thickness, center)?;
         for record in drills.into_iter().rev() {
             let mut drill = record.drill();
             let way = drill.axis.direction;
-            let start = center.z - size.z * (way.z() / 2.0);
-            let plain = drill.depth == DepthPolicy::Through && drill.head == DrillHead::Plain;
-            if (way != Direction::Z && way != -Direction::Z)
-                || (!plain && drill.axis.through.z != start)
-            {
+            if !block.accepts(drill) {
                 return Err(Fault::new(
                     FaultCode::BadPlace,
                     "rebuild",
@@ -286,13 +329,13 @@ impl Solid {
     pub fn exact_drilled_volume(&self) -> Option<Volume> {
         let mut drills = self.construction().drills();
         let record = drills.next()?;
-        let BlockRecord { size, center } = record.plate().ok()?;
+        let block = record.plate().ok()?;
+        let BlockRecord { size, center } = block;
         let offset = record.axis.through - center;
-        let way = record.axis.direction;
         let r = record.radius.in_mm();
         if drills.next().is_some()
             || record.head != DrillHead::Plain
-            || (way != Direction::Z && way != -Direction::Z)
+            || !block.accepts(record.drill())
             || offset.x.in_mm().abs() + r > size.x.in_mm() / 2.0
             || offset.y.in_mm().abs() + r > size.y.in_mm() / 2.0
         {
@@ -301,17 +344,39 @@ impl Solid {
         let h = size.z.in_mm();
         let depth = match record.depth {
             DepthPolicy::Through => h,
-            DepthPolicy::Blind(d)
-                if record.axis.through.z == center.z - size.z * (way.z() / 2.0) =>
-            {
-                d.in_mm().min(h)
-            }
-            DepthPolicy::Blind(_) => return None,
+            DepthPolicy::Blind(d) => d.in_mm().min(h),
         };
         Some(Volume::mm3(
             size.x.in_mm() * size.y.in_mm() * h - PI * r * r * depth,
         ))
     }
+}
+
+fn same_hole(a: &Feature, b: &Feature) -> bool {
+    let FeatureKind::Hole {
+        radius,
+        depth,
+        mouth,
+        floor,
+    } = a.kind()
+    else {
+        return false;
+    };
+    let FeatureKind::Hole {
+        radius: r,
+        depth: h,
+        mouth: start,
+        floor: end,
+    } = b.kind()
+    else {
+        return false;
+    };
+    a.axis() == b.axis()
+        && a.at().distance_to(b.at()).in_mm() <= PLANE_GAP
+        && (radius - r).in_mm().abs() <= PLANE_GAP
+        && (depth - h).in_mm().abs() <= PLANE_GAP
+        && mouth == start
+        && floor == end
 }
 
 impl Solid {
@@ -343,10 +408,105 @@ impl Solid {
         Some(record)
     }
 
-    pub(crate) fn resized_drill(&self, feature: &Feature, radius: Length) -> Result<Option<Self>> {
+    // a cut through other cuts can expose an entirely different hole when it shrinks
+    fn agrees_with(&self, made: &Self, id: FeatureId, radius: Length) -> Result<bool> {
+        let (a, b) = (self.bounds(), made.bounds());
+        if a.low().distance_to(b.low()).in_mm() > PLANE_GAP
+            || a.high().distance_to(b.high()).in_mm() > PLANE_GAP
+        {
+            return Ok(false);
+        }
+        let mut holes = self.find_features(&features().holes())?;
+        let expected = made.find_features(&features().holes())?;
+        if holes.len() != expected.len() {
+            return Ok(false);
+        }
+        let mut edited_depth = None;
+        for hole in expected {
+            let Some(index) = holes.iter().position(|other| same_hole(&hole, other)) else {
+                return Ok(false);
+            };
+            let other = holes.swap_remove(index);
+            if let FeatureKind::Hole {
+                radius: r, depth, ..
+            } = other.kind()
+                && r == radius
+                && self.source(&other).is_some_and(|source| source.id == id)
+            {
+                edited_depth = Some(depth.in_mm());
+            }
+        }
+        // only the edited wall can have a different facet count. Bound its volume
+        // difference by its area times the standard 0.01 mm chord error
+        Ok(edited_depth.is_some_and(|depth| {
+            let slack = 2. * PI * radius.in_mm() * depth * 0.01;
+            (self.volume().in_mm3() - made.volume().in_mm3()).abs() <= slack
+        }))
+    }
+
+    // the old and new tools clear every other cut. Trace this tool on the original
+    // stock once, then copy just the dependent links of both immutable chains
+    fn resize_isolated(&self, source: &DrillRecord, radius: Length, made: &Self) -> Result<Self> {
+        let mut drill = source.drill();
+        drill.radius = radius;
+        let traced = source.stock.drill_with_id(drill, Some(source.id))?;
+        let mut history = self.history();
+        let mut later = Vec::new();
+        for record in self.construction().drills() {
+            if record.id == source.id {
+                break;
+            }
+            later.push((record, history));
+            if let Step::Cut { base, .. } = history.step() {
+                history = base;
+            }
+        }
+        let mut changed = source.clone();
+        changed.radius = radius;
+        let mut node = ConstructionNode::Replayable(Arc::new(changed));
+        // a history past the CAD depth limit has no path to the old cutter.
+        // Keep the edited surface in that case, never a fixed copy of the old one
+        let mut cad = match (history.step(), traced.history().step()) {
+            (Step::Cut { base, room, .. }, Step::Cut { tools, .. }) => {
+                Some(History::cut(base, tools.clone(), *room, &made.0))
+            }
+            _ => None,
+        };
+        for (record, old) in later.into_iter().rev() {
+            let mut next = record.clone();
+            next.parent = node;
+            node = ConstructionNode::Replayable(Arc::new(next));
+            cad = match (cad, old.step()) {
+                (Some(base), Step::Cut { tools, room, .. }) => {
+                    Some(History::cut(&base, tools.clone(), *room, &made.0))
+                }
+                _ => None,
+            };
+        }
+        Ok(made
+            .clone()
+            .known_as(cad.unwrap_or_else(|| made.history().clone()))
+            .constructed(node))
+    }
+
+    pub(crate) fn resized_drill(
+        &self,
+        feature: &Feature,
+        radius: Length,
+        made: &Self,
+    ) -> Result<Option<Self>> {
         let Some(source) = self.source(feature) else {
             return Ok(None);
         };
+        // other stock can itself contain an earlier void
+        if matches!(source.stock.construction(), ConstructionNode::Block(_))
+            && self
+                .construction()
+                .drills()
+                .all(|d| d.id == source.id || source.clears(d, radius))
+        {
+            return self.resize_isolated(source, radius, made).map(Some);
+        }
         let drills: Vec<_> = self.construction().drills().collect();
         let mut rebuilt = source.stock.as_ref().clone();
         for record in drills.into_iter().rev() {
@@ -356,34 +516,14 @@ impl Solid {
             }
             rebuilt = rebuilt.drill_with_id(drill, Some(record.id))?;
         }
-        // an earlier void can reappear when a drill shrinks, leaving a different seat or floor
-        let FeatureKind::Hole {
-            depth,
-            mouth,
-            floor,
-            ..
-        } = feature.kind()
-        else {
+        if !rebuilt.agrees_with(made, source.id, radius)? {
             return Ok(None);
-        };
-        let matching = rebuilt.features()?.into_iter().any(|hole| {
-            let FeatureKind::Hole {
-                radius: r,
-                depth: h,
-                mouth: start,
-                floor: end,
-            } = hole.kind()
-            else {
-                return false;
-            };
-            r == radius
-                && start == mouth
-                && end == floor
-                && (h - depth).in_mm().abs() < 1e-7
-                && hole.at().distance_to(feature.at()).in_mm() < 1e-7
-                && rebuilt.source(&hole).is_some_and(|d| d.id == source.id)
-        });
-        Ok(matching.then_some(rebuilt))
+        }
+        Ok(Some(
+            made.clone()
+                .known_as(rebuilt.history().clone())
+                .constructed(rebuilt.construction().clone()),
+        ))
     }
 
     /// The definition of this stock and its recorded construction

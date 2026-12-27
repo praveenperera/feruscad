@@ -4,9 +4,10 @@ use std::f64::consts::PI;
 use std::io::{Cursor, Read};
 
 use feruscad::{
-    ConstructionNode, DepthPolicy, Design, Direction, Drill, DrillHead, DrillRecord, Exceptions,
-    FaultCode, FcstdForm, FeatureKind, Move, Origin, Part, Point3, Printer, ReferenceChange,
-    Requirement, Solid, Supports, Volume, degrees, faces, features, mm, write_fcstd,
+    Budget, ConstructionNode, DepthPolicy, Design, Direction, Drill, DrillHead, DrillRecord,
+    Exceptions, FaultCode, FcstdForm, FeatureKind, FileUnit, MeshFile, Move, Origin, Part, Point3,
+    Printer, ReferenceChange, Requirement, Solid, Supports, Volume, degrees, edges, faces,
+    features, mm, write_fcstd, write_stl_text,
 };
 use zip::ZipArchive;
 
@@ -43,6 +44,31 @@ fn design(s: &Solid) -> Design {
     Design::new(&Printer::unmeasured(), vec![part], vec![], vec![]).unwrap()
 }
 
+fn cylinder_radii(bytes: &[u8]) -> Vec<f64> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("Document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains("Part::Cut") && xml.contains("Part::Cylinder"));
+    xml.split("name=\"Radius\"")
+        .skip(1)
+        .map(|property| {
+            let value = property.split("</Property>").next().unwrap();
+            value
+                .split("value=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect()
+}
+
 #[test]
 fn replay_preserves_depth_policy_and_editable_tools() {
     for (drill, policy, depth) in [
@@ -69,22 +95,7 @@ fn replay_preserves_depth_policy_and_editable_tools() {
             let file = write_fcstd("plate", s).unwrap();
             let body = &file.bodies()[0];
             assert_eq!((body.form(), body.features), (FcstdForm::Parametric, 3));
-            let mut zip = ZipArchive::new(Cursor::new(file.bytes())).unwrap();
-            let mut xml = String::new();
-            zip.by_name("Document.xml")
-                .unwrap()
-                .read_to_string(&mut xml)
-                .unwrap();
-            assert!(xml.contains("Part::Cut") && xml.contains("Part::Cylinder"));
-            assert!(
-                xml.split("name=\"Radius\"")
-                    .nth(1)
-                    .unwrap()
-                    .split("</Property>")
-                    .next()
-                    .unwrap()
-                    .contains("value=\"4.5\"")
-            );
+            assert_eq!(cylinder_radii(file.bytes()), [4.5]);
         }
         assert_eq!(record(&thick).axis.through.z, mm(8.));
         let hole = thick.find_feature(&features().holes()).unwrap();
@@ -148,6 +159,10 @@ fn equal_radii_do_not_link_independent_drills() {
         .find(|f| f.at().x == mm(10.))
         .unwrap();
     let edited = both.resize_feature(&hole, mm(4.5)).unwrap();
+    let file = write_fcstd("two", &edited).unwrap();
+    assert_eq!(file.bodies()[0].form(), FcstdForm::Parametric);
+    assert_eq!(cylinder_radii(file.bytes()), [4.5, 3.]);
+    assert_eq!(edited.find_features(&features().holes()).unwrap().len(), 2);
     let thick = edited.with_plate_thickness(mm(16.)).unwrap();
     assert_eq!(record(&thick).id, record(&both).id);
     assert_eq!(record(&thick).radius, mm(3.));
@@ -294,23 +309,174 @@ fn allowance_coverage_uses_the_print_axis() {
     let s = plate()
         .drill(Drill::through(top(10.), -Direction::Z, diameter * 0.5))
         .unwrap();
-    let part = Part::new("plate", &s)
+    for (angle, expected) in [(0., false), (90., true), (180., false)] {
+        assert_eq!(has_hole_note(&s, angle), expected);
+    }
+}
+
+fn has_hole_note(s: &Solid, angle: f64) -> bool {
+    let part = Part::new("plate", s)
         .unwrap()
         .with_supports(Supports::Everywhere)
+        .unwrap()
+        .with_print(Move::turn(degrees(angle), Direction::Y))
         .unwrap();
-    for (angle, expected) in [(0., false), (90., true), (180., false)] {
-        let facing = part
-            .with_print(Move::turn(degrees(angle), Direction::Y))
-            .unwrap();
-        let design = Design::new(&printer, vec![facing], vec![], vec![]).unwrap();
-        let verified = design.verify(&Exceptions::none()).unwrap();
-        let notes = &verified.report().notes;
-        assert_eq!(
-            notes
-                .iter()
-                .any(|n| n.text.contains("upright holes only")
-                    && n.part.as_ref() == Some(part.name())),
-            expected
-        );
+    let design = Design::new(&Printer::unmeasured(), vec![part.clone()], vec![], vec![]).unwrap();
+    let verified = design.verify(&Exceptions::none()).unwrap();
+    verified
+        .report()
+        .notes
+        .iter()
+        .any(|n| n.text.contains("upright holes only") && n.part.as_ref() == Some(part.name()))
+}
+
+#[test]
+fn a_smaller_shaft_must_not_uncover_a_swallowed_hole() {
+    let tiny = Drill::through(top(1.9), -Direction::Z, mm(0.5));
+    let cut = plate().drill(tiny).unwrap().drill(through(0.)).unwrap();
+    // the same pair of cuts is safe when the smaller bore stays covered
+    let covered = resized(&cut, 2.6);
+    assert_eq!(record(&covered).id, record(&cut).id);
+    assert_eq!(
+        cylinder_radii(write_fcstd("covered", &covered).unwrap().bytes()),
+        [0.5, 2.6]
+    );
+    let narrow = resized(&cut, 1.);
+    assert_eq!(narrow.find_features(&features().holes()).unwrap().len(), 1);
+    assert!((narrow.volume().in_mm3() - 23968.67).abs() < 0.01);
+    let ConstructionNode::Opaque(edit) = narrow.construction() else {
+        panic!("the two cuts would restore a second hole");
+    };
+    assert!(edit.reason.contains("replay"));
+    assert_eq!(record(&edit.parent).id, record(&cut).id);
+    assert_eq!(
+        write_fcstd("one", &narrow).unwrap().bodies()[0].form(),
+        FcstdForm::Fixed
+    );
+    assert_eq!(
+        narrow.with_plate_thickness(mm(16.)).unwrap_err().code,
+        FaultCode::BadOptions
+    );
+}
+
+#[test]
+fn rebuilding_refuses_to_discard_face_names() {
+    let cut = plate().drill(through(10.)).unwrap();
+    let named = cut.named("plate").unwrap();
+    assert_eq!(named.face_names(), ["plate"]);
+    let refusal = named.with_plate_thickness(mm(16.)).unwrap_err();
+    assert_eq!(refusal.code, FaultCode::BadOptions);
+    assert!(refusal.reason.contains("face names"));
+    assert_eq!(
+        record(&cut.with_plate_thickness(mm(16.)).unwrap()).id,
+        record(&cut).id
+    );
+}
+
+#[test]
+fn decimal_roundoff_at_the_plane_is_not_a_gap() {
+    let stock = Solid::block(mm(60.), mm(40.), mm(0.1), (mm(0.), mm(0.), mm(0.25))).unwrap();
+    let at = |z| {
+        stock
+            .drill(Drill::blind(
+                (mm(0.), mm(0.), mm(z)),
+                -Direction::Z,
+                mm(3.),
+                mm(0.05),
+            ))
+            .unwrap()
+    };
+    let flush = at(0.2 + 0.1);
+    let expected = 240. - PI * 9. * 0.05;
+    assert!((flush.exact_drilled_volume().unwrap().in_mm3() - expected).abs() < 1e-9);
+    assert_eq!(
+        record(&flush.with_plate_thickness(mm(0.2)).unwrap())
+            .axis
+            .through
+            .z,
+        mm(0.35)
+    );
+    let offset = at(0.31);
+    assert!(offset.exact_drilled_volume().is_none());
+    assert_eq!(
+        offset.with_plate_thickness(mm(0.2)).unwrap_err().code,
+        FaultCode::BadPlace
+    );
+}
+
+#[test]
+fn imported_holes_use_the_print_axis_and_inner_rounds_are_not_holes() {
+    let cut = plate().drill(through(10.)).unwrap();
+    let text = write_stl_text(&[cut], "plate").unwrap();
+    let imported = MeshFile::stl(text.as_bytes(), FileUnit::Millimeter)
+        .unwrap()
+        .solid()
+        .unwrap();
+    assert_eq!(
+        imported.find_features(&features().holes()).unwrap().len(),
+        1
+    );
+    let wall = Solid::block(mm(60.), mm(10.), mm(20.), (mm(0.), mm(15.), mm(5.))).unwrap();
+    let angle = plate().join(&wall).unwrap();
+    let round = angle
+        .fillet(&angle.find_edges(&edges().concave()).unwrap(), mm(2.))
+        .unwrap();
+    assert!(
+        round
+            .features()
+            .unwrap()
+            .iter()
+            .any(|f| matches!(f.kind(), FeatureKind::Round { inner: true, .. }))
+    );
+    assert!(!has_hole_note(&imported, 0.));
+    assert!(has_hole_note(&imported, 90.));
+    assert!(!has_hole_note(&round, 0.));
+}
+
+#[test]
+fn a_local_resize_does_not_charge_for_unrelated_intermediate_solids() {
+    let mut s = plate().drill(through(10.)).unwrap();
+    // the final large hole removes all of this detail from the opposite end
+    for x in [-13., -11., -9., -7.] {
+        for y in [-3., -1., 1., 3.] {
+            s = s
+                .drill(Drill::through(
+                    (mm(x), mm(y), mm(5.)),
+                    -Direction::Z,
+                    mm(0.5),
+                ))
+                .unwrap();
+        }
     }
+    let budget = Budget::new().triangles(1500);
+    assert!(s.triangle_count() > 1500);
+    let plate = s
+        .drill(Drill::through(top(-10.), -Direction::Z, mm(6.)))
+        .unwrap();
+    let wall = plate
+        .find_feature(&features().holes().with_radius(mm(3.)))
+        .unwrap();
+    let edited = budget.run(|| plate.resize_feature(&wall, mm(4.5))).unwrap();
+    assert_eq!(edited.find_features(&features().holes()).unwrap().len(), 2);
+    assert_eq!(
+        edited
+            .find_feature(&features().holes().with_radius(mm(4.5)))
+            .unwrap()
+            .at()
+            .x,
+        mm(10.)
+    );
+    assert_eq!(
+        write_fcstd("plate", &edited).unwrap().bodies()[0].form(),
+        FcstdForm::Parametric
+    );
+    let thick = edited.with_plate_thickness(mm(16.)).unwrap();
+    assert_eq!(
+        thick
+            .find_feature(&features().holes().with_radius(mm(4.5)))
+            .unwrap()
+            .at()
+            .x,
+        mm(10.)
+    );
 }

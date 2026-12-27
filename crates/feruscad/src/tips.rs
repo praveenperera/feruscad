@@ -184,12 +184,19 @@ impl Design {
 
 impl Piece {
     fn hole_note(&self) -> Option<Note> {
-        // skip feature recognition for pieces without a candidate wall. A concave fillet
-        // alone must not be reported as a hole
-        let candidate = self.lying.face_numbers().iter().any(|&face| {
-            matches!(self.lying.surface(face), Some(Surface::Cylinder { axis, hollow: true, .. })
-                if !Printer::upright_hole(Direction(axis.direction)))
-        });
+        // imported facets can form a round wall without a recorded cylinder. Only
+        // recognition can distinguish that wall from an inner fillet
+        let candidate =
+            self.lying
+                .face_numbers()
+                .iter()
+                .any(|&face| match self.lying.surface(face) {
+                    Some(Surface::Unknown { .. }) | None => true,
+                    Some(Surface::Cylinder {
+                        axis, hollow: true, ..
+                    }) => !Printer::upright_hole(Direction(axis.direction)),
+                    _ => false,
+                });
         if !candidate {
             return None;
         }
