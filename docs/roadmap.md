@@ -36,6 +36,8 @@ What FerusCAD can do now and what we plan to check next. The order can change.
 - **Size and volume limits.** [`check --all-sizes`](command.md#all-sizes-at-once) proves supported
   limits on modeled dimensions, facet volume, printer fit and box separation across continuous inputs.
   It lists unresolved conditions and the inputs of concrete failures.
+- **[Checks of sliced toolpaths](toolpath-check.md).** The Rust crate `feruscad-files` reads OrcaSlicer
+  G-code and finds closed bores, missing walls, fused objects and trapped support. No command runs it yet.
 
 - **Headless slicer integration.** [`feruscad slice`](command.md#slice-a-verified-design) and
   `optimize` run local OrcaSlicer with user printer, filament and process profiles. Estimates

@@ -7,6 +7,7 @@
 mod colored;
 mod dxf;
 mod error;
+pub mod gcode;
 mod glb;
 mod mesh;
 mod obj;
