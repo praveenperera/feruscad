@@ -1,6 +1,7 @@
 //! Occurrence ownership and placement before shell reconstruction
 use super::topology::Shells;
 use super::*;
+use std::cmp::Reverse;
 
 #[derive(Clone, Copy)]
 struct Member {
@@ -12,26 +13,47 @@ struct Member {
 struct Assembly {
     children: HashMap<usize, Vec<Member>>,
     roots: Vec<Member>,
+    selections: HashMap<(usize, usize), Vec<usize>>,
+    bases: HashSet<usize>,
 }
 
 #[derive(Clone)]
 pub(super) struct Context {
     pub map: IgesPlacement,
-    pub name: String,
+    instance: Option<String>,
+    fallback: String,
     pub color: Option<Color>,
     pub groups: Vec<usize>,
+}
+
+impl Context {
+    pub(super) fn name(&self, definition: String) -> String {
+        if let Some(instance) = &self.instance {
+            instance.clone()
+        } else if definition.is_empty() {
+            self.fallback.clone()
+        } else {
+            definition
+        }
+    }
 }
 
 impl Assembly {
     fn parse(file: &File, world: IgesPlacement, report: &mut IgesReadReport) -> Result<Self> {
         let mut graph = Self::default();
         let mut owned = HashSet::new();
+        let mut selections = Vec::new();
+        let mut parents = HashMap::new();
         for e in &file.entries {
             file.current.set(e.id);
             if e.kind == 124 && e.matrix != 0 {
                 file.place(e, world)?;
             }
             let (first, n) = match e.kind {
+                143 | 144 | 510 => {
+                    graph.bases.insert(e.n(if e.kind == 143 { 2 } else { 1 })?);
+                    continue;
+                }
                 408 | 430 => (1, 1),
                 308 => (4, e.count(3)?),
                 184 => (2, e.count(1)?),
@@ -40,15 +62,32 @@ impl Assembly {
             };
             file.spend(n)?;
             let mut members = Vec::with_capacity(n);
+            let group = e.is_group() && e.matrix == 0 && !e.blanked;
+            let mut faces = 0;
             for i in first..first + n {
                 let id = e.n(i)?;
+                if id == 0 && e.is_group() {
+                    continue;
+                }
                 let member = file.lookup(id).map_err(|_| e.syntax())?;
                 if e.kind == 408 && member.kind != 308 {
                     return Err(e.syntax());
                 }
                 let matrix = if e.kind == 184 { e.n(i + n)? } else { 0 };
+                if member.is_group() {
+                    parents
+                        .entry(id)
+                        .or_insert_with(Vec::new)
+                        .push((e.id, matrix));
+                }
+                if matches!(member.kind, 143 | 144) {
+                    faces += 1;
+                }
                 owned.insert(id);
                 members.push(Member { id, matrix });
+            }
+            if group {
+                selections.push((Reverse(faces), e.form == 7, e.id));
             }
             if e.is_group() || e.kind == 184 {
                 let name = file.name(e, first + n + if e.kind == 184 { n } else { 0 })?;
@@ -58,10 +97,37 @@ impl Assembly {
             }
             graph.children.insert(e.id, members);
         }
+        // only sibling groups with the same placements share ownership.
+        // a selection can name a subset of a shell in a larger group
+        selections.sort_unstable();
+        let mut scopes = HashMap::new();
+        let mut owners = HashMap::new();
+        for (_, _, group) in selections {
+            let scope = *scopes
+                .entry(parents.remove(&group).unwrap_or_default())
+                .or_insert(group);
+            let members = graph.children.get_mut(&group).ok_or(SYNTAX)?;
+            members.retain(|m| {
+                if !matches!(file.entries[m.id / 2].kind, 143 | 144 | 186) {
+                    return true;
+                }
+                let owner = *owners.entry((scope, m.id)).or_insert(group);
+                if owner == group {
+                    return true;
+                }
+                graph
+                    .selections
+                    .entry((owner, m.id))
+                    .or_default()
+                    .push(group);
+                false
+            });
+        }
         let mut done = HashSet::new();
         for e in &file.entries {
             graph.check(e.id, &mut Vec::new(), &mut done)?;
-            if e.is_occurrence() && !owned.contains(&e.id) {
+            let bare = e.is_surface() && !graph.bases.contains(&e.id) && !e.subordinate;
+            if (e.is_occurrence() || bare) && !owned.contains(&e.id) {
                 graph.roots.push(Member {
                     id: e.id,
                     matrix: 0,
@@ -100,13 +166,31 @@ impl IgesModel {
         let graph = Assembly::parse(file, world, &mut self.report)?;
         let root = Context {
             map: world,
-            name: String::new(),
+            instance: None,
+            fallback: String::new(),
             color: None,
             groups: Vec::new(),
         };
         let mut shells = Shells::default();
         self.group(file, &graph, &graph.roots, &root, &mut shells, 0)?;
         shells.resolve(file, self)?;
+        if !graph.selections.is_empty() {
+            for body in &mut self.bodies {
+                let Some(&owner) = body.groups.last() else {
+                    continue;
+                };
+                let mut groups: HashSet<_> = body.groups.iter().copied().collect();
+                let faces = body.face_colors.iter().map(|&(id, _)| id);
+                for id in std::iter::once(body.entity).chain(faces) {
+                    if let Some(additional) = graph.selections.get(&(owner, id)) {
+                        file.current.set(id);
+                        file.spend(additional.len())?;
+                        body.groups
+                            .extend(additional.iter().copied().filter(|id| groups.insert(*id)));
+                    }
+                }
+            }
+        }
         let imported: HashSet<_> = self
             .bodies
             .iter()
@@ -163,6 +247,13 @@ impl IgesModel {
                 patches.push(id);
                 continue;
             }
+            if e.is_surface() {
+                if !graph.bases.contains(&id) {
+                    shells.failed = true;
+                    self.loss(file, id, id, IgesIssue::Shell)?;
+                }
+                continue;
+            }
             let result = (|| {
                 let map = file.matrix(id, matrix, parent.map)?;
                 if e.kind == 186 {
@@ -177,12 +268,10 @@ impl IgesModel {
                 context.color = e.color.or(parent.color);
                 match e.kind {
                     408 | 430 => {
-                        let mut name = file.name(e, if e.kind == 408 { 6 } else { 2 })?;
+                        let name = file.name(e, if e.kind == 408 { 6 } else { 2 })?;
                         if e.kind == 408 {
                             let def = file.expect(children[0].id, 308)?;
-                            if name.is_empty() {
-                                name = def.field(2)?.to_owned()
-                            }
+                            context.fallback = def.field(2)?.to_owned();
                             let scale = match e.data.get(5).map(String::as_str) {
                                 None | Some("") => 1.,
                                 _ => e.real(5)?,
@@ -193,14 +282,14 @@ impl IgesModel {
                             context.map = context.map.then(IgesPlacement::scaled(scale, e.xyz(2)?));
                         }
                         if !name.is_empty() {
-                            context.name = name;
+                            context.instance = Some(name);
                         }
                     }
                     308 => (),
                     _ => {
                         context.groups.push(id);
                         if let Some(name) = self.report.group_names.get(&id) {
-                            context.name.clone_from(name);
+                            context.fallback.clone_from(name);
                         }
                     }
                 }

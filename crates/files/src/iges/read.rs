@@ -119,7 +119,7 @@ pub struct IgesBody {
     pub name: String,
     /// Accumulated transform including conversion to millimeters.
     pub placement: IgesPlacement,
-    /// Containing groups and assemblies from outermost to innermost
+    /// Enclosing groups and assemblies followed by additional selections
     pub groups: Vec<usize>,
     /// Geometry already in world millimeters.
     pub solid: Solid,

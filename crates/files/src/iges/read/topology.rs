@@ -2,8 +2,9 @@
 use super::assembly::Context;
 use super::*;
 mod shells;
-use feruscad_kernel::{FaceNumber, Id};
+use feruscad_kernel::{Budget, FaceNumber, Id};
 pub(super) use shells::Shells;
+use std::time::Duration;
 
 enum Boundary {
     UnorientedShell,
@@ -175,11 +176,28 @@ impl Drawing {
         if body.off(tol).map_err(|_| shell(id))? > 0.05 {
             return Err(shell(id));
         }
-        let solid = match body.to_solid(tol) {
+        let undecided = body.faces.iter().filter(|f| f.is_open_side).count();
+        if undecided > 2 {
+            return Err(IgesReadError::WorkLimit);
+        }
+        let convert = |body: &TrimmedBody| {
+            if undecided == 0 {
+                return Ok(body.to_solid(tol));
+            }
+            // each side combination can refine up to 200,000 triangles
+            file.spend(200_000 << undecided)?;
+            Budget {
+                time: Some(Duration::from_secs(1)),
+                ..Default::default()
+            }
+            .run(|| body.to_solid(tol))
+            .map_err(|_| IgesReadError::WorkLimit)
+        };
+        let solid = match convert(&body)? {
             // an inner shell may arrive with its outlines directed into the cavity
             Err(_) if matches!(boundary, Boundary::UnorientedShell) => {
                 shells::invert(&mut body);
-                body.to_solid(tol).map_err(|_| shell(id))?
+                convert(&body)?.map_err(|_| shell(id))?
             }
             result => result.map_err(|_| shell(id))?,
         };
@@ -247,11 +265,7 @@ impl File {
         drawing.finish(
             self,
             e.id,
-            if label.is_empty() {
-                context.name.clone()
-            } else {
-                label
-            },
+            context.name(label),
             map,
             context.groups.clone(),
             Boundary::Solid { voids },
@@ -469,11 +483,7 @@ impl File {
             let e = self.get(id)?;
             let at = 4 + e.count(3)? + usize::from(e.kind == 144);
             let property = self.name(e, at)?;
-            let label = if property.is_empty() {
-                context.name.clone()
-            } else {
-                property
-            };
+            let label = context.name(property);
             part.orient(self, id)?;
             shells.push(part.finish(
                 self,

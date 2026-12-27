@@ -100,8 +100,8 @@ including line endings, must fit in 512 MiB.
 
 ## Reading solids
 
-`feruscad_files::read_iges` takes bytes. It requires no filesystem, native
-library or clock. Check the report even when the call succeeds. A wireframe
+`feruscad_files::read_iges` takes bytes. It requires no filesystem or external
+CAD library. Check the report even when the call succeeds. A wireframe
 drawing can produce an empty list of bodies.
 
 ```rust
@@ -126,8 +126,10 @@ RGB color, in the order of `boundary.faces`. This preserves the original
 association even when the solid merges coplanar faces. Color comes from the
 face, then its shell, solid, or enclosing occurrence, using the standard
 palette or 314. Names come from 406 form 15 properties, directory labels
-and subscripts, instances or groups. Each body's `groups` lists its enclosing
-groups and assemblies. Look up their names in `report.group_names`.
+and subscripts, instances or groups. An instance name takes precedence over
+the name of its definition. Each body's `groups` lists its enclosing groups,
+assemblies and additional selection groups. Look up their names in
+`report.group_names`. A zero group member is empty.
 
 The reader expands a 308 definition at each 408 occurrence. It applies the
 member matrices of a solid assembly (184) and the placement of each solid
@@ -142,15 +144,18 @@ The reader handles the following geometry.
   and pole vertices.
 * Trimmed 144/142 and bounded 143/141 faces with model-space curves,
   including composites (102). The reader sews the members of each 402
-  group separately, so adjacent parts can share a face. It splits the result
+  group separately. Sibling groups that select the same solid or some of
+  its faces without a new placement share one copy. The reader splits the result
   into shells connected by edges. Within one occurrence it checks the shells
   for containment, including shells in sibling groups. A closed shell inside
-  another becomes a void. The reader rejects intersecting shells, more than
-  one level of containment, and sets with an unresolved shell that could be
-  a void. A natural 144 outer boundary can use all four sides of a full-domain
+  another becomes a void. Parts can touch if their interiors are separate.
+  The reader rejects overlapping shells, more than one level of containment,
+  and sets with an unresolved shell that could be a void. This includes bare
+  surfaces with no trim or face that uses them. A natural 144 outer boundary
+  can use all four sides of a full-domain
   clamped spline. Trims with only parameter-space curves are unsupported.
-  Consistent outlines give the face directions. Seams can resolve remaining
-  sides. The kernel can try up to four unresolved sides in one body.
+  The reader uses all outlines to find the face direction. A hole can come
+  before the outer loop.
 * Lines (110), circles (100), ellipses, hyperbolas and parabolas (104 forms
   1 through 3), and rational or polynomial B-spline curves (126), including
   their specified parameter ranges.
@@ -167,7 +172,9 @@ The reader handles the following geometry.
   chained matrices. The unit flag sets the number of millimeters per unit.
   Coordinates are divided by the global model scale. The report records
   the unit name, factor, scale and converted file resolution. An empty unit
-  flag means inches. An empty model scale means 1.
+  flag means inches. Flag 3 uses the unit name, such as FT for feet. An empty
+  model scale means 1. Omitted trailing matrix entries and 408 translation
+  coordinates default to zero. The default instance scale is 1.
 
 Sewing uses 0.00001 mm. The two radii calculated from circular arc
 endpoints can differ by the file resolution, with a minimum allowance
@@ -197,12 +204,18 @@ reader enforces `MOST_BYTES`, 4,096 start and global records each, 100,000
 directory entries, 800,000 parameter records, two million fields, 4,096
 bytes per string, 32 levels of matrix or composite nesting, and 64 levels
 of assembly references (a 408 and its 308 count as two).
+Text after the record delimiter in a parameter record is a comment.
 Splines have degree 1 through 25 and at most 16,384 controls, with one
 more knot than the control count plus the degree along each axis. Sewing
 accepts up to 20,000 trim edges per group. More than 64 edges between
 one pair of corners stops the import with a `WorkLimit` loss. The same
 loss applies when the shared budget of three million work units runs out.
 It covers reference expansion, spline evaluation, corner and curve
-comparisons, shell checks and output triangles. The reader keeps completed
+comparisons, shell checks and output triangles. A conversion with unresolved
+face directions can try up to two such faces. Each search costs 200,000 units
+per possible combination, including a new search after reversing a shell.
+More than two unresolved faces gives a `WorkLimit` loss. On native targets
+each search also has a one-second kernel time limit. On WebAssembly the host
+controls elapsed time. The reader keeps completed
 bodies. It discards unresolved shells and stops before later occurrences.
 The last loss identifies where work stopped.

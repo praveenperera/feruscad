@@ -158,20 +158,30 @@ impl Fixture {
             "independent", ",,,,,,32,38,6,308,15,,1.0,2,2HMM,1,0.01,,1D-7;"
         );
         let mut params = String::new();
+        let mut records = 0;
         for (i, (data, matrix)) in self.0.iter().enumerate() {
             let kind = data.split(',').next().unwrap();
             let id = i * 2 + 1;
-            assert!(data.len() < 64);
+            let data = format!("{data};");
+            let count = data.len().div_ceil(64);
             writeln!(
                 file,
                 "{kind:>8}{:8}{:32}{matrix:8}{:8}00000000D{id:07}",
-                i + 1,
+                records + 1,
                 "",
                 ""
             )
             .unwrap();
-            writeln!(file, "{kind:>8}{:16}{:8}{:40}D{:07}", "", 1, "", id + 1).unwrap();
-            writeln!(params, "{:<64}{id:8}P{:07}", format!("{data};"), i + 1).unwrap();
+            writeln!(file, "{kind:>8}{:16}{count:8}{:40}D{:07}", "", "", id + 1).unwrap();
+            for row in data.as_bytes().chunks(64) {
+                records += 1;
+                writeln!(
+                    params,
+                    "{:<64}{id:8}P{records:07}",
+                    str::from_utf8(row).unwrap()
+                )
+                .unwrap();
+            }
         }
         file.push_str(&params);
         writeln!(
@@ -180,7 +190,7 @@ impl Fixture {
             1,
             1,
             self.0.len() * 2,
-            self.0.len(),
+            records,
             ""
         )
         .unwrap();
@@ -264,6 +274,7 @@ fn units_and_scale() {
     let original = export(&brick(ORIGIN, 1.));
     for (spec, size) in [
         ("1.0,1,2HIN", 25.4),
+        ("1.0,3,2HFT", 304.8),
         ("1.0,6,1HM ", 1000.),
         ("1.,10,2HCM", 10.),
         ("0.5,2,2HMM", 2.),
@@ -402,6 +413,7 @@ fn open_cascade_solids_survive_cuts() {
         (include_str!("files/iges/hex5.trim.igs"), 2335.849773, 1),
         (include_str!("files/iges/loft.trim.igs"), 823.097277, 1),
         (include_str!("files/iges/drilled.trim.igs"), 1858.628331, 1),
+        (include_str!("files/iges/drill0.trim.igs"), 1447.698578, 1),
         (
             include_str!("files/iges/partialtorus4.trim.igs"),
             175.459634,
@@ -588,26 +600,41 @@ fn entity_syntax_identifies_the_parameter_record() {
     ));
 }
 
-// append an assembly to the Open CASCADE revolution without renumbering its geometry
-fn placed_revolution(owner: &str) -> String {
+// add occurrences without renumbering Open CASCADE geometry
+fn append_entities(source: &str, rows: &[&str]) -> String {
     use std::fmt::Write;
-    let (head, params) = REVOLUTION.split_at(63 * 81);
+    let counts = source.lines().last().unwrap();
+    let number = |start| counts[start..start + 7].trim().parse::<usize>().unwrap();
+    let (d, n) = (number(17), number(25));
+    let (head, params) = source.split_at(source.len() - (n + 1) * 81);
     let mut file = head.to_owned();
-    let mut data = params[..34 * 81].to_owned();
-    for (i, row) in ["124,1,,,100,,1,,,,,1,", "124,-1,,,200,,1,,,,,1,", owner]
-        .iter()
-        .enumerate()
-    {
-        let id = 59 + 2 * i;
-        let p = 35 + i;
+    let mut data = params[..n * 81].to_owned();
+    for (i, row) in rows.iter().enumerate() {
+        let id = d + 1 + 2 * i;
+        let p = n + 1 + i;
         let kind = &row[..3];
         writeln!(file, "{kind:>8}{p:8}{:48}00000000D{id:07}", "").unwrap();
         writeln!(file, "{kind:>8}{:16}{:8}{:40}D{:07}", "", 1, "", id + 1).unwrap();
         writeln!(data, "{:<64}{id:8}P{p:07}", format!("{row};")).unwrap();
     }
     file.push_str(&data);
-    writeln!(file, "S      1G      4D     64P     37{:40}T0000001", "").unwrap();
+    writeln!(
+        file,
+        "{}D{:7}P{:7}{:40}T0000001",
+        &counts[..16],
+        d + 2 * rows.len(),
+        n + rows.len(),
+        ""
+    )
+    .unwrap();
     file
+}
+
+fn placed_revolution(owner: &str) -> String {
+    append_entities(
+        REVOLUTION,
+        &["124,1,,,100,,1,,,,,1,", "124,-1,,,200,,1,,,,,1,", owner],
+    )
 }
 
 #[test]
@@ -741,4 +768,253 @@ fn work_exhaustion_identifies_the_instance() {
     assert_eq!(m.report.losses.len(), 1);
     assert_eq!(m.report.losses[0].issue, IgesIssue::WorkLimit);
     assert_eq!(m.report.losses[0].root, instance);
+}
+
+#[test]
+fn touching_parts_have_separate_interiors() {
+    let mut f = Fixture::default();
+    let mut groups = Vec::new();
+    for x in [0, 10] {
+        let faces = f.placed_cube(10, x, 0, 0, 6);
+        groups.push(f.add(format!("402,6,{}", list(&faces))));
+    }
+    let rotation = f.add("124,.8,-.6,0,0,.6,.8,0,0,0,0,1,0".into());
+    let pair = f.add(format!("402,2,{}", list(&groups)));
+    f.0[pair / 2].1 = rotation;
+    for (text, expected) in [
+        (f.text(), [1000., 1000.]),
+        (
+            include_str!("files/iges/boss.trim.igs").to_owned(),
+            [2000., 392.699082],
+        ),
+        (
+            include_str!("files/iges/pin.trim.igs").to_owned(),
+            [1858.628331, 141.371669],
+        ),
+    ] {
+        let m = read_iges(text.as_bytes()).unwrap();
+        assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+        assert_eq!(m.bodies.len(), 2);
+        for (b, volume) in m.bodies.iter().zip(expected) {
+            assert!((b.solid.volume() / volume - 1.).abs() < 0.004);
+            check_cut(&b.solid);
+        }
+    }
+}
+
+#[test]
+fn bounded_face_can_list_the_hole_before_the_outer_loop() {
+    let mut f = Fixture::default();
+    let faces = f.cube(true, 6);
+    let ring = [".25,.25", ".75,.25", ".75,.75", ".25,.75"];
+    fn boundary(f: &mut Fixture, plane: usize, points: [String; 4]) -> usize {
+        let edges =
+            [0, 1, 2, 3].map(|i| f.add(format!("110,{},{}", points[i], points[(i + 1) % 4])));
+        let wire = f.add(format!("102,4,{}", list(&edges)));
+        f.add(format!("141,0,1,{plane},1,{wire},1,0"))
+    }
+    let bottom = boundary(&mut f, 5, ring.map(|p| format!("{p},0")));
+    let top = boundary(&mut f, 25, [3, 2, 1, 0].map(|i| format!("{},1", ring[i])));
+    f.0[faces[0] / 2].0 = format!("143,0,5,2,{bottom},17");
+    f.0[faces[1] / 2].0 = format!("143,0,25,2,{top},37");
+    for (i, plane) in ["0,4,0,1", "-4,0,0,-3", "0,-4,0,-3", "4,0,0,1"]
+        .iter()
+        .enumerate()
+    {
+        let basis = f.add(format!("108,{plane}"));
+        let (a, b) = (ring[i], ring[(i + 1) % 4]);
+        let points = [
+            format!("{b},0"),
+            format!("{a},0"),
+            format!("{a},1"),
+            format!("{b},1"),
+        ];
+        let loop_id = boundary(&mut f, basis, points);
+        f.add(format!("143,0,{basis},1,{loop_id}"));
+    }
+    let m = read_iges(f.text().as_bytes()).unwrap();
+    assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+    assert_eq!(m.bodies.len(), 1);
+    assert_eq!(m.bodies[0].solid.volume(), 0.75);
+    assert!(!m.bodies[0].solid.contains(v3(0.5, 0.5, 0.5)));
+}
+
+#[test]
+fn unresolved_sides_share_one_budget_across_instances() {
+    let source = include_str!("files/iges/hollowsphere.trim.igs");
+    let copies = append_entities(
+        source,
+        &[
+            "308,0,4Hpart,1,1",
+            "408,131",
+            "408,131,30",
+            "408,131,60",
+            "408,131,90",
+            "408,131,120",
+            "408,131,150",
+            "408,131,180",
+            "408,131,210",
+        ],
+    );
+    let m = read_iges(copies.as_bytes()).unwrap();
+    assert_eq!(m.bodies.len(), 3);
+    for b in &m.bodies {
+        assert_eq!(b.solid.shell_count(), 2);
+        assert!((b.solid.volume() - 1614.9).abs() < 1.);
+    }
+    assert_eq!(m.report.losses.len(), 1);
+    assert_eq!(m.report.losses[0].root, 139);
+    assert_eq!(m.report.losses[0].issue, IgesIssue::WorkLimit);
+}
+
+#[test]
+fn rotated_fillets_have_determined_sides_for_every_instance() {
+    use std::time::{Duration, Instant};
+    let source = include_str!("files/iges/fillet90.trim.igs");
+    let copies = append_entities(
+        source,
+        &["308,0,4Hpart,1,1", "408,819", "408,819,30", "408,819,60"],
+    );
+    for (text, count) in [(source, 1), (copies.as_str(), 3)] {
+        let start = Instant::now();
+        let m = read_iges(text.as_bytes()).unwrap();
+        let elapsed = start.elapsed();
+        assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+        assert_eq!(m.bodies.len(), count);
+        for (i, b) in m.bodies.iter().enumerate() {
+            assert_eq!(b.placement.origin.x, i as f64 * 30.);
+            assert!((b.solid.volume() - 935.587).abs() < 1.);
+            assert!(b.boundary.faces.iter().all(|f| !f.is_open_side));
+        }
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "{count} parts took {elapsed:?}"
+        );
+    }
+}
+
+#[test]
+fn selection_membership_does_not_make_another_occurrence() {
+    let mut text = append_entities(REVOLUTION, &["402,2,0,1", "402,1,1"]);
+    for (id, name) in [(59, "LAYER"), (61, "SELECT")] {
+        directory(&mut text, id + 1, 32, "7");
+        directory(&mut text, id + 1, 56, name);
+    }
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+    assert_eq!(m.bodies.len(), 1);
+    assert_eq!(m.bodies[0].groups, [59, 61]);
+    assert!((m.bodies[0].solid.volume() - 1330.).abs() < 3.);
+    assert_eq!(m.report.group_names[&61], "SELECT");
+    for subset_first in [true, false] {
+        let mut f = Fixture::default();
+        let faces = f.cube(false, 6);
+        let mut rows = [
+            format!("402,6,{}", list(&faces)),
+            format!("402,1,{}", faces[4]),
+        ];
+        if subset_first {
+            rows.reverse()
+        }
+        let groups = rows.map(|row| f.add(row));
+        let mut text = f.text();
+        for id in groups {
+            directory(&mut text, id + 1, 32, "7");
+        }
+        let m = read_iges(text.as_bytes()).unwrap();
+        assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+        assert_eq!(m.bodies.len(), 1);
+        assert_eq!(m.bodies[0].solid.volume(), 1.);
+        assert_eq!(m.bodies[0].groups.len(), 2);
+        assert!(groups.iter().all(|id| m.bodies[0].groups.contains(id)));
+    }
+}
+
+#[test]
+fn separate_placements_can_use_the_same_group_members() {
+    let mut text = append_entities(
+        REVOLUTION,
+        &[
+            "402,1,1",
+            "402,1,1",
+            "308,0,4Hleft,1,59",
+            "308,0,5Hright,1,61",
+            "408,63",
+            "408,65,30",
+        ],
+    );
+    for id in [59, 61] {
+        directory(&mut text, id + 1, 32, "7");
+    }
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+    assert_eq!(m.bodies.len(), 2);
+    for (b, (group, x)) in m.bodies.iter().zip([(59, 0.), (61, 30.)]) {
+        assert_eq!(b.groups, [group]);
+        assert_eq!(b.placement.origin, v3(x, 0., 0.));
+    }
+}
+
+#[test]
+fn bare_surfaces_cannot_leave_a_filled_box() {
+    let mut f = Fixture::default();
+    f.placed_cube(10, 0, 0, 0, 6);
+    let p = [
+        "3,3,3", "7,3,3", "3,7,3", "7,7,3", "3,3,7", "7,3,7", "3,7,7", "7,7,7",
+    ];
+    for face in [
+        [0, 1, 2, 3],
+        [4, 5, 6, 7],
+        [0, 1, 4, 5],
+        [2, 3, 6, 7],
+        [0, 2, 4, 6],
+        [1, 3, 5, 7],
+    ] {
+        let controls = face.map(|i| p[i]).join(",");
+        f.add(format!(
+            "128,1,1,1,1,0,0,1,0,0,0,0,1,1,0,0,1,1,1,1,1,1,{controls},0,1,0,1"
+        ));
+    }
+    let m = read_iges(f.text().as_bytes()).unwrap();
+    assert!(m.bodies.is_empty());
+    assert_eq!(
+        m.report
+            .losses
+            .iter()
+            .filter(|l| l.kind == 128 && l.issue == IgesIssue::Shell)
+            .count(),
+        6
+    );
+    assert!(
+        m.report
+            .losses
+            .iter()
+            .any(|l| l.kind == 144 && l.issue == IgesIssue::Shell)
+    );
+}
+
+#[test]
+fn abbreviated_instances_keep_their_own_names() {
+    let mut text = append_entities(
+        REVOLUTION,
+        &[
+            "308,0,4Hpart,1,1",
+            "408,59",
+            "408,59",
+            "124,1,,,100,,1,,,,,1",
+        ],
+    );
+    directory(&mut text, 2, 56, "BODY");
+    directory(&mut text, 62, 56, "LEFT");
+    directory(&mut text, 64, 56, "RIGHT");
+    directory(&mut text, 63, 48, "65");
+    text = text.replacen("408,59;         ", "408,59; comment ", 1);
+    assert!(text.contains("; comment"));
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+    assert_eq!(m.bodies.len(), 2);
+    for (b, (name, x)) in m.bodies.iter().zip([("LEFT", 0.), ("RIGHT", 100.)]) {
+        assert_eq!(b.name, name);
+        assert_eq!(b.placement.origin, v3(x, 0., 0.));
+    }
 }

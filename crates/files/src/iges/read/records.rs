@@ -29,6 +29,12 @@ impl Entry {
     pub fn is_occurrence(&self) -> bool {
         matches!(self.kind, 143 | 144 | 184 | 186 | 408 | 430) || self.is_group()
     }
+    pub fn is_surface(&self) -> bool {
+        matches!(
+            self.kind,
+            108 | 114 | 118 | 120 | 122 | 128 | 140 | 190 | 192 | 194 | 196 | 198
+        )
+    }
     pub fn field(&self, i: usize) -> Result<&str> {
         self.data
             .get(i)
@@ -95,12 +101,9 @@ fn fields(mut s: &str, sep: char, end: char, left: &mut usize) -> Result<Vec<Str
             out.push(s[..i].trim().to_owned());
             s = &s[i..];
         }
-        if let Some(rest) = s.strip_prefix(end) {
-            return if rest.trim().is_empty() {
-                Ok(out)
-            } else {
-                Err(SYNTAX)
-            };
+        // text after the record delimiter is a comment
+        if s.starts_with(end) {
+            return Ok(out);
         }
         s = s.strip_prefix(sep).ok_or(SYNTAX)?;
     }
@@ -125,28 +128,22 @@ fn global(s: &str, left: &mut usize) -> Result<(char, char, IgesReadReport)> {
         return Err(SYNTAX);
     }
     let unit_name = g[14].to_ascii_uppercase();
-    let unit_mm = match if g[13].is_empty() {
+    let flag = if g[13].is_empty() {
         1
     } else {
         integer(&g[13])?
-    } {
-        1 => 25.4,
-        2 => 1.,
-        4 => 304.8,
-        5 => 1609344.,
-        6 => 1000.,
-        7 => 1e6,
-        8 => 0.0254,
-        9 => 0.001,
-        10 => 10.,
-        11 => 0.0000254,
-        3 => match unit_name.as_str() {
-            "MM" => 1.,
-            "IN" | "INCH" => 25.4,
-            "CM" => 10.,
-            "M" => 1000.,
-            _ => return Err(IgesReadError::Units),
-        },
+    };
+    let unit_mm = match (flag, unit_name.trim()) {
+        (1, _) | (3, "IN" | "INCH") => 25.4,
+        (2, _) | (3, "MM") => 1.,
+        (4, _) | (3, "FT") => 304.8,
+        (5, _) | (3, "MI") => 1609344.,
+        (6, _) | (3, "M") => 1000.,
+        (7, _) | (3, "KM") => 1e6,
+        (8, _) | (3, "MIL") => 0.0254,
+        (9, _) | (3, "UM") => 0.001,
+        (10, _) | (3, "CM") => 10.,
+        (11, _) | (3, "UIN") => 0.0000254,
         _ => return Err(IgesReadError::Units),
     };
     let scale = if g[12].is_empty() { 1. } else { real(&g[12])? };
@@ -290,9 +287,18 @@ impl File {
                 s.push_str(&line[..64]);
             }
             claimed += rows;
-            let data = fields(&s, sep, end, &mut left)?;
+            let mut data = fields(&s, sep, end, &mut left)?;
             if integer(&data[0])? != kind {
                 return Err(SYNTAX);
+            }
+            // omitted trailing numeric fields have the same defaults as empty fields
+            let required = match kind {
+                124 => 13,
+                408 => 6,
+                _ => 0,
+            };
+            if data.len() < required {
+                data.resize_with(required, String::new);
             }
             location.set((directory + id + 1, Some(id)));
             let mut label = b[56..64].trim().to_owned();

@@ -157,7 +157,7 @@ FerusCAD checks bed contact, first-layer stability, overhangs, thin walls, narro
 You can import STL, OBJ, 3MF, GLB, DXF, and SVG files. FerusCAD exports checked 3MF, STL, OBJ, STEP, FreeCAD, and GLB files. It also writes true-scale DXF and SVG drawings for laser cutters and routers.
 
 - [STEP export](docs/step.md) preserves the corners of edge-to-edge ruled lofts and uses spline surfaces for round spring wire and involute worm flanks.
-- [IGES export](docs/iges.md) in the Rust library `feruscad_files` writes closed solids with face colors, part names and placed copies.
+- [IGES import and export](docs/iges.md) in the Rust library `feruscad_files` reads and writes closed solids with face colors, part names and placed copies. The reader can also join trimmed surfaces into solids.
 - [FreeCAD export](docs/freecad.md) writes constrained sketches and the features built on them so you can edit dimensions in FreeCAD.
 - [GLB export](docs/files.md#a-glb-file-for-a-page-or-a-phone) rounds coordinates to 32 bits, then checks that each part is still closed and within range.
 - [Drawing export](docs/command.md#flat-drawings-for-a-laser-cutter) preserves round holes and corners as true circles and arcs. It reports how many curves it represents with short line segments.

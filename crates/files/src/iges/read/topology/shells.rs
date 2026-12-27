@@ -1,5 +1,6 @@
 //! Closed trimmed shells and their containment within an occurrence
 use super::*;
+use feruscad_kernel::ShapeErrorKind;
 
 const SEW: f64 = 1e-5;
 
@@ -98,13 +99,13 @@ impl Drawing {
         Ok(())
     }
 
-    // a projected outer loop tells the side when the patch faces one way
-    // throughout. Rings and seams can wrap around the back of the surface
+    // integrate the oriented boundary as a whole. Holes subtract from the
+    // enclosing area regardless of record order, and paired seams cancel
     pub(super) fn orient(&mut self, file: &File, id: usize) -> Result<()> {
         let body = &mut self.body;
         for f in body.faces.iter_mut() {
-            let mut points = Vec::new();
-            for u in &f.outlines[0] {
+            let mut segments = Vec::new();
+            for u in f.outlines.iter().flatten() {
                 let mut p = body.edges[u.edge]
                     .places(&body.corners, Tolerance::STANDARD)
                     .map_err(|_| shell(id))?;
@@ -112,9 +113,9 @@ impl Drawing {
                 if !u.forward {
                     p.reverse()
                 }
-                points.extend(p);
+                segments.extend(p.windows(2).map(|w| [w[0], w[1]]));
             }
-            let Some(&o) = points.first() else {
+            let Some(&[o, _]) = segments.first() else {
                 return Err(shell(id));
             };
             // on a full cylinder the projected area cancels. In unrolled
@@ -125,8 +126,8 @@ impl Drawing {
                     let v = p - axis.through;
                     v - z * v.dot(z)
                 };
-                let area = points
-                    .windows(2)
+                let area = segments
+                    .iter()
                     .map(|w| {
                         let (a, b) = (side(w[0]), side(w[1]));
                         let turn = feruscad_kernel::trig::atan2(a.cross(b).dot(z), a.dot(b));
@@ -139,8 +140,8 @@ impl Drawing {
                     continue;
                 }
             }
-            let area = points
-                .windows(2)
+            let area = segments
+                .iter()
                 .fold(ORIGIN, |a, p| a + (p[0] - o).cross(p[1] - o));
             if area.len() < 1e-12 {
                 continue;
@@ -150,7 +151,9 @@ impl Drawing {
                 _ => None,
             };
             let mut sign = None;
-            for &p in points.iter().step_by(points.len().div_ceil(32)) {
+            for &[a, b] in segments.iter().step_by(segments.len().div_ceil(32)) {
+                // a pole at a spline corner has no unique parameter normal
+                let p = (a + b) * 0.5;
                 let way = match &f.surface {
                     TrimmedSurface::Spline { .. } => {
                         query.as_ref().and_then(|q| q.gap(p)).map(|g| g.way)
@@ -265,29 +268,29 @@ impl Shells {
                     continue;
                 }
                 file.spend(one.solid.triangle_count() + two.solid.triangle_count())?;
-                if one
+                let nearest = one
                     .solid
-                    .gap_to(&two.solid)
-                    .map_err(|_| IgesReadError::WorkLimit)?
-                    .is_some()
-                {
-                    continue;
+                    .closest_points(&two.solid)
+                    .map_err(|_| IgesReadError::WorkLimit)?;
+                if nearest.distance <= SEW {
+                    // meeting boundaries can enclose disjoint interiors. Only
+                    // an empty intersection establishes contact without overlap
+                    match one.solid.intersect(&two.solid) {
+                        Err(err) if err.kind == ShapeErrorKind::Nothing => continue,
+                        Err(err) if err.is_over_budget() => return Err(IgesReadError::WorkLimit),
+                        _ => return Err(shell(one.entity)),
+                    }
                 }
-                let (outer, inner) = if a.holds(b) {
+                // with separated connected shells a single point settles containment
+                let (outer, inner) = if a.holds(b) && one.solid.contains(nearest.second) {
                     (i, j)
-                } else if b.holds(a) {
+                } else if b.holds(a) && two.solid.contains(nearest.first) {
                     (j, i)
                 } else {
-                    return Err(shell(one.entity));
+                    continue;
                 };
-                let inside = &self.bodies[inner];
-                let p = inside
-                    .solid
-                    .places()
-                    .next()
-                    .ok_or_else(|| shell(inside.entity))?[0];
-                if !self.bodies[outer].solid.contains(p) || parent[inner].replace(outer).is_some() {
-                    return Err(shell(inside.entity));
+                if parent[inner].replace(outer).is_some() {
+                    return Err(shell(self.bodies[inner].entity));
                 }
             }
         }
