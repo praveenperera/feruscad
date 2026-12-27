@@ -150,6 +150,32 @@ impl Sample {
         self.add(format!("MANIFOLD_SOLID_BREP('{name}',{shell})"))
     }
 
+    /// A body whose only face closes in itself, as a ball does
+    pub fn closed_by(&mut self, name: &str, surface: &str) -> Link {
+        let surface = self.add(surface);
+        let corner = self.corner(0.0, 0.0, 0.0);
+        let ring = self.add(format!("VERTEX_LOOP('',{corner})"));
+        let bound = self.add(format!("FACE_BOUND('',{ring},.T.)"));
+        let face = self.add(format!("ADVANCED_FACE('',({bound}),{surface},.T.)"));
+        let shell = self.add(format!("CLOSED_SHELL('',({face}))"));
+        self.add(format!("MANIFOLD_SOLID_BREP('{name}',{shell})"))
+    }
+
+    /// What lies above z = 0 of a surface around the z axis that is so wide there
+    pub fn dome(&mut self, name: &str, surface: &str, radius: f64) -> Link {
+        let surface = self.add(surface);
+        let corner = self.corner(radius, 0.0, 0.0);
+        let floor = self.frame([0.0; 3]);
+        let circle = self.add(format!("CIRCLE('',{floor},{radius:?}E0)"));
+        let rim = self.add(format!("EDGE_CURVE('',{corner},{corner},{circle},.T.)"));
+        let down = self.turned_frame([0.0; 3], "0.,0.,-1.", "1.,0.,0.");
+        let plane = self.add(format!("PLANE('',{down})"));
+        let (back, along) = (self.along(rim, false), self.along(rim, true));
+        let faces = [self.face(plane, &[back]), self.face(surface, &[along])];
+        let shell = self.add(format!("CLOSED_SHELL('',({}))", row(&faces)));
+        self.add(format!("MANIFOLD_SOLID_BREP('{name}',{shell})"))
+    }
+
     pub fn context(&mut self) -> Link {
         self.context_in(MILLI)
     }

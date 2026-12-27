@@ -70,7 +70,7 @@ every place, and fails when one of them cannot be read.
 - AP203, AP214 and AP242 in any unit. All lengths come out in millimeters. A body whose unit is not in the file is a fault
 - Assemblies, with every copy at its place. A name that is there twice gets a number
 - Flat, cylindrical, conical, spherical, ring-shaped and spline faces, and those that a circle, an ellipse or a spline leaves behind
-  when it is turned or pulled
+  when it is turned or pulled. A ring whose tube reaches past its axis is there too, as a dome or a spindle
 - Many programs write plain faces as splines. Such a face is told as the plane, cylinder, cone, ball or ring that it is, if it
   follows it within 0.0002 mm
 - `free-form faces without a radius to name` are all others, such as the soft shell of a housing. Leave room for the box around them

@@ -340,7 +340,16 @@ impl Lines {
             } => {
                 let axes = around(axis);
                 let (ring, tube) = (size(ring_radius), size(tube_radius));
-                let id = line!(self, "TOROIDAL_SURFACE('',{axes},{ring},{tube})");
+                // the format has a record of its own for a ring that goes through its axis, with a word
+                // for the outside of it. The round of a rim that is narrower than the round is one
+                let id = if ring_radius < tube_radius {
+                    line!(
+                        self,
+                        "DEGENERATE_TOROIDAL_SURFACE('',{axes},{ring},{tube},.T.)"
+                    )
+                } else {
+                    line!(self, "TOROIDAL_SURFACE('',{axes},{ring},{tube})")
+                };
                 (id, hollow)
             }
             Surface::Flat { .. }

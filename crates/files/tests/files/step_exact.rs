@@ -8,9 +8,9 @@ use feruscad_files::{
 };
 use feruscad_kernel::trig::{acos, atan2, sin_cos_degrees};
 use feruscad_kernel::{
-    Affine, BoxPosition, Budget, Color, Direction, FaceNumber, Id, Limit, Loop, ORIGIN, Painted,
-    Placement, Profile, RingOptions, RoundOptions, Solid, Surface, Table, Tolerance, Triangle, V3,
-    block, cone, cylinder, extrude, sphere, torus, v2, v3,
+    Affine, BoxPosition, Budget, ChosenEdges, Color, Direction, Edge, FaceNumber, Id, Limit, Loop,
+    ORIGIN, Painted, Placement, Profile, RingOptions, RoundOptions, Solid, Surface, Table,
+    Tolerance, Triangle, V3, block, cone, cylinder, extrude, sphere, torus, v2, v3,
 };
 
 use super::support::{assert_near, plate, rod, stood};
@@ -437,6 +437,48 @@ fn balls_and_rings_are_whole_or_cut() {
     let tip = funnel(5.0, 0.0, 10.0, ORIGIN);
     let slope = format!("outer cone {:.6}", atan2(0.5, 1.0).to_degrees());
     check(&tip, &[&slope], 2, 250.0 * PI / 3.0);
+}
+
+/// The rim around the top of a rod
+fn top_rim(s: &Solid, height: f64) -> ChosenEdges {
+    let topology = s.topology().unwrap();
+    let is_top = |own: &&Edge| own.points().iter().all(|p| (p.z - height).abs() < 1e-9);
+    topology.edges().iter().find(is_top).unwrap().chosen()
+}
+
+#[test]
+fn a_round_that_is_wider_than_its_rim_goes_out_and_back() {
+    // the round of 3 mm runs on a circle of 2 mm, so its ring goes through its own axis
+    let made = rod(5.0, 10.0, ORIGIN);
+    let made = made
+        .fillet(&top_rim(&made, 10.0), 3.0, Tolerance::STANDARD)
+        .unwrap();
+    let corner = 9.0 * (1.0 - PI / 4.0);
+    let away = 3.0 * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+    let volume = 250.0 * PI - 2.0 * PI * (5.0 - away) * corner;
+    let wanted = ["outer cylinder 5.000000", "outer ring 2.000000 3.000000"];
+    let file = check(&made, &wanted, 4, volume);
+    let records = file.text().matches("=DEGENERATE_TOROIDAL_SURFACE(").count();
+    assert_eq!(records, 1);
+    assert!(!file.text().contains("=TOROIDAL_SURFACE("));
+
+    // the solid of the file takes a hole through its flat top, and goes out again
+    let back = read(&file);
+    let drilled = back.cut(&rod(1.0, 20.0, v3(0.0, 0.0, -5.0))).unwrap();
+    let file = check(
+        &drilled,
+        &[
+            "inner cylinder 1.000000",
+            "outer cylinder 5.000000",
+            "outer ring 2.000000 3.000000",
+        ],
+        5,
+        volume - 10.0 * PI,
+    );
+    assert_eq!(
+        file.text().matches("=DEGENERATE_TOROIDAL_SURFACE(").count(),
+        1
+    );
 }
 
 #[test]

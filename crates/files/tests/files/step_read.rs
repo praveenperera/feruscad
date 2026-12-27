@@ -188,6 +188,69 @@ fn an_edge_far_from_its_face_is_told_with_the_gap() {
     }
 }
 
+/// The volume of what turns around z, from its outer and its inner radius at each height
+fn turned_volume(high: f64, radii: impl Fn(f64) -> [f64; 2]) -> f64 {
+    let count = 200_000;
+    let step = 2.0 * high / f64::from(count);
+    let slices = (0..count).map(|i| {
+        let [out, within] = radii(-high + step * (f64::from(i) + 0.5));
+        PI * (out * out - within * within) * step
+    });
+    slices.sum()
+}
+
+#[test]
+fn a_ring_through_its_own_axis_is_read_on_either_side() {
+    // a circle of 3 mm around a point 2 mm beside the axis, which it crosses 5^0.5 mm above and
+    // below that point
+    let reach = |z: f64| (9.0 - z * z).max(0.0).sqrt();
+    let apple = |z: f64| [2.0 + reach(z), (2.0 - reach(z)).max(0.0)];
+    let whole = turned_volume(3.0, apple);
+    let spindle = turned_volume(5f64.sqrt(), |z| [reach(z) - 2.0, 0.0]);
+    let surface = |s: &mut Sample, word: &str| {
+        let at = s.frame([0.0; 3]);
+        format!("DEGENERATE_TOROIDAL_SURFACE('',{at},2.,3.,.{word}.)")
+    };
+    for (word, volume, wide, high) in [
+        ("T", whole, 10.0, 6.0),
+        ("F", spindle, 2.0, 2.0 * 5f64.sqrt()),
+    ] {
+        let mut s = Sample::default();
+        let own = surface(&mut s, word);
+        let b = s.closed_by("whole", &own);
+        let c = s.context();
+        s.part("Whole", &[b], c);
+        let m = s.read();
+        let solid = only(&m);
+        let size = solid.bounds().size();
+        assert!(is_close(size.x, wide, 0.01), "{word}: {size:?}");
+        assert!(is_close(size.z, high, 0.01), "{word}: {size:?}");
+        let found = solid.volume();
+        assert!(is_close(found, volume, 2e-3 * volume), "{word}: {found}");
+    }
+
+    // the upper half has the point on the axis in its only face that is not flat
+    let mut s = Sample::default();
+    let own = surface(&mut s, "T");
+    let b = s.dome("half", &own, 5.0);
+    let c = s.context();
+    s.part("Half", &[b], c);
+    let m = s.read();
+    let found = only(&m).volume();
+    assert!(is_close(found, whole / 2.0, 1e-3 * whole), "{found}");
+
+    // the format has a record of its own for a ring around its axis
+    let mut s = Sample::default();
+    let at = s.frame([0.0; 3]);
+    let b = s.closed_by(
+        "ring",
+        &format!("DEGENERATE_TOROIDAL_SURFACE('',{at},3.,2.,.T.)"),
+    );
+    let c = s.context();
+    s.part("Ring", &[b], c);
+    assert_eq!(damage_of(&s.read(), "Ring"), BadNumber);
+}
+
 #[test]
 fn surfaces_without_a_body_are_told() {
     let mut s = Sample::default();

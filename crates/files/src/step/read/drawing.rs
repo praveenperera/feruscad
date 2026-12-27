@@ -4,11 +4,13 @@ use std::collections::{HashMap, HashSet};
 
 use feruscad_kernel::ShapeErrorKind::TooFine;
 use feruscad_kernel::{
-    Bounds, CornerNumber, EdgeCurve, EdgeNumber, EdgeUse, Tolerance, TrimmedBody, TrimmedEdge, V3,
+    Bounds as Room, CornerNumber, EdgeCurve, EdgeNumber, EdgeUse, Tolerance, TrimmedBody,
+    TrimmedEdge, V3,
 };
 
 use super::book::{Book, FACES, Id, Record};
 use super::fault::StepFault;
+use super::surfaces::Bounds;
 use super::tree::plain_word;
 use super::units::Units;
 use crate::error::{
@@ -44,7 +46,7 @@ impl From<ImportError> for Unread {
 pub(super) struct Drawing<'b> {
     pub(super) book: &'b Book<'b>,
     pub(super) units: Units,
-    body: TrimmedBody,
+    pub(super) body: TrimmedBody,
     corner_of: HashMap<Id, CornerNumber>,
     edge_of: HashMap<Id, EdgeNumber>,
     /// The edges of faces that only name their corners
@@ -63,7 +65,7 @@ pub(super) struct Drawn {
     pub(super) body: TrimmedBody,
     pub(super) fault: Option<StepFault>,
     /// The box around its edges, unless some of them are not there
-    pub(super) span: Option<Bounds>,
+    pub(super) span: Option<Room>,
 }
 
 impl<'b> Drawing<'b> {
@@ -148,7 +150,12 @@ impl<'b> Drawing<'b> {
         self.book.count_face(id)?;
         let outward = r.is_true(3)? != flip;
         let (surface, bounds) = (r.id(2)?, r.ids(1)?);
-        let mut face = match self.surface(surface, outward, &bounds) {
+        let around = Bounds {
+            ids: &bounds,
+            // a flag that turns the face around does so with the surface too
+            is_mirrored: outward == flip,
+        };
+        let mut face = match self.surface(surface, outward, around) {
             Ok(face) => face,
             Err(Unread::Damaged(e)) => return Err(e),
             Err(Unread::Strange(kind)) => {
@@ -230,7 +237,7 @@ impl<'b> Drawing<'b> {
     }
 
     /// The edges around a face or around a hole in it
-    fn outline(&mut self, bound: Id) -> Result<Vec<EdgeUse>, ImportError> {
+    pub(super) fn outline(&mut self, bound: Id) -> Result<Vec<EdgeUse>, ImportError> {
         let r = self.book.record(self.book.record(bound)?.id(1)?)?;
         match r.word() {
             // the tip of a cone or a point of a ball, which goes around nothing
