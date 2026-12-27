@@ -7,8 +7,10 @@
 //! program that opens the file does, and only one with the size of the solid counts
 
 mod apart;
+mod bands;
 mod crossing;
 mod curves;
+mod meridian;
 mod net;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -21,6 +23,7 @@ use feruscad_kernel::{
 };
 
 use self::curves::gap_from;
+pub(super) use self::meridian::SphereTrim;
 use self::net::{Net, NetId, NetUse, Sheet, SheetSurface, Traced};
 use super::flat::groups::{Group, Groups, Join, Patch};
 use super::flat::mesh::{FlatMesh, rounded};
@@ -65,6 +68,7 @@ const MOST_ATTEMPTS: usize = 40;
 /// A body with exact round faces between shared edges
 pub(super) struct ExactBody {
     pub(super) body: TrimmedBody,
+    pub(super) spheres: HashMap<FaceNumber, SphereTrim>,
     /// The color of each face
     pub(super) colors: Table<FaceNumber, Option<Color>>,
     /// The faces around the outside, and then those around each hollow
@@ -640,7 +644,7 @@ impl Patches {
         if !bad.is_empty() {
             return Attempt::Again(bad);
         }
-        let body = trimmed(&moved, &net, &faces);
+        let mut body = trimmed(&moved, &net, &faces);
         // only an arc can go past the facets that it stands for
         let met = apart::meeting(&body)
             .into_iter()
@@ -651,15 +655,45 @@ impl Patches {
         if !round.is_empty() {
             return Attempt::Again(round);
         }
-        let off = match proven(solid, &body, self.shrunk(mesh)) {
-            Ok(off) => off,
-            Err(place) => {
-                let near = place.and_then(|p| blamed(&moved, groups, &sheets, p));
-                return near.map_or(Attempt::Failed, |(_, near)| Attempt::Again(near));
-            }
-        };
-        let Ok(shells) = moved.grouped_shells(groups) else {
+        let Ok(grouped) = moved.grouped_shells(groups) else {
             return Attempt::Failed;
+        };
+        let shrunk = self.shrunk(mesh);
+        let mut divide = true;
+        let (colors, spheres, shells, off) = loop {
+            // a section changes the face count, but keeps the shell, color and original patch
+            let mut colors: Table<FaceNumber, _> = groups.all().map(|g| groups.color(g)).collect();
+            let mut spheres = HashMap::new();
+            let mut fixed = HashSet::new();
+            let mut shells = Vec::with_capacity(grouped.len());
+            for shell in &grouped {
+                let mut members = Vec::with_capacity(shell.len());
+                for g in shell {
+                    let f = FaceNumber::new(g.row());
+                    if let Some(trim) = SphereTrim::fit(&mut body, f, &mut fixed) {
+                        spheres.insert(f, trim);
+                    }
+                    members.push(f);
+                    if divide {
+                        let pieces = bands::divide(&mut body, f);
+                        colors.extend(std::iter::repeat_n(colors[f], pieces.len()));
+                        members.extend(pieces);
+                    }
+                }
+                shells.push(members);
+            }
+            match proven(solid, &body, shrunk) {
+                Ok(off) => break (colors, spheres, shells, off),
+                // a failed optional section says nothing about the original round faces
+                Err(_) if body.faces.len() > groups.len() => {
+                    body = trimmed(&moved, &net, &faces);
+                    divide = false;
+                }
+                Err(place) => {
+                    let near = place.and_then(|p| blamed(&moved, groups, &sheets, p));
+                    return near.map_or(Attempt::Failed, |(_, near)| Attempt::Again(near));
+                }
+            }
         };
         let mut kept_patches: BTreeSet<Patch> = BTreeSet::new();
         let mut outcomes = Vec::with_capacity(self.count());
@@ -688,12 +722,10 @@ impl Patches {
         ));
         outcomes.extend(self.pre_faceted.iter().copied());
         Attempt::Done(ExactBody {
+            spheres,
             body,
-            colors: groups.all().map(|g| groups.color(g)).collect(),
-            shells: shells
-                .into_iter()
-                .map(|all| all.into_iter().map(|g| FaceNumber::new(g.row())).collect())
-                .collect(),
+            colors,
+            shells,
             curved: CurvedFaces {
                 exact,
                 facets: dropped + self.pre_faceted.len(),

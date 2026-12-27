@@ -132,6 +132,17 @@ diameter all the way through in STEP. The print can have a wider bore in the fir
 - **Cylinders, cones, balls and rings are exact**, with the radius of the model. A CAD program reads the diameter of a hole, finds its
   axis and can change it. Their edges are lines, circles, ellipses and hyperbolas, and a spline within 0.0000001 mm of both faces
   where two round ones cross
+- A hemisphere or a spherical zone uses the axis of its circular rims. When two openings have room around
+  opposite poles, a seam joins the rims. The file gives both sides of the seam in surface coordinates.
+  On a sharp bend between two narrow openings, up to 45 degrees from axis to rim, both lie along the
+  equator and the seam runs behind them. This lets a CAD program repair the bead chain without separating
+  the beads. When one of them is wider, such as the flat side of a dome with a hole beside its axis, one
+  pole is on the axis of the wide opening. The seam then runs from the other pole to the wide rim, behind
+  the small opening
+- A thread root, crest or conical lead-in can wind around the axis more than once. The file divides the face
+  into shorter pieces so a cut or a join can follow each turn separately. A section must stay inside the face
+  and clear any slots. If the divided solid fails its checks, the exporter checks the original faces again.
+  The pitch, diameters and flank surfaces stay the same
 - **Smooth B-spline surfaces are exported as open `B_SPLINE_SURFACE_WITH_KNOTS`** (or rational NURBS for circular spring wire coils)
   on compression springs, helical threads, worm screws, spur/internal/helical gear flanks, and smooth lofts (`LoftCourse::Smooth`).
   A smooth loft through three or more sections without tips has cubic walls with C2 continuity along the loft.

@@ -128,6 +128,23 @@ fn lying(radius: f64, length: f64, at: V3) -> Solid {
 }
 
 #[test]
+fn a_single_part_declares_its_application_protocol() {
+    let file = written(&plate(7.0, 6.0, 5.0).painted());
+    let text = file.text();
+    assert_eq!(text.matches("=PRODUCT(").count(), 1);
+    let context = text
+        .lines()
+        .find_map(|line| line.split_once("=APPLICATION_CONTEXT("))
+        .unwrap()
+        .0;
+    let protocol = format!(
+        "=APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,{context});"
+    );
+    assert_eq!(text.matches("=APPLICATION_PROTOCOL_DEFINITION(").count(), 1);
+    assert!(text.contains(&protocol));
+}
+
+#[test]
 fn a_rod_is_one_cylinder_with_the_radius_of_the_model() {
     let file = check(
         &rod(5.0, 20.0, ORIGIN),
@@ -202,6 +219,201 @@ fn cuts_leave_straight_lines_ellipses_and_hyperbolas() {
     assert_eq!(file.text().matches("=HYPERBOLA(").count(), 12);
     // Open CASCADE measures 2074.6323 mm³
     assert_near(read(&file).volume_props().volume, 2074.6323, 0.01);
+}
+
+#[test]
+fn bent_and_straight_links_share_a_seam_between_the_rims_of_each_bead() {
+    let radius = 2.5_f64;
+    let cord = 1.0_f64;
+    let length = 7.0;
+    let inset = (radius * radius - cord * cord).sqrt();
+    let cap = radius - inset;
+    let link =
+        PI * cord * cord * (length - 2.0 * inset) - 2.0 * PI * cap * cap * (radius - cap / 3.0);
+    let bead = 4.0 * PI * radius * radius * radius / 3.0;
+    let volume = 4.0 * bead + 3.0 * link;
+    let mut at = ORIGIN;
+    let mut chain = ball(radius, at);
+    for angle in [0.0, 0.0, 22.5] {
+        let (s, c) = sin_cos_degrees(angle);
+        let axis = Direction::new(v3(s, -c, 0.0)).unwrap();
+        let rod = cylinder(
+            cord,
+            length,
+            RoundOptions {
+                at,
+                axis,
+                ..RoundOptions::default()
+            },
+        )
+        .unwrap();
+        at = at + axis.vector() * length;
+        chain = chain.union(&rod).unwrap().union(&ball(radius, at)).unwrap();
+    }
+    for shape in [
+        &chain,
+        &chain
+            .moved(Affine::turn_y(73.0).then(Affine::turn_x(17.0)))
+            .unwrap(),
+    ] {
+        let file = written(&shape.painted());
+        assert_eq!(
+            file.curved,
+            CurvedFaces {
+                exact: 7,
+                facets: 0
+            }
+        );
+        assert_eq!(file.text().matches("=SPHERICAL_SURFACE(").count(), 4);
+        assert_eq!(file.text().matches("=SEAM_CURVE(").count(), 2);
+        assert_eq!(file.text().matches("=PCURVE(").count(), 4);
+        assert!(file.off <= 1e-7);
+        let back = read(&file);
+        assert_eq!((back.shell_count(), back.euler()), (1, chain.euler()));
+        assert_near(back.volume_props().volume, volume, volume * 0.001);
+    }
+}
+
+/// The polar axis and zero longitude, which disappear on conversion to a solid
+fn sphere_frame(file: &StepFile) -> (V3, V3) {
+    let lines: std::collections::HashMap<_, _> = file
+        .text()
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .collect();
+    let sphere = lines
+        .values()
+        .find(|l| l.starts_with("SPHERICAL_SURFACE("))
+        .unwrap();
+    let frame = lines[sphere.split(',').nth(1).unwrap()];
+    let direction = |id: &str| {
+        let xyz = lines[id]
+            .strip_prefix("DIRECTION('',(")
+            .unwrap()
+            .strip_suffix("));")
+            .unwrap();
+        let mut values = xyz.split(',').map(|n| n.parse::<f64>().unwrap());
+        v3(
+            values.next().unwrap(),
+            values.next().unwrap(),
+            values.next().unwrap(),
+        )
+    };
+    let mut fields = frame.strip_suffix(");").unwrap().split(',');
+    (
+        direction(fields.nth(2).unwrap()),
+        direction(fields.next().unwrap()),
+    )
+}
+
+#[test]
+fn sharp_bends_keep_both_openings_clear_of_the_poles_and_seam() {
+    let turn = Affine::turn_y(73.0).then(Affine::turn_x(17.0));
+    for (radius, degrees) in [
+        (1.0, 45.0),
+        (1.6, 72.0),
+        (1.0, 50.0),
+        (1.0, 60.0),
+        (1.0, 90.0),
+    ] {
+        let (s, c) = sin_cos_degrees(degrees);
+        let axes = [v3(0.0, 0.0, -1.0), v3(s, 0.0, c)];
+        let mut bead = ball(2.5, ORIGIN);
+        for axis in axes {
+            let options = RoundOptions {
+                axis: Direction::new(axis).unwrap(),
+                ..RoundOptions::default()
+            };
+            bead = bead
+                .union(&cylinder(radius, 7.0, options).unwrap())
+                .unwrap();
+        }
+        let file = written(&bead.moved(turn).unwrap().painted());
+        assert_eq!(
+            file.curved,
+            CurvedFaces {
+                exact: 3,
+                facets: 0
+            }
+        );
+        assert_eq!(file.faces, 5);
+        let (pole, seam) = sphere_frame(&file);
+        for axis in axes.map(|a| turn.vector(a)) {
+            assert!(pole.dot(axis).abs() < 1e-8);
+            assert!(seam.dot(axis) < 0.0);
+        }
+        let back = read(&file);
+        assert_eq!((back.shell_count(), back.euler()), (1, bead.euler()));
+    }
+}
+
+#[test]
+fn a_dome_with_an_opening_beside_its_axis_keeps_a_pole_on_that_axis() {
+    let turns = [
+        Affine::IDENTITY,
+        Affine::turn_y(90.0),
+        Affine::turn_y(73.0).then(Affine::turn_x(17.0)),
+    ];
+    for low in [-3.0, -2.0, -1.0, -0.5, 0.0, 1.0] {
+        let slab = stood(20.0, 20.0, 20.0, v3(-10.0, -10.0, low));
+        let dome = ball(5.0, ORIGIN).intersect(&slab).unwrap();
+        for degrees in [20.0, 45.0] {
+            let (s, c) = sin_cos_degrees(degrees);
+            let beside = v3(s, 0.0, c);
+            let options = RoundOptions {
+                at: beside * 3.0,
+                axis: Direction::new(beside).unwrap(),
+                ..RoundOptions::default()
+            };
+            let rod = cylinder(0.6, 4.0, options).unwrap();
+            let drilled = dome.cut(&rod).unwrap();
+            let handled = dome.union(&rod).unwrap();
+            for (shape, faces) in [(&drilled, 4), (&handled, 4)] {
+                for turn in turns {
+                    let shape = shape.moved(turn).unwrap();
+                    let file = written(&shape.painted());
+                    let exact = CurvedFaces {
+                        exact: 2,
+                        facets: 0,
+                    };
+                    assert_eq!((file.curved, file.faces), (exact, faces));
+                    let (pole, seam) = sphere_frame(&file);
+                    let axis = turn.vector(Direction::Z.vector());
+                    assert!((pole.dot(axis) + 1.0).abs() < 1e-8, "{low} {degrees}");
+                    assert!(seam.dot(axis).abs() < 1e-8);
+                    // straight behind the small opening
+                    assert!(seam.dot(turn.vector(beside)) < -0.3);
+                    // an exact arc leads to the free pole
+                    assert_eq!(file.text().matches("=SEAM_CURVE(").count(), 1);
+                    assert!(file.off <= 1e-7);
+                    let back = read(&file);
+                    assert_eq!((back.shell_count(), back.euler()), (1, shape.euler()));
+                    let volume = shape.volume_props().volume;
+                    assert_near(back.volume_props().volume, volume, volume * 0.01);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tilted_hemisphere_and_zone_follow_their_rim_axis() {
+    let turn = Affine::turn_y(73.0).then(Affine::turn_x(17.0));
+    for (low, height, seams, volume) in [
+        (0.0, 8.0, 0, 250.0 * PI / 3.0),
+        (1.0, 2.0, 1, 124.0 * PI / 3.0),
+    ] {
+        let slab = stood(20.0, 20.0, height, v3(-10.0, -10.0, low));
+        let shape = ball(5.0, ORIGIN)
+            .intersect(&slab)
+            .unwrap()
+            .moved(turn)
+            .unwrap();
+        let file = check(&shape, &["outer ball 5.000000"], 2 + seams, volume);
+        assert_eq!(file.text().matches("=SEAM_CURVE(").count(), seams);
+        let (pole, _) = sphere_frame(&file);
+        assert!(pole.cross(turn.vector(Direction::Z.vector())).len() < 1e-8);
+    }
 }
 
 #[test]
@@ -449,6 +661,33 @@ fn compression_spring_exports_exact_bspline_surfaces_and_roundtrips() {
 }
 
 #[test]
+fn slots_across_thread_bands_keep_the_exact_flanks() {
+    use feruscad_kernel::{ThreadOptions, ThreadSize, threaded_rod};
+
+    for (diameter, pitch, length, width, height, angle, exact) in [
+        (10.0, 5.0, 23.0, 1.0, 13.8, 0.0, 67),
+        (8.0, 1.5, 8.0, 0.6, 2.8, 37.0, 64),
+    ] {
+        let size = ThreadSize {
+            diameter,
+            pitch,
+            length,
+            clearance: 0.2,
+        };
+        let options = ThreadOptions {
+            lead_in: false,
+            ..ThreadOptions::default()
+        };
+        let slot = stood(width, 30.0, height, v3(-width / 2.0, -15.0, -0.1))
+            .moved(Affine::turn_z(angle))
+            .unwrap();
+        let slotted = threaded_rod(size, &options).unwrap().cut(&slot).unwrap();
+        let file = check_smooth_roundtrip(&slotted, 0.01);
+        assert_eq!(file.curved, CurvedFaces { exact, facets: 0 });
+    }
+}
+
+#[test]
 fn threaded_rod_hole_and_ridge_export_exact_cylinders_and_splines() {
     use feruscad_kernel::{
         Hand, RidgeOptions, ThreadOptions, ThreadSize, thread_cutter, thread_ridge, threaded_rod,
@@ -468,19 +707,67 @@ fn threaded_rod_hole_and_ridge_export_exact_cylinders_and_splines() {
 
     let bolt = threaded_rod(size, &opts).unwrap();
     let bolt_file = check_smooth_roundtrip(&bolt, 1e-2);
-    assert!(bolt_file.text().contains("=CYLINDRICAL_SURFACE("));
+    check_thread_bands(&bolt_file, 5);
     assert!(bolt_file.text().contains("=CONICAL_SURFACE("));
 
     let cutter = thread_cutter(size, &opts).unwrap();
     let nut_block = block(v3(16.0, 16.0, 8.0), BoxPosition::Center(v3(0.0, 0.0, 4.0))).unwrap();
     let nut = nut_block.cut(&cutter).unwrap();
     let nut_file = check_smooth_roundtrip(&nut, 1e-2);
-    assert!(nut_file.text().contains("=CYLINDRICAL_SURFACE("));
-    assert!(nut_file.text().contains("=CONICAL_SURFACE("));
+    check_thread_bands(&nut_file, 5);
+    // each lead-in crosses a full turn and needs two pieces with a shared section
+    assert_eq!(nut_file.text().matches("=CONICAL_SURFACE(").count(), 4);
+
+    // the only corners for a section can lie within a quarter turn of either end, depending on the hand
+    for (diameter, pitch, length) in [
+        (4.0, 0.7, 8.0),
+        (5.0, 0.8, 10.0),
+        (6.0, 1.0, 6.0),
+        (6.0, 1.0, 12.0),
+        (12.0, 1.75, 10.0),
+    ] {
+        for hand in [Hand::Left, Hand::Right] {
+            let size = ThreadSize {
+                diameter,
+                pitch,
+                length,
+                clearance: 0.2,
+            };
+            let options = ThreadOptions {
+                hand,
+                ..ThreadOptions::default()
+            };
+            let cutter = thread_cutter(size, &options).unwrap();
+            let wide = 2.0 * diameter;
+            let nut = stood(wide, wide, length, v3(-diameter, -diameter, 0.0))
+                .cut(&cutter)
+                .unwrap();
+            let file = check_smooth_roundtrip(&nut, 1e-2);
+            let cones = file.text().matches("=CONICAL_SURFACE(").count();
+            assert_eq!(cones, 4, "M{diameter} x {length} {hand:?}");
+        }
+    }
 
     let ridge = thread_ridge(5.0, 2.0, 4.0, &RidgeOptions::default()).unwrap();
     let ridge_file = check_smooth_roundtrip(&ridge, 1e-2);
-    assert!(ridge_file.text().contains("=CYLINDRICAL_SURFACE("));
+    assert!(ridge_file.text().matches("=CYLINDRICAL_SURFACE(").count() >= 2);
+}
+
+/// Each turn has a cylindrical root and crest, with short wires between the flanks
+fn check_thread_bands(file: &StepFile, turns: usize) {
+    let text = file.text();
+    assert!(text.matches("=CYLINDRICAL_SURFACE(").count() >= 2 * turns);
+    assert_eq!(text.matches("=ADVANCED_FACE(").count(), file.faces);
+    assert_eq!(
+        text.matches("=ORIENTED_EDGE(").count(),
+        2 * text.matches("=EDGE_CURVE(").count()
+    );
+    for wire in text.lines().filter(|line| line.contains("=EDGE_LOOP(")) {
+        assert!(
+            wire.matches('#').count() <= 17,
+            "long thread boundary {wire}"
+        );
+    }
 }
 
 #[test]
@@ -498,7 +785,7 @@ fn worm_screw_exports_exact_cylinders_and_involute_splines() {
     );
     let drive = worm_drive(spec).unwrap();
     let worm_file = check_smooth_roundtrip(&drive.drive.second, 1e-2);
-    assert!(worm_file.text().contains("=CYLINDRICAL_SURFACE("));
+    check_thread_bands(&worm_file, 2);
     let wheel_file = check_smooth_roundtrip(&drive.drive.first, 1e-2);
     assert!(wheel_file.text().contains("=CYLINDRICAL_SURFACE("));
 }

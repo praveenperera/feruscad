@@ -1,5 +1,7 @@
 //! The lines for a body with exact round faces
 
+use std::f64::consts::TAU;
+
 use feruscad_kernel::trig::sin_cos_degrees;
 use feruscad_kernel::{
     Axis, Color, CornerNumber, EdgeCurve, EdgeNumber, EdgeSpline, EdgeUse, FaceNumber, Surface,
@@ -7,7 +9,7 @@ use feruscad_kernel::{
 };
 
 use super::{BodyLine, CornerLines, Facing, Line, Lines, List};
-use crate::step::exact::ExactBody;
+use crate::step::exact::{ExactBody, SphereTrim};
 use crate::step::flat::{axes, decimals_for};
 use crate::step::text::{Number, PLACE_DECIMALS, Quoted, TURN_DECIMALS};
 
@@ -112,12 +114,41 @@ impl Lines {
     fn exact_face(&mut self, b: &mut ExactLines, f: FaceNumber, facing: Facing) -> Line {
         let body = b.body;
         let face = &body.body.faces[f];
+        // a seam names its surface, so write that surface before the outline
+        let trim = body.spheres.get(&f);
+        let sphere = if let TrimmedSurface::Plain(Surface::Sphere {
+            center,
+            radius,
+            hollow,
+        }) = face.surface
+        {
+            let frame = match trim {
+                Some(&SphereTrim::Cap(z)) => self.placed(center, z),
+                Some(&SphereTrim::Seam { x, z, .. } | &SphereTrim::Openings { x, z }) => {
+                    self.framed(center, x, z.cross(x))
+                }
+                None => self.placed(
+                    center,
+                    V3 {
+                        z: 1.0,
+                        ..V3::default()
+                    },
+                ),
+            };
+            let surface = line!(self, "SPHERICAL_SURFACE('',{frame},{})", size(radius));
+            if let Some(&SphereTrim::Seam { edge, .. }) = trim {
+                self.exact_edge(b, edge, Some(surface));
+            }
+            Some((surface, hollow))
+        } else {
+            None
+        };
         let is_flat = matches!(face.surface, TrimmedSurface::Plain(Surface::Flat { .. }));
         let mut bounds = Vec::with_capacity(face.outlines.len().max(1));
         for (i, outline) in face.outlines.iter().enumerate() {
             let around = self.exact_loop(b, outline, facing);
             // a tube has no outer one among its two rims
-            let kind = if is_flat && i == 0 {
+            let kind = if i == 0 && (is_flat || matches!(trim, Some(SphereTrim::Seam { .. }))) {
                 "FACE_OUTER_BOUND"
             } else {
                 "FACE_BOUND"
@@ -141,7 +172,7 @@ impl Lines {
                     let edge = &body.body.edges[u.edge];
                     body.body.corners[edge.from]
                 });
-                let (id, hollow) = self.round_surface(surface, corner);
+                let (id, hollow) = sphere.unwrap_or_else(|| self.round_surface(surface, corner));
                 // the direction of these surfaces points away from their axis
                 let same = if hollow == turned { ".T." } else { ".F." };
                 line!(self, "ADVANCED_FACE('',{bounds},{id},{same})")
@@ -153,6 +184,30 @@ impl Lines {
                 line!(self, "ADVANCED_FACE('',{bounds},{id},{same})")
             }
         }
+    }
+
+    /// Both sides of the meridian in the sphere's longitude and latitude coordinates
+    fn seam_curve(&mut self, surface: Line, circle: Line) -> Line {
+        let space = line!(
+            self,
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()REPRESENTATION_CONTEXT('',''))"
+        );
+        let up = line!(self, "DIRECTION('',(0.,1.))");
+        let vector = line!(self, "VECTOR('',{up},1.)");
+        let [east, west] = [TAU, 0.0].map(|u| {
+            let point = line!(
+                self,
+                "CARTESIAN_POINT('',({},0.))",
+                Number {
+                    value: u,
+                    decimals: TURN_DECIMALS
+                }
+            );
+            let line = line!(self, "LINE('',{point},{vector})");
+            let def = line!(self, "DEFINITIONAL_REPRESENTATION('',({line}),{space})");
+            line!(self, "PCURVE('',{surface},{def})")
+        });
+        line!(self, "SEAM_CURVE('',{circle},({east},{west}),.CURVE_3D.)")
     }
 
     /// Writes a B-spline surface (or complex rational B-spline surface when weights vary)
@@ -276,21 +331,7 @@ impl Lines {
                 );
                 (id, hollow)
             }
-            Surface::Sphere {
-                center,
-                radius,
-                hollow,
-            } => {
-                let axes = self.placed(
-                    center,
-                    V3 {
-                        z: 1.0,
-                        ..V3::default()
-                    },
-                );
-                let id = line!(self, "SPHERICAL_SURFACE('',{axes},{})", size(radius));
-                (id, hollow)
-            }
+            Surface::Sphere { .. } => unreachable!("a sphere precedes its bounds"),
             Surface::Torus {
                 axis,
                 ring_radius,
@@ -316,7 +357,7 @@ impl Lines {
         }
         let mut ids = Vec::with_capacity(own.len());
         for u in own {
-            let edge = self.exact_edge(b, u.edge);
+            let edge = self.exact_edge(b, u.edge, None);
             let way = if u.forward { ".T." } else { ".F." };
             ids.push(line!(self, "ORIENTED_EDGE('',*,*,{edge},{way})"));
         }
@@ -334,7 +375,7 @@ impl Lines {
         made
     }
 
-    fn exact_edge(&mut self, b: &mut ExactLines, e: EdgeNumber) -> Line {
+    fn exact_edge(&mut self, b: &mut ExactLines, e: EdgeNumber, seam: Option<Line>) -> Line {
         if let Some(known) = b.edges[e] {
             return known;
         }
@@ -377,6 +418,7 @@ impl Lines {
             EdgeCurve::Spline(spline) => self.spline(spline),
             EdgeCurve::Parabola { .. } => unreachable!("such a border gets a spline"),
         };
+        let curve = seam.map_or(curve, |surface| self.seam_curve(surface, curve));
         let (from, to) = (start.corner, end.corner);
         let made = line!(self, "EDGE_CURVE('',{from},{to},{curve},.T.)");
         b.edges[e] = Some(made);

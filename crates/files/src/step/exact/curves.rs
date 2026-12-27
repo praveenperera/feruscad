@@ -214,7 +214,7 @@ fn tube_circle(s: Surface, p: V3) -> Option<EdgeCurve> {
 }
 
 /// The ellipse or hyperbola of a plane that cuts a cylinder or a cone askew
-fn slanted_cut(plane: Surface, round: Surface, p: V3) -> Option<EdgeCurve> {
+pub(super) fn slanted_cut(plane: Surface, round: Surface, p: V3) -> Option<EdgeCurve> {
     let Surface::Flat { through, outward } = plane else {
         return None;
     };
