@@ -4,7 +4,7 @@ What FerusCAD can do now and what we plan to check next. The order can change.
 
 ## Available
 
-- **[Installation](install.md).** Version 0.1.0 is on [GitHub](https://github.com/praveenperera/feruscad/releases/tag/v0.1.0),
+- **[Installation](install.md).** Version 0.2.0 is on [GitHub](https://github.com/praveenperera/feruscad/releases/tag/v0.2.0),
   [crates.io](https://crates.io/crates/feruscad-cli) and [npm](https://www.npmjs.com/package/feruscad).
   The one-line Bash installer and `cargo binstall feruscad-cli` install a prebuilt program.
 - **[Rigid groups](assemblies.md).** A bracket, its screws and its pin can move as one through

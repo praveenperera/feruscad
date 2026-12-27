@@ -1435,6 +1435,8 @@ feruscad check models/starter.fcad --ends                           # also with 
 feruscad test blocks.fcad                                           # run the examples from the language guide
 feruscad check models/starter.fcad --all-sizes --seconds 30         # check declared ranges within a shared time budget
 feruscad export models/starter.fcad width=80mm --out out/starter    # the same, then write the files
+feruscad slice models/starter.fcad --printer-profile machine.json \
+  --filament-profile pla.json --process-profile fine.json           # estimate material and time with local OrcaSlicer
 feruscad optimize models/starter.fcad --goal mass --orientations    # find a lighter verified design within a budget
 feruscad ready models/starter.fcad                                   # everything before a print, with OrcaSlicer. Only then the files
 feruscad export models/starter.fcad --step starter.step               # also a STEP file of the finished object, for a CAD program
@@ -1577,6 +1579,81 @@ repeat a warning. `ruled_out` counts the combinations that were looked at and th
 among them. `all_ruled_out` is true when no end could be built. A warning has `times`, the builds with it, `of` as many as came to a
 design, and `first` and `worst` with the answer there.
 
+## Slice a verified design
+
+```sh
+feruscad slice models/starter.fcad --printer-profile machine.json \
+  --filament-profile pla.json --process-profile fine.json --json
+feruscad optimize models/starter.fcad --goal print-time --evaluations 4 \
+  --slicer ./orca-slicer --printer-profile machine.json \
+  --filament-profile pla.json --process-profile fine.json --seconds 120
+```
+
+Use three flattened OrcaSlicer JSON presets. Each needs a nonempty `name`, a `type`
+and a `from`. Set `type` to `machine` for the printer, `filament` for the material and
+`process` for the print settings. OrcaSlicer 2.5.4 accepts `User`, `user` and `system`
+for `from`. Include the settings from any parent preset in the file. Omit `inherits` or
+set it to `""`. One filament profile applies to every slot. It must give a positive
+finite density in g/cm³, for example `"filament_density": ["1.24"]`.
+
+FerusCAD uses `--printer` for verification and plate layout. The machine profile
+must list the four corners of a rectangular bed with its lower left corner at
+(0, 0). For the default 256 × 256 mm bed, use
+`"printable_area": ["0x0", "256x0", "256x256", "0x256"]` or
+`"printable_area": "0x0,256x0,256x256,0x256"`. List the corners in order around
+the bed. FerusCAD refuses to start OrcaSlicer if the width or depth differs
+from the printer bed.
+
+Keep object labels on in the process preset (`"gcode_label_objects": "1"`).
+FerusCAD rejects a preset that disables labels before it starts OrcaSlicer.
+Each plate must report a positive mass. Its G-code must identify every packed part by name
+and object number and show extrusion for that part. An incomplete slice gives
+no estimate and cannot win an optimization. Firmwares
+[do not agree on when E is relative](https://github.com/praveenperera/feruscad/blob/master/docs/toolpath-check.md#when-e-is-relative), so set
+`gcode_flavor` in the machine profile to `marlin2`, `klipper` or `reprapfirmware`
+if the printer has one of these. With another flavor, only moves that extrude under
+all three rules count.
+
+`slice` verifies one build with the size and printer options of `check`. For a file of
+variants select one with `--variant`. The command runs a local `orca-slicer` from PATH
+or the program given by `--slicer PATH`. Use trusted profiles and an executable that
+supports OrcaSlicer's statistics export, as in 2.5.4. The local process runs with your
+permissions. The separate [ready check](#before-a-print) uses Docker and its own settings.
+`--seconds` limits slicing in addition to the usual build and verification limits.
+Ctrl-C and SIGTERM can stop the model build before the slicer starts.
+On Unix a terminal hangup (SIGHUP) also stops the command. Signals that the
+parent ignored stay ignored. For example, `nohup feruscad optimize ...` continues
+after a terminal hangup.
+FerusCAD sets the slicer's `TMPDIR`, `TEMP` and `TMP` to a folder inside the run directory.
+On interruption or timeout, FerusCAD stops a running slicer. On Unix it stops the
+whole slicer process group, even when the slicer exits on its own.
+FerusCAD removes the run directory after each run. It retries for up to 1.5 seconds
+while an AppImage unmounts. If removal still fails, FerusCAD reports the path
+of the directory to remove. On interruption, look for this path on standard error.
+A refused model returns 1. If
+OrcaSlicer reports a refusal in `result.json`, the `slicer_refused` error includes its code and reason.
+For refusals and other nonzero exits, `slice` and `optimize` show up to six nonempty lines from
+the last 4 KiB of each output stream.
+Profile, execution, interruption, timeout and incomplete output errors return 2.
+
+The text estimate rounds measurements to six decimal places. JSON keeps full precision.
+With `--json`, a successful answer has `ok`, `printer`, `report` and `slice`. The latter contains totals for all
+plates in `mass_grams`, `length_mm`, `time_seconds`, `supports_generated`, `support_mm3` and
+`support_grams`. Missing optional measurements are `null`. Support enabled in a preset
+alone says nothing about whether the slicer generated any. Material `cost` gives `amount`
+and `currency` when both are known. Set `filament_cost` per kilogram and `currency` or
+`filament_cost_currency` in the filament JSON, for example `"filament_cost": ["25"], "currency": "EUR"`.
+Zero or negative profile prices count as unknown. Without a known price or unit,
+`cost` is `null`. Each entry in `warnings` has a `source` and `message`.
+When OrcaSlicer replaces an unknown profile value, the warning shows the file,
+setting, original value and replacement. Refusals also include these warnings.
+`structured_warnings` is `checked` when FerusCAD read the warning list in `result.json`,
+even if the list was empty. Some OrcaSlicer builds outside Linux omit the file.
+Then `structured_warnings` is `unavailable` and only the process output and G-code
+can supply warnings. The answer identifies the `slicer`, its `version` when reported, and the
+name, path and SHA-256 of each of the three `profiles`. In JSON, `slice` and `optimize`
+show invalid UTF-8 in paths as `�`. The digest still identifies the exact file contents.
+
 ## Optimize a design
 
 ```sh
@@ -1591,7 +1668,7 @@ values. Use `--orientations` to include six cardinal orientations, or `--orienta
 evaluate only that orientation. A cardinal orientation replaces each part's general print turn.
 Named bed faces remain mandatory and split pieces keep any individual print turns.
 
-| Goal | Score in the command |
+| Goal | Score without slicer profiles |
 | --- | --- |
 | `volume` | Total facet volume of the printed pieces, in mm³ |
 | `mass` | Rough solid mass in grams, using `--density` in g/cm³ for all filament slots |
@@ -1601,8 +1678,14 @@ Named bed faces remain mandatory and split pieces keep any individual print turn
 
 Each candidate goes through full verification. Every check must hold and the command accepts
 no exceptions. Printer defaults are visible in the report. A named `--strength NAME` requirement
-remains unsupported and blocks feasibility. The command uses geometry metrics. SDK callers can
-provide a slicer hook to check the verified geometry and supply sliced mass and time.
+remains unsupported and blocks feasibility. With the three [slicer profiles](#slice-a-verified-design),
+each verified candidate is sliced within the remaining search time. The `mass` and
+`print-time` goals use sliced grams and seconds. The `cost` score uses sliced kilograms
+times a positive `--price-per-kg` or a positive `filament_cost` from the profile.
+If neither supplies a positive price, the search cannot start. An explicit scoring price overrides
+the profile price for ranking only. Volume and height remain geometric. Failed slicing
+makes a candidate ineligible. Each successful evaluation includes its full `slice`
+in JSON. Replay uses the original paths, so compare the digests if presets may have changed.
 
 The search counts the baseline against `--evaluations` (default 64). The `--seconds` limit (default 30)
 covers input checking and candidate evaluation. The report compares the baseline with the best
@@ -1687,7 +1770,7 @@ all parts: solid volume 33.8cm3, rough solid mass 41.9g (100% solid, PLA 1.24g/c
 ```
 
 That is what the shapes would weigh if they were full of plastic. Walls, infill, supports and a brim decide what a print weighs, so take that
-number from a slicer or from `ready`. The density comes from the plastic in the name of the filament, as PETG in `"White PETG"`: PLA, PETG,
+number from `slice` or from `ready`. The density comes from the plastic in the name of the filament, as PETG in `"White PETG"`: PLA, PETG,
 PCTG, ABS, ASA, HIPS, TPU, PC, PA or nylon, PP and PVA. Where a part has no filament or its name tells no plastic, PLA stands in and the line says
 `assumed`. Fibers, wood or metal in a filament are not counted. A limit that has to hold is `mass_at_most(part, limit, density)?`, with
 a density of your own. In the JSON each of `parts` has `rough_solid_mass_g`, and `solid` has `volume_mm3`, `rough_solid_mass_g`, `plastics`,
@@ -1987,6 +2070,7 @@ Commands:
   test            Run the tests declared beside a model
   export          The same, and write files for a slicer if all of it holds
   ready           Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
+  slice           Estimate one verified build with local OrcaSlicer and three JSON profiles
   look            Draw a picture of a model, from any side, cut open or with its parts apart. It looks at nothing that `check` does
   optimize        Search declared input ranges for the best design found that passes verification
   list            Say what a model takes: each size with its default, its range and what it is for
@@ -2248,6 +2332,33 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+## feruscad slice
+
+```text
+Estimate one verified build with local OrcaSlicer and three JSON profiles
+
+Usage: feruscad slice [OPTIONS] <FILE> [NAME=VALUE]...
+
+Arguments:
+  <FILE>           The model, a file that ends in .fcad
+  [NAME=VALUE]...  Sizes that differ from the model, such as width=80mm
+
+Options:
+      --file <VALUES.json>       A JSON file with sizes, as in {"sizes": {"width": "80mm"}}. Those on the command line win
+      --variant <NAME>           Only this one of the variants in VALUES.json. Without it, each of them, in a folder of its own
+      --printer <FILE>           The printer profile. Without it, printer.json beside the model is used if there is one
+      --bed-margin <MM>          Keep this many millimeters free along each edge of the bed, such as 15. It takes the place of the margin in the profile
+      --except <ID>              Go on without the answer of this name, such as printing:lid. The report shows it
+      --out <FOLDER>             The folder of its files. Without it, out/ and the name of the model. `export` writes there, and `check` says when files there are older than the model
+      --seconds <N>              The seconds that one build may take, and after it its checks, from 1 to 3600 [default: 120]
+      --json                     Print one JSON object
+      --slicer <PATH>            Local OrcaSlicer executable, default orca-slicer
+      --printer-profile <FILE>   OrcaSlicer machine JSON, separate from the measured --printer
+      --filament-profile <FILE>  OrcaSlicer filament JSON for all slots
+      --process-profile <FILE>   OrcaSlicer print process JSON
+  -h, --help                     Print help
+```
+
 ## feruscad look
 
 ```text
@@ -2325,6 +2436,10 @@ Arguments:
   [NAME=VALUE]...  Fix an input during the search, such as width=80mm
 
 Options:
+      --slicer <PATH>              Local OrcaSlicer executable, default orca-slicer
+      --printer-profile <FILE>     OrcaSlicer machine JSON, separate from the measured --printer
+      --filament-profile <FILE>    OrcaSlicer filament JSON for all slots
+      --process-profile <FILE>     OrcaSlicer print process JSON
       --goal <GOAL>                Metric to minimize [possible values: volume, mass, cost, height, print-time]
       --orientations               Try six cardinal print orientations as well as the modeled one
       --orientation <ORIENTATION>  Use only this print orientation, for example to replay a candidate [possible values: modeled, x-up, x-down, y-up, y-down, z-up, z-down]
@@ -2332,7 +2447,7 @@ Options:
       --seconds <SECONDS>          Time limit for the whole search [default: 30]
       --printer <FILE>             Printer profile. Defaults to printer.json beside the model when present
       --density <G_PER_CM3>        Uniform filament density for rough mass and cost [default: 1.24]
-      --price-per-kg <PRICE>       Material price per kilogram, required for the cost objective
+      --price-per-kg <PRICE>       Material price per kilogram, overriding the filament profile for scoring
       --strength <NAME>            Require evidence of strength for a named constraint. Strength verification is unavailable
       --json                       Print one JSON object with every attempted candidate
   -h, --help                       Print help

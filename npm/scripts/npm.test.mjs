@@ -133,8 +133,10 @@ test('a new version goes to every place and to nothing else', async (t) => {
   const main = await readJson(join(root, 'npm/packages/feruscad/package.json'))
   assert.deepEqual(main.optionalDependencies, Object.fromEntries(names.map((name) => [`@feruscad/${name}`, '0.7.0-rc.1'])))
   // a crate outside of the workspace has a version of its own, as all those of others have
+  const reference = /name = "feruscad-language-reference"\nversion = "([^"]+)"/.exec(before)?.[1]
+  assert.ok(reference && reference !== '0.7.0-rc.1')
   const after = await readFile(lock, 'utf8')
-  assert.match(after, new RegExp(`name = "feruscad-language-reference"\nversion = "${old}"`))
+  assert.match(after, new RegExp(`name = "feruscad-language-reference"\nversion = "${reference.replaceAll('.', '\\.')}"`))
   assert.match(after, /name = "feruscad-kernel"\nversion = "0\.7\.0-rc\.1"/)
   assert.equal(after.replaceAll('0.7.0-rc.1', old), before)
 
