@@ -434,6 +434,55 @@ impl Solid {
         sorted_names(self.faces().names.iter())
     }
 
+    /// Triangles of each named feature, in name order and then triangle order
+    ///
+    /// Each list matches [`Self::choose_named`] for the whole feature. A name
+    /// that is gone or cannot be separated from a neighbor has an empty list
+    pub fn named_triangles(&self) -> Vec<(Arc<str>, Vec<Triangle>)> {
+        let mut groups: Vec<_> = self
+            .face_names()
+            .into_iter()
+            .map(|name| (name, Vec::new()))
+            .collect();
+        if groups.is_empty() {
+            return groups;
+        }
+        // a face may occur both as a part and as a whole under one name
+        let mut by_face = Table::filled(self.face_count(), Vec::new());
+        let mut partial = Vec::new();
+        for row in &self.faces().names {
+            let Some(placed) = PlacedRow::of(row.place) else {
+                continue;
+            };
+            let i = groups
+                .binary_search_by(|(name, _)| name.cmp(&row.feature))
+                .expect("known name");
+            if placed.covers == Covers::Whole {
+                by_face[placed.face].push(i);
+            } else {
+                partial.push((placed.face, i));
+            }
+        }
+        for names in by_face.iter_mut() {
+            names.sort_unstable();
+            names.dedup();
+        }
+        let mut joined = vec![false; groups.len()];
+        for (face, i) in partial {
+            if by_face[face].binary_search(&i).is_err() {
+                joined[i] = true;
+            }
+        }
+        for (triangle, &face) in self.face_numbers().numbered() {
+            for &i in &by_face[face] {
+                if !joined[i] {
+                    groups[i].1.push(triangle);
+                }
+            }
+        }
+        groups
+    }
+
     /// The parts of a feature that are still there, whole or not, in the order in which they were made
     pub fn parts_of(&self, feature: &str) -> Vec<FaceName> {
         let here = self

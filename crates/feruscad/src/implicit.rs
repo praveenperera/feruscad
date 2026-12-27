@@ -3,6 +3,7 @@
 use feruscad_kernel::{self as kernel, FieldError, LatticeSurface, PathEnds, V3, v3};
 use feruscad_units::Length;
 
+use crate::digest::{Digest, Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::field::{InGridStep, Sampling};
 use crate::operation::Source;
@@ -16,7 +17,46 @@ use crate::solid::Solid;
 /// has triangles until [`Implicit::to_solid`] or [`Solid::infilled`] puts it on a grid. Each is
 /// centered on the origin unless it says otherwise
 #[derive(Clone, Debug)]
-pub struct Implicit(pub(crate) kernel::Implicit);
+pub struct Implicit(pub(crate) kernel::Implicit, Digest);
+
+impl Digested for Implicit {
+    fn digest_into(&self, d: &mut Digester) {
+        self.1.digest_into(d);
+    }
+}
+
+impl Digested for Graded {
+    fn digest_into(&self, d: &mut Digester) {
+        let ramp = match &self.0 {
+            Grade::Level(length) => {
+                d.text("level");
+                return length.digest_into(d);
+            }
+            Grade::Along(axis, ramp) => {
+                d.text("along");
+                axis.digest_into(d);
+                ramp
+            }
+            Grade::Around(axis, ramp) => {
+                d.text("around");
+                axis.digest_into(d);
+                ramp
+            }
+            Grade::From { shape, ramp } => {
+                d.text("from");
+                shape.digest_into(d);
+                ramp
+            }
+        };
+        let Ramp {
+            from,
+            to,
+            first,
+            last,
+        } = ramp;
+        d.all(&[from, to, first, last]);
+    }
+}
 
 /// A length that may change from place to place, such as a wall that gets thicker toward the bottom
 ///
@@ -100,8 +140,14 @@ impl Graded {
 }
 
 /// A shape that a step of the kernel made
-fn made(shape: std::result::Result<kernel::Implicit, FieldError>, step: &str) -> Result<Implicit> {
-    shape.on_grid(step).map(Implicit)
+fn made(
+    shape: std::result::Result<kernel::Implicit, FieldError>,
+    step: &str,
+    args: &[&dyn Digested],
+) -> Result<Implicit> {
+    shape
+        .on_grid(step)
+        .map(|shape| Implicit::record(shape, step, args))
 }
 
 fn size(width: Length, depth: Length, height: Length) -> V3 {
@@ -109,15 +155,28 @@ fn size(width: Length, depth: Length, height: Length) -> V3 {
 }
 
 impl Implicit {
+    // an implicit lattice can itself be a shared expression. Hash each node once
+    fn record(shape: kernel::Implicit, step: &str, args: &[&dyn Digested]) -> Self {
+        let mut d = Digester::default();
+        d.text("feruscad implicit 1");
+        d.text(step);
+        d.all(args);
+        Self(shape, d.end())
+    }
+
     /// A ball
     pub fn sphere(radius: Length) -> Result<Self> {
-        made(kernel::Implicit::sphere(radius.in_mm()), "implicit sphere")
+        made(
+            kernel::Implicit::sphere(radius.in_mm()),
+            "implicit sphere",
+            &[&radius],
+        )
     }
 
     /// A box with its width along x, its depth along y and its height along z
     pub fn block(width: Length, depth: Length, height: Length) -> Result<Self> {
         let size = size(width, depth, height);
-        made(kernel::Implicit::block(size), "implicit box")
+        made(kernel::Implicit::block(size), "implicit box", &[&size])
     }
 
     /// A box with these outer sizes and all edges rounded
@@ -129,37 +188,41 @@ impl Implicit {
     ) -> Result<Self> {
         let size = size(width, depth, height);
         let shape = kernel::Implicit::rounded_block(size, radius.in_mm());
-        made(shape, "implicit rounded box")
+        made(shape, "implicit rounded box", &[&size, &radius])
     }
 
     /// An upright cylinder
     pub fn cylinder(radius: Length, height: Length) -> Result<Self> {
         let shape = kernel::Implicit::cylinder(radius.in_mm(), height.in_mm());
-        made(shape, "implicit cylinder")
+        made(shape, "implicit cylinder", &[&radius, &height])
     }
 
     /// An upright cone with its tip above
     pub fn cone(radius: Length, height: Length) -> Result<Self> {
         let shape = kernel::Implicit::cone(radius.in_mm(), height.in_mm());
-        made(shape, "implicit cone")
+        made(shape, "implicit cone", &[&radius, &height])
     }
 
     /// A bar with ball ends around two points
     pub fn capsule(from: impl Into<Point3>, to: impl Into<Point3>, radius: Length) -> Result<Self> {
         let (from, to) = (from.into().into(), to.into().into());
         let shape = kernel::Implicit::capsule(from, to, radius.in_mm());
-        made(shape, "implicit capsule")
+        made(shape, "implicit capsule", &[&from, &to, &radius])
     }
 
     /// A ring that lies flat, with the radius of its middle line and that of its tube
     pub fn torus(ring: Length, tube: Length) -> Result<Self> {
         let shape = kernel::Implicit::torus(ring.in_mm(), tube.in_mm());
-        made(shape, "implicit torus")
+        made(shape, "implicit torus", &[&ring, &tube])
     }
 
     /// Everything behind a plane, seen from the side that it faces. It has no end
     pub fn half_space(plane: Plane) -> Self {
-        Self(kernel::Implicit::half_space(plane.0))
+        Self::record(
+            kernel::Implicit::half_space(plane.0),
+            "half space",
+            &[&plane],
+        )
     }
 
     /// Takes the outline that a shape has on the ground along straight lines between points
@@ -169,7 +232,11 @@ impl Implicit {
     pub fn sweep(path: &[Point3], profile: &Self, ends: PathEnds) -> Result<Self> {
         let path: Vec<V3> = path.iter().map(|&p| p.into()).collect();
         let shape = kernel::Implicit::sweep(&path, &profile.0, ends);
-        made(shape, "implicit sweep")
+        made(
+            shape,
+            "implicit sweep",
+            &[&path, profile, &matches!(ends, PathEnds::Closed)],
+        )
     }
 
     /// Walls along a surface that repeats without end
@@ -183,71 +250,102 @@ impl Implicit {
         wall: impl Into<Graded>,
     ) -> Result<Self> {
         let step = "lattice";
-        let period = period.into().to_kernel().on_grid(step)?;
-        let wall = kernel::LatticeWall::Thick(wall.into().to_kernel().on_grid(step)?);
-        made(kernel::Implicit::lattice(surface, &period, &wall), step)
+        let (period, wall) = (period.into(), wall.into());
+        let pitch = period.to_kernel().on_grid(step)?;
+        let thickness = kernel::LatticeWall::Thick(wall.to_kernel().on_grid(step)?);
+        let kind: usize = match surface {
+            LatticeSurface::Gyroid => 0,
+            LatticeSurface::SchwarzP => 1,
+            LatticeSurface::Diamond => 2,
+        };
+        made(
+            kernel::Implicit::lattice(surface, &pitch, &thickness),
+            step,
+            &[&kind, &period, &wall],
+        )
     }
 
     /// Round bars along x, y and z that cross at every multiple of `period`, without end
     pub fn struts(period: Length, radius: impl Into<Graded>) -> Result<Self> {
         let step = "struts";
-        let radius = radius.into().to_kernel().on_grid(step)?;
-        made(kernel::Implicit::struts(period.in_mm(), &radius), step)
+        let radius = radius.into();
+        let grade = radius.to_kernel().on_grid(step)?;
+        made(
+            kernel::Implicit::struts(period.in_mm(), &grade),
+            step,
+            &[&period, &radius],
+        )
     }
 
     /// Everything in either shape
     #[must_use]
     pub fn join(&self, other: &Self) -> Self {
-        Self(self.0.union(&other.0))
+        Self::record(self.0.union(&other.0), "union", &[self, other])
     }
 
     /// Everything in either shape, with inner corners filled over a width. Where both surfaces meet
     /// at a right angle, the filling is a quarter of it deep
     pub fn smooth_join(&self, other: &Self, width: impl Into<Graded>) -> Result<Self> {
         let step = "smooth join";
-        let width = width.into().to_kernel().on_grid(step)?;
-        made(self.0.smooth_union_by(&other.0, &width), step)
+        let width = width.into();
+        let grade = width.to_kernel().on_grid(step)?;
+        made(
+            self.0.smooth_union_by(&other.0, &grade),
+            step,
+            &[self, other, &width],
+        )
     }
 
     /// What is left of it without the other
     #[must_use]
     pub fn cut(&self, tool: &Self) -> Self {
-        Self(self.0.cut(&tool.0))
+        Self::record(self.0.cut(&tool.0), "cut", &[self, tool])
     }
 
     /// What is left of it without the other, with outer edges rounded off over a width
     pub fn smooth_cut(&self, tool: &Self, width: Length) -> Result<Self> {
-        made(self.0.smooth_cut(&tool.0, width.in_mm()), "smooth cut")
+        made(
+            self.0.smooth_cut(&tool.0, width.in_mm()),
+            "smooth cut",
+            &[self, tool, &width],
+        )
     }
 
     /// Everything that is in both
     #[must_use]
     pub fn common(&self, other: &Self) -> Self {
-        Self(self.0.intersect(&other.0))
+        Self::record(self.0.intersect(&other.0), "intersect", &[self, other])
     }
 
     /// Everything that is in both, with outer edges rounded off over a width
     pub fn smooth_common(&self, other: &Self, width: Length) -> Result<Self> {
         let shape = self.0.smooth_intersect(&other.0, width.in_mm());
-        made(shape, "smooth common part")
+        made(shape, "smooth common part", &[self, other, &width])
     }
 
     /// Grows it by a distance and rounds its outer edges, or shrinks it for one below zero
     pub fn offset(&self, distance: impl Into<Graded>) -> Result<Self> {
-        let distance = distance.into().to_kernel().on_grid("implicit offset")?;
-        Ok(Self(self.0.offset_by(&distance)))
+        let distance = distance.into();
+        let grade = distance.to_kernel().on_grid("implicit offset")?;
+        Ok(Self::record(
+            self.0.offset_by(&grade),
+            "offset",
+            &[self, &distance],
+        ))
     }
 
     /// Keeps a wall that reaches this far to each side of the surface, so it is twice as thick
     pub fn wall(&self, half: impl Into<Graded>) -> Result<Self> {
         let step = "implicit wall";
-        let half = half.into().to_kernel().on_grid(step)?;
-        made(self.0.onion_by(&half), step)
+        let half = half.into();
+        let grade = half.to_kernel().on_grid(step)?;
+        made(self.0.onion_by(&grade), step, &[self, &half])
     }
 
     /// Moves, turns, mirrors or scales it. A stretch by different factors is refused
     pub fn moved(&self, by: impl Into<Move>) -> Result<Self> {
-        made(self.0.moved(by.into().0), "implicit move")
+        let by = by.into();
+        made(self.0.moved(by.0), "implicit move", &[self, &by])
     }
 
     /// How far a point is from the surface, below zero inside. Away from the surface of a joined or

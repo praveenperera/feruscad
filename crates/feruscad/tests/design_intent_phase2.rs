@@ -5,10 +5,12 @@ use std::fs;
 use std::path::Path;
 
 use feruscad::{
-    ArtifactId, Clearance, Color, ConstructionClass, ConstructionNode, Design, Direction, Drill,
-    EdgeFinish, Exceptions, Filament, FileUnit, Input, InputValue, MeshFile, Move, OperationKind,
-    Origin, Part, PartFit, Plane, Point3, Printer, ReferenceChange, Requirement, RigidGroup,
-    Sampling, Solid, Volume, edges, faces, features, mm, write_stl_text,
+    Across, ArtifactId, Blend, Clearance, Color, ConstructionClass, ConstructionNode, Design,
+    Direction, Drill, EdgeFinish, Exceptions, FaceName, Filament, FileUnit, HeightMap, History,
+    Implicit, Input, InputValue, LatticeSurface, Loop, MeshFile, Move, OperationKind, Origin, Part,
+    PartFit, Plane, Point3, Printer, RadiusAt, ReferenceChange, Requirement, Resize, RigidGroup,
+    Sampling, Solid, Texture, TextureSpan, Volume, degrees, edges, faces, features, mm,
+    write_stl_text,
 };
 
 fn at(x: f64, y: f64, z: f64) -> Point3 {
@@ -231,7 +233,19 @@ fn geometry_ignores_flat_seams_and_construction() {
     let whole = Solid::block(mm(20.), mm(20.), mm(10.), Point3::ORIGIN).unwrap();
     let half = |x| Solid::block(mm(10.), mm(20.), mm(10.), at(x, 0., 0.)).unwrap();
     let joined = half(-5.).join(&half(5.)).unwrap();
-    assert_eq!(whole.geometry_id(), joined.geometry_id());
+    for angle in [0., 15., 30., 45., 90., 57.41] {
+        let by = Move::turn(degrees(angle), Direction::Z);
+        let moved = whole.moved(by).unwrap();
+        let split = joined.moved(by).unwrap();
+        assert_eq!(moved.geometry_id(), split.geometry_id(), "angle {angle}");
+        let placed = Part::new("plate", &joined).unwrap().with_place(by).unwrap();
+        let placed = Design::new(&Printer::unmeasured(), vec![placed], vec![], vec![])
+            .unwrap()
+            .document();
+        assert_eq!(placed.geometry()[0].placed.id, moved.geometry_id());
+    }
+    let thicker = whole.resized(Resize::z(mm(10.000001))).unwrap();
+    assert_ne!(whole.geometry_id(), thicker.geometry_id());
     assert_ne!(whole.definition_id(), joined.definition_id());
     let a = design(&whole, &Printer::unmeasured());
     let b = design(&joined, &Printer::unmeasured());
@@ -277,6 +291,13 @@ fn verification_and_artifact_bindings_do_not_follow_an_edit() {
     let other = design(&cut, &custom).verify(&Exceptions::none()).unwrap();
     let exceptions = Exceptions::if_there(["unused"]);
     let exempt = old.clone().verify(&exceptions).unwrap();
+    let once = Exceptions::if_there(["a", "b"]);
+    let twice = Exceptions::if_there(["b", "a", "a"]);
+    assert_eq!(old.check_inputs_id(&once), old.check_inputs_id(&twice));
+    assert_eq!(
+        old.clone().verify(&twice).unwrap().identity().check_inputs,
+        old.check_inputs_id(&once)
+    );
     assert_eq!(exempt.identity().definition, id.definition);
     assert_eq!(exempt.digest(), verified.digest());
     for changed in [&other, &exempt] {
@@ -339,7 +360,8 @@ fn the_document_links_a_resized_drill_to_placed_geometry() {
         assert_eq!(stock.key, intent.bodies[0].key);
         assert_eq!(stock.node.origin(), Origin::Authored);
         assert_eq!(stock.node.reference(), cut.construction().reference());
-        assert!(stock.history.is_described());
+        let history: &History = &stock.history;
+        assert!(history.is_described());
         let ConstructionNode::Replayable(drill) = &stock.node else {
             panic!("missing drill")
         };
@@ -373,5 +395,219 @@ fn imported_and_source_stock_remain_distinct() {
     assert_eq!(
         pushed.construction().parent().unwrap().origin(),
         Origin::Imported
+    );
+}
+
+#[test]
+fn touching_shells_are_distinct_from_a_fused_peg() {
+    let base = Solid::block(mm(20.), mm(20.), mm(10.), Point3::ORIGIN).unwrap();
+    let peg = |height, z| Solid::block(mm(6.), mm(6.), mm(height), at(0., 0., z)).unwrap();
+    let fused = base.join(&peg(5., 7.5)).unwrap();
+    let far = base.join(&peg(4., 8.)).unwrap();
+    let plane = Plane::facing(at(0., 0., 6.), Direction::Z).unwrap();
+    let bottom = far
+        .find_face(&faces().facing(-Direction::Z).on_plane(plane))
+        .unwrap();
+    let touching = far.push_faces(&bottom, mm(1.)).unwrap();
+    assert_eq!((fused.surface_count(), touching.surface_count()), (1, 2));
+    assert!((fused.area().in_mm2() - 1720.).abs() < 1e-9);
+    assert!((touching.area().in_mm2() - 1792.).abs() < 1e-9);
+    assert_ne!(fused.geometry_id(), touching.geometry_id());
+    let a = design(&fused, &Printer::unmeasured());
+    let b = design(&touching, &Printer::unmeasured());
+    let checks = Exceptions::none();
+    assert_eq!(a.check_inputs_id(&checks), b.check_inputs_id(&checks));
+    assert_ne!(a.geometry_id(), b.geometry_id());
+    assert!(a.verify(&checks).is_ok());
+    assert!(b.verify(&checks).is_err());
+}
+
+#[test]
+fn shared_construction_debug_stops_at_parent_ids() {
+    let mut solid = plate();
+    for _ in 0..18 {
+        solid = solid.common(&solid).unwrap();
+    }
+    let shown = format!("{:?}", solid.construction());
+    assert_eq!(shown.matches("OperationParent").count(), 2);
+    assert!(shown.contains("DefinitionId") && shown.len() < 2048);
+}
+
+#[test]
+fn named_triangles_match_individual_selections_and_edits_invalidate_the_cache() {
+    let stock = plate().named("stock").unwrap();
+    let original = stock.definition_id();
+    let top = stock.find_faces(&faces().facing(Direction::Z)).unwrap();
+    let bottom = stock.find_faces(&faces().facing(-Direction::Z)).unwrap();
+    let a = stock.with_faces_named("seat", &top).unwrap();
+    let b = stock.with_faces_named("seat", &bottom).unwrap();
+    assert_ne!(a.definition_id(), b.definition_id());
+    assert_ne!(a.definition_id(), original);
+    assert_eq!(original, stock.definition_id());
+    let mesh = a.kernel();
+    let names = mesh.named_triangles();
+    assert_eq!(names.len(), 2);
+    for (name, triangles) in names {
+        let selected = mesh.choose_named(&FaceName::feature(&name)).unwrap();
+        assert_eq!(triangles, selected.triangles_on(mesh).unwrap());
+    }
+}
+
+#[track_caller]
+fn check_operation(output: &Solid, kind: OperationKind, inputs: &[&Solid]) {
+    let node = output.construction();
+    assert_eq!(node.operation(), Some(kind));
+    assert_eq!(node.parents().count(), inputs.len());
+    if inputs.is_empty() {
+        assert_eq!(node.class(), ConstructionClass::SourceRequired);
+        return;
+    }
+    let ConstructionNode::Operation(record) = node else {
+        panic!("lost {kind:?} inputs")
+    };
+    for (parent, input) in record.parents().iter().zip(inputs) {
+        assert_eq!(parent.definition, input.definition_id());
+        assert_eq!(
+            parent.construction.operation(),
+            input.construction().operation()
+        );
+    }
+}
+
+#[test]
+fn grid_operations_record_each_operand_and_the_sampling_instruction() {
+    use OperationKind as Op;
+    let a = Solid::block(mm(12.), mm(10.), mm(8.), Point3::ORIGIN).unwrap();
+    let b = Solid::block(mm(8.), mm(14.), mm(4.), Point3::ORIGIN).unwrap();
+    let grid = Sampling::cell(mm(0.25)).unwrap();
+    for (kind, made) in [
+        (Op::VoxelJoin, a.voxel_join(&b, grid)),
+        (Op::VoxelCommon, a.voxel_common(&b, grid)),
+        (Op::VoxelCut, a.voxel_cut(&b, grid)),
+        (Op::Join, a.join(&b)),
+        (Op::Common, a.common(&b)),
+        (Op::Cut, a.cut(&b)),
+        (Op::Hull, Solid::hull(&[a.clone(), b.clone()])),
+        (Op::Minkowski, a.grown_by(&b)),
+    ] {
+        check_operation(&made.unwrap(), kind, &[&a, &b]);
+    }
+    let hollow = a.voxel_shell(mm(1.5), grid).unwrap();
+    check_operation(&hollow, Op::VoxelShell, &[&a]);
+    let across = a
+        .voxel_shell(mm(1.5), Sampling::across(48).unwrap())
+        .unwrap();
+    assert_eq!(hollow.geometry_id(), across.geometry_id());
+    assert_ne!(hollow.definition_id(), across.definition_id());
+    let part = Solid::block(mm(20.), mm(16.), mm(12.), Point3::ORIGIN).unwrap();
+    let lattice = Implicit::lattice(LatticeSurface::Gyroid, mm(8.), mm(1.)).unwrap();
+    let cells = Sampling::cell(mm(0.4)).unwrap();
+    check_operation(
+        &part.latticed(&lattice, cells).unwrap(),
+        Op::Lattice,
+        &[&part],
+    );
+    check_operation(
+        &part.infilled(&lattice, mm(1.2), cells).unwrap(),
+        Op::Infill,
+        &[&part],
+    );
+    let post = Solid::cylinder(mm(5.), mm(10.), Point3::ORIGIN).unwrap();
+    let base = Solid::block(mm(30.), mm(30.), mm(4.), Point3::ORIGIN).unwrap();
+    check_operation(&post, Op::Cylinder, &[]);
+    check_operation(
+        &base.blend(&post, &Blend::of(mm(2.))).unwrap(),
+        Op::Blend,
+        &[&base, &post],
+    );
+}
+
+#[test]
+fn operation_settings_count_even_when_the_surface_does_not_change() {
+    use OperationKind as Op;
+    let stock = plate().named("stock").unwrap();
+    let x = stock.resized(Resize::x(mm(60.))).unwrap();
+    let z = stock.resized(Resize::z(mm(10.))).unwrap();
+    check_operation(&x, Op::Resize, &[&stock]);
+    assert_eq!(x.geometry_id(), z.geometry_id());
+    assert_ne!(x.definition_id(), z.definition_id());
+    let name = FaceName::feature("stock");
+    let top = stock.named_faces(&name.end()).unwrap();
+    let front = stock.named_edges(&name.end(), &name.side(0, 4)).unwrap();
+    let back = stock.named_edges(&name.end(), &name.side(2, 4)).unwrap();
+    let zero = |edge| stock.fillet_each(&[(edge, mm(0.))]).unwrap();
+    let a = zero(front.clone());
+    let b = zero(back);
+    check_operation(&a, Op::FilletEach, &[&stock]);
+    assert_eq!(a.geometry_id(), b.geometry_id());
+    assert_ne!(a.definition_id(), b.definition_id());
+    let stops = [
+        RadiusAt {
+            part: 0.,
+            radius: mm(1.),
+        },
+        RadiusAt {
+            part: 1.,
+            radius: mm(4.),
+        },
+    ];
+    check_operation(
+        &stock.fillet_varying(&front, &stops).unwrap(),
+        Op::VaryingFillet,
+        &[&stock],
+    );
+    check_operation(
+        &stock
+            .chamfer_from(&front, &top, mm(4.), Across::Far(mm(2.)))
+            .unwrap(),
+        Op::UnevenChamfer,
+        &[&stock],
+    );
+    let halves = stock.halved(Plane::ground()).unwrap();
+    let (a, b) = (halves.front.unwrap(), halves.back.unwrap());
+    check_operation(&a, Op::Split, &[&stock]);
+    let (ConstructionNode::Operation(left), ConstructionNode::Operation(right)) =
+        (a.construction(), b.construction())
+    else {
+        panic!("missing cut")
+    };
+    assert!(std::sync::Arc::ptr_eq(left, right));
+}
+
+#[test]
+fn face_details_keep_their_producer_and_source() {
+    use OperationKind as Op;
+    let part = Solid::cylinder(mm(15.), mm(20.), Point3::ORIGIN).unwrap();
+    let front = part.skin_at(at(0., -15., 10.), Direction::Z).unwrap();
+    let map = HeightMap::new(&[[1., 1.], [1., 1.]]).unwrap();
+    let patch = Texture {
+        fade: mm(2.),
+        ..Texture::new(TextureSpan::Width(mm(10.)), mm(10.))
+    };
+    let texture = |options| part.raised_texture(&map, &front, options).unwrap().solid;
+    let a = texture(patch);
+    let b = texture(Texture {
+        most_triangles: patch.most_triangles + 1,
+        ..patch
+    });
+    check_operation(&a, Op::Texture, &[&part]);
+    assert_eq!(a.geometry_id(), b.geometry_id());
+    assert_ne!(a.definition_id(), b.definition_id());
+    let label = Loop::rectangle(mm(8.), mm(4.)).unwrap().drawing();
+    let bore = Solid::cylinder(mm(13.), mm(30.), at(0., 0., -5.)).unwrap();
+    let tube = part.cut(&bore).unwrap();
+    let on = tube.skin_at(at(0., -15., 10.), Direction::Z).unwrap();
+    for (kind, made) in [
+        (Op::Raised, tube.raised(&label, &on, mm(1.))),
+        (Op::Engraved, tube.engraved(&label, &on, mm(1.))),
+        (Op::Pierced, tube.pierced(&label, &on)),
+    ] {
+        check_operation(&made.unwrap(), kind, &[&tube]);
+    }
+    check_operation(&label.extrude(mm(3.)).unwrap(), Op::Extrude, &[]);
+    check_operation(
+        &Solid::sphere(mm(2.), Point3::ORIGIN).unwrap(),
+        Op::Sphere,
+        &[],
     );
 }

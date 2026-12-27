@@ -144,13 +144,11 @@ impl OpaqueEdit {
                 DirectEdit::ChangeEdge(selection(f.kernel().triangles()), finish)
             }
         };
-        let mut geometry = Digester::default();
-        before.digest_into(&mut geometry);
         let parent = before.construction().bounded(|| before.definition_id());
         let depth = parent.depth() + 1;
         Self {
             parent,
-            parent_geometry: geometry.end(),
+            parent_geometry: before.mesh_digest(),
             edit,
             reason,
             depth,
@@ -311,14 +309,7 @@ impl DrillRecord {
         id: Option<FeatureId>,
     ) -> Self {
         let previous = parent.construction().drill();
-        let stock_geometry = previous.map_or_else(
-            || {
-                let mut d = Digester::default();
-                parent.digest_into(&mut d);
-                d.end()
-            },
-            |p| p.stock_geometry,
-        );
+        let stock_geometry = previous.map_or_else(|| parent.mesh_digest(), |p| p.stock_geometry);
         let id = id.unwrap_or_else(|| {
             let mut key = Digester::default();
             key.text("feruscad drill 1");
@@ -795,27 +786,22 @@ impl Solid {
 
     /// The definition of this stock and its recorded construction
     pub fn definition_id(&self) -> DefinitionId {
-        let mut d = Digester::default();
-        d.text("feruscad solid definition 2");
-        self.digest_into(&mut d);
-        self.construction().digest_into(&mut d);
-        let mesh = self.kernel();
-        let names = mesh.face_names();
-        d.count(names.len());
-        for name in names {
-            d.text(&name);
-            let named = crate::FaceName::feature(&name);
-            if let Ok(selection) = mesh.choose_named(&named) {
-                let triangles = selection.triangles_on(mesh).expect("own selection");
+        *self.ids().definition.get_or_init(|| {
+            let mut d = Digester::default();
+            d.text("feruscad solid definition 3");
+            self.mesh_digest().digest_into(&mut d);
+            self.construction().digest_into(&mut d);
+            let names = self.kernel().named_triangles();
+            d.count(names.len());
+            for (name, triangles) in names {
+                d.text(&name);
                 d.count(triangles.len());
                 for t in triangles {
                     d.count(t.row());
                 }
-            } else {
-                d.count(0);
             }
-        }
-        DefinitionId(d.end())
+            DefinitionId(d.end())
+        })
     }
 }
 
@@ -836,11 +822,11 @@ impl Digested for ConstructionNode {
                 Self::Operation(op) => {
                     d.text("operation");
                     d.text(op.operation.name());
-                    d.text(&op.arguments.to_string());
+                    op.arguments.digest_into(d);
                     d.count(op.parents.len());
                     for p in &op.parents {
-                        d.text(&p.geometry.to_string());
-                        d.text(&p.definition.0.to_string());
+                        p.geometry.digest_into(d);
+                        p.definition.0.digest_into(d);
                     }
                     break;
                 }
@@ -926,7 +912,7 @@ impl Design {
     /// The legacy design inputs and each modeled body's recorded construction
     pub fn definition_id(&self) -> DefinitionId {
         let mut d = Digester::default();
-        d.text("feruscad design definition 2");
+        d.text("feruscad design definition 3");
         d.text(&self.digest().to_string());
         for input in self.inputs() {
             d.text(input.value().kind());

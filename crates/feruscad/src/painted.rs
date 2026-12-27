@@ -75,7 +75,7 @@ impl Painted {
 
     /// Another look of the same solid
     fn repainted(&self, painted: kernel::Painted) -> Self {
-        Self(Arc::new(painted), self.1.clone())
+        Self(Arc::new(painted), self.1.changed())
     }
 
     pub(crate) fn kernel(&self) -> &kernel::Painted {

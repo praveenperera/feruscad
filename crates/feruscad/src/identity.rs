@@ -1,6 +1,6 @@
 //! Independent identities for evaluation, check assumptions and exported bytes
 
-use feruscad_kernel::{Affine, Bounds, Id, ORIGIN, Side, V3};
+use feruscad_kernel::{Affine, Bounds, Id, Side, V3};
 
 use crate::digest::{Digest, Digested, Digester};
 use crate::{Bounds3, DefinitionId, Design, Exceptions, Solid, Verified};
@@ -104,7 +104,7 @@ impl Design {
 
     fn check_inputs(&self, exceptions: &[String]) -> CheckInputsId {
         let mut d = Digester::default();
-        d.text("feruscad check inputs 1");
+        d.text("feruscad check inputs 2");
         self.printer().digest_into(&mut d);
         d.count(self.parts().len());
         for part in self.parts() {
@@ -113,22 +113,28 @@ impl Design {
         self.fits().digest_into(&mut d);
         self.requirements().digest_into(&mut d);
         self.rigid_groups().digest_into(&mut d);
-        exceptions.digest_into(&mut d);
+        let mut ids: Vec<_> = exceptions.iter().map(String::as_str).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        d.count(ids.len());
+        for id in ids {
+            d.text(id);
+        }
         CheckInputsId(d.end())
     }
 
     /// Nominal and placed surfaces in part and body order, without names or print settings
     pub fn geometry_id(&self) -> GeometryId {
         let mut d = Digester::default();
-        d.text("feruscad design geometry 1");
+        d.text("feruscad design geometry 2");
         d.count(self.parts().len());
         for part in self.parts() {
             let bodies = part.bodies();
             d.count(bodies.len());
             for body in bodies {
                 let (nominal, placed) = body.solid().evaluated(part.place().0);
-                d.text(&nominal.id.0.to_string());
-                d.text(&placed.id.0.to_string());
+                nominal.id.0.digest_into(&mut d);
+                placed.id.0.digest_into(&mut d);
             }
         }
         GeometryId(d.end())
@@ -154,40 +160,100 @@ fn vertex(p: V3) -> Vertex {
     [p.x, p.y, p.z].map(|x| (x + 0.0).to_bits())
 }
 
-// a planar face can be triangulated many ways. Follow its oriented boundary across
-// interior diagonals and remove collinear subdivisions, without rounding coordinates
-fn outlines(solid: &Solid) -> Vec<Vec<V3>> {
+// rotations round independently at each vertex. Test only the angle between
+// directions that already share an edge or point. Never round vertex positions
+fn parallel(a: V3, b: V3) -> bool {
+    let cross = a.cross(b);
+    const ROUNDING: f64 = 64.0 * f64::EPSILON;
+    cross.dot(cross) <= ROUNDING * ROUNDING * a.dot(a) * b.dot(b)
+}
+
+#[derive(Default)]
+struct Region {
+    rings: Vec<Vec<V3>>,
+    adjacent: Vec<usize>,
+}
+
+impl Region {
+    fn surface(&self, by: Affine) -> Digest {
+        let mut loops: Vec<Vec<Vertex>> = self
+            .rings
+            .iter()
+            .map(|ring| {
+                let mut vertices: Vec<_> = ring.iter().map(|&p| vertex(by.point(p))).collect();
+                // retain winding, including the opposite winding of holes
+                if let Some((least, _)) = vertices.iter().enumerate().min_by_key(|(_, v)| *v) {
+                    vertices.rotate_left(least);
+                }
+                vertices
+            })
+            .collect();
+        loops.sort_unstable();
+        let mut d = Digester::default();
+        d.count(loops.len());
+        for ring in loops {
+            d.count(ring.len());
+            for point in ring {
+                for coordinate in point {
+                    d.number(f64::from_bits(coordinate));
+                }
+            }
+        }
+        d.end()
+    }
+}
+
+// flood only through flat edges. Two faces in contact have coincident
+// coordinates but no paired sides, and must keep separate outlines
+fn regions(solid: &Solid) -> Vec<Region> {
     let mesh = solid.kernel();
     let corner = |side: Side| mesh.points()[mesh.corners()[side]];
-    let mut boundary = vec![false; mesh.corners().len()];
-    for side in mesh.corners().ids() {
-        let opposite = mesh.pair()[side];
-        if side > opposite {
+    let mut owner = vec![None; mesh.triangle_count()];
+    let mut faces = Vec::new();
+    let mut pending = Vec::new();
+    for seed in mesh.triangles() {
+        if owner[seed.row()].is_some() {
             continue;
         }
-        let a = corner(side);
-        let edge = corner(opposite) - a;
-        let normal = edge.cross(corner(side.before()) - a);
-        let adjacent = edge.cross(corner(opposite.before()) - a);
-        if normal.cross(adjacent) != ORIGIN || normal.dot(adjacent) >= 0.0 {
-            boundary[side.row()] = true;
-            boundary[opposite.row()] = true;
+        let id = faces.len();
+        faces.push(Region::default());
+        pending.push(seed);
+        owner[seed.row()] = Some(id);
+        while let Some(t) = pending.pop() {
+            for side in t.sides() {
+                let opposite = mesh.pair()[side];
+                let next = opposite.triangle();
+                if owner[next.row()].is_some() {
+                    continue;
+                }
+                let a = corner(side);
+                let edge = corner(opposite) - a;
+                let normal = edge.cross(corner(side.before()) - a);
+                let across = edge.cross(corner(opposite.before()) - a);
+                if normal.dot(across) < 0.0 && parallel(normal, across) {
+                    owner[next.row()] = Some(id);
+                    pending.push(next);
+                }
+            }
         }
     }
-    let mut seen = vec![false; boundary.len()];
-    let mut rings = Vec::new();
+    let region = |s: Side| owner[s.triangle().row()].expect("visited triangle");
+    let mut seen = vec![false; mesh.corners().len()];
     let mut points = Vec::new();
     for first in mesh.corners().ids() {
-        if !boundary[first.row()] || seen[first.row()] {
+        let id = region(first);
+        if seen[first.row()] || id == region(mesh.pair()[first]) {
             continue;
         }
+        let face = &mut faces[id];
         points.clear();
         let mut side = first;
         loop {
             seen[side.row()] = true;
+            face.adjacent.push(region(mesh.pair()[side]));
             points.push(corner(side));
             side = side.after();
-            while !boundary[side.row()] {
+            while region(mesh.pair()[side]) == id {
                 side = mesh.pair()[side].after();
             }
             if side == first {
@@ -200,12 +266,54 @@ fn outlines(solid: &Solid) -> Vec<Vec<V3>> {
                 let a = points[(i + n - 1) % n];
                 let b = points[i];
                 let c = points[(i + 1) % n];
-                ((b - a).cross(c - b) != ORIGIN || (b - a).dot(c - b) <= 0.0).then_some(b)
+                (!parallel(b - a, c - b) || (b - a).dot(c - b) <= 0.0).then_some(b)
             })
             .collect();
-        rings.push(ring);
+        face.rings.push(ring);
     }
-    rings
+    for face in &mut faces {
+        face.adjacent.sort_unstable();
+        face.adjacent.dedup();
+    }
+    faces
+}
+
+fn geometry(faces: &[Region], by: Affine) -> GeometryId {
+    let surfaces: Vec<_> = faces.iter().map(|f| f.surface(by)).collect();
+    let mut seen = vec![false; faces.len()];
+    let mut shells = Vec::new();
+    let mut pending = Vec::new();
+    let mut neighbors = Vec::new();
+    for seed in 0..faces.len() {
+        if seen[seed] {
+            continue;
+        }
+        let mut shell = Vec::new();
+        pending.push(seed);
+        seen[seed] = true;
+        while let Some(i) = pending.pop() {
+            neighbors.clear();
+            for &next in &faces[i].adjacent {
+                neighbors.push(surfaces[next]);
+                if !seen[next] {
+                    seen[next] = true;
+                    pending.push(next);
+                }
+            }
+            neighbors.sort_unstable();
+            let mut d = Digester::default();
+            surfaces[i].digest_into(&mut d);
+            neighbors.digest_into(&mut d);
+            shell.push(d.end());
+        }
+        shell.sort_unstable();
+        shells.push(shell);
+    }
+    shells.sort_unstable();
+    let mut d = Digester::default();
+    d.text("feruscad body geometry 2");
+    shells.digest_into(&mut d);
+    GeometryId(d.end())
 }
 
 impl Solid {
@@ -215,56 +323,40 @@ impl Solid {
     }
 
     pub(crate) fn evaluated(&self, place: Affine) -> (GeometryDescriptor, GeometryDescriptor) {
-        let rings = outlines(self);
-        let mesh = self.kernel();
-        let mut used = vec![false; mesh.face_count()];
-        for face in mesh.face_numbers().iter() {
-            used[face.index()] = true;
+        let cached = &self.ids().nominal;
+        if place == Affine::IDENTITY
+            && let Some(&nominal) = cached.get()
+        {
+            return (nominal, nominal);
         }
-        let faces = used.into_iter().filter(|&live| live).count();
-        let at = |by: Affine| {
-            let mut loops: Vec<Vec<Vertex>> = rings
-                .iter()
-                .map(|ring| {
-                    let mut vertices: Vec<_> = ring.iter().map(|&p| vertex(by.point(p))).collect();
-                    let least = vertices
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, v)| *v)
-                        .expect("closed boundary")
-                        .0;
-                    vertices.rotate_left(least);
-                    vertices
-                })
-                .collect();
-            loops.sort_unstable();
-            let mut d = Digester::default();
-            d.text("feruscad body geometry 1");
-            d.count(loops.len());
-            for ring in loops {
-                d.count(ring.len());
-                for point in ring {
-                    for coordinate in point {
-                        d.number(f64::from_bits(coordinate));
-                    }
-                }
-            }
-            let bounds = mesh.points().iter().fold(Bounds::NONE, |bounds, &p| {
+        let surface = regions(self);
+        let mesh = self.kernel();
+        let bounds = |by: Affine| {
+            mesh.points().iter().fold(Bounds::NONE, |bounds, &p| {
                 let p = by.point(p);
                 bounds.join(Bounds { low: p, high: p })
-            });
-            GeometryDescriptor {
-                id: GeometryId(d.end()),
-                bounds: Bounds3(bounds),
-                triangles: mesh.triangle_count(),
-                faces,
-            }
+            })
         };
-        let nominal = at(Affine::IDENTITY);
+        let nominal = *cached.get_or_init(|| {
+            let mut used = vec![false; mesh.face_count()];
+            for face in mesh.face_numbers().iter() {
+                used[face.index()] = true;
+            }
+            GeometryDescriptor {
+                id: geometry(&surface, Affine::IDENTITY),
+                bounds: Bounds3(mesh.bounds()),
+                triangles: mesh.triangle_count(),
+                faces: used.into_iter().filter(|&live| live).count(),
+            }
+        });
         let placed = if place == Affine::IDENTITY {
             nominal
         } else {
-            at(place)
+            GeometryDescriptor {
+                id: geometry(&surface, place),
+                bounds: Bounds3(bounds(place)),
+                ..nominal
+            }
         };
         (nominal, placed)
     }

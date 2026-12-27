@@ -118,14 +118,8 @@ impl Solid {
             Finish::Round(r) => (Transform::Fillet, r),
             Finish::Chamfer(w) => (Transform::Chamfer, w),
         };
-        let selected: Vec<_> = edges
-            .sides_on(self.kernel())
-            .expect("successful finish")
-            .iter()
-            .map(|side| side.row())
-            .collect();
         op.on(self, [])
-            .with(&selected)
+            .edges(self, edges)
             .with(&Length::mm(size))
             .describe(made, |made| {
                 let known = self.history().finished(&self.0, edges, finish, made);

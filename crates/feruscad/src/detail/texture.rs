@@ -9,8 +9,9 @@ use feruscad_units::{Angle, Length, Quantity};
 
 use super::Skin;
 use super::fault::{Made, Step};
+use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
-use crate::operation::Transform;
+use crate::operation::{Dependencies, Transform};
 use crate::point::Point2;
 use crate::solid::Solid;
 
@@ -127,6 +128,53 @@ pub struct Texture {
     pub most_triangles: usize,
 }
 
+impl Digested for HeightMap {
+    fn digest_into(&self, d: &mut Digester) {
+        d.count(self.columns());
+        d.count(self.rows());
+        for row in 0..self.rows() {
+            for &value in self.0.row(row) {
+                d.number(value);
+            }
+        }
+    }
+}
+
+impl Digested for OpenEnds {
+    fn digest_into(&self, d: &mut Digester) {
+        d.text(match self {
+            Self::None => "none",
+            Self::Low => "low",
+            Self::High => "high",
+            Self::Both => "both",
+        });
+    }
+}
+
+impl Digested for Texture {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self {
+            span,
+            height,
+            relief,
+            cell,
+            fade,
+            most_triangles,
+        } = self;
+        match span {
+            TextureSpan::Width(width) => {
+                d.text("width");
+                width.digest_into(d);
+            }
+            TextureSpan::Around(copies) => {
+                d.text("around");
+                d.count(*copies);
+            }
+        }
+        d.all(&[height, relief, cell, fade, most_triangles]);
+    }
+}
+
 impl Texture {
     /// A texture of 0.6 mm in cells of 0.4 mm, with a small wall around it
     pub fn new(span: TextureSpan, height: Length) -> Self {
@@ -192,7 +240,7 @@ pub struct Textured {
 }
 
 impl Textured {
-    fn of_kernel(parent: &Solid, t: kernel::Texture) -> Self {
+    fn of_kernel(op: Dependencies, t: kernel::Texture) -> Self {
         Self {
             cell: t.cell.into(),
             least_cell: t.least_cell().into(),
@@ -205,7 +253,7 @@ impl Textured {
             margin: Length::mm(t.margin),
             overhang: Angle::degrees(t.overhang),
             shape: Arc::new(t.shape),
-            solid: Transform::Texture.apply(parent, t.solid),
+            solid: op.finish(t.solid),
         }
     }
 }
@@ -257,7 +305,7 @@ impl Solid {
     /// The map stands upright on the skin. Works on every face that has one, and goes on over smooth
     /// neighbors
     pub fn raised_texture(&self, map: &HeightMap, on: &Skin, texture: Texture) -> Result<Textured> {
-        self.textured(Step::RaiseTexture, texture, |mm| {
+        self.textured(Step::RaiseTexture, texture, map, on, OpenEnds::None, |mm| {
             let options = texture.options(mm, OpenEnds::None);
             self.0
                 .raised_texture(&map.0, &on.0, options, Tolerance::STANDARD)
@@ -274,7 +322,7 @@ impl Solid {
         texture: Texture,
         open: OpenEnds,
     ) -> Result<Textured> {
-        self.textured(Step::EngraveTexture, texture, |mm| {
+        self.textured(Step::EngraveTexture, texture, map, on, open, |mm| {
             let options = texture.options(mm, open);
             self.0
                 .engraved_texture(&map.0, &on.0, options, Tolerance::STANDARD)
@@ -285,6 +333,9 @@ impl Solid {
         &self,
         step: Step,
         texture: Texture,
+        map: &HeightMap,
+        on: &impl Digested,
+        ends: OpenEnds,
         make: impl Fn(f64) -> Made<kernel::Texture>,
     ) -> Result<Textured> {
         if texture.most_triangles == 0 {
@@ -292,7 +343,16 @@ impl Solid {
             return Err(Fault::new(FaultCode::BadCount, "texture", reason)
                 .measured(Quantity::number(0.0), Quantity::number(1.0)));
         }
-        step.at_depth(texture.relief, make)
-            .map(|t| Textured::of_kernel(self, t))
+        step.at_depth(texture.relief, make).map(|t| {
+            let raised = matches!(step, Step::RaiseTexture | Step::RaiseFreeTexture);
+            let op = Transform::Texture
+                .on(self, [])
+                .with(&raised)
+                .with(map)
+                .with(on)
+                .with(&texture)
+                .with(&ends);
+            Textured::of_kernel(op, t)
+        })
     }
 }

@@ -297,6 +297,9 @@ Each SDK geometry result passes through a private `OperationResult`. The `Operat
 sources from transformations, which require at least one input. Blocks and drills have replayable instructions.
 Imported stock has `Origin::Imported`. Source-required stock needs another evaluation of its parameters.
 An opaque transformation retains its input constructions, exact mesh digests, operation and reason.
+Its parameter digest distinguishes instructions that give the same result, such as two resizing axes
+or different cell settings. Pieces of one split share a record. Clones of a solid share the cached
+mesh digest, definition and nominal geometry. A change to the mesh or its face names starts a fresh cache.
 Each input has its own depth limit. A checkpoint keeps the full definition identity beyond 200 opaque steps.
 Only a live drill run needs its starting stock for replay. The dependency records contain no intermediate meshes.
 CAD writers can still describe a step such as a Boolean even when the SDK cannot replay it.
@@ -305,12 +308,15 @@ The SDK has four separately versioned identities.
 
 - `DefinitionId` covers the design, typed inputs, face names and the construction of every body.
   A change from through to blind can change this ID even when the two cuts remove the same material.
-- `GeometryId` covers the evaluated faceted surface. It follows oriented outlines across flat triangles
-  and removes straight subdivisions. It uses the coordinates without a distance tolerance. The design ID
+- `GeometryId` covers the evaluated faceted surface. It groups oriented outlines and holes by connected
+  planar region, records its neighbors and groups regions by shell. A peg that touches a plate still
+  has its own bottom face. A fused peg shares the edge of a hole on the plate. An angular allowance for
+  floating-point roundoff removes flat seams and straight subdivisions after rotation. Vertex coordinates
+  stay exact. The design ID
   for geometry includes both placements of each body in part and body order.
 - `CheckInputsId` covers printer settings and their sources, filament assignments, part settings, fits,
-  requirements, rigid groups and requested exception IDs. The policy for unknown IDs affects admission.
-  A successful check with the same list of IDs has the same assumptions.
+  requirements, rigid groups and the set of requested exception IDs. Repeated IDs and their order have
+  no effect. The policy for unknown IDs affects admission.
 - `ArtifactId` covers the exact bytes of one file. `Verified::bind_artifact` pairs it with the definition,
   geometry and check inputs in `Verified::identity()`. A binding can compare a file with a verification.
   It cannot grant permission to export.

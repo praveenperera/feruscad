@@ -1,13 +1,14 @@
 //! The only boundary between a kernel result and a modeled solid
 
-use std::sync::Arc;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 use feruscad_files::{FixedReason, History};
-use feruscad_kernel as kernel;
+use feruscad_kernel::{self as kernel, Id};
 
 use crate::construction::{BlockRecord, ConstructionNode, DrillRecord, OpaqueEdit};
 use crate::digest::{Digest, Digested, Digester};
-use crate::{DefinitionId, Origin};
+use crate::{DefinitionId, GeometryDescriptor, Origin};
 
 // keep stable digest tags independent of Rust spelling. Only transformers take stock
 macro_rules! operations {
@@ -201,7 +202,7 @@ pub enum ConstructionClass {
 }
 
 /// A dependency without its evaluated mesh or export history
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OperationParent {
     /// Earlier instructions, or a checkpoint at the depth limit
     pub construction: ConstructionNode,
@@ -211,15 +212,24 @@ pub struct OperationParent {
     pub definition: DefinitionId,
 }
 
+// the same parent can occur on both sides of each step in a long chain
+impl fmt::Debug for OperationParent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OperationParent")
+            .field("definition", &self.definition)
+            .field("geometry", &self.geometry)
+            .field("depth", &self.construction.depth())
+            .finish()
+    }
+}
+
 impl OperationParent {
     fn new(solid: &Solid) -> Self {
-        let mut d = Digester::default();
-        solid.digest_into(&mut d);
         let definition = solid.definition_id();
         let construction = solid.construction().bounded(|| definition);
         Self {
             construction,
-            geometry: d.end(),
+            geometry: solid.mesh_digest(),
             definition,
         }
     }
@@ -323,7 +333,7 @@ enum Replay {
 }
 
 enum Opaque {
-    Operation(OpaqueOperation),
+    Operation(Arc<OpaqueOperation>),
     Direct(OpaqueEdit),
 }
 
@@ -350,7 +360,7 @@ impl OperationResult {
             }
             C::Imported => (ConstructionNode::Imported, None),
             C::SourceRequired(source) => (ConstructionNode::SourceRequired(source.kind()), None),
-            C::Opaque(Opaque::Operation(op)) => (ConstructionNode::Operation(Arc::new(op)), None),
+            C::Opaque(Opaque::Operation(op)) => (ConstructionNode::Operation(op), None),
             C::Opaque(Opaque::Direct(edit)) => (ConstructionNode::Opaque(Arc::new(edit)), None),
         };
         Solid(
@@ -359,6 +369,7 @@ impl OperationResult {
                 history: self.history,
                 node,
                 stock,
+                ids: Arc::default(),
             },
         )
     }
@@ -370,9 +381,24 @@ pub(crate) struct BodyRecord {
     history: History,
     node: ConstructionNode,
     stock: Option<Arc<Solid>>,
+    ids: Arc<BodyIds>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct BodyIds {
+    mesh: OnceLock<Digest>,
+    pub(crate) definition: OnceLock<DefinitionId>,
+    pub(crate) nominal: OnceLock<GeometryDescriptor>,
 }
 
 impl BodyRecord {
+    pub(crate) fn changed(&self) -> Self {
+        Self {
+            ids: Arc::default(),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn unpainted(&self, shape: &kernel::Painted) -> Solid {
         Solid(Arc::new(shape.solid().clone()), self.clone())
     }
@@ -401,6 +427,18 @@ impl Solid {
 
     pub(crate) fn record(&self) -> &BodyRecord {
         &self.1
+    }
+
+    pub(crate) fn ids(&self) -> &BodyIds {
+        &self.1.ids
+    }
+
+    pub(crate) fn mesh_digest(&self) -> Digest {
+        *self.ids().mesh.get_or_init(|| {
+            let mut d = Digester::default();
+            self.digest_into(&mut d);
+            d.end()
+        })
     }
 
     pub(crate) fn stock(&self) -> &Solid {
@@ -470,9 +508,7 @@ impl Solid {
     }
 
     pub(crate) fn renamed(&self, solid: kernel::Solid) -> Self {
-        let mut named = self.clone();
-        named.0 = Arc::new(solid);
-        named
+        Self(Arc::new(solid), self.1.changed())
     }
 }
 
@@ -520,7 +556,30 @@ pub(crate) struct Dependencies {
 }
 
 impl Dependencies {
-    pub(crate) fn with(mut self, value: &impl Digested) -> Self {
+    pub(crate) fn faces(mut self, solid: &Solid, faces: &crate::Faces) -> Self {
+        let selected = faces
+            .0
+            .triangles_on(solid.kernel())
+            .expect("successful face operation");
+        self.arguments.count(selected.len());
+        for t in selected {
+            self.arguments.count(t.row());
+        }
+        self
+    }
+
+    pub(crate) fn edges(mut self, solid: &Solid, edges: &kernel::ChosenEdges) -> Self {
+        let selected = edges
+            .sides_on(solid.kernel())
+            .expect("successful edge operation");
+        self.arguments.count(selected.len());
+        for side in selected {
+            self.arguments.count(side.row());
+        }
+        self
+    }
+
+    pub(crate) fn with(mut self, value: &(impl Digested + ?Sized)) -> Self {
         value.digest_into(&mut self.arguments);
         self
     }
@@ -543,6 +602,10 @@ impl Dependencies {
     ) -> Solid {
         let output = output.into();
         let history = history(&output);
+        self.shared().result(output, history)
+    }
+
+    pub(crate) fn shared(self) -> SharedOperation {
         let depth = self
             .parents
             .iter()
@@ -557,10 +620,24 @@ impl Dependencies {
             arguments: self.arguments.end(),
             depth,
         };
+        SharedOperation(Arc::new(op))
+    }
+}
+
+pub(crate) struct SharedOperation(Arc<OpaqueOperation>);
+
+impl SharedOperation {
+    pub(crate) fn piece(&self, output: impl Into<Arc<kernel::Solid>>) -> Solid {
+        let output = output.into();
+        let history = History::fixed(output.clone(), FixedReason::Step(self.0.operation.name()));
+        self.result(output, history)
+    }
+
+    fn result(&self, output: Arc<kernel::Solid>, history: History) -> Solid {
         OperationResult {
             output,
             history,
-            construction: OperationConstruction::Opaque(Opaque::Operation(op)),
+            construction: OperationConstruction::Opaque(Opaque::Operation(self.0.clone())),
         }
         .finish()
     }

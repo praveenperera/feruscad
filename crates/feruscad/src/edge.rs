@@ -6,6 +6,7 @@ use feruscad_kernel::{
 };
 use feruscad_units::{Angle, Length, Quantity};
 
+use crate::digest::{Digested, Digester};
 use crate::face::{Edges, Faces};
 use crate::fault::{Fault, FaultCode, FaultPlace, Result};
 use crate::operation::Transform;
@@ -21,6 +22,14 @@ pub struct RadiusAt {
     pub part: f64,
     /// The radius there
     pub radius: Length,
+}
+
+impl Digested for RadiusAt {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self { part, radius } = self;
+        d.number(*part);
+        radius.digest_into(d);
+    }
 }
 
 /// How far a chamfer goes on the other side of the edge
@@ -78,8 +87,14 @@ impl Solid {
             })
             .collect();
         let made = self.0.fillet_each(&rounds, Tolerance::STANDARD);
-        made.map(|s| Transform::FilletEach.apply(self, s))
-            .map_err(|e| Fault::of_edge("fillet each", &e))
+        made.map(|s| {
+            let mut op = Transform::FilletEach.on(self, []).with(&rounds.len());
+            for round in &rounds {
+                op = op.edges(self, &round.edges).with(&Length::mm(round.radius));
+            }
+            op.finish(s)
+        })
+        .map_err(|e| Fault::of_edge("fillet each", &e))
     }
 
     /// Rounds edges with a radius that changes evenly from stop to stop along each of them
@@ -87,23 +102,31 @@ impl Solid {
     /// The stops rise from 0 to 1. An edge without an end, such as the rim of a hole, is refused
     pub fn fillet_varying(&self, edges: &Edges, stops: &[RadiusAt]) -> Result<Self> {
         let step = "varying fillet";
-        let stops: Vec<kernel::FilletStop> = stops
+        let values: Vec<kernel::FilletStop> = stops
             .iter()
             .map(|stop| kernel::FilletStop {
                 share: stop.part,
                 radius: stop.radius.in_mm(),
             })
             .collect();
-        let made = self.0.fillet_varying(&edges.0, &stops, Tolerance::STANDARD);
-        made.map(|s| Transform::VaryingFillet.apply(self, s))
-            .map_err(|e| match e {
-                EdgeError::Mismatch => Fault::new(
-                    FaultCode::BadOptions,
-                    step,
-                    "the stops have to rise, and to start at 0 and end at 1",
-                ),
-                e => Fault::of_edge(step, &e),
-            })
+        let made = self
+            .0
+            .fillet_varying(&edges.0, &values, Tolerance::STANDARD);
+        made.map(|s| {
+            Transform::VaryingFillet
+                .on(self, [])
+                .edges(self, &edges.0)
+                .with(stops)
+                .finish(s)
+        })
+        .map_err(|e| match e {
+            EdgeError::Mismatch => Fault::new(
+                FaultCode::BadOptions,
+                step,
+                "the stops have to rise, and to start at 0 and end at 1",
+            ),
+            e => Fault::of_edge(step, &e),
+        })
     }
 
     /// The largest radius up to `most` that a round on these edges can have
@@ -168,7 +191,12 @@ impl Solid {
             kernel::ChamferSize::Even(size) => {
                 self.dressed(&edges.0, Finish::Chamfer(size), made, step)
             }
-            _ => Transform::UnevenChamfer.apply(self, made),
+            size => Transform::UnevenChamfer
+                .on(self, [])
+                .edges(self, &edges.0)
+                .faces(self, faces.expect("reference face for an uneven chamfer"))
+                .with(&size)
+                .finish(made),
         };
         made.map(known).map_err(|e| match e {
             EdgeError::Mismatch => Fault::new(
@@ -186,8 +214,34 @@ impl Solid {
     /// Choose all faces of what has to go. The faces around it grow until they meet
     pub fn without_faces(&self, faces: &Faces) -> Result<Self> {
         let made = self.0.without_faces(&faces.0);
-        made.map(|s| Transform::RemoveFaces.apply(self, s))
-            .map_err(|e| Fault::of_removal("remove faces", &e))
+        made.map(|s| {
+            Transform::RemoveFaces
+                .on(self, [])
+                .faces(self, faces)
+                .finish(s)
+        })
+        .map_err(|e| Fault::of_removal("remove faces", &e))
+    }
+}
+
+impl Digested for kernel::ChamferSize {
+    fn digest_into(&self, d: &mut Digester) {
+        match *self {
+            Self::Even(size) => {
+                d.text("even");
+                d.number(size);
+            }
+            Self::Uneven { on, across } => {
+                d.text("uneven");
+                d.number(on);
+                d.number(across);
+            }
+            Self::Angled { on, degrees } => {
+                d.text("angled");
+                d.number(on);
+                d.number(degrees);
+            }
+        }
     }
 }
 

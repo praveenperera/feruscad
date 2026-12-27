@@ -12,9 +12,10 @@ use std::sync::Arc;
 use feruscad_kernel::{self as kernel, DetailErrorKind, MOST_STRETCH, Tolerance};
 use feruscad_units::{Length, Quantity};
 
+use crate::digest::{Digested, Digester};
 use crate::drawing::{Drawing, Loop};
 use crate::fault::{Fault, FaultCode, Result};
-use crate::operation::Transform;
+use crate::operation::{Dependencies, Transform};
 use crate::path::Path;
 use crate::place::{Direction, Plane};
 use crate::point::{Point2, Point3};
@@ -39,6 +40,28 @@ pub use texture::{HeightMap, OpenEnds, Texture, TextureSpan, Textured, WholeSkin
 /// it
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skin(Arc<kernel::Skin>);
+
+impl Digested for Skin {
+    fn digest_into(&self, d: &mut Digester) {
+        // the frame on the parent fixes the place and orientation of the drawing
+        d.text("skin");
+        for p in [kernel::v2(0., 0.), kernel::v2(1., 0.), kernel::v2(0., 1.)] {
+            self.0.place(p, 0.).digest_into(d);
+        }
+        self.0.place(kernel::v2(0., 0.), 1.).digest_into(d);
+    }
+}
+
+impl Digested for Projection {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self {
+            plane,
+            most_stretch,
+        } = self;
+        plane.digest_into(d);
+        d.number(*most_stretch);
+    }
+}
 
 impl Skin {
     pub(crate) fn of_kernel(skin: &kernel::Skin) -> Self {
@@ -147,9 +170,9 @@ pub struct Projected {
 }
 
 impl Projected {
-    fn of_kernel(parent: &Solid, op: Transform, p: kernel::Projected) -> Self {
+    fn of_kernel(op: Dependencies, p: kernel::Projected) -> Self {
         Self {
-            solid: op.on(parent, []).named(p.solid, "projected drawing"),
+            solid: op.named(p.solid, "projected drawing"),
             longest_stretch: p.longest_stretch,
             least_depth: Length::mm(p.least_depth),
         }
@@ -180,7 +203,14 @@ impl Solid {
             .at_depth(height, |mm| {
                 self.0.raised(areas, &on.0, mm, Tolerance::STANDARD)
             })
-            .map(|s| Transform::Raised.on(self, []).with(&height).finish(s))
+            .map(|s| {
+                Transform::Raised
+                    .on(self, [])
+                    .with(drawing)
+                    .with(on)
+                    .with(&height)
+                    .finish(s)
+            })
     }
 
     /// Engraves a drawing into a face. The depth is the same everywhere, square to the face
@@ -193,7 +223,14 @@ impl Solid {
             .at_depth(depth, |mm| {
                 self.0.engraved(areas, &on.0, mm, Tolerance::STANDARD)
             })
-            .map(|s| Transform::Engraved.on(self, []).with(&depth).finish(s))
+            .map(|s| {
+                Transform::Engraved
+                    .on(self, [])
+                    .with(drawing)
+                    .with(on)
+                    .with(&depth)
+                    .finish(s)
+            })
     }
 
     /// Cuts a drawing through the wall below a face, such as a slot into a tube
@@ -204,16 +241,21 @@ impl Solid {
         let made = self
             .0
             .pierced(drawing.0.profiles(), &on.0, Tolerance::STANDARD);
-        made.map(|s| Transform::Pierced.apply(self, s))
-            .map_err(|e| {
-                let fault = Step::Pierce.fault(e);
-                match e.kind {
-                    DetailErrorKind::TooDeep => fault.hint(
-                        "there is no space behind it. Cut a long solid out of the part instead",
-                    ),
-                    _ => fault,
-                }
-            })
+        made.map(|s| {
+            Transform::Pierced
+                .on(self, [])
+                .with(drawing)
+                .with(on)
+                .finish(s)
+        })
+        .map_err(|e| {
+            let fault = Step::Pierce.fault(e);
+            match e.kind {
+                DetailErrorKind::TooDeep => fault
+                    .hint("there is no space behind it. Cut a long solid out of the part instead"),
+                _ => fault,
+            }
+        })
     }
 
     /// Raises a drawing that falls onto a part of any shape. The height is along the fall
@@ -225,17 +267,23 @@ impl Solid {
         by: impl Into<Projection>,
         height: Length,
     ) -> Result<Projected> {
-        let Projection {
-            plane,
-            most_stretch,
-        } = by.into();
+        let by = by.into();
         let areas = drawing.0.profiles();
         Step::RaiseAlong
             .at_depth(height, |mm| {
                 self.0
-                    .raised_along(areas, plane.0, mm, most_stretch, Tolerance::STANDARD)
+                    .raised_along(areas, by.plane.0, mm, by.most_stretch, Tolerance::STANDARD)
             })
-            .map(|p| Projected::of_kernel(self, Transform::RaisedAlong, p))
+            .map(|p| {
+                Projected::of_kernel(
+                    Transform::RaisedAlong
+                        .on(self, [])
+                        .with(drawing)
+                        .with(&by)
+                        .with(&height),
+                    p,
+                )
+            })
     }
 
     /// Engraves a drawing that falls onto a part of any shape. The depth is along the fall
@@ -247,16 +295,22 @@ impl Solid {
         by: impl Into<Projection>,
         depth: Length,
     ) -> Result<Projected> {
-        let Projection {
-            plane,
-            most_stretch,
-        } = by.into();
+        let by = by.into();
         let areas = drawing.0.profiles();
         Step::EngraveAlong
             .at_depth(depth, |mm| {
                 self.0
-                    .engraved_along(areas, plane.0, mm, most_stretch, Tolerance::STANDARD)
+                    .engraved_along(areas, by.plane.0, mm, by.most_stretch, Tolerance::STANDARD)
             })
-            .map(|p| Projected::of_kernel(self, Transform::EngravedAlong, p))
+            .map(|p| {
+                Projected::of_kernel(
+                    Transform::EngravedAlong
+                        .on(self, [])
+                        .with(drawing)
+                        .with(&by)
+                        .with(&depth),
+                    p,
+                )
+            })
     }
 }

@@ -81,12 +81,16 @@ impl Whole<'_> {
             left: self.solid.kernel().volume(),
             gaps: 0.0,
         };
+        let split = Transform::Split
+            .on(self.solid, [])
+            .with(self.seams)
+            .shared();
         for id in pieces.ids() {
             let item = out.items[id].clone();
             let name = item.name();
             let body = Body::plain(
                 name.clone(),
-                Transform::Split.apply(self.solid, pieces[id].clone()),
+                split.piece(pieces[id].clone()),
                 self.filament.cloned(),
             );
             let options = self.options_of(id);

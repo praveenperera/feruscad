@@ -4,11 +4,11 @@
 //! needs it more exact gives no answer
 
 use feruscad_kernel::{
-    self as kernel, CellLimit, FieldError, FieldErrorKind, Implicit as KernelShape, Mesh,
-    ThinParts, ThinSpot, V3,
+    self as kernel, CellLimit, FieldError, FieldErrorKind, Mesh, ThinParts, ThinSpot, V3,
 };
 use feruscad_units::Length;
 
+use crate::digest::{Digested, Digester};
 use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
 use crate::implicit::{Implicit, endless};
@@ -20,24 +20,52 @@ use crate::solid::Solid;
 ///
 /// Walls, bars and gaps need two cells, and sharp edges are rounded by up to 0.9 of one. Half the
 /// cell takes 8 times the memory
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Sampling(pub(crate) kernel::Sampling);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampling(pub(crate) kernel::Sampling, Resolution);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Resolution {
+    Cell(Length),
+    Across(usize),
+}
+
+impl Default for Sampling {
+    fn default() -> Self {
+        Self::STANDARD
+    }
+}
+
+impl Digested for Sampling {
+    fn digest_into(&self, d: &mut Digester) {
+        match self.1 {
+            Resolution::Cell(size) => {
+                d.text("cell");
+                size.digest_into(d);
+            }
+            Resolution::Across(count) => {
+                d.text("across");
+                d.count(count);
+            }
+        }
+    }
+}
 
 impl Sampling {
     /// 48 cells along the longest side
-    pub const STANDARD: Self = Self(kernel::Sampling::STANDARD);
+    pub const STANDARD: Self = Self(kernel::Sampling::STANDARD, Resolution::Across(48));
 
     /// Cells of one size
     pub fn cell(size: Length) -> Result<Self> {
         let made = kernel::Sampling::cell(size.in_mm());
-        made.on_grid("sampling").map(Self)
+        made.on_grid("sampling")
+            .map(|s| Self(s, Resolution::Cell(size)))
     }
 
     /// This many cells along the longest side of the shape
     pub fn across(cells: usize) -> Result<Self> {
         kernel::Sampling::across(cells)
             .on_grid("sampling")
-            .map(Self)
+            .map(|s| Self(s, Resolution::Across(cells)))
     }
 }
 
@@ -86,6 +114,7 @@ impl Solid {
         made.on_grid("voxel offset").map(|s| {
             Transform::VoxelOffset
                 .on(self, [])
+                .with(&sampling)
                 .with(&distance)
                 .finish(s)
         })
@@ -94,57 +123,95 @@ impl Solid {
     /// Hollows it and leaves a wall that goes inward. The cavity is sealed, so cut an opening
     pub fn voxel_shell(&self, wall: Length, sampling: Sampling) -> Result<Self> {
         let made = self.0.voxel_shell(wall.in_mm(), sampling.0);
-        made.on_grid("voxel shell")
-            .map(|s| Transform::VoxelShell.on(self, []).with(&wall).finish(s))
+        made.on_grid("voxel shell").map(|s| {
+            Transform::VoxelShell
+                .on(self, [])
+                .with(&sampling)
+                .with(&wall)
+                .finish(s)
+        })
     }
 
     /// Everything in either solid
     pub fn voxel_join(&self, other: &Self, sampling: Sampling) -> Result<Self> {
         let made = kernel::voxel_union(&self.0, &other.0, sampling.0);
-        made.on_grid("voxel join")
-            .map(|s| Transform::VoxelJoin.on(self, [other]).finish(s))
+        made.on_grid("voxel join").map(|s| {
+            Transform::VoxelJoin
+                .on(self, [other])
+                .with(&sampling)
+                .finish(s)
+        })
     }
 
     /// What is left of it without the other
     pub fn voxel_cut(&self, tool: &Self, sampling: Sampling) -> Result<Self> {
         let made = kernel::voxel_cut(&self.0, &tool.0, sampling.0);
-        made.on_grid("voxel cut")
-            .map(|s| Transform::VoxelCut.on(self, [tool]).finish(s))
+        made.on_grid("voxel cut").map(|s| {
+            Transform::VoxelCut
+                .on(self, [tool])
+                .with(&sampling)
+                .finish(s)
+        })
     }
 
     /// Everything that is in both
     pub fn voxel_common(&self, other: &Self, sampling: Sampling) -> Result<Self> {
         let made = kernel::voxel_intersect(&self.0, &other.0, sampling.0);
-        made.on_grid("voxel common part")
-            .map(|s| Transform::VoxelCommon.on(self, [other]).finish(s))
+        made.on_grid("voxel common part").map(|s| {
+            Transform::VoxelCommon
+                .on(self, [other])
+                .with(&sampling)
+                .finish(s)
+        })
     }
 
     /// Replaces its inside by a lattice and keeps a closed wall around it
     pub fn infilled(&self, lattice: &Implicit, wall: Length, sampling: Sampling) -> Result<Self> {
         let made = self.0.infilled(&lattice.0, wall.in_mm(), sampling.0);
-        made.on_grid("infill")
-            .map(|s| Transform::Infill.on(self, []).with(&wall).finish(s))
+        made.on_grid("infill").map(|s| {
+            Transform::Infill
+                .on(self, [])
+                .with(lattice)
+                .with(&sampling)
+                .with(&wall)
+                .finish(s)
+        })
     }
 
     /// Keeps the part of a lattice that is inside of it, without a wall around
     pub fn latticed(&self, lattice: &Implicit, sampling: Sampling) -> Result<Self> {
-        let lattice: &KernelShape = &lattice.0;
-        let made = self.0.latticed(lattice, sampling.0);
-        made.on_grid("lattice")
-            .map(|s| Transform::Lattice.on(self, []).finish(s))
+        let made = self.0.latticed(&lattice.0, sampling.0);
+        made.on_grid("lattice").map(|s| {
+            Transform::Lattice
+                .on(self, [])
+                .with(lattice)
+                .with(&sampling)
+                .finish(s)
+        })
     }
 
     /// Joins two solids and fills the seam between them round. Everything away from the seam stays
     /// as exact as it was
     pub fn blend(&self, other: &Self, how: &Blend) -> Result<Self> {
-        let how = kernel::Blend {
+        let options = kernel::Blend {
             radius: how.radius.in_mm(),
             cell: how.cell.map(Length::in_mm),
             flat: how.flat.as_ref().map(|f| &*f.0),
         };
-        let made = self.0.blend(&other.0, how);
-        made.on_grid("blend")
-            .map(|s| Transform::Blend.on(self, [other]).finish(s))
+        let made = self.0.blend(&other.0, options);
+        made.on_grid("blend").map(|s| {
+            let mut op = Transform::Blend
+                .on(self, [other])
+                .with(&how.radius)
+                .with(&how.cell);
+            if let Some(faces) = &how.flat {
+                let first = faces.0.triangles_on(self.kernel()).is_ok();
+                op = op
+                    .with(&first)
+                    .faces(if first { self } else { other }, faces);
+            }
+            op.finish(s)
+        })
     }
 
     /// Builds a solid from triangles with holes, or that are doubled, turned around or pass through

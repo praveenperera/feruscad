@@ -3,6 +3,7 @@
 use feruscad_kernel::{self as kernel, Tolerance};
 use feruscad_units::{Angle, Length};
 
+use crate::digest::{Digested, Digester};
 use crate::drawing::Drawing;
 use crate::fault::{InStep, Result};
 use crate::operation::{Source, Transform};
@@ -23,42 +24,110 @@ pub struct Halves {
 /// The other axes keep their sizes, unless they follow [in proportion](Self::in_proportion)
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[must_use]
-pub struct Resize(kernel::Resize);
+pub struct Resize {
+    first: Dimension,
+    sizes: [Option<Length>; 3],
+    proportional: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Dimension {
+    X,
+    Y,
+    Z,
+}
+
+impl Digested for Resize {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self {
+            first,
+            sizes,
+            proportional,
+        } = self;
+        d.text(match first {
+            Dimension::X => "x",
+            Dimension::Y => "y",
+            Dimension::Z => "z",
+        });
+        d.all(&[sizes, proportional]);
+    }
+}
 
 impl Resize {
+    fn new(first: Dimension, size: Length) -> Self {
+        Self {
+            first,
+            sizes: [None; 3],
+            proportional: false,
+        }
+        .with(first, size)
+    }
+
+    fn with(mut self, axis: Dimension, size: Length) -> Self {
+        self.sizes[axis as usize] = Some(size);
+        self
+    }
+
+    fn kernel(self) -> kernel::Resize {
+        let first = self.sizes[self.first as usize].expect("first size").in_mm();
+        let mut result = match self.first {
+            Dimension::X => kernel::Resize::x(first),
+            Dimension::Y => kernel::Resize::y(first),
+            Dimension::Z => kernel::Resize::z(first),
+        };
+        let [x, y, z] = self.sizes;
+        if let Some(x) = x {
+            result = result.and_x(x.in_mm());
+        }
+        if let Some(y) = y {
+            result = result.and_y(y.in_mm());
+        }
+        if let Some(z) = z {
+            result = result.and_z(z.in_mm());
+        }
+        if self.proportional {
+            result.in_proportion()
+        } else {
+            result
+        }
+    }
+
     /// A new size along x
     pub fn x(size: Length) -> Self {
-        Self(kernel::Resize::x(size.in_mm()))
+        Self::new(Dimension::X, size)
     }
 
     /// A new size along y
     pub fn y(size: Length) -> Self {
-        Self(kernel::Resize::y(size.in_mm()))
+        Self::new(Dimension::Y, size)
     }
 
     /// A new size along z
     pub fn z(size: Length) -> Self {
-        Self(kernel::Resize::z(size.in_mm()))
+        Self::new(Dimension::Z, size)
     }
 
     /// Another one along x
     pub fn and_x(self, size: Length) -> Self {
-        Self(self.0.and_x(size.in_mm()))
+        self.with(Dimension::X, size)
     }
 
     /// Another one along y
     pub fn and_y(self, size: Length) -> Self {
-        Self(self.0.and_y(size.in_mm()))
+        self.with(Dimension::Y, size)
     }
 
     /// Another one along z
     pub fn and_z(self, size: Length) -> Self {
-        Self(self.0.and_z(size.in_mm()))
+        self.with(Dimension::Z, size)
     }
 
     /// The axes without a size grow or shrink as much as the one that was named first
     pub fn in_proportion(self) -> Self {
-        Self(self.0.in_proportion())
+        Self {
+            proportional: true,
+            ..self
+        }
     }
 }
 
@@ -66,9 +135,10 @@ impl Solid {
     /// Cuts it along a plane. A side without material is `None`
     pub fn halved(&self, at: Plane) -> Result<Halves> {
         let kernel::Halves { front, back } = self.0.halved(at.0).step("halve")?;
+        let split = Transform::Split.on(self, []).with(&at).shared();
         Ok(Halves {
-            front: front.map(|s| Transform::Split.on(self, []).with(&at).finish(s)),
-            back: back.map(|s| Transform::Split.on(self, []).with(&at).finish(s)),
+            front: front.map(|s| split.piece(s)),
+            back: back.map(|s| split.piece(s)),
         })
     }
 
@@ -78,10 +148,8 @@ impl Solid {
     /// have the volume of the whole
     pub fn split_by(&self, tools: &[Self]) -> Result<Vec<Self>> {
         let pieces = self.0.split_by(&inner(tools)).step("split")?;
-        Ok(pieces
-            .into_iter()
-            .map(|s| Transform::Split.on(self, tools).finish(s))
-            .collect())
+        let split = Transform::Split.on(self, tools).shared();
+        Ok(pieces.into_iter().map(|s| split.piece(s)).collect())
     }
 
     /// Stretches it so that its bounds have a size along one axis or more
@@ -92,9 +160,9 @@ impl Solid {
     /// where it is
     pub fn resized(&self, to: Resize) -> Result<Self> {
         self.0
-            .resized(to.0)
+            .resized(to.kernel())
             .step("resize")
-            .map(|s| Transform::Resize.apply(self, s))
+            .map(|s| Transform::Resize.on(self, []).with(&to).finish(s))
     }
 }
 
