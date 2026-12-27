@@ -1,0 +1,28 @@
+[package]
+name = "feruscad-fidelity"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+feruscad = { path = "../../crates/feruscad" }
+feruscad-exchange = { path = "../../crates/exchange" }
+feruscad-files = { path = "../../crates/files" }
+feruscad-kernel = { path = "../../crates/kernel" }
+feruscad-trig = { path = "../../crates/trig" }
+clap = { version = "4", features = ["derive"] }
+color-eyre = "0.6"
+mimalloc = "0.1"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[dev-dependencies]
+tempfile = "3"
