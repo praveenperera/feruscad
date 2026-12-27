@@ -91,7 +91,14 @@ commercial CAD systems until we can open, edit and rebuild the files in the vend
 
 Current coverage is listed under **Available** above (3MF plates/assemblies/materials, STL, STEP
 AP214 and AP242, FreeCAD, GLB, DXF/SVG export, and DXF/SVG/OBJ readers plus library OBJ writing).
-Planned export and interoperability work is prioritized below:
+Planned export and interoperability work is prioritized ahead of mechanical strength analysis:
+
+### Highest
+
+- **Shared CAD intermediate representation, CLI format conversion, and local browser converter
+  (`feruscad.com/convert`).** One shared CAD IR backing both `feruscad` CLI conversion and a local
+  WebAssembly converter at `feruscad.com/convert` (all files stay in the browser), preserving
+  design intent and explicitly disclosing what is kept, inferred, approximated, or lost.
 
 ### Very high
 
