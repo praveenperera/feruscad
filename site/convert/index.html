@@ -23,14 +23,14 @@
     <h1>Convert CAD files</h1>
     <button type="button" id="cancel" hidden>Cancel</button>
   </div>
-  <input type="file" id="file" accept=".step,.stp,.3mf,.glb,.stl,.obj,.dxf,.svg" hidden>
-  <p id="status" role="status">Loading converter…</p>
+  <input type="file" id="file" accept=".step,.stp,.x_t,.xt,.x_b,.xb,.3mf,.glb,.stl,.obj,.dxf,.svg" hidden>
+  <p id="status" role="status">Ready. Drop a file or choose one below.</p>
   <noscript>This tool needs JavaScript and WebAssembly.</noscript>
   <section id="start">
     <div id="drop" class="stage">
       <div>
         <h2>Drop a CAD file here</h2>
-        <p>STEP, STP, 3MF, GLB, STL, OBJ, DXF, or SVG · Up to 25 MiB</p>
+        <p>STEP, Parasolid XT or XB, 3MF, GLB, STL, OBJ, DXF, or SVG · Up to 25 MiB</p>
         <button type="button" class="primary" id="choose" disabled>Choose file</button>
         <button type="button" class="link" id="sample" disabled>Try a sample drawing</button>
       </div>
@@ -57,6 +57,7 @@
     <div class="pairs">
       <article><h3>STEP and 3D meshes</h3><p>Convert to 3MF, GLB, STL, or OBJ. Keep shared parts and colors in 3MF or GLB.</p></article>
       <article><h3>DXF ↔ SVG</h3><p>Choose layers and drawing units. Export cut paths or display SVG, or convert SVG back to DXF.</p></article>
+      <article id="parasolid"><h3>STEP ↔ Parasolid XT or XB</h3><p>Convert closed solids both ways, or view XT and XB files as GLB or STL.</p><p class="limits">Experimental (tested subset) · Unverified by a licensed Parasolid kernel · No parametric history/mates/PMI</p></article>
     </div>
   </section>
   <div id="work" hidden>
@@ -81,11 +82,17 @@
         <div class="settings">
           <label>Convert to<select id="target"></select></label>
           <label id="looks" hidden>SVG style<select id="look"><option value="cut">Cut</option><option value="picture">Picture</option></select></label>
+          <label id="schemas" hidden>Parasolid schema<select id="schema"></select></label>
         </div>
       </fieldset>
       <button type="button" class="primary" id="convert" disabled>Convert</button>
     </section>
     <div class="results">
+      <aside id="experimental-note" class="panel" aria-labelledby="experimental-title" hidden>
+        <h2 id="experimental-title">Experimental (tested subset)</h2>
+        <p class="limits" id="experimental-disclaimer"></p>
+        <details><summary>Never in the output</summary><ul id="experimental-omissions"></ul></details>
+      </aside>
       <section id="result" class="panel" hidden>
         <div class="bar"><h2>Preview</h2>
           <div id="tools">

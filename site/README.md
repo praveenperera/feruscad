@@ -7,7 +7,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 | `index.html`, `style.css`, `app.js`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
-| `convert/feruscad_wasm.wasm` | `build-convert.sh` (generated locally, excluded from Git) |
+| `convert/feruscad_wasm.wasm`, `convert/feruscad_parasolid.wasm` | `build-convert.sh` (generated locally, excluded from Git) |
 | `fonts/` | Archivo and IBM Plex Mono, under the SIL Open Font License in `fonts/LICENSE.txt` |
 
 ## Build the local converter
@@ -25,6 +25,7 @@ To check [conversion](../docs/convert.md) against the CLI, build it with `cargo 
 then run `node crates/wasm/tests/parity.mjs` with Node 22.7 or newer.
 For the browser checks, run `node crates/wasm/tests/browser.mjs` with `playwright-core` and Chromium installed.
 Set `CHROMIUM` to the browser executable if it is outside the Playwright cache.
+[Formats with a tested subset](../docs/convert-experimental.md) have a module and a browser check of their own.
 
 ## Preview the site
 
@@ -56,7 +57,7 @@ For a new example, add a model tab in `index.html` and its description and examp
 
 Production uses Cloudflare Workers static assets on `feruscad.com` and `www.feruscad.com`.
 Build the converter from the same revision as the site. Stage the committed HTML, CSS, JavaScript,
-icon, fonts with their license, agent guides and demos together with the generated WASM module.
+icon, fonts with their license, agent guides and demos together with both generated WASM modules.
 Keep the directory layout and leave out build scripts, dotfiles and this README.
 
 Run `wrangler deploy` with the existing worker configuration pointing at the staged directory.

@@ -1,5 +1,6 @@
 import { destination, protocol } from "./wasm-loader.js";
 import { preview } from "./preview.js";
+import * as experimental from "./experimental.js";
 
 const byId = id => document.getElementById(id);
 const text = (id, value) => { byId(id).textContent = value; };
@@ -12,7 +13,7 @@ let current;
 let phase;
 
 function busy() {
-  return ["opening", "planning", "converting"].includes(phase);
+  return ["loading", "opening", "planning", "converting"].includes(phase);
 }
 
 function state(next, message) {
@@ -53,7 +54,8 @@ function showCommand(command) {
 
 function sourcePair(file, detected) {
   const extension = file.name.split(".").pop().toLowerCase();
-  const format = detected ?? (extension === "stp" ? "step" : extension);
+  const format = detected ?? experimental.sourceOf(extension) ?? (extension === "stp" ? "step" : extension);
+  if (experimental.isSource(format)) return experimental.pair(format);
   return formats.find(pair => pair.source === format);
 }
 
@@ -68,56 +70,67 @@ function restart(reason, replacement) {
   for (const id of ["name", "items", "transfers", "download"]) byId(id).replaceChildren();
   byId("download").download = "";
   byId("start").hidden = false;
+  worker = null;
+  const advice = command ? "Try the local command below for large files." : "Try a smaller file.";
+  const messages = {
+    cancel: "Cancelled. Choose another file.",
+    crash: "The browser converter stopped unexpectedly or ran out of memory. " + advice,
+    offline: "The converter could not load. Check your connection and try again.",
+  };
+  if (replacement) start(replacement);
+  else state(reason === "crash" || reason === "offline" ? "recovered" : "idle",
+    messages[reason] ?? "Ready. Drop a file or choose one below.");
+}
+
+// the first file loads the converter, so a visit without one costs nothing
+function start(file) {
   state("loading", "Loading converter…");
   const next = worker = new Worker("./worker.js", { type: "module" });
-  function failed() {
-    if (next !== worker) return;
-    if (phase === "loading") state("refused", "The converter could not load. Reload the page to try again.");
-    else restart("crash");
+  function failed(error) {
+    if (next === worker) restart(phase === "loading" || error === "load_failed" ? "offline" : "crash");
   }
   next.onerror = event => {
     event.preventDefault();
     failed();
   };
-  next.onmessageerror = failed;
+  next.onmessageerror = () => failed();
   next.onmessage = ({ data }) => {
     if (next !== worker) return;
-    if (data.protocol !== protocol || data.error) return failed();
+    if (data.protocol !== protocol || data.error) return failed(data.error);
     switch (data.op) {
       case "init":
         formats = data.formats;
-        if (replacement) {
-          open(replacement);
-          replacement = null;
-        } else if (reason === "crash") {
-          const advice = command ? "Try the local command below for large files." : "Try a smaller file.";
-          state("recovered", "The browser converter stopped unexpectedly or ran out of memory. " + advice);
-        } else {
-          state("idle", reason === "cancel" ? "Cancelled. Choose another file."
-            : "Ready. Drop a file or choose one below.");
-        }
+        open(file);
         break;
       case "open":
         opened(data);
         break;
       case "plan":
       case "convert":
+        experimental.note(data.experimental_formats, current.format, current.job.target.format);
         showReport(data);
         break;
     }
   };
-  send("init");
+  send("init", { module: moduleFor(file) });
 }
+
+const moduleFor = file => experimental.moduleFor(experimental.sourceOf(file.name.split(".").pop().toLowerCase()));
 
 function open(file, unit = null) {
   if (!file) return;
+  if (!formats) return restart("replace", file);
   if (current?.handle) send("close", { handle: current.handle });
   clearResults();
   const previous = current?.file === file ? byId("target").value : null;
   current = { file, unit, previous };
   // inspection itself can fail before a target is available from the inventory
-  const format = sourcePair(file)?.targets[0];
-  if (format) current.command = destination(file.name, { target: { format } }, unit).command;
+  const pair = sourcePair(file);
+  const format = pair?.targets[0];
+  if (format) {
+    const target = { format };
+    current.command = experimental.local(pair.source, target, destination(file.name, { target }, unit)).command;
+  }
   byId("file").value = "";
   byId("unit").value = unit || "";
   byId("look").value = "cut";
@@ -129,7 +142,7 @@ function open(file, unit = null) {
   text("name", file.name);
   text("scale", "");
   state("opening", "Reading file…");
-  send("open", { file, unit });
+  send("open", { file, unit, module: moduleFor(file) });
 }
 
 function opened(data) {
@@ -151,11 +164,14 @@ function opened(data) {
   byId("units").hidden = !needsUnit && !unitless && !["dxf", "svg"].includes(format);
   byId("unit").options[0].textContent = unitless || needsUnit ? "Choose unit" : "From file";
   byId("looks").hidden = byId("target").value !== "svg";
+  experimental.offer(format);
+  experimental.note(data.experimental_formats, format);
+  current.format = format;
   if (!inventory) {
     current.needsUnit = needsUnit;
     if (data.tooLarge === "browser") {
       const advice = needsUnit ? "Choose the source unit to get the local command."
-        : pair ? "Use the local command below." : "Choose a smaller file.";
+        : current.command ? "Use the local command below." : "Choose a smaller file.";
       current.refusal = "This file exceeds 25 MiB. " + advice;
     } else {
       current.refusal = needsUnit ? "Choose the source unit for this mesh." : data.message;
@@ -166,7 +182,7 @@ function opened(data) {
   }
   current.handle = handle;
   const { definitions, occurrences, items, transfers, unit, millimeters_per_unit: scale } = inventory;
-  const solid = solidFormats.has(format);
+  const solid = solidFormats.has(format) || experimental.isSource(format);
   const units = !unit ? "Choose a drawing unit" : scale ? `1 source unit = ${scale} mm` : "Geometry in mm";
   text("scale", `${format.toUpperCase()} · ${units}`);
   byId("inventory").hidden = false;
@@ -240,17 +256,22 @@ function subset() {
 function update() {
   const format = byId("target").value;
   byId("looks").hidden = format !== "svg";
-  const target = format === "svg" ? { format, look: byId("look").value } : { format };
+  const target = experimental.target(format) ??
+    (format === "svg" ? { format, look: byId("look").value } : { format });
   const { handle, selection, file, unit } = current;
   current.job = { handle, selection, target, allow_repairs: byId("repair").checked };
-  const { output, command } = destination(file.name, current.job, unit);
+  const { output, command } = experimental.local(current.format, target, destination(file.name, current.job, unit));
   current.output = output;
   current.command = current.needsUnit ? null : format && command;
   showCommand(current.command);
   if (!handle) return state("refused", current.refusal);
   clearResults();
   state("planning", "Checking selection…");
-  send("plan", current.job);
+  run("plan");
+}
+
+function run(op) {
+  send(op, { ...current.job, module: experimental.moduleFor(current.format, current.job.target.format) });
 }
 
 function showReport({ report, message, artifact, preview: buffer, preview_format, preview_error }) {
@@ -281,7 +302,7 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
       incomplete_assembly: report.definitions?.available === 0
         ? "None of the items in this file can be converted."
         : "Some parts are missing. Select complete items to export a subset.",
-      limit_exceeded: "The browser limit is 25 MiB or 500,000 triangles. Select fewer parts or use the local command.",
+      limit_exceeded: "The browser limit is 25 MiB or 500,000 triangles. Select fewer parts" + (current.command ? " or use the local command." : "."),
       unit_required: "Choose a drawing unit to set the file scale.",
       repair_required: "Review the repairs below. Accept them to continue.",
     };
@@ -295,7 +316,7 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
   download.download = current.output;
   download.textContent = "Download " + current.output;
   byId("result").hidden = false;
-  const format = report.target.format;
+  const format = experimental.shownAs(report.target.format);
   byId("tools").hidden = false;
   byId("view").hidden = false;
   try {
@@ -311,13 +332,13 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
 
 byId("convert").onclick = () => {
   state("converting", "Converting and verifying output…");
-  send("convert", current.job);
+  run("convert");
 };
 byId("cancel").onclick = () => restart("cancel");
 byId("whole").onclick = whole;
 byId("available").onclick = () => { checkAvailable(); subset(); };
 byId("unit").onchange = e => open(current.file, e.target.value || null);
-for (const id of ["target", "look", "repair"]) byId(id).onchange = update;
+for (const id of ["target", "look", "repair", "schema"]) byId(id).onchange = update;
 byId("copy").onclick = async () => {
   try {
     await navigator.clipboard.writeText(byId("command").textContent);

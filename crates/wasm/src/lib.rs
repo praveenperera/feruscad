@@ -7,6 +7,13 @@ use feruscad_exchange::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+mod experimental;
+#[cfg(feature = "experimental")]
+mod adapters {
+    #[cfg(feature = "experimental-parasolid")]
+    pub(crate) mod parasolid;
+}
+
 const MAX_INPUT: usize = 25 * 1024 * 1024;
 const MAX_TRIANGLES: usize = 500_000;
 
@@ -57,6 +64,18 @@ enum Look {
     Picture,
 }
 
+/// Either output is open to every file, and the session says which ones it can make
+#[cfg(feature = "experimental")]
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "unknown target")]
+enum Wanted {
+    Standard(Output),
+    Experimental(experimental::Target),
+}
+
+#[cfg(not(feature = "experimental"))]
+type Wanted = Output;
+
 impl From<Output> for Target {
     fn from(output: Output) -> Self {
         match output {
@@ -90,7 +109,7 @@ enum Scope {
 struct Job {
     handle: u32,
     selection: Scope,
-    target: Output,
+    target: Wanted,
     #[serde(default)]
     allow_repairs: bool,
 }
@@ -123,6 +142,8 @@ enum Request {
         unit: Option<Unit>,
         #[serde(default)]
         limits: Bounds,
+        #[serde(default)]
+        experimental: bool,
     },
     Plan(Job),
     Convert(Job),
@@ -162,6 +183,7 @@ impl Reply {
 struct Worker {
     generation: u32,
     session: Option<Session>,
+    experimental: experimental::Experimental,
 }
 
 impl Worker {
@@ -172,15 +194,36 @@ impl Worker {
         };
         match request {
             Request::Init => Reply::data(json!({
-                "formats": supported_formats(), "input_bytes": MAX_INPUT, "triangles": MAX_TRIANGLES
+                "formats": supported_formats(), "input_bytes": MAX_INPUT, "triangles": MAX_TRIANGLES,
+                "experimental_formats": experimental::formats()
             })),
-            Request::Open { name, unit, limits } => {
+            Request::Open {
+                name,
+                unit,
+                limits,
+                experimental,
+            } => {
                 self.session = None;
+                self.experimental.close();
+                let limits = limits.limits();
+                match self.experimental.open(&name, input, experimental, &limits) {
+                    Some(Ok(inventory)) => {
+                        self.generation += 1;
+                        return Reply::data(
+                            json!({"handle":self.generation,"inventory":inventory}),
+                        );
+                    }
+                    Some(Err(reply)) => return reply,
+                    None => {}
+                }
                 let mut inputs = Inputs::new(&name, input);
                 inputs.unit = unit.map(FileUnit::from);
-                match Exchange::open(inputs, limits.limits()) {
+                match Exchange::open(inputs, limits.clone()) {
                     Ok(session) => {
                         self.generation += 1;
+                        if experimental {
+                            self.experimental.keep(&session, input, &limits);
+                        }
                         let reply = Reply::data(
                             json!({"handle":self.generation,"inventory":session.inspect()}),
                         );
@@ -193,7 +236,9 @@ impl Worker {
             Request::Plan(job) => self.run(job, false),
             Request::Convert(job) => self.run(job, true),
             Request::Close { handle } => {
-                if handle != self.generation || self.session.take().is_none() {
+                let is_open = handle == self.generation
+                    && (self.session.take().is_some() | self.experimental.close());
+                if !is_open {
                     return Reply::refused(None, None, Refusal::WrongSession.into());
                 }
                 Reply::data(json!({"closed":handle}))
@@ -201,17 +246,41 @@ impl Worker {
         }
     }
 
-    fn run(&self, job: Job, execute: bool) -> Reply {
+    fn run(&mut self, job: Job, execute: bool) -> Reply {
         let selection = match job.selection {
             Scope::Whole => Selection::Whole,
             Scope::Subset(ids) => Selection::Subset(ids),
         };
-        let target = job.target.into();
         let policy = if job.allow_repairs {
             Policy::AllowRepairs
         } else {
             Policy::Standard
         };
+        #[cfg(feature = "experimental")]
+        let job_target = match job.target {
+            Wanted::Standard(output) if self.session.is_some() || !self.experimental.is_open() => {
+                output
+            }
+            wanted => {
+                let order = experimental::Order {
+                    selection,
+                    target: match wanted {
+                        Wanted::Standard(output) => experimental::Target::Standard(output.into()),
+                        Wanted::Experimental(target) => target,
+                    },
+                    policy,
+                    execute,
+                };
+                if job.handle != self.generation {
+                    let refusal = Refusal::WrongSession;
+                    return experimental::refused(json!(null), Some(&order), &refusal);
+                }
+                return self.experimental.run(self.session.as_ref(), &order);
+            }
+        };
+        #[cfg(not(feature = "experimental"))]
+        let job_target = job.target;
+        let target = job_target.into();
         let Some(session) = self
             .session
             .as_ref()

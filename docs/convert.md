@@ -61,3 +61,4 @@ It cannot recover a missing part.
 To serve a local copy, install the Rust target with `rustup target add wasm32-unknown-unknown`
 and run `site/build-convert.sh` from the repository root. Serve the whole `site/` folder over HTTP.
 The generated module is excluded from Git. See [the site instructions](../site/README.md).
+Parasolid files have a tested subset and [limits of their own](convert-experimental.md).

@@ -520,8 +520,11 @@ name = "feruscad-wasm"
 version = "0.2.0"
 dependencies = [
  "feruscad-exchange",
+ "feruscad-files",
+ "feruscad-kernel",
  "serde",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
