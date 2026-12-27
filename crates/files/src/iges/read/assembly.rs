@@ -23,7 +23,7 @@ pub(super) struct Context {
     instance: Option<String>,
     fallback: String,
     pub color: Option<Color>,
-    pub groups: Vec<usize>,
+    pub groups: Vec<IgesEntity>,
 }
 
 impl Context {
@@ -46,8 +46,17 @@ impl Assembly {
         let mut parents = HashMap::new();
         for e in &file.entries {
             file.current.set(e.id);
-            if e.kind == 124 && e.matrix != 0 {
-                file.place(e, world)?;
+            if e.kind == 124 {
+                match file.matrix(e.id, e.id, world) {
+                    Ok(_) => (),
+                    Err(Rejected(_, issue)) => report.losses.push(IgesLoss {
+                        root: IgesEntity(e.id),
+                        entity: IgesEntity(e.id),
+                        kind: IgesKind(e.kind),
+                        issue,
+                    }),
+                    Err(err) => return Err(err),
+                }
             }
             let (first, n) = match e.kind {
                 143 | 144 | 510 => {
@@ -92,7 +101,7 @@ impl Assembly {
             if e.is_group() || e.kind == 184 {
                 let name = file.name(e, first + n + if e.kind == 184 { n } else { 0 })?;
                 if !name.is_empty() {
-                    report.group_names.insert(e.id, name);
+                    report.group_names.insert(IgesEntity(e.id), name);
                 }
             }
             graph.children.insert(e.id, members);
@@ -180,13 +189,18 @@ impl IgesModel {
                     continue;
                 };
                 let mut groups: HashSet<_> = body.groups.iter().copied().collect();
-                let faces = body.face_colors.iter().map(|&(id, _)| id);
-                for id in std::iter::once(body.entity).chain(faces) {
-                    if let Some(additional) = graph.selections.get(&(owner, id)) {
+                let faces = body.face_colors.iter().map(|source| source.face.0);
+                for id in std::iter::once(body.entity.0).chain(faces) {
+                    if let Some(additional) = graph.selections.get(&(owner.0, id)) {
                         file.current.set(id);
                         file.spend(additional.len())?;
-                        body.groups
-                            .extend(additional.iter().copied().filter(|id| groups.insert(*id)));
+                        body.groups.extend(
+                            additional
+                                .iter()
+                                .copied()
+                                .map(IgesEntity)
+                                .filter(|id| groups.insert(*id)),
+                        );
                     }
                 }
             }
@@ -197,7 +211,9 @@ impl IgesModel {
             .flat_map(|b| b.groups.iter().copied())
             .collect();
         for e in &file.entries {
-            if self.report.group_names.contains_key(&e.id) && !imported.contains(&e.id) {
+            if self.report.group_names.contains_key(&IgesEntity(e.id))
+                && !imported.contains(&IgesEntity(e.id))
+            {
                 self.loss(file, e.id, e.id, IgesIssue::GroupName)?;
             }
             if e.used.get() {
@@ -238,9 +254,6 @@ impl IgesModel {
             let e = file.get(id)?;
             if e.blanked {
                 self.loss(file, id, id, IgesIssue::Blanked)?;
-                if matches!(e.kind, 143 | 144) || e.is_group() {
-                    shells.failed = true;
-                }
                 continue;
             }
             if matches!(e.kind, 143 | 144) {
@@ -249,7 +262,7 @@ impl IgesModel {
             }
             if e.is_surface() {
                 if !graph.bases.contains(&id) {
-                    shells.failed = true;
+                    shells.missing(&parent.groups, None);
                     self.loss(file, id, id, IgesIssue::Shell)?;
                 }
                 continue;
@@ -277,7 +290,7 @@ impl IgesModel {
                                 _ => e.real(5)?,
                             };
                             if scale <= 0. {
-                                return Err(e.syntax());
+                                return Err(Rejected(id, IgesIssue::Transform));
                             }
                             context.map = context.map.then(IgesPlacement::scaled(scale, e.xyz(2)?));
                         }
@@ -287,8 +300,8 @@ impl IgesModel {
                     }
                     308 => (),
                     _ => {
-                        context.groups.push(id);
-                        if let Some(name) = self.report.group_names.get(&id) {
+                        context.groups.push(IgesEntity(id));
+                        if let Some(name) = self.report.group_names.get(&IgesEntity(id)) {
                             context.fallback.clone_from(name);
                         }
                     }
@@ -302,12 +315,7 @@ impl IgesModel {
                 }
             })();
             match result {
-                Err(Rejected(bad, issue)) => {
-                    if e.is_group() {
-                        shells.failed = true
-                    }
-                    self.loss(file, id, bad, issue)?
-                }
+                Err(Rejected(bad, issue)) => self.loss(file, id, bad, issue)?,
                 other => other?,
             }
         }
@@ -315,13 +323,7 @@ impl IgesModel {
             if depth == 0 {
                 file.occurrence.set(Some(root));
             }
-            if let Err(err) = file.patches(&patches, parent, shells) {
-                let Rejected(bad, issue) = err else {
-                    return Err(err);
-                };
-                shells.failed = true;
-                self.loss(file, root, bad, issue)?;
-            }
+            file.patches(&patches, parent, shells, self)?;
         }
         Ok(())
     }

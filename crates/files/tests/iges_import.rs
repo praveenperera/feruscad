@@ -130,14 +130,14 @@ fn colors_names_and_placements() {
         assert_eq!(
             body.face_colors
                 .iter()
-                .filter(|(_, c)| *c == Some(red))
+                .filter(|source| source.color == Some(red))
                 .count(),
             1
         );
         assert_eq!(
             body.face_colors
                 .iter()
-                .filter(|(_, c)| *c == Some(blue))
+                .filter(|source| source.color == Some(blue))
                 .count(),
             5
         );
@@ -342,7 +342,7 @@ fn unsupported_geometry_and_recursive_assembly() {
             m.report
                 .losses
                 .iter()
-                .any(|l| l.issue == issue && l.entity == 2 * slot + 1)
+                .any(|l| l.issue == issue && l.entity.number() == 2 * slot + 1)
         );
     }
     let mut f = Fixture::default();
@@ -372,8 +372,8 @@ fn custom_delimiters_and_reference_geometry() {
     let m = read_iges(rows.join("\r\n").as_bytes()).unwrap();
     assert_eq!(m.bodies[0].solid.volume(), 1.);
     assert_eq!(m.report.losses.len(), 2);
-    assert_eq!(m.report.losses[0].entity, loose);
-    assert_eq!(m.report.entities[&143], 6);
+    assert_eq!(m.report.losses[0].entity.number(), loose);
+    assert_eq!(m.report.entity_count(143), 6);
 }
 #[test]
 fn repeated_face_is_non_manifold() {
@@ -479,7 +479,9 @@ fn closed_inner_shell_is_a_void_either_way() {
             }
         }
         let m = read_iges(f.text().as_bytes()).unwrap();
-        assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+        // the loops of both loose shells face out, so the missing ownership is reported
+        assert_eq!(m.report.losses.len(), 1);
+        assert_eq!(m.report.losses[0].issue, IgesIssue::Ambiguous);
         assert_eq!(m.bodies.len(), 1);
         let s = &m.bodies[0].solid;
         assert_eq!(s.volume(), 936.);
@@ -503,7 +505,7 @@ fn incomplete_or_crossing_shell_cannot_leave_a_filled_box() {
             m.report
                 .losses
                 .iter()
-                .any(|l| l.root == a[0] && l.issue == IgesIssue::Shell)
+                .any(|l| l.root.number() == a[0] && l.issue == IgesIssue::Shell)
         );
     }
 }
@@ -566,7 +568,7 @@ fn instance_properties_defaults_and_color_losses() {
         m.bodies[0]
             .face_colors
             .iter()
-            .all(|(_, c)| *c == Some("#ff0000".parse().unwrap()))
+            .all(|source| source.color == Some("#ff0000".parse().unwrap()))
     );
     directory(&mut text, instance, 64, "01000000");
     let hidden = read_iges(text.as_bytes()).unwrap();
@@ -576,7 +578,7 @@ fn instance_properties_defaults_and_color_losses() {
             .report
             .losses
             .iter()
-            .any(|l| l.issue == IgesIssue::Blanked && l.entity == instance)
+            .any(|l| l.issue == IgesIssue::Blanked && l.entity.number() == instance)
     );
 }
 
@@ -671,8 +673,8 @@ fn a_failed_body_has_one_cause() {
     let m = read_iges(file.as_bytes()).unwrap();
     assert!(m.bodies.is_empty());
     assert_eq!(m.report.losses.len(), 1, "{:?}", m.report.losses);
-    assert_eq!(m.report.losses[0].entity, 3);
-    assert_eq!(m.report.losses[0].root, 1);
+    assert_eq!(m.report.losses[0].entity.number(), 3);
+    assert_eq!(m.report.losses[0].root.number(), 1);
 }
 
 #[test]
@@ -692,7 +694,7 @@ fn sewing_limit_keeps_completed_occurrences() {
     assert_eq!(m.bodies[0].solid.volume(), 1.);
     assert_eq!(m.report.losses.len(), 1);
     assert_eq!(m.report.losses[0].issue, IgesIssue::WorkLimit);
-    assert_eq!(m.report.losses[0].root, face);
+    assert_eq!(m.report.losses[0].root.number(), face);
 }
 
 #[test]
@@ -727,7 +729,7 @@ fn transformed_plane_and_parameter_curves() {
         m.report
             .losses
             .iter()
-            .all(|l| l.entity == 1 || l.entity == 3)
+            .all(|l| l.entity.number() == 1 || l.entity.number() == 3)
     );
 }
 
@@ -748,7 +750,7 @@ fn arc_length_matching_allows_different_bend_parameters() {
         m.report
             .losses
             .iter()
-            .any(|l| l.entity == 5 && l.issue == IgesIssue::Surface)
+            .any(|l| l.entity.number() == 5 && l.issue == IgesIssue::Surface)
     );
 }
 
@@ -767,7 +769,7 @@ fn work_exhaustion_identifies_the_instance() {
     assert!(m.bodies.is_empty());
     assert_eq!(m.report.losses.len(), 1);
     assert_eq!(m.report.losses[0].issue, IgesIssue::WorkLimit);
-    assert_eq!(m.report.losses[0].root, instance);
+    assert_eq!(m.report.losses[0].root.number(), instance);
 }
 
 #[test]
@@ -840,7 +842,7 @@ fn bounded_face_can_list_the_hole_before_the_outer_loop() {
 }
 
 #[test]
-fn unresolved_sides_share_one_budget_across_instances() {
+fn resolved_void_sides_are_reused_in_every_instance() {
     let source = include_str!("files/iges/hollowsphere.trim.igs");
     let copies = append_entities(
         source,
@@ -857,14 +859,13 @@ fn unresolved_sides_share_one_budget_across_instances() {
         ],
     );
     let m = read_iges(copies.as_bytes()).unwrap();
-    assert_eq!(m.bodies.len(), 3);
+    assert_eq!(m.bodies.len(), 8);
     for b in &m.bodies {
+        assert!(b.boundary.faces.iter().all(|face| !face.is_open_side));
         assert_eq!(b.solid.shell_count(), 2);
         assert!((b.solid.volume() - 1614.9).abs() < 1.);
     }
-    assert_eq!(m.report.losses.len(), 1);
-    assert_eq!(m.report.losses[0].root, 139);
-    assert_eq!(m.report.losses[0].issue, IgesIssue::WorkLimit);
+    assert!(m.report.losses.is_empty());
 }
 
 #[test]
@@ -903,9 +904,16 @@ fn selection_membership_does_not_make_another_occurrence() {
     let m = read_iges(text.as_bytes()).unwrap();
     assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
     assert_eq!(m.bodies.len(), 1);
-    assert_eq!(m.bodies[0].groups, [59, 61]);
+    assert_eq!(
+        m.bodies[0]
+            .groups
+            .iter()
+            .map(|g| g.number())
+            .collect::<Vec<_>>(),
+        [59, 61]
+    );
     assert!((m.bodies[0].solid.volume() - 1330.).abs() < 3.);
-    assert_eq!(m.report.group_names[&61], "SELECT");
+    assert_eq!(m.report.group_names[&m.bodies[0].groups[1]], "SELECT");
     for subset_first in [true, false] {
         let mut f = Fixture::default();
         let faces = f.cube(false, 6);
@@ -926,7 +934,11 @@ fn selection_membership_does_not_make_another_occurrence() {
         assert_eq!(m.bodies.len(), 1);
         assert_eq!(m.bodies[0].solid.volume(), 1.);
         assert_eq!(m.bodies[0].groups.len(), 2);
-        assert!(groups.iter().all(|id| m.bodies[0].groups.contains(id)));
+        assert!(
+            groups
+                .iter()
+                .all(|id| m.bodies[0].groups.iter().any(|g| g.number() == *id))
+        );
     }
 }
 
@@ -950,7 +962,8 @@ fn separate_placements_can_use_the_same_group_members() {
     assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
     assert_eq!(m.bodies.len(), 2);
     for (b, (group, x)) in m.bodies.iter().zip([(59, 0.), (61, 30.)]) {
-        assert_eq!(b.groups, [group]);
+        assert_eq!(b.groups.len(), 1);
+        assert_eq!(b.groups[0].number(), group);
         assert_eq!(b.placement.origin, v3(x, 0., 0.));
     }
 }
@@ -981,7 +994,7 @@ fn bare_surfaces_cannot_leave_a_filled_box() {
         m.report
             .losses
             .iter()
-            .filter(|l| l.kind == 128 && l.issue == IgesIssue::Shell)
+            .filter(|l| l.kind.number() == 128 && l.issue == IgesIssue::Shell)
             .count(),
         6
     );
@@ -989,7 +1002,7 @@ fn bare_surfaces_cannot_leave_a_filled_box() {
         m.report
             .losses
             .iter()
-            .any(|l| l.kind == 144 && l.issue == IgesIssue::Shell)
+            .any(|l| l.kind.number() == 144 && l.issue == IgesIssue::Shell)
     );
 }
 
@@ -1017,4 +1030,194 @@ fn abbreviated_instances_keep_their_own_names() {
         assert_eq!(b.name, name);
         assert_eq!(b.placement.origin, v3(x, 0., 0.));
     }
+}
+
+#[test]
+fn named_insert_is_not_a_cavity() {
+    let mut f = Fixture::default();
+    let housing = f.placed_cube(30, 0, 0, 0, 6);
+    let insert = f.placed_cube(5, 10, 10, 10, 6);
+    let groups = [housing, insert].map(|faces| f.add(format!("402,6,{}", list(&faces))));
+    f.add(format!("402,2,{}", list(&groups)));
+    let mut text = f.text();
+    for (id, name) in groups.into_iter().zip(["HOUSING", "INSERT"]) {
+        directory(&mut text, id, 64, "00020000");
+        directory(&mut text, id + 1, 32, "1");
+        directory(&mut text, id + 1, 56, name);
+    }
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+    assert_eq!(m.bodies.len(), 2);
+    for (body, (name, volume)) in m.bodies.iter().zip([("HOUSING", 27000.), ("INSERT", 125.)]) {
+        assert_eq!(body.name, name);
+        assert_eq!(body.solid.volume(), volume);
+        assert_eq!(body.solid.shell_count(), 1);
+    }
+}
+
+#[test]
+fn curved_contact_survives_different_facet_positions() {
+    for (source, volume) in [
+        (include_str!("files/iges/fit17.trim.igs"), 2027.),
+        (include_str!("files/iges/seat.trim.igs"), 2161.041287),
+    ] {
+        let m = read_iges(source.as_bytes()).unwrap();
+        assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+        assert_eq!(m.bodies.len(), 3);
+        let actual = m.bodies.iter().map(|b| b.solid.volume()).sum::<f64>();
+        assert!((actual - volume).abs() < 1.);
+        assert!(m.bodies.iter().any(|b| b.solid.bounds().low.x == 100.));
+    }
+    // a shifted pin crosses the analytic wall even if its facets nearly fit
+    let mut shifted = append_entities(
+        include_str!("files/iges/fit17.trim.igs"),
+        &["124,1,,,0.1,,1,,,,,1"],
+    );
+    directory(&mut shifted, 149, 48, "305");
+    let m = read_iges(shifted.as_bytes()).unwrap();
+    assert_eq!(m.bodies.len(), 1);
+    assert_eq!(m.bodies[0].solid.bounds().low.x, 100.);
+    assert_eq!(m.report.losses.len(), 10);
+    assert!(
+        m.report
+            .losses
+            .iter()
+            .all(|loss| loss.issue == IgesIssue::Shell)
+    );
+}
+
+#[test]
+fn full_edge_extents_and_closed_cavity_sides() {
+    for (source, volume, shells) in [
+        (include_str!("files/iges/slant20.brep.igs"), 678.584, 1),
+        (include_str!("files/iges/slant-20.trim.igs"), 678.584, 1),
+        (include_str!("files/iges/rings.trim.igs"), 10049.438, 1),
+        (include_str!("files/iges/cavities.trim.igs"), 9900.708, 4),
+    ] {
+        let m = read_iges(source.as_bytes()).unwrap();
+        assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+        assert_eq!(m.bodies.len(), 1);
+        let b = &m.bodies[0];
+        assert_eq!(b.solid.shell_count(), shells);
+        assert!((b.solid.volume() / volume - 1.).abs() < 0.003);
+        assert!(b.boundary.faces.iter().all(|face| !face.is_open_side));
+        check_cut(&b.solid);
+    }
+}
+
+#[test]
+fn failed_large_conversions_spend_their_share_and_leave_small_parts() {
+    use feruscad_kernel::Budget;
+    let ball = include_str!("files/iges/ball.trim.igs");
+    let m = read_iges(ball.as_bytes()).unwrap();
+    assert!(m.report.losses.is_empty());
+    assert_eq!(m.bodies.len(), 1);
+    assert!((m.bodies[0].solid.volume() / 523598775.6 - 1.).abs() < 0.001);
+    let budget = Budget {
+        triangles: Some(5),
+        ..Default::default()
+    };
+    let mut f = Fixture::default();
+    f.cube(false, 6);
+    assert!(budget.run(|| read_iges(f.text().as_bytes())).is_err());
+
+    let source = include_str!("files/iges/ball.brep.igs").replace("186,3,1,0;", "186,3,0,0;");
+    let mut rows = vec!["430,1,0"; 20];
+    // leave a small, correctly oriented instance after the failed attempts
+    rows.extend(["186,3,1,0", "124,.01,,,,,.01,,,,,.01"]);
+    let mut copies = append_entities(&source, &rows);
+    directory(&mut copies, 73, 48, "75");
+    let m = read_iges(copies.as_bytes()).unwrap();
+    assert_eq!(m.bodies.len(), 1, "{:?}", m.report.losses);
+    assert!((m.bodies[0].solid.volume() - 523.6).abs() < 2.);
+    assert_eq!(m.report.losses.len(), 20);
+    assert!(
+        m.report
+            .losses
+            .iter()
+            .any(|loss| loss.issue == IgesIssue::Shell)
+    );
+    assert!(
+        m.report
+            .losses
+            .iter()
+            .any(|loss| loss.issue == IgesIssue::WorkLimit)
+    );
+}
+
+#[test]
+fn a_single_circle_does_not_choose_a_spherical_cap() {
+    for (side, opposite) in [(1, 2), (2, 1)] {
+        let mut f = Fixture::default();
+        let center = f.add("116,0,0,0,0".into());
+        let sphere = f.add(format!("196,{center},5"));
+        let plane = f.add("108,0,0,1,3".into());
+        let ring = f.add("100,3,0,0,4,0,4,0".into());
+        for (surface, direction) in [(sphere, side), (plane, opposite)] {
+            let outline = f.add(format!("141,0,1,{surface},1,{ring},{direction},0"));
+            f.add(format!("143,0,{surface},1,{outline}"));
+        }
+        let m = read_iges(f.text().as_bytes()).unwrap();
+        assert!(m.bodies.is_empty());
+        assert_eq!(m.report.losses.len(), 2);
+        assert!(
+            m.report
+                .losses
+                .iter()
+                .all(|l| l.issue == IgesIssue::Ambiguous)
+        );
+    }
+}
+
+#[test]
+fn bad_entities_and_hidden_construction_do_not_remove_another_part() {
+    let mut f = Fixture::default();
+    let good = f.cube(false, 6);
+    f.add(format!("402,6,{}", list(&good)));
+    let bad_matrix = f.add("124,1,,,,,2,,,,,1".into());
+    let hidden = f.placed_cube(1, 500, 0, 0, 1)[0];
+    let mut bad = Vec::new();
+    for curve in ["100,0,0,0,0,0,0,0", "110,1000001,0,0,0,1,0"] {
+        let surface = f.add("108,0,0,1,0".into());
+        let edge = f.add(curve.into());
+        let trim = f.add(format!("142,0,{surface},0,{edge},2"));
+        let face = f.add(format!("144,{surface},1,0,{trim}"));
+        f.add(format!("402,1,{face}"));
+        bad.push(face);
+    }
+    let def = f.add("308,0,4Hpart,0".into());
+    let negative = f.add(format!("408,{def},0,0,0,-1"));
+    let mut text = f.text();
+    directory(&mut text, hidden, 64, "01000000");
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert_eq!(m.bodies.len(), 1);
+    assert_eq!(m.bodies[0].solid.volume(), 1.);
+    for (root, issue) in [
+        (bad_matrix, IgesIssue::Transform),
+        (negative, IgesIssue::Transform),
+        (hidden, IgesIssue::Blanked),
+        (bad[0], IgesIssue::Curve),
+        (bad[1], IgesIssue::Transform),
+    ] {
+        assert!(
+            m.report
+                .losses
+                .iter()
+                .any(|l| l.root.number() == root && l.issue == issue),
+            "{root} {:?}",
+            m.report.losses
+        );
+    }
+}
+
+#[test]
+fn loose_edges_are_limited_per_connected_part() {
+    let mut f = Fixture::default();
+    for i in 0..900 {
+        f.placed_cube(1, 0, 2 * i, 0, 6);
+    }
+    let m = read_iges(f.text().as_bytes()).unwrap();
+    assert_eq!(m.bodies.len(), 900, "{:?}", m.report.losses.first());
+    assert!(m.report.losses.is_empty());
+    assert!(m.bodies.iter().all(|b| b.solid.volume() == 1.));
 }

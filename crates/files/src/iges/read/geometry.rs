@@ -27,8 +27,8 @@ impl IgesPlacement {
     fn vector(self, p: V3) -> V3 {
         self.axes[0] * p.x + self.axes[1] * p.y + self.axes[2] * p.z
     }
-    pub(super) fn point(self, p: V3) -> Result<V3> {
-        checked(self.origin + self.vector(p))
+    pub(super) fn point(self, e: &Entry, p: V3) -> Result<V3> {
+        e.checked(self.origin + self.vector(p))
     }
     pub(super) fn then(self, local: Self) -> Self {
         Self {
@@ -37,21 +37,32 @@ impl IgesPlacement {
         }
     }
 }
-fn checked(p: V3) -> Result<V3> {
-    if p.is_in_reach() { Ok(p) } else { Err(SYNTAX) }
-}
-fn direction(p: V3) -> Result<Direction> {
-    Direction::new(p).map_err(|_| SYNTAX)
-}
-fn size(r: f64) -> Result<f64> {
-    if r > 0. && r <= REACH {
-        Ok(r)
-    } else {
-        Err(SYNTAX)
-    }
-}
-
 impl Entry {
+    fn checked(&self, p: V3) -> Result<V3> {
+        if p.is_in_reach() {
+            Ok(p)
+        } else {
+            Err(Rejected(self.id, IgesIssue::Transform))
+        }
+    }
+    fn direction(&self, p: V3) -> Result<Direction> {
+        Direction::new(p).map_err(|_| Rejected(self.id, IgesIssue::Surface))
+    }
+    fn size(&self, r: f64) -> Result<f64> {
+        if r > 0. && r <= REACH {
+            Ok(r)
+        } else {
+            Err(Rejected(
+                self.id,
+                if self.kind == 100 {
+                    IgesIssue::Curve
+                } else {
+                    IgesIssue::Surface
+                },
+            ))
+        }
+    }
+
     pub(super) fn row(&self, i: usize, n: usize) -> Result<Vec<f64>> {
         (i..i + n).map(|j| self.real(j)).collect()
     }
@@ -117,18 +128,21 @@ impl File {
         let m = self.place(e, parent)?;
         let bad = || Rejected(id, IgesIssue::Curve);
         match e.kind {
-            110 => Ok((EdgeCurve::Line, [m.point(e.xyz(1)?)?, m.point(e.xyz(4)?)?])),
+            110 => Ok((
+                EdgeCurve::Line,
+                [m.point(e, e.xyz(1)?)?, m.point(e, e.xyz(4)?)?],
+            )),
             100 | 104 => {
                 let i = if e.kind == 100 { 1 } else { 7 };
                 let z = e.real(i)?;
-                let xy = |j| m.point(v3(e.real(j)?, e.real(j + 1)?, z));
+                let xy = |j| m.point(e, v3(e.real(j)?, e.real(j + 1)?, z));
                 let k = if i == 1 { 4 } else { 8 };
                 let ends = [xy(k)?, xy(k + 2)?];
                 let [x, y, _] = m.axes;
                 let curve = if i == 1 {
                     let center = xy(2)?;
-                    let r = size(ends[0].distance_to(center))?;
-                    let other = size(ends[1].distance_to(center))?;
+                    let r = e.size(ends[0].distance_to(center))?;
+                    let other = e.size(ends[1].distance_to(center))?;
                     if (other - r).abs() > self.arc_tolerance {
                         return Err(bad());
                     }
@@ -151,7 +165,7 @@ impl File {
                         a * s * s - b * s * h + c * h * h,
                     );
                     let (l, n) = (d * h + f * s, f * h - d * s);
-                    let o = m.point(v3(0., 0., z))?;
+                    let o = m.point(e, v3(0., 0., z))?;
                     if e.form == 3 {
                         let (u, v, p, q, l, n) = if p.abs() > q.abs() {
                             (v, -u, q, p, n, -l)
@@ -162,10 +176,10 @@ impl File {
                             return Err(bad());
                         }
                         let j = -n / (2. * q);
-                        let tip = checked(o + u * ((q * j * j - g) / l) + v * j)?;
+                        let tip = e.checked(o + u * ((q * j * j - g) / l) + v * j)?;
                         EdgeCurve::Parabola {
                             tip,
-                            x: checked(u * (-q / l))?,
+                            x: e.checked(u * (-q / l))?,
                             y: if (ends[1] - ends[0]).dot(v) < 0. {
                                 -v
                             } else {
@@ -174,11 +188,11 @@ impl File {
                         }
                     } else {
                         let (i, j) = (-l / (2. * p), -n / (2. * q));
-                        let center = checked(o + u * i + v * j)?;
+                        let center = e.checked(o + u * i + v * j)?;
                         let w = p * i * i + q * j * j - g;
                         let (rx, ry) = (w / p, w / q);
-                        let x = checked(u * rx.abs().sqrt())?;
-                        let y = checked(v * ry.abs().sqrt())?;
+                        let x = e.checked(u * rx.abs().sqrt())?;
+                        let y = e.checked(v * ry.abs().sqrt())?;
                         match e.form {
                             1 if rx > 0. && ry > 0. => EdgeCurve::Ellipse { center, x, y },
                             2 if rx * ry < 0. => {
@@ -210,7 +224,7 @@ impl File {
                 let k = 8 + n + d;
                 let weights = e.row(k, n)?;
                 let points = (0..n)
-                    .map(|i| m.point(e.xyz(k + n + 3 * i)?))
+                    .map(|i| m.point(e, e.xyz(k + n + 3 * i)?))
                     .collect::<Result<_>>()?;
                 let s = EdgeSpline::weighted(d, points, &knots, &weights).map_err(|_| bad())?;
                 let parameter = |i| {
@@ -223,7 +237,7 @@ impl File {
                 let a = parameter(k + 4 * n)?;
                 let b = parameter(k + 4 * n + 1)?;
                 let s = trimmed(s, a, b).ok_or_else(bad)?;
-                let ends = [checked(s.evaluate(0.))?, checked(s.evaluate(1.))?];
+                let ends = [e.checked(s.evaluate(0.))?, e.checked(s.evaluate(1.))?];
                 Ok((EdgeCurve::Spline(s), ends))
             }
             _ => Err(bad()),
@@ -250,7 +264,7 @@ impl File {
             for j in 0..v {
                 let index = i + j * u;
                 weights.push(e.real(k + index)?);
-                row.push(m.point(e.xyz(k + n + 3 * index)?)?);
+                row.push(m.point(e, e.xyz(k + n + 3 * index)?)?);
             }
             rows.push(row);
         }
@@ -272,14 +286,14 @@ impl File {
         let hollow = !outward;
         if e.kind == 108 {
             let n = e.xyz(1)?;
-            let normal = direction(m.vector(n)).map_err(|_| bad())?;
-            let through = m.point(n * (e.real(4)? / n.dot(n)))?;
+            let normal = e.direction(m.vector(n)).map_err(|_| bad())?;
+            let through = m.point(e, n * (e.real(4)? / n.dot(n)))?;
             return Ok(TrimmedSurface::Plain(Surface::Flat {
                 through,
                 outward: if outward { normal } else { normal.reversed() },
             }));
         }
-        let r = |i| size(e.real(i)? * m.axes[0].len());
+        let r = |i| e.size(e.real(i)? * m.axes[0].len());
         if e.kind == 128 {
             return Ok(self.spline(e, m)?.simplest(parametric));
         }
@@ -303,9 +317,9 @@ impl File {
                     ruled(first, last, e.form).ok_or_else(bad)?
                 }
                 122 => {
-                    let way = direction(m.point(e.xyz(2)?)? - a)?;
+                    let way = e.direction(m.point(e, e.xyz(2)?)? - a)?;
                     if matches!(profile, EdgeCurve::Line) {
-                        let z = direction((b - a).cross(way.vector()))?;
+                        let z = e.direction((b - a).cross(way.vector()))?;
                         return Ok(TrimmedSurface::Plain(Surface::Flat {
                             through: a,
                             outward: if parametric { z } else { z.reversed() },
@@ -320,7 +334,7 @@ impl File {
                     }
                     let axis = Axis {
                         through: p,
-                        direction: direction(if m.mirrored() { p - q } else { q - p })?,
+                        direction: e.direction(if m.mirrored() { p - q } else { q - p })?,
                     };
                     let profile = if matches!(profile, EdgeCurve::Line) {
                         EdgeCurve::Spline(
@@ -341,7 +355,7 @@ impl File {
             return Err(bad());
         }
         let point = self.expect(e.n(1)?, 116)?;
-        let through = self.place(point, m)?.point(point.xyz(1)?)?;
+        let through = self.place(point, m)?.point(point, point.xyz(1)?)?;
         if e.kind == 196 {
             return Ok(TrimmedSurface::Plain(Surface::Sphere {
                 center: through,
@@ -350,7 +364,7 @@ impl File {
             }));
         }
         let dir = self.expect(e.n(2)?, 123)?;
-        let z = direction(self.place(dir, m)?.vector(dir.xyz(1)?))?;
+        let z = e.direction(self.place(dir, m)?.vector(dir.xyz(1)?))?;
         let axis = Axis {
             through,
             direction: z,
@@ -377,7 +391,7 @@ impl File {
                 }
                 Surface::Cone {
                     axis: Axis {
-                        through: checked(through - z.vector() * (radius * cos / sin))?,
+                        through: e.checked(through - z.vector() * (radius * cos / sin))?,
                         ..axis
                     },
                     degrees,

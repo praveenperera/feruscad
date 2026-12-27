@@ -159,13 +159,16 @@ fn global(s: &str, left: &mut usize) -> Result<(char, char, IgesReadReport)> {
             unit_mm,
             scale,
             resolution_mm: resolution * unit_mm / scale,
-            ..Default::default()
+            entities: BTreeMap::new(),
+            losses: Vec::new(),
+            group_names: BTreeMap::new(),
         },
     ))
 }
 pub(super) struct File {
     pub entries: Vec<Entry>,
     budget: Cell<usize>,
+    pub triangles: Cell<usize>,
     pub current: Cell<usize>,
     pub occurrence: Cell<Option<usize>>,
     pub arc_tolerance: f64,
@@ -328,7 +331,7 @@ impl File {
                 color: None,
                 used: Cell::new(false),
             };
-            *report.entities.entry(kind).or_default() += 1;
+            *report.entities.entry(IgesKind(kind)).or_default() += 1;
             entries.push(e);
         }
         if claimed != p.len() {
@@ -340,6 +343,7 @@ impl File {
             current: Cell::new(0),
             occurrence: Cell::new(None),
             budget: Cell::new(3_000_000),
+            triangles: Cell::new(3_000_000),
         };
         for (i, n) in colors.into_iter().enumerate() {
             match file.color(n) {
@@ -347,9 +351,9 @@ impl File {
                 Err(IgesReadError::Syntax { .. }) => {
                     let e = &file.entries[i];
                     report.losses.push(IgesLoss {
-                        root: e.id,
-                        entity: e.id,
-                        kind: e.kind,
+                        root: IgesEntity(e.id),
+                        entity: IgesEntity(e.id),
+                        kind: IgesKind(e.kind),
                         issue: IgesIssue::Color,
                     });
                 }

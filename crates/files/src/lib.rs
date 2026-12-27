@@ -44,9 +44,9 @@ pub use history::{
 };
 pub use history::{graph, parametric};
 pub use iges::{
-    IgesAssembly, IgesBody, IgesFile, IgesIssue, IgesLoss, IgesModel, IgesNameChange,
-    IgesPlacement, IgesReadError, IgesReadReport, IgesReport, IgesWriteError, read_iges,
-    write_iges,
+    IgesAssembly, IgesBody, IgesEntity, IgesFaceColor, IgesFile, IgesIssue, IgesKind, IgesLoss,
+    IgesModel, IgesNameChange, IgesPlacement, IgesReadError, IgesReadReport, IgesReport,
+    IgesWriteError, read_iges, write_iges,
 };
 pub use mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
 pub use obj::{Obj, read_obj, read_obj_details, write_obj, write_obj_with_counts};

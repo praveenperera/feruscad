@@ -6,13 +6,14 @@ mod topology;
 
 use IgesReadError::{Limit, Rejected};
 use feruscad_kernel::{
-    Axis, Color, CornerNumber, Direction, EdgeCurve, EdgeNumber, EdgeSpline, EdgeUse, ORIGIN,
-    Solid, Surface, SurfaceSpline, Tolerance, TrimmedBody, TrimmedEdge, TrimmedFace,
+    Axis, Bounds, Color, CornerNumber, Direction, EdgeCurve, EdgeNumber, EdgeSpline, EdgeUse,
+    ORIGIN, Solid, Surface, SurfaceSpline, Tolerance, TrimmedBody, TrimmedEdge, TrimmedFace,
     TrimmedSurface, V3, v3,
 };
 pub use geometry::IgesPlacement;
 use records::{Entry, File};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 type Result<T> = std::result::Result<T, IgesReadError>;
 
 /// A damaged file or a hard resource limit.
@@ -75,28 +76,73 @@ pub enum IgesIssue {
     Blanked,
     /// Unsupported color number or definition
     Color,
-    /// Work stopped here, leaving later occurrences unread
+    /// A conversion, sewing or file work limit was reached
     WorkLimit,
+    /// The file does not distinguish between valid interpretations
+    Ambiguous,
     /// Named group has no imported member
     GroupName,
+}
+/// An odd directory sequence number in this file
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IgesEntity(usize);
+
+impl IgesEntity {
+    /// Original directory sequence number
+    pub fn number(self) -> usize {
+        self.0
+    }
+}
+
+impl fmt::Display for IgesEntity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// IGES entity type code, including unknown types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IgesKind(usize);
+
+impl IgesKind {
+    /// Original numeric type code
+    pub fn number(self) -> usize {
+        self.0
+    }
+}
+
+impl fmt::Display for IgesKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Source face and its effective color after placement
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IgesFaceColor {
+    /// Directory entry of the face
+    pub face: IgesEntity,
+    /// Face or inherited color, if available
+    pub color: Option<Color>,
 }
 /// A lost occurrence and the directory entry that prevented import.
 #[derive(Debug, Clone)]
 pub struct IgesLoss {
     /// Directory sequence of the requested entity.
-    pub root: usize,
+    pub root: IgesEntity,
     /// Directory sequence of the offending entity.
-    pub entity: usize,
+    pub entity: IgesEntity,
     /// IGES type of the offending entity.
-    pub kind: usize,
+    pub kind: IgesKind,
     /// Why it was skipped.
     pub issue: IgesIssue,
 }
 /// File metadata and losses. Counts refer to definitions before instancing.
-#[derive(Debug, Default)]
+#[derive(Debug)]
+#[non_exhaustive]
 pub struct IgesReadReport {
     /// Number of directory entries by IGES type.
-    pub entities: BTreeMap<usize, usize>,
+    pub entities: BTreeMap<IgesKind, usize>,
     /// Original unit name.
     pub unit_name: String,
     /// Millimeters per file unit.
@@ -108,25 +154,31 @@ pub struct IgesReadReport {
     /// Entities that could not be imported.
     pub losses: Vec<IgesLoss>,
     /// Names of groups and assemblies by directory sequence
-    pub group_names: BTreeMap<usize, String>,
+    pub group_names: BTreeMap<IgesEntity, String>,
+}
+impl IgesReadReport {
+    /// Number of entries with this IGES type code
+    pub fn entity_count(&self, code: usize) -> usize {
+        self.entities.get(&IgesKind(code)).copied().unwrap_or(0)
+    }
 }
 /// One placed closed body.
 #[derive(Debug)]
 pub struct IgesBody {
     /// Owning solid or first trimmed surface directory sequence.
-    pub entity: usize,
+    pub entity: IgesEntity,
     /// Name property, instance name or directory label.
     pub name: String,
     /// Accumulated transform including conversion to millimeters.
     pub placement: IgesPlacement,
     /// Enclosing groups and assemblies followed by additional selections
-    pub groups: Vec<usize>,
+    pub groups: Vec<IgesEntity>,
     /// Geometry already in world millimeters.
     pub solid: Solid,
     /// Source faces in world coordinates, before coplanar faces are merged.
     pub boundary: TrimmedBody,
     /// Directory sequence and color in boundary face order, before kernel merging.
-    pub face_colors: Vec<(usize, Option<Color>)>,
+    pub face_colors: Vec<IgesFaceColor>,
 }
 /// All successful occurrences and the file report.
 #[derive(Debug)]
@@ -183,9 +235,9 @@ impl File {
 impl IgesModel {
     fn loss(&mut self, file: &File, root: usize, id: usize, issue: IgesIssue) -> Result<()> {
         self.report.losses.push(IgesLoss {
-            root,
-            entity: id,
-            kind: file.lookup(id)?.kind,
+            root: IgesEntity(file.lookup(root)?.id),
+            entity: IgesEntity(id),
+            kind: IgesKind(file.lookup(id)?.kind),
             issue,
         });
         Ok(())

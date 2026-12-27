@@ -3,8 +3,8 @@
 mod geometry;
 mod read;
 pub use read::{
-    IgesBody, IgesIssue, IgesLoss, IgesModel, IgesPlacement, IgesReadError, IgesReadReport,
-    read_iges,
+    IgesBody, IgesEntity, IgesFaceColor, IgesIssue, IgesKind, IgesLoss, IgesModel, IgesPlacement,
+    IgesReadError, IgesReadReport, read_iges,
 };
 mod placement;
 mod records;

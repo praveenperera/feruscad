@@ -121,8 +121,8 @@ fn inspect(bytes: &[u8]) -> Result<(), IgesReadError> {
 ```
 
 Each `IgesBody` contains a kernel solid and its trimmed boundary in world
-millimeters. Entries in `face_colors` pair a directory number with an optional
-RGB color, in the order of `boundary.faces`. This preserves the original
+millimeters. Each `IgesFaceColor` in `face_colors` has a source `face` and an
+optional RGB `color`, in the order of `boundary.faces`. This preserves the original
 association even when the solid merges coplanar faces. Color comes from the
 face, then its shell, solid, or enclosing occurrence, using the standard
 palette or 314. Names come from 406 form 15 properties, directory labels
@@ -146,16 +146,12 @@ The reader handles the following geometry.
   including composites (102). The reader sews the members of each 402
   group separately. Sibling groups that select the same solid or some of
   its faces without a new placement share one copy. The reader splits the result
-  into shells connected by edges. Within one occurrence it checks the shells
-  for containment, including shells in sibling groups. A closed shell inside
-  another becomes a void. Parts can touch if their interiors are separate.
-  The reader rejects overlapping shells, more than one level of containment,
-  and sets with an unresolved shell that could be a void. This includes bare
-  surfaces with no trim or face that uses them. A natural 144 outer boundary
-  can use all four sides of a full-domain
-  clamped spline. Trims with only parameter-space curves are unsupported.
-  The reader uses all outlines to find the face direction. A hole can come
-  before the outer loop.
+  into shells connected by edges. A natural 144 outer boundary can use
+  all four sides of a full-domain clamped spline. Trims with only
+  parameter-space curves are unsupported. The reader uses all outlines
+  to find the face direction. A hole can come before the outer loop.
+  A single circle on a 143 spherical face can bound either cap. The
+  reader rejects that shell with an `Ambiguous` loss.
 * Lines (110), circles (100), ellipses, hyperbolas and parabolas (104 forms
   1 through 3), and rational or polynomial B-spline curves (126), including
   their specified parameter ranges.
@@ -176,6 +172,24 @@ The reader handles the following geometry.
   model scale means 1. Omitted trailing matrix entries and 408 translation
   coordinates default to zero. The default instance scale is 1.
 
+Named groups and groups with their own placement keep separate solids,
+even when one fits entirely inside another. Open CASCADE can put the
+outer wall and the cavities of one part in separate unnamed subordinate
+402 form 1 groups under a common parent. An inward shell in such a group
+becomes a void. An outward shell in a sibling group stays a separate part.
+Within a single group or a set of loose faces, a nested shell becomes a
+void. If both shells face out, the reader also reports `Ambiguous` because
+the file could describe an insert. Check this loss before using the body.
+
+The reader rejects intersecting trimmed shells and their dependent voids.
+It keeps unrelated parts. It also rejects multiple levels of nesting
+within one part and unresolved shells that could leave a filled cavity.
+These include bare surfaces with no trim or face that uses them.
+Parts can touch if their interiors are separate. For a cylindrical bore
+or spherical seat, the reader checks the insert against the analytic wall.
+The seat facets can lie inside that wall by up to 0.01 mm for cylinders
+or 0.02 mm for spheres at the standard kernel tolerance.
+
 Sewing uses 0.00001 mm. The two radii calculated from circular arc
 endpoints can differ by the file resolution, with a minimum allowance
 of 0.0002 mm and a maximum of 0.05 mm. When they show rounding, conic
@@ -187,12 +201,17 @@ The kernel builds facets at `Tolerance::STANDARD`. A new tessellation of a
 curved surface can change mesh volume and bounds. IGES does not store the
 original triangle choices.
 
-`report.entities` counts directory entries by type before instancing.
+`IgesEntity` identifies a directory entry and `IgesKind` identifies a
+type. Call `number()` on either for the numeric code. For example,
+`report.entity_count(144)` counts trimmed faces before instancing.
 `report.losses` identifies skipped sheets, unsupported surfaces and curves,
 open or non-manifold boundaries, unplaced definitions and non-solid
-entities such as points, wires and annotations. A blanked occurrence gives
-a `Blanked` loss. An invalid color gives a `Color` loss and the part can
-still import. A named group with no returned member gives a `GroupName`
+entities such as points, wires and annotations. Each rejected set of
+trimmed faces lists every affected face as a loss root. The reader skips
+blanked occurrences and construction faces with a `Blanked` loss. Visible
+faces must still form a closed shell. An invalid transform, out-of-range
+coordinate or degenerate curve can prevent its own part from importing.
+Other groups can still import. An invalid color gives a `Color` loss. A named group with no returned member gives a `GroupName`
 loss. Invalid records, invalid references, unknown units, cycles and hard
 size or nesting limits can fail the file. A `Syntax` error gives the
 physical line or the first line of the affected section or entity and
@@ -207,15 +226,18 @@ of assembly references (a 408 and its 308 count as two).
 Text after the record delimiter in a parameter record is a comment.
 Splines have degree 1 through 25 and at most 16,384 controls, with one
 more knot than the control count plus the degree along each axis. Sewing
-accepts up to 20,000 trim edges per group. More than 64 edges between
-one pair of corners stops the import with a `WorkLimit` loss. The same
-loss applies when the shared budget of three million work units runs out.
-It covers reference expansion, spline evaluation, corner and curve
-comparisons, shell checks and output triangles. A conversion with unresolved
-face directions can try up to two such faces. Each search costs 200,000 units
-per possible combination, including a new search after reversing a shell.
-More than two unresolved faces gives a `WorkLimit` loss. On native targets
-each search also has a one-second kernel time limit. On WebAssembly the host
-controls elapsed time. The reader keeps completed
-bodies. It discards unresolved shells and stops before later occurrences.
-The last loss identifies where work stopped.
+accepts up to 20,000 trim edges per connected set of nearby faces and
+64 edges per pair of corners. Exceeding either limit gives a `WorkLimit`
+loss for that set.
+
+The reader has two file budgets. Three million work units cover reference
+expansion, sampling, corner and curve comparisons and shell checks.
+Exhausting this budget stops expansion and keeps completed bodies.
+A separate three million triangle units cover conversions. The reader
+reserves space for each possible combination of unresolved face directions,
+up to four such faces. Success costs the triangle count times the number
+of combinations. A failed conversion costs the full reservation. Reversing
+a shell for a second attempt needs a new reservation. Combining cavities
+reuses the face directions from the closed shells. If a conversion cannot
+fit, it gives a `WorkLimit` loss and smaller parts can still import.
+The reader sets no time limit. A caller's kernel `Budget` still applies.
