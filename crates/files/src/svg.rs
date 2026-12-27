@@ -7,6 +7,8 @@ mod scan;
 mod transform;
 mod write;
 
+use std::sync::Arc;
+
 use feruscad_kernel::{Affine2, Chain, Drawing, FillRule, Loop, ShapeErrorKind::OutOfReach};
 
 use crate::error::{ImportError, ImportErrorKind};
@@ -45,6 +47,8 @@ pub struct Svg {
     pub skipped: Vec<(String, usize)>,
     /// Who says how large the drawing is
     pub source: ScaleSource,
+    /// Elements with presentation attributes outside the geometry model
+    pub styled: usize,
 }
 
 /// One element, such as a path or a circle
@@ -52,6 +56,8 @@ pub struct Svg {
 pub struct SvgShape {
     /// Its `id`, or empty
     pub id: String,
+    /// The nearest enclosing named group, if any
+    pub layer: Option<Arc<str>>,
     /// Which of the areas inside its outlines are filled
     pub rule: FillRule,
     /// Its outlines
@@ -126,7 +132,7 @@ const SHAPES: [&str; 7] = [
 const CUTS: [&str; 2] = ["clip-path", "mask"];
 
 /// How the content of an element shows
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Inside {
     Drawn(State),
     /// Not at all, as somebody hid it
@@ -136,8 +142,9 @@ enum Inside {
 }
 
 /// What an element hands down to the ones inside it
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct State {
+    layer: Option<Arc<str>>,
     place: Affine2,
     rule: FillRule,
     is_shown: bool,
@@ -165,6 +172,7 @@ pub fn read_svg(data: &[u8], scale: SvgScale) -> Result<Svg, ImportError> {
         shapes: Vec::new(),
         skipped: Skipped::default(),
         curves: 0,
+        styled: 0,
     };
     // the last element was a style sheet, which counts wherever it stands
     let mut is_sheet = false;
@@ -191,10 +199,12 @@ pub fn read_svg(data: &[u8], scale: SvgScale) -> Result<Svg, ImportError> {
         shapes: out.shapes,
         skipped: out.skipped.into_counts(),
         source: out.source,
+        styled: out.styled,
     })
 }
 
 struct Reader {
+    styled: usize,
     scale: SvgScale,
     source: ScaleSource,
     /// One for each open element
@@ -232,6 +242,7 @@ impl Reader {
             }
         };
         Ok(State {
+            layer: None,
             place,
             rule: FillRule::NonZero,
             is_shown: true,
@@ -242,7 +253,7 @@ impl Reader {
     fn open(&mut self, e: &Element<'_>) -> Result<Inside, ImportError> {
         let is_root = self.states.is_empty();
         let handed = match self.states.last() {
-            Some(&state) => state,
+            Some(state) => state.clone(),
             None => Inside::Drawn(self.root(e)?),
         };
         let name = e.name();
@@ -284,6 +295,22 @@ impl Reader {
             let cuts = look(e, key)?.is_some_and(|v| v != "none");
             self.skipped.add(key, usize::from(cuts && state.is_shown));
         }
+        if name == "g"
+            && let Some(id) = e.text("id")?.filter(|s| !s.is_empty())
+        {
+            state.layer = Some(read_name(id.as_bytes()).into());
+        }
+        if e.has_any(&[
+            "style",
+            "class",
+            "fill",
+            "stroke",
+            "stroke-width",
+            "opacity",
+            "filter",
+        ]) {
+            self.styled += 1;
+        }
         if is_root {
             return Ok(Inside::Drawn(state));
         }
@@ -301,18 +328,19 @@ impl Reader {
             state.place = own.then(state.place);
         }
         if state.is_shown {
-            self.draw(e, state)?;
+            self.draw(e, &state)?;
         }
         Ok(Inside::Drawn(state))
     }
 
-    fn draw(&mut self, e: &Element<'_>, state: State) -> Result<(), ImportError> {
+    fn draw(&mut self, e: &Element<'_>, state: &State) -> Result<(), ImportError> {
         let mut pen = Pen::new(state.place, self.curves);
         element::draw(&mut pen, e)?;
         let (chains, curves) = pen.into_chains();
         self.curves = curves;
         if !chains.is_empty() {
             self.shapes.push(SvgShape {
+                layer: state.layer.clone(),
                 id: read_name(e.text("id")?.unwrap_or_default().as_bytes()),
                 rule: state.rule,
                 chains,

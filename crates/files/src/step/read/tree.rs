@@ -35,6 +35,7 @@ pub(super) struct Leaf {
     pub(super) id: Id,
     pub(super) name: String,
     pub(super) places: Vec<Placement>,
+    pub(super) unplaced: usize,
     /// Without them nobody knows how large the body is
     pub(super) units: Option<Units>,
     pub(super) fault: Option<StepFault>,
@@ -264,6 +265,7 @@ impl<'b> Walk<'b> {
                 leaf.is_bare = false;
                 leaf.name = name();
                 leaf.places.clear();
+                leaf.unplaced = 0;
             }
             leaf
         } else {
@@ -272,6 +274,7 @@ impl<'b> Walk<'b> {
                 id: body.id,
                 name: name(),
                 places: Vec::new(),
+                unplaced: 0,
                 units: body.units,
                 fault: body.fault.clone(),
                 model: body.model,
@@ -287,6 +290,7 @@ impl<'b> Walk<'b> {
         match place {
             Some(place) => leaf.places.push(place),
             None => {
+                leaf.unplaced += 1;
                 leaf.fault.get_or_insert(StepFault::BadPlace);
             }
         }

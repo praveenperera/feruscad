@@ -6,7 +6,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 use crate::error::ShapeError;
 
@@ -21,7 +23,7 @@ use crate::error::ShapeError;
 /// [`outside_budget`] when it is done inside of a run
 #[derive(Clone, Debug, Default)]
 pub struct Budget {
-    /// How long everything together may take
+    /// How long everything together may take. On wasm32 the host must enforce the deadline
     pub time: Option<Duration>,
     /// The most triangles that one solid may have
     pub triangles: Option<usize>,
@@ -115,6 +117,7 @@ impl std::error::Error for Limit {}
 /// A budget in use
 #[derive(Debug)]
 struct Watch {
+    #[cfg(not(target_arch = "wasm32"))]
     ends: Option<Instant>,
     triangles: Option<usize>,
     stop: Option<Arc<AtomicBool>>,
@@ -145,6 +148,11 @@ impl Watch {
         let own = if is_stopped {
             Some(Limit::Stopped)
         } else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                None
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             self.ends
                 .is_some_and(|end| Instant::now() >= end)
                 .then_some(Limit::Time)
@@ -189,6 +197,7 @@ impl Budget {
     pub fn run<R>(&self, work: impl FnOnce() -> R) -> Result<R, Limit> {
         let outer = WATCH.with(|w| w.borrow().clone());
         let watch = Arc::new(Watch {
+            #[cfg(not(target_arch = "wasm32"))]
             ends: self.time.and_then(|t| Instant::now().checked_add(t)),
             triangles: self.triangles,
             stop: self.stop.clone(),

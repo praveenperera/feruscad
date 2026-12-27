@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use feruscad_kernel::{Bounds, Tolerance, TrimmedBody, TrimmedErrorKind};
 
 pub use fault::StepFault;
-pub use model::{StepBody, StepMissing, StepModel, StepShape};
+pub use model::{StepBody, StepMissing, StepModel, StepRepair, StepShape};
 
 use crate::error::{ImportError, ImportErrorKind::Empty};
 use book::Book;
@@ -67,6 +67,7 @@ pub fn read_step(data: &[u8], tolerance: Tolerance) -> Result<StepModel, ImportE
         bodies.push(StepBody {
             name: leaf.name,
             places: leaf.places,
+            unplaced: leaf.unplaced,
             shape,
             span,
         });
@@ -120,14 +121,17 @@ fn shape_of(
 
 fn solid_of(mut body: TrimmedBody, tolerance: Tolerance) -> Result<StepShape, StepFault> {
     use TrimmedErrorKind::{BrokenOutline, OpenEdge};
+    let mut repair = StepRepair::None;
     let mut off = body.off(tolerance);
     // some files give each face its own corners and edges
     if off.is_err_and(|e| matches!(e.kind, OpenEdge | BrokenOutline { .. })) {
+        repair = StepRepair::Sewn;
         body = body.sewn(SEW);
         off = body.off(tolerance);
     }
     // and some have a face whose outline runs against all its neighbors
     if off.is_err_and(|e| e.kind == OpenEdge) {
+        repair = StepRepair::SewnAndReoriented;
         body = body.with_outlines_agreeing();
         off = body.off(tolerance);
     }
@@ -139,5 +143,6 @@ fn solid_of(mut body: TrimmedBody, tolerance: Tolerance) -> Result<StepShape, St
     Ok(StepShape {
         painted: solid.painted(),
         off,
+        repair,
     })
 }

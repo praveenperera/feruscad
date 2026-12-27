@@ -43,6 +43,10 @@ pub struct Dxf {
     pub skipped: Vec<(String, usize)>,
     /// How long one unit of the file is, and whether the file says so
     pub scale: Scale,
+    /// Number of endpoint pairs joined within 0.001 mm
+    pub joined: usize,
+    /// Entities with no length at the joining tolerance
+    pub degenerate: usize,
 }
 
 /// Curves of a DXF file that hang together
@@ -73,7 +77,7 @@ impl Dxf {
 /// Reads the outlines of a text DXF file: LINE, CIRCLE, ARC, ELLIPSE, LWPOLYLINE, POLYLINE and
 /// SPLINE
 ///
-/// Curves whose ends meet become one chain, whatever their order and direction. Where more than two
+/// Curves on the same layer whose ends meet become one chain, whatever their order and direction. Where more than two
 /// ends meet, the chains stop. An entity that leaves the horizontal plane is refused. Blocks, texts,
 /// hatches and other kinds are counted in [`Dxf::skipped`]. Fails when nothing is left
 pub fn read_dxf(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
@@ -91,6 +95,7 @@ pub fn read_dxf(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
     let mut outlines: Vec<(usize, DxfOutline)> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
     let mut count = 0;
+    let mut degenerate = 0;
     let mut entities = file.iter().enumerate().peekable();
     while let Some((order, e)) = entities.next() {
         let kind = Kind::of(e.kind);
@@ -145,10 +150,17 @@ pub fn read_dxf(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
                 path,
             }),
             // an entity without length draws nothing
-            Some(Chain::Open(_)) | None => {}
+            Some(Chain::Open(_)) | None => degenerate += 1,
         }
     }
-    outlines.extend(join(&pieces)?);
+    let chains = join(&pieces)?;
+    // a closed chain also joins its last endpoint to its first
+    let joined = pieces.len()
+        - chains
+            .iter()
+            .filter(|(_, o)| matches!(o.chain, Chain::Open(_)))
+            .count();
+    outlines.extend(chains);
     if outlines.is_empty() {
         return Err(ImportErrorKind::Empty.into());
     }
@@ -157,6 +169,8 @@ pub fn read_dxf(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
         outlines: outlines.into_iter().map(|(_, o)| o).collect(),
         skipped: skipped.into_counts(),
         scale,
+        joined,
+        degenerate,
     })
 }
 

@@ -11,8 +11,10 @@ publish = true
 
 [dependencies]
 feruscad-trig.workspace = true
-rayon.workspace = true
 serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon.workspace = true
 
 [lints]
 workspace = true

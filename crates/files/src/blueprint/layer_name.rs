@@ -58,6 +58,14 @@ impl FromStr for LayerName {
 }
 
 impl LayerName {
+    /// Recover a file layer, including a generated hole layer from a previous export
+    pub fn from_file(name: &str) -> Result<Self, LayerNameError> {
+        match name.strip_suffix(HOLES) {
+            Some(base) => Ok(base.parse::<Self>()?.for_holes()),
+            None => name.parse(),
+        }
+    }
+
     /// The text of the name
     pub fn as_str(&self) -> &str {
         &self.0

@@ -17,6 +17,7 @@ publish = false
 feruscad = { version = "=0.2.0", path = "crates/feruscad" }
 feruscad-check = { version = "=0.2.0", path = "crates/check" }
 feruscad-cli = { version = "=0.2.0", path = "crates/cli" }
+feruscad-exchange = { version = "=0.2.0", path = "crates/exchange" }
 feruscad-files = { version = "=0.2.0", path = "crates/files" }
 feruscad-kernel = { version = "=0.2.0", path = "crates/kernel" }
 feruscad-lang = { version = "=0.2.0", path = "crates/lang" }

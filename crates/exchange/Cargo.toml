@@ -1,0 +1,18 @@
+[package]
+name = "feruscad-exchange"
+description = "Portable inspection and conversion of CAD files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+feruscad-kernel.workspace = true
+feruscad-files.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[lints]
+workspace = true

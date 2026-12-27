@@ -1,0 +1,251 @@
+//! Filesystem boundary of the portable converter
+
+use std::fmt::Write as _;
+use std::io;
+use std::path::Path;
+
+use feruscad_exchange::{
+    Exchange, ExchangeError, FileUnit, Inputs, Inventory, Limits, Policy, Report, Selection,
+    Session, SvgLook, Target, supported_formats,
+};
+use serde::Serialize;
+use serde_json::json;
+
+use crate::args::{ConvertArgs, DrawingUnit, OutputFormat, SourceArgs, SvgStyle};
+use crate::file::{self, Destinations, Taken};
+use crate::{Answer, End, show};
+
+fn line(value: &impl Serialize) -> String {
+    let mut text = serde_json::to_string(value).expect("exchange reports contain only JSON data");
+    text.push('\n');
+    text
+}
+
+pub fn formats(json: bool) -> Answer {
+    let pairs = supported_formats();
+    let text = if json {
+        line(&json!({"formats":pairs}))
+    } else {
+        let mut out = String::new();
+        for pair in pairs {
+            for target in pair.targets {
+                writeln!(out, "{:?} -> {target:?}", pair.source).unwrap();
+            }
+        }
+        out.to_ascii_lowercase()
+    };
+    Answer {
+        text,
+        end: End::Done,
+    }
+}
+
+fn refused(
+    error: ExchangeError,
+    json: bool,
+    source: Option<&Inventory>,
+    request: Option<Selection>,
+    target: Option<Target>,
+) -> Answer {
+    let text = if json {
+        line(&Report::refused(source, request, target, error))
+    } else {
+        format!("Conversion refused. {error}\n")
+    };
+    Answer {
+        text,
+        end: End::Refused,
+    }
+}
+
+fn open(args: &SourceArgs, target: Option<Target>) -> Result<Session, Answer> {
+    let bytes = file::read(&args.file).map_err(|e| file_failure(&args.file, e, args.json))?;
+    let name = args.file.file_name().unwrap_or_default().to_string_lossy();
+    let mut inputs = Inputs::new(&name, &bytes);
+    inputs.unit = args.unit.map(|unit| match unit {
+        DrawingUnit::Um => FileUnit::Micron,
+        DrawingUnit::Mm => FileUnit::Millimeter,
+        DrawingUnit::Cm => FileUnit::Centimeter,
+        DrawingUnit::M => FileUnit::Meter,
+        DrawingUnit::In => FileUnit::Inch,
+        DrawingUnit::Ft => FileUnit::Foot,
+    });
+    Exchange::open(inputs, Limits::default()).map_err(|e| refused(e, args.json, None, None, target))
+}
+
+fn file_failure(path: &Path, error: io::Error, json: bool) -> Answer {
+    show::failure_of(
+        "file_error",
+        &format!("{}: {error}", path.display()),
+        "Check the file and destination paths.",
+        json,
+    )
+}
+
+pub fn inspect(args: &SourceArgs) -> Answer {
+    let session = match open(args, None) {
+        Ok(s) => s,
+        Err(answer) => return answer,
+    };
+    let inv = session.inspect();
+    let text = if args.json {
+        line(inv)
+    } else {
+        let mut out = format!(
+            "{:?}, units {}, targets {:?}\n",
+            inv.format,
+            inv.unit.unwrap_or("unspecified"),
+            inv.targets
+        );
+        writeln!(
+            out,
+            "Definitions: {} available, {} incomplete, {} unknown",
+            inv.definitions.known, inv.definitions.incomplete, inv.definitions.unknown
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "Occurrences: {} available, {} incomplete, {} unknown",
+            inv.occurrences.known, inv.occurrences.incomplete, inv.occurrences.unknown
+        )
+        .unwrap();
+        for item in &inv.items {
+            writeln!(
+                out,
+                "{}  {}  {}",
+                item.id,
+                item.name,
+                item.occurrences.join(" ")
+            )
+            .unwrap();
+            if let Some(reason) = &item.missing {
+                writeln!(out, "  unavailable: {reason}").unwrap();
+            }
+        }
+        out
+    };
+    Answer {
+        text,
+        end: End::Done,
+    }
+}
+
+pub fn convert(args: &ConvertArgs) -> Answer {
+    run(args).unwrap_or_else(|answer| answer)
+}
+
+fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
+    let json = args.source.json;
+    let (target, extension) = match (args.to, args.svg_look) {
+        (OutputFormat::Svg, look) => (
+            Target::Svg(match look.unwrap_or(SvgStyle::Cut) {
+                SvgStyle::Cut => SvgLook::Cut,
+                SvgStyle::Picture => SvgLook::Picture,
+            }),
+            "svg",
+        ),
+        (_, Some(_)) => {
+            return Err(show::failure_of(
+                "bad_command",
+                "--svg-look requires --to svg",
+                "Remove --svg-look or use --to svg.",
+                json,
+            ));
+        }
+        (OutputFormat::Glb, None) => (Target::Glb, "glb"),
+        (OutputFormat::Stl, None) => (Target::StlBinary, "stl"),
+        (OutputFormat::Dxf, None) => (Target::Dxf, "dxf"),
+    };
+    let session = open(&args.source, Some(target))?;
+    let request = if args.select.is_empty() {
+        Selection::Whole
+    } else {
+        Selection::Subset(args.select.clone())
+    };
+    let refusal = |e| {
+        refused(
+            e,
+            json,
+            Some(session.inspect()),
+            Some(request.clone()),
+            Some(target),
+        )
+    };
+    let policy = if args.allow_repairs {
+        Policy::AllowRepairs
+    } else {
+        Policy::Standard
+    };
+    let plan = session
+        .select(request.clone())
+        .and_then(|selected| session.plan(selected, target, policy))
+        .map_err(|e| refusal(e.into()))?;
+
+    let input = &args.source.file;
+    let out = args
+        .out
+        .clone()
+        .unwrap_or_else(|| input.with_extension(extension));
+    let mut destinations = Destinations::default();
+    destinations.protect(Taken::Read, [input.clone()]);
+    let output = destinations
+        .reserve(&out)
+        .map_err(|e| file_failure(&out, e, json))?;
+    let report_file = args
+        .report
+        .as_deref()
+        .map(|path| {
+            destinations
+                .reserve(path)
+                .map(|dest| (path, dest))
+                .map_err(|e| file_failure(path, e, json))
+        })
+        .transpose()?;
+
+    let mut bytes = Vec::new();
+    let artifact;
+    let (report, staged) = if args.dry_run {
+        (plan.report(), None)
+    } else {
+        artifact = plan.execute(&mut bytes, |_| {}).map_err(refusal)?;
+        let staged = output
+            .stage(&out, &bytes)
+            .map_err(|e| file_failure(&out, e, json))?;
+        (artifact.report(), Some(staged))
+    };
+    let serialized = line(report);
+    // publish the artifact last so a failed report never replaces existing geometry
+    if let Some((path, dest)) = report_file {
+        dest.stage(path, serialized.as_bytes())
+            .and_then(|file| file.commit())
+            .map_err(|e| file_failure(path, e, json))?;
+    }
+    if let Some(file) = staged {
+        file.commit().map_err(|e| file_failure(&out, e, json))?;
+    }
+    let text = if json {
+        serialized
+    } else {
+        let status = if args.dry_run { "Planned" } else { "Wrote" };
+        let mut text = format!("{status} {}\n", out.display());
+        if !report.excluded().is_empty() {
+            writeln!(text, "Excluded {}", report.excluded().join(", ")).unwrap();
+        }
+        for transfer in report.transfers() {
+            writeln!(
+                text,
+                "{}  {}  {:?}  {}",
+                transfer.item, transfer.property, transfer.outcome, transfer.reason
+            )
+            .unwrap();
+            if let Some(detail) = &transfer.consequence {
+                writeln!(text, "  {detail}").unwrap();
+            }
+        }
+        text
+    };
+    Ok(Answer {
+        text,
+        end: End::Done,
+    })
+}

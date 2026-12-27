@@ -17,6 +17,8 @@ feruscad demo
 
 FerusCAD ships in small releases (`0.1.0`, `0.2.0`, `0.3.0`, and so on). It’s still early. There are known bugs and missing features, and names may change. Nobody has printed a part made with FerusCAD yet.
 
+[Inspect and convert CAD files](docs/command.md#inspect-and-convert-cad-files) with `feruscad inspect` and `feruscad convert`. Use `feruscad formats` to list the supported pairs. Conversion checks that the output can be read. Use `feruscad export` for a verified print project.
+
 ## A part in `.fcad`
 
 The wall bracket in [examples/bracket.fcad](examples/bracket.fcad) has a rounded inside corner, two countersunk screw holes, and a chamfer.

@@ -28,6 +28,8 @@ pub struct StepBody {
     pub name: String,
     /// Where the assembly puts it, once for each copy. A file without an assembly has it at one place
     pub places: Vec<Placement>,
+    /// Occurrences with an unusable transform, absent from the list of rigid placements
+    pub unplaced: usize,
     /// The shape where it was drawn, or why there is none
     pub shape: Result<StepShape, StepFault>,
     /// The box around its edges where it was drawn, also for a body without a shape. A round side
@@ -43,6 +45,20 @@ pub struct StepShape {
     /// How far the edges miss the surfaces beside them at most, in mm. The files of makers are often
     /// a little off
     pub off: f64,
+    /// Repairs needed to close the boundary
+    pub repair: StepRepair,
+}
+
+/// Changes to a STEP boundary before building a solid
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StepRepair {
+    /// The original boundary closed
+    #[default]
+    None,
+    /// Corners and edges within the sewing tolerance were identified
+    Sewn,
+    /// Sewing also required reversing inconsistent outlines
+    SewnAndReoriented,
 }
 
 /// A body that a program asked for and that is not there

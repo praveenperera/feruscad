@@ -7,6 +7,7 @@ mod certificate;
 mod crash;
 mod demo;
 mod ends;
+mod exchange;
 mod features;
 mod file;
 mod growth;
@@ -110,6 +111,9 @@ fn misused(error: &clap::Error) -> Answer {
 
 fn answer(command: Command) -> Answer {
     match command {
+        Command::Formats { json } => exchange::formats(json),
+        Command::Inspect(source) => exchange::inspect(&source),
+        Command::Convert(job) => exchange::convert(&job),
         Command::CertifyMotion { file, .. } => motion::standalone(&file),
         Command::Check(job) => model::check(&job),
         Command::Test(job) => model_tests::test(&job),

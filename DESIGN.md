@@ -12,6 +12,7 @@ older engine is the reference that results are compared with, and its kept resul
 | `units` | quantities, dimensions, the table of units | `trig` |
 | `kernel` | solids, drawings, Booleans, rounds, text outlines, measuring. Plain `f64` in mm and degrees | `trig` |
 | `files` | readers and writers for the files of other programs. Plain `f64` in mm | `kernel` |
+| `exchange` | portable file inspection, selection, conversion and readback reports | `kernel`, `files` |
 | `feruscad` (SDK) | typed geometry, sizes, printers and fits, designs, requirements, verification, files, pictures of a design | `units`, `kernel`, `files`, `check`, `view` |
 | `check` | reads finished files and judges them against facts | nothing here, on purpose |
 | `view` | pictures of parts as PNG files, the self-contained offline HTML 3D viewer, and the program that builds both | `kernel`, `files` |
@@ -63,6 +64,12 @@ and can bound scalar and geometric conditions over declared input ranges.
   a split part, the halves of a long join, and packing files. Only `in_parallel` of the kernel does that. It takes the budget along
   and keeps the order of the answers, so any number of threads gives the same bytes. A thread that waits for the others puts its
   own budget aside, since it can take on work of another caller meanwhile
+
+On wasm32 the kernel runs these steps in order on one thread. Triangle and stop
+limits still apply. The host enforces elapsed time. The exchange session takes
+named byte slices, binds selections to one decoded input and checks the output
+before returning it. The CLI owns paths and publication. A conversion report
+never confers a design verification verdict.
 
 ### What the SDK offers to a model
 

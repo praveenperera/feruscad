@@ -52,11 +52,13 @@ fn joined(parts: &[Solid]) -> Solid {
 fn body_at(name: &str, solid: Solid, places: Vec<Placement>) -> StepBody {
     StepBody {
         name: name.into(),
+        unplaced: 0,
         places,
         span: Some(solid.bounds()),
         shape: Ok(StepShape {
             painted: solid.painted(),
             off: 0.0,
+            repair: Default::default(),
         }),
     }
 }
@@ -68,6 +70,7 @@ fn body(name: &str, solid: Solid) -> StepBody {
 fn missing(name: &str, fault: StepFault, size: f64) -> StepBody {
     StepBody {
         name: name.into(),
+        unplaced: 0,
         places: vec![place(shift(0.0, 0.0, 0.0))],
         shape: Err(fault),
         span: Some(Bounds {

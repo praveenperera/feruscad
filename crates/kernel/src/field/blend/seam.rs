@@ -24,7 +24,7 @@ use crate::winding::Surrounding;
 pub(super) const SEAM_BLOCK: usize = 4;
 
 /// Most samples in the box around a seam. Its blocks take 67 MB then
-pub(super) const MOST_AROUND_SEAM: usize = 4_294_967_296;
+pub(super) const MOST_AROUND_SEAM: usize = (u32::MAX as usize).saturating_add(1);
 
 /// Most rows of samples in the box around a seam
 const MOST_SEAM_ROWS: usize = 16_777_216;

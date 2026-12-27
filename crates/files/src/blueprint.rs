@@ -46,6 +46,8 @@ enum Content {
     /// Material with holes in it
     Areas {
         areas: Vec<Area>,
+        /// Open marks on the same layer must stay separate from the filled contours
+        marks: Vec<Shape>,
         /// Where the holes go, which may be the layer itself
         holes: LayerName,
     },
@@ -155,7 +157,11 @@ impl Blueprint {
                     purpose: Purpose::Lines(*purpose),
                     shapes: shapes.iter().collect(),
                 }),
-                Content::Areas { areas, holes } => {
+                Content::Areas {
+                    areas,
+                    holes,
+                    marks,
+                } => {
                     let mut inside: Vec<&Shape> = areas.iter().flat_map(|a| &a.holes).collect();
                     let around = areas.iter().map(|a| &a.outline);
                     let mut outlines = Vec::new();
@@ -163,6 +169,7 @@ impl Blueprint {
                         outlines.append(&mut inside);
                     }
                     outlines.extend(around);
+                    outlines.extend(marks);
                     if !inside.is_empty() {
                         out.push(Strokes {
                             name: holes,
@@ -193,6 +200,16 @@ impl Layer {
     /// The areas of a drawing with another name for the layer of its holes. The same name puts them
     /// on one layer with the outlines
     pub fn areas_and_holes(name: LayerName, holes: LayerName, drawing: &Drawing) -> Self {
+        Self::with_marks(name, holes, drawing, &[])
+    }
+
+    /// Closed areas and independent open paths on the same layer
+    pub fn with_marks(
+        name: LayerName,
+        holes: LayerName,
+        drawing: &Drawing,
+        marks: &[Path],
+    ) -> Self {
         let areas = drawing.profiles().iter().map(|p| {
             let (outline, holes) = p.loops().split_first().expect("a profile has an outline");
             Area {
@@ -203,7 +220,15 @@ impl Layer {
         let areas = areas.collect();
         Self {
             name,
-            content: Content::Areas { areas, holes },
+            content: Content::Areas {
+                areas,
+                holes,
+                marks: marks
+                    .iter()
+                    .filter(|p| !p.curves().is_empty())
+                    .map(|p| Shape::Open(p.merged()))
+                    .collect(),
+            },
         }
     }
 
@@ -240,7 +265,7 @@ impl Layer {
     /// The name of the layer that only holes are on, if there is one
     fn holes_name(&self) -> Option<&LayerName> {
         match &self.content {
-            Content::Areas { areas, holes } => {
+            Content::Areas { areas, holes, .. } => {
                 let has_holes = areas.iter().any(|a| !a.holes.is_empty());
                 (has_holes && *holes != self.name).then_some(holes)
             }
@@ -249,9 +274,9 @@ impl Layer {
     }
 
     /// The pieces of material, or nothing for a layer of lines
-    pub(crate) fn material(&self) -> Option<&[Area]> {
+    pub(crate) fn material(&self) -> Option<(&[Area], &[Shape])> {
         match &self.content {
-            Content::Areas { areas, .. } => Some(areas),
+            Content::Areas { areas, marks, .. } => Some((areas, marks)),
             Content::Lines { .. } => None,
         }
     }

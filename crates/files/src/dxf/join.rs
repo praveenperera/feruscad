@@ -50,16 +50,17 @@ impl End {
 fn mates(pieces: &[Piece]) -> Vec<Option<End>> {
     let count = 2 * pieces.len();
     let mut near: Vec<Vec<End>> = vec![Vec::new(); count];
-    let mut cells: HashMap<[i64; 3], Vec<End>> = HashMap::new();
+    let mut cells: HashMap<(&str, [i64; 3]), Vec<End>> = HashMap::new();
     for h in (0..count).map(End) {
         let at = h.at(pieces);
+        let layer = pieces[h.piece()].layer.as_str();
         // everything in one cell is close enough to meet
         let cell = [2.0 * at.x, 2.0 * at.y, at.z].map(|x| (x / JOIN).floor() as i64);
         let around = |i: usize, reach: i64| cell[i] - reach..=cell[i] + reach;
         for i in around(0, 2) {
             for j in around(1, 2) {
                 for k in around(2, 1) {
-                    for &g in cells.get(&[i, j, k]).into_iter().flatten() {
+                    for &g in cells.get(&(layer, [i, j, k])).into_iter().flatten() {
                         let way = g.at(pieces) - at;
                         let is_near = way.z.abs() <= JOIN && v2(way.x, way.y).len() <= JOIN;
                         if is_near {
@@ -70,7 +71,7 @@ fn mates(pieces: &[Piece]) -> Vec<Option<End>> {
                 }
             }
         }
-        let here = cells.entry(cell).or_default();
+        let here = cells.entry((layer, cell)).or_default();
         // three ends already make a place where nothing joins, and a file with all ends at one
         // place would take forever
         if here.len() < 3 {

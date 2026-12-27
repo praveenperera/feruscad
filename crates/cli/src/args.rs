@@ -19,6 +19,15 @@ pub struct Args {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// List the supported file conversions
+    Formats {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List available and missing parts or layers
+    Inspect(SourceArgs),
+    /// Convert a STEP assembly or a flat drawing
+    Convert(ConvertArgs),
     /// Check a model, build it, and look at everything that it has to hold
     #[command(group(clap::ArgGroup::new("range_mode").args(["ends", "all_sizes"])))]
     Check(CheckArgs),
@@ -98,6 +107,10 @@ impl Command {
     /// The files that it works on, by the names of the caller
     pub fn files(&self) -> Vec<PathBuf> {
         match self {
+            Self::Formats { .. } => Vec::new(),
+            Self::Inspect(source) | Self::Convert(ConvertArgs { source, .. }) => {
+                vec![source.file.clone()]
+            }
             Self::Check(own) => vec![own.model.file.clone()],
             Self::Test(own) => vec![own.file.clone()],
             Self::Export(own) => vec![own.model.file.clone()],
@@ -122,6 +135,8 @@ impl Command {
 
     pub fn is_json(&self) -> bool {
         match self {
+            Self::Formats { json } => *json,
+            Self::Inspect(source) | Self::Convert(ConvertArgs { source, .. }) => source.json,
             Self::CertifyMotion { .. } => true,
             Self::Check(own) => own.model.json,
             Self::Test(own) => own.json,
@@ -144,6 +159,67 @@ impl Command {
             | Self::Calls { json, .. } => *json,
         }
     }
+}
+
+#[derive(ClapArgs)]
+pub struct SourceArgs {
+    pub file: PathBuf,
+    /// Size of one drawing coordinate, overriding any scale in the file
+    #[arg(long)]
+    pub unit: Option<DrawingUnit>,
+    /// Print one JSON object
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum DrawingUnit {
+    Um,
+    Mm,
+    Cm,
+    M,
+    In,
+    Ft,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum OutputFormat {
+    Glb,
+    Stl,
+    Dxf,
+    Svg,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SvgStyle {
+    Cut,
+    Picture,
+}
+
+#[derive(ClapArgs)]
+pub struct ConvertArgs {
+    #[command(flatten)]
+    pub source: SourceArgs,
+    #[arg(long)]
+    pub to: OutputFormat,
+    /// Output path, by default beside the source
+    #[arg(short, long)]
+    pub out: Option<PathBuf>,
+    /// IDs from inspect, for example body-1 or body-1.2
+    #[arg(long, value_name="ID", num_args=1..)]
+    pub select: Vec<String>,
+    /// SVG only, defaults to cut
+    #[arg(long)]
+    pub svg_look: Option<SvgStyle>,
+    /// Accept STEP boundary sewing and outline repairs
+    #[arg(long)]
+    pub allow_repairs: bool,
+    /// Save the JSON report
+    #[arg(long, value_name = "FILE")]
+    pub report: Option<PathBuf>,
+    /// Check the plan without producing geometry
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(ClapArgs)]

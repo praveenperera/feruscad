@@ -1,0 +1,342 @@
+//! Portable inspection and conversion of CAD files
+//!
+//! A session owns the decoded geometry. Only a selection checked against that session can
+//! become a plan. Execution publishes bytes to the caller after target readback succeeds
+
+mod drawing;
+mod plan;
+mod report;
+mod select;
+
+use feruscad_files::{MOST_BYTES, MOST_TRIANGLES, StepBody, StepRepair, read_step};
+use feruscad_kernel::{Budget, Chain, Tolerance};
+use serde::Serialize;
+
+pub use feruscad_files::{FileUnit, SvgLook};
+pub use plan::{Artifact, Plan, Progress};
+pub use report::{Coverage, ExchangeError, Origin, Outcome, Refusal, Report, Transfer};
+pub use select::{Selected, Selection};
+
+/// One host-supplied file, with a logical name only
+#[derive(Clone, Copy, Debug)]
+pub struct Input<'a> {
+    /// Display name
+    pub name: &'a str,
+    /// Complete contents
+    pub bytes: &'a [u8],
+}
+
+/// The only data accessible to the reader
+#[derive(Debug)]
+pub struct Inputs<'a> {
+    /// File to open
+    pub primary: Input<'a>,
+    /// Explicit local dependencies, reserved for readers with external references
+    pub dependencies: Vec<Input<'a>>,
+    /// Override for drawing coordinates
+    pub unit: Option<FileUnit>,
+}
+
+impl<'a> Inputs<'a> {
+    /// A standalone file using its own physical scale
+    pub fn new(name: &'a str, bytes: &'a [u8]) -> Self {
+        Self {
+            primary: Input { name, bytes },
+            dependencies: Vec::new(),
+            unit: None,
+        }
+    }
+}
+
+/// Admission and execution bounds
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Total bytes across all supplied files
+    pub input_bytes: usize,
+    /// Maximum encoded artifact size
+    pub output_bytes: usize,
+    /// Maximum triangles across selected occurrences
+    pub triangles: usize,
+    /// Per-stage kernel limits and cancellation
+    pub budget: Budget,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            input_bytes: MOST_BYTES,
+            output_bytes: MOST_BYTES,
+            triangles: MOST_TRIANGLES,
+            budget: Budget::default(),
+        }
+    }
+}
+
+/// File families available in this build
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// STEP solids and assemblies
+    Step,
+    /// Binary glTF
+    Glb,
+    /// Binary STL
+    Stl,
+    /// SVG paths
+    Svg,
+    /// Text DXF
+    Dxf,
+}
+
+/// Supported directions for one reader
+#[derive(Debug, Serialize)]
+pub struct Capability {
+    /// Source format
+    pub source: Format,
+    /// Implemented writers for this source
+    pub targets: &'static [Format],
+}
+
+/// All implemented pairs, also used by planning
+pub fn supported_formats() -> &'static [Capability] {
+    use Format::*;
+    &[
+        Capability {
+            source: Step,
+            targets: &[Glb, Stl],
+        },
+        Capability {
+            source: Svg,
+            targets: &[Dxf],
+        },
+        Capability {
+            source: Dxf,
+            targets: &[Svg],
+        },
+    ]
+}
+
+/// A writer and only the options it understands
+#[derive(Debug, Clone, Copy)]
+pub enum Target {
+    /// Shared meshes in meters with Y up
+    Glb,
+    /// Placed triangles in millimeters
+    StlBinary,
+    /// Vector drawing in the requested style
+    Svg(SvgLook),
+    /// Vector drawing in millimeters
+    Dxf,
+}
+
+impl Target {
+    /// Format of the artifact
+    pub fn format(self) -> Format {
+        match self {
+            Self::Glb => Format::Glb,
+            Self::StlBinary => Format::Stl,
+            Self::Svg(_) => Format::Svg,
+            Self::Dxf => Format::Dxf,
+        }
+    }
+}
+
+/// Permission for geometry repairs beyond ordinary target conversion
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// Reject STEP sewing and outline changes
+    #[default]
+    Standard,
+    /// Accept the STEP reader's recorded boundary repairs
+    AllowRepairs,
+}
+
+/// Counts of available, unusable and unresolved items
+#[derive(Debug, Default, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct Counts {
+    /// Available items
+    pub known: usize,
+    /// Identified but unusable items
+    pub incomplete: usize,
+    /// Items whose contents could not be determined
+    pub unknown: usize,
+}
+
+impl Counts {
+    fn missing(self) -> usize {
+        self.incomplete + self.unknown
+    }
+}
+
+/// A selectable solid definition or drawing layer
+#[derive(Debug, Serialize)]
+pub struct Item {
+    /// Stable ID within this file
+    pub id: String,
+    /// Label from the file
+    pub name: String,
+    /// IDs of its placements in file order
+    pub occurrences: Vec<String>,
+    /// Why it cannot be selected
+    pub missing: Option<String>,
+}
+
+/// Inspection evidence, independent of any output
+#[derive(Debug, Serialize)]
+pub struct Inventory {
+    /// Logical input name
+    pub name: String,
+    /// Detected and decoded format
+    pub format: Format,
+    /// Unit of decoded geometry, absent for a unitless drawing
+    pub unit: Option<&'static str>,
+    /// Original millimeters per coordinate unit where known
+    pub millimeters_per_unit: Option<f64>,
+    /// Definition or layer coverage
+    pub definitions: Counts,
+    /// Placement coverage
+    pub occurrences: Counts,
+    /// Selection IDs and any missing components
+    pub items: Vec<Item>,
+    /// Pairs supported by the reader for the available geometry
+    pub targets: &'static [Format],
+    /// Import decisions and losses
+    pub transfers: Vec<Transfer>,
+}
+
+/// The entry point for byte-based conversion
+pub struct Exchange;
+
+/// Decoded, immutable geometry and its evidence
+#[derive(Debug)]
+pub struct Session {
+    inventory: Inventory,
+    model: Model,
+    limits: Limits,
+}
+
+#[derive(Debug)]
+enum Model {
+    Assembly(Vec<StepBody>),
+    Drawing(Vec<Vec<Chain>>),
+}
+
+impl Exchange {
+    /// Decode supplied bytes once without opening paths or resolving links
+    pub fn open(inputs: Inputs<'_>, limits: Limits) -> Result<Session, ExchangeError> {
+        let Input { name, bytes } = inputs.primary;
+        let total = inputs
+            .dependencies
+            .iter()
+            .try_fold(bytes.len(), |n, input| n.checked_add(input.bytes.len()));
+        if total.is_none_or(|n| n > limits.input_bytes) {
+            return Err(Refusal::LimitExceeded.into());
+        }
+        let data = bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(bytes)
+            .trim_ascii_start();
+        let (mut inventory, model) = limits.budget.run(|| {
+            if data.starts_with(b"ISO-10303-21") || data.starts_with(b"/*") {
+                if inputs.unit.is_some() {
+                    return Err(Refusal::InvalidInput {
+                        message: "STEP units come from the file".into(),
+                    }
+                    .into());
+                }
+                assembly(name, data)
+            } else if data.starts_with(b"<") {
+                drawing::svg(name, bytes, inputs.unit)
+            } else if data.starts_with(b"0") || data.starts_with(b"999") {
+                drawing::dxf(name, bytes, inputs.unit)
+            } else {
+                Err(Refusal::UnsupportedFormat.into())
+            }
+        })??;
+        if inventory.definitions.known > 0 {
+            inventory.targets = supported_formats()
+                .iter()
+                .find(|c| c.source == inventory.format)
+                .expect("each reader has a writer")
+                .targets;
+        }
+        Ok(Session {
+            inventory,
+            model,
+            limits,
+        })
+    }
+}
+
+impl Session {
+    /// Inspect this file without writing it
+    pub fn inspect(&self) -> &Inventory {
+        &self.inventory
+    }
+}
+
+impl Inventory {
+    fn new(name: &str, format: Format, scale: Option<f64>) -> Self {
+        Self {
+            name: name.into(),
+            format,
+            unit: Some("mm"),
+            millimeters_per_unit: scale,
+            definitions: Counts::default(),
+            occurrences: Counts::default(),
+            items: Vec::new(),
+            targets: &[],
+            transfers: Vec::new(),
+        }
+    }
+}
+
+fn assembly(name: &str, data: &[u8]) -> Result<(Inventory, Model), ExchangeError> {
+    let model = read_step(data, Tolerance::STANDARD)?;
+    let mut inv = Inventory::new(name, Format::Step, model.unit);
+    for (index, body) in model.bodies.iter().enumerate() {
+        let id = format!("body-{}", index + 1);
+        let count = body.places.len() + body.unplaced;
+        let missing = match &body.shape {
+            Ok(shape) => {
+                inv.definitions.known += 1;
+                inv.occurrences.known += count;
+                if shape.repair != StepRepair::None {
+                    inv.transfers.push(Transfer::imported(
+                        &id,
+                        "boundary",
+                        Outcome::Fixed,
+                        "edges_sewn",
+                    ));
+                }
+                if shape.repair == StepRepair::SewnAndReoriented {
+                    inv.transfers.push(Transfer::imported(
+                        &id,
+                        "boundary",
+                        Outcome::Fixed,
+                        "outlines_reoriented",
+                    ));
+                }
+                None
+            }
+            Err(fault) => {
+                inv.definitions.incomplete += 1;
+                inv.occurrences.incomplete += body.places.len();
+                inv.occurrences.unknown += body.unplaced;
+                inv.transfers.push(
+                    Transfer::imported(&id, "solid", Outcome::Missing, "unavailable_body")
+                        .detail(fault.to_string()),
+                );
+                Some(fault.to_string())
+            }
+        };
+        let occurrences = (1..=count).map(|n| format!("{id}.{n}")).collect();
+        inv.items.push(Item {
+            id,
+            name: body.name.clone(),
+            occurrences,
+            missing,
+        });
+    }
+    Ok((inv, Model::Assembly(model.bodies)))
+}

@@ -3,7 +3,9 @@
 //! Every piece of work gives its result a place of its own, so the outcome is the same for any
 //! number of threads
 
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::slice::ParallelSliceMut;
 
 use crate::budget::SharedBudget;
@@ -15,6 +17,7 @@ use crate::error::ShapeError;
 /// All of it counts for the [`Budget`](crate::Budget) of this thread. For work that takes much
 /// longer than handing it to a thread, which is some millionths of a second. A program sets the
 /// number of threads with `RAYON_NUM_THREADS` or a pool of `rayon`
+#[cfg(not(target_arch = "wasm32"))]
 pub fn in_parallel<'a, T: Sync, R: Send>(
     items: &'a [T],
     work: impl Fn(&'a T) -> R + Sync,
@@ -32,7 +35,26 @@ pub fn in_parallel<'a, T: Sync, R: Send>(
     })
 }
 
+/// Runs the work in input order on the calling WebAssembly thread
+#[cfg(target_arch = "wasm32")]
+pub fn in_parallel<'a, T: Sync, R: Send>(
+    items: &'a [T],
+    work: impl Fn(&'a T) -> R + Sync,
+) -> Vec<R> {
+    items.iter().map(work).collect()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn both<A: Send, B: Send>(
+    _: bool,
+    first: impl FnOnce() -> A + Send,
+    second: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    (first(), second())
+}
+
 /// Does two things that need nothing from each other, on two threads where `is_long`
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn both<A: Send, B: Send>(
     is_long: bool,
     first: impl FnOnce() -> A + Send,
@@ -53,6 +75,9 @@ pub(crate) fn map_all<T: Sync, R: Send>(
     work: impl Fn(&T) -> R + Sync,
 ) -> Result<Vec<R>, ShapeError> {
     SharedBudget::hand_out(|budget| {
+        #[cfg(target_arch = "wasm32")]
+        let pieces = items.iter();
+        #[cfg(not(target_arch = "wasm32"))]
         let pieces = items.par_iter();
         pieces.map(|item| budget.within(|| work(item))).collect()
     })
@@ -65,15 +90,18 @@ pub(crate) fn fill_rows<T: Send>(
     work: impl Fn(usize, &mut [T]) + Sync,
 ) -> Result<(), ShapeError> {
     SharedBudget::hand_out(|budget| {
+        #[cfg(target_arch = "wasm32")]
+        let mut rows = table.chunks_mut(row).enumerate();
+        #[cfg(not(target_arch = "wasm32"))]
         let rows = table.par_chunks_mut(row).enumerate();
         rows.try_for_each(|(i, out)| budget.within(|| work(i, out)))
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod steps;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

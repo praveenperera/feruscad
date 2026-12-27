@@ -86,7 +86,13 @@ fn cut(out: &mut String, print: &Blueprint) {
             ),
         );
         for shape in part.shapes {
-            draw(out, shape);
+            if part.purpose == Purpose::Outline && matches!(shape, Shape::Open(_)) {
+                out.push_str("<g stroke=\"#000000\">\n");
+                draw(out, shape);
+                out.push_str("</g>\n");
+            } else {
+                draw(out, shape);
+            }
         }
         out.push_str("</g>\n");
     }
@@ -94,7 +100,7 @@ fn cut(out: &mut String, print: &Blueprint) {
 
 fn picture(out: &mut String, print: &Blueprint) {
     for layer in print.layers() {
-        if let Some(areas) = layer.material() {
+        if let Some((areas, marks)) = layer.material() {
             put(
                 out,
                 format_args!(
@@ -105,6 +111,13 @@ fn picture(out: &mut String, print: &Blueprint) {
             );
             for area in areas {
                 fill(out, area);
+            }
+            if !marks.is_empty() {
+                out.push_str("<g fill=\"none\" stroke-width=\"0.13\">\n");
+                for shape in marks {
+                    draw(out, shape);
+                }
+                out.push_str("</g>\n");
             }
             out.push_str("</g>\n");
         }

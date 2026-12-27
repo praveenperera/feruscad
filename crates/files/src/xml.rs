@@ -306,6 +306,15 @@ impl Element<'_> {
         kind.on_line(self.line)
     }
 
+    /// Tests attribute names without expanding references in unused values
+    pub(crate) fn has_any(&self, names: &[&str]) -> bool {
+        self.tag
+            .attributes()
+            .with_checks(false)
+            .flatten()
+            .any(|attr| names.contains(&attr.key.as_ref()))
+    }
+
     /// The text of an attribute, by its name with its prefix
     pub(crate) fn text(&self, name: &str) -> Result<Option<Cow<'_, str>>, ImportError> {
         self.value(|key| key == name)

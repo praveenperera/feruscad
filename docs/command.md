@@ -28,6 +28,9 @@ feruscad look models/starter.fcad --view front --cut y=0            # a picture,
 feruscad calls Solid                                                # what makes a Solid and what works on one
 feruscad explain open_path                                          # what a code in an error means, with an example
 feruscad listing motor.step                                         # what is in a STEP file: bodies, sizes, holes, shafts
+feruscad formats                                                    # supported file conversions
+feruscad inspect motor.step                                         # available and missing parts and their selection IDs
+feruscad convert motor.step --to glb                                 # a scene with placed copies and shared meshes
 feruscad measure out/starter/parts/lid.stl                           # size, volume, thinnest wall and narrowest gap of a file
 feruscad new cable-clip                                             # cable-clip.fcad, a box with a lid to start from
 feruscad calibrate rod=4.98mm                                       # the plate that measures your printer, for a printer.json
@@ -35,6 +38,59 @@ feruscad guide round edges                                          # the sectio
 feruscad fmt models/starter.fcad                                    # format in place
 feruscad notices                                                    # whose work is in the program, with its licences
 ```
+
+## Inspect and convert CAD files
+
+```sh
+feruscad formats --json
+feruscad inspect motor.step --json
+feruscad convert motor.step --to glb -o motor.glb --report motor.json
+feruscad convert motor.step --select body-2 --to stl
+feruscad convert plate.dxf --to svg --svg-look picture
+feruscad convert paths.svg --unit in --to dxf --dry-run --json
+```
+
+Use `formats` to list the conversion pairs in this build. Use `inspect FILE` to
+see what the reader found, including names, missing parts, units, available
+targets and selection IDs. The reader uses file contents. All three commands
+accept `--json` for one JSON object on standard output.
+
+| Input | Output | What changes |
+| --- | --- | --- |
+| STEP AP203, AP214 or AP242 | `--to glb` | Solid surfaces become triangles. Copies share meshes. GLB keeps placements, part names and plain colors in a flat assembly, in meters with Y up |
+| STEP | `--to stl` | Binary STL combines placed triangles in one file. Read the coordinates as millimeters. STL has no unit, color, part name or assembly information |
+| Text DXF | `--to svg` | Use `--svg-look cut` (the default) for thin lines or `--svg-look picture` for a page with margins and filled areas |
+| SVG | `--to dxf` | Named groups become layers. Coordinates use the page corner as the origin. DXF uses millimeters with Y up |
+
+By default `convert` writes beside the input with the target extension. Use
+`-o OUT` to choose another path. Select one or more IDs after `--select`.
+For example, `body-1` includes every copy and `body-1.2` includes only the
+second copy. Drawings use IDs such as `layer-1`. An incomplete assembly
+requires an explicit selection. Every selected item must be available. The
+report lists all excluded items. Use `--allow-repairs` to accept STEP edges
+sewn by the reader or outlines it had to reverse.
+
+Drawings keep open paths and closed contours, including holes, arcs, circles
+and ellipses. Open marks can share a layer with filled areas. Layers use
+letters, digits, dashes, underscores and dots. The reader joins DXF endpoints
+on the same layer within 0.001 mm.
+Multiple drawing heights are refused. Check the report for skipped text,
+styles, clipping, hidden shapes and unsupported entities before using the paths.
+For a drawing without physical scale, give `--unit um|mm|cm|m|in|ft` to
+`inspect` or `convert`. This overrides any scale in a drawing. STEP uses
+the units in the file.
+
+Use `--dry-run` to check a plan without writing geometry. Use `--report FILE`
+to save the plan or the successful conversion report as JSON. The
+`feruscad.exchange` version 1 report gives each property's origin, outcome
+and reason. The reader checks the output before publication. For a drawing,
+the counts of open and closed paths must match on each layer. Conversion
+does no design verification, print compensation, splitting or bed layout.
+
+The command protects the input and stages both files before replacing either.
+Each rename is atomic. A failure of the last rename can leave the new report
+beside the old geometry. Exit codes are 0 for success, 1 for a refused input
+or conversion, 2 for a file or argument error and 3 for an internal failure.
 
 ## A finished example
 
