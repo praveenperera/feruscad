@@ -3,6 +3,7 @@ import { preview } from "./preview.js";
 
 const byId = id => document.getElementById(id);
 const text = (id, value) => { byId(id).textContent = value; };
+const solidFormats = new Set(["step", "3mf", "glb", "stl", "obj"]);
 const urls = [];
 let dispose;
 let worker;
@@ -112,7 +113,8 @@ function open(file, unit = null) {
   if (!file) return;
   if (current?.handle) send("close", { handle: current.handle });
   clearResults();
-  current = { file, unit };
+  const previous = current?.file === file ? byId("target").value : null;
+  current = { file, unit, previous };
   // inspection itself can fail before a target is available from the inventory
   const format = sourcePair(file)?.targets[0];
   if (format) current.command = destination(file.name, { target: { format } }, unit).command;
@@ -137,27 +139,33 @@ function opened(data) {
     return state("refused", "This file exceeds both the 25 MiB browser limit and the 64 MiB local CLI limit. Export a smaller file first.");
   }
   const pair = sourcePair(current.file, inventory?.format);
-  byId("options").hidden = byId("convert").hidden = !pair;
+  const needsUnit = data.report?.code === "unspecified_units";
+  byId("options").hidden = !pair && !needsUnit;
+  byId("convert").hidden = !pair;
   const format = pair?.source;
   byId("target").replaceChildren(...(pair?.targets ?? []).map(t =>
     new Option(t === "stl" ? "Binary STL" : t.toUpperCase(), t)));
-  byId("units").hidden = !pair || format === "step";
+  if (pair?.targets.includes(current.previous)) byId("target").value = current.previous;
+  const unitless = needsUnit || format === "stl" || format === "obj";
+  byId("units").hidden = !unitless && !["dxf", "svg"].includes(format);
+  byId("unit").options[0].textContent = unitless ? "Choose unit" : "From file";
   byId("looks").hidden = byId("target").value !== "svg";
   if (!inventory) {
+    current.needsUnit = needsUnit;
     current.refusal = data.tooLarge === "browser"
       ? "This file exceeds 25 MiB. " + (pair ? "Use the local command below." : "Choose a smaller file.")
-      : data.message;
+      : needsUnit ? "Choose the source unit for this mesh." : data.message;
     if (data.report) showReport(data);
     update();
     return;
   }
   current.handle = handle;
   const { definitions, occurrences, items, transfers, unit, millimeters_per_unit: scale } = inventory;
-  const solid = format === "step";
+  const solid = solidFormats.has(format);
   const units = !unit ? "Choose a drawing unit" : scale ? `1 source unit = ${scale} mm` : "Geometry in mm";
   text("scale", `${format.toUpperCase()} · ${units}`);
   byId("inventory").hidden = false;
-  byId("repairs").hidden = !solid || !transfers.some(t => t.outcome === "fixed");
+  byId("repairs").hidden = format !== "step" || !transfers.some(t => t.outcome === "fixed");
   text("items-heading", solid ? "Parts" : "Layers");
   const counts = byId("counts");
   counts.replaceChildren();
@@ -170,7 +178,8 @@ function opened(data) {
   byId("items").replaceChildren();
   current.groups = items.map(checklist);
   byId("whole").disabled = !definitions.known;
-  byId("available").hidden = !items.some(item => item.missing) || !definitions.known;
+  byId("available").hidden = !definitions.known ||
+    !(definitions.incomplete || definitions.unknown || occurrences.incomplete || occurrences.unknown);
   whole();
 }
 
@@ -231,7 +240,7 @@ function update() {
   current.job = { handle, selection, target, allow_repairs: byId("repair").checked };
   const { output, command } = destination(file.name, current.job, unit);
   current.output = output;
-  current.command = format && command;
+  current.command = current.needsUnit ? null : format && command;
   showCommand(current.command);
   if (!handle) return state("refused", current.refusal);
   clearResults();
@@ -239,7 +248,7 @@ function update() {
   send("plan", current.job);
 }
 
-function showReport({ report, message, artifact, preview: svg, preview_error }) {
+function showReport({ report, message, artifact, preview: buffer, preview_format, preview_error }) {
   clearResults();
   byId("plan").hidden = false;
   byId("report").href = localUrl(JSON.stringify(report, null, 2), "application/json");
@@ -286,8 +295,8 @@ function showReport({ report, message, artifact, preview: svg, preview_error }) 
   byId("view").hidden = false;
   try {
     if (preview_error) throw new Error(preview_error);
-    dispose = preview(byId("view"), format, svg || artifact, localUrl);
-    text("hint", ["glb", "stl"].includes(format) ? "Drag to orbit. Scroll to zoom." : "Drag to pan. Scroll to zoom.");
+    dispose = preview(byId("view"), format, buffer || artifact, localUrl, preview_format);
+    text("hint", solidFormats.has(format) ? "Drag to orbit. Scroll to zoom." : "Drag to pan. Scroll to zoom.");
   } catch (error) {
     byId("tools").hidden = byId("view").hidden = true;
     text("hint", "Preview unavailable. " + error.message);

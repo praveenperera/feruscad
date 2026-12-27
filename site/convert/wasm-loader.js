@@ -1,11 +1,18 @@
 export const protocol = "feruscad.convert.worker.v1";
 
 export async function load(bytes) {
-  // zip links wasm-bindgen metadata through getrandom. The converter never
-  // calls the descriptor or externref helpers. Fail if that contract changes
+  // zip links encryption support even for unencrypted archives. Only accept
+  // the known unused bindings and fail if a conversion ever calls one
   function unused() { throw new Error("Unexpected JavaScript binding in the converter."); }
-  const { instance } = await WebAssembly.instantiate(bytes, {
-    __wbindgen_placeholder__: { __wbindgen_describe: unused },
+  const module = await WebAssembly.compile(bytes);
+  const bindings = { __wbindgen_describe: unused, __wbindgen_object_drop_ref: unused };
+  for (const entry of WebAssembly.Module.imports(module)) {
+    if (entry.module === "__wbindgen_placeholder__" && /^__wbg_getRandomValues_[a-f0-9]+$/.test(entry.name)) {
+      bindings[entry.name] = unused;
+    }
+  }
+  const instance = await WebAssembly.instantiate(module, {
+    __wbindgen_placeholder__: bindings,
     __wbindgen_externref_xform__: {
       __wbindgen_externref_statics_end: unused,
       __wbindgen_externref_table_set_null: unused,
@@ -48,7 +55,10 @@ function path(name) {
 }
 
 export function destination(name, { target, selection, allow_repairs }, unit) {
-  const output = name.replace(/\.[^.]*$/, "") + "." + target.format;
+  const stem = name.replace(/\.[^.]*$/, "");
+  const proposed = stem + "." + target.format;
+  const output = proposed.toLowerCase() === name.toLowerCase()
+    ? stem + "-converted." + target.format : proposed;
   const args = ["feruscad", "convert", path(name), "--to", target.format, "-o", path(output)];
   if (unit) args.push("--unit", unit);
   if (target.look) args.push("--svg-look", target.look);

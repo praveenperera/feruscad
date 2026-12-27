@@ -85,8 +85,11 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
     const expected = readFileSync(path);
     assert.ok(actual.equals(expected), `${name} -> ${format}: artifact mismatch (${actual.length} vs ${expected.length} bytes)`);
     if (format === "dxf") assert.match(new TextDecoder().decode(done.preview), /<svg/);
-    if (["glb", "stl"].includes(format)) {
-      const vertices = triangles(done.artifact, format);
+    if (["glb", "stl", "3mf", "obj"].includes(format)) {
+      assert.equal(done.preview_error, undefined);
+      if (format === "3mf") assert.equal(done.preview_format, "glb");
+      if (format === "obj") assert.equal(done.preview_format, "stl");
+      const vertices = triangles(done.preview ?? done.artifact, done.preview_format ?? format);
       assert.ok(vertices.length > 0 && vertices.every(Number.isFinite));
       if (name === "repeated.step" && format === "glb") {
         assert.equal(inventory.occurrences.known, 3);
@@ -110,8 +113,25 @@ try {
   assert.deepEqual(limits.formats, native(["formats"]).formats);
   assert.equal(limits.input_bytes, 25 * 1024 * 1024);
   assert.equal(limits.triangles, 500000);
-  await compare("motor.step", motor, "glb");
-  await compare("motor.step", motor, "stl");
+  const mesh = ["glb", "stl", "3mf", "obj"];
+  for (const source of mesh) {
+    const input = await compare("motor.step", motor, source);
+    const name = "mesh." + source;
+    const unit = ["stl", "obj"].includes(source) ? "mm" : undefined;
+    if (unit) {
+      writeFileSync(join(dir, name), input);
+      const refused = call({ op: "open", name }, input);
+      assert.equal(refused.report.code, "unspecified_units");
+      assert.deepEqual(refused.report, native(["inspect", name], true));
+    }
+    for (const format of mesh) {
+      await compare(name, input, format, { unit });
+    }
+  }
+  assert.equal(destination("gear.OBJ", { target: { format: "obj" } }, "mm").output, "gear-converted.obj");
+  const copies = await compare("repeated.step", repeated, "3mf");
+  await compare("copies.3mf", copies, "obj", { ids: ["mesh-2.2"] });
+  await compare("paint.3mf", readFileSync("crates/exchange/tests/fixtures/appearance.3mf"), "3mf");
   await compare("repeated.step", repeated, "glb");
   await compare("repeated.step", repeated, "stl", { ids: ["body-2.2"] });
   await compare("incomplete.step", incomplete, "stl", { failure: "incomplete_assembly" });

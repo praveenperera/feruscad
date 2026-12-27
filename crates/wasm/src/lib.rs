@@ -37,6 +37,9 @@ impl From<Unit> for FileUnit {
 #[derive(Deserialize)]
 #[serde(tag = "format", rename_all = "lowercase", deny_unknown_fields)]
 enum Output {
+    #[serde(rename = "3mf")]
+    Threemf,
+    Obj,
     Glb,
     Stl,
     Dxf,
@@ -57,6 +60,8 @@ enum Look {
 impl From<Output> for Target {
     fn from(output: Output) -> Self {
         match output {
+            Output::Threemf => Self::Threemf,
+            Output::Obj => Self::Obj,
             Output::Glb => Self::Glb,
             Output::Stl => Self::StlBinary,
             Output::Dxf => Self::Dxf,
@@ -233,18 +238,17 @@ impl Worker {
         let mut artifact = Vec::new();
         match plan.execute(&mut artifact, |_| {}) {
             Ok(done) => {
-                let mut reply = Reply::data(json!({"report":done.report()}));
-                if matches!(target, Target::Dxf) {
-                    match preview_dxf(&artifact) {
-                        Ok(svg) => reply.preview = svg,
-                        Err(error) => {
-                            reply.json = Reply::data(
-                                json!({"report":done.report(),"preview_error":error.to_string()}),
-                            )
-                            .json
-                        }
+                let report = done.report();
+                let mut reply = match preview(target, &artifact) {
+                    Ok(Some((format, bytes))) => Reply {
+                        preview: bytes,
+                        ..Reply::data(json!({"report":report, "preview_format":format.format()}))
+                    },
+                    Ok(None) => Reply::data(json!({"report":report})),
+                    Err(error) => {
+                        Reply::data(json!({"report":report,"preview_error":error.to_string()}))
                     }
-                }
+                };
                 reply.artifact = artifact;
                 reply
             }
@@ -253,17 +257,22 @@ impl Worker {
     }
 }
 
-// only DXF needs a second representation for display
-fn preview_dxf(bytes: &[u8]) -> Result<Vec<u8>, ExchangeError> {
-    let session = Exchange::open(
-        Inputs::new("preview.dxf", bytes),
-        Bounds::default().limits(),
-    )?;
+// derive the preview from the checked output so it includes only exported geometry
+fn preview(output: Target, bytes: &[u8]) -> Result<Option<(Target, Vec<u8>)>, ExchangeError> {
+    let (file, unit, target) = match output {
+        Target::Dxf => ("preview.dxf", None, Target::Svg(SvgLook::Picture)),
+        Target::Threemf => ("preview.3mf", None, Target::Glb),
+        Target::Obj => ("preview.obj", Some(FileUnit::Millimeter), Target::StlBinary),
+        Target::Glb | Target::StlBinary | Target::Svg(_) => return Ok(None),
+    };
+    let mut inputs = Inputs::new(file, bytes);
+    inputs.unit = unit;
+    let session = Exchange::open(inputs, Bounds::default().limits())?;
     let selected = session.select(Selection::Whole)?;
-    let plan = session.plan(selected, Target::Svg(SvgLook::Picture), Policy::Standard)?;
-    let mut svg = Vec::new();
-    plan.execute(&mut svg, |_| {})?;
-    Ok(svg)
+    let plan = session.plan(selected, target, Policy::Standard)?;
+    let mut buffer = Vec::new();
+    plan.execute(&mut buffer, |_| {})?;
+    Ok(Some((target, buffer)))
 }
 
 // only the three exported symbol names need the unsafe attribute
@@ -360,6 +369,35 @@ mod tests {
             call(&mut worker, job, &[])["report"]["code"],
             "wrong_session"
         );
+    }
+
+    #[test]
+    fn mesh_previews_use_the_written_selection_and_keep_the_download() {
+        let mut worker = Worker::default();
+        let motor = include_bytes!("../../feruscad/tests/samples/motor.step");
+        let file = call(&mut worker, json!({"op":"open","name":"motor.step"}), motor);
+        for (target, preview) in [("3mf", "glb"), ("obj", "stl")] {
+            let request = json!({"op":"convert","handle":file["handle"],
+                "selection":{"kind":"subset","ids":["body-2"]},"target":{"format":target}});
+            let reply = worker.dispatch(&serde_json::to_vec(&request).unwrap(), &[]);
+            let data: Value = serde_json::from_slice(&reply.json).unwrap();
+            assert_eq!(data["report"]["status"], "written", "{data}");
+            assert_eq!(data["report"]["target"]["format"], target);
+            assert_eq!(data["preview_format"], preview, "{data}");
+            if target == "3mf" {
+                assert!(reply.artifact.starts_with(b"PK"));
+                assert!(reply.preview.starts_with(b"glTF"));
+            } else {
+                assert!(reply.artifact.starts_with(b"# FerusCAD"));
+                let count = u32::from_le_bytes(reply.preview[80..84].try_into().unwrap());
+                let faces = std::str::from_utf8(&reply.artifact)
+                    .unwrap()
+                    .matches("\nf ")
+                    .count();
+                assert!(faces > 0);
+                assert_eq!(count as usize, faces);
+            }
+        }
     }
 
     #[test]

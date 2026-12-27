@@ -97,6 +97,56 @@ try {
   assert.ok(await page.isHidden("#download"));
   assert.ok(await page.isHidden("#cancel"));
 
+  for (const ext of ["step", "stp", "3mf", "glb", "stl", "obj", "dxf", "svg"]) {
+    assert.ok((await page.getAttribute("#file", "accept")).split(",").includes("." + ext));
+  }
+  async function mesh(name, bytes, target, unit, expectRed = false) {
+    await upload(name, bytes);
+    if (unit) {
+      await status("Choose the source unit");
+      assert.ok(await page.isVisible("#unit"));
+      assert.ok(await page.isDisabled("#convert"));
+      await page.selectOption("#unit", unit);
+    }
+    await ready();
+    assert.equal(await page.isVisible("#unit"), !!unit);
+    assert.equal(await page.innerText("#items-heading"), "Parts");
+    assert.match(await page.innerText("#counts"), /Placements/);
+    await page.selectOption("#target", target);
+    await ready();
+    await page.click("#convert");
+    await page.waitForSelector("#view canvas");
+    await page.waitForFunction(red => {
+      const surface = document.querySelector("#view canvas");
+      const pixels = surface.getContext("2d").getImageData(0, 0, surface.width, surface.height).data;
+      let count = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i+3] && (!red || pixels[i] > pixels[i+1] + 30)) count++;
+      }
+      return count > 100;
+    }, expectRed);
+    assert.match(await page.innerText("#hint"), /orbit/);
+    const download = page.waitForEvent("download");
+    await page.click("#download");
+    const file = await download;
+    const output = file.suggestedFilename();
+    assert.notEqual(output, name);
+    const result = readFileSync(await file.path());
+    writeFileSync(join(dir, name), bytes);
+    const args = ["convert", name, "--to", target, "-o", output];
+    if (unit) args.push("--unit", unit);
+    execFileSync(cli, args, { cwd: dir });
+    assert.deepEqual(result, readFileSync(join(dir, output)));
+    console.log(name, "to", target, "preview visible and download matches CLI");
+    return result;
+  }
+  const core = await mesh("motor.step", motor, "3mf");
+  const obj = await mesh("motor.3mf", core, "obj");
+  const glb = await mesh("motor.obj", obj, "glb", "mm");
+  const stl = await mesh("motor.glb", glb, "stl");
+  await mesh("motor.stl", stl, "3mf", "mm");
+  await mesh("paint.3mf", readFileSync("crates/exchange/tests/fixtures/appearance.3mf"), "3mf", null, true);
+
   for (const diameter of [60, 1000]) {
     const name = "disc-" + diameter + ".dxf";
     const dxf = ("0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES " +
@@ -104,6 +154,7 @@ try {
     writeFileSync(join(dir, name), dxf);
     await drop(name, dxf);
     await ready();
+    assert.ok(await page.isVisible("#unit"));
     for (const look of ["cut", "picture"]) {
       if (look === "picture") await page.selectOption("#look", look);
       await ready();

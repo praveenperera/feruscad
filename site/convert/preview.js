@@ -1,13 +1,18 @@
 // only read checked artifacts from the two FerusCAD mesh writers
 export function triangles(bytes, format) {
+  return mesh(bytes, format).points;
+}
+
+function mesh(bytes, format) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (format === "stl") {
     const points = new Float32Array(view.getUint32(80, true) * 9);
     for (let i = 0, base = 96; i < points.length; i += 9, base += 50) {
       for (let j = 0; j < 9; j++) points[i + j] = view.getFloat32(base + j * 4, true);
     }
-    return points;
+    return { points };
   }
+  if (format !== "glb") throw new Error("Missing 3D preview buffer.");
 
   // the exchange writer flattens groups, sharing indexed meshes across rigid placements
   const end = 20 + view.getUint32(12, true);
@@ -18,7 +23,12 @@ export function triangles(bytes, format) {
     const Type = { 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array }[a.componentType];
     return new Type(bytes.buffer, bytes.byteOffset + end + 8 + offset, width * a.count);
   }
+  const colors = scene.materials.map(material => {
+    const rgb = material.pbrMetallicRoughness.baseColorFactor.slice(0, 3);
+    return rgb.map(v => Math.round(255 * (v <= .0031308 ? 12.92*v : 1.055*v**(1/2.4) - .055)));
+  });
   const meshes = scene.meshes.map(m => m.primitives.map(p => ({
+    color: colors[p.material],
     positions: accessor(p.attributes.POSITION, 3),
     indices: accessor(p.indices, 1),
   })));
@@ -26,11 +36,13 @@ export function triangles(bytes, format) {
   let count = 0;
   for (const part of parts) for (const p of meshes[part.mesh]) count += p.indices.length;
   const points = new Float32Array(count * 3);
+  const paint = new Uint8Array(count);
   let next = 0;
   for (const part of parts) {
     const [a, b, c, w] = part.rotation || [0, 0, 0, 1];
     const [dx, dy, dz] = part.translation || [0, 0, 0];
-    for (const { positions, indices } of meshes[part.mesh]) {
+    for (const { positions, indices, color } of meshes[part.mesh]) {
+      for (let i = 0; i < indices.length; i += 3) paint.set(color, next / 3 + i);
       for (const index of indices) {
         const x = positions[index * 3], y = positions[index * 3 + 1], z = positions[index * 3 + 2];
         // rotate by the node quaternion, then return to Z up
@@ -41,10 +53,10 @@ export function triangles(bytes, format) {
       }
     }
   }
-  return points;
+  return { points, paint };
 }
 
-function orbit(canvas, points) {
+function orbit(canvas, { points, paint }) {
   const low = [Infinity, Infinity, Infinity], high = low.map(v => -v);
   for (let i = 0; i < points.length; i++) {
     const axis = i % 3;
@@ -80,14 +92,14 @@ function orbit(canvas, points) {
         face[j+1] = height/2 - scale * (z*cb + side*sb);
         face[j+2] = scale * (z*sb - side*cb);
       }
-      raster(face, image, depth);
+      raster(face, image, depth, paint, i / 3);
     }
     context.putImageData(image, 0, 0);
   };
 }
 
 // a depth buffer keeps overlapping parts in order even when their triangles intersect
-function raster(face, { width, height, data }, depth) {
+function raster(face, { width, height, data }, depth, paint, offset) {
   const [x, y, z, x1, y1, z1, x2, y2, z2] = face;
   const a = x1-x, b = y1-y, c = z1-z, d = x2-x, e = y2-y, f = z2-z;
   const area = a*e - b*d;
@@ -99,6 +111,10 @@ function raster(face, { width, height, data }, depth) {
   const nx = c*e - b*f, ny = a*f - c*d;
   const light = (-.4*nx - .65*ny - .65*area) / Math.hypot(nx, ny, area);
   const shade = 105 + 94 * light;
+  const brightness = .68 + .32 * light;
+  const red = paint ? paint[offset] * brightness : shade;
+  const green = paint ? paint[offset+1] * brightness : shade + 17;
+  const blue = paint ? paint[offset+2] * brightness : shade + 36;
   for (let row = top; row <= bottom; row++) {
     for (let col = left; col <= right; col++) {
       const u = (col-x)*e - (row-y)*d, v = (row-y)*a - (col-x)*b;
@@ -107,9 +123,9 @@ function raster(face, { width, height, data }, depth) {
       const distance = z + (u*c + v*f) / area;
       if (distance <= depth[at]) continue;
       depth[at] = distance;
-      data[4*at] = shade;
-      data[4*at+1] = shade + 17;
-      data[4*at+2] = shade + 36;
+      data[4*at] = red;
+      data[4*at+1] = green;
+      data[4*at+2] = blue;
       data[4*at+3] = 255;
     }
   }
@@ -126,7 +142,7 @@ function drawingImage(bytes) {
   return new XMLSerializer().serializeToString(svg);
 }
 
-export function preview(view, format, bytes, localUrl) {
+export function preview(view, format, bytes, localUrl, previewFormat = format) {
   const drawing = format === "svg" || format === "dxf";
   view.classList.toggle("drawing", drawing);
   const surface = document.createElement(drawing ? "img" : "canvas");
@@ -139,7 +155,7 @@ export function preview(view, format, bytes, localUrl) {
     surface.src = localUrl(drawingImage(bytes), "image/svg+xml");
     render = (x, y, zoom) => { surface.style.transform = `translate(${x}px,${y}px) scale(${zoom * .9})`; };
   } else {
-    render = orbit(surface, triangles(bytes, format));
+    render = orbit(surface, mesh(bytes, previewFormat));
   }
   let x, y, zoom, drag, frame;
   function draw() {
