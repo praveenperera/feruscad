@@ -132,6 +132,14 @@ impl Verification {
     pub fn evidence(&self) -> &Evidence {
         &self.evidence
     }
+
+    fn subject(&self) -> Subject {
+        let by = match &self.by {
+            Checker::Rebuild => None,
+            Checker::Outside(name) => Some(name.clone()),
+        };
+        (self.requirements.clone(), by)
+    }
 }
 
 /// A verdict from outside, about a project as it is now
@@ -212,11 +220,23 @@ pub(crate) struct Verifications(BTreeMap<Subject, Verification>);
 impl Verifications {
     /// Puts one in, and gives back the one that it replaces
     pub(crate) fn put(&mut self, own: Verification) -> Option<Verification> {
-        let by = match &own.by {
-            Checker::Rebuild => None,
-            Checker::Outside(name) => Some(name.clone()),
-        };
-        self.0.insert((own.requirements.clone(), by), own)
+        self.0.insert(own.subject(), own)
+    }
+
+    /// Puts in what a rebuild measured, and nothing that comes from outside
+    ///
+    /// An answer that a change of the model took away is older than any that is here, and the digests
+    /// of that one tell already whether it counts
+    pub(crate) fn put_measured(&mut self, own: Verification) {
+        match (&own.by, &own.evidence) {
+            (Checker::Outside(_), _) => {}
+            (Checker::Rebuild, Evidence::Bound(_)) => {
+                self.put(own);
+            }
+            (Checker::Rebuild, Evidence::Revoked(_)) => {
+                self.0.entry(own.subject()).or_insert(own);
+            }
+        }
     }
 
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &Verification> {

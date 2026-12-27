@@ -2,6 +2,8 @@
 
 #[path = "project/bracket.rs"]
 mod bracket;
+#[path = "project/claims.rs"]
+mod claims;
 #[path = "project/hostile.rs"]
 mod hostile;
 #[path = "project/imported.rs"]

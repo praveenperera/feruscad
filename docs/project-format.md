@@ -157,6 +157,10 @@ differs, the verdict is `Invalidated`, with every reason:
 An invalidated verdict stays in the project, so a person sees what was known and has to be checked again. `Project::rechecked` looks anew at
 all that a rebuild can measure. When the exact bytes come back that were checked, a verdict that was not revoked counts again.
 
+A rebuild never changes a verdict from outside, neither an old one nor a newer one with its settings. A model can bring claims from outside
+only into a new project, where they have to be about the source and the notes that it starts with. `with_model` takes no more than what a
+rebuild measured. A new look outside comes in through `with_verdict`.
+
 When the source changes, the model and the finished files are still those of the source before. The project says so, and takes no verdict and
 no finished file until `with_model` brings the model of the new source.
 

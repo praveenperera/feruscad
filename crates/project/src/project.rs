@@ -198,8 +198,9 @@ impl From<ReadParts> for Project {
 impl Project {
     /// A project without finished files
     ///
-    /// The answers that the model has to its requirements become verdicts about this very project.
-    /// Fails when the model would not come back as it is
+    /// The answers that the model has to its requirements become verdicts about this very project, so
+    /// a claim in it has to be about these sources and notes. Later answers from outside come through
+    /// [`with_verdict`](Self::with_verdict) alone. Fails when the model would not come back as it is
     pub fn new(own: ProjectParts) -> Result<Self, ProjectError> {
         let ProjectParts {
             sources,
@@ -209,7 +210,7 @@ impl Project {
         } = own;
         check_names(metadata.keys())?;
         let model_source = sources.digest();
-        let made = Self {
+        let mut made = Self {
             sources,
             model: portable(model, imports)?,
             model_source,
@@ -217,7 +218,10 @@ impl Project {
             artifacts: BTreeMap::new(),
             verifications: Verifications::default(),
         };
-        Ok(made.with_answers())
+        for own in made.answers() {
+            made.verifications.put(own);
+        }
+        Ok(made)
     }
 
     /// The `.fcad` files
@@ -225,8 +229,9 @@ impl Project {
         &self.sources
     }
 
-    /// The model. One that was opened from an archive has no answers of its own, as those are the
-    /// [`verifications`](Self::verifications) of the project
+    /// The model. What it says about its requirements is what was known when it got here. The answers
+    /// of the project are its [`verifications`](Self::verifications), and a model that was opened from
+    /// an archive has no others
     pub fn model(&self) -> &ParametricModel {
         self.model.model()
     }
@@ -305,8 +310,10 @@ impl Project {
 
     /// The project with the model that its source files give now
     ///
-    /// The answers that come with the model become verdicts, each in place of the one that the same
-    /// checker gave before. `imports` has files for new imported solids. The others stay
+    /// What a rebuild measured in the model replaces what one measured before. An answer from outside
+    /// is not taken from the model, which keeps it for as long as it stays the same and knows nothing
+    /// of the source and the notes. Such an answer comes through [`with_verdict`](Self::with_verdict).
+    /// `imports` has files for new imported solids. The others stay
     pub fn with_model(
         self,
         model: ParametricModel,
@@ -326,17 +333,21 @@ impl Project {
             .map(|(part, own)| (part.clone(), own.clone()))
             .collect();
         all.extend(imports);
-        let made = Self {
+        let mut made = Self {
             model: portable(model, all)?,
             model_source: self.sources.digest(),
             ..self
         };
-        Ok(made.with_answers())
+        for own in made.answers() {
+            made.verifications.put_measured(own);
+        }
+        Ok(made)
     }
 
     /// The project after a new look at each requirement that the model can measure itself
     ///
-    /// The others stay as they are. Fails when the model cannot be built
+    /// The answers from outside stay as they are, and one that does not count any more needs a new
+    /// look outside. Fails when the model cannot be built
     pub fn rechecked(self) -> Result<Self, ProjectError> {
         self.check_model()?;
         let model = self.model().rebuild()?.model().clone();
@@ -445,13 +456,10 @@ impl Project {
         }
     }
 
-    fn with_answers(mut self) -> Self {
+    /// What the model says about its requirements, as if it was said about this project
+    fn answers(&self) -> Vec<Verification> {
         let none = BTreeSet::new;
-        let all = answers(self.model(), |own| self.binding(own, "", none()));
-        for own in all {
-            self.verifications.put(own);
-        }
-        self
+        answers(self.model(), |own| self.binding(own, "", none()))
     }
 
     /// What a verdict of now is about. The requirements and the files have to be there
