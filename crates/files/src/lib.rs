@@ -56,7 +56,7 @@ pub use step::{
     StepReference, StepRepair, StepSchema, StepShape, StepWriteError, WholeStep, read_step,
     write_step,
 };
-pub use stl::{read_stl, read_stl_facets, write_stl_text};
+pub use stl::{StlFacets, read_stl, read_stl_details, read_stl_facets, write_stl_text};
 pub use svg::{Svg, SvgLook, SvgScale, SvgShape, read_svg, read_svg_path, write_svg};
 pub use text::MOST_BYTES;
 pub use threemf::{
@@ -89,4 +89,8 @@ pub struct MeshAppearance {
     pub non_plain: bool,
     /// At least one triangle uses its first corner color instead of a gradient
     pub gradients: bool,
+    /// Source opacity cannot be represented by RGB alone
+    pub transparent: bool,
+    /// A material label holds information beyond its display color
+    pub named_material: bool,
 }

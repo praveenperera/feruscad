@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use feruscad_files::{
     ColoredMesh, FileUnit, ImportError, MeshAppearance, MeshInstance, mesh_of, read_glb_instances,
-    read_obj_details, read_stl_facets, read_threemf_scene,
+    read_obj_details, read_stl_details, read_threemf_scene,
 };
 use feruscad_kernel::{Affine, Mesh, Painted, ShapeError, ShapeErrorKind, limit_now};
 
@@ -14,7 +14,7 @@ use crate::{ExchangeError, Format, Inventory, Item, Model, Outcome, Refusal, Tra
 pub(super) struct Definition {
     pub solids: Vec<Painted>,
     pub places: Vec<Occurrence<String>>,
-    pub gradients: bool,
+    pub color_approximated: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -124,10 +124,26 @@ pub(super) fn open(
         }
         Format::Stl => {
             let unit = required()?;
-            let facets = read_stl_facets(bytes, unit)?;
-            let count = facets.len();
-            let mesh = mesh_of(facets)?;
-            let mut instance = plain(0, String::new(), mesh);
+            let file = read_stl_details(bytes, unit)?;
+            let count = file.facets.len();
+            let mesh = mesh_of(file.facets)?;
+            let mut names = file.names.into_iter();
+            let first = names.next().unwrap_or_default();
+            let name = if names.all(|name| name == first) {
+                first
+            } else {
+                inv.transfers.push(
+                    Transfer::imported(
+                        "mesh-1",
+                        "name",
+                        Outcome::Unsupported,
+                        "multiple_stl_names",
+                    )
+                    .detail("The text STL has different solid names in one mesh"),
+                );
+                String::new()
+            };
+            let mut instance = plain(0, name, mesh);
             instance.collapsed = count - instance.mesh.mesh().triangles().len();
             (vec![instance], 0, unit.millimeters())
         }
@@ -200,7 +216,32 @@ pub(super) fn open(
         let MeshAppearance {
             non_plain,
             gradients,
+            transparent,
+            named_material,
         } = instance.appearance;
+        if named_material {
+            inv.transfers.push(
+                Transfer::imported(
+                    &id,
+                    "material_name",
+                    Outcome::Unsupported,
+                    "material_names_omitted",
+                )
+                .detail("Display colors do not retain material names"),
+            );
+        }
+        if transparent {
+            inv.transfers.push(
+                Transfer::imported(&id, "opacity", Outcome::Unsupported, "transparency_omitted")
+                    .detail("Transparent surfaces become opaque"),
+            );
+            inv.transfers.push(Transfer::imported(
+                &id,
+                "color",
+                Outcome::Approximated,
+                "opaque_rgb",
+            ));
+        }
         if non_plain {
             inv.transfers.push(
                 Transfer::imported(&id, "appearance", Outcome::Unsupported, "no_plain_material")
@@ -256,7 +297,7 @@ pub(super) fn open(
         meshes.push(geometry.ok().map(|solids| Definition {
             solids,
             places,
-            gradients,
+            color_approximated: gradients || transparent,
         }));
     }
     Ok((inv, Model::Meshes(meshes)))

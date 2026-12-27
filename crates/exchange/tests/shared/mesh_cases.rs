@@ -3,15 +3,16 @@
 use feruscad_exchange::{Outcome, Policy, Selection, Session, Target};
 use feruscad_files::{
     FileUnit, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, ThreeMfObject, read_glb,
-    read_obj, read_stl, read_threemf, read_threemf_scene, write_glb, write_step, write_threemf,
+    read_obj, read_stl, read_threemf, read_threemf_scene, write_glb, write_step, write_stl_text,
+    write_threemf,
 };
 use feruscad_kernel::{
     Affine, BoxPosition, Loop, ORIGIN, Painted, Placement, Profile, Tolerance, block, extrude, v2,
     v3,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{convert, glb_json, mesh_session, open, step};
+use super::{convert, glb_json, mesh_session, open, step, with_scene};
 
 fn step_model(shape: &Painted, places: &[Affine]) -> Session {
     let group = StepGroup {
@@ -131,7 +132,7 @@ fn reported(report: &Value, item: &str, property: &str, outcome: &str) -> bool {
 #[test]
 fn three_mf_reports_gradient_flattening_and_texture_loss_separately() {
     let s = open(APPEARANCE);
-    assert_eq!(s.inspect().definitions.known, 2);
+    assert_eq!(s.inspect().definitions.known, 3);
     for target in [Target::Threemf, Target::Glb] {
         let (_, report) = convert(&s, Selection::Whole, target);
         assert!(reported(&report, "mesh-1", "color", "approximated"));
@@ -334,4 +335,188 @@ fn touching_stl_rejects_an_inward_shell_outside_both_boxes() {
     assert_eq!(s.inspect().definitions.incomplete, 1);
     assert!(s.inspect().items[0].missing.is_some());
     assert!(s.select(Selection::Whole).is_err());
+}
+
+#[test]
+fn millimeter_vertices_under_a_glb_root_scale_keep_their_size() {
+    let cube = block(v3(1200., 1200., 1200.), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .painted();
+    let (mut glb, _) = convert(
+        &step_model(&cube, &[Affine::IDENTITY, Affine::shift(v3(2000., 0., 0.))]),
+        Selection::Whole,
+        Target::Glb,
+    );
+    let mut scene = glb_json(&glb);
+    let accessor = &scene["accessors"][scene["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
+        .as_u64()
+        .unwrap() as usize];
+    let view = &scene["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+    let start = 28
+        + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize
+        + view["byteOffset"].as_u64().unwrap() as usize
+        + accessor["byteOffset"].as_u64().unwrap() as usize;
+    let len = accessor["count"].as_u64().unwrap() as usize * 12;
+    for word in glb[start..start + len].as_chunks_mut::<4>().0 {
+        *word = (f32::from_le_bytes(*word) * 1000.).to_le_bytes();
+    }
+    scene["nodes"][0]["scale"] = json!([0.001, 0.001, 0.001]);
+    scene["nodes"][2]["translation"] = json!([2000., 0., 0.]);
+    let input = with_scene(&glb, &scene);
+    let (output, _) = convert(&open(&input), Selection::Whole, Target::Threemf);
+    let copies = read_threemf_scene(&output).unwrap().instances;
+    assert_eq!(copies.len(), 2);
+    assert_eq!(copies[0].definition, copies[1].definition);
+    let bounds = read_threemf(&output).unwrap().parts[1]
+        .mesh
+        .mesh()
+        .bounds()
+        .unwrap();
+    assert!(
+        (bounds.high - v3(3200., 1200., 1200.)).len() < 0.001,
+        "{bounds:?}"
+    );
+    scene["nodes"][2]["translation"] = json!([1000000., 0., 0.]);
+    assert!(feruscad_files::read_glb_instances(&with_scene(&glb, &scene)).is_err());
+}
+
+#[test]
+fn transparent_materials_report_lost_opacity_and_labels() {
+    let (glb, _) = convert(
+        &open(step::boxes(1).as_bytes()),
+        Selection::Whole,
+        Target::Glb,
+    );
+    let mut scene = glb_json(&glb);
+    let mat = &mut scene["materials"][0];
+    mat["name"] = json!("PETG Clear");
+    mat["alphaMode"] = json!("BLEND");
+    mat["pbrMetallicRoughness"]["baseColorFactor"][3] = json!(0.1);
+    for (session, id) in [
+        (open(&with_scene(&glb, &scene)), "mesh-1"),
+        (open(APPEARANCE), "mesh-3"),
+    ] {
+        for target in [Target::Threemf, Target::Glb] {
+            let (_, report) = convert(&session, Selection::Whole, target);
+            assert!(reported(&report, id, "opacity", "unsupported"));
+            assert!(reported(&report, id, "material_name", "unsupported"));
+            assert!(reported(&report, id, "color", "approximated"));
+            assert!(!reported(&report, id, "color", "preserved"));
+        }
+    }
+    assert!(
+        !open(&glb)
+            .inspect()
+            .transfers
+            .iter()
+            .any(|t| matches!(t.property, "material_name" | "opacity"))
+    );
+}
+
+#[test]
+fn absent_glb_material_is_distinct_from_vertex_colors() {
+    let (glb, _) = convert(
+        &open(step::boxes(1).as_bytes()),
+        Selection::Whole,
+        Target::Glb,
+    );
+    let mut scene = glb_json(&glb);
+    scene.as_object_mut().unwrap().remove("materials");
+    scene["meshes"][0]["primitives"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("material");
+    let has_loss = |scene: &Value| {
+        open(&with_scene(&glb, scene))
+            .inspect()
+            .transfers
+            .iter()
+            .any(|t| t.property == "appearance" && t.outcome == Outcome::Unsupported)
+    };
+    assert!(!has_loss(&scene));
+    scene["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = json!(0);
+    assert!(has_loss(&scene));
+}
+
+#[test]
+fn rounded_three_mf_rotations_share_a_glb_mesh_but_stretches_do_not() {
+    let shape = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .painted();
+    // match a 45-degree rotation written with six or eight decimal places
+    let cosine = std::f64::consts::FRAC_1_SQRT_2;
+    let rounded = |digits| format!("{cosine:.digits$}").parse::<f64>().unwrap();
+    for (c, shared) in [(rounded(6), true), (rounded(8), true), (0.75, false)] {
+        let at = Affine {
+            x: v3(c, c, 0.),
+            y: v3(-c, c, 0.),
+            ..Affine::IDENTITY
+        };
+        let file = write_threemf(&[ThreeMfObject {
+            name: "rotated",
+            shape: &shape,
+            places: &[Affine::IDENTITY, at],
+        }])
+        .unwrap();
+        let (glb, report) = convert(&open(&file), Selection::Whole, Target::Glb);
+        assert_eq!(
+            glb_json(&glb)["meshes"].as_array().unwrap().len(),
+            if shared { 1 } else { 2 }
+        );
+        assert_eq!(
+            reported(&report, "mesh-1", "instances", "preserved"),
+            shared
+        );
+        assert_eq!(
+            reported(&report, "mesh-1", "rotation", "approximated"),
+            shared
+        );
+        let high = read_glb(&glb, FileUnit::Meter).unwrap().parts[1]
+            .mesh
+            .mesh()
+            .bounds()
+            .unwrap()
+            .high;
+        assert!((high - v3(c, 3. * c, 3.)).len() < 0.00001);
+    }
+}
+
+#[test]
+fn text_stl_keeps_its_label_and_an_unnamed_mesh_has_no_preserved_label() {
+    let shape = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN)).unwrap();
+    let stl = write_stl_text(&[shape], &"left bracket".parse().unwrap()).unwrap();
+    for name in ["left bracket", ""] {
+        let input = stl.replace("left bracket", name);
+        let s = mesh_session(input.as_bytes(), Target::StlBinary, FileUnit::Millimeter);
+        let (out, report) = convert(&s, Selection::Whole, Target::Threemf);
+        assert_eq!(read_threemf(&out).unwrap().parts[0].name, name);
+        assert_eq!(
+            reported(&report, "mesh-1", "name", "preserved"),
+            !name.is_empty()
+        );
+    }
+}
+
+#[test]
+fn a_long_label_is_reported_once_for_five_hundred_placements() {
+    let input = step::boxes(500).replace("'block'", &format!("'{}'", "a".repeat(80)));
+    let s = open(input.as_bytes());
+    assert_eq!(s.inspect().occurrences.known, 500);
+    for target in [Target::Glb, Target::Obj] {
+        let plan = s
+            .plan(
+                s.select(Selection::Whole).unwrap(),
+                target,
+                Policy::Standard,
+            )
+            .unwrap();
+        assert_eq!(
+            plan.report()
+                .transfers()
+                .iter()
+                .filter(|t| t.reason == "part_name_sanitized")
+                .count(),
+            1
+        );
+    }
 }

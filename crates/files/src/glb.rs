@@ -56,39 +56,17 @@ pub struct GlbPart {
 /// has a mesh gives a part. Fails with `Compressed` when the file has the triangles only packed,
 /// and with `Posed` when a skeleton shapes them
 pub fn read_glb(data: &[u8], unit: FileUnit) -> Result<Glb, ImportError> {
-    let (parts, skipped) = decode(data, unit, Space::World, |_, name, mesh, color, _, _| {
-        GlbPart { name, mesh, color }
+    let (parts, skipped) = decode(data, unit, Space::World, |part, color| GlbPart {
+        name: part.name,
+        mesh: part.mesh,
+        color,
     })?;
     Ok(Glb { parts, skipped })
 }
 
 /// Reads shared local meshes and their world transforms in CAD axes, plus the skipped mesh count
 pub fn read_glb_instances(data: &[u8]) -> Result<(Vec<MeshInstance>, usize), ImportError> {
-    decode(
-        data,
-        FileUnit::Meter,
-        Space::Local,
-        |definition, name, mesh, _, at, collapsed| {
-            // invert the basis change on the input side of the node transform
-            let place = Affine {
-                x: at.x * 0.001,
-                y: at.z * -0.001,
-                z: at.y * 0.001,
-                origin: at.origin,
-            };
-            MeshInstance {
-                definition,
-                name,
-                appearance: MeshAppearance {
-                    non_plain: mesh.colors().contains(&None),
-                    gradients: false,
-                },
-                mesh,
-                place,
-                collapsed,
-            }
-        },
-    )
+    decode(data, FileUnit::Meter, Space::Local, |part, _| part)
 }
 
 enum Space {
@@ -100,7 +78,7 @@ fn decode<T>(
     data: &[u8],
     unit: FileUnit,
     space: Space,
-    part: impl Fn(usize, String, ColoredMesh, Option<Color>, Affine, usize) -> T,
+    part: impl Fn(MeshInstance, Option<Color>) -> T,
 ) -> Result<(Vec<T>, usize), ImportError> {
     check_length(data)?;
     let file = chunks::split(data)?;
@@ -111,6 +89,7 @@ fn decode<T>(
         groups: MOST_GROUPS,
         triangles: MOST_TRIANGLES,
     };
+    let mut local_scales = HashMap::new();
     let mut waiting = Waiting::new(scene.nodes.len());
     waiting.add(&scene.roots, from_file(unit), false)?;
     while let Some(next) = waiting.places.pop() {
@@ -139,11 +118,26 @@ fn decode<T>(
             continue;
         }
         let before = room.triangles;
-        let map = match space {
-            Space::World => at,
+        let (map, placement) = match space {
+            Space::World => (at, Affine::IDENTITY),
             Space::Local => {
                 check_place(at).map_err(|e| e.at(place))?;
-                from_file(unit)
+                // some exporters store millimeters under a 0.001 root scale. Fold the
+                // common reduction into the mesh once, using the same basis for every copy
+                let scale = *local_scales.entry(definition).or_insert_with(|| {
+                    at.x.len()
+                        .max(at.y.len())
+                        .max(at.z.len())
+                        .min(unit.millimeters())
+                });
+                let inverse = 1.0 / scale;
+                let placement = Affine {
+                    x: at.x * inverse,
+                    y: at.z * -inverse,
+                    z: at.y * inverse,
+                    origin: at.origin,
+                };
+                (cad_axes(scale), placement)
             }
         };
         let placed = place_mesh(file.body, &scene, mesh, map, &mut room);
@@ -157,13 +151,31 @@ fn decode<T>(
         };
         let name = [&node.name, &mesh.name].into_iter().find(|n| !n.is_empty());
         let collapsed = before - room.triangles - mesh_there.mesh().triangles().len();
+        if matches!(space, Space::Local)
+            && mesh_there
+                .mesh()
+                .points()
+                .iter()
+                .any(|&p| !placement.point(p).is_in_reach())
+        {
+            return Err(ImportErrorKind::Shape(OutOfReach.into()).at(place));
+        }
+        let mut appearance = MeshAppearance::default();
+        for group in &mesh.groups {
+            appearance.non_plain |= group.appearance.non_plain;
+            appearance.transparent |= group.appearance.transparent;
+            appearance.named_material |= group.appearance.named_material;
+        }
         parts.push(part(
-            definition,
-            name.cloned().unwrap_or_default(),
-            mesh_there,
+            MeshInstance {
+                definition,
+                name: name.cloned().unwrap_or_default(),
+                mesh: mesh_there,
+                appearance,
+                place: placement,
+                collapsed,
+            },
             color,
-            at,
-            collapsed,
         ));
     }
     if parts.is_empty() {
@@ -174,7 +186,10 @@ fn decode<T>(
 
 /// From y up in the file to z up in millimeters
 fn from_file(unit: FileUnit) -> Affine {
-    let k = unit.millimeters();
+    cad_axes(unit.millimeters())
+}
+
+fn cad_axes(k: f64) -> Affine {
     Affine {
         x: v3(k, 0.0, 0.0),
         y: v3(0.0, 0.0, k),

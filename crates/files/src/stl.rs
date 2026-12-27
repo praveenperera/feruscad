@@ -9,7 +9,7 @@ use feruscad_kernel::{
 use crate::error::{FilePlace, ImportError, ImportErrorKind};
 use crate::mesh::{MOST_TRIANGLES, mesh_of};
 use crate::part_name::PartName;
-use crate::text::{Words, check_length, lines, without_mark};
+use crate::text::{Words, check_length, lines, name, without_mark};
 use crate::unit::FileUnit;
 
 /// Bytes before the first triangle of a binary file: a title and the number of triangles
@@ -33,6 +33,19 @@ pub fn read_stl(data: &[u8], unit: FileUnit) -> Result<Mesh, ImportError> {
 /// For numbers of triangles that another file gives. [`read_stl`] leaves some triangles out, and here
 /// all of them are in
 pub fn read_stl_facets(data: &[u8], unit: FileUnit) -> Result<Vec<[V3; 3]>, ImportError> {
+    Ok(read_stl_details(data, unit)?.facets)
+}
+
+/// Facets in file order and the labels of text STL solids
+pub struct StlFacets {
+    /// All facets, including those with coincident corners
+    pub facets: Vec<[V3; 3]>,
+    /// One label per text solid, empty for a binary STL
+    pub names: Vec<String>,
+}
+
+/// Reads STL facets with the names from text solid records
+pub fn read_stl_details(data: &[u8], unit: FileUnit) -> Result<StlFacets, ImportError> {
     check_length(data)?;
     let scale = unit.millimeters();
     let wrong = |wanted: u64| ImportErrorKind::WrongLength {
@@ -47,7 +60,10 @@ pub fn read_stl_facets(data: &[u8], unit: FileUnit) -> Result<Vec<[V3; 3]>, Impo
     if let Some((wanted, facets)) = binary
         && facets.len() as u64 == wanted
     {
-        return read_binary(facets, scale);
+        return Ok(StlFacets {
+            facets: read_binary(facets, scale)?,
+            names: Vec::new(),
+        });
     }
     let text = without_mark(data);
     if is_text(text) {
@@ -100,7 +116,8 @@ enum Next {
     FacetEnd,
 }
 
-fn read_text(data: &[u8], scale: f64) -> Result<Vec<[V3; 3]>, ImportError> {
+fn read_text(data: &[u8], scale: f64) -> Result<StlFacets, ImportError> {
+    let mut names = Vec::new();
     let mut out = Vec::new();
     let mut next = Next::Solid;
     let mut corners = [ORIGIN; 3];
@@ -114,7 +131,10 @@ fn read_text(data: &[u8], scale: f64) -> Result<Vec<[V3; 3]>, ImportError> {
         }
         let is = |wanted: &str| word.eq_ignore_ascii_case(wanted.as_bytes());
         next = match next {
-            Next::Solid if is("solid") => Next::FacetOrEnd,
+            Next::Solid if is("solid") => {
+                names.push(name(words.rest()));
+                Next::FacetOrEnd
+            }
             Next::FacetOrEnd if is("facet") => Next::Loop,
             Next::FacetOrEnd if is("endsolid") => Next::Solid,
             Next::Loop if is("outer") => Next::Corner(0),
@@ -146,7 +166,7 @@ fn read_text(data: &[u8], scale: f64) -> Result<Vec<[V3; 3]>, ImportError> {
     if next != Next::Solid {
         return Err(ImportErrorKind::Truncated.on_line(last));
     }
-    Ok(out)
+    Ok(StlFacets { facets: out, names })
 }
 
 /// Several solids in one text STL, in millimeters, for tools that do not read the binary form. It

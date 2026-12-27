@@ -37,7 +37,7 @@ pub(crate) enum Geometry<'a> {
 #[derive(Debug)]
 pub(crate) struct Part<'a> {
     pub id: &'a str,
-    pub gradients: bool,
+    pub color_approximated: bool,
     pub shape: &'a Painted,
     pub repair: StepRepair,
     pub places: Vec<Occurrence<&'a str>>,
@@ -47,7 +47,7 @@ impl<'a> Part<'a> {
     fn step(item: &'a Item, shape: &'a StepShape, places: Vec<Placement>) -> Self {
         Self {
             id: &item.id,
-            gradients: false,
+            color_approximated: false,
             shape: &shape.painted,
             repair: shape.repair,
             places: places
@@ -123,7 +123,7 @@ impl Session {
                     for solid in &mesh.solids {
                         parts.push(Part {
                             id: &item.id,
-                            gradients: mesh.gradients,
+                            color_approximated: mesh.color_approximated,
                             shape: solid,
                             repair: StepRepair::None,
                             places: positions

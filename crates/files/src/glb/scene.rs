@@ -9,6 +9,7 @@ use feruscad_kernel::{Affine, Color, trig};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use crate::MeshAppearance;
 use crate::error::{FilePlace, GlbList, ImportError, ImportErrorKind};
 
 use super::chunks::Chunks;
@@ -70,6 +71,7 @@ pub(super) struct Group {
     pub(super) order: Option<usize>,
     pub(super) way: Way,
     pub(super) color: Option<Color>,
+    pub(super) appearance: MeshAppearance,
     is_packed: bool,
 }
 
@@ -454,6 +456,12 @@ impl Accessor {
 struct Material {
     #[serde(default, deserialize_with = "or_missing")]
     extensions: Object<Extensions>,
+    name: Option<String>,
+    alpha_mode: Option<String>,
+    alpha_cutoff: Option<f64>,
+    normal_texture: Option<Anything>,
+    occlusion_texture: Option<Anything>,
+    emissive_texture: Option<Anything>,
     pbr_metallic_roughness: Option<Object<Roughness>>,
 }
 
@@ -461,27 +469,51 @@ struct Material {
 #[serde(rename_all = "camelCase")]
 struct Roughness {
     base_color_texture: Option<Anything>,
+    metallic_roughness_texture: Option<Anything>,
     base_color_factor: Option<[f64; 4]>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Finish {
+    color: Option<Color>,
+    appearance: MeshAppearance,
+}
+
 impl Material {
-    /// The plain color, or nothing inside if a picture or an older way of mixing colors gives it
-    fn color(self) -> Option<Option<Color>> {
-        if self.extensions.0.gloss.is_some() {
-            return Some(None);
-        }
+    /// Keep the plain RGB factor and identify properties it cannot express
+    fn color(self) -> Option<Finish> {
         let look = self.pbr_metallic_roughness.unwrap_or_default().0;
-        if look.base_color_texture.is_some() {
-            return Some(None);
-        }
-        let [red, green, blue, _] = look.base_color_factor.unwrap_or([1.0; 4]);
-        // apps round, so a number may lie a little outside
-        let part = |x: f64| (-0.001..=1.001).contains(&x).then(|| on_screen(x));
-        Some(Some(Color {
-            red: part(red)?,
-            green: part(green)?,
-            blue: part(blue)?,
-        }))
+        let [red, green, blue, alpha] = look.base_color_factor.unwrap_or([1.0; 4]);
+        let textured = look.base_color_texture.is_some() || self.extensions.0.gloss.is_some();
+        let color = if textured {
+            None
+        } else {
+            // apps round, so a number may lie a little outside
+            let part = |x: f64| (-0.001..=1.001).contains(&x).then(|| on_screen(x));
+            Some(Color {
+                red: part(red)?,
+                green: part(green)?,
+                blue: part(blue)?,
+            })
+        };
+        let transparent = match self.alpha_mode.as_deref() {
+            Some("BLEND") => alpha < 1. || textured,
+            Some("MASK") => alpha < self.alpha_cutoff.unwrap_or(0.5) || textured,
+            _ => false,
+        };
+        let name = self.name.as_deref().unwrap_or_default().trim();
+        let appearance = MeshAppearance {
+            non_plain: textured
+                || self.normal_texture.is_some()
+                || self.occlusion_texture.is_some()
+                || self.emissive_texture.is_some()
+                || look.metallic_roughness_texture.is_some(),
+            named_material: !name.is_empty()
+                && (color.is_none() || name.parse::<Color>().ok() != color),
+            transparent,
+            ..MeshAppearance::default()
+        };
+        Some(Finish { color, appearance })
     }
 }
 
@@ -525,7 +557,7 @@ struct Attributes {
 }
 
 impl MeshEntry {
-    fn checked(self, runs: &[Run], colors: &[Option<Color>]) -> Option<Mesh> {
+    fn checked(self, runs: &[Run], colors: &[Finish]) -> Option<Mesh> {
         let groups = self.primitives.into_iter();
         let groups: Option<Vec<_>> = groups.map(|p| p.0.checked(runs, colors)).collect();
         Some(Mesh {
@@ -543,7 +575,7 @@ fn is_mixed(weights: &[f64]) -> bool {
 
 impl Primitive {
     /// The triangles of the group, or nothing inside for points and lines
-    fn checked(self, runs: &[Run], colors: &[Option<Color>]) -> Option<Option<Group>> {
+    fn checked(self, runs: &[Run], colors: &[Finish]) -> Option<Option<Group>> {
         let way = match self.mode.map_or(4, |m| m.0) {
             0..=3 => return Some(None),
             4 => Way::Threes,
@@ -561,17 +593,22 @@ impl Primitive {
         {
             return None;
         }
-        let material = match self.material {
+        let Finish {
+            color,
+            mut appearance,
+        } = match self.material {
             Some(m) => *colors.get(m.0)?,
-            None => None,
+            None => Finish::default(),
         };
         // colors of single corners tint the material
-        let color = material.filter(|_| attributes.colors.is_none());
+        appearance.non_plain |= attributes.colors.is_some();
+        let color = color.filter(|_| attributes.colors.is_none());
         Some(Some(Group {
             places,
             order,
             way,
             color,
+            appearance,
             is_packed: self.extensions.0.draco.is_some(),
         }))
     }

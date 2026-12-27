@@ -1218,15 +1218,7 @@ fn hidden_nodes_require_selection_and_do_not_change_the_available_copy() {
     );
     let mut scene = glb_json(&glb);
     scene["nodes"][2]["scale"] = json!([0, 0, 0]);
-    let mut json = serde_json::to_vec(&scene).unwrap();
-    json.resize(json.len().next_multiple_of(4), b' ');
-    let old = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    let mut bytes = glb[..20].to_vec();
-    bytes[12..16].copy_from_slice(&(json.len() as u32).to_le_bytes());
-    bytes.extend(json);
-    bytes.extend_from_slice(&glb[20 + old..]);
-    let size = bytes.len() as u32;
-    bytes[8..12].copy_from_slice(&size.to_le_bytes());
+    let bytes = with_scene(&glb, &scene);
     let session = open(&bytes);
     assert!(matches!(
         session.select(Selection::Whole),
@@ -1248,6 +1240,19 @@ fn hidden_nodes_require_selection_and_do_not_change_the_available_copy() {
         Target::Threemf,
     );
     assert_boxes(&result, Target::Threemf, v3(1., 2., 3.), 1);
+}
+
+fn with_scene(glb: &[u8], scene: &Value) -> Vec<u8> {
+    let mut json = serde_json::to_vec(scene).unwrap();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let old = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let mut bytes = glb[..20].to_vec();
+    bytes[12..16].copy_from_slice(&(json.len() as u32).to_le_bytes());
+    bytes.extend(json);
+    bytes.extend_from_slice(&glb[20 + old..]);
+    let size = bytes.len() as u32;
+    bytes[8..12].copy_from_slice(&size.to_le_bytes());
+    bytes
 }
 
 #[path = "shared/mesh_cases.rs"]

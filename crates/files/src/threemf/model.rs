@@ -125,6 +125,7 @@ pub(super) struct PaintPlace {
 pub(super) struct Paint {
     pub(super) name: String,
     pub(super) color: Color,
+    transparent: bool,
 }
 
 /// An object by its file and number, with its place
@@ -150,21 +151,22 @@ impl Model {
     /// Only plain color and base material entries resolve to paints. Other properties
     /// can carry texture coordinates, so unequal indices alone do not imply a gradient
     pub(super) fn appearance(&self, surface: &Surface) -> MeshAppearance {
-        let non_plain = surface
-            .paints
-            .iter()
-            .copied()
-            .chain(surface.default_paint)
-            .any(|p| self.paint(p).is_none());
-        let gradients = surface.triangles.iter().any(|t| {
+        let mut changes = MeshAppearance::default();
+        for place in surface.paints.iter().copied().chain(surface.default_paint) {
+            if let Some(paint) = self.paint(place) {
+                changes.transparent |= paint.transparent;
+                changes.named_material |=
+                    !paint.name.is_empty() && paint.name.parse::<Color>().ok() != Some(paint.color);
+            } else {
+                changes.non_plain = true;
+            }
+        }
+        changes.gradients = surface.triangles.iter().any(|t| {
             t.varying
                 && t.paint
                     .is_some_and(|p| self.paint(surface.paints[p.row()]).is_some())
         });
-        MeshAppearance {
-            non_plain,
-            gradients,
-        }
+        changes
     }
 
     /// Every object that an item or a component names
@@ -339,10 +341,14 @@ impl Reader<'_> {
         let syntax = || e.fault(ImportErrorKind::BadSyntax);
         let list = self.palette.ok_or_else(syntax)?;
         take_one(&mut self.room.paints, MOST_PAINTS).map_err(|kind| e.fault(kind))?;
-        let color = e.text(key)?.and_then(|text| color(text.trim()));
+        let (color, transparent) = e
+            .text(key)?
+            .and_then(|text| color(text.trim()))
+            .ok_or_else(syntax)?;
         let paint = Paint {
             name: name_in(e, "name")?,
-            color: color.ok_or_else(syntax)?,
+            color,
+            transparent,
         };
         self.model.palettes.entry(list).or_default().push(paint);
         Ok(())
@@ -406,10 +412,21 @@ impl OpenObject {
             }
             None => self.surface.default_paint,
         };
-        let varying = [e.count("p2")?, e.count("p3")?]
-            .into_iter()
-            .flatten()
-            .any(|index| paint.is_some_and(|p| index != p.index));
+        let mut varying = false;
+        if let Some(first) = paint {
+            for index in [e.count("p2")?, e.count("p3")?].into_iter().flatten() {
+                if index != first.index {
+                    varying = true;
+                    // other corners can also reference transparent or named materials
+                    self.number_of(PaintPlace { index, ..first })
+                        .ok_or_else(|| {
+                            e.fault(ImportErrorKind::TooMany {
+                                most: MOST_TRIANGLES,
+                            })
+                        })?;
+                }
+            }
+        }
         let paint = match paint {
             Some(place) => Some(self.number_of(place).ok_or_else(|| {
                 let most = MOST_TRIANGLES;
@@ -505,8 +522,12 @@ fn transform(text: &str) -> Result<Affine, ImportErrorKind> {
 }
 
 /// A color such as `#1E90FF` or `#1E90FF80`, where the last two digits say how solid it looks
-fn color(text: &str) -> Option<Color> {
+fn color(text: &str) -> Option<(Color, bool)> {
     let (color, rest) = text.split_at_checked(7)?;
-    let is_good = matches!(rest.len(), 0 | 2) && rest.bytes().all(|b| b.is_ascii_hexdigit());
-    if is_good { color.parse().ok() } else { None }
+    let alpha = match rest.len() {
+        0 => 255,
+        2 if rest.bytes().all(|b| b.is_ascii_hexdigit()) => u8::from_str_radix(rest, 16).ok()?,
+        _ => return None,
+    };
+    Some((color.parse().ok()?, alpha < 255))
 }

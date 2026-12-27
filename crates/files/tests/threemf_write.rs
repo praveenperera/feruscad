@@ -110,9 +110,16 @@ fn component_paths_use_the_source_unit_and_skip_supports() {
         "3D/3dmodel.model",
     );
     let (start, _) = xml.split_once("</resources>").unwrap();
+    let mesh = start
+        .split_once("<mesh>")
+        .unwrap()
+        .1
+        .split_once("</mesh>")
+        .unwrap()
+        .0;
     let xml = format!(
-        r#"{}<object id="3"><components><component objectid="2" transform="1 0 0 0 1 0 0 0 1 0 1 0"/></components></object>
-    <object id="4" type="support"><components><component objectid="2"/></components></object>
+        r#"{}<object id="3" type="support"><components><component objectid="2" transform="1 0 0 0 1 0 0 0 1 0 1 0"/></components></object>
+    <object id="4" type="support"><mesh>{mesh}</mesh></object>
     </resources><build><item objectid="3" transform="1 0 0 0 1 0 0 0 1 2 0 0"/><item objectid="4"/></build></model>"#,
         start.replace("millimeter", "inch")
     );

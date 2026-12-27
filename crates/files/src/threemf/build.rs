@@ -162,10 +162,7 @@ impl<'a> Build<'a> {
                 placed.map_err(|e| if e.place.is_none() { fault(e.kind) } else { e })
             }
             Shape::Group(all) => {
-                if !object.is_solid && matches!(self.out, Output::Local { .. }) {
-                    self.skipped += 1;
-                    return Ok(());
-                }
+                // Core assigns the type to each mesh and ignores it on component groups
                 let whole = self.label(r.object);
                 let inner = Around {
                     name: first_name([&object.name, whole.map_or("", |l| &l.name), at.name]),

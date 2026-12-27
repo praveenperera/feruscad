@@ -1,6 +1,7 @@
 //! One target plan and one independent check per placed solid
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use feruscad_files::{
     FileUnit, MOST_TRIANGLES, PartName, StepChild, StepGroup, StepPart, StepRepair, ThreeMfObject,
@@ -40,7 +41,7 @@ fn label(id: &str, name: &str) -> PartName {
 
 impl<'a> MeshJob<'a> {
     pub(super) fn new(
-        parts: Vec<Part<'a>>,
+        mut parts: Vec<Part<'a>>,
         source: Format,
         writer: Writer,
         policy: Policy,
@@ -49,7 +50,7 @@ impl<'a> MeshJob<'a> {
     ) -> Result<Self, Refusal> {
         let max = limits.triangles.min(MOST_TRIANGLES);
         let mut remaining = max;
-        for part in &parts {
+        for part in &mut parts {
             if part.repair != StepRepair::None && policy != Policy::AllowRepairs {
                 return Err(Refusal::RepairRequired);
             }
@@ -61,6 +62,26 @@ impl<'a> MeshJob<'a> {
             remaining = remaining.checked_sub(count).ok_or(Refusal::LimitExceeded)?;
             if part.places.is_empty() {
                 return Err(Refusal::UnavailableItem { id: part.id.into() });
+            }
+            if source == Format::Threemf && writer == Writer::Glb {
+                let mut rounded = false;
+                for copy in &mut part.places {
+                    if let Some(rotation) = rounded_rotation(copy.at) {
+                        copy.at = rotation.map();
+                        rounded = true;
+                    }
+                }
+                if rounded {
+                    transfers.push(
+                        Transfer::imported(
+                            part.id,
+                            "rotation",
+                            Outcome::Approximated,
+                            "rounded_rotation_normalized",
+                        )
+                        .detail("Rounded 3MF axes were restored to a rigid rotation"),
+                    );
+                }
             }
             writer.describe(part, source, transfers);
         }
@@ -295,6 +316,28 @@ impl<'a> MeshJob<'a> {
     }
 }
 
+// six decimal places can put a true rotation outside Placement's 1e-9 limit.
+// bound the change to each axis and leave reflections and stretches for baking
+fn rounded_rotation(at: Affine) -> Option<Placement> {
+    if Placement::new(at).is_ok() || at.x.cross(at.y).dot(at.z) <= 0. {
+        return None;
+    }
+    let x = at.x.unit();
+    let z = x.cross(at.y).unit();
+    let y = z.cross(x);
+    let delta = (at.x - x).len().max((at.y - y).len()).max((at.z - z).len());
+    if delta > 2e-6 {
+        return None;
+    }
+    Placement::new(Affine {
+        x,
+        y,
+        z,
+        origin: at.origin,
+    })
+    .ok()
+}
+
 fn placed(solid: &Solid, at: Affine) -> Result<Cow<'_, Solid>, Refusal> {
     limit_now().map_or(Ok(()), Err)?;
     if at == Affine::IDENTITY {
@@ -371,7 +414,7 @@ impl Writer {
             match self {
                 Self::Stl => add("color", Unsupported, "stl_has_no_metadata"),
                 Self::Obj => add("color", Unsupported, "obj_without_mtl"),
-                _ if part.gradients => {}
+                _ if part.color_approximated => {}
                 _ => add("color", Preserved, "triangle_colors"),
             }
         }
@@ -380,7 +423,9 @@ impl Writer {
         {
             add("appearance", Translated, "unpainted_faces_light_gray");
         }
+        let named = part.places.iter().any(|p| !p.name.is_empty());
         match self {
+            Self::Stl if !named => {}
             Self::Stl => add("name", Unsupported, "stl_has_no_metadata"),
             Self::Threemf => {
                 let first = part.places[0].name;
@@ -394,20 +439,24 @@ impl Writer {
                 }
                 if first != shared {
                     renamed(part.id, &shared, transfers);
-                } else if !distinct {
+                } else if named && !distinct {
                     transfers.push(Transfer::imported(part.id, "name", Preserved, "named_mesh"));
                 }
             }
             Self::Glb | Self::Obj => {
                 let mut changed = false;
+                let mut seen = HashSet::new();
                 for p in &part.places {
+                    if !seen.insert(p.name) {
+                        continue;
+                    }
                     let emitted = label(part.id, p.name).to_string();
                     if emitted != p.name {
                         renamed(part.id, &emitted, transfers);
                         changed = true;
                     }
                 }
-                if !changed {
+                if named && !changed {
                     transfers.push(Transfer::imported(part.id, "name", Preserved, "named_mesh"));
                 }
             }
@@ -438,7 +487,7 @@ mod tests {
             writer: Writer::Obj,
             parts: vec![Part {
                 id: "mesh-1",
-                gradients: false,
+                color_approximated: false,
                 shape: &paint,
                 repair: StepRepair::None,
                 places: vec![Occurrence {
