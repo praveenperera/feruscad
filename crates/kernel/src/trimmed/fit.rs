@@ -265,44 +265,67 @@ pub(crate) fn fit_curve(points: &[V3]) -> Option<(usize, Vec<f64>, Vec<V3>)> {
     fit_curve_with_params(points, &params)
 }
 
+/// Rows of points that give every ring of a wall as a convex combination, the same one for all points
+///
+/// The Bezier rows of each span between two sections are such rows. They give the same rings as the
+/// B-spline control rows that the surface is made from, but they lie closer to the wall
+#[derive(Clone, Copy)]
+pub(crate) struct HullRows<'a> {
+    /// The points where the `u` curves of the surface go
+    pub(crate) points: &'a [Vec<V3>],
+    /// The points of the wall halfway between them, or `None` where the wall is straight
+    pub(crate) midpoints: Option<&'a [Vec<V3>]>,
+}
+
 /// Interpolates along `v` for precomputed `u`-direction B-spline control rows (`u_rows x nv`)
 /// using shared `v` parameters derived from `section_rows`, preserving exact `u` curves.
-/// Returns the surface and its maximum deviation bound from the walls between those curves
+/// Returns the surface and its maximum deviation bound from the wall that `hull` describes.
+/// `hull` must describe the same `u` curves as `u_controls`
 pub(crate) fn fit_v_over_u_controls(
     u_deg: usize,
     u_knots: &[f64],
     u_controls: &[Vec<V3>],
     section_rows: &[Vec<V3>],
-    midpoints: Option<&[Vec<V3>]>,
+    hull: HullRows<'_>,
 ) -> Option<(SurfaceSpline, f64)> {
     let nu = u_controls.len();
     let nv = u_controls.first()?.len();
     if nu <= u_deg || nv < 2 || u_controls.iter().any(|row| row.len() != nv) {
         return None;
     }
+    if hull.points.is_empty() || hull.points.iter().any(|row| row.len() != nv) {
+        return None;
+    }
+    if let Some(mids) = hull.midpoints
+        && (mids.len() != hull.points.len() || mids.iter().any(|row| row.len() != nv - 1))
+    {
+        return None;
+    }
     let (_, v_params) = grid_params(section_rows)?;
     let v_deg = (nv - 1).min(3);
     let mut controls = u_controls.to_vec();
+    let mut fitted_hull = hull.points.to_vec();
     let v_knots = if v_deg == 1 {
         vec![0.0, 0.0, 1.0, 1.0]
     } else {
         let (v_knots, v_lu) = collocation_lu(v_deg, &v_params)?;
-        for row in &mut controls {
+        for row in controls.iter_mut().chain(&mut fitted_hull) {
             v_lu.solve_v3(row);
         }
         v_knots
     };
     let spline = SurfaceSpline::new([u_deg, v_deg], &controls, u_knots, &v_knots).ok()?;
-    // the u basis forms convex combinations, so a bound on every control row holds at every u
+    // the fit along v and the chords are linear in the row, so the departure at any u is the same
+    // convex combination of the departures of the hull rows. A bound on all of those holds there
     let mut error = 0.0_f64;
-    if let Some(midpoints) = midpoints {
+    if let Some(midpoints) = hull.midpoints {
         let params = with_midpoints(&v_params, v_params.windows(2).map(|w| (w[0] + w[1]) * 0.5));
-        for ((source, fitted), mids) in u_controls.iter().zip(&controls).zip(midpoints) {
+        for ((source, fitted), mids) in hull.points.iter().zip(&fitted_hull).zip(midpoints) {
             let reference = with_midpoints(source, mids.iter().copied());
             error = error.max(row_error(spline.v(), &params, &reference, fitted));
         }
     } else if v_deg > 1 {
-        for (source, fitted) in u_controls.iter().zip(&controls) {
+        for (source, fitted) in hull.points.iter().zip(&fitted_hull) {
             error = error.max(row_error(spline.v(), &v_params, source, fitted));
         }
     }

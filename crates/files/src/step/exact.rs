@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use feruscad_kernel::{
     Color, CornerNumber, Direction, EdgeCurve, EdgeNumber, EdgeUse, FaceGeometry, FaceNumber, Id,
-    InspectError, PointId, Solid, Surface, SurfaceAccuracy, Table, Tolerance, Triangle,
+    InspectError, PointId, SPECK, Solid, Surface, SurfaceAccuracy, Table, Tolerance, Triangle,
     TrimmedBody, TrimmedEdge, TrimmedFace, TrimmedSurface, V3, check_budget, closest_on_triangle,
 };
 
@@ -96,8 +96,83 @@ struct Patches {
     pre_faceted: Vec<PatchExport>,
 }
 
+/// A Boolean can leave a strip of a flat cut between different chord grids of the same
+/// cylinder. On the cylinder the strip collapses to the edge of the cut. Join it before
+/// tracing edges, since it can be part of a much larger plane that must stay flat
+fn joined_cylinders(solid: &Solid, mesh: &mut FlatMesh) -> Table<Triangle, FaceNumber> {
+    let faces = solid.face_numbers();
+    let mut result = faces.clone();
+    let mut at = Table::<PointId, _>::filled(mesh.points.len(), None);
+    let mut seam = Table::<PointId, _>::filled(mesh.points.len(), None);
+    let mut depths = Table::<FaceNumber, _>::filled(solid.face_count(), 0.0_f64);
+    for (t, &face) in faces.numbered() {
+        let Some(s @ Surface::Cylinder { axis, .. }) = solid.surface(face) else {
+            continue;
+        };
+        depths[face] = depths[face].max(depth(&SheetSurface::Plain(s), mesh.triangle(t)));
+        for h in t.sides() {
+            let p = mesh.from(h);
+            let first = at[p].get_or_insert(face);
+            if face != *first
+                && solid
+                    .surface(*first)
+                    .is_some_and(|other| s.is_flush_with(other))
+            {
+                seam[p] = Some(axis.direction.vector());
+                *first = face.min(*first);
+            }
+        }
+    }
+    for t in mesh.triangles() {
+        let Some(plane) = mesh.known[t] else { continue };
+        // the Boolean can displace the crossing of two chords along their common axis.
+        // restore its height on a perpendicular cut without changing either chord
+        for h in t.sides() {
+            let p = mesh.from(h);
+            if seam[p].is_some_and(|axis| axis.cross(plane.outward).len() < 1e-9) {
+                let off = (mesh.points[p] - plane.through).dot(plane.outward);
+                if off.abs() < SPECK {
+                    mesh.points[p] = rounded(mesh.points[p] - plane.outward * off);
+                }
+            }
+        }
+        let [Some(a), Some(b), Some(c)] = t.sides().map(|h| at[mesh.from(h)]) else {
+            continue;
+        };
+        if a == b && a == c && t.sides().iter().all(|&h| seam[mesh.from(h)].is_none()) {
+            continue;
+        }
+        let Some(cylinder) = solid.surface(a) else {
+            continue;
+        };
+        if ![b, c]
+            .iter()
+            .all(|&f| solid.surface(f).is_some_and(|s| cylinder.is_flush_with(s)))
+        {
+            continue;
+        }
+        let limit = depths[a].max(depths[b]).max(depths[c]) + EXACT;
+        let points = mesh.triangle(t);
+        if mesh.height(t) <= limit
+            && depth(&SheetSurface::Plain(cylinder), points) <= limit
+            && points.iter().all(|&p| {
+                cylinder.round_gap(p).is_some_and(|gap| {
+                    gap.off.abs() <= limit && gap.way.dot(plane.outward).abs() < 0.9
+                })
+            })
+            && t.sides().iter().any(|&h| {
+                let other = mesh.across(h);
+                mesh.colors[t] == mesh.colors[other] && [a, b, c].contains(&faces[other])
+            })
+        {
+            result[t] = a;
+        }
+    }
+    result
+}
+
 impl Patches {
-    fn of(solid: &Solid, mesh: &FlatMesh) -> Result<Self, InspectError> {
+    fn of(solid: &Solid, mesh: &mut FlatMesh) -> Result<Self, InspectError> {
         let mut all = Self {
             of: Table::filled(mesh.count(), None),
             surfaces: Table::new(),
@@ -105,7 +180,7 @@ impl Patches {
             pre_faceted: Vec::new(),
         };
         let mut seen = Table::filled(mesh.count(), false);
-        let face_numbers = solid.face_numbers();
+        let face_numbers = joined_cylinders(solid, mesh);
         for seed in (0..mesh.count()).map(Triangle::new) {
             if seen[seed] {
                 continue;
@@ -260,8 +335,8 @@ impl Rounds {
         colors: &Table<FaceNumber, Option<Color>>,
         wanted: RoundFaces,
     ) -> Result<Self, InspectError> {
-        let mesh = FlatMesh::of(solid, colors);
-        let patches = Patches::of(solid, &mesh)?;
+        let mut mesh = FlatMesh::of(solid, colors);
+        let patches = Patches::of(solid, &mut mesh)?;
         let found = match wanted {
             RoundFaces::Exact => patches.exact(solid, &mesh),
             RoundFaces::Facets => None,

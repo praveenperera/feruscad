@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use feruscad_kernel::trig::hypot;
 use feruscad_kernel::v2;
 
 use super::{checked_delta, report};
@@ -125,5 +126,56 @@ fn a_foreign_or_tampered_report_is_refused_before_comparison() {
         assert_eq!(refused.code, FaultCode::NotOurs);
         assert_eq!(refused.subject, path.display().to_string());
         assert_eq!(fs::read(path).unwrap(), b"{ broken");
+    }
+}
+
+#[test]
+fn step_keeps_the_gear_while_print_files_relieve_only_the_first_layer() {
+    use crate::{FileUnit, Gear, GearOptions, MeshFile, Relief};
+
+    let spec = GearOptions::new(20, mm(2.0), mm(0.2));
+    let gear = Gear::external(&spec, mm(6.0), Some(mm(8.0))).unwrap();
+    let part = Part::new("gear", gear.solid()).unwrap();
+    let verify = |part| {
+        Design::new(&Printer::unmeasured(), vec![part], vec![], vec![])
+            .unwrap()
+            .with_name("drive")
+            .unwrap()
+            .verify(&Exceptions::none())
+            .unwrap()
+    };
+    let relieved = verify(part.with_relief(Relief::ByPrinter).unwrap());
+    let cad = |v: &Verified| v.step_assembly().unwrap().write().unwrap();
+    let step = cad(&relieved);
+    assert_eq!(step.text().matches("=PLANE(").count(), 2);
+    assert!(step.text().contains("B_SPLINE_SURFACE_WITH_KNOTS"));
+    assert_eq!(step.faceted_curve_count(), 0);
+    assert_eq!(step.text(), cad(&verify(part)).text());
+
+    let files = relieved.files().unwrap();
+    let bytes = |path| files.iter().find(|f| f.path() == path).unwrap().bytes();
+    for path in ["parts/gear.stl", "plate-1.3mf", "drive.3mf", "assembly.3mf"] {
+        let file = if path.ends_with(".stl") {
+            MeshFile::stl(bytes(path), FileUnit::Millimeter)
+        } else {
+            MeshFile::threemf(bytes(path))
+        }
+        .unwrap();
+        let solid = file.solid().unwrap();
+        let shape = solid.kernel();
+        let center = shape.bounds().center();
+        let floor = shape.bounds().low.z;
+        let bore = |z: f64| {
+            shape
+                .points()
+                .iter()
+                .filter(|p| (p.z - floor - z).abs() < 1e-5)
+                .map(|p| hypot(p.x - center.x, p.y - center.y))
+                .fold(f64::INFINITY, f64::min)
+        };
+        // the offset follows the bore chords, so the miter is slightly longer at a vertex
+        assert!((bore(0.0) - 4.15).abs() < 0.001, "{path}");
+        assert!((bore(0.2) - 4.0).abs() < 1e-4, "{path}");
+        assert!((bore(6.0) - 4.0).abs() < 1e-4, "{path}");
     }
 }

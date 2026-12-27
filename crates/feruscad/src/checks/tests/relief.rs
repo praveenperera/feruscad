@@ -174,11 +174,11 @@ fn a_part_that_is_turned_loses_what_lies_on_the_bed() {
     }
     // on its end, the finished object is narrower at the side of the model that was down
     let standing = piece(&turned(&own, Affine::turn_y(90.0)));
-    let modeled = standing.modeled[0].solid().kernel();
+    let modeled = standing.nominal[0].solid().kernel();
     let first = span((19.8, 21.0), (-1.0, 11.0), (-1.0, 6.0));
-    let there = modeled.intersect(&first).unwrap();
+    let there = standing.placed.intersect(&first).unwrap();
     assert!((there.volume() - LAYER * 9.7 * 4.7).abs() < 1e-6);
-    assert!((standing.placed.volume() - modeled.volume()).abs() < 1e-6);
+    assert!((standing.placed.volume() + end - modeled.volume()).abs() < 1e-6);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn every_body_and_every_piece_loses_its_share() {
     // where the two touch, nothing goes
     let each = 1000.0 - LAYER * (200.0 - 9.5 * 19.0);
     let own = piece(&both);
-    for b in &own.modeled {
+    for b in &own.bodies {
         let volume = b.solid().kernel().volume();
         assert!((volume - each).abs() < 1e-6, "{} has {volume}", b.name());
     }

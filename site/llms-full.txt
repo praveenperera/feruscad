@@ -1768,6 +1768,9 @@ memory and steps stay.
 
 ## The files of an export
 
+`--step FILE` writes the [CAD assembly](https://github.com/praveenperera/feruscad/blob/master/docs/step.md#write-one) at its modeled dimensions. First-layer relief applies to
+the STL and 3MF files, including the plates. STEP keeps the original outline through the first layer.
+
 The files go to `out/` and the name of the model, or to `--out FOLDER`. `check` says when files there are stale, so of another design such
 as the model before its last change, and names those that somebody changed by hand. With `--json` it is `state` in `files_there`: `nothing`,
 `of_this_design`, `stale`, `incomplete` where files are gone, `changed`, or `unknown` where nobody can tell, with `reason` and `hint`. The

@@ -10,7 +10,7 @@ use crate::budget::step;
 use crate::error::ShapeErrorKind::TooFine;
 use crate::faces::{SmoothPatch, SurfaceAccuracy};
 use crate::tolerance::{MOST_POINTS, Tolerance, whole_steps};
-use crate::trimmed::fit::fit_v_over_u_controls;
+use crate::trimmed::fit::{HullRows, fit_v_over_u_controls};
 use crate::vector::{ORIGIN, V3};
 
 /// One open smooth B-spline strip along a loop of a `LoftCourse::Smooth` loft
@@ -144,18 +144,48 @@ impl SmoothWalls {
         Ok(out)
     }
 
-    /// The shared end of adjacent cubics only needs one control row
-    fn control_rows(&self) -> Vec<Vec<V3>> {
+    /// The control points of the cubics between all rings, with each shared ring once
+    ///
+    /// Every ring between two stations is a convex combination of these rows. They lie closer to
+    /// the walls than [`control_rows`](Self::control_rows), which give the same walls
+    fn bezier_rows(&self) -> Vec<Vec<V3>> {
         let mut rows = vec![self.rings[0].clone()];
-        for k in 0..self.at.len() - 1 {
-            let [_, a, b, end] = self.poles(k);
-            rows.extend([a, b, end]);
+        for k in 0..self.rings.len() - 1 {
+            let [_, leaving, arriving, end] = self.poles(k);
+            rows.extend([leaving, arriving, end]);
         }
         rows
     }
 
-    /// Builds open B-spline surface strips from this smooth loft's own cubic `poles` and
-    /// `at` knots, split at drawn profile corners and into two open halves for smooth closed loops
+    /// Clamped cubic controls with one knot per station, so CAD readers see C2 walls
+    fn control_rows(&self) -> Vec<Vec<V3>> {
+        let last = self.at.len() - 1;
+        let mut rows = Vec::with_capacity(last + 3);
+        rows.push(self.rings[0].clone());
+        for k in 0..=last {
+            // the cubic blossom at the three successive knots around this station is
+            // p + (right - left) p' / 3 - left right p'' / 6, also at a clamped end
+            let left = self.at[k] - self.at[k.saturating_sub(1)];
+            let right = self.at[(k + 1).min(last)] - self.at[k];
+            let (next, h) = if k < last {
+                (k + 1, right)
+            } else {
+                (k - 1, -left)
+            };
+            let control = |(i, &p): (usize, &V3)| {
+                let bend = &self.bends[i];
+                let slope = (self.rings[next][i] - p) * (1.0 / h)
+                    - (bend[k] * 2.0 + bend[next]) * (h / 6.0);
+                p + slope * ((right - left) / 3.0) - bend[k] * (left * right / 6.0)
+            };
+            rows.push(self.rings[k].iter().enumerate().map(control).collect());
+        }
+        rows.push(self.rings[last].clone());
+        rows
+    }
+
+    /// Builds open B-spline surface strips from the cubic control rows and
+    /// station knots, split at drawn profile corners and into two open halves for smooth closed loops
     pub(super) fn smooth_patches(
         &self,
         outlines: &[MatchedOutline],
@@ -171,16 +201,15 @@ impl SmoothWalls {
         if span_total <= 1e-12 || !span_total.is_finite() {
             return Vec::new();
         }
-        // exact multiplicity-3 cubic knot vector matching `self.poles(k)` on every span `k`
-        let mut u_knots = Vec::with_capacity(3 * spans + 5);
+        let mut u_knots = Vec::with_capacity(spans + 7);
         u_knots.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
         for k in 1..spans {
-            let t = (self.at[k] - self.at[0]) / span_total;
-            u_knots.extend_from_slice(&[t, t, t]);
+            u_knots.push((self.at[k] - self.at[0]) / span_total);
         }
         u_knots.extend_from_slice(&[1.0, 1.0, 1.0, 1.0]);
 
-        let all_poles = self.control_rows();
+        let all_controls = self.control_rows();
+        let all_poles = self.bezier_rows();
 
         let mut strips = Vec::new();
         let mut loop_start = 0usize;
@@ -251,7 +280,7 @@ impl SmoothWalls {
                             .collect()
                     })
                     .collect();
-                Self::at_stops(rings, self.at.clone()).control_rows()
+                Self::at_stops(rings, self.at.clone()).bezier_rows()
             });
             for sides in runs {
                 let mut verts = Vec::with_capacity(sides.len() + 1);
@@ -260,34 +289,36 @@ impl SmoothWalls {
                 }
                 verts.push(loop_start + (sides[sides.len() - 1] + 1) % n);
 
-                let u_controls: Vec<Vec<V3>> = all_poles
-                    .iter()
-                    .map(|row| verts.iter().map(|&idx| row[idx]).collect())
-                    .collect();
-                let section_rows: Vec<Vec<V3>> = self
-                    .rings
-                    .iter()
-                    .map(|row| verts.iter().map(|&idx| row[idx]).collect())
-                    .collect();
+                let on_strip = |rows: &[Vec<V3>]| -> Vec<Vec<V3>> {
+                    rows.iter()
+                        .map(|row| verts.iter().map(|&idx| row[idx]).collect())
+                        .collect()
+                };
+                let u_controls = on_strip(&all_controls);
+                let section_rows = on_strip(&self.rings);
+                let poles = on_strip(&all_poles);
 
                 let mids: Option<Vec<Vec<V3>>> = midpoints.as_ref().map(|rows| {
                     rows.iter()
                         .map(|row| sides.iter().map(|&s| row[s]).collect())
                         .collect()
                 });
-                let patch =
-                    fit_v_over_u_controls(3, &u_knots, &u_controls, &section_rows, mids.as_deref())
-                        .and_then(|(spline, max_err)| {
-                            if max_err <= tolerance.chord {
-                                Some(SmoothPatch::from_spline(
-                                    Arc::new(spline),
-                                    true,
-                                    SurfaceAccuracy::Approximate { max_error: max_err },
-                                ))
-                            } else {
-                                None
-                            }
-                        });
+                let hull = HullRows {
+                    points: &poles,
+                    midpoints: mids.as_deref(),
+                };
+                let patch = fit_v_over_u_controls(3, &u_knots, &u_controls, &section_rows, hull)
+                    .and_then(|(spline, max_err)| {
+                        if max_err <= tolerance.chord {
+                            Some(SmoothPatch::from_spline(
+                                Arc::new(spline),
+                                true,
+                                SurfaceAccuracy::Approximate { max_error: max_err },
+                            ))
+                        } else {
+                            None
+                        }
+                    });
                 strips.push(SmoothLoftStrip {
                     loop_idx,
                     sides,
@@ -389,6 +420,94 @@ mod tests {
     use super::{MatchedOutline, SmoothWalls};
     use crate::tolerance::Tolerance;
     use crate::vector::v3;
+
+    #[test]
+    fn twisted_loft_keeps_the_cubic_between_uneven_stations() {
+        use crate::affine::Affine;
+
+        let rings = [0.0, 0.4, 1.8, 2.5, 4.0].map(|z| {
+            let turn = Affine::turn_z(8.0 * z);
+            [(5.0, -1.0), (7.0, -0.5), (7.0, 0.5), (5.0, 1.0)]
+                .map(|(x, y)| turn.point(v3(x, y, z)))
+                .to_vec()
+        });
+        let walls = SmoothWalls::through(rings.into()).unwrap();
+        let outline = MatchedOutline {
+            corners: vec![true; 4],
+            edge_facets: None,
+        };
+        let strips = walls.smooth_patches(&[outline], &[], Tolerance::STANDARD);
+        assert_eq!(strips.len(), 4);
+        for (i, strip) in strips.iter().enumerate() {
+            let spline = &strip.patch.as_ref().unwrap().spline;
+            assert_eq!((spline.u_degree(), spline.v_degree()), (3, 1));
+            let knots = spline.u_knots();
+            assert_eq!(knots.len(), 11);
+            assert!(knots[3..=7].windows(2).all(|w| w[0] < w[1]));
+            let edges = spline.boundary_curves();
+            let edge = &edges[2];
+            for (k, pair) in walls.at.windows(2).enumerate() {
+                for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let u = (pair[0] + t * (pair[1] - pair[0])) / walls.at[4];
+                    assert!(edge.evaluate(u).distance_to(walls.ring(k, t)[i]) < 1e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loft_error_covers_the_walls_between_uneven_stations() {
+        use crate::trig::sin_cos;
+
+        // the second ring is far outside its neighbors, so the control rows overshoot it
+        let rings = [(12.0, 0.0), (18.0, 3.0), (11.0, 14.0), (13.0, 20.0)].map(|(r, z)| {
+            let arc = (0..=6).map(|i| {
+                let (y, x) = sin_cos(f64::from(i) * 0.12 + z * 0.01);
+                v3(r * x, r * y, z)
+            });
+            arc.chain([v3(0.0, 0.0, z)]).collect::<Vec<_>>()
+        });
+        let walls = SmoothWalls::through(rings.into()).unwrap();
+        let mut corners = vec![false; 8];
+        for corner in [0, 6, 7] {
+            corners[corner] = true;
+        }
+        let outline = MatchedOutline {
+            corners,
+            edge_facets: None,
+        };
+        let loose = Tolerance::new(0.5, 8.0).unwrap();
+        let strips = walls.smooth_patches(&[outline], &[], loose);
+        assert_eq!(strips[0].sides, [0, 1, 2, 3, 4, 5]);
+        let patch = strips[0].patch.as_ref().unwrap();
+        let bound = patch.accuracy.max_error();
+        let surface = patch.spline.query(true);
+        let rows = walls.bezier_rows();
+        assert_eq!(rows.len(), 10);
+
+        let mut worst = 0.0_f64;
+        for k in 0..3 {
+            for t in (0..=20).map(|j| f64::from(j) / 20.0) {
+                let ring = walls.ring(k, t);
+                let s = 1.0 - t;
+                let share = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+                for (i, &p) in ring.iter().enumerate() {
+                    let mixed = (1..4).fold(rows[3 * k][i] * share[0], |sum, j| {
+                        sum + rows[3 * k + j][i] * share[j]
+                    });
+                    assert!(mixed.distance_to(p) < 1e-10);
+                }
+                for side in ring[..7].windows(2) {
+                    for v in (0..=8).map(|j| f64::from(j) / 8.0) {
+                        let chord = side[0] + (side[1] - side[0]) * v;
+                        worst = worst.max(surface.distance(chord));
+                    }
+                }
+            }
+        }
+        assert!(worst <= bound + 1e-9, "{worst} is more than {bound}");
+        assert!(bound < 1.5 * worst, "{bound} is far more than {worst}");
+    }
 
     #[test]
     fn loft_checks_overshoot_between_interpolated_vertices() {

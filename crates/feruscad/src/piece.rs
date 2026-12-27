@@ -46,10 +46,10 @@ pub(crate) struct Piece {
     pub(crate) name: Name,
     /// Which object of which part of the design it is
     pub(crate) item: PartItem,
-    /// What it is made of, each body where it was modeled. `place` of the options takes it to the
+    /// Nominal bodies after splitting and before printer relief. `place` takes them to the
     /// finished object
-    pub(crate) modeled: Vec<Body>,
-    /// The same bodies, each lying the way it prints
+    pub(crate) nominal: Vec<Body>,
+    /// The bodies with printer relief, each lying the way it prints
     pub(crate) bodies: Vec<Body>,
     /// All bodies as one solid that lies on z = 0. Bodies that lie on each other are joined in it
     pub(crate) lying: Arc<kernel::Solid>,
@@ -63,7 +63,7 @@ pub(crate) struct Piece {
     pub(crate) assemble: Affine,
     /// What its checks allow, and what the files ask of the slicer. `print` and `place` are done
     pub(crate) options: PartOptions,
-    /// How it was before a relief, if it has one. All shapes above are the narrowed ones
+    /// How it was before a relief, if it has one. Only `nominal` keeps the original bodies
     pub(crate) before: Option<Unrelieved>,
 }
 
@@ -324,7 +324,7 @@ pub(crate) struct Unrelieved {
 impl Piece {
     /// Lays a part, or a piece of one, on the bed and puts it in its place in the finished object
     ///
-    /// A relief narrows its first layer, so that everything after this is about what prints
+    /// A relief narrows its first layer for printing and checks. CAD keeps the nominal bodies
     pub(crate) fn new(
         item: PartItem,
         bodies: &[Body],
@@ -353,6 +353,7 @@ impl Piece {
         let bodies: Vec<Body> = bodies.iter().map(narrow).collect::<Result<_>>()?;
         let narrowed = Self::laid(whole.item, &bodies, options, Some(whole.drop))?;
         Ok(Self {
+            nominal: whole.nominal,
             before: Some(Unrelieved {
                 lying: whole.lying,
                 bodies: whole.bodies,
@@ -378,7 +379,7 @@ impl Piece {
         let lay = |b: &Body| b.moved(options.print.0)?.moved(drop);
         let to_bed = options.print.0.then(drop);
         Ok(Self {
-            modeled: bodies.to_vec(),
+            nominal: bodies.to_vec(),
             bodies: bodies
                 .iter()
                 .map(|b| lay(b).step(step))
@@ -407,7 +408,7 @@ impl Piece {
                 .iter()
                 .map(|b| b.moved(place).step(step))
                 .collect::<Result<_>>()?,
-            modeled,
+            nominal: modeled,
             lying: Arc::clone(&placed),
             placed,
             colors: Colors::One(Some(color)),

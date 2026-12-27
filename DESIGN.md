@@ -209,8 +209,9 @@ Inputs (declared sizes with ranges) + Printer
   have
 - An answer can carry a warning from any of its findings, even when another finding remains open. Check a thin wall or
   a tall part on a small foot. The verdict determines whether the design needs an exception
-- A relief narrows the first layer before anything is judged, so checks, pictures, files and requirements are about the part that
-  prints. Its step is no overhang, as the layer spreads over it again, and an explicit `least_width` checks the walls before the
+- A relief narrows the first layer before anything is judged, so checks, pictures, print files and requirements are about the part that
+  prints. Each piece keeps its nominal bodies for STEP after splitting and before the printer cut. Its step is no overhang,
+  as the layer spreads over it again, and an explicit `least_width` checks the walls before the
   relief while the default slicer-line check warns on what actually prints. It takes the outline through the middle of the layer,
   as a slicer does, so a bevel or a round foot loses no more than an upright wall. The reference takes only what lies flat on the bed, and
   measures all thin walls before the relief

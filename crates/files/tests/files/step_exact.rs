@@ -641,6 +641,58 @@ fn smooth_loft_exports_bsplines_matching_generating_curves() {
 }
 
 #[test]
+fn smooth_loft_near_the_chord_limit_keeps_c2_walls() {
+    use feruscad_files::PatchExport;
+    use feruscad_kernel::{LoftCourse, LoftOptions, RectanglePosition, Section, loft_shaped};
+
+    // the middle outline is far outside its neighbors, so the control points of the walls
+    // overshoot them. The error must come from the walls and not from that overshoot
+    let circle = || Loop::circle(12.0).unwrap();
+    let square = Loop::rounded_rectangle(36.0, 36.0, 2.4, RectanglePosition::default()).unwrap();
+    let sections = [(circle(), 0.0), (square, 10.0), (circle(), 20.0)]
+        .map(|(outline, z)| Section::at_height(Profile::new(outline).unwrap(), z));
+    let solid = loft_shaped(
+        &sections,
+        &LoftOptions {
+            course: LoftCourse::Smooth { bulge: 5.0 },
+            tolerance: Tolerance::STANDARD,
+            ..LoftOptions::default()
+        },
+    )
+    .unwrap();
+
+    let file = check_smooth_roundtrip(&solid, 5e-3);
+    assert_eq!(
+        file.curved,
+        CurvedFaces {
+            exact: 8,
+            facets: 0
+        }
+    );
+    assert_eq!(file.faces, 10);
+    assert_eq!(file.patch_exports.len(), 8);
+    for patch in &file.patch_exports {
+        assert!(
+            matches!(patch, PatchExport::Smooth { max_error } if *max_error <= 0.01),
+            "{patch:?}"
+        );
+    }
+
+    // a cubic with a single knot at the middle section has continuous curvature there
+    let walls: Vec<_> = (0..solid.face_count())
+        .filter_map(|f| solid.smooth_patch(FaceNumber::new(f)))
+        .collect();
+    assert_eq!(walls.len(), 8);
+    for wall in walls {
+        assert_eq!(wall.spline.u_degree(), 3);
+        assert_eq!(
+            wall.spline.u_knots(),
+            [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]
+        );
+    }
+}
+
+#[test]
 fn internal_gear_retains_defining_involute_flanks_and_arcs_after_hole_reversal() {
     use feruscad_kernel::trig::tan;
     use feruscad_kernel::{GearGeometry, GearKind, GearSpec, InternalGearOptions, internal_gear};
@@ -1300,4 +1352,47 @@ fn twisted_ruled_loft_keeps_corners_and_bilinear_centers() {
         }
         sections.reverse();
     }
+}
+
+#[test]
+fn overlapping_clips_share_the_cylinders_of_their_socket() {
+    use feruscad_kernel::revolve;
+
+    let outer = cylinder(10.0, 5.0, RoundOptions::default()).unwrap();
+    let bore = cylinder(
+        8.0,
+        10.0,
+        RoundOptions {
+            at: v3(0.0, 0.0, 1.0),
+            ..RoundOptions::default()
+        },
+    )
+    .unwrap();
+    let support = block(
+        v3(20.0, 15.0, 2.5),
+        BoxPosition::Center(v3(0.0, -7.5, 1.25)),
+    )
+    .unwrap();
+    let base = outer.union(&support).unwrap().cut(&bore).unwrap();
+    let section =
+        Loop::polygon(&[v2(8.0, 1.0), v2(10.0, 1.0), v2(10.0, 9.0), v2(8.0, 9.0)]).unwrap();
+    let collar = revolve(&Profile::new(section).unwrap(), 360.0, Tolerance::STANDARD).unwrap();
+    let window = block(v3(8.0, 4.0, 10.0), BoxPosition::Center(v3(9.0, 0.0, 5.0))).unwrap();
+    let clip = collar.intersect(&window).unwrap();
+    let arms = [38.0, 142.0, 270.0].map(|angle| clip.moved(Affine::turn_z(angle)).unwrap());
+    let socket = Solid::join_all(&[&base, &arms[0], &arms[1], &arms[2]]).unwrap();
+    let file = written(&socket.painted());
+    assert_eq!(
+        file.curved,
+        CurvedFaces {
+            exact: 2,
+            facets: 0
+        }
+    );
+    // two cylinders, bottom, floor, four support faces and four faces per clip, including its rim
+    assert_eq!(file.faces, 20);
+    assert_eq!(
+        rounds(&read(&file)),
+        ["inner cylinder 8.000000", "outer cylinder 10.000000"]
+    );
 }

@@ -33,7 +33,8 @@ impl Verified {
     /// The finished object for a CAD program: every part where it goes, with its name and the colors
     /// of its filaments. [`StepAssembly::write`] makes the file
     ///
-    /// Parts that nobody prints are there too, each in its own color. Each part lies in the file as it was modeled, with its place beside it. A part with several
+    /// Parts that nobody prints are there too, each in its own color. Each part keeps its modeled
+    /// dimensions without first-layer print relief, with its place beside it. A part with several
     /// bodies is a group of them, and a split part comes as its pieces and loose pins. Parts with the
     /// same shape and color are in the file once, as copies with a name each. Refused while a part is
     /// missing that somebody made an exception for
@@ -48,11 +49,11 @@ impl Verified {
                 AssemblyPiece::Reference(one) => Some(one.color),
             };
             let (name, place) = (piece.name.as_str(), piece.options.place);
-            all = if let [only] = &piece.modeled[..] {
+            all = if let [only] = &piece.nominal[..] {
                 all.with_copies(name, shapes.of(only, look), [place])?
             } else {
                 let mut group = StepAssembly::new(name)?;
-                for body in &piece.modeled {
+                for body in &piece.nominal {
                     group = group.with(body.name().as_str(), shapes.of(body, look))?;
                 }
                 all.with_group(group, place)?

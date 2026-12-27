@@ -122,6 +122,11 @@ A whole design goes to a CAD program as `verified.step_assembly()?.write()?`, wi
 of its filaments. Parts with the same shape and color are in the file once, as copies with a name each. Read back with `StepFile`,
 such copies are one body with several places, under the name of the first. Only a verified design has this call, so the checks come first.
 
+The STEP assembly keeps the nominal shape of each piece, including cuts for joints and loose pins.
+First-layer relief compensates for the spread of a print. It changes the STL and 3MF files, including plates,
+and the checks on the print. It leaves STEP unchanged. For example, the bore of a gear keeps its modeled
+diameter all the way through in STEP. The print can have a wider bore in the first layer.
+
 ### What is exact, and what is not
 
 - **Cylinders, cones, balls and rings are exact**, with the radius of the model. A CAD program reads the diameter of a hole, finds its
@@ -129,7 +134,10 @@ such copies are one body with several places, under the name of the first. Only 
   where two round ones cross
 - **Smooth B-spline surfaces are exported as open `B_SPLINE_SURFACE_WITH_KNOTS`** (or rational NURBS for circular spring wire coils)
   on compression springs, helical threads, worm screws, spur/internal/helical gear flanks, and smooth lofts (`LoftCourse::Smooth`).
-  A smooth loft curves along its length and keeps the straight sides and corners of drawn polygons
+  A smooth loft through three or more sections without tips has cubic walls with C2 continuity along the loft.
+  Each interior section has a single knot. The loft keeps the straight sides and corners of drawn polygons.
+  For a curved tooth flank, draw tangent curves between its root and tip and select `course: .Smooth(bulge: 0.1mm)`
+  with a bulge limit that fits the design
 - The kernel's `loft` joins drawn edges in order. For each twisted wall between straight edges, it writes a degree-one
   B-spline in both directions, with a knot at every section. Flat walls stay planes. The SDK's `Solid::loft` and the
   language's `loft` do the same for ruled lofts without tips when the outlines match edge by edge. A direct call to
