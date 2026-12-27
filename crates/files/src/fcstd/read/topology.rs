@@ -4,8 +4,8 @@ use self::Fault::{Bad, Limit, Unsupported};
 use super::DEPTH;
 use super::geometry::{Geometry, Tokens};
 use feruscad_kernel::{
-    Affine, Budget, CornerNumber, EdgeNumber, EdgeUse, Placement, Solid, Tolerance, TrimmedBody,
-    TrimmedEdge, TrimmedError, TrimmedFace, V3, v3,
+    Affine, Budget, CornerNumber, EdgeNumber, EdgeUse, Placement, Solid, Table, Tolerance,
+    TrimmedBody, TrimmedEdge, TrimmedError, TrimmedFace, TrimmedSurface, V3, check_budget, v3,
 };
 use std::collections::HashMap;
 use thiserror::Error;
@@ -274,7 +274,7 @@ impl Tokens<'_> {
             room.take(1)?;
             children.push(self.link(word, n, t)?);
         }
-        if children.is_empty() != matches!(kind, Kind::Vertex(_)) {
+        if !children.is_empty() && matches!(kind, Kind::Vertex(_)) {
             return Err(Bad);
         }
         Ok(Shape { kind, children })
@@ -393,7 +393,8 @@ impl Body {
         let Kind::Face { sheet, place } = node.kind else {
             return Err(Bad);
         };
-        let surface = t.geometry.sheets[sheet].placed(place.then(f.place), f.reversed, room)?;
+        let (sheet, indirect) = &t.geometry.sheets[sheet];
+        let surface = sheet.placed(place.then(f.place), f.reversed ^ indirect, room)?;
         let mut outlines = Vec::new();
         for &w in &node.children {
             let w = w.within(f);
@@ -415,6 +416,9 @@ impl Body {
                 sides.reverse();
             }
             outlines.push(self.ordered(sides)?);
+        }
+        if outlines.is_empty() {
+            return Err(Bad);
         }
         self.trimmed.faces.push(TrimmedFace {
             surface,
@@ -445,11 +449,14 @@ impl Tables {
                 }
             }
             Kind::Solid => {
+                if shape.children.is_empty() {
+                    return Err(Bad);
+                }
                 let mut body = Body::default();
                 for &shell in &shape.children {
                     let shell = shell.within(root);
                     let node = &self.shapes[shell.id];
-                    if !matches!(node.kind, Kind::Shell) {
+                    if !matches!(node.kind, Kind::Shell) || node.children.is_empty() {
                         return Err(Bad);
                     }
                     room.take(node.children.len())?;
@@ -464,14 +471,8 @@ impl Tables {
                     ..Budget::default()
                 };
                 let solid = budget
-                    .run(|| {
-                        // off keeps every sampled edge in memory at once
-                        for edge in &body.trimmed.edges {
-                            room.take(edge.places(&body.trimmed.corners, tolerance)?.len())?;
-                        }
-                        if body.trimmed.off(tolerance)? > crate::MOST_EDGE_GAP {
-                            return Err(Bad);
-                        }
+                    .run(|| -> Result<Solid> {
+                        check_gaps(&body.trimmed, tolerance, room)?;
                         Ok(body.trimmed.to_solid(tolerance)?)
                     })
                     .map_err(|_| Limit)??;
@@ -481,10 +482,58 @@ impl Tables {
                 }
                 out.push(solid);
             }
-            _ => return Err(Unsupported),
+            // datums and open geometry supply no solids
+            _ => {}
         }
         Ok(())
     }
+}
+
+// charge all uses before the first closest-point search. A short wire table
+// can expand into millions of queries against the same curve
+fn check_gaps(body: &TrimmedBody, tolerance: Tolerance, room: &mut Room) -> Result<()> {
+    let mut samples = Table::<EdgeNumber, _>::new();
+    for edge in &body.edges {
+        check_budget().map_err(|_| Limit)?;
+        let points = edge.places(&body.corners, tolerance)?;
+        room.take(points.len())?;
+        samples.push(points);
+    }
+    for face in &body.faces {
+        for side in face.outlines.iter().flatten() {
+            room.take(samples[side.edge].len())?;
+        }
+    }
+    for face in &body.faces {
+        check_budget().map_err(|_| Limit)?;
+        let points = face
+            .outlines
+            .iter()
+            .flatten()
+            .flat_map(|side| &samples[side.edge]);
+        let check = |gap: f64| {
+            check_budget().map_err(|_| Limit)?;
+            if (0.0..=crate::MOST_EDGE_GAP).contains(&gap) {
+                Ok(())
+            } else {
+                Err(Bad)
+            }
+        };
+        match &face.surface {
+            TrimmedSurface::Plain(surface) => {
+                for &point in points {
+                    check(surface.round_gap(point).ok_or(Bad)?.off.abs())?;
+                }
+            }
+            TrimmedSurface::Spline { spline, outward } => {
+                let query = spline.query(*outward);
+                for &point in points {
+                    check(query.distance(point))?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn read(
@@ -492,7 +541,7 @@ pub(super) fn read(
     object: Placement,
     group: Placement,
     room: &mut Room,
-) -> Result<Vec<Solid>> {
+) -> Result<(Placement, Vec<Solid>)> {
     let text = std::str::from_utf8(data)
         .map_err(|_| Bad)?
         .trim_ascii_start();
@@ -527,17 +576,13 @@ pub(super) fn read(
         return Err(Bad);
     }
     // FreeCAD can store the same placement in Shape and Placement
-    let same = root
-        .place
-        .numbers()
-        .into_iter()
-        .zip(object.numbers())
-        .all(|(a, b)| (a - b).abs() < 1e-9);
-    if !same {
-        root.place = root.place.then(object);
-    }
-    root.place = root.place.then(group);
+    let local = if root.place == Placement::STILL {
+        object
+    } else {
+        root.place
+    };
+    root.place = local.then(group);
     let mut out = Vec::new();
     t.solids(root, 0, room, &mut out)?;
-    Ok(out)
+    Ok((local, out))
 }

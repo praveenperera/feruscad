@@ -313,9 +313,12 @@ Inputs (declared sizes with ranges) + Printer
   and the solid breaks. An intersection of several is one of two after the other, as FreeCAD 1.0 joins all but the first
 - Fixed FreeCAD shapes use the shared STEP recovery of closed shells. The B-Rep writer supplies parameter curves on curved faces,
   including both sides of a periodic seam. A trace must follow the space curve within the measured tolerance. If the remaining
-  trims cannot close, the writer keeps that solid as flat faces. A fixed shape stays fixed in either form
+  trims cannot close or a closed surface has only hole boundaries without a safe seam, the writer keeps that solid as flat faces.
+  A fixed shape stays fixed in either form
 - `feruscad_files::read_fcstd` reads a bounded snapshot. Each object owns its cache result. An absent shape, an absent entry and
-  a non-solid object have separate states. Group and shape placements apply once. No feature runs and no verification survives
+  a non-solid object have separate states. A bad shape affects only its object. Document errors and resource limits stop the read.
+  A plain group carries no placement. A saved root location replaces the local object placement before the enclosing part's placement
+  applies. No feature runs and no verification survives
 
 ## Continuous motion certificates
 

@@ -489,17 +489,177 @@ fn missing_cache_unsafe_archive_and_bad_records_are_distinct() {
     let bomb = b"CASCADE Topology V1, (c) Matra-Datavision\nLocations 0 Curve2ds 0 Curves 100001";
     assert!(matches!(
         read_fcstd(&zip("A.brp", bomb)),
-        Err(FcstdReadError::Shape {
-            source: FcstdShapeError::Limit,
-            ..
-        })
+        Err(FcstdReadError::Limit)
     ));
     let bad=b"CASCADE Topology V3, (c) Open Cascade\nLocations 0 Curve2ds 0 Curves 0 Polygon3D 0 PolygonOnTriangulations 0 Surfaces 0 Triangulations 0 TShapes 1 Co 1100000 +1 0 * +1 0";
     assert!(matches!(
-        read_fcstd(&zip("A.brp", bad)),
-        Err(FcstdReadError::Shape {
-            source: FcstdShapeError::Bad,
-            ..
-        })
+        read_fcstd(&zip("A.brp", bad)).unwrap().objects[0].cache,
+        FcstdCache::Fault(FcstdShapeError::Bad)
     ));
+}
+
+#[test]
+fn bad_and_non_solid_caches_leave_other_objects_in_place() {
+    use crate::history::Outcome;
+    let xml = br#"<Document><Objects>
+    <Object name="Group" type="App::DocumentObjectGroup"/>
+    <Object name="Frame" type="App::Part"/>
+    <Object name="Body" type="PartDesign::Body"/>
+    <Object name="Datum" type="PartDesign::Plane"/>
+    <Object name="Empty" type="Part::Compound"/>
+    <Object name="Broken" type="Part::Feature"/>
+    <Object name="Box" type="Part::Feature"/>
+    </Objects><ObjectData>
+    <Object name="Group"><Properties>
+    <Property name="Group"><LinkList><Link value="Box"/></LinkList></Property></Properties></Object>
+    <Object name="Frame"><Properties>
+    <Property name="Placement"><PropertyPlacement Px="10" Py="0" Pz="0" Q0="0" Q1="0" Q2="0" Q3="1"/></Property>
+    <Property name="Group"><LinkList><Link value="Box"/></LinkList></Property></Properties></Object>
+    <Object name="Body"><Properties><Property name="Shape"><Part file="null.brp"/></Property></Properties></Object>
+    <Object name="Datum"><Properties><Property name="Shape"><Part file="plane.brp"/></Property></Properties></Object>
+    <Object name="Empty"><Properties><Property name="Shape"><Part file="empty.brp"/></Property></Properties></Object>
+    <Object name="Broken"><Properties><Property name="Shape"><Part file="bad.brp"/></Property></Properties></Object>
+    <Object name="Box"><Properties>
+    <Property name="Placement"><PropertyPlacement Px="5.00000001" Py="6" Pz="7" Q0="0" Q1="0" Q2="0" Q3="1"/></Property>
+    <Property name="Shape"><Part file="box.brp"/></Property></Properties></Object>
+    </ObjectData></Document>"#;
+    let mut archive = ZipArchive::new(Cursor::new(include_bytes!("samples/shift3.FCStd"))).unwrap();
+    let mut shape = Vec::new();
+    archive
+        .by_name("PartShape.brp")
+        .unwrap()
+        .read_to_end(&mut shape)
+        .unwrap();
+    let header = "CASCADE Topology V3, (c) Open Cascade\nLocations 0 Curve2ds 2
+        8 0 1 4 0 0 1 0 0 1 1 5 0 0 1 0 0 1 2 1
+        Curves 0 Polygon3D 0 PolygonOnTriangulations 0
+        Surfaces 1 1 0 0 0 0 0 1 1 0 0 0 1 0 Triangulations 0 TShapes 1";
+    let plane = format!("{header} Fa 0 1e-7 1 0 1100000 * +1 0");
+    let empty = format!("{header} Co 1100000 * +1 0");
+    let zip = zipped([
+        ("Document.xml", xml.as_slice()),
+        ("null.brp", &[]),
+        ("plane.brp", plane.as_bytes()),
+        ("empty.brp", empty.as_bytes()),
+        ("bad.brp", b"bad"),
+        ("box.brp", &shape),
+    ])
+    .unwrap();
+    let doc = read_fcstd(&zip).unwrap();
+    let objects = &doc.objects;
+    assert!(matches!(objects[2].cache, FcstdCache::Unrecomputed));
+    assert!(matches!(objects[3].cache, FcstdCache::NotSolid));
+    assert!(matches!(objects[4].cache, FcstdCache::NotSolid));
+    assert!(matches!(
+        objects[5].cache,
+        FcstdCache::Fault(FcstdShapeError::Bad)
+    ));
+    assert_eq!(
+        objects[5].cache.transfer(),
+        Some((Origin::Imported, Outcome::Unsupported))
+    );
+    assert_eq!((objects[6].group, objects[6].parent), (Some(0), Some(1)));
+    let low = v3(15., 6., 7.);
+    assert_eq!(objects[6].place.map().origin, low);
+    assert_eq!(cached(&doc)[0].bounds().low, low);
+}
+
+#[test]
+fn repeated_wire_samples_exceed_the_document_limit() {
+    let xml = br#"<Document><Objects><Object type="Part::Feature" name="A"/></Objects>
+    <ObjectData><Object name="A"><Properties><Property name="Shape"><Part file="A.brp"/></Property>
+    </Properties></Object></ObjectData></Document>"#;
+    // a single large circle has over a thousand samples per use
+    let edges = "+5 0 -5 0 ".repeat(500);
+    let wires = "+4 0 ".repeat(200);
+    let shape = format!(
+        "CASCADE Topology V3, (c) Open Cascade
+    Locations 0 Curve2ds 0 Curves 1 2 0 0 0 0 0 1 1 0 0 0 1 0 5000
+    Polygon3D 0 PolygonOnTriangulations 0 Surfaces 1 1 0 0 0 0 0 1 1 0 0 0 1 0
+    Triangulations 0 TShapes 6
+    Ve 1e-7 5000 0 0 0 0 0101101 *
+    Ed 1e-7 1 1 0 1 1 0 0 6.283185307179586 0 0101000 +6 0 -6 0 *
+    Wi 0101100 {edges} *
+    Fa 0 1e-7 1 0 1100000 {wires} *
+    Sh 0101100 +3 0 *
+    So 0101100 +2 0 * +1 0"
+    );
+    let zip = zipped([
+        ("Document.xml", xml.as_slice()),
+        ("A.brp", shape.as_bytes()),
+    ])
+    .unwrap();
+    assert!(matches!(read_fcstd(&zip), Err(FcstdReadError::Limit)));
+}
+
+#[test]
+fn trimmed_arcs_and_indirect_axes_keep_the_material_side() {
+    // OCP 7.9.3.1 saves trimmed arcs in the box and trimmed pcurves on the rim
+    for (bytes, faces, volume) in [
+        (
+            &include_bytes!("samples/allfillet3.FCStd")[..],
+            26,
+            23.340849375,
+        ),
+        (&include_bytes!("samples/rim3.FCStd")[..], 4, 784.799523009),
+        (
+            &include_bytes!("samples/mirrcone3.FCStd")[..],
+            3,
+            408.407044967,
+        ),
+    ] {
+        let doc = read_fcstd(bytes).unwrap();
+        let [shape] = cached(&doc) else {
+            panic!("one solid")
+        };
+        assert_eq!(shape.face_count(), faces);
+        assert!((shape.volume() / volume - 1.).abs() < 0.003);
+    }
+}
+
+#[test]
+fn a_pocket_is_not_the_outside_of_a_ball() {
+    use feruscad_kernel::sphere;
+    let ball = sphere(5., Default::default()).unwrap();
+    let tool = block(v3(8., 2., 2.), BoxPosition::Center(v3(4., 0., 0.))).unwrap();
+    let solid = Arc::new(ball.cut(&tool).unwrap());
+    let history = History::fixed(Arc::clone(&solid), FixedReason::Step("mesh"));
+    let file = document(&solid, &history, Placement::STILL);
+    // with just the clockwise trim OCCT returns a negative volume
+    assert_eq!(file.bodies[0].curved_faces, 0);
+    let doc = read_fcstd(&file.bytes).unwrap();
+    assert!((cached(&doc)[0].volume() - solid.volume()).abs() < 1e-6);
+}
+
+#[test]
+fn a_bore_between_curved_rims_has_two_smooth_faces() {
+    use feruscad_kernel::{cylinder, torus};
+
+    let shaft = cylinder(10., 20., Default::default()).unwrap();
+    let cross = cylinder(2., 30., Default::default())
+        .unwrap()
+        .moved(Affine::turn_y(90.).then(Affine::shift(v3(-15., 0., 10.))))
+        .unwrap();
+    let ring = torus(10., 3., Default::default()).unwrap();
+    let drill = cylinder(1., 12., Default::default())
+        .unwrap()
+        .moved(Affine::shift(v3(10., 0., -6.)))
+        .unwrap();
+
+    for (part, planes) in [
+        (shaft.cut(&cross).unwrap(), 2),
+        (ring.cut(&drill).unwrap(), 0),
+    ] {
+        let solid = Arc::new(part);
+        let history = History::fixed(Arc::clone(&solid), FixedReason::Step("mesh"));
+        let file = document(&solid, &history, Placement::STILL);
+        let report = &file.bodies[0];
+        assert_eq!((report.curved_faces, report.planar_faces), (2, planes));
+        let doc = read_fcstd(&file.bytes).unwrap();
+        let [shape] = cached(&doc) else {
+            panic!("one drilled part")
+        };
+        assert_eq!(shape.face_count(), planes + 2);
+        assert!((shape.volume() / solid.volume() - 1.).abs() < 0.003);
+    }
 }

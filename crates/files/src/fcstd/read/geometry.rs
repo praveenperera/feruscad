@@ -63,14 +63,22 @@ impl<'a> Tokens<'a> {
             Err(Bad)
         }
     }
-    fn frame(&mut self) -> Result<Affine> {
+    fn frame(&mut self) -> Result<(Affine, bool)> {
         let origin = self.point()?;
         let z = self.point()?;
         let x = self.point()?;
         let y = self.point()?;
         let frame = Affine { x, y, z, origin };
-        Placement::new(frame).map_err(|_| Unsupported)?;
-        Ok(frame)
+        // the parameter axes may be indirect. Check rigidity without
+        // changing the surface axis or the angles on a conic
+        let indirect = x.cross(y).dot(z) < 0.;
+        let direct = if indirect {
+            Affine { z: -z, ..frame }
+        } else {
+            frame
+        };
+        Placement::new(direct).map_err(|_| Bad)?;
+        Ok((frame, indirect))
     }
     fn knots(&mut self, n: usize, poles: usize, degree: usize) -> Result<Vec<f64>> {
         let size = poles + degree + 1;
@@ -145,17 +153,20 @@ impl<'a> Tokens<'a> {
         Ok(Sheet::Spline(spline))
     }
 
-    fn surface(&mut self) -> Result<Sheet> {
+    fn surface(&mut self) -> Result<(Sheet, bool)> {
         let kind = self.count()?;
         if kind == 9 {
-            return self.sheet();
+            return Ok((self.sheet()?, false));
         }
-        let f = self.frame()?;
+        if !(1..=5).contains(&kind) {
+            return Err(Unsupported);
+        }
+        let (f, indirect) = self.frame()?;
         let axis = Axis {
             through: f.origin,
             direction: Direction::new(f.z).map_err(|_| Bad)?,
         };
-        Ok(match kind {
+        let surface = match kind {
             1 => Sheet::Plane(axis),
             2 => Sheet::Cylinder(axis, self.radius()?),
             3 => {
@@ -184,13 +195,31 @@ impl<'a> Tokens<'a> {
             4 => Sheet::Sphere(f.origin, self.radius()?),
             5 => Sheet::Torus(axis, self.radius()?, self.radius()?),
             _ => return Err(Unsupported),
-        })
+        };
+        Ok((surface, indirect))
     }
+
+    // trimming preserves the parameter of the basis curve. The edge
+    // record gives the actual interval used by the topology
+    fn basis_kind(&mut self) -> Result<usize> {
+        for _ in 0..super::DEPTH {
+            let kind = self.count()?;
+            if kind != 8 {
+                return Ok(kind);
+            }
+            let low = self.real()?;
+            if self.real()? <= low {
+                return Err(Bad);
+            }
+        }
+        Err(Limit)
+    }
+
     fn curve(&mut self) -> Result<Curve> {
-        Ok(match self.count()? {
+        Ok(match self.basis_kind()? {
             1 => Curve::Line(self.point()?, self.point()?),
             kind @ (2 | 3) => {
-                let f = self.frame()?;
+                let (f, _) = self.frame()?;
                 let a = self.radius()?;
                 let b = if kind == 2 { a } else { self.radius()? };
                 Curve::Ellipse(f.origin, f.x * a, f.y * b)
@@ -204,10 +233,10 @@ impl<'a> Tokens<'a> {
         let pcurves = self.table("Curve2ds")?;
         // the kernel obtains its own trims from the shared space curves
         for _ in pcurves.clone() {
-            let numbers = match self.count()? {
+            let numbers = match self.basis_kind()? {
                 1 => 4,
-                2 | 5 => 7,
-                3 | 4 => 8,
+                2 | 4 => 7,
+                3 | 5 => 8,
                 7 => {
                     self.spline(2)?;
                     continue;
@@ -244,7 +273,7 @@ impl<'a> Tokens<'a> {
 
 pub(super) struct Geometry {
     pub(super) curves: Vec<Curve>,
-    pub(super) sheets: Vec<Sheet>,
+    pub(super) sheets: Vec<(Sheet, bool)>,
     pub(super) pcurves: usize,
 }
 

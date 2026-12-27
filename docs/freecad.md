@@ -45,7 +45,9 @@ which FreeCAD shows under `Placement`. This needs a pad that runs along x, y or 
 
 FreeCAD has no feature for every step, such as a loft, a twisted extrusion, a thread, a texture or a shell. The result of such a step is in the document as a
 closed solid. Later features can work on it. A fixed shape can have planes, cylinders, cones, spheres, tori and B-spline surfaces.
-The writer keeps flat facets where it cannot recover the surface and its shared edges. A smooth face has no editable size.
+The writer keeps flat facets where it cannot recover the surface and its shared edges. It can add seams around a drilled
+passage. When it cannot close the outer boundary safely, for example on a ball with a square socket, the whole solid
+keeps its flat facets. A smooth face has no editable size.
 The answer names each fixed shape and gives the reason.
 
 ```text
@@ -101,26 +103,34 @@ For each fixed shape, `feruscad_files::FcstdBodyReport` counts the curved and sp
 ## Read saved solids from Rust
 
 Use `feruscad_files::read_fcstd(&bytes)` to read a saved document without starting FreeCAD. The result lists objects in file order.
-Each object has its internal name, label, FreeCAD type, parent index and placement. The solids are already in document coordinates.
+Each object has its internal name, label, FreeCAD type and placement. The `parent` index identifies its enclosing part or body.
+The `group` index identifies a plain document group, which adds no placement. A nonidentity location at the root of the
+saved shape takes precedence over the object's local placement. The solids are already in document coordinates.
 
 | `FcstdCache` | Meaning |
 |---|---|
 | `Solids` | Fixed geometry from the saved shape |
-| `Unrecomputed` | A body or feature has no saved result. Recompute and save it in FreeCAD |
+| `Unrecomputed` | A body or feature has no saved result or an empty shape file. Recompute and save it in FreeCAD |
 | `Missing` | The archive lacks the named shape file |
+| `Fault` | The object has an invalid or unsupported shape. Other objects can still load |
 | `NotSolid` | A group, sketch, datum or other object outside the solid import |
 
 A body and its features can contain the same material. Select the result you need before measuring it. A saved shape can be out of date.
-The reader does not recompute it. It never runs Python, macros or expressions. Feature history, sketches, constraints, equations,
+The reader does not recompute it or import linked instances (`App::Link`). It never runs Python, macros or expressions. Feature history, sketches, constraints, equations,
 materials and verification results do not transfer. Check the imported part again after conversion.
 
 The reader accepts ASCII Open CASCADE V1, V2 and V3 solid caches and compounds with rigid placements. It reads lines, circles,
-ellipses, the surfaces listed above and nonperiodic B-splines. It rejects unsupported records, including stored triangulations,
-and invalid solids. Curved faces are meshed at the kernel's standard tolerance, so measured volumes can differ from analytic volumes.
+ellipses, the surfaces listed above and nonperiodic B-splines. It accepts trimmed curves and both right-handed and
+left-handed local geometry axes. It uses the space curves to trim faces. Unsupported records include 3D parabolas and
+hyperbolas, Bézier and offset geometry, periodic splines, general surfaces of revolution or extrusion, rectangular
+trimmed surfaces, polygon tables and stored triangulations. Curved faces are meshed at the kernel's standard tolerance, so measured volumes can differ from analytic volumes.
 
 Limits include 4,096 ZIP entries, 64 MiB each for the archive and total extracted data, 8 MiB for `Document.xml`,
-8,192 objects, 64 levels of groups or compounds, 100,000 records per geometry or topology table, 16,384 controls per spline
+8,192 objects, 64 levels of groups or compounds, 1,024 solids per shape, 100,000 records per geometry or topology table, 16,384 controls per spline
 and 500,000 output triangles. Expanded references, controls and edge samples share a separate limit of 500,000.
+Samples count for each use of an edge. Archive errors, invalid document structure and exceeded limits stop the entire read.
+Native builds check a 30-second deadline during conversion. On wasm32 there is no wall-clock timer. The byte, record,
+use and triangle limits still apply.
 
 ## Checked with FreeCAD itself
 

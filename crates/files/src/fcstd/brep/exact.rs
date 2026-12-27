@@ -1,6 +1,7 @@
 //! Shared three-dimensional curves and one parameter trace per incident curved face
 
 mod chart;
+mod openings;
 mod trace;
 
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -209,11 +210,16 @@ impl Plan {
                 }
             }
             if let Some(rims) = chart.rims(face, body) {
-                wires = vec![plan.band(i, chart, rims, body)?];
-            } else if !chart.flat() {
+                wires.retain(|wire| !matches!(wire.as_slice(), [u] if rims.iter().any(|rim| rim.edge == u.edge)));
+                let (outer, low, high) = plan.band(i, chart, rims, body)?;
                 for wire in &wires {
-                    plan.trace(i, chart, wire, body)?;
+                    if !plan.trace(i, chart, wire, body)?.inside(low, high) {
+                        return None;
+                    }
                 }
+                wires.insert(0, outer);
+            } else if !chart.flat() {
+                plan.outlines(i, chart, &mut wires, body)?;
             }
             plan.faces.push(Face {
                 record: chart.record(),
@@ -232,7 +238,7 @@ impl Plan {
         c: &Chart,
         rims: Vec<EdgeUse>,
         body: &TrimmedBody,
-    ) -> Option<Vec<EdgeUse>> {
+    ) -> Option<(Vec<EdgeUse>, f64, f64)> {
         let mut limits = [None, None];
         let mut sides = [None, None];
         for u in rims {
@@ -375,7 +381,7 @@ impl Plan {
             edge: seam,
             forward: true,
         };
-        Some(vec![sides[0]?, up, sides[1]?, up.turned()])
+        Some((vec![sides[0]?, up, sides[1]?, up.turned()], lo, hi))
     }
 
     pub(super) fn write(self, s: &mut Shapes) -> Used {

@@ -36,7 +36,14 @@ impl<'a> Chart<'a> {
                 if let Some(u) = face.outlines.first().and_then(|o| o.first())
                     && let EdgeCurve::Ellipse { x, y, .. } = body.edges[u.edge].curve
                 {
-                    z = x.cross(y).unit();
+                    let edge = &body.edges[u.edge];
+                    z = if edge.from == edge.to {
+                        x.cross(y).unit()
+                    } else {
+                        // a sphere pole at the third corner of a fillet would
+                        // give its two incident arcs different longitudes
+                        (body.corners[edge.to] - body.corners[edge.from]).unit()
+                    };
                 }
                 (center, z, hollow)
             }
@@ -70,9 +77,10 @@ impl<'a> Chart<'a> {
         if self.flat() || matches!(self.surface, TrimmedSurface::Spline { .. }) {
             return None;
         }
-        face.outlines
+        let rims: Vec<_> = face
+            .outlines
             .iter()
-            .map(|o| {
+            .filter_map(|o| {
                 let &[u] = o.as_slice() else { return None };
                 let e = &body.edges[u.edge];
                 let EdgeCurve::Ellipse { x, y, .. } = e.curve else {
@@ -83,7 +91,14 @@ impl<'a> Chart<'a> {
                     && x.cross(y).unit().cross(self.z).len() < 1e-10)
                     .then_some(u)
             })
-            .collect()
+            .collect();
+        let complete = rims.len() == face.outlines.len();
+        let drilled = rims.len() == 2
+            && matches!(
+                self.surface,
+                TrimmedSurface::Plain(Surface::Cylinder { .. })
+            );
+        (complete || drilled).then_some(rims)
     }
 
     pub(super) fn record(&self) -> String {

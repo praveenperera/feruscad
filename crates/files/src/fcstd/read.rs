@@ -39,9 +39,11 @@ pub struct FcstdObject {
     pub label: String,
     /// FreeCAD type as declared in the document
     pub kind: String,
-    /// Index of the enclosing group or body in the same list
+    /// Index of the enclosing placed container or body in the same list
     pub parent: Option<usize>,
-    /// Document placement including all enclosing groups
+    /// Index of the plain document group, independent of the placement chain
+    pub group: Option<usize>,
+    /// Document placement including enclosing parts and bodies
     pub place: Placement,
     /// Cached geometry of this object alone
     pub cache: FcstdCache,
@@ -56,6 +58,8 @@ pub enum FcstdCache {
     Unrecomputed,
     /// The named archive entry is absent
     Missing(String),
+    /// The cache could not be decoded or converted to a closed solid
+    Fault(FcstdShapeError),
     /// One or more imported solids in document coordinates
     Solids(Vec<Solid>),
 }
@@ -66,6 +70,7 @@ impl FcstdCache {
         let outcome = match self {
             Self::NotSolid => return None,
             Self::Missing(_) | Self::Unrecomputed => Outcome::Missing,
+            Self::Fault(_) => Outcome::Unsupported,
             Self::Solids(_) => Outcome::Fixed,
         };
         Some((Origin::Imported, outcome))
@@ -87,14 +92,6 @@ pub enum FcstdReadError {
     /// A size or complexity limit was exceeded
     #[error("FreeCAD document exceeds the import limits")]
     Limit,
-    /// The entry cannot supply the claimed closed geometry
-    #[error("{file}: {source}")]
-    Shape {
-        /// Archive member
-        file: String,
-        /// Failed conversion
-        source: FcstdShapeError,
-    },
 }
 
 type Result<T> = std::result::Result<T, FcstdReadError>;
@@ -239,6 +236,7 @@ fn records(text: &str) -> Result<Vec<Record>> {
                     name,
                     kind,
                     parent: None,
+                    group: None,
                     place: Placement::STILL,
                     cache,
                 },
@@ -276,7 +274,17 @@ fn records(text: &str) -> Result<Vec<Record>> {
             }
             (Some("Group"), 7, "Link") if xml.is_inside(&["LinkList", "Link"]) => {
                 let child = *ids.get(&required(&e, "value")?).ok_or(Document)?;
-                if objects[child].object.parent.replace(id).is_some() {
+                let plain = matches!(
+                    record.object.kind.as_str(),
+                    "App::DocumentObjectGroup" | "App::DocumentObjectGroupPython"
+                );
+                let member = &mut objects[child].object;
+                let owner = if plain {
+                    &mut member.group
+                } else {
+                    &mut member.parent
+                };
+                if owner.replace(id).is_some() {
                     return Err(Document);
                 }
             }
@@ -286,7 +294,30 @@ fn records(text: &str) -> Result<Vec<Record>> {
     if objects.is_empty() {
         return Err(Document);
     }
+    let mut heights = vec![0; objects.len()];
+    for id in 0..objects.len() {
+        height(&objects, &mut heights, id, 0)?;
+    }
     Ok(objects)
+}
+
+// both links belong to the containment graph, but only one carries placement
+fn height(records: &[Record], heights: &mut [usize], id: usize, depth: usize) -> Result<usize> {
+    if depth > DEPTH {
+        return Err(Document);
+    }
+    if heights[id] == 0 {
+        let object = &records[id].object;
+        let mut h = 1;
+        for owner in [object.parent, object.group].into_iter().flatten() {
+            h = h.max(1 + height(records, heights, owner, depth + 1)?);
+        }
+        heights[id] = h;
+    }
+    if heights[id] > DEPTH + 1 {
+        return Err(Document);
+    }
+    Ok(heights[id])
 }
 
 /// Reads only cached ASCII Open CASCADE solids from a FreeCAD ZIP file
@@ -312,12 +343,7 @@ fn snapshot(bytes: &[u8]) -> Result<FcstdRead> {
     for record in &records {
         let mut parent = record.object.parent;
         let mut group = Placement::STILL;
-        let mut depth = 0;
         while let Some(i) = parent {
-            depth += 1;
-            if depth > DEPTH {
-                return Err(Document);
-            }
             group = group.then(records[i].object.place);
             parent = records[i].object.parent;
         }
@@ -331,10 +357,19 @@ fn snapshot(bytes: &[u8]) -> Result<FcstdRead> {
             if let Some(file) = record.file {
                 object.cache = match zip.entry(&file, BYTES)? {
                     None => FcstdCache::Missing(file),
-                    Some(data) => FcstdCache::Solids(
-                        topology::read(&data, object.place, group, &mut room)
-                            .map_err(|source| FcstdReadError::Shape { file, source })?,
-                    ),
+                    Some(data) if data.is_empty() => FcstdCache::Unrecomputed,
+                    Some(data) => match topology::read(&data, object.place, group, &mut room) {
+                        Ok((place, solids)) => {
+                            object.place = place;
+                            if solids.is_empty() {
+                                FcstdCache::NotSolid
+                            } else {
+                                FcstdCache::Solids(solids)
+                            }
+                        }
+                        Err(FcstdShapeError::Limit) => return Err(Limit),
+                        Err(error) => FcstdCache::Fault(error),
+                    },
                 };
             }
             object.place = Placement::new(object.place.then(group).map()).map_err(|_| Document)?;

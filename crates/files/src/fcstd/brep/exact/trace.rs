@@ -5,11 +5,36 @@ use feruscad_kernel::trig::{cos, sin};
 use feruscad_kernel::{
     EdgeCurve, EdgeUse, FaceNumber, Surface, TrimmedBody, TrimmedSurface, V2, V3, v2,
 };
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::fmt::Write;
 
 fn near(x: f64, reference: f64) -> f64 {
     x + TAU * ((reference - x) / TAU).round()
+}
+
+/// The directed boundary in the parameter plane, before periodic identification
+pub(super) struct Outline {
+    pub(super) first: V2,
+    pub(super) last: V2,
+    pub(super) low: V2,
+    pub(super) high: V2,
+    pub(super) area: f64,
+    pub(super) monotone: bool,
+}
+
+impl Outline {
+    pub(super) fn closed(&self) -> bool {
+        self.first.distance_to(self.last) < 1e-5
+    }
+
+    pub(super) fn inside(&self, bottom: f64, top: f64) -> bool {
+        self.closed()
+            && self.area < 0.
+            && self.low.x > 0.
+            && self.high.x < TAU
+            && self.low.y > bottom
+            && self.high.y < top
+    }
 }
 
 impl Plan {
@@ -19,7 +44,12 @@ impl Plan {
         c: &Chart,
         wire: &[EdgeUse],
         body: &TrimmedBody,
-    ) -> Option<()> {
+    ) -> Option<Outline> {
+        let mut area = 0.;
+        let mut low = v2(f64::INFINITY, f64::INFINITY);
+        let mut high = v2(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut increasing = true;
+        let mut decreasing = true;
         let mut previous = None;
         let mut first = None;
         for u in wire {
@@ -49,12 +79,15 @@ impl Plan {
             for i in 1..=12 {
                 end = trace.project(lo + (hi - lo) * (i as f64 / 12.), end)?;
             }
-            if let Some(last) = previous {
-                let begin = if u.forward { start } else { end };
-                let shift = trace.unwrap(begin, last) - begin;
-                start = start + shift;
-                end = end + shift;
-            }
+            // choose the first copy in the same period as the band seams
+            let anchor = if previous.is_some() {
+                if u.forward { start } else { end }
+            } else {
+                (start + end) * 0.5
+            };
+            let shift = trace.unwrap(anchor, previous.unwrap_or(v2(PI, PI))) - anchor;
+            start = start + shift;
+            end = end + shift;
             first.get_or_insert(if u.forward { start } else { end });
             previous = Some(if u.forward { end } else { start });
             let delta = (end - start) * (1. / (hi - lo));
@@ -90,6 +123,38 @@ impl Plan {
                 trace.fit(left, hi, p, end, 0)?;
                 trace.record()
             };
+            let line = [start, end];
+            let controls = if straight { &line[..] } else { &trace.poles };
+            for &p in controls {
+                low = v2(low.x.min(p.x), low.y.min(p.y));
+                high = v2(high.x.max(p.x), high.y.max(p.y));
+            }
+            for step in controls.windows(2) {
+                let du = if u.forward {
+                    step[1].x - step[0].x
+                } else {
+                    step[0].x - step[1].x
+                };
+                increasing &= du >= 0.;
+                decreasing &= du <= 0.;
+            }
+            // integrate u dv - v du on each line or cubic Bezier span
+            let signed = if straight {
+                start.cross(end)
+            } else {
+                controls
+                    .windows(4)
+                    .step_by(3)
+                    .map(|span| {
+                        let (a, b, c, d) = (span[0], span[1], span[2], span[3]);
+                        (6. * (a.cross(b) + c.cross(d))
+                            + 3. * (a.cross(c) + b.cross(c) + b.cross(d))
+                            + a.cross(d))
+                            / 10.
+                    })
+                    .sum()
+            };
+            area += if u.forward { signed } else { -signed };
             self.gap = self.gap.max(trace.gap);
             if let Some((_, p, q)) = edge.traces.iter_mut().find(|(i, ..)| *i == face) {
                 if u.forward {
@@ -101,7 +166,14 @@ impl Plan {
                 edge.traces.push((face, text, None));
             }
         }
-        (first?.distance_to(previous?) < 1e-5).then_some(())
+        Some(Outline {
+            first: first?,
+            last: previous?,
+            area,
+            low,
+            high,
+            monotone: increasing || decreasing,
+        })
     }
 }
 
