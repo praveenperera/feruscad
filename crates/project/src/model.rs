@@ -1,0 +1,450 @@
+//! A parametric model with the files that it needs to come back as the same model
+
+mod formula;
+mod solid;
+mod text;
+pub(crate) mod words;
+
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::sync::Arc;
+
+use feruscad_files::parametric::{
+    FirstWork, FormulaError, IntentKind, ItemId, Key, ModelError, ModelParts, Origin, Outcome,
+    ParametricModel, PlannedPart, SketchPlanError, Transfer,
+};
+use feruscad_kernel::{FaceName, PlacementError, Solid};
+use thiserror::Error;
+
+pub use formula::FormulaTextError;
+pub use solid::{Facets, ImportedFile};
+
+use crate::digest::{Blob, Digest, look_of};
+use crate::file_name::FileName;
+use crate::json;
+use crate::ledger::{Items, Loss};
+use solid::{ReaderText, SolidText};
+use text::{ModelText, RequirementText};
+
+/// Why a model cannot go into a project and come back as the same model
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum NotPortable {
+    /// A formula that no file keeps
+    #[error(transparent)]
+    Formula(#[from] FormulaTextError),
+    /// The name of a face that no file keeps
+    #[error("the face {face} has a name that no file keeps")]
+    Face {
+        /// The name
+        face: FaceName,
+    },
+    /// A number that is not finite, or another value without JSON
+    #[error("the model has no text: {0}")]
+    Text(String),
+    /// A finished solid that its triangles alone do not give back, such as one with exact round
+    /// faces. It needs the STEP file that it came from, or [`with_portable_solids`]
+    #[error(
+        "the imported solid of part {part} is more than its triangles, so the project needs the STEP file that it came from"
+    )]
+    Solid {
+        /// The part that starts from it
+        part: Key,
+    },
+    /// A STEP file from which another solid comes out than the one in the model
+    #[error("the file {file} does not give the imported solid of part {part}: {why}")]
+    OtherSolid {
+        /// The part that starts from it
+        part: Key,
+        /// The file
+        file: FileName,
+        /// What is wrong
+        why: String,
+    },
+    /// A file for a part that does not start from an imported solid
+    #[error("there is a file for part {part}, which does not start from an imported solid")]
+    NoImport {
+        /// The part
+        part: Key,
+    },
+    /// The text of the model could not be read again
+    #[error("the model does not come back from its own text: {0}")]
+    NotBack(#[source] Box<ModelReadError>),
+    /// Another model came out of the text. This is a fault of this crate
+    #[error("another model comes back from the text of this one")]
+    Differs,
+}
+
+/// Why the text of a model gives no model
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum ModelReadError {
+    /// No JSON, or not that of a model
+    #[error("{0}")]
+    Text(String),
+    /// A list that is no formula
+    #[error(transparent)]
+    FormulaText(#[from] FormulaTextError),
+    /// Parameters without a value
+    #[error(transparent)]
+    Formula(#[from] FormulaError),
+    /// Too many parameters that need each other, one after the other
+    #[error("too many parameters need each other in a row")]
+    LongRow,
+    /// A sketch about points that are not there
+    #[error(transparent)]
+    Sketch(#[from] SketchPlanError),
+    /// A map that stretches a part
+    #[error("the place of {occurrence}: {why}")]
+    Place {
+        /// The occurrence
+        occurrence: Key,
+        /// What is wrong
+        why: PlacementError,
+    },
+    /// Things that do not fit together
+    #[error(transparent)]
+    Model(#[from] ModelError),
+    /// The file with the solid of a part is not in the archive
+    #[error("the solid of part {part} is not there")]
+    NoSolid {
+        /// The part
+        part: Key,
+    },
+    /// The file with the solid of a part is another one than the model names
+    #[error("the solid of part {part} is not the one that the model was made with")]
+    AlteredSolid {
+        /// The part
+        part: Key,
+    },
+    /// The file with the solid of a part gives none
+    #[error("the solid of part {0}")]
+    BadSolid(String),
+}
+
+/// A model with its text in the archive and the files that the text names
+///
+/// Whoever holds one knows that the text gives this very model back
+#[derive(Clone, Debug)]
+pub(crate) struct PortableModel {
+    model: ParametricModel,
+    text: Blob,
+    imports: BTreeMap<Key, ImportedFile>,
+    meshes: BTreeMap<Digest, Blob>,
+}
+
+fn imported(parts: &[PlannedPart]) -> impl Iterator<Item = (&Key, &Arc<Solid>)> {
+    parts.iter().filter_map(|own| match &own.first.work {
+        FirstWork::Imported(solid) => Some((&own.name, solid)),
+        FirstWork::Pad { .. } => None,
+    })
+}
+
+/// All of a model that its text has to keep
+fn look(model: &ParametricModel) -> Digest {
+    let requirements: Vec<_> = model.requirements().map(|own| own.0).collect();
+    let all: [&dyn Debug; 7] = [
+        model.name(),
+        model.parameters(),
+        &model.parts(),
+        &model.occurrences(),
+        &model.mates(),
+        &requirements,
+        &model.outputs(),
+    ];
+    look_of(&all)
+}
+
+impl PortableModel {
+    /// Writes the model down, reads it back and compares both
+    pub(crate) fn new(
+        model: ParametricModel,
+        imports: BTreeMap<Key, ImportedFile>,
+    ) -> Result<Self, NotPortable> {
+        let solids: BTreeMap<&Key, &Arc<Solid>> = imported(model.parts()).collect();
+        if let Some(part) = imports.keys().find(|own| !solids.contains_key(own)) {
+            return Err(NotPortable::NoImport { part: part.clone() });
+        }
+        let mut texts = BTreeMap::new();
+        let mut meshes = BTreeMap::new();
+        for (part, solid) in &solids {
+            let text = if let Some(own) = imports.get(*part) {
+                own.text()
+            } else {
+                let lost = |_| NotPortable::Solid {
+                    part: (*part).clone(),
+                };
+                let mesh = solid::mesh_of(solid).map_err(lost)?;
+                let sha256 = mesh.digest();
+                meshes.insert(sha256, mesh);
+                SolidText {
+                    sha256,
+                    reader: ReaderText::Mesh,
+                }
+            };
+            texts.insert((*part).clone(), text);
+        }
+        let text = ModelText::of(&model, texts)?;
+        let text = json::written(&text).map_err(|e| NotPortable::Text(e.to_string()))?;
+        let own = Self {
+            text: text.into(),
+            imports,
+            meshes,
+            model,
+        };
+        own.check()?;
+        Ok(own)
+    }
+
+    fn check(&self) -> Result<(), NotPortable> {
+        let back = Self::read(self.text.clone(), &|file| self.file(file));
+        let back = match back {
+            Ok(own) => own.model,
+            Err(ModelReadError::BadSolid(why)) => return Err(self.other_solid(&why)),
+            Err(why) => return Err(NotPortable::NotBack(why.into())),
+        };
+        let known: BTreeMap<&Key, &Arc<Solid>> = imported(back.parts()).collect();
+        for (part, solid) in imported(self.model.parts()) {
+            if known
+                .get(part)
+                .is_none_or(|own| look_of(own) != look_of(solid))
+            {
+                return Err(self.imports.get(part).map_or_else(
+                    || NotPortable::Solid { part: part.clone() },
+                    |own| NotPortable::OtherSolid {
+                        part: part.clone(),
+                        file: own.name.clone(),
+                        why: "another one comes out".into(),
+                    },
+                ));
+            }
+        }
+        if look(&back) == look(&self.model) {
+            Ok(())
+        } else {
+            Err(NotPortable::Differs)
+        }
+    }
+
+    /// Which of the imported solids does not come back at all
+    fn other_solid(&self, why: &str) -> NotPortable {
+        for (part, _) in imported(self.model.parts()) {
+            let Some(own) = self.imports.get(part) else {
+                let mesh = self.model.parts().iter().find(|own| own.name == *part);
+                let is_lost = mesh.is_some_and(|own| match &own.first.work {
+                    FirstWork::Imported(solid) => solid::plain(solid).is_err(),
+                    FirstWork::Pad { .. } => false,
+                });
+                if is_lost {
+                    return NotPortable::Solid { part: part.clone() };
+                }
+                continue;
+            };
+            if let Err(why) = own.solid() {
+                return NotPortable::OtherSolid {
+                    part: part.clone(),
+                    file: own.name.clone(),
+                    why: why.to_string(),
+                };
+            }
+        }
+        NotPortable::NotBack(ModelReadError::BadSolid(why.into()).into())
+    }
+
+    /// The model behind a text of the archive. `files` has what is in the archive beside it
+    pub(crate) fn read(
+        text: Blob,
+        files: &impl Fn(SolidFile<'_>) -> Option<Blob>,
+    ) -> Result<Self, ModelReadError> {
+        let own: ModelText = json::read(text.bytes()).map_err(|e| {
+            // the line and the place are in the text of the error
+            ModelReadError::Text(e.to_string())
+        })?;
+        let mut solids = BTreeMap::new();
+        let mut imports = BTreeMap::new();
+        let mut meshes = BTreeMap::new();
+        for (part, text) in own.solids() {
+            let file = match &text.reader {
+                ReaderText::Mesh => SolidFile::Mesh(text.sha256),
+                ReaderText::Step { file, .. } => SolidFile::Import(file),
+            };
+            let contents = files(file);
+            let contents =
+                contents.ok_or_else(|| ModelReadError::NoSolid { part: part.clone() })?;
+            if contents.digest() != text.sha256 {
+                return Err(ModelReadError::AlteredSolid { part: part.clone() });
+            }
+            let solid = match &text.reader {
+                ReaderText::Mesh => {
+                    let solid = solid::solid_of(contents.bytes());
+                    meshes.insert(text.sha256, contents);
+                    solid
+                }
+                ReaderText::Step { file, body, facets } => {
+                    let import = ImportedFile {
+                        name: file.clone(),
+                        contents,
+                        body: *body,
+                        facets: (*facets).into(),
+                    };
+                    let solid = import.solid();
+                    imports.insert(part.clone(), import);
+                    solid
+                }
+            };
+            let bad = |why| ModelReadError::BadSolid(solid::of_part(part, &why));
+            solids.insert(part.clone(), Arc::new(solid.map_err(bad)?));
+        }
+        Ok(Self {
+            model: own.model(&solids)?,
+            text,
+            imports,
+            meshes,
+        })
+    }
+
+    pub(crate) fn model(&self) -> &ParametricModel {
+        &self.model
+    }
+
+    /// The JSON of the model, whose digest stands for the model and the solids that it starts from
+    pub(crate) fn text(&self) -> &Blob {
+        &self.text
+    }
+
+    pub(crate) fn imports(&self) -> &BTreeMap<Key, ImportedFile> {
+        &self.imports
+    }
+
+    pub(crate) fn meshes(&self) -> impl Iterator<Item = (Digest, &Blob)> {
+        self.meshes.iter().map(|(digest, own)| (*digest, own))
+    }
+
+    fn file(&self, file: SolidFile<'_>) -> Option<Blob> {
+        match file {
+            SolidFile::Mesh(digest) => self.meshes.get(&digest).cloned(),
+            SolidFile::Import(name) => {
+                let mut all = self.imports.values();
+                all.find(|own| own.name == *name)
+                    .map(|own| own.contents.clone())
+            }
+        }
+    }
+
+    /// What nobody can work out again from the model itself: the notes about it, and the answers
+    /// that a change took away
+    pub(crate) fn notes(&self) -> Vec<Loss> {
+        notes_of(&self.model)
+    }
+
+    /// The model with the notes that were kept, and those that are about nothing in it
+    pub(crate) fn with_notes(mut self, notes: Vec<Loss>) -> (Self, Vec<Loss>) {
+        let (model, lost) = noted(self.model, notes);
+        self.model = model;
+        (self, lost)
+    }
+
+    /// What a verdict about some requirements is about, as text. None if one is not in the model
+    pub(crate) fn requirement_texts<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a Key>,
+    ) -> Option<Vec<Vec<u8>>> {
+        let text = |name: &Key| {
+            let mut all = self.model.requirements().map(|own| own.0);
+            let own = RequirementText::of(all.find(|own| own.name == *name)?).ok()?;
+            json::written(&own).ok()
+        };
+        names.into_iter().map(text).collect()
+    }
+}
+
+/// All that a model is made of, without its answers and notes
+fn parts_of(model: &ParametricModel) -> ModelParts {
+    ModelParts {
+        parameters: model.parameters().clone(),
+        parts: model.parts().to_vec(),
+        occurrences: model.occurrences().to_vec(),
+        mates: model.mates().to_vec(),
+        requirements: model.requirements().map(|own| own.0.clone()).collect(),
+        outputs: model.outputs().to_vec(),
+    }
+}
+
+fn notes_of(model: &ParametricModel) -> Vec<Loss> {
+    // a model first tells what its imported solids lack, and tells that anew whenever it is made
+    let fresh = ParametricModel::new(model.name().clone(), parts_of(model));
+    let known = fresh.map_or(0, |own| own.transfers().len());
+    let items = Items::of(model);
+    // a model keeps no note about something that it does not have
+    let notes = model.transfers().into_iter().skip(known);
+    notes.filter_map(|own| items.loss(&own)).collect()
+}
+
+fn noted(mut model: ParametricModel, notes: Vec<Loss>) -> (ParametricModel, Vec<Loss>) {
+    let mut lost = Vec::new();
+    for own in notes {
+        let kept = own.of.id_in(&model).and_then(|of| {
+            let next = model.clone().with_note(own.transfer(of));
+            next.ok()
+        });
+        match kept {
+            Some(next) => model = next,
+            None => lost.push(own),
+        }
+    }
+    (model, lost)
+}
+
+/// A file with a solid, by what the text of a model says about it
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SolidFile<'a> {
+    Mesh(Digest),
+    Import(&'a FileName),
+}
+
+/// The model with only the triangles and the names of faces for each imported solid that has more,
+/// and the parts whose solids lost something
+///
+/// Use it for a solid without a STEP file, such as one that another program made in memory. Each loss
+/// gets a note in the model. It is another model than before, so nobody has looked at its
+/// requirements yet
+pub fn with_portable_solids(
+    model: &ParametricModel,
+) -> Result<(ParametricModel, Vec<Key>), NotPortable> {
+    let mut parts = model.parts().to_vec();
+    let mut lost = Vec::new();
+    for own in &mut parts {
+        let FirstWork::Imported(solid) = &mut own.first.work else {
+            continue;
+        };
+        let part = || NotPortable::Solid {
+            part: own.name.clone(),
+        };
+        let plain = Arc::new(solid::plain(solid).map_err(|_| part())?);
+        if look_of(&plain) != look_of(solid) {
+            *solid = plain;
+            lost.push((own.name.clone(), own.first.name.clone()));
+        }
+    }
+    if lost.is_empty() {
+        return Ok((model.clone(), Vec::new()));
+    }
+    let own = ModelParts {
+        parts,
+        ..parts_of(model)
+    };
+    let back = |why| NotPortable::NotBack(ModelReadError::Model(why).into());
+    let made = ParametricModel::new(model.name().clone(), own).map_err(back)?;
+    let (mut made, _) = noted(made, notes_of(model));
+    for (part, step) in &lost {
+        if let Some(id) = made.feature_id(part, step) {
+            let note = Transfer {
+                what: IntentKind::Geometry,
+                of: ItemId::Feature(id),
+                origin: Origin::Imported,
+                outcome: Outcome::Approximated,
+                why: "only the triangles and the names of its faces are kept".into(),
+            };
+            made = made.with_note(note).map_err(back)?;
+        }
+    }
+    Ok((made, lost.into_iter().map(|own| own.0).collect()))
+}

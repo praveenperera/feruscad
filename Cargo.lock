@@ -700,6 +700,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "feruscad-project"
+version = "0.2.0"
+dependencies = [
+ "feruscad-files",
+ "feruscad-kernel",
+ "feruscad-units",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
 name = "feruscad-release"
 version = "0.2.0"
 dependencies = [

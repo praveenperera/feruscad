@@ -1,0 +1,249 @@
+//! What is saved comes back, and saving it again gives the same bytes
+
+use std::collections::BTreeMap;
+
+use feruscad_files::parametric::{
+    Checker, Formula, IntentKind, ItemId, Origin, Outcome, ParametricModel, Status,
+};
+use feruscad_project::{
+    ArtifactState, Cause, Evidence, ItemName, Loss, MetadataKind, Project, ProjectError,
+    ProjectParts, Reopened, Revocation, Standing, Verdict, open_project_bytes, save_project_bytes,
+};
+
+use crate::bracket::{SOURCE, bench, bracket, file, key, note, sources, whole};
+use crate::zipped::unzipped;
+
+pub(crate) fn reopened(project: &Project) -> Reopened {
+    open_project_bytes(&save_project_bytes(project).unwrap().bytes).unwrap()
+}
+
+/// Everything in a model but its answers, with every bit of every number
+fn look(own: &ParametricModel) -> String {
+    let requirements: Vec<_> = own.requirements().map(|own| own.0).collect();
+    format!(
+        "{:?} {:?} {:?} {:?} {:?} {requirements:?} {:?}",
+        own.name(),
+        own.parameters(),
+        own.parts(),
+        own.occurrences(),
+        own.mates(),
+        own.outputs()
+    )
+}
+
+#[test]
+fn an_assembly_with_mates_and_requirements_comes_back_whole_and_saves_to_the_same_bytes() {
+    let project = whole();
+    let saved = save_project_bytes(&project).unwrap();
+    let Reopened {
+        project: back,
+        report,
+    } = open_project_bytes(&saved.bytes).unwrap();
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.archive, saved.digest);
+    assert_eq!(report.verifications.len(), 4);
+    assert_eq!(report.artifacts.len(), 2);
+
+    assert_eq!(look(back.model()), look(project.model()));
+    assert_eq!(back.sources(), project.sources());
+    assert_eq!(back.sources().files()[&file("main.fcad")].bytes(), SOURCE);
+    assert_eq!(back.metadata(), project.metadata());
+    assert_eq!(back.artifacts(), project.artifacts());
+    assert!(back.verifications().eq(project.verifications()));
+
+    let again = save_project_bytes(&back).unwrap();
+    assert!(again.bytes == saved.bytes, "another archive");
+
+    // the model is a living one and not only a picture of it
+    let built = back.model().rebuild().unwrap();
+    let pin = built.place(&key("left_pin")).unwrap();
+    let foot = pin.point(feruscad_kernel::v3(0.0, 0.0, 0.0));
+    assert!((foot.x - 30.0).abs() < 1e-6, "{foot:?}");
+}
+
+#[test]
+fn the_archive_is_a_plain_zip_whose_list_has_the_digest_of_every_file() {
+    let saved = save_project_bytes(&whole()).unwrap();
+    let files = unzipped(&saved.bytes);
+    let names: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "artifacts/bracket.glb",
+            "artifacts/bracket.step",
+            "ledger.json",
+            "manifest.json",
+            "metadata/filament.txt",
+            "metadata/printer.json",
+            "model.json",
+            "source/lib/pin.fcad",
+            "source/main.fcad",
+            "verifications.json",
+        ]
+    );
+    let list: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+    assert_eq!(list["format"], "feruscad.project");
+    assert_eq!(list["version"], 1);
+    assert_eq!(list["entry"], "main.fcad");
+    let members = list["members"].as_array().unwrap();
+    assert_eq!(members.len(), files.len() - 1);
+    for own in members {
+        let bytes = &files[own["path"].as_str().unwrap()];
+        let digest = feruscad_project::Digest::of(bytes).to_string();
+        assert_eq!(own["sha256"], digest);
+    }
+    let known = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(feruscad_project::Digest::of(b"abc").to_string(), known);
+}
+
+#[test]
+fn verdicts_say_who_gave_them_and_count_until_something_changes() {
+    let back = reopened(&whole()).project;
+    let told: Vec<(String, Checker, bool, bool)> = back
+        .verifications()
+        .map(|(own, standing)| {
+            let name = own.requirements().first().unwrap().to_string();
+            let holds = *own.verdict() == Verdict::Holds;
+            (name, own.by().clone(), holds, standing.is_current())
+        })
+        .collect();
+    let by_bench = Checker::Outside("bench 2.1".into());
+    let measured = |name: &str, holds| (name.to_owned(), Checker::Rebuild, holds, true);
+    assert_eq!(
+        told,
+        [
+            ("holds_the_load".into(), by_bench, true, true),
+            measured("lets_the_pin_in", true),
+            measured("strong_wall", true),
+            // the plate is 10 mm thick, and 5 are allowed
+            measured("thin_enough", false),
+        ]
+    );
+    // the answers belong to the project, and the model that was read has none of its own
+    for (_, status) in back.model().requirements() {
+        assert_eq!(*status, Status::Unchecked);
+    }
+
+    // another wall makes another model, and its file and all verdicts are about the one before
+    let wide = back
+        .model()
+        .with_parameter(&key("thick"), Formula::mm(4.0))
+        .unwrap();
+    let source = [SOURCE, b"thick = 4mm\n"].concat();
+    let edited = back.with_sources(sources(&source));
+    assert!(edited.is_model_behind_source());
+    let behind = edited.clone().with_verdict(bench());
+    assert_eq!(behind.unwrap_err(), ProjectError::ModelBehindSource);
+    let edited = edited.with_model(wide, BTreeMap::new()).unwrap();
+    let Reopened { project, report } = reopened(&edited);
+    assert_eq!(report.invalidated().count(), 4);
+    assert_eq!(
+        report.artifacts[&file("bracket.step")],
+        ArtifactState::Stale
+    );
+    let stale = project.clone().with_verdict(bench());
+    let name = file("bracket.step");
+    assert_eq!(stale.unwrap_err(), ProjectError::StaleArtifact(name));
+
+    // a new look replaces what a rebuild can measure, and leaves the bench with its old answer
+    let checked = reopened(&project.rechecked().unwrap()).project;
+    let told: Vec<(bool, Standing)> = checked
+        .verifications()
+        .map(|(own, standing)| (*own.verdict() == Verdict::Holds, standing))
+        .collect();
+    let old = Standing::Invalidated(vec![Cause::Source, Cause::Model]);
+    let good = (true, Standing::Current);
+    assert_eq!(told, [(true, old), good.clone(), good.clone(), good]);
+}
+
+#[test]
+fn notes_about_losses_come_back_about_the_same_things() {
+    let project = whole();
+    let back = reopened(&project).project;
+    let in_hole = ItemId::Mate(back.model().mate_id(&key("in_hole")).unwrap());
+    let notes = back.model().transfers();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        (notes[0].of, notes[0].outcome),
+        (in_hole, Outcome::Translated)
+    );
+    assert_eq!(notes[0].why, "it was a screw joint");
+
+    let losses = back.artifacts()[&file("bracket.step")].losses();
+    let wall = Loss {
+        what: IntentKind::Equations,
+        of: ItemName::Parameter(key("wall")),
+        origin: Origin::Authored,
+        outcome: Outcome::Unsupported,
+        why: "each size is a number of its own in the file".into(),
+    };
+    assert!(losses.contains(&wall), "{losses:?}");
+    assert_eq!(losses, project.artifacts()[&file("bracket.step")].losses());
+}
+
+#[test]
+fn an_answer_that_a_change_took_away_before_saving_never_counts_again() {
+    let model = bracket()
+        .with_claim(&key("holds_the_load"), "Ada", Ok(()))
+        .and_then(|own| own.with_parameter(&key("bore"), Formula::mm(13.0)))
+        .unwrap();
+    let told = model.transfers();
+    let project = Project::new(ProjectParts {
+        sources: sources(SOURCE),
+        model,
+        imports: BTreeMap::new(),
+        metadata: BTreeMap::new(),
+    })
+    .unwrap();
+    let saved = save_project_bytes(&project).unwrap();
+    let back = open_project_bytes(&saved.bytes).unwrap().project;
+    let (own, standing) = back.verifications().next().unwrap();
+    assert_eq!(*own.by(), Checker::Outside("Ada".into()));
+    let why = Revocation::ModelChanged {
+        change: "bore = 13mm".into(),
+    };
+    assert_eq!(*own.evidence(), Evidence::Revoked(why.clone()));
+    assert_eq!(standing, Standing::Invalidated(vec![Cause::Revoked(why)]));
+    // the model still tells that it had an answer once
+    let mut now = back.model().transfers();
+    assert_eq!(now.len(), 2);
+    // ids are counted anew, and here they come out the same
+    now.sort_by_key(|own| own.of);
+    let mut told = told;
+    told.sort_by_key(|own| own.of);
+    assert_eq!(now, told);
+    assert!(save_project_bytes(&back).unwrap().bytes == saved.bytes);
+}
+
+#[test]
+fn every_note_for_a_check_is_part_of_what_was_checked() {
+    let other = note(MetadataKind::Material, "PLA\n");
+    let project = whole().with_metadata(file("filament.txt"), other).unwrap();
+    let inputs = Standing::Invalidated(vec![Cause::CheckInputs]);
+    assert_eq!(project.verifications().len(), 4);
+    assert!(project.verifications().all(|(_, own)| own == inputs));
+    // the very same note makes it the project that was checked again
+    let same = note(MetadataKind::Material, "PETG, dried\n");
+    let project = project.with_metadata(file("filament.txt"), same).unwrap();
+    assert!(project.verifications().all(|(_, own)| own.is_current()));
+
+    let clash = project.with_metadata(file("Printer.json"), note(MetadataKind::Note, ""));
+    let (a, b) = (file("Printer.json"), file("printer.json"));
+    assert_eq!(clash.unwrap_err(), ProjectError::Clash(a, b));
+}
+
+#[test]
+fn a_file_is_there_whole_and_nothing_beside_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bracket.ferus");
+    let project = whole();
+    for _ in 0..2 {
+        let digest = feruscad_project::save_project(&project, &path).unwrap();
+        let back = feruscad_project::open_project(&path).unwrap();
+        assert_eq!(back.report.archive, digest);
+        assert!(back.report.is_clean());
+    }
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    let gone = feruscad_project::open_project(&folder.path().join("lid.ferus"));
+    assert!(gone.unwrap_err().to_string().contains("lid.ferus"));
+}
