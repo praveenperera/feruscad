@@ -36,12 +36,13 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body {
   width: 100%; height: 100%; overflow: hidden;
+  overscroll-behavior: none; touch-action: none;
   background: var(--bg); color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   font-size: 13px; line-height: 1.35;
   -webkit-font-smoothing: antialiased;
 }
-#app { position: relative; width: 100%; height: 100%; overflow: hidden; --controls: 48px; }
+#app { position: relative; width: 100%; height: 100%; overflow: hidden; touch-action: none; --controls: 48px; }
 #canvas {
   display: block; width: 100%; height: 100%;
   touch-action: none; user-select: none; -webkit-user-select: none;
@@ -113,7 +114,7 @@ button:disabled:hover { background: transparent; }
   padding: 2px 7px; font-size: 11px; text-transform: none; letter-spacing: 0;
   color: var(--accent);
 }
-.legend-list { overflow-y: auto; padding: 4px; }
+.legend-list { overflow-y: auto; padding: 4px; touch-action: pan-y; overscroll-behavior: contain; }
 .part-row {
   display: flex; align-items: center; gap: 8px;
   padding: 6px 8px; border-radius: 7px; cursor: pointer;
@@ -251,7 +252,7 @@ select {
   .hint, .axes-badge { display: none; }
   .controls {
     flex-wrap: nowrap; justify-content: flex-start; gap: 4px 8px; padding: 4px 8px;
-    overflow-x: auto; scrollbar-width: none;
+    overflow-x: auto; scrollbar-width: none; touch-action: pan-x; overscroll-behavior-x: contain;
   }
   .controls .ctrl-group { flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-start; max-width: none; }
   .play input[type="range"] { flex: 0 0 120px; }
@@ -1791,6 +1792,14 @@ select {
     ev.preventDefault();
     touchState = { count: 0, x: 0, y: 0, dist: 0 };
   }, { passive: false });
+
+  // Prevent iOS Safari pinch-zoom gestures from scaling the host page around an embedded viewer
+  function blockGesture(ev) {
+    ev.preventDefault();
+  }
+  document.addEventListener("gesturestart", blockGesture, { passive: false });
+  document.addEventListener("gesturechange", blockGesture, { passive: false });
+  document.addEventListener("gestureend", blockGesture, { passive: false });
 
   // Grid builders
   function buildBedLines(w, d) {

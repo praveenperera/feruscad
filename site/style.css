@@ -40,9 +40,10 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-padding-top: 1.5rem; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 1.5rem; overflow-x: clip; }
 body {
   margin: 0;
+  overflow-x: clip;
   color: var(--ink);
   background: var(--ground);
   font: 400 1.0625rem/1.55 Archivo, system-ui, sans-serif;
@@ -115,9 +116,9 @@ figcaption a:hover { border-color: currentColor; }
 .parts-tabs img { display: block; margin: 0 auto .6rem; width: 100%; height: clamp(5rem, 10.5vw, 9.75rem); object-fit: contain; }
 #demo-about { margin-block: 1.6rem 1rem; color: var(--soft); }
 .bench, .install { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
-.stage { position: relative; background: var(--sheet); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
-.stage iframe { display: block; width: 100%; height: 100%; border: 0; }
-.stage .shield { position: absolute; inset: 0; width: 100%; }
+.stage { position: relative; background: var(--sheet); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; overscroll-behavior: contain; }
+.stage iframe { display: block; width: 1px; min-width: 100%; max-width: 100%; height: 100%; border: 0; overscroll-behavior: none; }
+.stage .shield { position: absolute; inset: 0; width: 100%; touch-action: pan-y; }
 .shield span { position: absolute; left: 50%; bottom: 27%; transform: translateX(-50%); white-space: nowrap; color: var(--ground); background: var(--ink); border-radius: 5px; padding: .6rem .9rem; font-size: .95rem; }
 .bench > * { height: clamp(24rem, 54vh, 32rem); }
 .source { display: flex; flex-direction: column; background: #1b1e22; border-radius: 9px; color: #eef0f3; }
@@ -145,7 +146,8 @@ pre code { font: inherit; }
 .install { margin-block: 2rem; gap: 2rem 5%; }
 .installer { display: flex; flex-direction: column; }
 #install p, .note { color: var(--soft); margin: .7rem 0 1rem; }
-.installer .tabs { border: 0; }
+.installer .tabs { margin-bottom: .65rem; }
+.installer .tabs button { margin-bottom: -1px; }
 .installer > .cmd:only-of-type { margin-top: auto; }
 .cmd { display: flex; background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; }
 .cmd code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding: .9rem 1rem; font-size: .86rem; }
@@ -195,13 +197,18 @@ footer nav { flex-wrap: wrap; font-size: .93rem; }
   .cmd code { font-size: .8rem; padding: .75rem; }
 }
 @media (max-width: 29rem) {
-  .installer .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: .25rem; margin-bottom: .6rem; }
-  .installer .tabs button { padding-block: .6rem; }
-  .installer .tabs button[aria-selected=true] { border: 0; border-radius: 5px; background: var(--ink); color: var(--ground); }
+  .installer .tabs {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain;
+    gap: 0 .9rem;
+  }
+  .installer .tabs::-webkit-scrollbar { display: none; }
+  .installer .tabs button { flex: none; min-height: 44px; padding-block: .65rem; font-size: .88rem; white-space: nowrap; }
 }
 @media (max-width: 23rem) {
   .wrap { width: calc(100% - 1.6rem); }
   .top nav { gap: .7rem; }
   .pitch svg { display: none; }
   .drawing > svg { font-size: 30px; }
+  .installer .tabs { gap: 0 .55rem; }
+  .installer .tabs button { font-size: .8rem; }
 }
