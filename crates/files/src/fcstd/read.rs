@@ -183,6 +183,7 @@ struct Record {
     object: FcstdObject,
     file: Option<String>,
     loaded: bool,
+    placed: bool,
 }
 
 fn required(e: &Element<'_>, key: &str) -> Result<String> {
@@ -196,6 +197,7 @@ fn records(text: &str) -> Result<Vec<Record>> {
     let mut xml = Walk::new(text);
     let mut objects: Vec<Record> = Vec::new();
     let mut ids = HashMap::new();
+    let mut members = Vec::new();
     let mut current = None;
     let mut property = None;
     loop {
@@ -230,7 +232,15 @@ fn records(text: &str) -> Result<Vec<Record>> {
             } else {
                 FcstdCache::NotSolid
             };
+            let placed = matches!(
+                kind.as_str(),
+                "App::Part"
+                    | "PartDesign::Body"
+                    | "Assembly::AssemblyObject"
+                    | "Assembly::Assembly"
+            );
             objects.push(Record {
+                placed,
                 object: FcstdObject {
                     label: name.clone(),
                     name,
@@ -263,7 +273,10 @@ fn records(text: &str) -> Result<Vec<Record>> {
                     record.object.label = label.into_owned();
                 }
             }
-            (Some("Placement"), 6, "PropertyPlacement") => record.object.place = placement(&e)?,
+            (Some("Placement"), 6, "PropertyPlacement") => {
+                record.placed = true;
+                record.object.place = placement(&e)?;
+            }
             (Some("Shape"), 6, "Part") if !record.object.kind.starts_with("Sketcher::") => {
                 record.object.cache = FcstdCache::Unrecomputed;
                 if let Some(file) = e.text("file")?.filter(|s| !s.is_empty())
@@ -274,25 +287,26 @@ fn records(text: &str) -> Result<Vec<Record>> {
             }
             (Some("Group"), 7, "Link") if xml.is_inside(&["LinkList", "Link"]) => {
                 let child = *ids.get(&required(&e, "value")?).ok_or(Document)?;
-                let plain = matches!(
-                    record.object.kind.as_str(),
-                    "App::DocumentObjectGroup" | "App::DocumentObjectGroupPython"
-                );
-                let member = &mut objects[child].object;
-                let owner = if plain {
-                    &mut member.group
-                } else {
-                    &mut member.parent
-                };
-                if owner.replace(id).is_some() {
-                    return Err(Document);
-                }
+                members.push((id, child));
             }
             _ => {}
         }
     }
     if objects.is_empty() {
         return Err(Document);
+    }
+    // Placement can follow Group in the property list
+    for (id, child) in members {
+        let placed = objects[id].placed;
+        let member = &mut objects[child].object;
+        let owner = if placed {
+            &mut member.parent
+        } else {
+            &mut member.group
+        };
+        if owner.replace(id).is_some() {
+            return Err(Document);
+        }
     }
     let mut heights = vec![0; objects.len()];
     for id in 0..objects.len() {
@@ -339,7 +353,7 @@ fn snapshot(bytes: &[u8]) -> Result<FcstdRead> {
     let xml = zip.entry("Document.xml", XML)?.ok_or(Document)?;
     let records = records(std::str::from_utf8(&xml).map_err(|_| Document)?)?;
     let mut objects = Vec::with_capacity(records.len());
-    let mut room = topology::Room::default();
+    let mut total = topology::Room::default();
     for record in &records {
         let mut parent = record.object.parent;
         let mut group = Placement::STILL;
@@ -358,18 +372,25 @@ fn snapshot(bytes: &[u8]) -> Result<FcstdRead> {
                 object.cache = match zip.entry(&file, BYTES)? {
                     None => FcstdCache::Missing(file),
                     Some(data) if data.is_empty() => FcstdCache::Unrecomputed,
-                    Some(data) => match topology::read(&data, object.place, group, &mut room) {
-                        Ok((place, solids)) => {
-                            object.place = place;
-                            if solids.is_empty() {
-                                FcstdCache::NotSolid
-                            } else {
-                                FcstdCache::Solids(solids)
+                    Some(_) if file.to_ascii_lowercase().ends_with(".bin") => {
+                        FcstdCache::Fault(FcstdShapeError::Unsupported)
+                    }
+                    Some(data) => {
+                        let mut room = topology::Room::default();
+                        let result = topology::read(&data, object.place, group, &mut room);
+                        total.include(room)?;
+                        match result {
+                            Ok((place, solids)) => {
+                                object.place = place;
+                                if solids.is_empty() {
+                                    FcstdCache::NotSolid
+                                } else {
+                                    FcstdCache::Solids(solids)
+                                }
                             }
+                            Err(error) => FcstdCache::Fault(error),
                         }
-                        Err(FcstdShapeError::Limit) => return Err(Limit),
-                        Err(error) => FcstdCache::Fault(error),
-                    },
+                    }
                 };
             }
             object.place = Placement::new(object.place.then(group).map()).map_err(|_| Document)?;

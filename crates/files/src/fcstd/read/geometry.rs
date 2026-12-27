@@ -17,6 +17,33 @@ use super::topology::{
 const RECORDS: usize = 100_000;
 const POLES: usize = 16_384;
 
+/// One validated spline direction, shared by curves and surface grids
+struct AxisSize {
+    degree: usize,
+    poles: usize,
+    knots: usize,
+}
+
+impl AxisSize {
+    fn new(degree: usize, poles: usize, knots: usize) -> Result<Self> {
+        if !(1..=25).contains(&degree)
+            || poles <= degree
+            || knots < 2
+            || knots > poles.saturating_add(degree + 1)
+        {
+            return Err(Bad);
+        }
+        if poles > POLES {
+            return Err(Limit);
+        }
+        Ok(Self {
+            degree,
+            poles,
+            knots,
+        })
+    }
+}
+
 pub(super) struct Tokens<'a>(pub(super) SplitAsciiWhitespace<'a>);
 
 impl<'a> Tokens<'a> {
@@ -30,15 +57,15 @@ impl<'a> Tokens<'a> {
         Ok(())
     }
     pub(super) fn count(&mut self) -> Result<usize> {
-        let n = self.word()?.parse().map_err(|_| Bad)?;
-        if n > RECORDS {
-            return Err(Limit);
-        }
-        Ok(n)
+        self.word()?.parse().map_err(|_| Bad)
     }
     pub(super) fn table(&mut self, name: &str) -> Result<std::ops::Range<usize>> {
         self.expect(name)?;
-        Ok(0..self.count()?)
+        let n = self.count()?;
+        if n > RECORDS {
+            return Err(Limit);
+        }
+        Ok(0..n)
     }
     pub(super) fn flag(&mut self) -> Result<bool> {
         match self.word()? {
@@ -50,6 +77,22 @@ impl<'a> Tokens<'a> {
     pub(super) fn real(&mut self) -> Result<f64> {
         let n: f64 = self.word()?.parse().map_err(|_| Bad)?;
         if n.abs() <= 1e12 { Ok(n) } else { Err(Bad) }
+    }
+    /// Datum edges may have the OCCT infinite parameter sentinel
+    pub(super) fn interval(&mut self) -> Result<[f64; 2]> {
+        let mut bounds = [0.; 2];
+        for bound in &mut bounds {
+            let n: f64 = self.word()?.parse().map_err(|_| Bad)?;
+            if n.abs() > 1e12 && n.abs() != 2e100 {
+                return Err(Bad);
+            }
+            *bound = n;
+        }
+        if bounds[0] < bounds[1] {
+            Ok(bounds)
+        } else {
+            Err(Bad)
+        }
     }
     pub(super) fn point(&mut self) -> Result<V3> {
         let p = v3(self.real()?, self.real()?, self.real()?);
@@ -80,16 +123,13 @@ impl<'a> Tokens<'a> {
         Placement::new(direct).map_err(|_| Bad)?;
         Ok((frame, indirect))
     }
-    fn knots(&mut self, n: usize, poles: usize, degree: usize) -> Result<Vec<f64>> {
-        let size = poles + degree + 1;
-        if !(1..=25).contains(&degree) || n > size {
-            return Err(Bad);
-        }
+    fn knots(&mut self, axis: &AxisSize) -> Result<Vec<f64>> {
+        let size = axis.poles + axis.degree + 1;
         let mut row = Vec::new();
-        for _ in 0..n {
+        for _ in 0..axis.knots {
             let knot = self.real()?;
             let copies = self.count()?;
-            if copies == 0 || copies > degree + 1 || copies + row.len() > size {
+            if copies == 0 || copies > axis.degree + 1 || copies + row.len() > size {
                 return Err(Bad);
             }
             row.extend(std::iter::repeat_n(knot, copies));
@@ -104,27 +144,25 @@ impl<'a> Tokens<'a> {
         if self.flag()? {
             return Err(Unsupported);
         }
-        let degree = self.count()?;
-        let n = self.count()?;
-        let k = self.count()?;
-        if n > POLES {
-            return Err(Limit);
-        }
+        let axis = AxisSize::new(self.count()?, self.count()?, self.count()?)?;
         let mut poles = Vec::new();
         let mut weights = Vec::new();
-        for _ in 0..n {
+        for _ in 0..axis.poles {
             let x = self.real()?;
             let y = self.real()?;
             let z = if dimension == 3 { self.real()? } else { 0. };
             poles.push(v3(x, y, z));
             weights.push(if rational { self.real()? } else { 1. });
         }
-        let knots = self.knots(k, n, degree)?;
+        let knots = self.knots(&axis)?;
         if dimension == 2 {
             return Ok(None);
         }
-        let spline = EdgeSpline::weighted(degree, poles, &knots, &weights).map_err(|_| Bad)?;
-        Ok(Some(Curve::Spline(spline, [knots[degree], knots[n]])))
+        let spline = EdgeSpline::weighted(axis.degree, poles, &knots, &weights).map_err(|_| Bad)?;
+        Ok(Some(Curve::Spline(
+            spline,
+            [knots[axis.degree], knots[axis.poles]],
+        )))
     }
     fn sheet(&mut self) -> Result<Sheet> {
         let rational = self.flag()? | self.flag()?;
@@ -134,7 +172,9 @@ impl<'a> Tokens<'a> {
         let degrees = [self.count()?, self.count()?];
         let (m, n) = (self.count()?, self.count()?);
         let (a, b) = (self.count()?, self.count()?);
-        if m < 2 || n < 2 || m > POLES / n {
+        let u = AxisSize::new(degrees[0], m, a)?;
+        let v = AxisSize::new(degrees[1], n, b)?;
+        if m > POLES / n {
             return Err(Limit);
         }
         let mut rows = Vec::new();
@@ -147,8 +187,8 @@ impl<'a> Tokens<'a> {
             }
             rows.push(row);
         }
-        let u = self.knots(a, m, degrees[0])?;
-        let v = self.knots(b, n, degrees[1])?;
+        let u = self.knots(&u)?;
+        let v = self.knots(&v)?;
         let spline = SurfaceSpline::weighted(degrees, &rows, &u, &v, &weights).map_err(|_| Bad)?;
         Ok(Sheet::Spline(spline))
     }
@@ -291,6 +331,9 @@ impl Curve {
         ends: [V3; 2],
         room: &mut Room,
     ) -> Result<EdgeCurve> {
+        if range.iter().any(|n| n.abs() > 1e12) {
+            return Err(Bad);
+        }
         let m = at.map();
         let (curve, points) = match self {
             &Self::Line(p, d) => {

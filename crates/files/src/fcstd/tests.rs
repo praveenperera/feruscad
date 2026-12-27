@@ -336,6 +336,17 @@ fn document(solid: &Arc<Solid>, history: &History, place: Placement) -> FcstdFil
     .unwrap()
 }
 
+fn shape_text(bytes: &[u8]) -> String {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("Shape.Shape.brp")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
 fn cached(doc: &FcstdRead) -> &[Solid] {
     doc.objects
         .iter()
@@ -363,13 +374,7 @@ fn fixed_round_faces_keep_their_seams_and_placement() {
         (report.form(), report.curved_faces, report.planar_faces),
         (FcstdForm::Fixed, 1, 2)
     );
-    let mut archive = ZipArchive::new(Cursor::new(&file.bytes)).unwrap();
-    let mut text = String::new();
-    archive
-        .by_name("Shape.Shape.brp")
-        .unwrap()
-        .read_to_string(&mut text)
-        .unwrap();
+    let text = shape_text(&file.bytes);
     assert!(text.contains("CN ") && text.contains("Curve2ds 4\n"));
     assert!(text.split_ascii_whitespace().all(|w| w.len() <= 30));
     let doc = read_fcstd(&file.bytes).unwrap();
@@ -488,8 +493,8 @@ fn missing_cache_unsafe_archive_and_bad_records_are_distinct() {
     ));
     let bomb = b"CASCADE Topology V1, (c) Matra-Datavision\nLocations 0 Curve2ds 0 Curves 100001";
     assert!(matches!(
-        read_fcstd(&zip("A.brp", bomb)),
-        Err(FcstdReadError::Limit)
+        read_fcstd(&zip("A.brp", bomb)).unwrap().objects[0].cache,
+        FcstdCache::Fault(FcstdShapeError::Limit)
     ));
     let bad=b"CASCADE Topology V3, (c) Open Cascade\nLocations 0 Curve2ds 0 Curves 0 Polygon3D 0 PolygonOnTriangulations 0 Surfaces 0 Triangulations 0 TShapes 1 Co 1100000 +1 0 * +1 0";
     assert!(matches!(
@@ -565,15 +570,17 @@ fn bad_and_non_solid_caches_leave_other_objects_in_place() {
 }
 
 #[test]
-fn repeated_wire_samples_exceed_the_document_limit() {
+fn repeated_wire_samples_and_work_are_bounded_per_object() {
     let xml = br#"<Document><Objects><Object type="Part::Feature" name="A"/></Objects>
     <ObjectData><Object name="A"><Properties><Property name="Shape"><Part file="A.brp"/></Property>
     </Properties></Object></ObjectData></Document>"#;
     // a single large circle has over a thousand samples per use
-    let edges = "+5 0 -5 0 ".repeat(500);
-    let wires = "+4 0 ".repeat(200);
-    let shape = format!(
-        "CASCADE Topology V3, (c) Open Cascade
+    // the smaller input fits the sample cap but exceeds the work cap
+    for (uses, repeats) in [(500, 200), (4, 1)] {
+        let edges = "+5 0 -5 0 ".repeat(uses);
+        let wires = "+4 0 ".repeat(repeats);
+        let shape = format!(
+            "CASCADE Topology V3, (c) Open Cascade
     Locations 0 Curve2ds 0 Curves 1 2 0 0 0 0 0 1 1 0 0 0 1 0 5000
     Polygon3D 0 PolygonOnTriangulations 0 Surfaces 1 1 0 0 0 0 0 1 1 0 0 0 1 0
     Triangulations 0 TShapes 6
@@ -583,13 +590,18 @@ fn repeated_wire_samples_exceed_the_document_limit() {
     Fa 0 1e-7 1 0 1100000 {wires} *
     Sh 0101100 +3 0 *
     So 0101100 +2 0 * +1 0"
-    );
-    let zip = zipped([
-        ("Document.xml", xml.as_slice()),
-        ("A.brp", shape.as_bytes()),
-    ])
-    .unwrap();
-    assert!(matches!(read_fcstd(&zip), Err(FcstdReadError::Limit)));
+        );
+        let zip = zipped([
+            ("Document.xml", xml.as_slice()),
+            ("A.brp", shape.as_bytes()),
+        ])
+        .unwrap();
+        let doc = read_fcstd(&zip).unwrap();
+        assert!(matches!(
+            doc.objects[0].cache,
+            FcstdCache::Fault(FcstdShapeError::Limit)
+        ));
+    }
 }
 
 #[test]
@@ -655,11 +667,171 @@ fn a_bore_between_curved_rims_has_two_smooth_faces() {
         let file = document(&solid, &history, Placement::STILL);
         let report = &file.bodies[0];
         assert_eq!((report.curved_faces, report.planar_faces), (2, planes));
+        // one straight seam on the bore, one on each periodic outer direction
+        assert_eq!(
+            shape_text(&file.bytes).matches("CN ").count(),
+            if planes == 0 { 3 } else { 2 }
+        );
         let doc = read_fcstd(&file.bytes).unwrap();
         let [shape] = cached(&doc) else {
             panic!("one drilled part")
         };
         assert_eq!(shape.face_count(), planes + 2);
         assert!((shape.volume() / solid.volume() - 1.).abs() < 0.003);
+    }
+}
+
+#[test]
+fn assembly_joints_and_fem_members_have_separate_group_and_placement_links() {
+    for (container, group) in [
+        ("Assembly::AssemblyObject", "Assembly::JointGroup"),
+        ("App::Part", "Fem::FemAnalysis"),
+    ] {
+        let xml = format!(
+            r#"<Document><Objects>
+        <Object name="Frame" type="{container}"/>
+        <Object name="Group" type="{group}"/>
+        <Object name="Member" type="Part::Feature"/>
+        </Objects><ObjectData>
+        <Object name="Group"><Properties>
+        <Property name="Group"><LinkList><Link value="Member"/></LinkList></Property>
+        </Properties></Object>
+        <Object name="Frame"><Properties>
+        <Property name="Group"><LinkList><Link value="Group"/><Link value="Member"/></LinkList></Property>
+        <Property name="Placement"><PropertyPlacement Px="7" Py="0" Pz="0" Q0="0" Q1="0" Q2="0" Q3="1"/></Property>
+        </Properties></Object></ObjectData></Document>"#
+        );
+        let file = zipped([("Document.xml", xml.as_bytes())]).unwrap();
+        let doc = read_fcstd(&file).unwrap();
+        let member = &doc.objects[2];
+        assert_eq!((member.parent, member.group), (Some(0), Some(1)));
+        assert_eq!(member.place.map().origin, v3(7., 0., 0.));
+    }
+}
+
+#[test]
+fn faulty_shapes_and_infinite_datum_lines_do_not_hide_a_good_box() {
+    let mut zip = ZipArchive::new(Cursor::new(include_bytes!("samples/shift3.FCStd"))).unwrap();
+    let mut shape = Vec::new();
+    zip.by_name("PartShape.brp")
+        .unwrap()
+        .read_to_end(&mut shape)
+        .unwrap();
+    let header = "CASCADE Topology V3, (c) Open Cascade\nLocations 0 Curve2ds 0";
+    let surface =
+        format!("{header} Curves 0 Polygon3D 0 PolygonOnTriangulations 0 Surfaces 1 9 0 0 0 0");
+    let line=format!("{header} Curves 1 1 0 0 0 1 0 0 Polygon3D 0 PolygonOnTriangulations 0 Surfaces 0 Triangulations 0
+        TShapes 1 Ed 1e-7 1 1 0 1 1 0 -2e100 2e100 0 1101000 * +1 0");
+    let one_row = format!("{surface} 1 1 1 2 2 2");
+    let degree = format!("{surface} 200000 1 2 2 2 2");
+    let excess = format!("{header} Curves 100001");
+    let entries = [
+        ("box.brp", shape.as_slice()),
+        ("axis.brp", line.as_bytes()),
+        ("shape.bin", b"\xff\0"),
+        ("row.brp", one_row.as_bytes()),
+        ("degree.brp", degree.as_bytes()),
+        ("limit.brp", excess.as_bytes()),
+    ];
+    let objects = entries
+        .iter()
+        .map(|(name, _)| format!(r#"<Object name="{name}" type="Part::Feature"/>"#))
+        .collect::<String>();
+    let data=entries.iter().map(|(name,_)|format!(r#"<Object name="{name}"><Properties><Property name="Shape"><Part file="{name}"/></Property></Properties></Object>"#)).collect::<String>();
+    let xml =
+        format!("<Document><Objects>{objects}</Objects><ObjectData>{data}</ObjectData></Document>");
+    let bytes = zipped(
+        entries
+            .into_iter()
+            .chain([("Document.xml", xml.as_bytes())]),
+    )
+    .unwrap();
+    let doc = read_fcstd(&bytes).unwrap();
+    assert!((cached(&doc)[0].volume() - 24.).abs() < 1e-8);
+    assert!(matches!(doc.objects[1].cache, FcstdCache::NotSolid));
+    assert!(matches!(
+        doc.objects[2].cache,
+        FcstdCache::Fault(FcstdShapeError::Unsupported)
+    ));
+    for i in [3, 4] {
+        assert!(matches!(
+            doc.objects[i].cache,
+            FcstdCache::Fault(FcstdShapeError::Bad)
+        ));
+    }
+    assert!(matches!(
+        doc.objects[5].cache,
+        FcstdCache::Fault(FcstdShapeError::Limit)
+    ));
+}
+
+#[test]
+fn location_and_inverse_keep_shared_vertices_in_a_rotated_fusion() {
+    // OCP 7.9.3.1 fused a 10 by 8 by 6 box with a rotated instance
+    let doc = read_fcstd(include_bytes!("samples/fused3.FCStd")).unwrap();
+    let [solid] = cached(&doc) else {
+        panic!("one fused solid")
+    };
+    assert_eq!(solid.face_count(), 34);
+    assert!((solid.volume() - 489.6921747618933).abs() < 1e-7);
+}
+
+#[test]
+fn a_document_can_hold_twenty_saved_features_with_a_hundred_holes_each() {
+    let doc = read_fcstd(include_bytes!("samples/holes3.FCStd")).unwrap();
+    assert_eq!(doc.objects.len(), 20);
+    for object in doc.objects {
+        let FcstdCache::Solids(solids) = object.cache else {
+            panic!("missing holes")
+        };
+        assert_eq!(solids.len(), 1);
+        assert_eq!(solids[0].face_count(), 106);
+        assert!((solids[0].volume() - 3857.522203923073).abs() < 5.);
+    }
+}
+
+#[test]
+fn coaxial_openings_keep_the_meridian_of_the_sphere() {
+    use feruscad_kernel::{cylinder, sphere};
+    let tool = cylinder(2., 40., Default::default())
+        .unwrap()
+        .moved(Affine::shift(v3(0., 0., -20.)))
+        .unwrap();
+    let part = sphere(8., Default::default()).unwrap().cut(&tool).unwrap();
+    for angle in [0., 90.] {
+        let solid = Arc::new(part.moved(Affine::turn_y(angle)).unwrap());
+        let history = History::fixed(Arc::clone(&solid), FixedReason::Step("mesh"));
+        let file = document(&solid, &history, Placement::STILL);
+        assert_eq!(file.bodies[0].curved_faces, 2);
+        assert_eq!(file.bodies[0].planar_faces, 0);
+    }
+}
+
+#[test]
+fn thread_arcs_and_their_traces_start_in_the_positive_period() {
+    use feruscad_kernel::{ThreadSize, threaded_rod};
+    let size = ThreadSize {
+        diameter: 8.,
+        pitch: 1.25,
+        length: 3.75,
+        clearance: 0.,
+    };
+    let solid = Arc::new(threaded_rod(size, &Default::default()).unwrap());
+    let history = History::fixed(Arc::clone(&solid), FixedReason::Step("mesh"));
+    let file = document(&solid, &history, Placement::STILL);
+    let text = shape_text(&file.bytes);
+    let edges: Vec<_> = text.split("\nEd\n").skip(1).collect();
+    assert_eq!(edges.len(), 94);
+    for edge in edges {
+        for row in edge.lines().skip(1).take_while(|line| *line != "0") {
+            let start: f64 = row
+                .split_ascii_whitespace()
+                .rev()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(start >= 0., "{row}");
+        }
     }
 }

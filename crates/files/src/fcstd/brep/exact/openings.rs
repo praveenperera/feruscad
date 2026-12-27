@@ -1,8 +1,11 @@
 //! Outer boundaries for closed surfaces and drilled passages
 
 use super::trace::Outline;
-use super::{Chart, Edge, Plan, frame, line, point};
-use feruscad_kernel::{EdgeUse, FaceNumber, Surface, TrimmedBody, TrimmedSurface, v2};
+use super::{Chart, Edge, Plan, line, point};
+use feruscad_kernel::{
+    CornerNumber, EdgeCurve, EdgeNumber, EdgeSpline, EdgeUse, FaceNumber, Surface, Table,
+    TrimmedBody, TrimmedEdge, TrimmedFace, TrimmedSurface, V3, v2,
+};
 use std::f64::consts::TAU;
 
 impl Plan {
@@ -50,8 +53,7 @@ impl Plan {
         Some(())
     }
 
-    /// Join two winding curves by a seam. Where the curve origins have
-    /// different longitudes the seam turns along a circle between the rims
+    /// A straight seam limits the parameter domain to exactly one turn
     fn passage(
         &mut self,
         face: FaceNumber,
@@ -75,55 +77,115 @@ impl Plan {
         let end = b.last;
         let from = self.edges[bottom.edge].ends[0];
         let to = self.edges[top.edge].ends[0];
-        let mut stops = vec![(start, from)];
         if (end.x - start.x).abs() * radius > 1e-7 {
-            let mid = (a.high.y + b.low.y) * 0.5;
-            for u in [start.x, end.x] {
-                let p = v2(u, mid);
-                stops.push((p, self.corners.push(c.at(p))));
+            return None;
+        }
+        let direction = v2(0., 1.);
+        let seam = self.edges.push(Edge {
+            ends: [from, to],
+            curve: Some(format!("1 {} {}", point(c.at(start)), point(c.z))),
+            range: [0., end.y - start.y],
+            traces: vec![(
+                face,
+                line(start + turn, direction),
+                Some(line(start, direction)),
+            )],
+        });
+        let up = EdgeUse {
+            edge: seam,
+            forward: true,
+        };
+        Some(vec![bottom, up, top, up.turned()])
+    }
+}
+
+/// Align the closed spline rims of a bore before either adjacent face is written
+pub(super) fn align(
+    edges: &mut Table<EdgeNumber, TrimmedEdge>,
+    corners: &mut Table<CornerNumber, V3>,
+    faces: &Table<FaceNumber, TrimmedFace>,
+    charts: &Table<FaceNumber, Chart<'_>>,
+    degree: &Table<CornerNumber, usize>,
+) -> Option<()> {
+    for (i, face) in faces.numbered() {
+        let TrimmedSurface::Plain(Surface::Cylinder { .. }) = face.surface else {
+            continue;
+        };
+        let [a, b] = face.outlines.as_slice() else {
+            continue;
+        };
+        let ([a], [b]) = (a.as_slice(), b.as_slice()) else {
+            continue;
+        };
+        let chart = &charts[i];
+        for side in [a, b] {
+            let edge = &mut edges[side.edge];
+            if edge.from != edge.to || degree[edge.from] != 2 {
+                continue;
+            }
+            let EdgeCurve::Spline(s) = &mut edge.curve else {
+                continue;
+            };
+            *s = on_meridian(s, chart)?;
+            corners[edge.from] = s.evaluate(0.);
+        }
+    }
+    Some(())
+}
+
+// the recovered intersection consists of C1 cubic spans. Split the one
+// crossing the positive meridian and cycle the spans without refitting
+fn on_meridian(s: &EdgeSpline, c: &Chart) -> Option<EdgeSpline> {
+    if s.degree() != 3 || s.is_rational() {
+        return None;
+    }
+    let mut times = Vec::new();
+    for run in s.knot_row().chunk_by(|a, b| a == b) {
+        if run[0] > 0. && run[0] < 1. && run.len() > 2 {
+            return None;
+        }
+        times.push(run[0]);
+    }
+    let side = |t| (s.evaluate(t) - c.origin).dot(c.y);
+    let mut cut = None;
+    for pair in times.windows(2) {
+        let (mut lo, mut hi) = (pair[0], pair[1]);
+        let left = side(lo);
+        if left * side(hi) > 0. {
+            continue;
+        }
+        for _ in 0..48 {
+            let mid = (lo + hi) * 0.5;
+            if left * side(mid) > 0. {
+                lo = mid;
+            } else {
+                hi = mid;
             }
         }
-        stops.push((end, to));
-        let mut wire = vec![bottom];
-        for pair in stops.windows(2) {
-            let (p, from) = pair[0];
-            let (q, to) = pair[1];
-            let (curve, range, origin, direction) = if q.y == p.y {
-                let sign = (q.x - p.x).signum();
-                let axes = frame(c.origin + c.z * p.y, c.x, c.y * sign);
-                (
-                    format!("2 {axes} {radius:?}"),
-                    [sign * p.x, sign * q.x],
-                    v2(0., p.y),
-                    v2(sign, 0.),
-                )
-            } else {
-                (
-                    format!("1 {} {}", point(c.at(p)), point(c.z)),
-                    [0., q.y - p.y],
-                    p,
-                    v2(0., 1.),
-                )
-            };
-            let edge = self.edges.push(Edge {
-                ends: [from, to],
-                curve: Some(curve),
-                range,
-                traces: vec![(
-                    face,
-                    line(origin + turn, direction),
-                    Some(line(origin, direction)),
-                )],
-            });
-            wire.push(EdgeUse {
-                edge,
-                forward: true,
-            });
+        if (s.evaluate(lo) - c.origin).dot(c.x) > 0. {
+            cut = Some(lo);
+            break;
         }
-        wire.push(top);
-        for i in (1..wire.len() - 1).rev() {
-            wire.push(wire[i].turned());
-        }
-        Some(wire)
     }
+    let cut = cut?;
+    if times.iter().all(|&t| (t - cut).abs() > 1e-9) {
+        times.insert(times.partition_point(|&t| t < cut), cut);
+    }
+    let start = times.iter().position(|t| (t - cut).abs() <= 1e-9)?;
+    let spans = times.len() - 1;
+    let mut poles = vec![s.evaluate(times[start])];
+    let mut knots = vec![0.; 4];
+    for n in 0..spans {
+        let j = (n + start) % spans;
+        let (a, b) = (times[j], times[j + 1]);
+        let dt = (b - a) / 3.;
+        poles.extend([
+            s.evaluate(a) + s.tangent(a) * dt,
+            s.evaluate(b) - s.tangent(b) * dt,
+            s.evaluate(b),
+        ]);
+        knots.extend([((n + 1) as f64) / (spans as f64); 3]);
+    }
+    knots.push(1.);
+    EdgeSpline::new(3, poles, &knots).ok()
 }

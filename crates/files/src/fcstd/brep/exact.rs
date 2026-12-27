@@ -63,7 +63,9 @@ impl Edge {
                         (p - center).dot(x) / x.dot(x),
                     )
                 };
-                let start = angle(a);
+                // OCCT normalizes negative conic parameters when cutting.
+                // write the space curve and its traces in that same period
+                let start = angle(a).rem_euclid(TAU);
                 let span = if e.from == e.to {
                     TAU
                 } else {
@@ -169,13 +171,25 @@ impl Plan {
             degree[e.from] += 1;
             degree[e.to] += 1;
         }
-        let charts: Table<FaceNumber, _> = body
+        let mut charts: Table<FaceNumber, _> = body
             .faces
             .iter()
             .map(|face| Chart::new(face, body))
             .collect::<Option<_>>()?;
         for (i, face) in body.faces.numbered() {
             if let Some(rims) = charts[i].rims(face, body) {
+                // a shared sphere seam already fixes the meridian on the bore
+                for u in &rims {
+                    let e = &body.edges[u.edge];
+                    if degree[e.from] > 2
+                        && let EdgeCurve::Ellipse { center, .. } = e.curve
+                    {
+                        let chart = &mut charts[i];
+                        chart.x = (body.corners[e.from] - center).unit();
+                        chart.y = chart.z.cross(chart.x).unit();
+                        break;
+                    }
+                }
                 for u in rims {
                     let e = &body.edges[u.edge];
                     if let EdgeCurve::Ellipse { center, x, .. } = e.curve
@@ -186,6 +200,13 @@ impl Plan {
                 }
             }
         }
+        openings::align(
+            &mut body.edges,
+            &mut body.corners,
+            &body.faces,
+            &charts,
+            &degree,
+        )?;
         let mut plan = Self {
             edges: body
                 .edges

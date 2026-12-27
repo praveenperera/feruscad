@@ -46,7 +46,7 @@ which FreeCAD shows under `Placement`. This needs a pad that runs along x, y or 
 FreeCAD has no feature for every step, such as a loft, a twisted extrusion, a thread, a texture or a shell. The result of such a step is in the document as a
 closed solid. Later features can work on it. A fixed shape can have planes, cylinders, cones, spheres, tori and B-spline surfaces.
 The writer keeps flat facets where it cannot recover the surface and its shared edges. It can add seams around a drilled
-passage. When it cannot close the outer boundary safely, for example on a ball with a square socket, the whole solid
+passage. A straight seam joins the two rims at one longitude. When it cannot close the outer boundary safely, for example on a ball with a square socket, the whole solid
 keeps its flat facets. A smooth face has no editable size.
 The answer names each fixed shape and gives the reason.
 
@@ -104,7 +104,8 @@ For each fixed shape, `feruscad_files::FcstdBodyReport` counts the curved and sp
 
 Use `feruscad_files::read_fcstd(&bytes)` to read a saved document without starting FreeCAD. The result lists objects in file order.
 Each object has its internal name, label, FreeCAD type and placement. The `parent` index identifies its enclosing part or body.
-The `group` index identifies a plain document group, which adds no placement. A nonidentity location at the root of the
+The `group` index identifies a group without a placement. An assembly joint or a part in a finite element analysis can
+belong to both a group and a placed container. A nonidentity location at the root of the
 saved shape takes precedence over the object's local placement. The solids are already in document coordinates.
 
 | `FcstdCache` | Meaning |
@@ -112,8 +113,8 @@ saved shape takes precedence over the object's local placement. The solids are a
 | `Solids` | Fixed geometry from the saved shape |
 | `Unrecomputed` | A body or feature has no saved result or an empty shape file. Recompute and save it in FreeCAD |
 | `Missing` | The archive lacks the named shape file |
-| `Fault` | The object has an invalid or unsupported shape. Other objects can still load |
-| `NotSolid` | A group, sketch, datum or other object outside the solid import |
+| `Fault` | The cache is malformed, has an unsupported format such as binary `.bin`, or exceeds a shape limit. Other objects can still load |
+| `NotSolid` | A group, sketch, datum such as an infinite line, or other object without a solid |
 
 A body and its features can contain the same material. Select the result you need before measuring it. A saved shape can be out of date.
 The reader does not recompute it or import linked instances (`App::Link`). It never runs Python, macros or expressions. Feature history, sketches, constraints, equations,
@@ -125,12 +126,21 @@ left-handed local geometry axes. It uses the space curves to trim faces. Unsuppo
 hyperbolas, Bézier and offset geometry, periodic splines, general surfaces of revolution or extrusion, rectangular
 trimmed surfaces, polygon tables and stored triangulations. Curved faces are meshed at the kernel's standard tolerance, so measured volumes can differ from analytic volumes.
 
-Limits include 4,096 ZIP entries, 64 MiB each for the archive and total extracted data, 8 MiB for `Document.xml`,
-8,192 objects, 64 levels of groups or compounds, 1,024 solids per shape, 100,000 records per geometry or topology table, 16,384 controls per spline
-and 500,000 output triangles. Expanded references, controls and edge samples share a separate limit of 500,000.
-Samples count for each use of an edge. Archive errors, invalid document structure and exceeded limits stop the entire read.
-Native builds check a 30-second deadline during conversion. On wasm32 there is no wall-clock timer. The byte, record,
-use and triangle limits still apply.
+The archive and the total extracted data each have a 64 MiB limit. A document can have 4,096 ZIP entries,
+8 MiB of XML, 8,192 objects and 64 levels of containment. Each cache can have 1,024 solids, 64 levels of compounds,
+64 terms per location, 100,000 records per geometry or topology table and 16,384 controls per spline.
+
+| Limit | Per cache | Per document |
+|---|---:|---:|
+| Expanded references, controls and samples | 500,000 | 4,000,000 |
+| Output triangles | 500,000 | 2,000,000 |
+| Estimated work units | 32,000,000 | 128,000,000 |
+
+Samples count on each use of an edge. For each wire, the reader multiplies its sample count by the sum of that
+count, the number of wires on the face and the number of surface controls (one for an analytic face).
+It checks the total before surface queries and meshing. This estimate limits work on all targets, including wasm32.
+Native builds also check a 30-second deadline. WebAssembly has no wall-clock timer. Archive errors, invalid document
+structure and exceeded document limits stop the read.
 
 ## Checked with FreeCAD itself
 

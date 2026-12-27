@@ -8,6 +8,7 @@ use feruscad_kernel::{
     TrimmedBody, TrimmedEdge, TrimmedError, TrimmedFace, TrimmedSurface, V3, check_budget, v3,
 };
 use std::collections::HashMap;
+use std::rc::Rc;
 use thiserror::Error;
 
 /// Why an individual cached shape could not be converted
@@ -34,38 +35,98 @@ pub(super) type Result<T> = std::result::Result<T, Fault>;
 pub(super) struct Room {
     used: usize,
     triangles: usize,
+    work: u64,
 }
 impl Room {
-    pub(super) fn take(&mut self, n: usize) -> Result<()> {
-        self.used += n;
-        if self.used > 500_000 {
+    // estimate work before entering the kernel, including on targets without clocks
+    fn charge(&mut self, count: usize, cost: usize) -> Result<()> {
+        let steps = count as u64 * cost as u64;
+        if steps > 32_000_000 - self.work {
             return Err(Limit);
         }
+        self.work += steps;
+        Ok(())
+    }
+
+    pub(super) fn include(
+        &mut self,
+        object: Self,
+    ) -> std::result::Result<(), super::FcstdReadError> {
+        self.used += object.used;
+        self.triangles += object.triangles;
+        self.work += object.work;
+        if self.used > 4_000_000 || self.triangles > 2_000_000 || self.work > 128_000_000 {
+            return Err(super::FcstdReadError::Limit);
+        }
+        Ok(())
+    }
+
+    pub(super) fn take(&mut self, n: usize) -> Result<()> {
+        if n > 500_000 - self.used {
+            return Err(Limit);
+        }
+        self.used += n;
         Ok(())
     }
 }
 
-#[derive(Clone, Copy)]
+// a TopLoc_Location is a product of signed powers of elementary datums.
+// use the reduced product for identity, never a rounded affine matrix
+type Chain = Rc<[(usize, i32)]>;
+type Key = (usize, Chain);
+
+fn append(chain: &mut Vec<(usize, i32)>, id: usize, mut power: i32) -> Result<()> {
+    if let Some(&(last, n)) = chain.last()
+        && last == id
+    {
+        chain.pop();
+        power = power.checked_add(n).ok_or(Bad)?;
+    }
+    if power != 0 {
+        if chain.len() >= DEPTH {
+            return Err(Limit);
+        }
+        chain.push((id, power));
+    }
+    Ok(())
+}
+
+struct Location {
+    place: Placement,
+    chain: Chain,
+}
+
 struct Link {
     id: usize,
     reversed: bool,
     place: Placement,
+    chain: Chain,
 }
 
 impl Link {
-    fn within(self, parent: Self) -> Self {
-        Self {
+    fn within(&self, parent: &Self) -> Result<Self> {
+        let chain = if self.chain.is_empty() {
+            Rc::clone(&parent.chain)
+        } else if parent.chain.is_empty() {
+            Rc::clone(&self.chain)
+        } else {
+            let mut chain = self.chain.to_vec();
+            for &(id, power) in parent.chain.iter() {
+                append(&mut chain, id, power)?;
+            }
+            chain.into()
+        };
+        Ok(Self {
             id: self.id,
             reversed: self.reversed ^ parent.reversed,
             place: self.place.then(parent.place),
-        }
+            chain,
+        })
     }
-    fn key(self) -> Key {
-        (self.id, self.place.numbers().map(|n| (n + 0.).to_bits()))
+    fn key(&self) -> Key {
+        (self.id, Rc::clone(&self.chain))
     }
 }
-
-type Key = (usize, [u64; 12]);
 
 struct Shape {
     kind: Kind,
@@ -92,17 +153,22 @@ enum Kind {
 
 struct Tables {
     geometry: Geometry,
-    locations: Vec<Placement>,
+    locations: Vec<Location>,
     shapes: Vec<Shape>,
     version_two: bool,
 }
 
 impl Tokens<'_> {
-    fn locations(&mut self) -> Result<Vec<Placement>> {
-        let mut entries = vec![Placement::STILL];
+    fn locations(&mut self) -> Result<Vec<Location>> {
+        let mut entries = vec![Location {
+            place: Placement::STILL,
+            chain: Rc::default(),
+        }];
         for _ in self.table("Locations")? {
+            let mut chain = Vec::new();
             let m = match self.word()? {
                 "1" => {
+                    chain.push((entries.len(), 1));
                     let a = self.point()?;
                     let x = self.real()?;
                     let b = self.point()?;
@@ -119,13 +185,23 @@ impl Tokens<'_> {
                 }
                 "2" => {
                     let mut product = Placement::STILL;
+                    let mut terms = 0;
                     loop {
                         let id = self.count()?;
                         if id == 0 {
                             break;
                         }
-                        let p = *entries.get(id).ok_or(Bad)?;
+                        terms += 1;
+                        if terms > DEPTH {
+                            return Err(Limit);
+                        }
+                        let entry = entries.get(id).ok_or(Bad)?;
+                        let p = entry.place;
                         let power: i32 = self.word()?.parse().map_err(|_| Bad)?;
+                        let &[(datum, 1)] = entry.chain.as_ref() else {
+                            return Err(Unsupported);
+                        };
+                        append(&mut chain, datum, power)?;
                         let mut n = power.unsigned_abs();
                         let mut factor = if power < 0 { p.inverse() } else { p };
                         while n > 0 {
@@ -136,17 +212,24 @@ impl Tokens<'_> {
                             n >>= 1;
                         }
                     }
-                    Placement::new(product.map()).map_err(|_| Bad)?
+                    if chain.is_empty() {
+                        Placement::STILL
+                    } else {
+                        Placement::new(product.map()).map_err(|_| Bad)?
+                    }
                 }
                 _ => return Err(Unsupported),
             };
-            entries.push(m);
+            entries.push(Location {
+                place: m,
+                chain: chain.into(),
+            });
         }
         Ok(entries)
     }
 
     fn location(&mut self, t: &Tables) -> Result<Placement> {
-        t.locations.get(self.count()?).copied().ok_or(Bad)
+        Ok(t.locations.get(self.count()?).ok_or(Bad)?.place)
     }
     fn link(&mut self, word: &str, n: usize, t: &Tables) -> Result<Link> {
         let (sign, digits) = word.split_at_checked(1).ok_or(Bad)?;
@@ -160,10 +243,12 @@ impl Tokens<'_> {
         if id >= t.shapes.len() {
             return Err(Bad);
         }
+        let location = t.locations.get(self.count()?).ok_or(Bad)?;
         Ok(Link {
             id,
             reversed,
-            place: self.location(t)?,
+            place: location.place,
+            chain: Rc::clone(&location.chain),
         })
     }
     fn index(&mut self, n: usize) -> Result<usize> {
@@ -185,10 +270,7 @@ impl Tokens<'_> {
                     }
                     let id = self.index(g.curves.len())?;
                     let place = self.location(t)?;
-                    let range = [self.real()?, self.real()?];
-                    if range[1] <= range[0] {
-                        return Err(Bad);
-                    }
+                    let range = self.interval()?;
                     curve = Some(Kind::Edge {
                         curve: id,
                         place,
@@ -212,8 +294,7 @@ impl Tokens<'_> {
                     }
                     self.index(g.sheets.len())?;
                     self.location(t)?;
-                    self.real()?;
-                    self.real()?;
+                    self.interval()?;
                     if t.version_two {
                         for _ in 0..4 {
                             self.real()?;
@@ -309,17 +390,15 @@ impl Body {
             return Ok(Some(EdgeUse { edge, forward }));
         }
         let node = &t.shapes[e.id];
-        let &[mut a, mut b] = node.children.as_slice() else {
+        let [a, b] = node.children.as_slice() else {
             return Err(Bad);
         };
         if a.reversed == b.reversed {
             return Err(Bad);
         }
-        if a.reversed {
-            std::mem::swap(&mut a, &mut b);
-        }
-        let from = self.corner(t, a.within(e))?;
-        let to = self.corner(t, b.within(e))?;
+        let (a, b) = if a.reversed { (b, a) } else { (a, b) };
+        let from = self.corner(t, a.within(&e)?)?;
+        let to = self.corner(t, b.within(&e)?)?;
         let Kind::Edge {
             curve,
             place,
@@ -396,16 +475,16 @@ impl Body {
         let (sheet, indirect) = &t.geometry.sheets[sheet];
         let surface = sheet.placed(place.then(f.place), f.reversed ^ indirect, room)?;
         let mut outlines = Vec::new();
-        for &w in &node.children {
-            let w = w.within(f);
+        for w in &node.children {
+            let w = w.within(&f)?;
             let wire = &t.shapes[w.id];
             if !matches!(wire.kind, Kind::Wire) {
                 return Err(Bad);
             }
             room.take(1 + wire.children.len())?;
             let mut sides = Vec::new();
-            for &e in &wire.children {
-                if let Some(side) = self.side(t, e.within(w), room)? {
+            for e in &wire.children {
+                if let Some(side) = self.side(t, e.within(&w)?, room)? {
                     sides.push(side);
                 }
             }
@@ -444,8 +523,8 @@ impl Tables {
         room.take(1 + shape.children.len())?;
         match shape.kind {
             Kind::Compound => {
-                for &child in &shape.children {
-                    self.solids(child.within(root), depth + 1, room, out)?;
+                for child in &shape.children {
+                    self.solids(child.within(&root)?, depth + 1, room, out)?;
                 }
             }
             Kind::Solid => {
@@ -453,15 +532,15 @@ impl Tables {
                     return Err(Bad);
                 }
                 let mut body = Body::default();
-                for &shell in &shape.children {
-                    let shell = shell.within(root);
+                for shell in &shape.children {
+                    let shell = shell.within(&root)?;
                     let node = &self.shapes[shell.id];
                     if !matches!(node.kind, Kind::Shell) || node.children.is_empty() {
                         return Err(Bad);
                     }
                     room.take(node.children.len())?;
-                    for &face in &node.children {
-                        body.face(self, face.within(shell), room)?;
+                    for face in &node.children {
+                        body.face(self, face.within(&shell)?, room)?;
                     }
                 }
                 let tolerance = Tolerance::STANDARD;
@@ -500,8 +579,19 @@ fn check_gaps(body: &TrimmedBody, tolerance: Tolerance, room: &mut Room) -> Resu
         samples.push(points);
     }
     for face in &body.faces {
-        for side in face.outlines.iter().flatten() {
-            room.take(samples[side.edge].len())?;
+        let cost = match &face.surface {
+            TrimmedSurface::Plain(_) => 1,
+            TrimmedSurface::Spline { spline, .. } => spline.weights().len(),
+        };
+        for wire in &face.outlines {
+            let mut points = 0;
+            for side in wire {
+                let n = samples[side.edge].len();
+                room.take(n)?;
+                points += n;
+            }
+            // account for wire intersections, hole placement and surface queries
+            room.charge(points, points + face.outlines.len() + cost)?;
         }
     }
     for face in &body.faces {
