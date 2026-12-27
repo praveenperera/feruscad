@@ -45,7 +45,7 @@ pub use history::{
 pub use history::{graph, parametric};
 pub use iges::{IgesAssembly, IgesFile, IgesNameChange, IgesReport, IgesWriteError, write_iges};
 pub use mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
-pub use obj::{Obj, read_obj, read_obj_details, write_obj};
+pub use obj::{Obj, read_obj, read_obj_details, write_obj, write_obj_with_counts};
 pub use outline::{MOST_CURVES, drawing_of};
 pub use part_name::{NameError, PartName};
 pub use picture::{MOST_PIXELS, PictureChannel, PictureError, PictureHeights, read_height_picture};
@@ -61,7 +61,7 @@ pub use svg::{Svg, SvgLook, SvgScale, SvgShape, read_svg, read_svg_path, write_s
 pub use text::MOST_BYTES;
 pub use threemf::{
     SlicerObject, SlicerPart, ThreeMf, ThreeMfObject, ThreeMfPart, ThreeMfScene, ThreeMfWriteError,
-    read_slicer_objects, read_threemf, read_threemf_scene, write_threemf,
+    read_slicer_objects, read_threemf, read_threemf_scene, threemf_name, write_threemf,
 };
 pub use unit::{FileUnit, Scale, ScaleSource};
 
@@ -76,6 +76,17 @@ pub struct MeshInstance {
     pub mesh: ColoredMesh,
     /// Transform from local to assembly coordinates
     pub place: feruscad_kernel::Affine,
+    /// Appearance changes when reducing the source to plain triangle colors
+    pub appearance: MeshAppearance,
     /// Triangles omitted because two corners coincided
     pub collapsed: usize,
+}
+
+/// Losses during import of one mesh definition
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshAppearance {
+    /// Some properties could not be read as plain display colors
+    pub non_plain: bool,
+    /// At least one triangle uses its first corner color instead of a gradient
+    pub gradients: bool,
 }

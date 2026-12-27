@@ -25,7 +25,7 @@ use model::{Model, Reference, Room};
 use names::Names;
 
 pub use settings::{SlicerObject, SlicerPart, read_slicer_objects};
-pub use write::{ThreeMfObject, ThreeMfWriteError, write_threemf};
+pub use write::{ThreeMfObject, ThreeMfWriteError, threemf_name, write_threemf};
 
 /// Most bytes in a name or path. Every placed mesh has its name, so a long one would fill the
 /// memory

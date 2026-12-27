@@ -244,6 +244,7 @@ impl<'a> Build<'a> {
                 parts.push(MeshInstance {
                     definition,
                     name: name.into(),
+                    appearance: model.appearance(surface),
                     collapsed: surface.triangles.len() - mesh.mesh().triangles().len(),
                     mesh,
                     place: at.place,

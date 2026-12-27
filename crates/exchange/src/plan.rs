@@ -172,10 +172,10 @@ impl<'a> Plan<'a> {
             };
             match self.job {
                 Job::Mesh(job) => {
-                    let bytes = job.encode(self.limits.output_bytes)?;
-                    ready(&bytes)?;
-                    job.check(&bytes)?;
-                    Ok(bytes)
+                    let file = job.encode(self.limits.output_bytes)?;
+                    ready(&file.bytes)?;
+                    report.record(job.check(&file)?);
+                    Ok(file.bytes)
                 }
                 Job::Drawing(drawing) => {
                     let bytes = drawing.encode();

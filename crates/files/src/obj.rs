@@ -35,14 +35,23 @@ const CURVED: [&[u8]; 12] = [
 /// Objects share no points, so solids that touch each other stay apart. Fails in the same cases as
 /// [`FileMesh::new`]
 pub fn write_obj(parts: &[(PartName, Solid)]) -> Result<String, FileError> {
+    write_obj_with_counts(parts).map(|(text, _)| text)
+}
+
+/// Writes OBJ and returns each object's emitted facet count after 32-bit rounding
+pub fn write_obj_with_counts(
+    parts: &[(PartName, Solid)],
+) -> Result<(String, Vec<usize>), FileError> {
     if parts.is_empty() {
         return Err(FileError::Empty);
     }
+    let mut counts = Vec::with_capacity(parts.len());
     let mut out = String::from("# FerusCAD, millimeters\n");
     // points and normals are numbered from 1 through the whole file
     let (mut first_point, mut first_normal) = (1, 1);
     for (name, solid) in parts {
         let m = FileMesh::new([solid])?;
+        counts.push(m.triangles().len());
         writeln!(out, "o {name}").expect("a string takes everything");
         let mut line = |start: &str, numbers| {
             out.push_str(start);
@@ -74,7 +83,7 @@ pub fn write_obj(parts: &[(PartName, Solid)]) -> Result<String, FileError> {
         first_point += m.points().len();
         first_normal += seen.len();
     }
-    Ok(out)
+    Ok((out, counts))
 }
 
 /// Reads the surfaces of an OBJ file, one part for each `o` line that has faces

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use feruscad_files::{
-    ColoredMesh, FileUnit, ImportError, MeshInstance, mesh_of, read_glb_instances,
+    ColoredMesh, FileUnit, ImportError, MeshAppearance, MeshInstance, mesh_of, read_glb_instances,
     read_obj_details, read_stl_facets, read_threemf_scene,
 };
 use feruscad_kernel::{Affine, Mesh, Painted, ShapeError, ShapeErrorKind, limit_now};
@@ -13,7 +13,14 @@ use crate::{ExchangeError, Format, Inventory, Item, Model, Outcome, Refusal, Tra
 #[derive(Debug)]
 pub(super) struct Definition {
     pub solids: Vec<Painted>,
-    pub places: Vec<Affine>,
+    pub places: Vec<Occurrence<String>>,
+    pub gradients: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Occurrence<N> {
+    pub name: N,
+    pub at: Affine,
 }
 
 pub(super) fn detect(name: &str, bytes: &[u8], text: &[u8]) -> Option<Format> {
@@ -67,6 +74,7 @@ fn plain(definition: usize, name: String, mesh: Mesh) -> MeshInstance {
         mesh: mesh.into(),
         place: Affine::IDENTITY,
         collapsed: 0,
+        appearance: MeshAppearance::default(),
     }
 }
 
@@ -168,12 +176,14 @@ pub(super) fn open(
             ),
         );
     }
-    let mut groups: Vec<(MeshInstance, Vec<Affine>)> = Vec::new();
+    let mut groups: Vec<(MeshInstance, Vec<Occurrence<String>>)> = Vec::new();
     let mut ids = HashMap::new();
-    for instance in instances {
-        let key = (instance.definition, instance.name.clone());
-        let index = *ids.entry(key).or_insert(groups.len());
-        let place = instance.place;
+    for mut instance in instances {
+        let index = *ids.entry(instance.definition).or_insert(groups.len());
+        let place = Occurrence {
+            name: std::mem::take(&mut instance.name),
+            at: instance.place,
+        };
         if index == groups.len() {
             groups.push((instance, Vec::new()));
         }
@@ -187,9 +197,26 @@ pub(super) fn open(
         let id = format!("mesh-{}", meshes.len() + 1);
         let count = places.len();
         collapsed(&mut inv, &id, instance.collapsed);
-        if format == Format::Glb && instance.mesh.colors().iter().any(Option::is_none) {
-            inv.transfers.push(Transfer::imported(&id, "appearance", Outcome::Unsupported, "no_plain_material")
-                .detail("Some triangles have no plain color. Textures and vertex colors do not transfer"));
+        let MeshAppearance {
+            non_plain,
+            gradients,
+        } = instance.appearance;
+        if non_plain {
+            inv.transfers.push(
+                Transfer::imported(&id, "appearance", Outcome::Unsupported, "no_plain_material")
+                    .detail("Textures, vertex colors and non-plain materials do not transfer"),
+            );
+        }
+        if gradients {
+            inv.transfers.push(
+                Transfer::imported(
+                    &id,
+                    "color",
+                    Outcome::Approximated,
+                    "vertex_gradient_flattened",
+                )
+                .detail("Each gradient triangle uses its first corner color"),
+            );
         }
         let geometry = solids(&instance.mesh, format, &id, &mut inv.transfers);
         let missing = match &geometry {
@@ -222,11 +249,15 @@ pub(super) fn open(
         let occurrences = (1..=count).map(|n| format!("{id}.{n}")).collect();
         inv.items.push(Item {
             id,
-            name: instance.name,
+            name: places[0].name.clone(),
             occurrences,
             missing,
         });
-        meshes.push(geometry.ok().map(|solids| Definition { solids, places }));
+        meshes.push(geometry.ok().map(|solids| Definition {
+            solids,
+            places,
+            gradients,
+        }));
     }
     Ok((inv, Model::Meshes(meshes)))
 }
@@ -268,26 +299,35 @@ fn solids(
     mesh.to_painted()
 }
 
-// a consecutive run with every edge paired can be checked as a
-// separate solid, even when its last face touches the next solid. Never change a facet
+// give each closed run its own vertex indices so touching shells stay separate.
+// the kernel assigns inward shells to their smallest enclosing outer shell
 fn touching_bodies(mesh: &Mesh) -> Result<Vec<Painted>, ImportError> {
     let mut edges = HashSet::new();
-    let mut run = Vec::new();
-    let mut bodies = Vec::new();
-    for (&[a, b, c], triangle) in mesh.triangles().iter().zip(mesh.places()) {
-        run.push(triangle);
+    let mut indices = HashMap::new();
+    let mut points = Vec::with_capacity(mesh.points().len());
+    let mut triangles = Vec::with_capacity(mesh.triangles().len());
+    for &[a, b, c] in mesh.triangles() {
+        triangles.push([a, b, c].map(|id| {
+            *indices.entry(id).or_insert_with(|| {
+                points.push(mesh.points()[id]);
+                (points.len() - 1) as u32
+            })
+        }));
         for (p, q) in [(a, b), (b, c), (c, a)] {
             if !edges.remove(&(q, p)) && !edges.insert((p, q)) {
                 return Err(ShapeError::from(ShapeErrorKind::Open).into());
             }
         }
         if edges.is_empty() {
-            bodies.push(Mesh::from_places(&run)?.to_solid()?.painted());
-            run.clear();
+            indices.clear();
         }
     }
-    if !run.is_empty() {
+    if !edges.is_empty() {
         return Err(ShapeError::from(ShapeErrorKind::Open).into());
     }
-    Ok(bodies)
+    Ok(Mesh::new(points, triangles)?
+        .to_solids()?
+        .iter()
+        .map(|s| s.painted())
+        .collect())
 }

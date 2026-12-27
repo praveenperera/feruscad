@@ -77,8 +77,11 @@ settings or print compensation. Use the verified design export for a slicer proj
 
 In Rust, `feruscad_files::write_threemf` takes a slice of `ThreeMfObject` values.
 Give each solid its name, painted shape and list of transforms. The writer
-stores the mesh once. `read_threemf_scene` gives the local meshes and their
-transforms. `read_threemf` gives the triangles at their final positions.
+stores the mesh once. Use `threemf_name` to prepare a label before writing.
+A partly painted mesh uses light gray (`#C8C8C8`) for its unpainted faces.
+A mesh without paint has no material. `read_threemf_scene` gives the local
+meshes, transforms and any loss of textures or gradients. `read_threemf`
+gives the triangles at their final positions.
 
 The [conversion commands](command.md) also read 3MF, GLB, STL and OBJ and
 write any of these four formats. Always supply the input unit for STL and OBJ.

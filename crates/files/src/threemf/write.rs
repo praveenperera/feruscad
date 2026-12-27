@@ -1,5 +1,6 @@
 //! Nominal model geometry in a Core 3MF package
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, BufWriter, Cursor, Write};
 
@@ -52,6 +53,24 @@ pub enum ThreeMfWriteError {
     Write(#[from] io::Error),
 }
 
+/// Fits a label to a 3MF object name without splitting UTF-8 characters
+pub fn threemf_name(label: &str) -> Cow<'_, str> {
+    let text = label.trim();
+    let text = text[..text.floor_char_boundary(LONGEST_NAME)].trim_end();
+    let invalid = |c: char| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}');
+    if text.contains(invalid) {
+        Cow::Owned(text.replace(invalid, "_"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+const LIGHT_GRAY: Color = Color {
+    red: 200,
+    green: 200,
+    blue: 200,
+};
+
 /// Writes Core 3MF in build order with one mesh per definition and no printer settings
 pub fn write_threemf(objects: &[ThreeMfObject<'_>]) -> Result<Vec<u8>, ThreeMfWriteError> {
     use ThreeMfWriteError::{Empty, Name, Placement, TooLarge};
@@ -62,18 +81,20 @@ pub fn write_threemf(objects: &[ThreeMfObject<'_>]) -> Result<Vec<u8>, ThreeMfWr
     let mut remaining = MOST_TRIANGLES;
     let mut palette = HashMap::new();
     let mut colors = Vec::new();
+    let mut defaults = Vec::with_capacity(objects.len());
+    let mut index = |color| {
+        *palette.entry(color).or_insert_with(|| {
+            colors.push(color);
+            colors.len() - 1
+        })
+    };
     for object in objects {
         limit_now().map_or(Ok(()), Err)?;
         if object.places.is_empty() {
             return Err(Empty);
         }
         let name = object.name;
-        if name.len() > LONGEST_NAME
-            || name.trim() != name
-            || name
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
-        {
+        if threemf_name(name) != name {
             return Err(Name);
         }
         copies = copies.checked_sub(object.places.len()).ok_or(TooLarge)?;
@@ -91,12 +112,16 @@ pub fn write_threemf(objects: &[ThreeMfObject<'_>]) -> Result<Vec<u8>, ThreeMfWr
                 return Err(Placement);
             }
         }
-        for &color in object.shape.triangle_colors().iter().flatten() {
-            palette.entry(color).or_insert_with(|| {
-                colors.push(color);
-                colors.len() - 1
-            });
+        // Core requires a default property on every object with painted triangles
+        let paint = object.shape.triangle_colors();
+        let mut first = None;
+        for &color in paint.iter().flatten() {
+            first.get_or_insert(index(color));
         }
+        defaults.push(match first {
+            Some(_) if paint.iter().any(Option::is_none) => Some(index(LIGHT_GRAY)),
+            other => other,
+        });
     }
 
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -122,7 +147,7 @@ pub fn write_threemf(objects: &[ThreeMfObject<'_>]) -> Result<Vec<u8>, ThreeMfWr
         writeln!(xml, "</basematerials>")?;
     }
     for (index, object) in objects.iter().enumerate() {
-        mesh(&mut xml, index + 2, object, &palette)?;
+        mesh(&mut xml, index + 2, object, &palette, defaults[index])?;
     }
     writeln!(xml, "</resources><build>")?;
     for (index, object) in objects.iter().enumerate() {
@@ -152,14 +177,16 @@ fn mesh(
     id: usize,
     object: &ThreeMfObject<'_>,
     palette: &HashMap<Color, usize>,
+    default: Option<usize>,
 ) -> Result<(), ThreeMfWriteError> {
     let name = escape(object.name);
     let shape = object.shape;
     let solid = shape.solid();
-    writeln!(
-        xml,
-        r#"<object id="{id}" name="{name}" type="model"><mesh><vertices>"#
-    )?;
+    write!(xml, r#"<object id="{id}" name="{name}" type="model""#)?;
+    if let Some(row) = default {
+        write!(xml, r#" pid="1" pindex="{row}""#)?;
+    }
+    writeln!(xml, "><mesh><vertices>")?;
     for p in solid.points().iter() {
         writeln!(xml, r#"<vertex x="{}" y="{}" z="{}"/>"#, p.x, p.y, p.z)?;
     }

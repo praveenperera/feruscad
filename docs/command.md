@@ -74,6 +74,8 @@ requires an explicit selection. Every selected item must be available. The
 report lists all excluded items. Use `--allow-repairs` to accept STEP edges
 sewn by the reader or outlines it had to reverse.
 
+### Mesh units, colors and names
+
 STL and OBJ require `--unit um|mm|cm|m|in|ft` for inspection and conversion.
 For example, `feruscad convert frame.obj --unit in --to 3mf` reads each
 unit as 25.4 mm. STEP, GLB and 3MF supply their own units. STEP surfaces
@@ -81,17 +83,28 @@ become triangles. 3MF and GLB retain shared definitions in a flat assembly.
 OBJ and STL apply each placement to the triangle coordinates. GLB does
 the same for non-rigid transforms. Only plain display colors transfer.
 The converter omits slicer settings, textures and OBJ material libraries.
+For a 3MF color gradient, it uses the first corner color of each triangle.
+The report identifies gradients and materials that cannot transfer.
+In a partly colored mesh, GLB and 3MF use light gray (`#C8C8C8`) for
+unpainted faces. A 3MF mesh without colors stays unpainted.
 
 Inspection identifies meshes that cannot form closed solids. If a mesh
 is unavailable, hidden or skipped, select the available items explicitly.
 The converter does no hole filling or voxel repair. It checks the written
 triangle counts and placed bounds for each solid before it returns the file.
+If rounding coordinates to 32 bits removes small triangles in STL or OBJ,
+the report gives the original and final counts.
 
-Selection uses the original STEP names and IDs. GLB and OBJ labels fit on one line
-of up to 60 bytes. The report shows the output label if the writer shortens
-a name, replaces a control character, removes a trailing backslash or uses
-the body ID. STL stores no names. Each placed part is checked separately.
+Selection uses the original STEP names and IDs. GLB and OBJ keep a name
+for each copy, on one line of up to 60 bytes. A shared 3MF mesh uses the
+first selected copy's name for all copies. Conversion trims this name,
+limits it to 1,000 UTF-8 bytes and replaces control characters and invalid
+XML characters with underscores. The report shows changed names, including
+a body ID used in place of an empty GLB or OBJ label.
+STL stores no names. Each placed part is checked separately.
 The STL keeps both faces where two parts touch and does no Boolean union.
+
+### DXF and SVG drawings
 
 Drawings keep open paths and closed contours, including holes, arcs, circles
 and ellipses. Open marks can share a layer with filled areas. Inspection shows
@@ -114,6 +127,8 @@ unsupported entities before using the paths.
 For a drawing without physical scale, give `--unit um|mm|cm|m|in|ft` to
 `inspect` or `convert`. This overrides any scale in a drawing. STEP uses
 the units in the file.
+
+### Conversion reports and output files
 
 Use `--dry-run` to check a plan without writing geometry. Use `--report FILE`
 to save the plan or the successful conversion report as JSON. The

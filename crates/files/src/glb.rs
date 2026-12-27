@@ -11,12 +11,12 @@ use std::collections::HashMap;
 
 use feruscad_kernel::{Affine, Color, ORIGIN, ShapeErrorKind::OutOfReach, V3, v3};
 
-use crate::MeshInstance;
 use crate::colored::{ColoredMesh, ColoredTriangles};
 use crate::error::{FilePlace, GlbList, ImportError, ImportErrorKind};
 use crate::mesh::MOST_TRIANGLES;
 use crate::text::check_length;
 use crate::unit::{FileUnit, check_place};
+use crate::{MeshAppearance, MeshInstance};
 
 use scene::{Form, Group, Mesh, Scene, Way};
 
@@ -79,6 +79,10 @@ pub fn read_glb_instances(data: &[u8]) -> Result<(Vec<MeshInstance>, usize), Imp
             MeshInstance {
                 definition,
                 name,
+                appearance: MeshAppearance {
+                    non_plain: mesh.colors().contains(&None),
+                    gradients: false,
+                },
                 mesh,
                 place,
                 collapsed,

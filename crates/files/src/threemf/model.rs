@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use feruscad_kernel::{Affine, Color, V3, v3};
 
+use crate::MeshAppearance;
 use crate::error::{ImportError, ImportErrorKind};
 use crate::mesh::MOST_TRIANGLES;
 use crate::text::number;
@@ -82,6 +83,8 @@ pub(super) enum Shape {
 
 #[derive(Default)]
 pub(super) struct Surface {
+    /// What paints triangles that name nothing else
+    default_paint: Option<PaintPlace>,
     pub(super) points: Vec<V3>,
     pub(super) triangles: Vec<Corners>,
     /// The places in color lists that triangles name
@@ -92,6 +95,7 @@ pub(super) struct Surface {
 pub(super) struct Corners {
     pub(super) points: [u32; 3],
     pub(super) paint: Option<PaintNumber>,
+    varying: bool,
 }
 
 /// A place in the paints of a surface
@@ -143,6 +147,26 @@ impl Model {
         self.palettes.get(&at.list)?.get(at.index)
     }
 
+    /// Only plain color and base material entries resolve to paints. Other properties
+    /// can carry texture coordinates, so unequal indices alone do not imply a gradient
+    pub(super) fn appearance(&self, surface: &Surface) -> MeshAppearance {
+        let non_plain = surface
+            .paints
+            .iter()
+            .copied()
+            .chain(surface.default_paint)
+            .any(|p| self.paint(p).is_none());
+        let gradients = surface.triangles.iter().any(|t| {
+            t.varying
+                && t.paint
+                    .is_some_and(|p| self.paint(surface.paints[p.row()]).is_some())
+        });
+        MeshAppearance {
+            non_plain,
+            gradients,
+        }
+    }
+
     /// Every object that an item or a component names
     pub(super) fn references(&self) -> impl Iterator<Item = &Reference> {
         let groups = self.objects.iter().filter_map(|(_, o)| match &o.shape {
@@ -184,8 +208,6 @@ struct OpenObject {
     number: usize,
     name: String,
     is_solid: bool,
-    /// What paints triangles that name nothing else
-    paint: Option<PaintPlace>,
     surface: Surface,
     known: HashMap<PaintPlace, PaintNumber>,
     group: Vec<Reference>,
@@ -345,8 +367,10 @@ impl OpenObject {
             number,
             name: name_in(e, "name")?,
             is_solid: e.text("type")?.is_none_or(|kind| kind == "model"),
-            paint,
-            surface: Surface::default(),
+            surface: Surface {
+                default_paint: paint,
+                ..Surface::default()
+            },
             known: HashMap::new(),
             group: Vec::new(),
         })
@@ -375,11 +399,17 @@ impl OpenObject {
         // without a `p1` the color of the object counts, also when the triangle names a list
         let paint = match e.count("p1")? {
             Some(index) => {
-                let list = e.count("pid")?.or(self.paint.map(|p| p.list));
+                let list = e
+                    .count("pid")?
+                    .or(self.surface.default_paint.map(|p| p.list));
                 list.map(|list| PaintPlace { list, index })
             }
-            None => self.paint,
+            None => self.surface.default_paint,
         };
+        let varying = [e.count("p2")?, e.count("p3")?]
+            .into_iter()
+            .flatten()
+            .any(|index| paint.is_some_and(|p| index != p.index));
         let paint = match paint {
             Some(place) => Some(self.number_of(place).ok_or_else(|| {
                 let most = MOST_TRIANGLES;
@@ -387,7 +417,11 @@ impl OpenObject {
             })?),
             None => None,
         };
-        self.surface.triangles.push(Corners { points, paint });
+        self.surface.triangles.push(Corners {
+            points,
+            paint,
+            varying,
+        });
         Ok(())
     }
 

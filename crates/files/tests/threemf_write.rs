@@ -2,7 +2,9 @@
 
 use std::io::{Cursor, Read, Write};
 
-use feruscad_files::{ThreeMfObject, read_threemf, read_threemf_scene, write_threemf};
+use feruscad_files::{
+    ThreeMfObject, ThreeMfWriteError, read_threemf, read_threemf_scene, threemf_name, write_threemf,
+};
 use feruscad_kernel::{Affine, BoxPosition, Color, ORIGIN, Painted, block, v3};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -129,4 +131,73 @@ fn component_paths_use_the_source_unit_and_skip_supports() {
     assert_eq!(file.instances.len(), 1);
     assert_eq!(file.instances[0].place.origin, v3(50.8, 25.4, 0.));
     assert_eq!(file.instances[0].mesh.mesh().bounds().unwrap().high.x, 25.4);
+}
+
+#[test]
+fn direct_writer_requires_a_prepared_label() {
+    let shape = part();
+    let write = |name| {
+        write_threemf(&[ThreeMfObject {
+            name,
+            shape: &shape,
+            places: &[Affine::IDENTITY],
+        }])
+    };
+    let label = "  left\nright  ";
+    assert!(matches!(write(label), Err(ThreeMfWriteError::Name)));
+    let clean = threemf_name(label);
+    let output = write(&clean).unwrap();
+    assert_eq!(read_threemf(&output).unwrap().parts[0].name, "left_right");
+}
+
+#[test]
+fn core_properties_follow_the_object_color_coverage() {
+    let red = Some("#AA2200".parse().unwrap());
+    let gray = Some("#C8C8C8".parse().unwrap());
+    for colors in [vec![None; 12], vec![red; 12], [red, None].repeat(6)] {
+        let shape = part()
+            .solid()
+            .to_mesh()
+            .to_painted(&colors)
+            .unwrap()
+            .remove(0);
+        let data = model(&shape, &[Affine::IDENTITY]);
+        let xml = entry(
+            &mut ZipArchive::new(Cursor::new(data.as_slice())).unwrap(),
+            "3D/3dmodel.model",
+        );
+        let object = xml
+            .split_once("<object ")
+            .unwrap()
+            .1
+            .split_once('>')
+            .unwrap()
+            .0;
+        let file = read_threemf(&data).unwrap();
+        let count = colors.iter().flatten().count();
+        let expected: Vec<_> = colors
+            .into_iter()
+            .map(|c| if count > 0 { c.or(gray) } else { c })
+            .collect();
+        assert_eq!(file.parts[0].mesh.colors(), expected);
+        assert_eq!(
+            xml.matches("<base ").count(),
+            if count == 12 {
+                1
+            } else if count == 0 {
+                0
+            } else {
+                2
+            }
+        );
+        if count == 0 {
+            assert!(!xml.contains("pid=") && !xml.contains("pindex="));
+        } else {
+            assert!(
+                object.contains(r#"pid="1""#) && object.contains("pindex="),
+                "{object}"
+            );
+            assert_eq!(xml.contains("#C8C8C8"), count < 12);
+        }
+    }
 }

@@ -1249,3 +1249,6 @@ fn hidden_nodes_require_selection_and_do_not_change_the_available_copy() {
     );
     assert_boxes(&result, Target::Threemf, v3(1., 2., 3.), 1);
 }
+
+#[path = "shared/mesh_cases.rs"]
+mod mesh_cases;

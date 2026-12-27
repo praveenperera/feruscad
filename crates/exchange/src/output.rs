@@ -4,10 +4,12 @@ use std::borrow::Cow;
 
 use feruscad_files::{
     FileUnit, MOST_TRIANGLES, PartName, StepChild, StepGroup, StepPart, StepRepair, ThreeMfObject,
-    read_glb, read_obj, read_stl, read_threemf, write_glb, write_obj, write_threemf,
+    read_glb, read_obj, read_stl, read_threemf, threemf_name, write_glb, write_obj_with_counts,
+    write_threemf,
 };
 use feruscad_kernel::{Affine, Bounds, FileMesh, Mesh, Painted, Placement, Solid, V3, limit_now};
 
+use crate::mesh::Occurrence;
 use crate::plan::{encoding, readback};
 use crate::select::Part;
 use crate::{Format, Limits, Outcome, Policy, Refusal, Transfer};
@@ -24,11 +26,16 @@ pub(super) enum Writer {
 pub(super) struct MeshJob<'a> {
     writer: Writer,
     parts: Vec<Part<'a>>,
-    triangles: usize,
 }
 
-fn label(part: &Part<'_>) -> PartName {
-    PartName::from_label(part.name).unwrap_or_else(|_| part.id.parse().expect("generated part ID"))
+pub(super) struct Encoded {
+    pub bytes: Vec<u8>,
+    // in placement order, after the writer has rounded the coordinates
+    counts: Vec<usize>,
+}
+
+fn label(id: &str, name: &str) -> PartName {
+    PartName::from_label(name).unwrap_or_else(|_| id.parse().expect("generated part ID"))
 }
 
 impl<'a> MeshJob<'a> {
@@ -52,6 +59,9 @@ impl<'a> MeshJob<'a> {
                 .triangle_count()
                 .saturating_mul(part.places.len());
             remaining = remaining.checked_sub(count).ok_or(Refusal::LimitExceeded)?;
+            if part.places.is_empty() {
+                return Err(Refusal::UnavailableItem { id: part.id.into() });
+            }
             writer.describe(part, source, transfers);
         }
         let mut document = |property, outcome, reason| {
@@ -84,52 +94,75 @@ impl<'a> MeshJob<'a> {
                 .detail("Nested groups become a flat list of placed parts"),
             );
         }
-        Ok(Self {
-            writer,
-            parts,
-            triangles: max - remaining,
-        })
+        Ok(Self { writer, parts })
     }
 
-    fn occurrences(&self) -> impl Iterator<Item = (&Part<'a>, Affine)> {
+    fn occurrences(&self) -> impl Iterator<Item = (&Part<'a>, Occurrence<&'a str>)> {
         self.parts
             .iter()
-            .flat_map(|p| p.places.iter().map(move |&at| (p, at)))
+            .flat_map(|p| p.places.iter().map(move |&place| (p, place)))
     }
 
-    pub(super) fn encode(&self, limit: usize) -> Result<Vec<u8>, Refusal> {
+    pub(super) fn encode(&self, limit: usize) -> Result<Encoded, Refusal> {
+        let exact = |bytes| Encoded {
+            bytes,
+            counts: self
+                .occurrences()
+                .map(|(p, _)| p.shape.solid().triangle_count())
+                .collect(),
+        };
         match self.writer {
             Writer::Threemf => {
-                let objects: Vec<_> = self
+                let definitions: Vec<_> = self
                     .parts
                     .iter()
-                    .map(|p| ThreeMfObject {
-                        name: p.name,
-                        shape: p.shape,
-                        places: &p.places,
+                    .map(|p| {
+                        let places: Vec<_> = p.places.iter().map(|place| place.at).collect();
+                        (threemf_name(p.places[0].name), p.shape, places)
                     })
                     .collect();
-                write_threemf(&objects).map_err(encoding)
+                let objects: Vec<_> = definitions
+                    .iter()
+                    .map(|(name, shape, places)| ThreeMfObject {
+                        name,
+                        shape,
+                        places,
+                    })
+                    .collect();
+                write_threemf(&objects).map(exact).map_err(encoding)
             }
-            Writer::Glb => self.glb(),
+            Writer::Glb => self.glb().map(exact),
             Writer::Stl => {
-                if 84 + 50 * self.triangles > limit {
-                    return Err(Refusal::LimitExceeded);
-                }
-                // check each part independently so flush faces survive
+                let mut size = 84;
                 let mut meshes = Vec::new();
-                for (part, at) in self.occurrences() {
-                    let solid = placed(part.shape.solid(), at)?;
-                    meshes.push(FileMesh::new([solid.as_ref()]).map_err(encoding)?);
+                let mut counts = Vec::new();
+                for (part, place) in self.occurrences() {
+                    let solid = placed(part.shape.solid(), place.at)?;
+                    let mesh = FileMesh::new([solid.as_ref()]).map_err(encoding)?;
+                    let count = mesh.triangles().len();
+                    size += 50 * count;
+                    if size > limit {
+                        return Err(Refusal::LimitExceeded);
+                    }
+                    counts.push(count);
+                    meshes.push(mesh);
                 }
-                FileMesh::to_stl_many(&meshes).map_err(encoding)
+                let bytes = FileMesh::to_stl_many(&meshes).map_err(encoding)?;
+                Ok(Encoded { bytes, counts })
             }
             Writer::Obj => {
                 let mut solids = Vec::new();
-                for (part, at) in self.occurrences() {
-                    solids.push((label(part), placed(part.shape.solid(), at)?.into_owned()));
+                for (part, place) in self.occurrences() {
+                    solids.push((
+                        label(part.id, place.name),
+                        placed(part.shape.solid(), place.at)?.into_owned(),
+                    ));
                 }
-                write_obj(&solids).map(String::into_bytes).map_err(encoding)
+                let (text, counts) = write_obj_with_counts(&solids).map_err(encoding)?;
+                Ok(Encoded {
+                    bytes: text.into_bytes(),
+                    counts,
+                })
             }
         }
     }
@@ -137,18 +170,15 @@ impl<'a> MeshJob<'a> {
     fn glb(&self) -> Result<Vec<u8>, Refusal> {
         // only rigid maps fit a GLB placement in the solid writer
         let mut nodes = Vec::new();
-        for part in &self.parts {
-            let name = label(part);
-            for &at in &part.places {
-                let (shape, place): (Cow<'_, Painted>, _) = match Placement::new(at) {
-                    Ok(place) => (Cow::Borrowed(part.shape), place),
-                    Err(_) => (
-                        Cow::Owned(part.shape.moved(at).map_err(encoding)?),
-                        Placement::STILL,
-                    ),
-                };
-                nodes.push((name.clone(), shape, place));
-            }
+        for (part, node) in self.occurrences() {
+            let (shape, place): (Cow<'_, Painted>, _) = match Placement::new(node.at) {
+                Ok(place) => (Cow::Borrowed(part.shape), place),
+                Err(_) => (
+                    Cow::Owned(part.shape.moved(node.at).map_err(encoding)?),
+                    Placement::STILL,
+                ),
+            };
+            nodes.push((label(part.id, node.name), shape, place));
         }
         let children = nodes
             .iter()
@@ -167,11 +197,16 @@ impl<'a> MeshJob<'a> {
         Ok(write_glb(&group).map_err(encoding)?.into_bytes())
     }
 
-    pub(super) fn check(&self, bytes: &[u8]) -> Result<(), Refusal> {
+    pub(super) fn check(&self, file: &Encoded) -> Result<Vec<Transfer>, Refusal> {
+        let Encoded { bytes, counts } = file;
+        if counts.len() != self.occurrences().count() {
+            return Err(readback("incorrect number of emitted meshes"));
+        }
         match self.writer {
             Writer::Threemf => {
                 let file = read_threemf(bytes).map_err(readback)?;
                 self.check_parts(
+                    counts,
                     file.skipped,
                     file.parts.iter().map(|p| (p.name.as_str(), p.mesh.mesh())),
                 )
@@ -179,59 +214,79 @@ impl<'a> MeshJob<'a> {
             Writer::Glb => {
                 let file = read_glb(bytes, FileUnit::Meter).map_err(readback)?;
                 self.check_parts(
+                    counts,
                     file.skipped,
                     file.parts.iter().map(|p| (p.name.as_str(), p.mesh.mesh())),
                 )
             }
             Writer::Obj => {
                 let file = read_obj(bytes, FileUnit::Millimeter).map_err(readback)?;
-                self.check_parts(0, file.iter().map(|p| (p.name.as_str(), &p.mesh)))
+                self.check_parts(counts, 0, file.iter().map(|p| (p.name.as_str(), &p.mesh)))
             }
             Writer::Stl => {
                 let file = read_stl(bytes, FileUnit::Millimeter).map_err(readback)?;
-                if file.triangles().len() != self.triangles {
+                if file.triangles().len() != counts.iter().sum::<usize>() {
                     return Err(readback("STL triangle count changed"));
                 }
                 // STL has no object records. Check each consecutive run against its source
                 let mut triangles = file.places();
-                for (part, at) in self.occurrences() {
-                    let count = part.shape.solid().triangle_count();
+                for ((part, place), &count) in self.occurrences().zip(counts) {
                     check_bounds(
                         part.shape.solid(),
-                        at,
+                        place.at,
+                        self.writer,
                         triangles.by_ref().take(count).flatten(),
                     )?;
                 }
                 Ok(())
             }
+        }?;
+        let mut changes = Vec::new();
+        for ((part, _), &count) in self.occurrences().zip(counts) {
+            let before = part.shape.solid().triangle_count();
+            if count < before {
+                changes.push(
+                    Transfer::imported(
+                        part.id,
+                        "surface_geometry",
+                        Outcome::Approximated,
+                        "float32_triangles_collapsed",
+                    )
+                    .detail(format!(
+                        "Rounding reduced one copy from {before} triangles to {count}"
+                    )),
+                );
+            }
         }
+        Ok(changes)
     }
 
     fn check_parts<'m>(
         &self,
+        counts: &[usize],
         skipped: usize,
         mut parts: impl Iterator<Item = (&'m str, &'m Mesh)>,
     ) -> Result<(), Refusal> {
         if skipped != 0 {
             return Err(readback("skipped output mesh"));
         }
-        for (part, at) in self.occurrences() {
+        for ((part, place), &count) in self.occurrences().zip(counts) {
             let (name, mesh) = parts
                 .next()
                 .ok_or_else(|| readback("missing output occurrence"))?;
             let solid = part.shape.solid();
-            if mesh.triangles().len() != solid.triangle_count() {
+            if mesh.triangles().len() != count {
                 return Err(readback("triangle count changed"));
             }
             let expected = if self.writer == Writer::Threemf {
-                part.name.to_owned()
+                threemf_name(part.places[0].name).into_owned()
             } else {
-                label(part).to_string()
+                label(part.id, place.name).to_string()
             };
             if name != expected {
                 return Err(readback("wrong output name"));
             }
-            check_bounds(solid, at, mesh.points().iter().copied())?;
+            check_bounds(solid, place.at, self.writer, mesh.points().iter().copied())?;
         }
         if parts.next().is_some() {
             return Err(readback("extra output occurrence"));
@@ -256,17 +311,23 @@ fn bounds(points: impl Iterator<Item = V3>) -> Bounds {
 fn check_bounds(
     solid: &Solid,
     at: Affine,
+    writer: Writer,
     points: impl Iterator<Item = V3>,
 ) -> Result<(), Refusal> {
     limit_now().map_or(Ok(()), Err)?;
     let expected = bounds(solid.points().iter().map(|&p| at.point(p)));
     let actual = bounds(points);
     // binary formats round to f32, sometimes before applying a placement
-    let scale = expected
+    let mut scale = expected
         .low
         .len()
         .max(expected.high.len())
         .max(solid.bounds().size().len());
+    if writer == Writer::Glb {
+        let local = solid.bounds();
+        let gain = at.x.len().max(at.y.len()).max(at.z.len()).max(1.);
+        scale = scale.max(local.low.len().max(local.high.len()) * gain);
+    }
     let tolerance = 1e-6 + scale * f64::from(f32::EPSILON) * 2.;
     if (actual.low - expected.low).len() > tolerance
         || (actual.high - expected.high).len() > tolerance
@@ -293,49 +354,77 @@ impl Writer {
         } else {
             add("surface_geometry", Approximated, "float32_coordinates");
         }
-        if part.places.len() > 1 || part.places.iter().any(|&p| p != Affine::IDENTITY) {
+        if part.places.len() > 1 || part.places.iter().any(|p| p.at != Affine::IDENTITY) {
             match self {
                 Self::Obj | Self::Stl => {
                     add("instances", Unsupported, "placements_baked_into_triangles")
                 }
-                Self::Glb if part.places.iter().any(|&p| Placement::new(p).is_err()) => {
+                Self::Glb if part.places.iter().any(|p| Placement::new(p.at).is_err()) => {
                     add("instances", Translated, "non_rigid_transform_baked")
                 }
                 _ => add("instances", Preserved, "shared_meshes_and_placements"),
             }
         }
         let colors = part.shape.triangle_colors();
-        if colors.iter().any(Option::is_some) {
+        let painted = colors.iter().any(Option::is_some);
+        if painted {
             match self {
                 Self::Stl => add("color", Unsupported, "stl_has_no_metadata"),
                 Self::Obj => add("color", Unsupported, "obj_without_mtl"),
+                _ if part.gradients => {}
                 _ => add("color", Preserved, "triangle_colors"),
             }
         }
-        if self == Self::Glb && colors.iter().any(Option::is_none) {
+        if (self == Self::Glb || (self == Self::Threemf && painted))
+            && colors.iter().any(Option::is_none)
+        {
             add("appearance", Translated, "unpainted_faces_light_gray");
         }
         match self {
             Self::Stl => add("name", Unsupported, "stl_has_no_metadata"),
-            Self::Threemf => add("name", Preserved, "named_mesh"),
-            Self::Glb | Self::Obj => {
-                let emitted = label(part).to_string();
-                if emitted == part.name {
-                    add("name", Preserved, "named_mesh");
-                } else {
+            Self::Threemf => {
+                let first = part.places[0].name;
+                let shared = threemf_name(first);
+                let distinct = part.places.iter().any(|p| p.name != first);
+                if distinct {
                     transfers.push(
-                        Transfer::imported(part.id, "name", Translated, "part_name_sanitized")
-                            .detail(format!("Output name is {emitted}")),
+                        Transfer::imported(part.id, "name", Translated, "shared_object_name")
+                            .detail(format!("All selected copies use the name {shared}")),
                     );
+                }
+                if first != shared {
+                    renamed(part.id, &shared, transfers);
+                } else if !distinct {
+                    transfers.push(Transfer::imported(part.id, "name", Preserved, "named_mesh"));
+                }
+            }
+            Self::Glb | Self::Obj => {
+                let mut changed = false;
+                for p in &part.places {
+                    let emitted = label(part.id, p.name).to_string();
+                    if emitted != p.name {
+                        renamed(part.id, &emitted, transfers);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    transfers.push(Transfer::imported(part.id, "name", Preserved, "named_mesh"));
                 }
             }
         }
     }
 }
 
+fn renamed(id: &str, name: &str, transfers: &mut Vec<Transfer>) {
+    transfers.push(
+        Transfer::imported(id, "name", Outcome::Translated, "part_name_sanitized")
+            .detail(format!("Output name is {name}")),
+    );
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MeshJob, Writer};
+    use super::{Encoded, MeshJob, Occurrence, Writer};
     use crate::Refusal;
     use crate::select::Part;
     use feruscad_files::{StepRepair, write_obj};
@@ -349,20 +438,33 @@ mod tests {
             writer: Writer::Obj,
             parts: vec![Part {
                 id: "mesh-1",
-                name: "box",
+                gradients: false,
                 shape: &paint,
                 repair: StepRepair::None,
-                places: vec![Affine::shift(v3(1., 0., 0.))],
+                places: vec![Occurrence {
+                    name: "box",
+                    at: Affine::shift(v3(1., 0., 0.)),
+                }],
             }],
-            triangles: 12,
         };
         let bytes = write_obj(&[("box".parse().unwrap(), solid)]).unwrap();
+        let mut file = Encoded {
+            bytes: bytes.into_bytes(),
+            counts: vec![12],
+        };
         assert!(
-            matches!(job.check(bytes.as_bytes()), Err(Refusal::ReadbackFailed { message }) if message == "placed bounds changed")
+            matches!(job.check(&file), Err(Refusal::ReadbackFailed { message }) if message == "placed bounds changed")
         );
-        job.parts[0].places = vec![Affine::IDENTITY; 2];
+        job.parts[0].places = vec![
+            Occurrence {
+                name: "box",
+                at: Affine::IDENTITY
+            };
+            2
+        ];
+        file.counts.push(12);
         assert!(
-            matches!(job.check(bytes.as_bytes()), Err(Refusal::ReadbackFailed { message }) if message == "missing output occurrence")
+            matches!(job.check(&file), Err(Refusal::ReadbackFailed { message }) if message == "missing output occurrence")
         );
     }
 }

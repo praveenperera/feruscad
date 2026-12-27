@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 
 use feruscad_files::{StepRepair, StepShape};
-use feruscad_kernel::{Affine, Painted, Placement};
+use feruscad_kernel::{Painted, Placement};
 use serde::Serialize;
 
+use crate::mesh::Occurrence;
 use crate::report::Chosen;
 use crate::{Coverage, Inventory, Item, Model, Refusal, Session};
 
@@ -36,20 +37,26 @@ pub(crate) enum Geometry<'a> {
 #[derive(Debug)]
 pub(crate) struct Part<'a> {
     pub id: &'a str,
-    pub name: &'a str,
+    pub gradients: bool,
     pub shape: &'a Painted,
     pub repair: StepRepair,
-    pub places: Vec<Affine>,
+    pub places: Vec<Occurrence<&'a str>>,
 }
 
 impl<'a> Part<'a> {
     fn step(item: &'a Item, shape: &'a StepShape, places: Vec<Placement>) -> Self {
         Self {
             id: &item.id,
-            name: &item.name,
+            gradients: false,
             shape: &shape.painted,
             repair: shape.repair,
-            places: places.into_iter().map(Placement::map).collect(),
+            places: places
+                .into_iter()
+                .map(|p| Occurrence {
+                    name: item.name.as_str(),
+                    at: p.map(),
+                })
+                .collect(),
         }
     }
 }
@@ -116,10 +123,19 @@ impl Session {
                     for solid in &mesh.solids {
                         parts.push(Part {
                             id: &item.id,
-                            name: &item.name,
+                            gradients: mesh.gradients,
                             shape: solid,
                             repair: StepRepair::None,
-                            places: positions.iter().map(|&i| mesh.places[i]).collect(),
+                            places: positions
+                                .iter()
+                                .map(|&i| {
+                                    let p = &mesh.places[i];
+                                    Occurrence {
+                                        name: p.name.as_str(),
+                                        at: p.at,
+                                    }
+                                })
+                                .collect(),
                         });
                     }
                 }
