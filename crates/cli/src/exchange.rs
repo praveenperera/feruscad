@@ -11,7 +11,7 @@ use feruscad_exchange::{
 use serde::Serialize;
 use serde_json::json;
 
-use crate::args::{ConvertArgs, DrawingUnit, OutputFormat, SourceArgs, SvgStyle};
+use crate::args::{ConvertArgs, OutputFormat, SourceArgs, SourceUnit, SvgStyle};
 use crate::file::{self, Destinations, Taken};
 use crate::{Answer, End, show};
 
@@ -29,10 +29,10 @@ pub fn formats(json: bool) -> Answer {
         let mut out = String::new();
         for pair in pairs {
             for target in pair.targets {
-                writeln!(out, "{:?} -> {target:?}", pair.source).unwrap();
+                writeln!(out, "{} -> {}", pair.source.name(), target.name()).unwrap();
             }
         }
-        out.to_ascii_lowercase()
+        out
     };
     Answer {
         text,
@@ -63,12 +63,12 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<Session, Answer> {
     let name = args.file.file_name().unwrap_or_default().to_string_lossy();
     let mut inputs = Inputs::new(&name, &bytes);
     inputs.unit = args.unit.map(|unit| match unit {
-        DrawingUnit::Um => FileUnit::Micron,
-        DrawingUnit::Mm => FileUnit::Millimeter,
-        DrawingUnit::Cm => FileUnit::Centimeter,
-        DrawingUnit::M => FileUnit::Meter,
-        DrawingUnit::In => FileUnit::Inch,
-        DrawingUnit::Ft => FileUnit::Foot,
+        SourceUnit::Um => FileUnit::Micron,
+        SourceUnit::Mm => FileUnit::Millimeter,
+        SourceUnit::Cm => FileUnit::Centimeter,
+        SourceUnit::M => FileUnit::Meter,
+        SourceUnit::In => FileUnit::Inch,
+        SourceUnit::Ft => FileUnit::Foot,
     });
     Exchange::open(inputs, Limits::default()).map_err(|e| refused(e, args.json, None, None, target))
 }
@@ -92,10 +92,14 @@ pub fn inspect(args: &SourceArgs) -> Answer {
         line(inv)
     } else {
         let mut out = format!(
-            "{:?}, units {}, targets {:?}\n",
-            inv.format,
+            "{}, units {}, targets {}\n",
+            inv.format.name(),
             inv.unit.unwrap_or("unspecified"),
             inv.targets
+                .iter()
+                .map(|f| f.name())
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         writeln!(
             out,
@@ -121,6 +125,16 @@ pub fn inspect(args: &SourceArgs) -> Answer {
             if let Some(reason) = &item.missing {
                 writeln!(out, "  unavailable: {reason}").unwrap();
             }
+        }
+        for transfer in &inv.transfers {
+            writeln!(
+                out,
+                "{}  {}  {}",
+                transfer.item,
+                transfer.reason,
+                transfer.consequence.as_deref().unwrap_or("")
+            )
+            .unwrap();
         }
         out
     };
@@ -152,6 +166,8 @@ fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
                 json,
             ));
         }
+        (OutputFormat::Threemf, None) => (Target::Threemf, "3mf"),
+        (OutputFormat::Obj, None) => (Target::Obj, "obj"),
         (OutputFormat::Glb, None) => (Target::Glb, "glb"),
         (OutputFormat::Stl, None) => (Target::StlBinary, "stl"),
         (OutputFormat::Dxf, None) => (Target::Dxf, "dxf"),

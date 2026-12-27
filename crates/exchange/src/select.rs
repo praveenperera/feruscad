@@ -2,12 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use feruscad_files::StepShape;
-use feruscad_kernel::Placement;
+use feruscad_files::{StepRepair, StepShape};
+use feruscad_kernel::{Affine, Painted, Placement};
 use serde::Serialize;
 
 use crate::report::Chosen;
-use crate::{Coverage, Inventory, Model, Refusal, Session};
+use crate::{Coverage, Inventory, Item, Model, Refusal, Session};
 
 /// Desired scope, with IDs from the inspected inventory
 #[derive(Clone, Debug, Serialize)]
@@ -37,8 +37,21 @@ pub(crate) enum Geometry<'a> {
 pub(crate) struct Part<'a> {
     pub id: &'a str,
     pub name: &'a str,
-    pub shape: &'a StepShape,
-    pub places: Vec<Placement>,
+    pub shape: &'a Painted,
+    pub repair: StepRepair,
+    pub places: Vec<Affine>,
+}
+
+impl<'a> Part<'a> {
+    fn step(item: &'a Item, shape: &'a StepShape, places: Vec<Placement>) -> Self {
+        Self {
+            id: &item.id,
+            name: &item.name,
+            shape: &shape.painted,
+            repair: shape.repair,
+            places: places.into_iter().map(Placement::map).collect(),
+        }
+    }
 }
 
 impl Session {
@@ -65,6 +78,7 @@ impl Session {
         let mut includes = |id: &str| asked.as_mut().is_none_or(|set| set.remove(id));
         let mut excluded = Vec::new();
         let mut occurrences = 0;
+        let mut definitions = 0;
         let mut parts = Vec::new();
         let mut layers = Vec::new();
         for (index, item) in source.items.iter().enumerate() {
@@ -81,6 +95,7 @@ impl Session {
                 excluded.push(item.id.clone());
                 continue;
             }
+            definitions += 1;
             match &self.model {
                 Model::Assembly(bodies) => {
                     let body = &bodies[index];
@@ -89,12 +104,24 @@ impl Session {
                     })?;
                     let places = positions.iter().map(|&i| body.copies[i].place).collect();
                     occurrences += positions.len();
-                    parts.push(Part {
-                        id: &item.id,
-                        name: &item.name,
-                        shape,
-                        places,
-                    });
+                    parts.push(Part::step(item, shape, places));
+                }
+                Model::Meshes(meshes) => {
+                    let mesh = meshes[index]
+                        .as_ref()
+                        .ok_or_else(|| Refusal::UnavailableItem {
+                            id: item.id.clone(),
+                        })?;
+                    occurrences += positions.len();
+                    for solid in &mesh.solids {
+                        parts.push(Part {
+                            id: &item.id,
+                            name: &item.name,
+                            shape: solid,
+                            repair: StepRepair::None,
+                            places: positions.iter().map(|&i| mesh.places[i]).collect(),
+                        });
+                    }
                 }
                 Model::Drawing(drawing) => layers.push(&drawing[index]),
             }
@@ -102,12 +129,12 @@ impl Session {
         if let Some(id) = asked.and_then(|set| set.into_iter().next()) {
             return Err(Refusal::UnavailableItem { id: id.into() });
         }
-        let definitions = parts.len() + layers.len();
+
         if definitions == 0 {
             return Err(Refusal::EmptySelection);
         }
         let geometry = match self.model {
-            Model::Assembly(_) => Geometry::Assembly(parts),
+            Model::Assembly(_) | Model::Meshes(_) => Geometry::Assembly(parts),
             Model::Drawing(_) => Geometry::Drawing(layers),
         };
         Ok(Selected {

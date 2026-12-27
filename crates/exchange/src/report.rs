@@ -120,6 +120,12 @@ pub enum Refusal {
     /// No writer for this pair
     #[error("unsupported conversion pair")]
     UnsupportedPair,
+    /// The host supplied no unit for an STL or OBJ file
+    #[error("the mesh has no physical scale. {remedy}")]
+    UnspecifiedUnits {
+        /// How to supply a physical scale
+        remedy: &'static str,
+    },
     /// Physical dimensions are unknown
     #[error("the drawing has no physical scale, specify --unit")]
     UnitRequired,
@@ -202,6 +208,10 @@ impl Serialize for Target {
             Self::Glb => json!({"format":"glb","geometry":"mesh","unit":"m","up":"y"}),
             Self::StlBinary => {
                 json!({"format":"stl","encoding":"binary","unit":"mm","unitless":true,"up":"z"})
+            }
+            Self::Threemf => json!({"format":"3mf","geometry":"mesh","unit":"mm","up":"z"}),
+            Self::Obj => {
+                json!({"format":"obj","geometry":"mesh","unit":"mm","unitless":true,"up":"z"})
             }
             Self::Svg(look) => {
                 json!({"format":"svg","unit":"mm","look":match look { SvgLook::Cut=>"cut", SvgLook::Picture=>"picture" }})

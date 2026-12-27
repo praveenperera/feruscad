@@ -5,6 +5,7 @@ mod build;
 mod model;
 mod names;
 mod settings;
+mod write;
 
 use std::collections::HashMap;
 use std::num::NonZeroU8;
@@ -24,6 +25,7 @@ use model::{Model, Reference, Room};
 use names::Names;
 
 pub use settings::{SlicerObject, SlicerPart, read_slicer_objects};
+pub use write::{ThreeMfObject, ThreeMfWriteError, write_threemf};
 
 /// Most bytes in a name or path. Every placed mesh has its name, so a long one would fill the
 /// memory
@@ -66,6 +68,39 @@ pub struct ThreeMfPart {
 /// Reads the files of slicers that keep each mesh in a file of its own too. Fails when an extension
 /// that the file requires is unknown, since part of the shape would be lost
 pub fn read_threemf(data: &[u8]) -> Result<ThreeMf, ImportError> {
+    decode(data, |build, start, _, _| build.place_all(start))
+}
+
+/// The shared definitions and transforms of a 3MF build
+#[derive(Debug)]
+pub struct ThreeMfScene {
+    /// Model meshes in build order
+    pub instances: Vec<crate::MeshInstance>,
+    /// Non-model, modifier or empty occurrences
+    pub skipped: usize,
+    /// Millimeters per coordinate unit in the root model
+    pub millimeters_per_unit: f64,
+    /// Whether the package has metadata outside the nominal model
+    pub metadata: bool,
+}
+
+/// Reads local geometry and accumulated component transforms without baking placements into vertices
+pub fn read_threemf_scene(data: &[u8]) -> Result<ThreeMfScene, ImportError> {
+    decode(data, |build, start, millimeters_per_unit, metadata| {
+        let (instances, skipped) = build.instances(start)?;
+        Ok(ThreeMfScene {
+            instances,
+            skipped,
+            millimeters_per_unit,
+            metadata,
+        })
+    })
+}
+
+fn decode<T>(
+    data: &[u8],
+    read: impl for<'a> FnOnce(Build<'a>, &'a Arc<str>, f64, bool) -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
     check_length(data)?;
     let mut archive = Archive::open(data)?;
     let start = start_of(&mut archive)?;
@@ -74,7 +109,13 @@ pub fn read_threemf(data: &[u8]) -> Result<ThreeMf, ImportError> {
         Some(data) => Names::read(text_of(&data)?).map_err(|e| e.in_file(SLICER_NAMES))?,
         None => Names::default(),
     };
-    Build::new(&models, &names).place_all(&start)
+    let metadata = archive.has_metadata() || models.values().any(|m| m.metadata);
+    read(
+        Build::new(&models, &names),
+        &start,
+        models[&start].scale,
+        metadata,
+    )
 }
 
 /// Every model file that the first one leads to

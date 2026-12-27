@@ -25,7 +25,7 @@ fn inspect_plan_and_write_a_single_placement() {
     let formats = run(&dir, &["formats"], 0);
     assert_eq!(
         formats["formats"][0],
-        json!({"source":"step","targets":["glb","stl"]})
+        json!({"source":"step","targets":["glb","stl","3mf","obj"]})
     );
     let inventory = run(&dir, &["inspect", "boxes.stp"], 0);
     assert_eq!(inventory["occurrences"]["known"], 3);
@@ -148,7 +148,7 @@ fn destination_and_argument_errors_preserve_existing_files() {
         "input.step",
     ]);
     problem(&["convert", "input.step", "--to", "glb", "--svg-look", "cut"]);
-    problem(&["convert", "input.step", "--to", "obj"]);
+    problem(&["convert", "input.step", "--to", "unknown"]);
     problem(&["inspect", "absent.step"]);
     #[cfg(unix)]
     {
@@ -200,4 +200,69 @@ fn unitless_drawing_requires_physical_scale_and_reports_unsupported_presentation
         );
     }
     assert!(transfers.iter().any(|t| t["reason"] == "svg_presentation"));
+}
+
+#[test]
+fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
+    let dir = Folder::new("mesh-commands", &[("boxes.step", &step::boxes(2))]);
+    let (code, text) = dir.told(&["formats"]);
+    assert_eq!(code, 0);
+    assert_eq!(text.lines().count(), 22);
+    assert_has(
+        &text,
+        &[
+            "step -> 3mf",
+            "3mf -> glb",
+            "obj -> stl",
+            "glb -> obj",
+            "3mf -> 3mf",
+        ],
+    );
+    for format in ["3mf", "glb", "obj", "stl"] {
+        let source = format!("boxes.{format}");
+        let result = run(&dir, &["convert", "boxes.step", "--to", format], 0);
+        assert_eq!(result["target"]["format"], format);
+        let mut inspect = vec!["inspect", source.as_str()];
+        if matches!(format, "obj" | "stl") {
+            let refusal = run(&dir, &["convert", &source, "--to", "3mf"], 1);
+            assert_eq!(refusal["code"], "unspecified_units");
+            assert_eq!(refusal["remedy"], "Specify --unit um|mm|cm|m|in|ft");
+            inspect.extend(["--unit", "mm"]);
+        }
+        let inventory = run(&dir, &inspect, 0);
+        assert_eq!(inventory["format"], format);
+        let (code, text) = dir.told(&inspect);
+        assert_eq!(code, 0);
+        assert_has(&text, &[format, "mesh-1", "Occurrences"]);
+    }
+    let original = fs::read(dir.0.join("boxes.3mf")).unwrap();
+    assert_eq!(
+        run(&dir, &["convert", "boxes.3mf", "--to", "3mf"], 2)["ok"],
+        false
+    );
+    assert_eq!(fs::read(dir.0.join("boxes.3mf")).unwrap(), original);
+    let plan = run(
+        &dir,
+        &[
+            "convert",
+            "boxes.glb",
+            "--to",
+            "obj",
+            "--select",
+            "mesh-1.2",
+            "-o",
+            "copy.obj",
+            "--dry-run",
+            "--report",
+            "plan.json",
+        ],
+        0,
+    );
+    assert_eq!(plan["selection"]["occurrences"], 1);
+    assert_eq!(plan["status"], "planned");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(dir.0.join("plan.json")).unwrap()).unwrap(),
+        plan
+    );
+    assert!(!dir.0.join("copy.obj").exists());
 }

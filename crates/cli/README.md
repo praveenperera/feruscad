@@ -17,6 +17,11 @@ feruscad slice cable-box.fcad --printer-profile machine.json \
 Use `feruscad formats` to list file conversions and `feruscad inspect motor.step`
 to see the available parts. `feruscad convert motor.step --to glb` makes a
 scene for viewing. Add `--report motor.json` to see any changes to part names.
+Use `feruscad convert motor.step --to 3mf` for a nominal assembly with
+shared meshes and colors. It has no printer settings or bed layout.
+STEP, 3MF, GLB, STL and OBJ can each convert to 3MF, GLB, binary STL or OBJ.
+For STL and OBJ input, specify the unit, as in
+`feruscad convert plate.stl --unit mm --to obj`.
 For drawings, the report lists renamed layers and changes to display settings
 such as dashed lines and transparency.
 Conversion checks the output file and leaves design requirements unchecked.

@@ -26,7 +26,7 @@ pub enum Command {
     },
     /// List available and missing parts or layers
     Inspect(SourceArgs),
-    /// Convert a STEP assembly or a flat drawing
+    /// Convert a STEP assembly, mesh or flat drawing
     Convert(ConvertArgs),
     /// Check a model, build it, and look at everything that it has to hold
     #[command(group(clap::ArgGroup::new("range_mode").args(["ends", "all_sizes"])))]
@@ -164,16 +164,16 @@ impl Command {
 #[derive(ClapArgs)]
 pub struct SourceArgs {
     pub file: PathBuf,
-    /// Size of one drawing coordinate, overriding any scale in the file
+    /// Required for STL and OBJ. Overrides the scale in a drawing
     #[arg(long)]
-    pub unit: Option<DrawingUnit>,
+    pub unit: Option<SourceUnit>,
     /// Print one JSON object
     #[arg(long)]
     pub json: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-pub enum DrawingUnit {
+pub enum SourceUnit {
     Um,
     Mm,
     Cm,
@@ -184,6 +184,9 @@ pub enum DrawingUnit {
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum OutputFormat {
+    #[value(name = "3mf")]
+    Threemf,
+    Obj,
     Glb,
     Stl,
     Dxf,

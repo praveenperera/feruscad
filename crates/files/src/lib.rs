@@ -37,7 +37,7 @@ pub use fcstd::{
     FcstdBody, FcstdBodyReport, FcstdFile, FcstdForm, FcstdModel, FcstdPaint, FcstdPart,
     FcstdWriteError, write_fcstd,
 };
-pub use glb::{Glb, GlbFile, GlbPart, GlbWriteError, read_glb, write_glb};
+pub use glb::{Glb, GlbFile, GlbPart, GlbWriteError, read_glb, read_glb_instances, write_glb};
 pub use history::{
     EdgeTrace, Finish, FixedReason, History, Primitive, PrimitiveKind, Prism, Similarity, Step,
     Turned,
@@ -45,7 +45,7 @@ pub use history::{
 pub use history::{graph, parametric};
 pub use iges::{IgesAssembly, IgesFile, IgesNameChange, IgesReport, IgesWriteError, write_iges};
 pub use mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
-pub use obj::{read_obj, write_obj};
+pub use obj::{Obj, read_obj, read_obj_details, write_obj};
 pub use outline::{MOST_CURVES, drawing_of};
 pub use part_name::{NameError, PartName};
 pub use picture::{MOST_PIXELS, PictureChannel, PictureError, PictureHeights, read_height_picture};
@@ -60,6 +60,22 @@ pub use stl::{read_stl, read_stl_facets, write_stl_text};
 pub use svg::{Svg, SvgLook, SvgScale, SvgShape, read_svg, read_svg_path, write_svg};
 pub use text::MOST_BYTES;
 pub use threemf::{
-    SlicerObject, SlicerPart, ThreeMf, ThreeMfPart, read_slicer_objects, read_threemf,
+    SlicerObject, SlicerPart, ThreeMf, ThreeMfObject, ThreeMfPart, ThreeMfScene, ThreeMfWriteError,
+    read_slicer_objects, read_threemf, read_threemf_scene, write_threemf,
 };
 pub use unit::{FileUnit, Scale, ScaleSource};
+
+/// A local mesh and its placement, both in millimeters with Z up
+#[derive(Debug)]
+pub struct MeshInstance {
+    /// File-local identity of the mesh, shared by all its copies
+    pub definition: usize,
+    /// Label at this placement
+    pub name: String,
+    /// Shape before applying the placement
+    pub mesh: ColoredMesh,
+    /// Transform from local to assembly coordinates
+    pub place: feruscad_kernel::Affine,
+    /// Triangles omitted because two corners coincided
+    pub collapsed: usize,
+}

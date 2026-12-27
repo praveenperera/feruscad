@@ -3,16 +3,13 @@
 use std::fmt::Display;
 use std::ptr;
 
-use crate::select::{Geometry, Part};
+use crate::output::{MeshJob, Writer};
+use crate::select::Geometry;
 use crate::{
     ExchangeError, Format, Limits, Outcome, Policy, Refusal, Report, Selected, Session, Target,
     Transfer, drawing,
 };
-use feruscad_files::{
-    FileUnit, MOST_TRIANGLES, PartName, StepChild, StepGroup, StepPart, StepRepair, read_glb,
-    read_stl, write_glb,
-};
-use feruscad_kernel::{FileMesh, Placement, check_budget, limit_now};
+use feruscad_kernel::{check_budget, limit_now};
 
 /// A conversion with its input, budget, options and expected losses fixed
 #[derive(Debug)]
@@ -24,11 +21,7 @@ pub struct Plan<'a> {
 
 #[derive(Debug)]
 enum Job<'a> {
-    Glb {
-        group: StepGroup<'a>,
-        occurrences: usize,
-    },
-    Stl(Vec<Part<'a>>),
+    Mesh(MeshJob<'a>),
     Drawing(drawing::Drawing),
 }
 
@@ -84,8 +77,13 @@ impl Session {
         }
         if !source.targets.contains(&target.format()) {
             return Err(match (source.format, target) {
-                (Format::Step, Target::Svg(_) | Target::Dxf) => Refusal::ProjectionRequired,
-                (_, Target::Glb | Target::StlBinary) => Refusal::SolidRequired,
+                (
+                    Format::Step | Format::Stl | Format::Obj | Format::Glb | Format::Threemf,
+                    Target::Svg(_) | Target::Dxf,
+                ) => Refusal::ProjectionRequired,
+                (_, Target::Glb | Target::StlBinary | Target::Obj | Target::Threemf) => {
+                    Refusal::SolidRequired
+                }
                 _ => Refusal::UnsupportedPair,
             });
         }
@@ -94,61 +92,22 @@ impl Session {
         }
         let mut transfers = source.transfers.clone();
         let job = match (geometry, target) {
-            (Geometry::Assembly(parts), Target::Glb | Target::StlBinary) => {
-                prepare(&parts, policy, &self.limits, &mut transfers, target)?;
-                if matches!(target, Target::Glb) {
-                    transfers.push(Transfer::imported(
-                        "document",
-                        "units",
-                        Outcome::Translated,
-                        "mm_to_m",
-                    ));
-                    transfers.push(Transfer::imported(
-                        "document",
-                        "axes",
-                        Outcome::Translated,
-                        "z_up_to_y_up",
-                    ));
-                    transfers.push(
-                        Transfer::imported(
-                            "document",
-                            "assembly",
-                            Outcome::Translated,
-                            "shared_meshes_and_placements",
-                        )
-                        .detail("Nested groups are flattened to placed parts"),
-                    );
-                    Job::Glb {
-                        occurrences: chosen.occurrences,
-                        group: StepGroup {
-                            children: parts
-                                .into_iter()
-                                .map(|p| glb_part(p, &mut transfers))
-                                .collect(),
-                            ..StepGroup::default()
-                        },
-                    }
-                } else {
-                    transfers.push(
-                        Transfer::imported(
-                            "document",
-                            "assembly",
-                            Outcome::Translated,
-                            "merged_placed_geometry",
-                        )
-                        .detail("Placement is baked into triangles without a Boolean union"),
-                    );
-                    transfers.push(
-                        Transfer::imported(
-                            "document",
-                            "units",
-                            Outcome::Unsupported,
-                            "unitless_mm",
-                        )
-                        .detail("Interpret STL coordinates as millimeters"),
-                    );
-                    Job::Stl(parts)
-                }
+            (Geometry::Assembly(parts), target) => {
+                let writer = match target {
+                    Target::Threemf => Writer::Threemf,
+                    Target::Obj => Writer::Obj,
+                    Target::Glb => Writer::Glb,
+                    Target::StlBinary => Writer::Stl,
+                    _ => return Err(Refusal::UnsupportedPair),
+                };
+                Job::Mesh(MeshJob::new(
+                    parts,
+                    source.format,
+                    writer,
+                    policy,
+                    &self.limits,
+                    &mut transfers,
+                )?)
             }
             (Geometry::Drawing(layers), Target::Svg(_) | Target::Dxf) => {
                 let look = if let Target::Svg(look) = target {
@@ -177,71 +136,7 @@ impl Session {
     }
 }
 
-fn glb_part<'a>(part: Part<'a>, transfers: &mut Vec<Transfer>) -> StepChild<'a> {
-    let name = PartName::from_label(part.name).unwrap_or_else(|_| {
-        part.id
-            .parse()
-            .expect("a generated body ID is a valid label")
-    });
-    let emitted = name.to_string();
-    let transfer = if emitted == part.name {
-        Transfer::imported(part.id, "name", Outcome::Preserved, "named_mesh")
-    } else {
-        Transfer::imported(part.id, "name", Outcome::Translated, "part_name_sanitized")
-            .detail(format!("GLB name is {emitted}"))
-    };
-    transfers.push(transfer);
-    StepChild::Part(StepPart {
-        name,
-        shape: &part.shape.painted,
-        places: part.places,
-    })
-}
-
-fn prepare(
-    parts: &[Part<'_>],
-    policy: Policy,
-    limits: &Limits,
-    transfers: &mut Vec<Transfer>,
-    target: Target,
-) -> Result<(), Refusal> {
-    let mut remaining = limits.triangles.min(MOST_TRIANGLES);
-    for part in parts {
-        if part.shape.repair != StepRepair::None && policy != Policy::AllowRepairs {
-            return Err(Refusal::RepairRequired);
-        }
-        let id = part.id;
-        let triangles = part
-            .shape
-            .painted
-            .solid()
-            .triangle_count()
-            .saturating_mul(part.places.len());
-        remaining = remaining
-            .checked_sub(triangles)
-            .ok_or(Refusal::LimitExceeded)?;
-        transfers.push(Transfer::imported(
-            id,
-            "surface_geometry",
-            Outcome::Approximated,
-            "target_requires_triangles",
-        ));
-        let (outcome, reason) = if matches!(target, Target::Glb) {
-            (Outcome::Preserved, "named_mesh")
-        } else {
-            (Outcome::Unsupported, "stl_has_no_metadata")
-        };
-        if matches!(target, Target::StlBinary) {
-            transfers.push(Transfer::imported(id, "name", outcome, reason));
-        }
-        if part.shape.painted.color().is_some() {
-            transfers.push(Transfer::imported(id, "color", outcome, reason));
-        }
-    }
-    Ok(())
-}
-
-fn encoding(e: impl Display) -> Refusal {
+pub(super) fn encoding(e: impl Display) -> Refusal {
     Refusal::EncodingFailed {
         message: e.to_string(),
     }
@@ -265,7 +160,7 @@ impl<'a> Plan<'a> {
         mut progress: impl FnMut(Progress),
     ) -> Result<Artifact<'a>, ExchangeError> {
         let mut report = self.report;
-        let bytes = self.limits.budget.run(|| {
+        let bytes = self.limits.budget.run(|| -> Result<Vec<u8>, Refusal> {
             progress(Progress::Encoding);
             check_budget().map_err(encoding)?;
             let mut ready = |bytes: &[u8]| {
@@ -276,53 +171,10 @@ impl<'a> Plan<'a> {
                 check_budget().map_err(readback)
             };
             match self.job {
-                Job::Glb { group, occurrences } => {
-                    let file = write_glb(&group).map_err(encoding)?;
-                    ready(file.bytes())?;
-                    let glb = read_glb(file.bytes(), FileUnit::Meter).map_err(readback)?;
-                    let triangles: usize = glb
-                        .parts
-                        .iter()
-                        .map(|p| p.mesh.mesh().triangles().len())
-                        .sum();
-                    if glb.parts.len() != occurrences
-                        || glb.skipped != 0
-                        || triangles != file.triangles
-                    {
-                        return Err(readback("missing GLB occurrences or triangles"));
-                    }
-                    Ok(file.into_bytes())
-                }
-                Job::Stl(parts) => {
-                    // shared edges are valid between parts, but not in one part's surface
-                    let mut meshes = Vec::new();
-                    let mut count = 0;
-                    for part in parts {
-                        let solid = part.shape.painted.solid();
-                        for place in part.places {
-                            check_budget().map_err(encoding)?;
-                            let moved;
-                            let placed = if place == Placement::STILL {
-                                solid
-                            } else {
-                                moved = solid.moved(place.map()).map_err(encoding)?;
-                                &moved
-                            };
-                            let mesh = FileMesh::new([placed]).map_err(encoding)?;
-                            count += mesh.triangles().len();
-                            if 84 + 50 * count > self.limits.output_bytes {
-                                return Err(Refusal::LimitExceeded);
-                            }
-                            meshes.push(mesh);
-                        }
-                    }
-                    let bytes = FileMesh::to_stl_many(&meshes).map_err(encoding)?;
-                    drop(meshes);
+                Job::Mesh(job) => {
+                    let bytes = job.encode(self.limits.output_bytes)?;
                     ready(&bytes)?;
-                    let reread = read_stl(&bytes, FileUnit::Millimeter).map_err(readback)?;
-                    if reread.triangles().len() != count {
-                        return Err(readback("STL triangle count changed"));
-                    }
+                    job.check(&bytes)?;
                     Ok(bytes)
                 }
                 Job::Drawing(drawing) => {

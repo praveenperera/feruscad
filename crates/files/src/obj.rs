@@ -20,8 +20,8 @@ const MOST_CORNERS: usize = 10_000;
 const MOST_POINTS: usize = 3 * MOST_TRIANGLES;
 
 /// Lines that say nothing about where the surface is
-const IGNORED: [&[u8]; 12] = [
-    b"vn", b"vt", b"vp", b"g", b"s", b"l", b"p", b"usemtl", b"mtllib", b"lod", b"bevel", b"mg",
+const IGNORED: [&[u8]; 10] = [
+    b"vn", b"vt", b"vp", b"g", b"s", b"l", b"p", b"lod", b"bevel", b"mg",
 ];
 /// Lines that belong to curved surfaces
 const CURVED: [&[u8]; 12] = [
@@ -83,6 +83,24 @@ pub fn write_obj(parts: &[(PartName, Solid)]) -> Result<String, FileError> {
 /// be flat, and may have dents. Points at the same place become one. Groups, normals, texture places
 /// and materials are not read, and neither are free-form curves and surfaces, which are refused
 pub fn read_obj(data: &[u8], unit: FileUnit) -> Result<Vec<MeshPart>, ImportError> {
+    Ok(read_obj_details(data, unit)?.parts)
+}
+
+/// Geometry and omissions of an OBJ file
+#[derive(Debug, Default)]
+pub struct Obj {
+    /// Objects with faces
+    pub parts: Vec<MeshPart>,
+    /// Faces lost to coincident corners
+    pub collapsed: usize,
+    /// Material references without a companion library
+    pub materials: bool,
+    /// Objects with faces but no usable triangles
+    pub skipped: usize,
+}
+
+/// Reads the same geometry as read_obj and counts omissions for conversion reports
+pub fn read_obj_details(data: &[u8], unit: FileUnit) -> Result<Obj, ImportError> {
     check_length(data)?;
     let data = without_mark(data);
     let mut file = Reader {
@@ -114,10 +132,10 @@ pub fn read_obj(data: &[u8], unit: FileUnit) -> Result<Vec<MeshPart>, ImportErro
         return Err(ImportErrorKind::Truncated.on_line(number));
     }
     file.finish_part()?;
-    if file.parts.is_empty() {
+    if file.out.parts.is_empty() {
         return Err(ImportErrorKind::Empty.into());
     }
-    Ok(file.parts)
+    Ok(file.out)
 }
 
 /// What an OBJ file has said so far
@@ -125,7 +143,8 @@ pub fn read_obj(data: &[u8], unit: FileUnit) -> Result<Vec<MeshPart>, ImportErro
 struct Reader {
     scale: f64,
     points: Vec<V3>,
-    parts: Vec<MeshPart>,
+    out: Obj,
+    had_faces: bool,
     /// The name of the part that is open
     name: String,
     /// The triangles of the part that is open
@@ -144,6 +163,7 @@ impl Reader {
                 self.points.push(line.point(self.scale)?);
             }
             b"f" => {
+                self.had_faces = true;
                 let corners = self.corners(line)?;
                 self.count += corners.len() - 2;
                 if self.count > MOST_TRIANGLES {
@@ -156,6 +176,7 @@ impl Reader {
                 self.finish_part()?;
                 self.name = name(line.rest());
             }
+            b"mtllib" | b"usemtl" => self.out.materials = true,
             word if word.is_empty() || word.starts_with(b"#") || IGNORED.contains(&word) => {}
             word if CURVED.contains(&word) => {
                 return Err(line.fault(ImportErrorKind::Unsupported));
@@ -168,11 +189,14 @@ impl Reader {
     fn finish_part(&mut self) -> Result<(), ImportError> {
         let name = take(&mut self.name);
         match mesh_of(take(&mut self.faces)) {
-            Ok(mesh) => self.parts.push(MeshPart { name, mesh }),
+            Ok(mesh) => self.out.parts.push(MeshPart { name, mesh }),
             // an object whose faces cover nothing is no part, but it does not spoil the others
-            Err(e) if e.kind == ImportErrorKind::Empty => {}
+            Err(e) if e.kind == ImportErrorKind::Empty => {
+                self.out.skipped += usize::from(self.had_faces)
+            }
             Err(e) => return Err(e),
         }
+        self.had_faces = false;
         Ok(())
     }
 
@@ -215,6 +239,7 @@ impl Reader {
         let pairs = all.iter().zip(all.iter().cycle().skip(1));
         let corners: Vec<V3> = pairs.filter(|(p, q)| p != q).map(|(&p, _)| p).collect();
         if corners.len() < 3 {
+            self.out.collapsed += 1;
             return Ok(());
         }
         let triangles = triangles_of_face(&corners).map_err(|e| match e.kind {

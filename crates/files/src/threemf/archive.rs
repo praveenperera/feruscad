@@ -49,6 +49,10 @@ impl<'a> Archive<'a> {
         })
     }
 
+    pub(super) fn has_metadata(&self) -> bool {
+        self.places.keys().any(|name| name.starts_with("metadata/"))
+    }
+
     /// The content of a file, or nothing if there is none with this name
     pub(super) fn read(&mut self, path: &str) -> Result<Option<Vec<u8>>, ImportError> {
         let Some(&i) = self.places.get(&path.to_ascii_lowercase()) else {

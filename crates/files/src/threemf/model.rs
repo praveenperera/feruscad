@@ -55,6 +55,8 @@ fn take_one(left: &mut usize, most: usize) -> Result<(), ImportErrorKind> {
 /// without it
 #[derive(Default)]
 pub(super) struct Model {
+    pub(super) scale: f64,
+    pub(super) metadata: bool,
     /// In the order of the file, with their numbers
     pub(super) objects: Vec<(usize, Object)>,
     /// Where each number stands in the list
@@ -211,9 +213,14 @@ impl Reader<'_> {
             }
             check_extensions(e)?;
             self.scale = unit(e)?.millimeters();
+            self.model.scale = self.scale;
             return Ok(());
         }
         match e.name() {
+            "metadata" | "metadatagroup" => {
+                self.model.metadata = true;
+                Ok(())
+            }
             "triangle" if walk.is_inside(&["triangles", "triangle"]) => {
                 self.open.as_mut().ok_or_else(syntax)?.add_triangle(e)
             }

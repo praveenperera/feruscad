@@ -68,6 +68,22 @@ fn main() -> feruscad::Result<()> {
 `Painted` holds a solid with colors and tags on its faces, which `join`, `cut` and `moved` carry along.
 `solid.painted().with_face_color(&face, color)?` starts one.
 
+## Neutral 3MF models
+
+Use `feruscad convert assembly.step --to 3mf` for the nominal assembly.
+The Core model contains shared mesh definitions, names, display colors and
+placements in millimeters. It has no printer profile, bed layout, filament
+settings or print compensation. Use the verified design export for a slicer project.
+
+In Rust, `feruscad_files::write_threemf` takes a slice of `ThreeMfObject` values.
+Give each solid its name, painted shape and list of transforms. The writer
+stores the mesh once. `read_threemf_scene` gives the local meshes and their
+transforms. `read_threemf` gives the triangles at their final positions.
+
+The [conversion commands](command.md) also read 3MF, GLB, STL and OBJ and
+write any of these four formats. Always supply the input unit for STL and OBJ.
+The output coordinates of these two formats use millimeters.
+
 ## A GLB file for a page or a phone
 
 GLB is the binary form of glTF 2.0, which browsers, phones and renderers show. `feruscad export part.fcad --glb part.glb` writes the finished

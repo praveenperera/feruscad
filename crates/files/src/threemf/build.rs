@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use feruscad_kernel::{Affine, Color, Place, ShapeError, ShapeErrorKind::OutOfReach};
 
+use crate::MeshInstance;
 use crate::colored::{ColoredMesh, ColoredTriangles};
 use crate::error::{ImportError, ImportErrorKind};
 use crate::mesh::MOST_TRIANGLES;
@@ -22,11 +23,20 @@ const MOST_DEPTH: usize = 64;
 pub(super) struct Build<'a> {
     models: &'a HashMap<Arc<str>, Model>,
     names: &'a Names,
-    out: ThreeMf,
+    out: Output,
+    skipped: usize,
     placed: usize,
     triangles: usize,
     /// The objects around the one being placed, by their files and numbers
     open: Vec<(&'a str, usize)>,
+}
+
+enum Output {
+    Placed(Vec<ThreeMfPart>),
+    Local {
+        parts: Vec<MeshInstance>,
+        ids: HashMap<*const Object, usize>,
+    },
 }
 
 /// What the objects around a mesh say about it
@@ -49,10 +59,8 @@ impl<'a> Build<'a> {
         Self {
             models,
             names,
-            out: ThreeMf {
-                parts: Vec::new(),
-                skipped: 0,
-            },
+            out: Output::Placed(Vec::new()),
+            skipped: 0,
             placed: 0,
             triangles: 0,
             open: Vec::new(),
@@ -61,6 +69,38 @@ impl<'a> Build<'a> {
 
     /// Places the items of the first model, or every mesh as it is when there are none
     pub(super) fn place_all(mut self, start: &'a Arc<str>) -> Result<ThreeMf, ImportError> {
+        self.walk(start)?;
+        let Output::Placed(parts) = self.out else {
+            unreachable!()
+        };
+        if parts.is_empty() {
+            return Err(ImportErrorKind::Empty.into());
+        }
+        Ok(ThreeMf {
+            parts,
+            skipped: self.skipped,
+        })
+    }
+
+    pub(super) fn instances(
+        mut self,
+        start: &'a Arc<str>,
+    ) -> Result<(Vec<MeshInstance>, usize), ImportError> {
+        self.out = Output::Local {
+            parts: Vec::new(),
+            ids: HashMap::new(),
+        };
+        self.walk(start)?;
+        let Output::Local { parts, .. } = self.out else {
+            unreachable!()
+        };
+        if parts.is_empty() {
+            return Err(ImportErrorKind::Empty.into());
+        }
+        Ok((parts, self.skipped))
+    }
+
+    fn walk(&mut self, start: &'a Arc<str>) -> Result<(), ImportError> {
         let first = &self.models[start];
         let top = |object| Around {
             place: Affine::IDENTITY,
@@ -81,10 +121,7 @@ impl<'a> Build<'a> {
                 self.place_surface(first, number, object, surface, top(i))?;
             }
         }
-        if self.out.parts.is_empty() {
-            return Err(ImportErrorKind::Empty.into());
-        }
-        Ok(self.out)
+        Ok(())
     }
 
     fn count(&mut self) -> Result<(), ImportErrorKind> {
@@ -125,6 +162,10 @@ impl<'a> Build<'a> {
                 placed.map_err(|e| if e.place.is_none() { fault(e.kind) } else { e })
             }
             Shape::Group(all) => {
+                if !object.is_solid && matches!(self.out, Output::Local { .. }) {
+                    self.skipped += 1;
+                    return Ok(());
+                }
                 let whole = self.label(r.object);
                 let inner = Around {
                     name: first_name([&object.name, whole.map_or("", |l| &l.name), at.name]),
@@ -173,7 +214,7 @@ impl<'a> Build<'a> {
         // names one. Inside another object only its own counts
         let slot = whole_slot.or(own_slot).or(at.slot);
         if !object.is_solid || role.is_some_and(|r| !r.is_solid) {
-            self.out.skipped += 1;
+            self.skipped += 1;
             return Ok(());
         }
         self.triangles += surface.triangles.len();
@@ -181,8 +222,12 @@ impl<'a> Build<'a> {
             let most = MOST_TRIANGLES;
             return Err(ImportErrorKind::TooMany { most }.into());
         }
-        let Some((mesh, paint)) = placed(model, surface, at.place)? else {
-            self.out.skipped += 1;
+        let map = match self.out {
+            Output::Placed(_) => at.place,
+            Output::Local { .. } => Affine::IDENTITY,
+        };
+        let Some((mesh, paint)) = placed(model, surface, map)? else {
+            self.skipped += 1;
             return Ok(());
         };
         let name = first_name([
@@ -192,14 +237,27 @@ impl<'a> Build<'a> {
             at.name,
         ]);
         let material = paint.map(|p| p.name.as_str()).filter(|n| !n.is_empty());
-        self.out.parts.push(ThreeMfPart {
-            name: name.into(),
-            object: at.object,
-            color: paint.map(|p| p.color),
-            material: material.map(str::to_owned),
-            slot,
-            mesh,
-        });
+        match &mut self.out {
+            Output::Local { parts, ids } => {
+                let next = ids.len();
+                let definition = *ids.entry(std::ptr::from_ref(object)).or_insert(next);
+                parts.push(MeshInstance {
+                    definition,
+                    name: name.into(),
+                    collapsed: surface.triangles.len() - mesh.mesh().triangles().len(),
+                    mesh,
+                    place: at.place,
+                });
+            }
+            Output::Placed(parts) => parts.push(ThreeMfPart {
+                name: name.into(),
+                object: at.object,
+                color: paint.map(|p| p.color),
+                material: material.map(str::to_owned),
+                slot,
+                mesh,
+            }),
+        }
         Ok(())
     }
 }

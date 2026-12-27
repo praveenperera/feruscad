@@ -4,6 +4,8 @@
 //! become a plan. Execution publishes bytes to the caller after target readback succeeds
 
 mod drawing;
+mod mesh;
+mod output;
 mod plan;
 mod report;
 mod select;
@@ -33,7 +35,7 @@ pub struct Inputs<'a> {
     pub primary: Input<'a>,
     /// Explicit local dependencies, reserved for readers with external references
     pub dependencies: Vec<Input<'a>>,
-    /// Override for drawing coordinates
+    /// Required for STL and OBJ, optional override for drawing coordinates
     pub unit: Option<FileUnit>,
 }
 
@@ -78,6 +80,11 @@ impl Default for Limits {
 pub enum Format {
     /// STEP solids and assemblies
     Step,
+    /// 3MF Core
+    #[serde(rename = "3mf")]
+    Threemf,
+    /// Wavefront OBJ
+    Obj,
     /// Binary glTF
     Glb,
     /// Binary STL
@@ -86,6 +93,21 @@ pub enum Format {
     Svg,
     /// Text DXF
     Dxf,
+}
+
+impl Format {
+    /// File extension and command name
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Step => "step",
+            Self::Glb => "glb",
+            Self::Threemf => "3mf",
+            Self::Stl => "stl",
+            Self::Obj => "obj",
+            Self::Svg => "svg",
+            Self::Dxf => "dxf",
+        }
+    }
 }
 
 /// Supported directions for one reader
@@ -99,11 +121,28 @@ pub struct Capability {
 
 /// All implemented pairs, also used by planning
 pub fn supported_formats() -> &'static [Capability] {
-    use Format::*;
+    use Format::{Dxf, Glb, Obj, Step, Stl, Svg, Threemf};
+    const MESH: &[Format] = &[Glb, Stl, Threemf, Obj];
     &[
         Capability {
             source: Step,
-            targets: &[Glb, Stl],
+            targets: MESH,
+        },
+        Capability {
+            source: Threemf,
+            targets: MESH,
+        },
+        Capability {
+            source: Glb,
+            targets: MESH,
+        },
+        Capability {
+            source: Stl,
+            targets: MESH,
+        },
+        Capability {
+            source: Obj,
+            targets: MESH,
         },
         Capability {
             source: Svg,
@@ -123,6 +162,10 @@ pub enum Target {
     Glb,
     /// Placed triangles in millimeters
     StlBinary,
+    /// Shared nominal model meshes in millimeters
+    Threemf,
+    /// Named OBJ meshes in millimeters without a material library
+    Obj,
     /// Vector drawing in the requested style
     Svg(SvgLook),
     /// Vector drawing in millimeters
@@ -135,6 +178,8 @@ impl Target {
         match self {
             Self::Glb => Format::Glb,
             Self::StlBinary => Format::Stl,
+            Self::Threemf => Format::Threemf,
+            Self::Obj => Format::Obj,
             Self::Svg(_) => Format::Svg,
             Self::Dxf => Format::Dxf,
         }
@@ -218,6 +263,7 @@ pub struct Session {
 #[derive(Debug)]
 enum Model {
     Assembly(Vec<StepBody>),
+    Meshes(Vec<Option<mesh::Definition>>),
     Drawing(Vec<drawing::SourceLayer>),
 }
 
@@ -237,7 +283,9 @@ impl Exchange {
             .unwrap_or(bytes)
             .trim_ascii_start();
         let (mut inventory, model) = limits.budget.run(|| {
-            if data.starts_with(b"ISO-10303-21") || data.starts_with(b"/*") {
+            if let Some(format) = mesh::detect(name, bytes, data) {
+                mesh::open(name, bytes, format, inputs.unit)
+            } else if data.starts_with(b"ISO-10303-21") || data.starts_with(b"/*") {
                 if inputs.unit.is_some() {
                     return Err(Refusal::InvalidInput {
                         message: "STEP units come from the file".into(),
@@ -294,6 +342,14 @@ impl Inventory {
 fn assembly(name: &str, data: &[u8]) -> Result<(Inventory, Model), ExchangeError> {
     let model = read_step(data, Tolerance::STANDARD)?;
     let mut inv = Inventory::new(name, Format::Step, model.unit);
+    if model.unit.is_some_and(|scale| scale != 1.) {
+        inv.transfers.push(Transfer::imported(
+            "document",
+            "units",
+            Outcome::Translated,
+            "physical_scale_to_mm",
+        ));
+    }
     for (index, body) in model.bodies.iter().enumerate() {
         let id = format!("body-{}", index + 1);
         let count = body.copies.len() + body.unplaced;

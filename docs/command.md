@@ -58,20 +58,36 @@ accept `--json` for one JSON object on standard output.
 
 | Input | Output | What changes |
 | --- | --- | --- |
-| STEP AP203, AP214 or AP242 | `--to glb` | Solid surfaces become triangles. Copies share meshes. GLB keeps placements, part names and plain colors in a flat assembly, in meters with Y up |
-| STEP | `--to stl` | Binary STL combines placed triangles in one file. Read the coordinates as millimeters. STL has no unit, color, part name or assembly information |
+| STEP, 3MF, GLB, STL or OBJ | `--to 3mf` | Core 3MF keeps names, display colors and shared meshes at their nominal placements in millimeters with Z up |
+| STEP, 3MF, GLB, STL or OBJ | `--to glb` | GLB keeps names, plain colors and rigid placements in meters with Y up |
+| STEP, 3MF, GLB, STL or OBJ | `--to obj` | One named object per placed solid. The coordinates use millimeters. There is no material library |
+| STEP, 3MF, GLB, STL or OBJ | `--to stl` | Binary STL combines placed triangles in one file. Read the coordinates as millimeters. STL has no unit, color, part name or assembly information |
 | Text DXF | `--to svg` | Use `--svg-look cut` (the default) for thin lines or `--svg-look picture` for a page with margins and filled areas |
 | SVG | `--to dxf` | Named groups become layers. Coordinates use the page corner as the origin. DXF uses millimeters with Y up |
 
 By default `convert` writes beside the input with the target extension. Use
-`-o OUT` to choose another path. Select one or more IDs after `--select`.
+`-o OUT` to choose another path. Give a different path when the input and
+output formats are the same. Select one or more IDs after `--select`.
 For example, `body-1` includes every copy and `body-1.2` includes only the
-second copy. Drawings use IDs such as `layer-1`. An incomplete assembly
+second copy. Mesh files use `mesh-1` and `mesh-1.2`. Drawings use IDs such as `layer-1`. An incomplete assembly
 requires an explicit selection. Every selected item must be available. The
 report lists all excluded items. Use `--allow-repairs` to accept STEP edges
 sewn by the reader or outlines it had to reverse.
 
-Selection uses the original STEP names and IDs. GLB labels fit on one line
+STL and OBJ require `--unit um|mm|cm|m|in|ft` for inspection and conversion.
+For example, `feruscad convert frame.obj --unit in --to 3mf` reads each
+unit as 25.4 mm. STEP, GLB and 3MF supply their own units. STEP surfaces
+become triangles. 3MF and GLB retain shared definitions in a flat assembly.
+OBJ and STL apply each placement to the triangle coordinates. GLB does
+the same for non-rigid transforms. Only plain display colors transfer.
+The converter omits slicer settings, textures and OBJ material libraries.
+
+Inspection identifies meshes that cannot form closed solids. If a mesh
+is unavailable, hidden or skipped, select the available items explicitly.
+The converter does no hole filling or voxel repair. It checks the written
+triangle counts and placed bounds for each solid before it returns the file.
+
+Selection uses the original STEP names and IDs. GLB and OBJ labels fit on one line
 of up to 60 bytes. The report shows the output label if the writer shortens
 a name, replaces a control character, removes a trailing backslash or uses
 the body ID. STL stores no names. Each placed part is checked separately.

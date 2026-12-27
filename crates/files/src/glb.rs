@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use feruscad_kernel::{Affine, Color, ORIGIN, ShapeErrorKind::OutOfReach, V3, v3};
 
+use crate::MeshInstance;
 use crate::colored::{ColoredMesh, ColoredTriangles};
 use crate::error::{FilePlace, GlbList, ImportError, ImportErrorKind};
 use crate::mesh::MOST_TRIANGLES;
@@ -55,13 +56,53 @@ pub struct GlbPart {
 /// has a mesh gives a part. Fails with `Compressed` when the file has the triangles only packed,
 /// and with `Posed` when a skeleton shapes them
 pub fn read_glb(data: &[u8], unit: FileUnit) -> Result<Glb, ImportError> {
+    let (parts, skipped) = decode(data, unit, Space::World, |_, name, mesh, color, _, _| {
+        GlbPart { name, mesh, color }
+    })?;
+    Ok(Glb { parts, skipped })
+}
+
+/// Reads shared local meshes and their world transforms in CAD axes, plus the skipped mesh count
+pub fn read_glb_instances(data: &[u8]) -> Result<(Vec<MeshInstance>, usize), ImportError> {
+    decode(
+        data,
+        FileUnit::Meter,
+        Space::Local,
+        |definition, name, mesh, _, at, collapsed| {
+            // invert the basis change on the input side of the node transform
+            let place = Affine {
+                x: at.x * 0.001,
+                y: at.z * -0.001,
+                z: at.y * 0.001,
+                origin: at.origin,
+            };
+            MeshInstance {
+                definition,
+                name,
+                mesh,
+                place,
+                collapsed,
+            }
+        },
+    )
+}
+
+enum Space {
+    World,
+    Local,
+}
+
+fn decode<T>(
+    data: &[u8],
+    unit: FileUnit,
+    space: Space,
+    part: impl Fn(usize, String, ColoredMesh, Option<Color>, Affine, usize) -> T,
+) -> Result<(Vec<T>, usize), ImportError> {
     check_length(data)?;
     let file = chunks::split(data)?;
     let scene = scene::read(&file)?;
-    let mut out = Glb {
-        parts: Vec::new(),
-        skipped: 0,
-    };
+    let mut parts = Vec::new();
+    let mut skipped = 0;
     let mut room = Room {
         groups: MOST_GROUPS,
         triangles: MOST_TRIANGLES,
@@ -74,11 +115,12 @@ pub fn read_glb(data: &[u8], unit: FileUnit) -> Result<Glb, ImportError> {
         // a hidden node hides all that it holds
         let is_hidden = next.is_hidden || node.is_hidden;
         waiting.add(&node.children, at, is_hidden)?;
-        let Some(mesh) = node.mesh.map(|m| &scene.meshes[m]) else {
+        let Some(definition) = node.mesh else {
             continue;
         };
+        let mesh = &scene.meshes[definition];
         if is_hidden {
-            out.skipped += 1;
+            skipped += 1;
             continue;
         }
         let place = FilePlace::Entry(GlbList::Node, next.node);
@@ -87,26 +129,43 @@ pub fn read_glb(data: &[u8], unit: FileUnit) -> Result<Glb, ImportError> {
             Form::Posed => return Err(ImportErrorKind::Posed.at(place)),
             Form::Repeated => return Err(ImportErrorKind::Unsupported.at(place)),
         }
-        let placed = place_mesh(file.body, &scene, mesh, at, &mut room);
+        // apps hide nodes by scaling them to nothing
+        if [at.x, at.y, at.z].iter().all(|v| v.len() == 0.0) {
+            skipped += 1;
+            continue;
+        }
+        let before = room.triangles;
+        let map = match space {
+            Space::World => at,
+            Space::Local => {
+                check_place(at).map_err(|e| e.at(place))?;
+                from_file(unit)
+            }
+        };
+        let placed = place_mesh(file.body, &scene, mesh, map, &mut room);
         let placed = placed.map_err(|e| ImportError {
             place: e.place.or(Some(place)),
             ..e
         })?;
         let Some((mesh_there, color)) = placed else {
-            out.skipped += 1;
+            skipped += 1;
             continue;
         };
         let name = [&node.name, &mesh.name].into_iter().find(|n| !n.is_empty());
-        out.parts.push(GlbPart {
-            name: name.cloned().unwrap_or_default(),
+        let collapsed = before - room.triangles - mesh_there.mesh().triangles().len();
+        parts.push(part(
+            definition,
+            name.cloned().unwrap_or_default(),
+            mesh_there,
             color,
-            mesh: mesh_there,
-        });
+            at,
+            collapsed,
+        ));
     }
-    if out.parts.is_empty() {
+    if parts.is_empty() {
         return Err(ImportErrorKind::Empty.into());
     }
-    Ok(out)
+    Ok((parts, skipped))
 }
 
 /// From y up in the file to z up in millimeters
@@ -184,11 +243,6 @@ fn place_mesh(
     at: Affine,
     room: &mut Room,
 ) -> Result<Option<(ColoredMesh, Option<Color>)>, ImportError> {
-    let sides = [at.x, at.y, at.z];
-    // apps hide things by scaling them to nothing
-    if sides.iter().all(|s| s.len() == 0.0) {
-        return Ok(None);
-    }
     check_place(at)?;
     let mut triangles = ColoredTriangles::default();
     let mut areas: HashMap<Color, f64> = HashMap::new();

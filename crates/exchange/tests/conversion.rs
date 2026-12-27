@@ -929,3 +929,323 @@ fn svg_reports_dashes_transparency_and_other_presentation_settings() {
             .any(|t| t.reason == "svg_presentation")
     );
 }
+
+const MESH_TARGETS: [Target; 4] = [Target::Threemf, Target::Glb, Target::StlBinary, Target::Obj];
+
+fn mesh_session(bytes: &[u8], target: Target, unit: FileUnit) -> Session {
+    let mut inputs = Inputs::new("source", bytes);
+    if matches!(target, Target::Obj | Target::StlBinary) {
+        inputs.unit = Some(unit);
+    }
+    Exchange::open(inputs, Limits::default()).unwrap()
+}
+
+fn assert_boxes(bytes: &[u8], target: Target, high: feruscad_kernel::V3, copies: usize) {
+    use feruscad_files::{read_obj, read_threemf};
+    let meshes: Vec<_> = match target {
+        Target::Threemf => read_threemf(bytes)
+            .unwrap()
+            .parts
+            .into_iter()
+            .map(|p| p.mesh.mesh().clone())
+            .collect(),
+        Target::Obj => read_obj(bytes, FileUnit::Millimeter)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.mesh)
+            .collect(),
+        Target::Glb => read_glb(bytes, FileUnit::Meter)
+            .unwrap()
+            .parts
+            .into_iter()
+            .map(|p| p.mesh.mesh().clone())
+            .collect(),
+        Target::StlBinary => vec![read_stl(bytes, FileUnit::Millimeter).unwrap()],
+        _ => unreachable!(),
+    };
+    let bounds = meshes
+        .iter()
+        .map(|m| m.bounds().unwrap())
+        .reduce(Bounds::join)
+        .unwrap();
+    assert!((bounds.high - high).len() < 1e-5, "{bounds:?}");
+    assert_eq!(
+        meshes.iter().map(|m| m.triangles().len()).sum::<usize>(),
+        12 * copies
+    );
+    assert!((meshes.iter().map(|m| m.volume()).sum::<f64>() - copies as f64 * 6.).abs() < 0.0001);
+    if !matches!(target, Target::StlBinary) {
+        assert_eq!(meshes.len(), copies);
+    }
+}
+
+#[test]
+fn touching_boxes_keep_all_faces_across_the_full_mesh_matrix() {
+    let file = step::boxes_at([v3(0., 0., 0.), v3(1., 0., 0.)]);
+    let source = open(file.as_bytes());
+    for first in MESH_TARGETS {
+        let (bytes, report) = convert(&source, Selection::Whole, first);
+        assert_boxes(&bytes, first, v3(2., 2., 3.), 2);
+        assert!(
+            report["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["item"] == "body-1" && t["outcome"] == "approximated")
+        );
+        let mesh = mesh_session(&bytes, first, FileUnit::Millimeter);
+        for next in MESH_TARGETS {
+            let (result, _) = convert(&mesh, Selection::Whole, next);
+            assert_boxes(&result, next, v3(2., 2., 3.), 2);
+        }
+    }
+}
+
+#[test]
+fn copies_remain_selectable_through_glb_and_core_and_losses_are_per_item() {
+    let (core, _) = convert(
+        &open(step::boxes(3).as_bytes()),
+        Selection::Whole,
+        Target::Threemf,
+    );
+    let (glb, _) = convert(&open(&core), Selection::Whole, Target::Glb);
+    assert_eq!(glb_json(&glb)["meshes"].as_array().unwrap().len(), 1);
+    for session in [open(&core), open(&glb)] {
+        assert_eq!(session.inspect().definitions.known, 1);
+        assert_eq!(session.inspect().occurrences.known, 3);
+        let (obj, _) = convert(
+            &session,
+            Selection::Subset(vec!["mesh-1.2".into()]),
+            Target::Obj,
+        );
+        assert_boxes(&obj, Target::Obj, v3(11., 2., 3.), 1);
+        let (stl, report) = convert(&session, Selection::Whole, Target::StlBinary);
+        for property in ["instances", "name", "color"] {
+            assert!(
+                report["transfers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["item"] == "mesh-1"
+                        && t["property"] == property
+                        && t["outcome"] == "unsupported")
+            );
+        }
+        let reread = mesh_session(&stl, Target::StlBinary, FileUnit::Millimeter);
+        let (roundtrip, _) = convert(&reread, Selection::Whole, Target::Threemf);
+        assert_boxes(&roundtrip, Target::Threemf, v3(21., 2., 3.), 3);
+    }
+    let (roundtrip, report) = convert(&open(&glb), Selection::Whole, Target::Threemf);
+    let scene = feruscad_files::read_threemf_scene(&roundtrip).unwrap();
+    assert_eq!(scene.instances[0].definition, scene.instances[2].definition);
+    assert_eq!(scene.instances[2].place.origin, v3(20., 0., 0.));
+    for reason in ["physical_scale_to_mm", "y_up_to_z_up"] {
+        assert!(
+            report["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["reason"] == reason)
+        );
+    }
+}
+
+#[test]
+fn unitless_inputs_need_an_explicit_scale_even_for_identity_conversions() {
+    use feruscad_exchange::ExchangeError;
+    let source = open(step::boxes(1).as_bytes());
+    for target in [Target::StlBinary, Target::Obj] {
+        let (bytes, _) = convert(&source, Selection::Whole, target);
+        assert!(matches!(
+            Exchange::open(Inputs::new("source", &bytes), Limits::default()),
+            Err(ExchangeError::Refused(Refusal::UnspecifiedUnits {
+                remedy: "Specify --unit um|mm|cm|m|in|ft"
+            }))
+        ));
+        for (unit, scale) in [(FileUnit::Millimeter, 1.), (FileUnit::Inch, 25.4)] {
+            let session = mesh_session(&bytes, target, unit);
+            assert_eq!(session.inspect().millimeters_per_unit, Some(scale));
+            let (core, _) = convert(&session, Selection::Whole, Target::Threemf);
+            let mesh = &feruscad_files::read_threemf(&core).unwrap().parts[0].mesh;
+            assert_eq!(mesh.mesh().bounds().unwrap().high, v3(1., 2., 3.) * scale);
+            assert!((mesh.mesh().volume() - 6. * scale * scale * scale).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn open_obj_part_blocks_the_whole_but_a_closed_subset_needs_no_repair() {
+    let (mut bytes, _) = convert(
+        &open(step::boxes(1).as_bytes()),
+        Selection::Whole,
+        Target::Obj,
+    );
+    bytes.extend_from_slice(
+        b"\nmtllib cover.mtl\no cover\nusemtl foil\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n",
+    );
+    let session = mesh_session(&bytes, Target::Obj, FileUnit::Millimeter);
+    let inventory = session.inspect();
+    assert_eq!(inventory.definitions.incomplete, 1);
+    assert!(
+        inventory
+            .transfers
+            .iter()
+            .any(|t| t.reason == "obj_material_library_omitted")
+    );
+    assert!(
+        inventory
+            .transfers
+            .iter()
+            .any(|t| t.item == "mesh-2" && t.reason == "mesh_edge_faults")
+    );
+    assert!(matches!(
+        session.select(Selection::Whole),
+        Err(Refusal::IncompleteAssembly { .. })
+    ));
+    assert!(matches!(
+        session.select(Selection::Subset(vec!["mesh-2".into()])),
+        Err(Refusal::UnavailableItem { .. })
+    ));
+    let (bytes, report) = convert(
+        &session,
+        Selection::Subset(vec!["mesh-1".into()]),
+        Target::Glb,
+    );
+    assert_eq!(
+        report["selection"]["excluded"],
+        json!(["mesh-2.1", "mesh-2"])
+    );
+    assert_boxes(&bytes, Target::Glb, v3(1., 2., 3.), 1);
+}
+
+#[test]
+fn every_mesh_target_checks_limits_and_cancellation_before_publication() {
+    use feruscad_kernel::{Budget, Limit};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let (source, _) = convert(
+        &open(step::boxes(2).as_bytes()),
+        Selection::Whole,
+        Target::Threemf,
+    );
+    for target in MESH_TARGETS {
+        let stop = Arc::new(AtomicBool::new(false));
+        let session = Exchange::open(
+            Inputs::new("source", &source),
+            Limits {
+                triangles: 12,
+                budget: Budget {
+                    stop: Some(stop.clone()),
+                    ..Budget::default()
+                },
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let plan =
+            |selection| session.plan(session.select(selection).unwrap(), target, Policy::Standard);
+        assert_eq!(plan(Selection::Whole).unwrap_err(), Refusal::LimitExceeded);
+        let mut original = vec![42];
+        let result = plan(Selection::Subset(vec!["mesh-1.2".into()]))
+            .unwrap()
+            .execute(&mut original, |event| {
+                if event == Progress::Readback {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            });
+        assert!(matches!(
+            result,
+            Err(feruscad_exchange::ExchangeError::Budget(Limit::Stopped))
+        ));
+        assert_eq!(original, [42]);
+        let tiny = Exchange::open(
+            Inputs::new("source", &source),
+            Limits {
+                output_bytes: 10,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let result = tiny
+            .plan(
+                tiny.select(Selection::Whole).unwrap(),
+                target,
+                Policy::Standard,
+            )
+            .unwrap()
+            .execute(&mut original, |_| {});
+        assert!(matches!(
+            result,
+            Err(feruscad_exchange::ExchangeError::Refused(
+                Refusal::LimitExceeded
+            ))
+        ));
+        assert_eq!(original, [42]);
+    }
+}
+
+#[test]
+fn rotated_shared_mesh_keeps_world_axes_through_glb() {
+    use feruscad_files::{ThreeMfObject, read_threemf, write_threemf};
+    use feruscad_kernel::{Affine, BoxPosition, ORIGIN, block};
+    let shape = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .painted();
+    let turn = Affine::turn_x(90.).then(Affine::shift(v3(5., 6., 7.)));
+    let bytes = write_threemf(&[ThreeMfObject {
+        name: "corner",
+        shape: &shape,
+        places: &[Affine::IDENTITY, turn],
+    }])
+    .unwrap();
+    let (glb, _) = convert(&open(&bytes), Selection::Whole, Target::Glb);
+    let (core, _) = convert(&open(&glb), Selection::Whole, Target::Threemf);
+    let file = read_threemf(&core).unwrap();
+    assert_eq!(file.parts.len(), 2);
+    let bounds = file.parts[1].mesh.mesh().bounds().unwrap();
+    assert!((bounds.low - v3(5., 3., 7.)).len() < 1e-5);
+    assert!((bounds.high - v3(6., 6., 9.)).len() < 1e-5);
+}
+
+#[test]
+fn hidden_nodes_require_selection_and_do_not_change_the_available_copy() {
+    let (glb, _) = convert(
+        &open(step::boxes(2).as_bytes()),
+        Selection::Whole,
+        Target::Glb,
+    );
+    let mut scene = glb_json(&glb);
+    scene["nodes"][2]["scale"] = json!([0, 0, 0]);
+    let mut json = serde_json::to_vec(&scene).unwrap();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let old = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let mut bytes = glb[..20].to_vec();
+    bytes[12..16].copy_from_slice(&(json.len() as u32).to_le_bytes());
+    bytes.extend(json);
+    bytes.extend_from_slice(&glb[20 + old..]);
+    let size = bytes.len() as u32;
+    bytes[8..12].copy_from_slice(&size.to_le_bytes());
+    let session = open(&bytes);
+    assert!(matches!(
+        session.select(Selection::Whole),
+        Err(Refusal::IncompleteAssembly {
+            missing_occurrences: 1,
+            ..
+        })
+    ));
+    assert!(
+        session
+            .inspect()
+            .transfers
+            .iter()
+            .any(|t| t.reason == "hidden_or_non_triangle_mesh")
+    );
+    let (result, _) = convert(
+        &session,
+        Selection::Subset(vec!["mesh-1".into()]),
+        Target::Threemf,
+    );
+    assert_boxes(&result, Target::Threemf, v3(1., 2., 3.), 1);
+}
