@@ -132,9 +132,9 @@ Mechanisms and joints include spur, helical, herringbone, ring, rack, bevel, and
 
 ## Print
 
-Print checks and inspection test bed contact, first-layer stability, overhangs, thin walls, narrow gaps, split bodies, and clearances, and render six-view annotated PNGs. FerusCAD exports checked 3MF, STL, OBJ, and STEP files and imports STL, OBJ, 3MF, GLB, DXF, and SVG.
+Print checks and inspection test bed contact, first-layer stability, overhangs, thin walls, narrow gaps, split bodies, and clearances, and render six-view annotated PNGs. FerusCAD exports checked 3MF, STL, OBJ, STEP, and FreeCAD files and imports STL, OBJ, 3MF, GLB, DXF, and SVG.
 
-[STEP export](docs/step.md) keeps the corners of edge-to-edge ruled lofts and uses spline surfaces for round spring wire and involute worm flanks.
+[STEP export](docs/step.md) keeps the corners of edge-to-edge ruled lofts and uses spline surfaces for round spring wire and involute worm flanks. [FreeCAD export](docs/freecad.md) writes sketches with constraints and the features on them, so a person can change the sizes there.
 
 ## Documentation
 
@@ -152,6 +152,7 @@ Print checks and inspection test bed contact, first-layer stability, overhangs, 
 | look up a command, its options, its JSON or its exit codes | [docs/command.md](docs/command.md) |
 | check which curves and corners a STEP file keeps | [docs/step.md](docs/step.md) |
 | check that the slicer kept bores, thin walls and gaps, from Rust | [docs/toolpath-check.md](docs/toolpath-check.md) |
+| go on with a part in FreeCAD, with its sketches and features | [docs/freecad.md](docs/freecad.md) |
 | write a model in Rust | `cargo doc --open -p feruscad`, the pages in `docs/`, and the models in `crates/models` |
 | prove the gaps between parts to somebody else | [docs/certificates.md](docs/certificates.md) |
 | judge a finished file | [crates/check/README.md](crates/check/README.md) |

@@ -1,0 +1,318 @@
+//! The objects of a FreeCAD document, each with what it is made from
+
+use feruscad_kernel::{Affine, Color, Placement, V3, v3};
+
+use super::sketch::Sketched;
+use crate::history::{Finish, PrimitiveKind};
+
+/// The place of an object in the list of a document
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Id(usize);
+
+impl Id {
+    /// Its row in the list
+    pub(super) fn row(self) -> usize {
+        self.0
+    }
+}
+
+/// An object of a document
+#[derive(Clone, Debug)]
+pub(super) struct Object {
+    /// The name that a person reads. Without one, it says what the object is
+    pub(super) label: Option<String>,
+    pub(super) kind: Kind,
+    pub(super) place: Placement,
+    /// One that only another object uses is not shown
+    pub(super) is_shown: bool,
+    pub(super) color: Option<Color>,
+}
+
+/// How far a pocket goes
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Depth {
+    /// Through everything on both sides of the sketch
+    Through,
+    /// So far along the normal of the sketch, or against it below zero
+    Blind(f64),
+}
+
+/// A coordinate of the model
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Coordinate {
+    X,
+    Y,
+    Z,
+}
+
+/// A sketch on the end of a pad, which goes along when a person changes how long the pad is.
+/// Otherwise a longer pad would close a pocket in its end
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Ride {
+    pub(super) pad: Id,
+    /// The coordinate along which the pad grows
+    pub(super) along: Coordinate,
+    /// Where the pad starts there, in mm
+    pub(super) start: f64,
+    /// Whether it grows toward lower numbers
+    pub(super) is_down: bool,
+}
+
+/// What a Boolean does with edges between two faces that are one
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Seams {
+    /// It joins the faces
+    Merged,
+    /// They stay. FreeCAD would also join flat facets of a finished surface that lean a little
+    /// against each other, and what comes out is no solid any more
+    Kept,
+}
+
+/// What an object is
+#[derive(Clone, Debug)]
+pub(super) enum Kind {
+    /// `App::Part`, which holds other objects at its place
+    Group {
+        origin: Id,
+        children: Vec<Id>,
+    },
+    /// `PartDesign::Body`: features on top of each other. `tip` is the last one
+    Body {
+        origin: Id,
+        children: Vec<Id>,
+        tip: Id,
+    },
+    Origin([Id; 6]),
+    /// A line or a plane of an origin
+    Datum(Datum),
+    Sketch {
+        drawn: Sketched,
+        /// None for one that stays where it is
+        rides: Option<Ride>,
+    },
+    /// `PartDesign::Pad`. Against the normal below zero
+    Pad {
+        sketch: Id,
+        on: Option<Id>,
+        length: f64,
+    },
+    Pocket {
+        sketch: Id,
+        on: Id,
+        depth: Depth,
+    },
+    /// `PartDesign::Revolution` around the y axis of the sketch
+    Revolution {
+        sketch: Id,
+        on: Option<Id>,
+        degrees: f64,
+    },
+    Groove {
+        sketch: Id,
+        on: Id,
+        degrees: f64,
+    },
+    /// `PartDesign::Fillet` or `PartDesign::Chamfer`
+    Dressed {
+        on: Id,
+        edges: Vec<usize>,
+        finish: Finish,
+    },
+    Primitive(PrimitiveKind),
+    /// `Part::Extrusion`
+    Extrusion {
+        sketch: Id,
+        length: f64,
+    },
+    /// `Part::Revolution` around a line
+    Turned {
+        sketch: Id,
+        through: V3,
+        along: V3,
+        degrees: f64,
+    },
+    Cut {
+        base: Id,
+        tool: Id,
+        seams: Seams,
+    },
+    Fuse {
+        all: Vec<Id>,
+        seams: Seams,
+    },
+    Common {
+        of: [Id; 2],
+        seams: Seams,
+    },
+    /// `Part::Fillet` or `Part::Chamfer`
+    Finished {
+        of: Id,
+        edges: Vec<usize>,
+        finish: Finish,
+    },
+    /// `Part::Feature` with a finished surface, in the text form of Open CASCADE
+    Fixed(String),
+}
+
+/// The lines and planes of an origin
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Datum {
+    XAxis,
+    YAxis,
+    ZAxis,
+    XyPlane,
+    XzPlane,
+    YzPlane,
+}
+
+impl Datum {
+    pub(super) const ALL: [Self; 6] = [
+        Self::XAxis,
+        Self::YAxis,
+        Self::ZAxis,
+        Self::XyPlane,
+        Self::XzPlane,
+        Self::YzPlane,
+    ];
+
+    pub(super) fn role(self) -> &'static str {
+        match self {
+            Self::XAxis => "X_Axis",
+            Self::YAxis => "Y_Axis",
+            Self::ZAxis => "Z_Axis",
+            Self::XyPlane => "XY_Plane",
+            Self::XzPlane => "XZ_Plane",
+            Self::YzPlane => "YZ_Plane",
+        }
+    }
+
+    pub(super) fn is_plane(self) -> bool {
+        matches!(self, Self::XyPlane | Self::XzPlane | Self::YzPlane)
+    }
+
+    /// Where it goes: a line runs along its own x, and a plane faces its own z
+    fn place(self) -> Placement {
+        let axes = |x: V3, y: V3| Affine {
+            x,
+            y,
+            z: x.cross(y),
+            origin: v3(0.0, 0.0, 0.0),
+        };
+        let (x, y, z) = (v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0));
+        let map = match self {
+            Self::XAxis | Self::XyPlane => axes(x, y),
+            Self::YAxis | Self::YzPlane => axes(y, z),
+            Self::ZAxis => axes(z, x * -1.0),
+            Self::XzPlane => axes(x, z),
+        };
+        // the axes above are all square
+        Placement::new(map).unwrap_or(Placement::STILL)
+    }
+}
+
+/// The objects of a document in an order where each one comes after all that it is made from
+#[derive(Clone, Debug, Default)]
+pub(super) struct Objects(Vec<Object>);
+
+impl Objects {
+    pub(super) fn add(&mut self, object: Object) -> Id {
+        self.0.push(object);
+        Id(self.0.len() - 1)
+    }
+
+    /// An object that only another one uses, at the origin
+    pub(super) fn add_hidden(&mut self, kind: Kind) -> Id {
+        self.add_placed(kind, Placement::STILL)
+    }
+
+    pub(super) fn add_placed(&mut self, kind: Kind, place: Placement) -> Id {
+        self.add(Object {
+            label: None,
+            kind,
+            place,
+            is_shown: false,
+            color: None,
+        })
+    }
+
+    /// The axes and planes that every group and body has
+    pub(super) fn add_origin(&mut self) -> Id {
+        let datums = Datum::ALL.map(|own| self.add_placed(Kind::Datum(own), own.place()));
+        self.add_hidden(Kind::Origin(datums))
+    }
+
+    pub(super) fn name(&mut self, id: Id, label: String) {
+        self.0[id.0].label = Some(label);
+    }
+
+    pub(super) fn show(&mut self, id: Id) {
+        self.0[id.0].is_shown = true;
+    }
+
+    pub(super) fn paint(&mut self, id: Id, color: Color) {
+        self.0[id.0].color = Some(color);
+    }
+
+    pub(super) fn all(&self) -> impl ExactSizeIterator<Item = (Id, &Object)> {
+        self.0.iter().enumerate().map(|(i, own)| (Id(i), own))
+    }
+
+    pub(super) fn get(&self, id: Id) -> &Object {
+        &self.0[id.0]
+    }
+
+    /// All from the one with this number on
+    pub(super) fn from(&self, first: usize) -> impl Iterator<Item = Id> {
+        (first..self.0.len()).map(Id)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Takes everything from the object with this number on away again
+    pub(super) fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+
+    /// Those that a person can change, without the frames around them
+    pub(super) fn features_from(&self, first: usize) -> usize {
+        self.0[first..]
+            .iter()
+            .filter(|own| own.is_feature())
+            .count()
+    }
+
+    pub(super) fn sketches_from(&self, first: usize) -> impl Iterator<Item = &Sketched> {
+        self.0[first..].iter().filter_map(|own| match &own.kind {
+            Kind::Sketch { drawn, .. } => Some(drawn),
+            _ => None,
+        })
+    }
+}
+
+impl Object {
+    /// Whether it makes or changes a shape from sizes that a person can edit
+    fn is_feature(&self) -> bool {
+        match self.kind {
+            Kind::Group { .. }
+            | Kind::Body { .. }
+            | Kind::Origin(_)
+            | Kind::Datum(_)
+            | Kind::Sketch { .. }
+            | Kind::Fixed(_) => false,
+            Kind::Pad { .. }
+            | Kind::Pocket { .. }
+            | Kind::Revolution { .. }
+            | Kind::Groove { .. }
+            | Kind::Dressed { .. }
+            | Kind::Primitive(_)
+            | Kind::Extrusion { .. }
+            | Kind::Turned { .. }
+            | Kind::Cut { .. }
+            | Kind::Fuse { .. }
+            | Kind::Common { .. }
+            | Kind::Finished { .. } => true,
+        }
+    }
+}

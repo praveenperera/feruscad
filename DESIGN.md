@@ -131,7 +131,7 @@ Inputs (declared sizes with ranges) + Printer
   without refusing a verified design (while still honoring any outer budget's stop or shorter deadline without caching that stop)
 - A part is printed or a reference, by `PartRole`. The setters refuse options about printing on a reference, so no check has to ask for
   them. The printed view of `PieceSet` supplies plates, print order, tips and print checks. The assembly view adds reference parts for
-  overlaps, fits, certificates, `assembly.3mf`, STEP and the viewer. Playback uses the scene indices of all pieces of each part.
+  overlaps, fits, certificates, `assembly.3mf`, STEP, FreeCAD and the viewer. Playback uses the scene indices of all pieces of each part.
   A design without a printed part is refused in `Design::new`
 - Pressed and seated parts share material, which a checker of the files alone cannot tell from a mistake. The check of the fits hands on which
   pairs may overlap and how deep, and `parts.json` has them as `overlaps`. The checker measures the depth on its own and only takes the limit
@@ -245,6 +245,21 @@ Inputs (declared sizes with ranges) + Printer
   limits, and cuts along the same direction share the tracks that were judged.
   [Width limits](docs/limits.md#wall-width) describe the exceptions
 - Every answer gives its assumptions. No years of service from a static strength
+
+## FreeCAD documents
+
+- Each `Solid` of the SDK carries a `History` beside its mesh: ready-made shapes, extruded and turned drawings, Booleans, moves, rounds and
+  chamfers. The language calls the SDK, so it has the same. A step without a description is `Step::Fixed` with its surface and its name.
+  `Solid::fixed` is the only way from a kernel solid to one of the SDK, so a new step cannot forget to say what it is
+- The history never decides about geometry. The mesh of the kernel is what gets checked, printed and measured, and the history is
+  only read by `write_fcstd`. The tests compare what FreeCAD builds from it with that mesh and with exact volumes
+- Moves go down to the sketches and ready-made shapes, because a feature of FreeCAD has no factor and no mirror. A part that starts from a
+  drawing becomes a body of `PartDesign`, and any other one a tree of the `Part` workbench
+- FreeCAD gives edges their numbers in the order in which Open CASCADE builds a solid. The numbers are known for a box and for a pad with
+  one outline. Work on such edges goes ahead of cuts and joins that stay away from them, which gives the same solid. Any other
+  round makes the surface fixed, because a guess could round another edge
+- A Boolean with a fixed surface does not merge its seams (`Refine`). FreeCAD would also merge facets that lean a little against each other,
+  and the solid breaks. An intersection of several is one of two after the other, as FreeCAD 1.0 joins all but the first
 
 ## Continuous motion certificates
 

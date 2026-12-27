@@ -1,7 +1,5 @@
 //! Grooves around a part, for a hand that turns it
 
-use std::sync::Arc;
-
 use feruscad_kernel::{self as kernel, Groove, Tolerance};
 use feruscad_units::{Angle, Length};
 
@@ -145,7 +143,7 @@ impl Solid {
         })?;
         Ok(Gripped {
             groove: made.narrowest(),
-            solid: Self(Arc::new(made.solid)),
+            solid: Self::fixed(made.solid, "grip"),
             grooves: made.grooves,
             pitch: Length::mm(made.pitch),
             narrowest_pitch: Length::mm(made.narrowest_pitch),

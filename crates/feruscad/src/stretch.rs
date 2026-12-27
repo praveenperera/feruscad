@@ -17,7 +17,8 @@ impl Solid {
     /// nothing would get longer or shorter. Faces keep their names
     pub fn stretched(&self, at: Plane, by: Length) -> Result<Self> {
         let made = self.0.stretched(at.0, by.in_mm());
-        made.map(Self::from_kernel).map_err(|e| of_stretch(e, by))
+        made.map(|s| Self::fixed(s, "stretch"))
+            .map_err(|e| of_stretch(e, by))
     }
 
     /// Moves a flat face along the way it looks, together with the rounds and holes beside it, up
@@ -26,7 +27,8 @@ impl Solid {
     /// For a distance below zero, the fault says how much can go away at most
     pub fn stretched_at(&self, face: impl Into<Faces>, by: Length) -> Result<Self> {
         let made = self.0.stretched_at(&face.into().0, by.in_mm());
-        made.map(Self::from_kernel).map_err(|e| of_stretch(e, by))
+        made.map(|s| Self::fixed(s, "stretch"))
+            .map_err(|e| of_stretch(e, by))
     }
 }
 

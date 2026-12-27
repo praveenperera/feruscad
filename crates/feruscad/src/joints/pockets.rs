@@ -34,7 +34,7 @@ impl Pocket {
         };
         Ok(Self {
             top: joint.first().bounds().high().z,
-            cutter: Solid::from_kernel(made.cutter),
+            cutter: Solid::fixed(made.cutter, "joint pocket"),
             joint,
         })
     }

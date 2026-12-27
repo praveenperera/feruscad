@@ -1,12 +1,14 @@
 //! Files for slicers
 
 mod diff;
+mod fcstd;
 mod files_in;
 mod report;
 mod stack;
 mod step;
 
 pub use diff::{Change, DesignDelta, PartDelta, ReportFile, diff_reports};
+pub use fcstd::{WrittenFcstd, write_fcstd};
 pub use files_in::FilesIn;
 
 use std::borrow::Cow;

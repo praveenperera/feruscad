@@ -134,6 +134,11 @@ impl Body {
         }
     }
 
+    /// Whether some of its faces print with another filament than its inside
+    pub(crate) fn has_painted_faces(&self) -> bool {
+        self.paint.is_some()
+    }
+
     /// The same body with every point moved. Its faces keep their filaments
     pub(crate) fn moved(&self, by: Affine) -> std::result::Result<Self, ShapeError> {
         let (solid, paint) = match &self.paint {
@@ -147,7 +152,7 @@ impl Body {
             None => (self.solid.0.moved(by)?, None),
         };
         Ok(Self {
-            solid: Solid(Arc::new(solid)),
+            solid: self.solid.after(by, solid, "stretch"),
             paint,
             ..self.clone()
         })
@@ -166,8 +171,10 @@ impl Body {
             }
             None => (self.solid.0.cut(tool)?, None),
         };
+        // a tool from here has no description that a person could use
+        let taken = Solid::fixed(tool.clone(), "relief").history().clone();
         Ok(Self {
-            solid: Solid(Arc::new(solid)),
+            solid: self.solid.less(solid, vec![taken]),
             paint,
             ..self.clone()
         })

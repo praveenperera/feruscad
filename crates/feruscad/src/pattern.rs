@@ -1,9 +1,9 @@
 //! Copies of a part in rows, grids and circles, and a part with its mirror image
 
-use feruscad_kernel::{CopyCircle, CopyRow};
+use feruscad_kernel::{Affine, CopyCircle, CopyRow};
 use feruscad_units::{Angle, Length};
 
-use crate::fault::{Fault, FaultCode, Result};
+use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::place::{Axis, Direction, Plane};
 use crate::solid::Solid;
 
@@ -43,12 +43,16 @@ impl Solid {
     /// # Ok::<(), feruscad::Fault>(())
     /// ```
     pub fn in_row(&self, row: Row) -> Result<Self> {
-        Self::made(self.0.in_row(row.checked()?), ROW)
+        let row = row.checked()?;
+        let made = self.0.in_row(row).step(ROW)?;
+        Ok(self.copied(made, row.places(CopyRow::ALONE), ROW))
     }
 
     /// Rows and columns of copies, joined into one solid
     pub fn in_grid(&self, row: Row, column: Row) -> Result<Self> {
-        Self::made(self.0.in_grid(row.checked()?, column.checked()?), ROW)
+        let (row, column) = (row.checked()?, column.checked()?);
+        let made = self.0.in_grid(row, column).step(ROW)?;
+        Ok(self.copied(made, row.places(column), ROW))
     }
 
     /// Copies at equal angles on a full circle around an axis, joined into one solid. The solid
@@ -73,7 +77,9 @@ impl Solid {
             count,
             degrees: angle.in_degrees(),
         };
-        let made = Self::made(self.0.in_circle(circle), "circle of copies");
+        let step = "circle of copies";
+        let made = self.0.in_circle(circle).step(step);
+        let made = made.map(|made| self.copied(made, circle.places(), step));
         made.map_err(|fault| match fault.code {
             FaultCode::BadAngle if circle.degrees.abs() > FULL => {
                 fault.measured(angle, Angle::degrees(FULL.copysign(circle.degrees)))
@@ -85,7 +91,9 @@ impl Solid {
     /// The solid and its mirror image, joined into one. Draw one half of a part and make the whole
     /// of it
     pub fn with_mirror(&self, through: Plane) -> Result<Self> {
-        Self::made(self.0.with_mirror(through.0), "mirror")
+        let made = self.0.with_mirror(through.0).step("mirror")?;
+        let places = [Affine::IDENTITY, Affine::mirror(through.0)];
+        Ok(self.copied(made, places, "mirror"))
     }
 }
 

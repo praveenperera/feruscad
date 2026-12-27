@@ -11,7 +11,8 @@ use std::collections::HashMap;
 
 use feruscad_kernel::{Color, FaceNumber, PointId, Solid, Table, Triangle, V3};
 
-pub(super) use self::face::{MOST_CORNERS, axes};
+pub(super) use self::face::MOST_CORNERS;
+pub(crate) use self::face::axes;
 use self::groups::{Group, Groups, Join};
 use self::mesh::FlatMesh;
 use super::write::StepWriteError::{self, TooThin};
@@ -36,35 +37,35 @@ const APART: f64 = 2.5e-7;
 const LEAST_HOLLOW: f64 = 1e-6;
 
 /// A body the way a file describes it: flat faces that share their corners
-pub(super) struct FlatBody {
-    pub(super) points: Table<PointId, V3>,
+pub(crate) struct FlatBody {
+    pub(crate) points: Table<PointId, V3>,
     /// The faces around the outside
-    pub(super) outside: Vec<FlatFace>,
+    pub(crate) outside: Vec<FlatFace>,
     /// The faces around each hollow
-    pub(super) hollows: Vec<Vec<FlatFace>>,
+    pub(crate) hollows: Vec<Vec<FlatFace>>,
     /// How far a corner of the solid is from the faces and edges at most, in mm
     pub(super) off: f64,
 }
 
 /// A walk around a face from corner to corner. It passes none twice
-pub(super) type Walk = Vec<PointId>;
+pub(crate) type Walk = Vec<PointId>;
 
 /// A flat face
-pub(super) struct FlatFace {
-    pub(super) at: Anchor,
-    pub(super) outward: V3,
+pub(crate) struct FlatFace {
+    pub(crate) at: Anchor,
+    pub(crate) outward: V3,
     /// Digits behind the point that keep the plane in its place
     pub(super) decimals: usize,
     /// Runs counterclockwise from outside
-    pub(super) outline: Walk,
+    pub(crate) outline: Walk,
     /// Each runs clockwise from outside
-    pub(super) holes: Vec<Walk>,
+    pub(crate) holes: Vec<Walk>,
     pub(super) color: Option<Color>,
 }
 
 /// A point of a plane
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Anchor {
+pub(crate) enum Anchor {
     /// A corner of the face, which takes no line of its own
     Corner(PointId),
     /// Another place, where no corner is exact enough
@@ -96,6 +97,11 @@ pub(super) fn decimals_for(length: f64) -> usize {
 }
 
 impl FlatBody {
+    /// The faces of one body, whatever color they have
+    pub(crate) fn plain(solid: &Solid) -> Result<Self, StepWriteError> {
+        Self::of(solid, &Table::filled(solid.face_count(), None))
+    }
+
     /// The faces of one body, with every one of them proven to be a flat piece with clear borders
     ///
     /// A face that cannot be proven comes apart into pieces, those into triangles, and only a
@@ -180,7 +186,7 @@ fn unpaired_sides(mesh: &FlatMesh, walks: &Table<Group, Vec<Walk>>) -> Vec<Flaw>
 }
 
 /// The steps of a walk from each corner to the next, and from the last to the first
-pub(super) fn steps_of(walk: &[PointId]) -> impl Iterator<Item = (PointId, PointId)> {
+pub(crate) fn steps_of(walk: &[PointId]) -> impl Iterator<Item = (PointId, PointId)> {
     let next = walk.iter().cycle().skip(1);
     walk.iter().copied().zip(next.copied())
 }

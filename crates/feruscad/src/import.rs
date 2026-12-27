@@ -14,9 +14,11 @@ use feruscad_files::{ImportError, ImportErrorKind};
 use crate::fault::{Fault, FaultCode};
 
 pub use bought::{StepBody, StepFile};
+pub(crate) use mesh::name_of;
 pub use mesh::{MeshFile, ScannedPart, write_obj, write_stl_text};
 pub use outline::{DrawingFile, FileOutline};
 pub use picture::HeightPicture;
+pub(crate) use step::refused_by_cad;
 pub use step::{StepAssembly, StepSchema, WrittenStep, write_step};
 
 /// Says why a file cannot be read, and what helps

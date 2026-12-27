@@ -130,6 +130,28 @@ impl DrillOptions {
         Ok(())
     }
 
+    /// The pieces of the tool with the same heights as [`outline`](Self::outline)
+    fn rods(&self, start: f64, above: f64, end: f64) -> Vec<DrillRod> {
+        let rod = |[from, to]: [f64; 2], [start_radius, end_radius]: [f64; 2]| DrillRod {
+            from,
+            to,
+            start_radius,
+            end_radius,
+        };
+        let shaft = rod([start, end], [self.radius; 2]);
+        match self.head {
+            DrillHead::Plain => vec![shaft],
+            DrillHead::Counterbore { radius, depth } => {
+                vec![shaft, rod([above, depth], [radius; 2])]
+            }
+            DrillHead::Countersink { radius, .. } => vec![
+                shaft,
+                rod([above, 0.0], [radius; 2]),
+                rod([0.0, self.foot()], [radius, self.radius]),
+            ],
+        }
+    }
+
     /// The outline of the tool, from its axis around it and back, by the way from the mouth
     ///
     /// It has the radius of the hole from `start`, and that of the head from `above`
@@ -166,6 +188,29 @@ impl DrillOptions {
     }
 }
 
+/// What a drill took away: rods on one axis, joined
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrillTool {
+    /// The plane at the mouth, whose normal is the way of the drill
+    pub mouth: Plane,
+    /// Each piece of it. They overlap
+    pub rods: Vec<DrillRod>,
+}
+
+/// A piece of a drill between two heights over the plane at the mouth. Heights below zero lie in
+/// front of the mouth
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrillRod {
+    /// Where it begins
+    pub from: f64,
+    /// Where it ends
+    pub to: f64,
+    /// Its radius where it begins
+    pub start_radius: f64,
+    /// Its radius where it ends, another one in the cone of a countersink only
+    pub end_radius: f64,
+}
+
 /// Whether the axis of a drill was seen to go into the material at the mouth
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
@@ -184,6 +229,11 @@ impl Solid {
     /// direction. A head that is wider than the hole by less than the tolerance, or that goes deeper
     /// than a hole with a depth, fails with `BadSize`
     pub fn drill(&self, options: &DrillOptions) -> Result<Self, FeatureError> {
+        self.drill_traced(options).map(|(made, _)| made)
+    }
+
+    /// The same as [`drill`](Self::drill), with what the drill took away
+    pub fn drill_traced(&self, options: &DrillOptions) -> Result<(Self, DrillTool), FeatureError> {
         let o = options;
         o.check()?;
         let along = o.axis.vector();
@@ -197,7 +247,8 @@ impl Solid {
             Some(self.check_mouth(o.at, along, 2.0 * round)?)
         };
         let end = o.depth.unwrap_or(high + 1.0);
-        let place = Affine::onto(Plane::facing(o.at, o.axis)?);
+        let mouth = Plane::facing(o.at, o.axis)?;
+        let place = Affine::onto(mouth);
         // material that is only behind the mouth is no reason to drill
         let ahead = if entry.is_none() { low - 1.0 } else { 0.0 };
         if end <= ahead {
@@ -219,7 +270,9 @@ impl Solid {
             above
         };
         let tool = stepped_rod(&o.outline(start, above, end), o.tolerance)?;
-        self.machined_by(&tool.moved(place)?)
+        let made = self.machined_by(&tool.moved(place)?)?;
+        let rods = o.rods(start, above, end);
+        Ok((made, DrillTool { mouth, rods }))
     }
 
     /// The share of all directions from a point that lead into the solid: 1 inside, 0 outside, a

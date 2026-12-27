@@ -210,8 +210,8 @@ impl SnapLatchOptions {
         });
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
         Ok(SnapLatch {
-            arm: Solid::from_kernel(made.arm.clone()),
-            pulled: Solid::from_kernel(made.pulled.clone()),
+            arm: Solid::fixed(made.arm.clone(), "latch"),
+            pulled: Solid::fixed(made.pulled.clone(), "latch"),
             joint: JointPair {
                 kind,
                 made: made.joint.clone(),

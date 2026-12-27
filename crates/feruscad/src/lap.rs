@@ -84,8 +84,8 @@ impl Solid {
         });
         let kernel::LapPieces { back, front } = made.map_err(Fault::of_lap)?;
         Ok(Lapped {
-            back: Self::from_kernel(back),
-            front: Self::from_kernel(front),
+            back: Self::fixed(back, "lap joint"),
+            front: Self::fixed(front, "lap joint"),
         })
     }
 }

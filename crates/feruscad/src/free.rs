@@ -227,7 +227,7 @@ impl FreeSurface {
     pub fn with_thickness(&self, wall: Length, side: WallSide) -> Result<Solid> {
         self.0
             .with_thickness(wall.in_mm(), side, Tolerance::STANDARD)
-            .map(Solid::from_kernel)
+            .map(|s| Solid::fixed(s, "free surface"))
             .map_err(|e| of_wall(e, wall, side))
     }
 
@@ -236,7 +236,7 @@ impl FreeSurface {
         self.0
             .down_to(floor.0, Tolerance::STANDARD)
             .free("block under a surface")
-            .map(Solid::from_kernel)
+            .map(|s| Solid::fixed(s, "free surface"))
     }
 
     /// The solid inside a closed surface, with flat lids on its open ends
@@ -244,7 +244,7 @@ impl FreeSurface {
         self.0
             .filled(Tolerance::STANDARD)
             .free("filled surface")
-            .map(Solid::from_kernel)
+            .map(|s| Solid::fixed(s, "free surface"))
     }
 }
 
@@ -281,7 +281,7 @@ impl FreePatch {
     pub fn with_thickness(&self, wall: Length, side: WallSide) -> Result<Solid> {
         self.0
             .with_thickness(wall.in_mm(), side, Tolerance::STANDARD)
-            .map(Solid::from_kernel)
+            .map(|s| Solid::fixed(s, "free surface"))
             .map_err(|e| of_wall(e, wall, side))
     }
 
@@ -290,7 +290,7 @@ impl FreePatch {
         self.0
             .down_to(floor.0, Tolerance::STANDARD)
             .free("block under a patch")
-            .map(Solid::from_kernel)
+            .map(|s| Solid::fixed(s, "free surface"))
     }
 
     /// The solid between the patch and its loop, which has to be flat. Join it to a flat face with
@@ -299,7 +299,7 @@ impl FreePatch {
         self.0
             .filled(Tolerance::STANDARD)
             .free("filled patch")
-            .map(Solid::from_kernel)
+            .map(|s| Solid::fixed(s, "free surface"))
     }
 }
 

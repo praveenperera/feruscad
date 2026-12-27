@@ -3,8 +3,6 @@
 //! Whatever such a step makes is rounded by its cells. The solid knows by how much, and a check that
 //! needs it more exact gives no answer
 
-use std::sync::Arc;
-
 use feruscad_kernel::{
     self as kernel, CellLimit, FieldError, FieldErrorKind, Implicit as KernelShape, Mesh,
     ThinParts, ThinSpot, V3,
@@ -81,51 +79,52 @@ impl Blend {
 }
 
 impl Solid {
-    pub(crate) fn from_kernel(made: kernel::Solid) -> Self {
-        Self(Arc::new(made))
-    }
-
     /// Grows it by a distance and rounds its outer edges, or shrinks it for one below zero
     pub fn voxel_offset(&self, distance: Length, sampling: Sampling) -> Result<Self> {
         let made = self.0.voxel_offset(distance.in_mm(), sampling.0);
-        made.on_grid("voxel offset").map(Self::from_kernel)
+        made.on_grid("voxel offset")
+            .map(|s| Self::fixed(s, "voxel offset"))
     }
 
     /// Hollows it and leaves a wall that goes inward. The cavity is sealed, so cut an opening
     pub fn voxel_shell(&self, wall: Length, sampling: Sampling) -> Result<Self> {
         let made = self.0.voxel_shell(wall.in_mm(), sampling.0);
-        made.on_grid("voxel shell").map(Self::from_kernel)
+        made.on_grid("voxel shell")
+            .map(|s| Self::fixed(s, "voxel shell"))
     }
 
     /// Everything in either solid
     pub fn voxel_join(&self, other: &Self, sampling: Sampling) -> Result<Self> {
         let made = kernel::voxel_union(&self.0, &other.0, sampling.0);
-        made.on_grid("voxel join").map(Self::from_kernel)
+        made.on_grid("voxel join")
+            .map(|s| Self::fixed(s, "voxel join"))
     }
 
     /// What is left of it without the other
     pub fn voxel_cut(&self, tool: &Self, sampling: Sampling) -> Result<Self> {
         let made = kernel::voxel_cut(&self.0, &tool.0, sampling.0);
-        made.on_grid("voxel cut").map(Self::from_kernel)
+        made.on_grid("voxel cut")
+            .map(|s| Self::fixed(s, "voxel cut"))
     }
 
     /// Everything that is in both
     pub fn voxel_common(&self, other: &Self, sampling: Sampling) -> Result<Self> {
         let made = kernel::voxel_intersect(&self.0, &other.0, sampling.0);
-        made.on_grid("voxel common part").map(Self::from_kernel)
+        made.on_grid("voxel common part")
+            .map(|s| Self::fixed(s, "voxel common part"))
     }
 
     /// Replaces its inside by a lattice and keeps a closed wall around it
     pub fn infilled(&self, lattice: &Implicit, wall: Length, sampling: Sampling) -> Result<Self> {
         let made = self.0.infilled(&lattice.0, wall.in_mm(), sampling.0);
-        made.on_grid("infill").map(Self::from_kernel)
+        made.on_grid("infill").map(|s| Self::fixed(s, "infill"))
     }
 
     /// Keeps the part of a lattice that is inside of it, without a wall around
     pub fn latticed(&self, lattice: &Implicit, sampling: Sampling) -> Result<Self> {
         let lattice: &KernelShape = &lattice.0;
         let made = self.0.latticed(lattice, sampling.0);
-        made.on_grid("lattice").map(Self::from_kernel)
+        made.on_grid("lattice").map(|s| Self::fixed(s, "lattice"))
     }
 
     /// Joins two solids and fills the seam between them round. Everything away from the seam stays
@@ -137,7 +136,7 @@ impl Solid {
             flat: how.flat.as_ref().map(|f| &*f.0),
         };
         let made = self.0.blend(&other.0, how);
-        made.on_grid("blend").map(Self::from_kernel)
+        made.on_grid("blend").map(|s| Self::fixed(s, "blend"))
     }
 
     /// Builds a solid from triangles with holes, or that are doubled, turned around or pass through
@@ -154,7 +153,8 @@ impl Solid {
         let made = Mesh::from_places(&places)
             .map_err(FieldError::from)
             .and_then(|m| m.voxel_repair(sampling.0, thin));
-        made.on_grid("voxel repair").map(Self::from_kernel)
+        made.on_grid("voxel repair")
+            .map(|s| Self::fixed(s, "voxel repair"))
     }
 
     /// How far a grid or [`Solid::with_fewer_triangles`] may have put a point of the surface off, which

@@ -1,8 +1,11 @@
 //! Work on a finished solid: holes, pockets and bosses, and edits of the features that it has
 
+use std::sync::Arc;
+
+use feruscad_files::{History, Primitive, Prism};
 use feruscad_kernel::{
-    self as kernel, EditError, FeatureError, FeatureErrorKind, InspectErrorKind, ShapeErrorKind,
-    Tolerance,
+    self as kernel, EditError, FeatureError, FeatureErrorKind, InspectErrorKind, Placement,
+    ShapeError, ShapeErrorKind, Tolerance,
 };
 use feruscad_units::{Angle, Length};
 
@@ -12,7 +15,7 @@ use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
 use crate::feature::Feature;
 use crate::place::{Direction, Plane};
 use crate::point::Point3;
-use crate::solid::Solid;
+use crate::solid::{Solid, cone};
 
 /// Where a drill goes, how wide and how deep
 ///
@@ -97,7 +100,14 @@ impl Solid {
     /// On a slope or beside a wall, the drill also takes away what stands over the mouth. A drill
     /// that misses the solid, comes out of it at the mouth or starts inside of it is refused
     pub fn drill(&self, hole: Drill) -> Result<Self> {
-        made(self.0.drill(&hole.0), "drill")
+        let drilled = self.0.drill_traced(&hole.0);
+        let (made, tool) = drilled.map_err(|e| Fault::of_machining("drill", e))?;
+        let rods = tool.rods.iter().map(|rod| rod_of(&tool, rod));
+        Ok(match rods.collect::<std::result::Result<_, _>>() {
+            Ok(rods) => self.less(made, rods),
+            // the hole is there, and only its description would lie too far away
+            Err(_) => Self::fixed(made, "drill"),
+        })
     }
 
     /// The plane of a drawing on a flat face, with its origin in the middle of the face
@@ -118,7 +128,9 @@ impl Solid {
         let cut = self
             .0
             .pocket(&drawing.0, depth.in_mm(), Some(face), Tolerance::STANDARD);
-        made(cut, "pocket")
+        let made = cut.map_err(|e| Fault::of_machining("pocket", e))?;
+        let prism = self.on_face(face, drawing, -depth)?;
+        Ok(self.less(made, vec![prism]))
     }
 
     /// Raises a drawing from a flat face, so high. [`sketch_plane`](Self::sketch_plane) tells where
@@ -128,7 +140,24 @@ impl Solid {
         let raised = self
             .0
             .boss(&drawing.0, height.in_mm(), Some(face), Tolerance::STANDARD);
-        made(raised, "boss")
+        let made = raised.map_err(|e| Fault::of_machining("boss", e))?;
+        let prism = self.on_face(face, drawing, height)?;
+        Ok(self.plus(made, vec![prism]))
+    }
+
+    /// A drawing on a flat face as the start of a prism
+    fn on_face(
+        &self,
+        face: &kernel::ChosenFaces,
+        drawing: &Drawing,
+        height: Length,
+    ) -> Result<History> {
+        let plane = self.0.sketch_plane(Some(face));
+        Ok(History::prism(Prism {
+            drawing: Arc::clone(&drawing.0),
+            plane: plane.map_err(|e| Fault::of_machining("sketch plane", e))?,
+            height: height.in_mm(),
+        }))
     }
 
     /// A block whose top runs through heights on a grid, such as a landscape
@@ -151,7 +180,9 @@ impl Solid {
             scale_z: 1.0,
             base: base.in_mm(),
         };
-        made(kernel::relief(&rows, options), "relief")
+        let made = kernel::relief(&rows, options);
+        made.map(|s| Self::fixed(s, "relief"))
+            .map_err(|e| Fault::of_machining("relief", e))
     }
 }
 
@@ -209,7 +240,7 @@ impl Solid {
     /// like it here
     fn edited_at(
         &self,
-        step: &str,
+        step: &'static str,
         feature: &Feature,
         done: std::result::Result<kernel::Solid, EditError>,
     ) -> Result<Self> {
@@ -223,17 +254,25 @@ impl Solid {
 
     fn edited(
         &self,
-        step: &str,
+        step: &'static str,
         done: std::result::Result<kernel::Solid, EditError>,
     ) -> Result<Self> {
-        done.map(Self::from_kernel)
+        done.map(|s| Self::fixed(s, step))
             .map_err(|e| Fault::of_edit(step, &e))
     }
 }
 
-fn made(done: std::result::Result<kernel::Solid, FeatureError>, step: &str) -> Result<Solid> {
-    done.map(Solid::from_kernel)
-        .map_err(|e| Fault::of_machining(step, e))
+/// One rod of a drill
+fn rod_of(
+    tool: &kernel::DrillTool,
+    rod: &kernel::DrillRod,
+) -> std::result::Result<History, ShapeError> {
+    let along = tool.mouth.normal().vector() * rod.from;
+    let foot = tool.mouth.at(tool.mouth.origin() + along)?;
+    Ok(History::primitive(Primitive {
+        kind: cone(rod.start_radius, rod.end_radius, rod.to - rod.from),
+        place: Placement::onto(foot),
+    }))
 }
 
 impl Fault {

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use feruscad_files::{History, Prism, Turned};
 use feruscad_kernel::{
     self as kernel, Affine2, CornerCut, CornerJoin, RectanglePosition, Tolerance, V2,
 };
@@ -319,10 +320,14 @@ impl Drawing {
     /// The same from a plane in space, along the side that it faces
     pub fn extrude_on(&self, plane: Plane, height: Length) -> Result<Solid> {
         let sheet = (*self.0).clone().on(plane.0);
-        Solid::made(
-            sheet.extrude(height.in_mm(), Tolerance::STANDARD),
-            "extrude",
-        )
+        let height = height.in_mm();
+        let made = sheet.extrude(height, Tolerance::STANDARD);
+        let prism = Prism {
+            drawing: Arc::clone(&self.0),
+            plane: plane.0,
+            height,
+        };
+        Ok(Solid::made(made, "extrude")?.known_as(History::prism(prism)))
     }
 
     /// The solid that the drawing passes over when it turns around an axis in the plane, where it
@@ -336,9 +341,14 @@ impl Drawing {
             direction: direction.0,
         };
         let sheet = (*self.0).clone().on(plane.0);
-        Solid::made(
-            sheet.revolve(axis, angle.in_degrees(), Tolerance::STANDARD),
-            "revolve",
-        )
+        let degrees = angle.in_degrees();
+        let made = sheet.revolve(axis, degrees, Tolerance::STANDARD);
+        let turned = Turned {
+            drawing: Arc::clone(&self.0),
+            plane: plane.0,
+            axis,
+            degrees,
+        };
+        Ok(Solid::made(made, "revolve")?.known_as(History::turned(turned)))
     }
 }

@@ -341,6 +341,6 @@ impl Solid {
             }
             (e, _) => Fault::of_sweep(step, e, Some(&path.0)),
         })
-        .map(Self::from_kernel)
+        .map(|s| Self::fixed(s, "sweep"))
     }
 }

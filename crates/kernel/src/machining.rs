@@ -9,7 +9,7 @@ mod relief;
 use crate::error::ShapeErrorKind::Nothing;
 use crate::solid::Solid;
 
-pub use drill::{DrillHead, DrillOptions};
+pub use drill::{DrillHead, DrillOptions, DrillRod, DrillTool};
 pub use error::{FeatureError, FeatureErrorKind};
 pub use relief::{ReliefOptions, relief};
 

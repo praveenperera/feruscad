@@ -76,6 +76,7 @@ fn make(args: &DemoArgs) -> Result<Answer, Answer> {
             path: &step,
             schema: StepSchema::default(),
         }),
+        fcstd: None,
     });
     let Some(made) = Made::of(&folder, &file, &all) else {
         // a printer.json in the folder can have a bed that is too small

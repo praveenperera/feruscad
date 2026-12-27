@@ -1,0 +1,94 @@
+# FreeCAD documents
+
+A STEP file has the finished faces of a part. A FreeCAD document has what made them: sketches with constraints and sizes, and the features
+on top of each other. Someone who works in FreeCAD can change the diameter of a hole or the length of a pad there, and the rest follows.
+
+```sh
+feruscad export models/bracket.fcad --fcstd bracket.FCStd
+```
+
+```text
+wrote bracket.FCStd: 1 of 1 body is parametric, 8 features, 0 fixed surfaces
+```
+
+The checks come first, as for all files of an export. A design that is refused leaves an older document as it was.
+
+## What becomes of each step
+
+| in the model | in FreeCAD |
+|---|---|
+| a drawing with `extrude` or `revolve` as the start of a part | a body of `PartDesign` with a sketch and a pad or a revolution |
+| `cut`, `drill` and `pocket` on it | pockets, and grooves for what is round along its axis. A hole that goes through is a pocket through all |
+| `join` and `boss` on it | more pads and revolutions |
+| `box`, `cylinder`, `cone`, `sphere`, `torus` as the start of a part | the same shapes of the `Part` workbench with their sizes |
+| `join`, `cut` and `common` of those | Booleans that keep each shape for changes |
+| `fillet` and `chamfer` with one size | the same, where the edges have a sure number (see below) |
+| `moved`, `turned`, `mirrored`, `scaled` | no step of its own. The sketches and shapes lie where they go, in their final size |
+| a part, and a design of several parts | an `App::Part` at its place, and one around all of them |
+| names and filaments | labels and colors |
+
+Sketches are fully constrained, with no constraint too many. Lines that meet share a point, smooth corners are tangent, and arcs with the
+same radius are equal, so one size changes all of them. A drawing around its middle stays symmetric. Holes of the same step with the same
+depth share a sketch. Curves such as an ellipse keep their shape: they have no size to change.
+
+Pockets, bosses and holes in the end of the first pad go along when the pad gets longer. A formula in the place of their sketch does that,
+which FreeCAD shows under `Placement`. This needs a pad that runs along x, y or z.
+
+## What stays a fixed surface
+
+FreeCAD has no feature for every step, such as a loft, a twisted extrusion, a thread, a texture or a shell. The result of such a step is in the document as a
+closed solid with flat facets, and later steps work on it as features. The answer names each one with the reason:
+
+```text
+wrote hopper.FCStd: 0 of 1 body is parametric, 2 features, 1 fixed surface
+  hopper: some of it is a fixed surface (shaped extrude)
+```
+
+With `--json`, `export.fcstd` has `parametric`, `mixed` and `fixed` with how many bodies are of each kind, and `bodies` with the features,
+sketches, constraints, reasons and volume of each.
+
+- **A fillet or chamfer** in FreeCAD names its edges by number. The numbers are known for a box and for an extruded drawing without
+  holes. The edges have to be whole ones of that first shape, and cuts and joins have to stay away from them. Otherwise the solid with its
+  rounds is a fixed surface. Round the drawing itself with `rounded` to keep such corners as arcs of the sketch
+- **An outline with several hundred lines or arcs**, such as text, would take FreeCAD minutes to solve. The whole body is a fixed surface then
+- **A fixed surface with more than 4,000 flat faces** goes with no features, as each of them would take long. The whole body is one surface
+- **Colors of single faces** are left out, because FreeCAD makes the faces itself. The body has its own color, and the answer says so
+
+## In FreeCAD
+
+- FreeCAD 1.0 or later. The document has recipes and no finished solids, so FreeCAD builds them when it opens the file. If it asks for a
+  recompute, say yes
+- Rounds are exact there. In a model they have facets within 0.01 mm, so the volumes differ a little, such as 0.3 % for a thin pin
+- Every part is there, also copies, and a split part comes as its pieces, which are fixed surfaces
+- The way back is a STEP or 3MF file from FreeCAD, which [step.md](step.md) and [files.md](files.md) show how to read. FerusCAD does not
+  read `.FCStd`
+
+## From Rust
+
+```rust
+use feruscad::{Drawing, FcstdForm, Loop, Point3, Solid, mm, write_fcstd};
+
+fn main() -> feruscad::Result<()> {
+    let outline: Drawing = Loop::rounded_rectangle(mm(40.0), mm(24.0), mm(4.0))?.into();
+    let hole = Solid::cylinder(mm(3.0), mm(10.0), Point3::new(mm(0.0), mm(0.0), mm(-2.0)))?;
+    let plate = outline.extrude(mm(5.0))?.cut(&hole)?;
+    let file = write_fcstd("plate", &plate)?;
+    // a pad and a pocket
+    assert_eq!((file.feature_count(), file.surface_count()), (2, 0));
+    let body = &file.bodies()[0];
+    assert_eq!((body.form(), body.sketches), (FcstdForm::Parametric, 2));
+    // std::fs::write("plate.FCStd", file.bytes()) saves it
+    Ok(())
+}
+```
+
+`verified.fcstd()?` writes a whole design. Like STEP, only a design that passed its checks has this call.
+
+## Checked with FreeCAD itself
+
+`crates/feruscad/tests/fcstd.rs` opens documents in FreeCAD without windows. It recomputes them, looks at every sketch and solid, changes
+sizes as a person would and compares the new volumes and boxes with the exact ones:
+
+```sh
+FREECAD_CMD=freecadcmd cargo test -p feruscad --test fcstd -- --include-ignored
+```

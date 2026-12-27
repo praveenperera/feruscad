@@ -2,7 +2,7 @@
 
 Makers of motors, sensors and bearings offer a STEP file of each. A model reads it, finds the sizes in it and draws a part around
 them. CAD programs such as Fusion, FreeCAD and SolidWorks open a STEP file as solids that they can measure, cut and join with
-others, and a model can write one for them.
+others, and a model can write one for them. For FreeCAD, a [document with sketches and features](freecad.md) can be changed by its sizes.
 
 ## A part around something you bought
 

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use feruscad_files::History;
 use feruscad_kernel::{self as kernel, PaintError};
 use feruscad_units::Area;
 
@@ -16,11 +17,12 @@ use crate::solid::Solid;
 /// Moves, joins and cuts carry both along. A tag is a name of a face as
 /// [`Solid::with_faces_named`] gives it, but several faces can share one
 #[derive(Clone, Debug)]
-pub struct Painted(Arc<kernel::Painted>);
+pub struct Painted(Arc<kernel::Painted>, History);
 
 impl From<kernel::Painted> for Painted {
     fn from(painted: kernel::Painted) -> Self {
-        Self(Arc::new(painted))
+        let solid = Solid::fixed(painted.solid().clone(), "a file with colors");
+        Self::shown(painted, &solid)
     }
 }
 
@@ -53,18 +55,28 @@ impl From<kernel::Color> for Color {
 impl Solid {
     /// The solid without any color yet
     pub fn painted(&self) -> Painted {
-        self.0.painted().into()
+        Painted::shown(self.0.painted(), self)
     }
 }
 
 impl Painted {
+    /// A look of a solid, which tells how the solid was made
+    fn shown(painted: kernel::Painted, solid: &Solid) -> Self {
+        Self(Arc::new(painted), solid.history().clone())
+    }
+
+    /// Another look of the same solid
+    fn repainted(&self, painted: kernel::Painted) -> Self {
+        Self(Arc::new(painted), self.1.clone())
+    }
+
     pub(crate) fn kernel(&self) -> &kernel::Painted {
         &self.0
     }
 
     /// The solid without its colors
     pub fn solid(&self) -> Solid {
-        self.0.solid().clone().into()
+        Solid::fixed(self.0.solid().clone(), "paint").known_as(self.1.clone())
     }
 
     /// The color of the whole solid, if it has one
@@ -75,19 +87,21 @@ impl Painted {
     /// Colors the whole solid. Faces with a color of their own keep it
     #[must_use]
     pub fn with_color(&self, color: Color) -> Self {
-        self.0.with_color(color.into()).into()
+        self.repainted(self.0.with_color(color.into()))
     }
 
     /// Colors some faces. Find them on [`Painted::solid`]
     pub fn with_face_color(&self, faces: impl Into<Faces>, color: Color) -> Result<Self> {
         let made = self.0.with_face_color(&faces.into().0, color.into());
-        made.map(Self::from).map_err(|e| refused("face color", e))
+        made.map(|own| self.repainted(own))
+            .map_err(|e| refused("face color", e))
     }
 
     /// Names some faces, which can have several tags. Find them on [`Painted::solid`]
     pub fn with_tag(&self, faces: impl Into<Faces>, tag: &str) -> Result<Self> {
         let made = self.0.with_tag(&faces.into().0, tag);
-        made.map(Self::from).map_err(|e| refused("tag", e))
+        made.map(|own| self.repainted(own))
+            .map_err(|e| refused("tag", e))
     }
 
     /// The color that a face has of its own. Fails with `several` when parts of it differ
@@ -124,7 +138,8 @@ impl Painted {
     /// Adds a note to a tag, such as its material, or replaces the one with the same key
     pub fn with_tag_note(&self, tag: &str, key: &str, value: &str) -> Result<Self> {
         let made = self.0.with_tag_note(tag, key, value);
-        made.map(Self::from).map_err(|e| refused("tag", e))
+        made.map(|own| self.repainted(own))
+            .map_err(|e| refused("tag", e))
     }
 
     /// The note of a tag under a key
@@ -142,25 +157,33 @@ impl Painted {
 
     /// Moves, turns, mirrors or stretches it with its colors and tags
     pub fn moved(&self, by: impl Into<Move>) -> Result<Self> {
-        self.0.moved(by.into().0).step("move").map(Self::from)
+        let by = by.into().0;
+        let made = self.0.moved(by).step("move")?;
+        let solid = self.solid().after(by, made.solid().clone(), "stretch");
+        Ok(Self::shown(made, &solid))
     }
 
     /// Everything in either solid. Every face keeps its look, and flush ones look like the first
     pub fn join(&self, other: &Self) -> Result<Self> {
-        self.0.union(&other.0).step("join").map(Self::from)
+        let made = self.0.union(&other.0).step("join")?;
+        let solid = made.solid().clone();
+        let solid = self.solid().plus(solid, vec![other.1.clone()]);
+        Ok(Self::shown(made, &solid))
     }
 
     /// What is left of it without the other. The new faces look like the tool
     pub fn cut(&self, tool: &Self) -> Result<Self> {
-        self.0.cut(&tool.0).step("cut").map(Self::from)
+        let made = self.0.cut(&tool.0).step("cut")?;
+        let solid = made.solid().clone();
+        let solid = self.solid().less(solid, vec![tool.1.clone()]);
+        Ok(Self::shown(made, &solid))
     }
 
     /// Everything that is in both. Flush faces look like the first
     pub fn common(&self, other: &Self) -> Result<Self> {
-        self.0
-            .intersect(&other.0)
-            .step("common part")
-            .map(Self::from)
+        let made = self.0.intersect(&other.0).step("common part")?;
+        let solid = self.solid().shared(made.solid().clone(), other.1.clone());
+        Ok(Self::shown(made, &solid))
     }
 }
 

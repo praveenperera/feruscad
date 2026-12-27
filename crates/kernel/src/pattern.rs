@@ -24,7 +24,7 @@ pub struct CopyRow {
 
 impl CopyRow {
     /// The solid itself and no copy
-    const ALONE: Self = Self {
+    pub const ALONE: Self = Self {
         along: Direction::Y,
         count: 1,
         spacing: 0.0,
@@ -43,6 +43,16 @@ impl CopyRow {
     fn step(self, k: usize) -> V3 {
         self.along.vector() * (self.spacing * k as f64)
     }
+
+    /// Where the copies of a grid go, with this row and a column. The first one stays
+    pub fn places(self, column: Self) -> impl Iterator<Item = Affine> {
+        (0..self.count.saturating_mul(column.count)).map(move |k| self.place(column, k))
+    }
+
+    /// Where a copy of a grid goes, by its number
+    fn place(self, column: Self, k: usize) -> Affine {
+        Affine::shift(self.step(k / column.count) + column.step(k % column.count))
+    }
 }
 
 /// Copies at equal angles around an axis. The first one stands where the solid does
@@ -55,6 +65,24 @@ pub struct CopyCircle {
     /// 360 spaces them evenly around the full circle. Over less than that the last copy stands at
     /// this angle. Below zero they go clockwise, seen from the tip of the axis
     pub degrees: f64,
+}
+
+impl CopyCircle {
+    /// Where the copies go. The first one stays
+    pub fn places(self) -> impl Iterator<Item = Affine> {
+        (0..self.count).map(move |k| self.place(k))
+    }
+
+    /// Where a copy goes, by its number
+    fn place(self, k: usize) -> Affine {
+        // the last copy of a full circle would stand on the first one
+        let gaps = if self.degrees.abs() == 360.0 || self.count == 1 {
+            self.count
+        } else {
+            self.count - 1
+        };
+        Affine::turn(self.degrees * k as f64 / gaps as f64, self.axis)
+    }
 }
 
 impl Solid {
@@ -78,9 +106,7 @@ impl Solid {
         row.check()?;
         column.check()?;
         let count = row.count.saturating_mul(column.count);
-        self.copies(count, |k| {
-            Affine::shift(row.step(k / column.count) + column.step(k % column.count))
-        })
+        self.copies(count, |k| row.place(column, k))
     }
 
     /// Copies around an axis, joined into one solid. brepjs calls this `circularPattern`
@@ -104,15 +130,7 @@ impl Solid {
         if !axis.through.is_in_reach() {
             return Err(OutOfReach.into());
         }
-        // the last copy of a full circle would stand on the first one
-        let gaps = if turn == 360.0 || count == 1 {
-            count
-        } else {
-            count - 1
-        };
-        self.copies(count, |k| {
-            Affine::turn(degrees * k as f64 / gaps as f64, axis)
-        })
+        self.copies(count, |k| circle.place(k))
     }
 
     /// So many copies, each where its number says. The size is judged before the first one is made

@@ -17,8 +17,6 @@ mod tip;
 mod transitions;
 mod width;
 
-use std::sync::Arc;
-
 use feruscad_kernel::{
     Affine, BoxPosition, Loop, Profile, Solid, Tolerance, V2, V3, block, extrude, v2, v3,
 };
@@ -72,7 +70,7 @@ pub(in crate::checks) fn prism(corners: &[(f64, f64)], height: f64) -> Solid {
 }
 
 fn sdk(s: &Solid) -> crate::Solid {
-    crate::Solid(Arc::new(s.clone()))
+    crate::Solid::fixed(s.clone(), "test")
 }
 
 fn part(name: &str, s: &Solid) -> Part {
@@ -84,7 +82,7 @@ fn thing(s: &Solid) -> Part {
 }
 
 fn body(name: &str, s: &Solid, ink: Option<&Filament>) -> Body {
-    Body::plain(crate::Name::new(name).unwrap(), sdk(s).0, ink.cloned())
+    Body::plain(crate::Name::new(name).unwrap(), sdk(s), ink.cloned())
 }
 
 fn turned(p: &Part, by: Affine) -> Part {

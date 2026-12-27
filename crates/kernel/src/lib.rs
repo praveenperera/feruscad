@@ -192,7 +192,8 @@ pub use joint::{
 };
 pub use lap::{LapError, LapGaps, LapPieces, LapSpec};
 pub use machining::{
-    DrillHead, DrillOptions, FeatureError, FeatureErrorKind, ReliefOptions, relief,
+    DrillHead, DrillOptions, DrillRod, DrillTool, FeatureError, FeatureErrorKind, ReliefOptions,
+    relief,
 };
 pub use mass::{Inertia, LinearProps, MainBox, MaterialDensity, SurfaceProps, VolumeProps};
 pub use mates::{MateError, MateFailure, MateGeometry, MatePair, MateRule, MateSolution, Mates};

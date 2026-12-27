@@ -7,8 +7,10 @@
 mod colored;
 mod dxf;
 mod error;
+mod fcstd;
 pub mod gcode;
 mod glb;
+mod history;
 mod mesh;
 mod obj;
 mod outline;
@@ -26,7 +28,15 @@ mod xml;
 pub use colored::ColoredMesh;
 pub use dxf::{Dxf, DxfOptions, DxfOutline, read_dxf};
 pub use error::{FilePlace, GlbList, ImportError, ImportErrorKind};
+pub use fcstd::{
+    FcstdBody, FcstdBodyReport, FcstdFile, FcstdForm, FcstdModel, FcstdPaint, FcstdPart,
+    FcstdWriteError, write_fcstd,
+};
 pub use glb::{Glb, GlbPart, read_glb};
+pub use history::{
+    EdgeTrace, Finish, FixedReason, History, Primitive, PrimitiveKind, Prism, Similarity, Step,
+    Turned,
+};
 pub use mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
 pub use obj::{read_obj, write_obj};
 pub use outline::{MOST_CURVES, drawing_of};

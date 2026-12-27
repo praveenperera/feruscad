@@ -14,6 +14,7 @@ use crate::point::Point3;
 use crate::printer::Printer;
 use crate::report::{Answer, Basis, Limits, Subject, Verdict};
 use crate::require::{FitRule, GAP_WITHIN, GapLimits, PartFit, Sides};
+use crate::solid::Solid;
 
 use super::pins::{Pin, PinTool};
 use super::tails::{Tail, TailTool};
@@ -83,7 +84,11 @@ impl Whole<'_> {
         for id in pieces.ids() {
             let item = out.items[id].clone();
             let name = item.name();
-            let body = Body::plain(name.clone(), pieces[id].clone(), self.filament.cloned());
+            let body = Body::plain(
+                name.clone(),
+                Solid::fixed(pieces[id].clone(), "split"),
+                self.filament.cloned(),
+            );
             let options = self.options_of(id);
             let piece = Piece::new(item, &[body], &options, printer)
                 .map_err(|e| e.about(format!("part {name}")))?;
@@ -199,7 +204,7 @@ impl Finish<'_> {
             };
             let solid = shape.moved(cutter.frame).step(&step)?;
             let filament = self.whole.filament.cloned();
-            let body = Body::plain(item.name(), Arc::new(solid), filament);
+            let body = Body::plain(item.name(), Solid::fixed(solid, "loose pin"), filament);
             for piece in [back, front] {
                 let fit = Self::pin_fit(tool, piece, &item, Point3::ORIGIN)?;
                 set.fits.push(fit);

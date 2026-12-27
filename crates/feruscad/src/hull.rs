@@ -53,7 +53,7 @@ impl Solid {
             .collect();
         kernel::Solid::polyhedron(&points, &faces, FLAT_ENOUGH_MM)
             .step("polyhedron")
-            .map(Self::from_kernel)
+            .map(|s| Self::fixed(s, "hull"))
     }
 }
 
@@ -63,7 +63,7 @@ trait Around {
 
 impl Around for std::result::Result<kernel::Solid, HullError> {
     fn around(self, step: &str) -> Result<Solid> {
-        self.map(Solid::from_kernel).map_err(|e| {
+        self.map(|s| Solid::fixed(s, "hull")).map_err(|e| {
             let plain = |code| Fault::new(code, step, e.to_string());
             match e {
                 HullError::Shape(e) => Fault::of_shape(step, e),

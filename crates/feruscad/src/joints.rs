@@ -213,12 +213,12 @@ impl JointPair {
 
     /// The half that stays
     pub fn first(&self) -> Solid {
-        Solid(self.made.first().clone())
+        Solid::fixed(self.made.first().clone(), self.kind)
     }
 
     /// The half that moves
     pub fn second(&self) -> Solid {
-        Solid(self.made.second().clone())
+        Solid::fixed(self.made.second().clone(), self.kind)
     }
 
     /// Where the second half goes in the first when they are together
@@ -234,7 +234,7 @@ impl JointPair {
     /// The third part, such as the pin of a hinge
     pub fn extra(&self) -> Option<JointExtra> {
         self.made.extra().map(|e| JointExtra {
-            solid: Solid(e.solid.clone()),
+            solid: Solid::fixed(e.solid.clone(), self.kind),
             place: Move(e.place.map()),
             way_in: e.way_in.as_ref().map(JointTravel::of),
         })
@@ -283,7 +283,7 @@ impl JointPair {
     /// Both halves in their most bent state on the way in, if the joint has to be forced together
     pub fn forced(&self) -> Option<[Solid; 2]> {
         let forced = self.made.forced()?;
-        Some([&forced.first, &forced.second].map(|s| Solid(s.clone())))
+        Some([&forced.first, &forced.second].map(|s| Solid::fixed(s.clone(), "bent joint")))
     }
 
     /// Adds your own part to the half that stays. It has to overlap that half, the way it prints

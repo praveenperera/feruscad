@@ -258,7 +258,8 @@ impl Implicit {
     /// Builds the solid of a shape that has an end
     pub fn to_solid(&self, sampling: Sampling) -> Result<Solid> {
         let made = self.0.to_solid(sampling.0);
-        made.on_grid("implicit solid").map(Solid::from_kernel)
+        made.on_grid("implicit solid")
+            .map(|s| Solid::fixed(s, "implicit solid"))
     }
 }
 

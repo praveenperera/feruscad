@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feruscad::{
-    Answer as Found, Fault, FaultCode, LayoutPolicy, Length, Limits, MovedPart, Name, PartPlace,
-    PrintedPiece, Report, ReportValue, Solid, SolidEstimate, Subject, Verdict,
+    Answer as Found, Fault, FaultCode, FcstdBodyReport, FcstdForm, LayoutPolicy, Length, Limits,
+    MovedPart, Name, PartPlace, PrintedPiece, Report, ReportValue, Solid, SolidEstimate, Subject,
+    Verdict,
 };
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::json::Json;
@@ -22,8 +23,8 @@ use crate::features;
 use crate::growth::{delta_json, mass_field, total_json, total_text};
 use crate::list::shell_word;
 use crate::model::{
-    Build, Compared, Done, EndsTried, Files, FilesThere, Judged, Misnamed, Results, StepWritten,
-    Written,
+    Build, Compared, Done, EndsTried, FcstdWritten, Files, FilesThere, Judged, Misnamed, Results,
+    StepWritten, Written,
 };
 use crate::printer::Chosen;
 use crate::values::Values;
@@ -409,7 +410,11 @@ impl Shown<'_> {
         };
         fields.push(("ends", ends));
         let files = done.written.as_ref().map(|written| match &written.result {
-            Ok(Files { export, step }) => Json::Object(vec![
+            Ok(Files {
+                export,
+                step,
+                fcstd,
+            }) => Json::Object(vec![
                 ("folder", written.folder.display().to_string().into()),
                 (
                     "files",
@@ -449,6 +454,7 @@ impl Shown<'_> {
                     export.delta.as_ref().map_or(Json::Null, delta_json),
                 ),
                 ("step", step.as_ref().map_or(Json::Null, step_json)),
+                ("fcstd", fcstd.as_ref().map_or(Json::Null, fcstd_json)),
                 ("write_ms", in_ms(written.time)),
             ]),
             Err(fault) => Json::Object(vec![("problem", fault_json(fault))]),
@@ -513,6 +519,9 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
     }
     if let Some(step) = &files.step {
         step_text(out, step);
+    }
+    if let Some(fcstd) = &files.fcstd {
+        fcstd_text(out, fcstd);
     }
     if let Some(delta) = &files.export.delta {
         let _ = writeln!(out, "{delta}");
@@ -766,6 +775,91 @@ fn step_json(step: &StepWritten) -> Json {
         ("faceted_curves", own.faceted_curve_count().into()),
         ("lists_only_corners", Json::Bool(own.is_short())),
         ("schema", own.schema().to_string().into()),
+    ])
+}
+
+/// The word for how much of a body a person can change in FreeCAD
+fn form_word(form: FcstdForm) -> &'static str {
+    match form {
+        FcstdForm::Parametric => "parametric",
+        FcstdForm::Mixed => "mixed",
+        FcstdForm::Fixed => "fixed",
+    }
+}
+
+/// What a person can change in a FreeCAD document, and why the rest stays as it is
+fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
+    let own = &fcstd.contents;
+    let (features, surfaces) = (own.feature_count(), own.surface_count());
+    let all = own.bodies().len();
+    let _ = writeln!(
+        out,
+        "wrote {}: {} of {all} {} parametric, {features} {}, {surfaces} fixed {}",
+        fcstd.path.display(),
+        own.body_count(FcstdForm::Parametric),
+        counted(all, "body is", "bodies are"),
+        counted(features, "feature", "features"),
+        counted(surfaces, "surface", "surfaces"),
+    );
+    for body in own.bodies() {
+        let name = if body.part == body.body {
+            body.part.to_string()
+        } else {
+            format!("{}, {}", body.part, body.body)
+        };
+        let mut whys: Vec<String> = body.fixed.iter().map(ToString::to_string).collect();
+        whys.sort_unstable();
+        whys.dedup();
+        let whys = whys.join(", ");
+        match body.form() {
+            FcstdForm::Parametric => {}
+            FcstdForm::Mixed => {
+                let _ = writeln!(out, "  {name}: some of it is a fixed surface ({whys})");
+            }
+            FcstdForm::Fixed => {
+                let _ = writeln!(out, "  {name}: a fixed surface with flat facets ({whys})");
+            }
+        }
+        if body.lost_colors {
+            let _ = writeln!(out, "  {name}: its faces have one color there");
+        }
+        if body.loose_sketches > 0 {
+            let count = body.loose_sketches;
+            let what = counted(count, "sketch is", "sketches are");
+            let _ = writeln!(out, "  {name}: {count} {what} not fully constrained");
+        }
+    }
+}
+
+fn fcstd_json(fcstd: &FcstdWritten) -> Json {
+    let own = &fcstd.contents;
+    let count = |form| own.body_count(form).into();
+    let body = |body: &FcstdBodyReport| {
+        let whys = body.fixed.iter().map(|why| why.to_string().into());
+        Json::Object(vec![
+            ("part", body.part.to_string().into()),
+            ("body", body.body.to_string().into()),
+            ("form", form_word(body.form()).into()),
+            ("volume_mm3", Json::Number(body.volume)),
+            ("features", body.features.into()),
+            ("sketches", body.sketches.into()),
+            ("constraints", body.constraints.into()),
+            ("loose_sketches", body.loose_sketches.into()),
+            ("fixed", Json::List(whys.collect())),
+            ("lost_colors", Json::Bool(body.lost_colors)),
+        ])
+    };
+    Json::Object(vec![
+        ("file", fcstd.path.display().to_string().into()),
+        ("parametric", count(FcstdForm::Parametric)),
+        ("mixed", count(FcstdForm::Mixed)),
+        ("fixed", count(FcstdForm::Fixed)),
+        ("features", own.feature_count().into()),
+        ("fixed_surfaces", own.surface_count().into()),
+        (
+            "bodies",
+            Json::List(own.bodies().iter().map(body).collect()),
+        ),
     ])
 }
 

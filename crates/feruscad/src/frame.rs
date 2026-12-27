@@ -94,7 +94,7 @@ impl Solid {
             tolerance: Tolerance::STANDARD,
         };
         kernel::frame(&points, &pairs, BarRadius::Each(&radii), &options)
-            .map(Self::from_kernel)
+            .map(|s| Self::fixed(s, "wire frame"))
             .map_err(|e| of_frame(e, how))
     }
 }

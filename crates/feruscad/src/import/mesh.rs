@@ -247,7 +247,7 @@ impl ScannedPart {
 }
 
 /// A name for text files
-pub(super) fn name_of(name: &str) -> Result<PartName> {
+pub(crate) fn name_of(name: &str) -> Result<PartName> {
     name.parse().map_err(|e: files::NameError| {
         Fault::new(FaultCode::BadName, format!("{name:?}"), e.to_string())
             .hint("use one line of up to 60 letters")

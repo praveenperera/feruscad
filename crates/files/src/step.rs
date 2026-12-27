@@ -1,7 +1,7 @@
 //! STEP files, which CAD programs exchange solids in
 
 mod exact;
-mod flat;
+pub(crate) mod flat;
 mod lines;
 mod list;
 mod read;

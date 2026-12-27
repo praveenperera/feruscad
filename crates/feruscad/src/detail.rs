@@ -148,7 +148,7 @@ pub struct Projected {
 impl Projected {
     fn of_kernel(p: kernel::Projected) -> Self {
         Self {
-            solid: Solid(Arc::new(p.solid)),
+            solid: Solid::fixed(p.solid, "projected drawing"),
             longest_stretch: p.longest_stretch,
             least_depth: Length::mm(p.least_depth),
         }
@@ -179,7 +179,7 @@ impl Solid {
             .at_depth(height, |mm| {
                 self.0.raised(areas, &on.0, mm, Tolerance::STANDARD)
             })
-            .map(|s| Self(Arc::new(s)))
+            .map(|s| Self::fixed(s, "raised drawing"))
     }
 
     /// Engraves a drawing into a face. The depth is the same everywhere, square to the face
@@ -192,7 +192,7 @@ impl Solid {
             .at_depth(depth, |mm| {
                 self.0.engraved(areas, &on.0, mm, Tolerance::STANDARD)
             })
-            .map(|s| Self(Arc::new(s)))
+            .map(|s| Self::fixed(s, "engraved drawing"))
     }
 
     /// Cuts a drawing through the wall below a face, such as a slot into a tube
@@ -203,14 +203,16 @@ impl Solid {
         let made = self
             .0
             .pierced(drawing.0.profiles(), &on.0, Tolerance::STANDARD);
-        made.map(|s| Self(Arc::new(s))).map_err(|e| {
-            let fault = Step::Pierce.fault(e);
-            match e.kind {
-                DetailErrorKind::TooDeep => fault
-                    .hint("there is no space behind it. Cut a long solid out of the part instead"),
-                _ => fault,
-            }
-        })
+        made.map(|s| Self::fixed(s, "pierced drawing"))
+            .map_err(|e| {
+                let fault = Step::Pierce.fault(e);
+                match e.kind {
+                    DetailErrorKind::TooDeep => fault.hint(
+                        "there is no space behind it. Cut a long solid out of the part instead",
+                    ),
+                    _ => fault,
+                }
+            })
     }
 
     /// Raises a drawing that falls onto a part of any shape. The height is along the fall

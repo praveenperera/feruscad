@@ -637,21 +637,21 @@ impl Solid {
     /// parts: [`FaceName::start`], [`FaceName::end`] and [`FaceName::side`]
     pub fn named(&self, name: &str) -> Result<Self> {
         let made = self.0.named(name);
-        made.map(|s| Self(Arc::new(s)))
+        made.map(|s| self.renamed(s))
             .map_err(|e| Fault::of_name("name", &e))
     }
 
     /// Names the faces that edits added to `before`, such as the walls of a pocket
     pub fn with_new_faces_named(&self, name: &str, before: &Self) -> Result<Self> {
         let made = self.0.with_new_faces_named(name, &before.0);
-        made.map(|s| Self(Arc::new(s)))
+        made.map(|s| self.renamed(s))
             .map_err(|e| Fault::of_name("name new faces", &e))
     }
 
     /// Names chosen faces
     pub fn with_faces_named(&self, name: &str, chosen: &Faces) -> Result<Self> {
         let made = self.0.with_faces_named(name, &chosen.0);
-        made.map(|s| Self(Arc::new(s)))
+        made.map(|s| self.renamed(s))
             .map_err(|e| Fault::of_name("name faces", &e))
     }
 

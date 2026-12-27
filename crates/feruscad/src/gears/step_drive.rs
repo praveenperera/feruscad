@@ -87,8 +87,8 @@ impl StepDriveOptions {
         })
         .map_err(|e| Fault::of_joint("step drive", e))?;
         Ok(StepDrive {
-            crank: Solid::from_kernel(made.crank.clone()),
-            wheel: Solid::from_kernel(made.wheel.clone()),
+            crank: Solid::fixed(made.crank.clone(), "step drive"),
+            wheel: Solid::fixed(made.wheel.clone(), "step drive"),
             place: Move(made.place.map()),
             made,
         })

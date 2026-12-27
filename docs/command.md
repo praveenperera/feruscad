@@ -18,6 +18,7 @@ feruscad optimize models/starter.fcad --goal mass --orientations    # find a lig
 feruscad ready models/starter.fcad                                   # everything before a print, with OrcaSlicer. Only then the files
 feruscad export models/starter.fcad --step starter.step               # also a STEP file of the finished object, for a CAD program
 feruscad export models/starter.fcad --step starter.step --step-schema ap242 # the same as AP242, for a program that asks for it
+feruscad export models/starter.fcad --fcstd starter.FCStd             # also a FreeCAD document with sketches and features to change
 feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, which feruscad-check proves again
 feruscad export models/starter.fcad --viewer-only                    # only viewer.html and report.json, for a quick look
 feruscad look models/starter.fcad --view front --cut y=0            # a picture, for a look between two checks
@@ -449,7 +450,7 @@ somebody changed. Such a file has the parts as they lay before, so do not use it
 `--anew` its part numbers do not fit either.
 
 `--viewer-only` checks the model as always and then writes only `viewer.html` and `report.json`, without files for a slicer and without
-pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step` or `--certificate`. `is_preview` in `report.json`
+pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd` or `--certificate`. `is_preview` in `report.json`
 is true then, and `check` calls older files in the folder stale until the next export, or changed where somebody changed them. More is in
 [motion.md](motion.md#a-quick-look).
 

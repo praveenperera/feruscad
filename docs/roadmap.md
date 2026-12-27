@@ -31,6 +31,9 @@ What FerusCAD can do now and what we plan to check next. The order can change.
     (`AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF`, with
     [`--step-schema ap242`](command.md#a-step-file-beside-an-export)) export and import: closed
     `MANIFOLD_SOLID_BREP` solids with analytic and B-spline surfaces, assemblies, names, and colors.
+  - **[FreeCAD `.FCStd`](freecad.md)** export: `Sketcher` sketches with constraints, `PartDesign` and
+    `Part` features, assemblies, names and colors. Steps without a feature in FreeCAD come as fixed
+    surfaces, and the report names them.
   - **2D and mesh imports:** DXF (`read_dxf`), SVG (`read_svg`), GLB (`read_glb`), and OBJ
     (`read_obj` and library `write_obj`).
 - **Size and volume limits.** [`check --all-sizes`](command.md#all-sizes-at-once) proves supported
@@ -81,7 +84,7 @@ and assembly relations remain editable and which are lost. Defer more native wri
 commercial CAD systems until we can open, edit and rebuild the files in the vendor's application.
 
 Current coverage is listed under **Available** above (3MF plates/assemblies/materials, STL, STEP
-AP214 and AP242, and DXF/SVG/GLB/OBJ readers plus library OBJ writing). Planned export and
+AP214 and AP242, FreeCAD, and DXF/SVG/GLB/OBJ readers plus library OBJ writing). Planned export and
 interoperability work is prioritized below:
 
 ### Very high
@@ -99,9 +102,6 @@ interoperability work is prioritized below:
   (complementing existing `read_svg`).
 - **GLB / glTF 2.0 export.** Standards-compliant web and AR previews preserving assembly hierarchy,
   part names, PBR colors/materials, and normals (complementing existing `read_glb`).
-- **Native FreeCAD `.FCStd` export.** Editable parametric FreeCAD documents with `Sketcher`
-  sketches, geometric/dimensional constraints, and `PartDesign` / `Part` features and assemblies
-  where supported, with explicit B-Rep fallback where unsupported.
 
 ### Medium
 

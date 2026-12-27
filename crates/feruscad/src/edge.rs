@@ -1,5 +1,6 @@
 //! Rounds and chamfers on edges, and faces that go away again
 
+use feruscad_files::Finish;
 use feruscad_kernel::{
     self as kernel, EdgeError, EdgeTrouble, LargestEdge, NoEdgeRoom, RemoveError, Tolerance,
 };
@@ -53,8 +54,14 @@ impl Solid {
     /// all edges are chosen. A radius of 0 changes nothing. The fault of a round that does not fit
     /// says where, and which radius works
     pub fn fillet(&self, edges: &Edges, radius: Length) -> Result<Self> {
-        let made = self.0.fillet(&edges.0, radius.in_mm(), Tolerance::STANDARD);
-        made.map(Self::of).map_err(|e| Fault::of_edge("fillet", &e))
+        let step = "fillet";
+        let radius = radius.in_mm();
+        let made = self.0.fillet(&edges.0, radius, Tolerance::STANDARD);
+        let made = made.map_err(|e| Fault::of_edge(step, &e))?;
+        if radius == 0.0 {
+            return Ok(self.renamed(made));
+        }
+        Ok(self.dressed(&edges.0, Finish::Round(radius), made, step))
     }
 
     /// Rounds edges with radii of their own, all at once
@@ -70,7 +77,7 @@ impl Solid {
             })
             .collect();
         let made = self.0.fillet_each(&rounds, Tolerance::STANDARD);
-        made.map(Self::of)
+        made.map(|s| Self::fixed(s, "fillets of several sizes"))
             .map_err(|e| Fault::of_edge("fillet each", &e))
     }
 
@@ -87,7 +94,7 @@ impl Solid {
             })
             .collect();
         let made = self.0.fillet_varying(&edges.0, &stops, Tolerance::STANDARD);
-        made.map(Self::of).map_err(|e| match e {
+        made.map(|s| Self::fixed(s, step)).map_err(|e| match e {
             EdgeError::Mismatch => Fault::new(
                 FaultCode::BadOptions,
                 step,
@@ -154,7 +161,14 @@ impl Solid {
     ) -> Result<Self> {
         let step = "chamfer";
         let made = self.0.chamfer(&edges.0, size, faces.map(|f| &*f.0));
-        made.map(Self::of).map_err(|e| match e {
+        let known = |made| match size {
+            kernel::ChamferSize::Even(0.0) => self.renamed(made),
+            kernel::ChamferSize::Even(size) => {
+                self.dressed(&edges.0, Finish::Chamfer(size), made, step)
+            }
+            _ => Self::fixed(made, "uneven chamfer"),
+        };
+        made.map(known).map_err(|e| match e {
             EdgeError::Mismatch => Fault::new(
                 FaultCode::BadOptions,
                 step,
@@ -170,12 +184,8 @@ impl Solid {
     /// Choose all faces of what has to go. The faces around it grow until they meet
     pub fn without_faces(&self, faces: &Faces) -> Result<Self> {
         let made = self.0.without_faces(&faces.0);
-        made.map(Self::of)
+        made.map(|s| Self::fixed(s, "removal of faces"))
             .map_err(|e| Fault::of_removal("remove faces", &e))
-    }
-
-    fn of(made: kernel::Solid) -> Self {
-        Self(std::sync::Arc::new(made))
     }
 }
 

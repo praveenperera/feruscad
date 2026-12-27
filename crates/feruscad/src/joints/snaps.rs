@@ -200,8 +200,8 @@ impl SnapTongueOptions {
         });
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
         Ok(SnapTongue {
-            tongue: Solid::from_kernel(made.tongue),
-            window: Solid::from_kernel(made.window),
+            tongue: Solid::fixed(made.tongue, "snap joint"),
+            window: Solid::fixed(made.window, "snap joint"),
             joint: JointPair {
                 kind,
                 made: made.joint,

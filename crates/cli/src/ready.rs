@@ -314,6 +314,7 @@ fn ready_all(args: &ReadyArgs) -> Result<Answer, Answer> {
     let wanted = Wanted {
         scope: Scope::Export(layout),
         step: None,
+        fcstd: None,
     };
     // cases have their own inputs, so one run covers all requested variants
     let tests = runs

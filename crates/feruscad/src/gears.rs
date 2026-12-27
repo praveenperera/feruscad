@@ -304,7 +304,7 @@ impl Gear {
     ) -> Result<Self> {
         let made = made.map_err(|e| Fault::of_gear("gear", e))?;
         Ok(Self {
-            solid: Solid::from_kernel(made.solid),
+            solid: Solid::fixed(made.solid, "gear"),
             geometry: made.geometry,
             options: *options,
             thickness,

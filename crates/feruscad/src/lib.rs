@@ -127,7 +127,7 @@ pub use edge::{Across, RadiusAt, RoundRoom};
 pub use estimate::{Plastic, SolidEstimate};
 pub use export::{
     Change, DesignDelta, Export, FilesIn, LayoutPolicy, PartDelta, ReadyExport, ReportFile,
-    diff_reports,
+    WrittenFcstd, diff_reports, write_fcstd,
 };
 pub use extrude::{ExtrudeOptions, LoftCourse, LoftOptions, PunchOptions};
 pub use face::{Corner, Edge, EdgeShape, Edges, Face, Faces, Surface};
@@ -137,6 +137,7 @@ pub use feature::{
     features,
 };
 pub use feruscad_files::{DxfOptions, FilePlace, FileUnit, GlbList, PictureChannel, ScaleSource};
+pub use feruscad_files::{FcstdBodyReport, FcstdForm, FixedReason};
 pub use feruscad_kernel::{ControlOptions, LineEnds, SurfaceOptions, WallSide};
 pub use feruscad_kernel::{FaceName, FrameBodies, LatticeSurface, MeshFaults, PathEnds, ThinParts};
 pub use feruscad_kernel::{GearHand, GivesWay, InnerFacing, PlanetaryBase, ToothPlane};

@@ -1,7 +1,5 @@
 //! Pieces of a second color or material in a part, flush with its surface
 
-use std::sync::Arc;
-
 use feruscad_kernel::{self as kernel, Tolerance};
 use feruscad_units::Length;
 
@@ -101,8 +99,8 @@ impl Inlay {
             }
         };
         Ok(Inlaid {
-            body: Solid(Arc::new(made.body)),
-            inlay: Solid(Arc::new(made.inlay)),
+            body: Solid::fixed(made.body, "inlay"),
+            inlay: Solid::fixed(made.inlay, "inlay"),
         })
     }
 

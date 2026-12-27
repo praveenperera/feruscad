@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use feruscad::{
     Budget, Design, Exceptions, Export, Fault, FaultCode, FilesIn, LayoutPolicy, Look, LookError,
-    Looked, Name, ReadyExport, Refused, Report, StepSchema, Verified, WrittenStep,
+    Looked, Name, ReadyExport, Refused, Report, StepSchema, Verified, WrittenFcstd, WrittenStep,
 };
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::nearest::nearest;
@@ -289,6 +289,14 @@ pub struct Files {
     pub export: Export,
     /// For a CAD program, if the caller wants one
     pub step: Option<StepWritten>,
+    /// For FreeCAD, if the caller wants one
+    pub fcstd: Option<FcstdWritten>,
+}
+
+/// A FreeCAD document with what is in it
+pub struct FcstdWritten {
+    pub path: PathBuf,
+    pub contents: WrittenFcstd,
 }
 
 /// A STEP file with what is in it
@@ -318,6 +326,8 @@ pub struct Wanted<'a> {
     pub scope: Scope,
     /// The STEP file to write
     pub step: Option<StepWanted<'a>>,
+    /// The FreeCAD document to write
+    pub fcstd: Option<&'a Path>,
 }
 
 /// All files of an export, which their folder takes. Nothing is written yet
@@ -325,6 +335,7 @@ pub struct ReadyFiles {
     pub export: ReadyExport,
     folder: PathBuf,
     step: Option<StepWritten>,
+    fcstd: Option<FcstdWritten>,
     /// How long it took to make them
     time: Duration,
 }
@@ -338,6 +349,13 @@ impl ReadyFiles {
             }),
             None => None,
         };
+        let fcstd = match wanted.fcstd {
+            Some(path) => Some(FcstdWritten {
+                path: path.into(),
+                contents: verified.fcstd()?,
+            }),
+            None => None,
+        };
         let export = match wanted.scope {
             Scope::Export(policy) => verified.ready_export_with(folder, policy),
             Scope::Viewer => verified.ready_preview(folder),
@@ -346,6 +364,7 @@ impl ReadyFiles {
             export,
             folder: folder.into(),
             step,
+            fcstd,
             time: Duration::ZERO,
         })
     }
@@ -354,6 +373,7 @@ impl ReadyFiles {
         self.export
             .planned_paths()
             .chain(self.step.iter().map(|step| step.path.clone()))
+            .chain(self.fcstd.iter().map(|fcstd| fcstd.path.clone()))
     }
 
     fn write(self) -> Result<Files, Fault> {
@@ -361,21 +381,32 @@ impl ReadyFiles {
             export,
             folder,
             step,
+            fcstd,
             ..
         } = self;
         for file in export.files() {
             will_write(&folder.join(file.path()), file.bytes());
         }
-        // before the others, so that a refusal of it leaves none of them behind
-        if let Some(step) = &step {
-            put(&step.path, step.contents.text().as_bytes()).map_err(|error| {
-                let what = format!("STEP file {}", step.path.display());
+        let put_named = |kind: &str, path: &Path, bytes: &[u8]| {
+            put(path, bytes).map_err(|error| {
+                let what = format!("{kind} {}", path.display());
                 Fault::new(FaultCode::File, what, error.to_string())
                     .hint("name a file in a folder that is there")
-            })?;
+            })
+        };
+        // before the others, so that a refusal of one leaves none of them behind
+        if let Some(step) = &step {
+            put_named("STEP file", &step.path, step.contents.text().as_bytes())?;
+        }
+        if let Some(fcstd) = &fcstd {
+            put_named("FreeCAD document", &fcstd.path, fcstd.contents.bytes())?;
         }
         let export = export.write()?;
-        Ok(Files { export, step })
+        Ok(Files {
+            export,
+            step,
+            fcstd,
+        })
     }
 }
 
@@ -1088,6 +1119,9 @@ pub fn export_of(
     if step.is_some() {
         session.only_one("--step", json)?;
     }
+    if args.fcstd.is_some() {
+        session.only_one("--fcstd", json)?;
+    }
     if args.certificate.is_some() {
         session.only_one("--certificate", json)?;
     }
@@ -1101,6 +1135,7 @@ pub fn export_of(
             Scope::Export(layout)
         },
         step,
+        fcstd: args.fcstd.as_deref(),
     };
     let (all, end) = session.export_with_certificate(&wanted, args.certificate.as_deref());
     Ok(session.answer(session.results(all), Command::Export, json, end))

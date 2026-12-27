@@ -261,7 +261,7 @@ impl Assembly {
         let placed = placed.map_err(|e| Fault::of_shape("assembly", e))?;
         Ok(placed
             .into_iter()
-            .map(|p| (p.name, Solid::from_kernel(p.solid)))
+            .map(|p| (p.name, Solid::fixed(p.solid, "split")))
             .collect())
     }
 

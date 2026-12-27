@@ -6,7 +6,7 @@ mod role;
 
 use std::sync::Arc;
 
-use feruscad_kernel::{self as kernel, FaceName, V2};
+use feruscad_kernel::{FaceName, V2};
 use feruscad_units::{Area, Length, Typed, Volume};
 
 use crate::bounds::Bounds3;
@@ -58,10 +58,10 @@ impl Body {
     }
 
     /// The body of a part that has only this one
-    pub(crate) fn plain(name: Name, solid: Arc<kernel::Solid>, filament: Option<Filament>) -> Self {
+    pub(crate) fn plain(name: Name, solid: Solid, filament: Option<Filament>) -> Self {
         Self {
             name,
-            solid: Solid(solid),
+            solid,
             filament,
             paint: None,
         }
@@ -716,7 +716,7 @@ impl Part {
             }
             Make::Split { whole, .. } => vec![Body::plain(
                 self.name().clone(),
-                whole.0.clone(),
+                whole.clone(),
                 filament.clone(),
             )],
         }

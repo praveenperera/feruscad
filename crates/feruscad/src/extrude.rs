@@ -1,5 +1,8 @@
 //! Prisms that twist, lean or end on another solid, holes with leaning walls, and lofts
 
+use std::sync::Arc;
+
+use feruscad_files::{History, Prism};
 use feruscad_kernel::{self as kernel, CornerJoin, SweepError, Tolerance};
 use feruscad_units::{Angle, Length};
 
@@ -86,6 +89,9 @@ impl Drawing {
         height: Length,
         options: &ExtrudeOptions,
     ) -> Result<Solid> {
+        let is_prism = options.twist == Angle::ZERO
+            && options.end_scale == 1.0
+            && options.taper == Angle::ZERO;
         let options = kernel::ExtrudeOptions {
             twist: options.twist.in_degrees(),
             end_scale: options.end_scale,
@@ -99,9 +105,20 @@ impl Drawing {
             tolerance: Tolerance::STANDARD,
         };
         let sheet = (*self.0).clone().on(plane.0);
-        sheet
+        let made = sheet
             .extrude_shaped(height.in_mm(), &options)
-            .swept("shaped extrude")
+            .swept("shaped extrude")?;
+        if !is_prism {
+            return Ok(made);
+        }
+        let from = plane.0.normal().vector() * -options.back;
+        let start = plane.0.at(plane.0.origin() + from);
+        let prism = Prism {
+            drawing: Arc::clone(&self.0),
+            plane: start.step("shaped extrude")?,
+            height: options.back + height.in_mm(),
+        };
+        Ok(made.known_as(History::prism(prism)))
     }
 
     /// The solid from a plane up to a height, with a flat bevel of 45 degrees along all edges of
@@ -143,10 +160,22 @@ impl Solid {
             tolerance: Tolerance::STANDARD,
         };
         let sheet = (*drawing.0).clone().on(plane.0);
-        self.0
-            .punch(&sheet, &options)
-            .step("punch")
-            .map(Self::from_kernel)
+        let made = self.0.punch(&sheet, &options).step("punch")?;
+        if options.draft != 0.0 {
+            return Ok(Self::fixed(made, "punch with a draft"));
+        }
+        // the way to the far corner is more than any part of the solid needs
+        let reach = || {
+            let room = self.0.bounds();
+            let far = |p: kernel::V3| (p - plane.0.origin()).len();
+            far(room.low) + far(room.high) + room.size().len()
+        };
+        let prism = Prism {
+            drawing: Arc::clone(&drawing.0),
+            plane: plane.0,
+            height: -options.depth.unwrap_or_else(reach),
+        };
+        Ok(self.less(made, vec![History::prism(prism)]))
     }
 
     /// The solid through drawings on planes, with straight or smooth walls and an optional tip at
@@ -188,7 +217,7 @@ impl Solid {
                 tolerance: Tolerance::STANDARD,
             },
         );
-        made.map(Self::from_kernel)
+        made.map(|s| Self::fixed(s, "loft"))
             .map_err(|e| match (e, options.course) {
                 (SweepError::Bulges { by, .. }, LoftCourse::Smooth { bulge }) => {
                     Fault::of_sweep(step, e, None).measured(Length::mm(by), bulge)

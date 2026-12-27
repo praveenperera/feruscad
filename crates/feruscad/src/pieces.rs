@@ -66,8 +66,8 @@ impl Solid {
     pub fn halved(&self, at: Plane) -> Result<Halves> {
         let kernel::Halves { front, back } = self.0.halved(at.0).step("halve")?;
         Ok(Halves {
-            front: front.map(Self::from_kernel),
-            back: back.map(Self::from_kernel),
+            front: front.map(|s| Self::fixed(s, "split")),
+            back: back.map(|s| Self::fixed(s, "split")),
         })
     }
 
@@ -77,7 +77,10 @@ impl Solid {
     /// have the volume of the whole
     pub fn split_by(&self, tools: &[Self]) -> Result<Vec<Self>> {
         let pieces = self.0.split_by(&inner(tools)).step("split")?;
-        Ok(pieces.into_iter().map(Self::from_kernel).collect())
+        Ok(pieces
+            .into_iter()
+            .map(|s| Self::fixed(s, "split"))
+            .collect())
     }
 
     /// Stretches it so that its bounds have a size along one axis or more

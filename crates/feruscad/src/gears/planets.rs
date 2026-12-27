@@ -180,7 +180,7 @@ impl PlanetaryOptions {
         let spec = made.geometry.spec();
         let is_sun = spec.teeth == self.sun_teeth && spec.lean == self.lean.teeth();
         Gear {
-            solid: Solid::from_kernel(made.solid.clone()),
+            solid: Solid::fixed(made.solid.clone(), "planetary gears"),
             geometry: made.geometry,
             thickness: self.thickness,
             options: GearOptions {

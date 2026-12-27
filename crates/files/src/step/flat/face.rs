@@ -15,7 +15,7 @@ use super::{Anchor, FLAT, Flat, FlatFace, SLACK, Walk, decimals_for};
 pub(in crate::step) const MOST_CORNERS: usize = 1_000;
 
 /// Two directions in a plane, at right angles to each other and the plane
-pub(in crate::step) fn axes(n: V3) -> (V3, V3) {
+pub(crate) fn axes(n: V3) -> (V3, V3) {
     let far = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
         Direction::X
     } else if n.y.abs() <= n.z.abs() {

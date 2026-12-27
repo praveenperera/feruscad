@@ -204,7 +204,7 @@ impl Textured {
             margin: Length::mm(t.margin),
             overhang: Angle::degrees(t.overhang),
             shape: Arc::new(t.shape),
-            solid: Solid(Arc::new(t.solid)),
+            solid: Solid::fixed(t.solid, "texture"),
         }
     }
 }

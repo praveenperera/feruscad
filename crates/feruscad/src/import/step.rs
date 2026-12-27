@@ -118,8 +118,9 @@ fn place_of(name: &PartName, by: Move) -> Result<Placement> {
     })
 }
 
-fn refused(name: &PartName, e: StepWriteError) -> Fault {
-    let fault = |code, reason: &str| Fault::new(code, format!("STEP file {name}"), reason);
+/// Why no CAD program could read a solid, for a file with this name
+pub(crate) fn refused_by_cad(file: &str, e: StepWriteError) -> Fault {
+    let fault = |code, reason: &str| Fault::new(code, file, reason);
     match e {
         StepWriteError::Empty => {
             fault(FaultCode::File, &e.to_string()).hint("add at least one part")
@@ -129,14 +130,12 @@ fn refused(name: &PartName, e: StepWriteError) -> Fault {
         // the fault says the place itself
         StepWriteError::TooThin(place) => fault(
             FaultCode::BadMesh,
-            "a wall, a slit or an edge is too thin for a STEP file",
+            "a wall, a slit or an edge is too thin for a CAD program",
         )
         .at(FaultPlace::Space(place.into()))
         .hint("make the wall or the slit there thicker, or close it"),
-        StepWriteError::Faces(e) => Fault::of_inspect(&format!("STEP file {name}"), e),
-        StepWriteError::OverBudget(limit) => {
-            Fault::of_shape(&format!("STEP file {name}"), limit.into())
-        }
+        StepWriteError::Faces(e) => Fault::of_inspect(file, e),
+        StepWriteError::OverBudget(limit) => Fault::of_shape(file, limit.into()),
     }
 }
 
@@ -194,7 +193,9 @@ impl StepAssembly {
     /// hollows still exceeds 45 MB after the other parts compact
     pub fn write_as(&self, schema: StepSchema) -> Result<WrittenStep> {
         let written = files::write_step(&self.group(), RoundFaces::Exact, schema);
-        written.map(WrittenStep).map_err(|e| refused(&self.name, e))
+        written
+            .map(WrittenStep)
+            .map_err(|e| refused_by_cad(&format!("STEP file {}", self.name), e))
     }
 
     fn group(&self) -> StepGroup<'_> {

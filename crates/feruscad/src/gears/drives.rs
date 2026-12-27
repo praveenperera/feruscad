@@ -79,8 +79,8 @@ impl GearDrive {
             place: Move(drive.place.map()),
             follow: drive.follow.into(),
             contact: drive.contact,
-            first: Solid::from_kernel(drive.first.clone()),
-            second: Solid::from_kernel(drive.second.clone()),
+            first: Solid::fixed(drive.first.clone(), "gears"),
+            second: Solid::fixed(drive.second.clone(), "gears"),
             made: drive,
         })
     }
@@ -414,7 +414,7 @@ impl WormGears {
     pub fn halves(&self) -> Result<[Solid; 2]> {
         let halves = self.made.worm_halves();
         halves
-            .map(|h| h.map(Solid::from_kernel))
+            .map(|h| h.map(|s| Solid::fixed(s, "gears")))
             .map_err(|e| Fault::of_gear("halves of a worm", e))
     }
 }

@@ -953,7 +953,7 @@ impl<D: Drive> Motion<D> {
     /// the same as [`Motion::with_moving`] with the solid and the name of the part, and
     /// the design knows the part again
     pub fn with_part(self, part: &Part, moves: &[D::Follow]) -> Result<Self> {
-        let whole = Solid(part.placed_whole()?);
+        let whole = Solid::fixed(part.placed_whole()?, "part");
         self.with_moving(part.name().as_str(), &whole, moves)
     }
 
@@ -972,7 +972,7 @@ impl<D: Drive> Motion<D> {
         let placed = shape.kernel().moved(part.place().0);
         let placed = placed.map_err(|e| Fault::of_shape("place", e))?;
         let name = part.name().as_str();
-        let mut all = self.with_moving(name, &Solid(Arc::new(placed)), moves)?;
+        let mut all = self.with_moving(name, &Solid::fixed(placed, "part"), moves)?;
         all.bent.push(Bent {
             name: name.to_owned(),
             placed: placed_modeled,

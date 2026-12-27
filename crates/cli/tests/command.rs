@@ -321,6 +321,7 @@ fn a_command_line_that_says_nothing_clear_ends_with_the_usage() {
         (&["check", model, "=5mm"], "a size is written NAME=VALUE"),
         // what only one of the two commands does is no option of the other
         (&["check", model, "--step", "a.step"], "'--step'"),
+        (&["check", model, "--fcstd", "a.FCStd"], "'--fcstd'"),
         (&["check", model, "--anew"], "'--anew'"),
         (&["export", model, "--ends"], "'--ends'"),
         (
@@ -1242,6 +1243,55 @@ fn a_step_file_comes_in_the_schema_that_the_caller_names() {
     ];
     assert_eq!(folder.run(&old).status.code(), Some(2));
     assert!(!folder.0.join("a.step").exists());
+}
+
+#[test]
+fn a_freecad_document_has_features_and_tells_what_has_none() {
+    let bored = r#"//! A bored block beside a twisted post
+
+/// Along x
+input width: Length = 20mm in 4mm..=300mm
+
+fn build() -> Result<Design> {
+    let block = box(width, depth: 5mm, height: 5mm, center: (0mm, 0mm, 2.5mm))?
+    let block = block.cut(cylinder(radius: 1mm, height: 9mm, at: (0mm, 0mm, -2mm))?)?
+    let post = rectangle(width: 9mm, height: 9mm)?.extrude_shaped(height: 8mm, twist: 20deg)?
+    let post = post.cut(cylinder(radius: 1mm, height: 19mm, at: (0mm, 0mm, -2mm))?)?
+    design(parts: [part("block", block)?, part("post", post, place: (0mm, 40mm, 0mm))?])
+}
+"#;
+    let folder = Folder::new("freecad", &[("bored.fcad", bored), ("old.FCStd", "old")]);
+    let export = ["export", "bored.fcad", "--fcstd", "old.FCStd"];
+    let (exit, text) = folder.told(&export);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "wrote old.FCStd: 1 of 2 bodies are parametric, 5 features, 1 fixed surface\n",
+            "  post: some of it is a fixed surface (shaped extrude)\n",
+        ],
+    );
+    let bytes = fs::read(folder.0.join("old.FCStd")).expect("a file");
+    assert!(bytes.starts_with(b"PK"));
+    let (_, json) = folder.told(&[&export[..], &["--json"]].concat());
+    assert_has(
+        &json,
+        &[
+            r#""fcstd":{"file":"old.FCStd","parametric":1,"mixed":1,"fixed":0,"features":5,"fixed_surfaces":1,"bodies":[{"part":"block","body":"block","form":"parametric","volume_mm3":"#,
+            r#""form":"mixed","#,
+            r#""fixed":["shaped extrude"],"lost_colors":false}]}"#,
+        ],
+    );
+    assert!(bytes == fs::read(folder.0.join("old.FCStd")).expect("a file"));
+
+    // no other file is taken, and a refused design leaves the document as it was
+    let slip = folder.run(&["export", "bored.fcad", "--fcstd", "bored.fcad"]);
+    assert_eq!(slip.status.code(), Some(2));
+    let kept = fs::read_to_string(folder.0.join("bored.fcad")).expect("the model");
+    assert_eq!(kept, bored);
+    let (exit, _) = folder.told(&[&export[..], &["width=290mm"]].concat());
+    assert_eq!(exit, 1);
+    assert!(bytes == fs::read(folder.0.join("old.FCStd")).expect("a file"));
 }
 
 #[test]

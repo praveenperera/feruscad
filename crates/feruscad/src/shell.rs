@@ -179,7 +179,7 @@ trait OnFaces {
 
 impl OnFaces for std::result::Result<kernel::Solid, OffsetError> {
     fn on_faces(self, step: &str) -> Result<Solid> {
-        self.map(Solid::from_kernel)
+        self.map(|s| Solid::fixed(s, "shell"))
             .map_err(|e| Fault::of_offset(step, e))
     }
 }
@@ -204,7 +204,7 @@ impl OnAnyWay for std::result::Result<kernel::Walled, WallError> {
             },
         };
         Ok(Walled {
-            solid: Solid::from_kernel(made.solid),
+            solid: Solid::fixed(made.solid, "shell"),
             way,
         })
     }

@@ -434,13 +434,17 @@ pub struct ExportArgs {
     pub layout: LayoutArgs,
     #[command(flatten)]
     pub step: StepArgs,
+    /// Also write the finished object into this FreeCAD document, with the sketches, pads, pockets and other features that made each
+    /// part, so that a person can change their sizes there. It replaces a file that is there
+    #[arg(long, value_name = "FILE", value_parser = fcstd_file)]
+    pub fcstd: Option<PathBuf>,
     /// Also write a certificate into this JSON file: proofs for the gaps, the contacts and that no parts overlap, which
     /// `feruscad-check certificate` proves again from the files of an export. It replaces a file that is there
     #[arg(long, value_name = "FILE", value_parser = json_file)]
     pub certificate: Option<PathBuf>,
     /// Write only `viewer.html` and `report.json`, for a quick look while a design still changes. There are no files for a slicer and
     /// no pictures, and places in the files of an earlier export do not count
-    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "certificate"])]
+    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "certificate"])]
     pub viewer_only: bool,
 }
 
@@ -682,6 +686,17 @@ fn step_file(text: &str) -> Result<PathBuf, String> {
         Ok(path)
     } else {
         Err("a STEP file ends in .step or .stp".into())
+    }
+}
+
+/// A file for a FreeCAD document, with the same care
+fn fcstd_file(text: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(text);
+    let ending = path.extension().unwrap_or_default().to_ascii_lowercase();
+    if ending == "fcstd" {
+        Ok(path)
+    } else {
+        Err("a FreeCAD document ends in .FCStd".into())
     }
 }
 
