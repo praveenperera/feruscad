@@ -126,6 +126,8 @@ pub struct ParasolidReadReport {
     pub missing_occurrences: Vec<ParasolidOccurrence>,
     /// Owners whose name attributes point to missing text
     pub missing_names: Vec<u32>,
+    /// Owners of color attributes with missing or invalid RGB values
+    pub missing_colors: Vec<u32>,
 }
 
 /// Geometry and placements read from one transmission
@@ -152,8 +154,21 @@ fn get(records: &Records, id: u32) -> Result<&Record> {
 #[derive(Default)]
 struct Attributes {
     missing_names: Vec<u32>,
+    missing_colors: Vec<u32>,
     names: BTreeMap<u32, String>,
     colors: BTreeMap<u32, Color>,
+}
+
+fn color(record: &Record) -> Option<Color> {
+    let Record::Reals(values) = record else {
+        return None;
+    };
+    let rgb: [f64; 3] = values.as_slice().try_into().ok()?;
+    if !rgb.iter().all(|v| (0.0..=1.).contains(v)) {
+        return None;
+    }
+    let [red, green, blue] = rgb.map(|v| (255. * v).round() as u8);
+    Some(Color { red, green, blue })
 }
 
 fn attributes(records: &Records) -> Result<Attributes> {
@@ -179,17 +194,11 @@ fn attributes(records: &Records) -> Result<Attributes> {
                 tags.names.insert(owner, name.clone());
             }
             Some(Record::Definition(8001)) => {
-                let Record::Reals(values) = get(records, value)? else {
-                    return Err(Reference(value));
+                let Some(rgb) = records.get(&value).and_then(color) else {
+                    tags.missing_colors.push(owner);
+                    continue;
                 };
-                let [r, g, b] = values[..] else {
-                    return Err(Reference(value));
-                };
-                if ![r, g, b].iter().all(|v| (0.0..=1.).contains(v)) {
-                    return Err(Reference(value));
-                }
-                let [red, green, blue] = [r, g, b].map(|v| (255. * v).round() as u8);
-                tags.colors.insert(owner, Color { red, green, blue });
+                tags.colors.insert(owner, rgb);
             }
             _ => (),
         }
@@ -235,7 +244,7 @@ fn assembly(records: &Records) -> Result<Assembly> {
                         return Err(Cycle(child));
                     }
                     remaining = remaining.checked_sub(1).ok_or(Limit)?;
-                    if path.len() >= 64 {
+                    if path.len() >= super::MAX_DEPTH {
                         return Err(Limit);
                     }
                     let Record::Instance {
@@ -313,10 +322,15 @@ fn import(bytes: &[u8]) -> Result<ParasolidModel> {
     let mut budget = body::Budget::default();
     let topology = body::index(&records)?;
     for (&id, node) in &records {
-        if let Record::Body { solid, shell, edge } = *node {
+        if let Record::Body {
+            solid,
+            region,
+            edge,
+        } = *node
+        {
             let own = topology.get(&id).ok_or(Reference(id))?;
             let result = if solid {
-                body::build(&records, id, shell, edge, own, &mut budget)
+                body::build(&records, id, region, edge, own, &mut budget)
             } else {
                 Err(ParasolidReadError::NonSolid)
             };
@@ -355,6 +369,7 @@ fn import(bytes: &[u8]) -> Result<ParasolidModel> {
             missing,
             missing_occurrences,
             missing_names: tags.missing_names,
+            missing_colors: tags.missing_colors,
         },
     })
 }

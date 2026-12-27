@@ -32,6 +32,7 @@ fn pair(input: &Assembly<'_>, schema: ParasolidSchema) -> ParasolidModel {
         assert!(model.report.missing.is_empty(), "{:?}", model.report);
         assert!(model.report.missing_occurrences.is_empty());
         assert!(model.report.missing_names.is_empty());
+        assert!(model.report.missing_colors.is_empty());
         assert!(!model.bodies.is_empty());
         assert_eq!(model.bodies.len(), text.report.intent.kept(Kept::Bodies));
         model
@@ -320,4 +321,181 @@ fn periodic_knots_and_creased_edges_omit_the_entire_body() {
         ));
         assert_eq!(model.report.missing_occurrences.len(), 1);
     }
+}
+
+// these streams exercise layouts that the writer does not produce
+fn synthetic(records: &[&str]) -> String {
+    format!(
+        "T51 : TRANSMIT FILE created by modeller version 130000017 SCH_1300000_130060 {}1 0 ",
+        records.concat()
+    )
+}
+
+#[test]
+fn a_general_body_does_not_hide_a_solid_in_the_same_list() {
+    let text = synthetic(&[
+        "74 2 1 2 0 2 12 ",
+        "12 2 7 0 0 0 0 0 0 1e3 1e-8 0 0 0 1 0 1 1 5 8 0 0 3 0 0 ",
+        "19 3 1 0 2 4 0 6 V19 4 2 0 2 0 3 5 S",
+        "13 5 3 0 2 0 7 0 0 4 0 13 6 4 0 0 0 0 0 0 3 7 ",
+        "14 7 5 0 ?0 0 0 5 8 +0 0 0 0 6 53 8 6 0 7 0 0 0 +0 0 0 .005 0 0 1 1 0 0 ",
+        // neither shell in this general body points directly to the body
+        "12 12 7 0 0 0 0 0 0 1e3 1e-8 0 0 0 1 0 6 1 0 18 0 0 13 0 0 ",
+        "19 13 1 0 12 14 0 16 V19 14 2 0 12 0 13 15 S",
+        "13 15 3 0 0 0 17 0 0 14 0 13 16 4 0 0 0 0 0 0 13 17 ",
+        "14 17 5 0 ?0 0 0 15 18 +0 0 0 0 16 53 18 6 0 17 0 0 0 +.02 0 0 .005 0 0 1 1 0 0 ",
+    ]);
+    let model = read_parasolid(text.as_bytes()).unwrap();
+    assert_eq!(model.bodies.len(), 1);
+    assert_eq!(model.bodies[0].id, 2);
+    assert!((model.bodies[0].solid.volume() - 500. * std::f64::consts::PI / 3.).abs() < 10.);
+    assert_eq!(model.report.missing.len(), 1);
+    let omitted = &model.report.missing[0];
+    assert_eq!(omitted.id, 12);
+    assert_eq!(omitted.faces, [17]);
+    assert!(matches!(omitted.reason, ParasolidReadError::NonSolid));
+    assert_eq!(model.report.missing_occurrences.len(), 1);
+    assert_eq!(model.report.missing_occurrences[0].body, 12);
+}
+
+#[test]
+fn two_material_regions_make_one_body() {
+    // two disjoint balls of radius 5 share the outside void
+    let text = synthetic(&[
+        "12 1 12 0 0 0 0 0 0 1e3 1e-8 0 0 0 1 0 1 1 5 11 0 0 2 0 0 ",
+        "19 2 1 0 1 3 0 7 V19 3 2 0 1 4 2 5 S19 4 3 0 1 0 3 6 S",
+        "13 5 4 0 1 0 9 0 0 3 0 13 6 5 0 1 0 10 0 0 4 0 ",
+        "13 7 6 0 0 8 0 0 0 2 9 13 8 7 0 0 0 0 0 0 2 10 ",
+        "14 9 8 0 ?0 0 0 5 11 +0 0 0 0 7 14 10 9 0 ?0 0 0 6 12 +0 0 0 0 8 ",
+        "53 11 10 0 9 12 0 0 +0 0 0 .005 0 0 1 1 0 0 ",
+        "53 12 11 0 10 0 11 0 +.02 0 0 .005 0 0 1 1 0 0 ",
+    ]);
+    let model = read_parasolid(text.as_bytes()).unwrap();
+    assert!(model.report.missing.is_empty(), "{:?}", model.report);
+    assert_eq!(model.bodies.len(), 1);
+    let body = &model.bodies[0];
+    assert_eq!(body.faces, [(9, None), (10, None)]);
+    assert!((body.solid.volume() - 1000. * std::f64::consts::PI / 3.).abs() < 20.);
+    assert!((body.solid.bounds().high.x - 25.).abs() < 0.1);
+    assert!((body.solid.bounds().low.x + 5.).abs() < 0.1);
+    let cycle = text.replace("1 0 3 6 S", "1 3 3 6 S");
+    assert!(matches!(
+        read_parasolid(cycle.as_bytes()),
+        Err(ParasolidReadError::Cycle(3))
+    ));
+}
+
+#[test]
+fn a_bad_color_loses_only_that_face_color() {
+    let red = "#ff0000".parse().unwrap();
+    let paint = brick().painted().with_color(red);
+    let input = Assembly::part("red", &paint).unwrap();
+    let raw = stream(&write_parasolid_xt(&input, V13006).unwrap().data);
+    let (before, after) = raw.split_once("83 3 ").unwrap();
+    let (owner_fields, value) = before.trim_end().rsplit_once(' ').unwrap();
+    let rest = after.strip_prefix(&format!("{value} 1 0 0 ")).unwrap();
+    for bad in [
+        format!("{owner_fields} 0 {rest}"),
+        format!("{before}83 2 {value} 1 0 {rest}"),
+        format!("{before}83 3 {value} 1 0 -0.1 {rest}"),
+    ] {
+        let model = read_parasolid(bad.as_bytes()).unwrap();
+        assert!(model.report.missing.is_empty());
+        assert_eq!(model.bodies.len(), 1);
+        let body = &model.bodies[0];
+        assert!((body.solid.volume() - 1920.).abs() < 1e-8);
+        assert_eq!(model.report.missing_colors, [body.faces[0].0]);
+        assert_eq!(body.faces[0].1, None);
+        assert_eq!(
+            body.faces.iter().filter(|(_, c)| *c == Some(red)).count(),
+            5
+        );
+    }
+}
+
+fn nested(mut part: Assembly<'_>, levels: usize) -> Assembly<'_> {
+    for _ in 0..levels {
+        part = Assembly::Group {
+            name: ParasolidName::new("level").unwrap(),
+            children: vec![(Placement::STILL, part)],
+        };
+    }
+    part
+}
+
+#[test]
+fn a_multi_body_part_uses_one_placement_level_even_when_shared() {
+    let paint = brick().painted();
+    let one = Assembly::part("one", &paint).unwrap();
+    assert_eq!(pair(&nested(one, 64), V13006).occurrences[0].path.len(), 64);
+    let other = brick().moved(Affine::shift(v3(30., 0., 0.))).unwrap();
+    let paint = brick().union(&other).unwrap().painted();
+    let two = Assembly::part("two", &paint).unwrap();
+    let model = pair(&nested(two.clone(), 63), V13006);
+    assert_eq!(model.occurrences.len(), 2);
+    assert!(model.occurrences.iter().all(|p| p.path.len() == 64));
+    let shared = Assembly::Group {
+        name: ParasolidName::new("root").unwrap(),
+        children: vec![
+            (Placement::STILL, two.clone()),
+            (Placement::STILL, nested(two.clone(), 63)),
+        ],
+    };
+    for input in [nested(two, 64), shared] {
+        assert!(matches!(
+            write_parasolid_xt(&input, V13006),
+            Err(ParasolidWriteError::Refused(ParasolidRefusal::TooLarge))
+        ));
+        assert!(matches!(
+            write_parasolid_xb(&input, V13006),
+            Err(ParasolidWriteError::Refused(ParasolidRefusal::TooLarge))
+        ));
+    }
+}
+
+#[test]
+fn swept_wall_reaches_the_peak_between_the_top_corners() {
+    // a parabolic section between y = -x(20-x)/10 and y = 0, cut at z = 10 - y/2
+    let text = synthetic(&[
+        "12 1 60 0 0 0 0 0 0 1e3 1e-8 0 0 0 1 0 1 1 4 14 40 24 2 30 20 ",
+        "19 2 1 0 1 3 0 5 V19 3 2 0 1 0 2 4 S",
+        "13 4 3 0 1 0 6 0 0 3 0 13 5 4 0 0 0 0 0 0 2 6 ",
+        // bottom, swept wall, flat wall and sloping lid
+        "14 6 5 0 ?7 0 10 4 14 +0 0 7 0 5 15 10 9 0 51 6 0 ",
+        "14 7 6 0 ?8 6 11 4 15 +0 0 8 6 5 15 11 10 0 50 7 0 ",
+        "14 8 7 0 ?9 7 12 4 16 +0 0 9 7 5 15 12 11 0 59 8 0 ",
+        "14 9 8 0 ?0 8 13 4 17 +0 0 0 8 5 15 13 12 0 52 9 0 ",
+        "50 14 13 0 6 15 0 0 +0 0 0 0 0 -1 1 0 0 ",
+        "67 15 14 0 7 16 14 0 +40 0 0 1 0 ",
+        "50 16 15 0 8 17 15 0 +0 0 0 0 1 0 1 0 0 ",
+        "50 17 16 0 9 0 16 0 +0 0 .01 0 .4472135954999579 .8944271909999159 1 0 0 ",
+        // four corners, all at y = 0
+        "18 20 17 0 51 0 21 24 ?1 29 24 21 0 20 25 0 0 0 0 ",
+        "18 21 18 0 50 20 22 25 ?1 29 25 22 0 21 26 24 .02 0 0 ",
+        "18 22 19 0 53 21 23 26 ?1 29 26 23 0 22 27 25 0 0 .01 ",
+        "18 23 20 0 52 22 0 27 ?1 29 27 24 0 23 0 26 .02 0 .01 ",
+        // two quadratic edges with the same knots, and four lines
+        "16 30 25 0 ?50 0 31 40 0 0 1 134 40 31 0 30 41 0 0 +70 0 ",
+        "16 31 26 0 ?52 30 32 41 0 0 1 134 41 32 0 31 42 40 0 +71 0 ",
+        "16 32 27 0 ?54 31 33 42 0 0 1 30 42 33 0 32 43 41 0 +0 0 0 0 0 1 ",
+        "16 33 28 0 ?56 32 34 43 0 0 1 30 43 34 0 33 44 42 0 +.02 0 0 0 0 1 ",
+        "16 34 29 0 ?58 33 35 44 0 0 1 30 44 35 0 34 45 43 0 +0 0 0 1 0 0 ",
+        "16 35 30 0 ?60 34 0 45 0 0 1 30 45 36 0 35 0 44 0 +0 0 .01 1 0 0 ",
+        "136 70 2 3 3 2 1 FFF1 72 74 75 136 71 2 3 3 2 1 FFF1 73 74 75 ",
+        "45 9 72 0 0 0 .01 -.02 0 .02 0 0 45 9 73 0 0 .01 .01 -.02 .02 .02 0 .01 ",
+        "127 2 74 3 3 128 2 75 0 1 ",
+        // opposite uses of each shared edge
+        "17 50 0 11 56 55 21 51 30 0 0 +17 51 0 10 58 58 20 50 30 0 0 -",
+        "17 52 0 13 61 61 23 53 31 0 0 +17 53 0 11 55 56 22 52 31 0 0 -",
+        "17 54 0 12 60 59 22 55 32 0 0 +17 55 0 11 50 53 20 54 32 0 0 -",
+        "17 56 0 11 53 50 23 57 33 0 0 +17 57 0 12 59 60 21 56 33 0 0 -",
+        "17 58 0 10 51 51 21 59 34 0 0 +17 59 0 12 54 57 20 58 34 0 0 -",
+        "17 60 0 12 57 54 23 61 35 0 0 +17 61 0 13 52 52 22 60 35 0 0 -",
+    ]);
+    let model = read_parasolid(text.as_bytes()).unwrap();
+    assert!(model.report.missing.is_empty(), "{:?}", model.report);
+    assert_eq!(model.bodies.len(), 1);
+    let solid = &model.bodies[0].solid;
+    assert!((solid.bounds().high.z - 15.).abs() < 0.01);
+    assert!((solid.volume() - 1600.).abs() < 2., "{}", solid.volume());
 }

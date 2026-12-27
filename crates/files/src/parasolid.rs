@@ -33,6 +33,8 @@ pub use look::Name as ParasolidName;
 pub use nodes::Refusal as ParasolidRefusal;
 pub use solid::{EdgeId, FaceId, Fault as ParasolidFault, VertexId};
 
+const MAX_DEPTH: usize = 64;
+
 /// A body definition with its face colors
 #[derive(Debug, Clone)]
 pub struct ParasolidPart<'a> {

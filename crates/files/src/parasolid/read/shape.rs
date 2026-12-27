@@ -8,7 +8,8 @@ use super::{
 };
 use crate::parasolid::{Basis, Curve, Spline, Surface as Patch};
 use feruscad_kernel::{
-    Axis, Direction, EdgeCurve, EdgeSpline, Surface, SurfaceSpline, TrimmedSurface, V3, v3,
+    Axis, Direction, EdgeCurve, EdgeSpline, EdgeUse, Surface, SurfaceSpline, TrimmedBody,
+    TrimmedSurface, V3, v3,
 };
 
 fn knots(records: &Records, k: &Knots) -> Result<Vec<f64>> {
@@ -227,7 +228,8 @@ pub(super) fn surface(
     records: &Records,
     id: u32,
     sense: bool,
-    reach: &[V3],
+    body: &TrimmedBody,
+    outlines: &[Vec<EdgeUse>],
     budget: &mut Budget,
 ) -> Result<TrimmedSurface> {
     let Record::Geometry { kind, forward } = get(records, id)? else {
@@ -286,8 +288,10 @@ pub(super) fn surface(
                 return Err(Error::Surface(id));
             };
             let profile = EdgeCurve::Spline(spline(records, *n, budget)?);
+            // a sloping cut can reach its highest point between two corners
+            let reach = budget.reach(body, outlines)?;
             return Ok(TrimmedSurface::Spline {
-                spline: SurfaceSpline::pulled(&profile, unit(d, id)?, reach)?,
+                spline: SurfaceSpline::pulled(&profile, unit(d, id)?, &reach)?,
                 outward: !hollow,
             });
         }

@@ -86,6 +86,10 @@ pub struct Instance {
 }
 
 impl Part {
+    pub(crate) fn is_assembly(&self) -> bool {
+        matches!(self.0.kind, Content::Assembly(_))
+    }
+
     /// A body in its own coordinates
     pub fn body(solid: Solid) -> Self {
         Self(Rc::new(Definition {

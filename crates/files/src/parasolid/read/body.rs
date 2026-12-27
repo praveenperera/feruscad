@@ -7,7 +7,7 @@ use super::{
 };
 use feruscad_kernel::{
     CornerNumber, EdgeCurve, EdgeNumber, EdgeUse, Solid, Tolerance, TrimmedBody, TrimmedEdge,
-    TrimmedFace,
+    TrimmedFace, V3,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -16,6 +16,7 @@ pub(super) const GAP: f64 = 1e-5;
 #[derive(Default)]
 pub(super) struct Budget {
     controls: usize,
+    samples: usize,
     triangles: usize,
 }
 impl Budget {
@@ -25,6 +26,27 @@ impl Budget {
             return Err(Limit);
         }
         Ok(())
+    }
+
+    pub(super) fn reach(
+        &mut self,
+        body: &TrimmedBody,
+        outlines: &[Vec<EdgeUse>],
+    ) -> Result<Vec<V3>> {
+        let mut reach = Vec::new();
+        let mut seen = HashSet::new();
+        for usage in outlines.iter().flatten() {
+            // a seam can occur twice and a malformed loop can repeat an edge
+            if seen.insert(usage.edge) {
+                let places = body.edges[usage.edge].places(&body.corners, Tolerance::STANDARD)?;
+                self.samples += places.len();
+                if self.samples > 2_000_000 {
+                    return Err(Limit);
+                }
+                reach.extend(places);
+            }
+        }
+        Ok(reach)
     }
 }
 
@@ -42,8 +64,11 @@ pub(super) fn index(records: &Records) -> Result<BTreeMap<u32, Contents>> {
                 all.entry(id).or_default();
             }
             Record::Face { shell, .. } => {
-                let &Record::Shell { owner, .. } = get(records, shell)? else {
+                let &Record::Shell { region, .. } = get(records, shell)? else {
                     return Err(Reference(shell));
+                };
+                let &Record::Region { owner, .. } = get(records, region)? else {
+                    return Err(Reference(region));
                 };
                 if !matches!(records.get(&owner), Some(Record::Body { .. })) {
                     return Err(Reference(owner));
@@ -176,7 +201,6 @@ impl Boundary {
         if shell != shell_id {
             return Err(Reference(shell));
         }
-        let mut reach = Vec::new();
         let mut outlines = Vec::new();
         while first != 0 {
             self.visit(first)?;
@@ -207,8 +231,6 @@ impl Boundary {
                         ..
                     } if outline == first => {
                         let edge = self.edge(records, id, edge, budget)?;
-                        let e = &self.shape.edges[edge];
-                        reach.extend([self.shape.corners[e.from], self.shape.corners[e.to]]);
                         uses.push(EdgeUse { edge, forward });
                         current = next;
                         if current == fin {
@@ -223,7 +245,7 @@ impl Boundary {
             }
             first = next;
         }
-        let surface = shape::surface(records, surface, forward, &reach, budget)?;
+        let surface = shape::surface(records, surface, forward, &self.shape, &outlines, budget)?;
         self.shape.faces.push(TrimmedFace {
             surface,
             outlines,
@@ -231,12 +253,42 @@ impl Boundary {
         });
         Ok(next)
     }
+
+    fn shells(
+        &mut self,
+        records: &Records,
+        region: u32,
+        mut shell: u32,
+        faces: &mut Vec<u32>,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        while shell != 0 {
+            self.visit(shell)?;
+            let &Record::Shell {
+                region: owner,
+                next,
+                mut face,
+            } = get(records, shell)?
+            else {
+                return Err(Reference(shell));
+            };
+            if owner != region {
+                return Err(Reference(owner));
+            }
+            while face != 0 {
+                faces.push(face);
+                face = self.face(records, face, shell, budget)?;
+            }
+            shell = next;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn build(
     records: &Records,
     id: u32,
-    mut shell: u32,
+    mut region: u32,
     mut edge: u32,
     own: &Contents,
     budget: &mut Budget,
@@ -246,24 +298,25 @@ pub(super) fn build(
     if own.faces.len() > 10_000 || own.edges > 25_000 {
         return Err(Limit);
     }
-    while shell != 0 {
-        b.visit(shell)?;
-        let &Record::Shell {
+    while region != 0 {
+        b.visit(region)?;
+        let &Record::Region {
             owner,
             next,
-            mut face,
-        } = get(records, shell)?
+            shell,
+            solid,
+        } = get(records, region)?
         else {
-            return Err(Reference(shell));
+            return Err(Reference(region));
         };
         if owner != id {
             return Err(Reference(owner));
         }
-        while face != 0 {
-            faces.push(face);
-            face = b.face(records, face, shell, budget)?;
+        // the void regions describe the opposite sides of the same faces
+        if solid {
+            b.shells(records, region, shell, &mut faces, budget)?;
         }
-        shell = next;
+        region = next;
     }
     if faces.is_empty() || faces.len() != own.faces.len() || b.edges.len() != own.edges {
         return Err(Reference(id));

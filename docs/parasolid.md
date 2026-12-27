@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(model.report.missing.is_empty());
     assert!(model.report.missing_occurrences.is_empty());
     assert!(model.report.missing_names.is_empty());
+    assert!(model.report.missing_colors.is_empty());
     assert_eq!(model.bodies.len(), 1);
     assert!((model.bodies[0].solid.volume() - 1920.).abs() < 1e-8);
     Ok(())
@@ -54,7 +55,8 @@ boundary. It refuses a crease through an unsupported trim.
 
 Use `report.intent.kept`, `changed` and `lost` with the categories in
 `feruscad_files::parasolid::intent`. Counts include each shared definition
-once. A part with several bodies becomes a group. Empty groups and face
+once. A part with several bodies becomes a group. This group counts
+toward the limit of 64 placement levels. Empty groups and face
 names are omitted. Files do not carry feature history, parameters,
 constraints, mates, requirements or verification results.
 
@@ -71,9 +73,13 @@ A successful read can contain **only part of an assembly**. Check
 failure. An edge without a supported shared curve gives the face, edge
 and curve numbers. Zero means the curve was absent. Check
 `report.missing_occurrences` for the affected placements and
-`report.missing_names` for labels with no text.
+`report.missing_names` for labels with no text. If a color attribute has
+no value or an invalid RGB triple, the reader lists its owner in
+`report.missing_colors` and keeps the geometry.
 
 Each accepted body has a closed editable `Solid` in local coordinates.
+All material regions of a solid stay together in one definition. General
+and other non-solid bodies appear in `report.missing`.
 The reader can sew coincident boundaries and correct loop directions.
 It rejects edge gaps above 0.00001 mm. Curved solids use the kernel's
 standard tessellation tolerance for measurements. Source face numbers and

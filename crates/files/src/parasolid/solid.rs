@@ -5,15 +5,15 @@ use thiserror::Error;
 use crate::parasolid::geometry::{Curve, Surface, Vector, numbers};
 use crate::parasolid::look::Color;
 
-/// The number of a corner in [`Draft::vertices`]
+/// Corner index in the body being exported
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VertexId(pub usize);
 
-/// The number of an edge in [`Draft::edges`]
+/// Edge index in the body being exported
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EdgeId(pub usize);
 
-/// The number of a face in [`Draft::faces`]
+/// Face index in the body being exported
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FaceId(pub usize);
 
@@ -82,8 +82,7 @@ pub enum Fault {
     /// A spline has invalid knots, dimensions or weights
     #[error("invalid spline basis or control net")]
     Spline,
-    /// A spline has a crease, or closes without a smooth run through its closing point, so that the format takes no face or edge of it.
-    /// [`Draft::smoothed`] takes such a shape apart
+    /// A spline has a crease or closes without a smooth periodic join
     #[error("a spline of a face or an edge has a crease, or closes without a period")]
     Crease,
     /// A crease or the seam of a closed spline goes through a face that is not the whole patch

@@ -493,7 +493,7 @@ fn definition(
     intent: &mut Intent,
     depth: usize,
 ) -> Result<Option<(Part, Option<Name>)>, BridgeError> {
-    if depth > 64 {
+    if depth > super::MAX_DEPTH {
         return Err(Refusal::TooLarge.into());
     }
     match input {
@@ -506,6 +506,10 @@ fn definition(
                     slot.insert((made.part, p.name.clone()))
                 }
             };
+            // a shared part can fit at one placement and exceed the limit at another
+            if depth == super::MAX_DEPTH && made.is_assembly() {
+                return Err(Refusal::TooLarge.into());
+            }
             let own = (p.name != *first).then(|| p.name.clone());
             intent.keep(Kept::InstanceNames, usize::from(own.is_some()));
             Ok(Some((made.clone(), own)))

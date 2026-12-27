@@ -22,7 +22,7 @@ pub(super) struct Knots {
 pub(super) enum Record {
     Body {
         solid: bool,
-        shell: u32,
+        region: u32,
         edge: u32,
     },
     Assembly(u32),
@@ -33,8 +33,14 @@ pub(super) enum Record {
         next: u32,
     },
     Transform(Placement),
-    Shell {
+    Region {
         owner: u32,
+        next: u32,
+        shell: u32,
+        solid: bool,
+    },
+    Shell {
+        region: u32,
         next: u32,
         face: u32,
     },
@@ -187,8 +193,9 @@ impl Input<'_> {
                     Assembly(first)
                 } else {
                     self.byte()?;
-                    let shell = self.pointer()?;
+                    // the old shell link covers at most one material region
                     self.skip(if extended { 7 } else { 4 })?;
+                    let region = self.pointer()?;
                     let edge = self.pointer()?;
                     self.pointer()?;
                     if extended {
@@ -199,7 +206,7 @@ impl Input<'_> {
                     }
                     Body {
                         solid: ty == 1,
-                        shell,
+                        region,
                         edge,
                     }
                 }
@@ -216,13 +223,14 @@ impl Input<'_> {
                 instance
             }
             13 => {
-                let shell = Shell {
-                    owner: self.pointer()?,
-                    next: self.pointer()?,
-                    face: self.pointer()?,
-                };
-                self.skip(4)?;
-                shell
+                // general bodies can leave the old body link empty
+                self.pointer()?;
+                let next = self.pointer()?;
+                let face = self.pointer()?;
+                self.skip(2)?;
+                let region = self.pointer()?;
+                self.pointer()?;
+                Shell { region, next, face }
             }
             14 => {
                 self.real()?;
@@ -294,12 +302,23 @@ impl Input<'_> {
                 Vertex(point)
             }
             19 => {
-                self.skip(if extended { 5 } else { 4 })?;
-                self.raw()?;
+                let owner = self.pointer()?;
+                let next = self.pointer()?;
+                self.pointer()?;
+                let shell = self.pointer()?;
                 if extended {
                     self.pointer()?;
                 }
-                Other
+                let solid = self.raw()? == b'S';
+                if extended {
+                    self.pointer()?;
+                }
+                Region {
+                    owner,
+                    next,
+                    shell,
+                    solid,
+                }
             }
             29 => {
                 self.skip(3)?;
