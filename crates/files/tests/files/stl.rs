@@ -1,6 +1,6 @@
 use feruscad_files::{
-    FilePlace, FileUnit, ImportError, ImportErrorKind, PartName, read_stl, read_stl_facets,
-    write_stl_text,
+    FilePlace, FileUnit, ImportError, ImportErrorKind, PartName, StlWriter, read_stl,
+    read_stl_bounds, read_stl_facets, write_stl_text,
 };
 use feruscad_kernel::{FileError, FileMesh, Mesh, ORIGIN, ShapeErrorKind, Solid, v3};
 
@@ -232,4 +232,37 @@ fn a_flat_triangle_in_a_file_does_no_harm() {
     data[80] += 1;
     let s = only(read(data));
     assert_eq!((s.volume(), s.bounds().low), (6.0, ORIGIN));
+}
+
+#[test]
+fn binary_placements_keep_exact_bytes_and_check_each_run() {
+    let solids = [cube(4., 0., 0., 0.), cube(3., 10., 2., 1.)];
+    let meshes = solids.each_ref().map(|s| FileMesh::new([s]).unwrap());
+    let reference = FileMesh::to_stl_many(&meshes).unwrap();
+    let mut writer = StlWriter::new(25, reference.len()).unwrap();
+    for mesh in &meshes {
+        writer.push(mesh).unwrap();
+    }
+    assert_eq!(writer.push(&meshes[0]), Err(FileError::TooLarge));
+    let mut data = writer.finish().unwrap();
+    assert_eq!(data, reference);
+    let read = |data: &[u8]| read_stl_bounds(data, &[12, 12]);
+    assert_eq!(read(&data).unwrap(), solids.each_ref().map(Solid::bounds));
+    assert!(read_stl_bounds(&data, &[12]).is_err());
+    assert!(read_stl_bounds(&data, &[12, 13]).is_err());
+    assert!(read(&data[..data.len() - 1]).is_err());
+    data[80] = 23;
+    assert!(matches!(
+        read(&data).unwrap_err().kind,
+        ImportErrorKind::WrongLength { .. }
+    ));
+    data[80] = 24;
+    let corner = 84 + 23 * 50 + 12;
+    data.copy_within(corner..corner + 12, corner + 12);
+    assert_eq!(
+        read(&data).unwrap_err().place,
+        Some(FilePlace::Triangle(23))
+    );
+    data[corner..corner + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert_eq!(read(&data).unwrap_err().kind, out_of_reach());
 }

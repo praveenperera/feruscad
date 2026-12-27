@@ -4,11 +4,11 @@ use std::collections::HashMap;
 
 use feruscad_files::{
     FileUnit, Glb, GlbFile, GlbWriteError, MOST_TRIANGLES, PartName, StepChild, StepGroup,
-    StepPart, read_glb, write_glb,
+    StepPart, read_glb, read_stl, write_glb,
 };
 use feruscad_kernel::{
-    Affine, Color, FileError, Mesh, Painted, Placement, RingOptions, Solid, Tolerance, V3, sphere,
-    v3,
+    Affine, Color, FileError, FileMesh, Mesh, Painted, Placement, RingOptions, Solid, Tolerance,
+    V3, sphere, v3,
 };
 use serde_json::{Value, json};
 
@@ -579,4 +579,37 @@ fn needle_only_solid_that_reader_drops_is_refused() {
 fn the_same_parts_give_the_same_bytes() {
     let shape = bored().painted().with_color(RED);
     assert_eq!(write_one(&shape).unwrap(), write_one(&shape).unwrap());
+}
+
+#[test]
+fn a_motor_facet_reverses_when_millimeters_become_float_meters() {
+    // the first triangle is from the motor at x = 2000 mm. Complete its top
+    // with two neighbors and close the underside with a pyramid
+    let a = v3(2_016.737_792_968_75, 23.326_034_545_898_438, 42.);
+    let b = v3(2_017.150_024_414_062_5, 29.149_999_618_530_273, 42.);
+    let c = v3(2_016.75, 23.5, 42.);
+    let area = |[a, b, c]: [V3; 3]| (b - a).cross(c - a).z;
+    assert!(area([a, b, c]) > 0.);
+    let meters = |x: f64| f64::from((x / 1000.) as f32);
+    assert!(area([a, b, c].map(|p| v3(meters(p.x), meters(p.y), meters(p.z)))) < 0.);
+    let points = vec![a, b, c, v3(2010., 24., 42.), v3(2016., 24., 40.)];
+    let faces = vec![
+        [0, 1, 2],
+        [1, 3, 2],
+        [3, 0, 2],
+        [1, 0, 4],
+        [3, 1, 4],
+        [0, 3, 4],
+    ];
+    let solid = Mesh::new(points, faces).unwrap().to_solid().unwrap();
+    let bytes = FileMesh::new([&solid]).unwrap().to_stl();
+    let back = read_stl(&bytes, FileUnit::Millimeter)
+        .unwrap()
+        .to_solid()
+        .unwrap();
+    assert_eq!(back.triangle_count(), 6);
+    assert_eq!(
+        write_one(&back.painted()),
+        Err(GlbWriteError::Unsound(FileError::FoldedTriangles))
+    );
 }

@@ -383,3 +383,18 @@ fn a_mesh_has_at_most_50000_surfaces() {
     };
     assert_eq!(kind(many(50_001)), ShapeErrorKind::TooManySurfaces(excess));
 }
+
+#[test]
+fn mesh_keys_keep_the_first_zero_and_distinct_double_coordinates() {
+    let negative = v3(-0., 0., 0.);
+    let one = v3(1., 0., 0.);
+    for x in [1., 1. + f64::EPSILON] {
+        let last = v3(x, 0., 0.);
+        let mesh = Mesh::from_places(&[[negative, one, ORIGIN], [one, ORIGIN, last]]).unwrap();
+        let expected = if x == 1. { 1 } else { 2 };
+        assert_eq!(mesh.points().len(), expected + 1);
+        assert!(mesh.points().as_slice()[0].x.is_sign_negative());
+        assert_eq!(mesh.triangles()[0].map(|p| p.row()), [0, 1, 0]);
+        assert_eq!(mesh.triangles()[1].map(|p| p.row()), [1, 0, expected]);
+    }
+}

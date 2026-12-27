@@ -133,10 +133,15 @@ id! {
 impl Solid {
     /// The solid without any color yet
     pub fn painted(&self) -> Painted {
+        self.clone().into_painted(None)
+    }
+
+    /// Takes ownership of the solid and sets its initial color without copying the geometry
+    pub fn into_painted(self, base: Option<Color>) -> Painted {
         Painted {
-            solid: self.clone(),
-            base: None,
             colors: Table::filled(self.face_count(), None),
+            solid: self,
+            base,
             notes: Vec::new(),
             unsure: 0.0,
         }

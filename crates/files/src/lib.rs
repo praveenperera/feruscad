@@ -39,7 +39,10 @@ pub use fcstd::{
     FcstdPaint, FcstdPart, FcstdRead, FcstdReadError, FcstdShapeError, FcstdWriteError, read_fcstd,
     write_fcstd,
 };
-pub use glb::{Glb, GlbFile, GlbPart, GlbWriteError, read_glb, read_glb_instances, write_glb};
+pub use glb::{
+    Glb, GlbFile, GlbPart, GlbPlacement, GlbWriteError, read_glb, read_glb_instances,
+    read_glb_placements, write_glb,
+};
 pub use history::{
     EdgeTrace, Finish, FixedReason, History, Primitive, PrimitiveKind, Prism, Similarity, Step,
     Turned,
@@ -68,7 +71,10 @@ pub use step::{
     StepReference, StepRepair, StepSchema, StepShape, StepWriteError, WholeStep, read_step,
     write_step,
 };
-pub use stl::{StlFacets, read_stl, read_stl_details, read_stl_facets, write_stl_text};
+pub use stl::{
+    StlFacets, StlWriter, read_stl, read_stl_bounds, read_stl_details, read_stl_facets,
+    write_stl_text,
+};
 pub use svg::{Svg, SvgLook, SvgScale, SvgShape, read_svg, read_svg_path, write_svg};
 pub use text::MOST_BYTES;
 pub use threemf::{

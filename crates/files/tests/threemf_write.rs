@@ -98,6 +98,10 @@ fn rotated_copies_share_one_colored_mesh_and_repeat_exactly() {
     assert_eq!(bounds.high, v3(8., 10., 13.));
     let scene = read_threemf_scene(&data).unwrap();
     assert_eq!(scene.instances[0].definition, scene.instances[1].definition);
+    assert!(std::ptr::eq(
+        scene.instances[0].mesh.mesh(),
+        scene.instances[1].mesh.mesh()
+    ));
     assert_eq!(scene.instances[1].place, turn);
     assert!(!scene.metadata);
 }

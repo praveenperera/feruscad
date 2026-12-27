@@ -528,3 +528,13 @@ fn a_tag_that_grows_over_a_whole_face_selects_it() {
     assert_eq!(found.triangles_on(&merged).unwrap().len(), whole.len());
     assert!(whole.len() >= 2);
 }
+
+#[test]
+fn initial_color_keeps_the_owned_solid() {
+    let solid = brick();
+    let points = solid.points().as_slice().as_ptr();
+    let painted = solid.into_painted(Some(RED));
+    assert_eq!(painted.solid().points().as_slice().as_ptr(), points);
+    assert_eq!(painted.color(), Some(RED));
+    assert_eq!(painted.triangle_colors().as_slice(), &[Some(RED); 12]);
+}

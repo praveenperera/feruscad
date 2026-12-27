@@ -3,13 +3,14 @@
 use std::fmt::Write;
 
 use feruscad_kernel::{
-    FileError, FileMesh, Mesh, ORIGIN, ShapeErrorKind::OutOfReach, Solid, V3, point_in_file, v3,
+    Bounds, FileError, FileMesh, Mesh, ORIGIN, ShapeErrorKind::OutOfReach, Solid, V3,
+    point_in_file, v3,
 };
 
 use crate::error::{FilePlace, ImportError, ImportErrorKind};
 use crate::mesh::{MOST_TRIANGLES, mesh_of};
 use crate::part_name::PartName;
-use crate::text::{Words, check_length, lines, name, without_mark};
+use crate::text::{MOST_BYTES, Words, check_length, lines, name, without_mark};
 use crate::unit::FileUnit;
 
 /// Bytes before the first triangle of a binary file: a title and the number of triangles
@@ -87,22 +88,138 @@ fn read_binary(facets: &[u8], scale: f64) -> Result<Vec<[V3; 3]>, ImportError> {
         }
         .into());
     }
+    let mut places = Vec::with_capacity(facets.len());
+    for (t, facet) in facets.iter().enumerate() {
+        places.push(read_facet(facet, scale, t)?);
+    }
+    Ok(places)
+}
+
+fn read_facet(facet: &[u8; FACET], scale: f64, t: usize) -> Result<[V3; 3], ImportError> {
     let corner = |bytes: &[[u8; 4]]| {
         let at = |i: usize| f64::from(f32::from_le_bytes(bytes[i])) * scale;
         let p = v3(at(0), at(1), at(2));
         p.is_in_reach().then_some(p)
     };
-    let places = facets.iter().enumerate().map(|(t, facet)| {
-        let (numbers, _) = facet.as_chunks::<4>();
-        // the first three are the normal
-        let corners = [3, 6, 9].map(|k| corner(&numbers[k..k + 3]));
-        let [Some(a), Some(b), Some(c)] = corners else {
-            let kind = ImportErrorKind::Shape(OutOfReach.into());
-            return Err(kind.at(FilePlace::Triangle(t)));
-        };
-        Ok([a, b, c])
-    });
-    places.collect()
+    let (numbers, _) = facet.as_chunks::<4>();
+    // the first three are the normal
+    let corners = [3, 6, 9].map(|k| corner(&numbers[k..k + 3]));
+    let [Some(a), Some(b), Some(c)] = corners else {
+        let kind = ImportErrorKind::Shape(OutOfReach.into());
+        return Err(kind.at(FilePlace::Triangle(t)));
+    };
+    Ok([a, b, c])
+}
+
+/// Binary STL in millimeters, assembled one checked placement at a time
+pub struct StlWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl StlWriter {
+    /// Reserves space for up to `triangles` facets within the caller's byte limit
+    ///
+    /// The actual number can be smaller when rounding joins two corners
+    pub fn new(triangles: usize, byte_limit: usize) -> Result<Self, FileError> {
+        let limit = byte_limit
+            .min(MOST_BYTES)
+            .min(HEAD + FACET * MOST_TRIANGLES);
+        if limit < HEAD {
+            return Err(FileError::TooLarge);
+        }
+        let size = HEAD + FACET * triangles.min((limit - HEAD) / FACET);
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size)
+            .map_err(|_| FileError::TooLarge)?;
+        bytes.extend_from_slice(b"FerusCAD, millimeters");
+        bytes.resize(HEAD, 0);
+        Ok(Self { bytes, limit })
+    }
+
+    /// Appends the facets without keeping the mesh. Fails before writing if they do not fit
+    pub fn push(&mut self, mesh: &FileMesh) -> Result<(), FileError> {
+        let count = mesh.triangles().len();
+        if count > (self.limit - self.bytes.len()) / FACET {
+            return Err(FileError::TooLarge);
+        }
+        self.bytes
+            .try_reserve_exact(count * FACET)
+            .map_err(|_| FileError::TooLarge)?;
+        for (triangle, &normal) in mesh.triangles().iter().zip(mesh.normals()) {
+            let corners = triangle.iter().flat_map(|&p| mesh.points()[p as usize]);
+            for n in in_file(normal).into_iter().chain(corners) {
+                self.bytes.extend_from_slice(&n.to_le_bytes());
+            }
+            self.bytes.extend_from_slice(&[0, 0]);
+        }
+        Ok(())
+    }
+
+    /// Writes the final triangle count and returns the complete file
+    pub fn finish(mut self) -> Result<Vec<u8>, FileError> {
+        let count = (self.bytes.len() - HEAD) / FACET;
+        if count == 0 {
+            return Err(FileError::Empty);
+        }
+        self.bytes[80..HEAD].copy_from_slice(&(count as u32).to_le_bytes());
+        Ok(self.bytes)
+    }
+}
+
+/// Checks binary STL in millimeters against the emitted facet counts in placement order
+///
+/// Returns one box per placement without assembling an indexed mesh. Refuses a changed
+/// count, missing or extra bytes, out-of-reach coordinates and coincident corners
+pub fn read_stl_bounds(data: &[u8], counts: &[usize]) -> Result<Vec<Bounds>, ImportError> {
+    check_length(data)?;
+    let (head, body) = data
+        .split_at_checked(HEAD)
+        .ok_or(ImportErrorKind::Truncated)?;
+    let count = u32::from_le_bytes([head[80], head[81], head[82], head[83]]) as usize;
+    let wanted = HEAD as u64 + count as u64 * FACET as u64;
+    if wanted != data.len() as u64 {
+        return Err(ImportErrorKind::WrongLength {
+            wanted,
+            found: data.len() as u64,
+        }
+        .into());
+    }
+    if count > MOST_TRIANGLES {
+        return Err(ImportErrorKind::TooMany {
+            most: MOST_TRIANGLES,
+        }
+        .into());
+    }
+    if count == 0 || counts.contains(&0) {
+        return Err(ImportErrorKind::Empty.into());
+    }
+    let mut facets = body.as_chunks::<FACET>().0.iter().enumerate();
+    let mut boxes = Vec::new();
+    for &n in counts {
+        if n > facets.len() {
+            return Err(ImportErrorKind::Truncated.into());
+        }
+        let mut bounds = Bounds::NONE;
+        for (i, facet) in facets.by_ref().take(n) {
+            let [a, b, c] = read_facet(facet, 1.0, i)?;
+            if a == b || b == c || c == a {
+                return Err(ImportErrorKind::Shape(
+                    feruscad_kernel::ShapeErrorKind::Degenerate.into(),
+                )
+                .at(FilePlace::Triangle(i)));
+            }
+            for p in [a, b, c] {
+                bounds = bounds.join(Bounds { low: p, high: p });
+            }
+        }
+        boxes.push(bounds);
+    }
+    if facets.len() != 0 {
+        return Err(ImportErrorKind::BadSyntax.into());
+    }
+    Ok(boxes)
 }
 
 /// The line that a text STL needs next

@@ -4,7 +4,7 @@ use feruscad_files::{
     FilePlace::{Entry, Line},
     FileUnit, Glb,
     GlbList::{self, Accessor, Buffer, Material, Mesh, Node, Scene, View},
-    ImportError, ImportErrorKind as Kind, read_glb,
+    ImportError, ImportErrorKind as Kind, read_glb, read_glb_instances, read_glb_placements,
 };
 use feruscad_kernel::{
     Color, Id, Painted,
@@ -668,4 +668,36 @@ fn a_place_is_said_as_the_format_writes_it() {
         "bufferViews[3]: the numbers of this entry do not fit each other or the rest of the file";
     assert_eq!(error, words);
     assert_eq!(Line(3).to_string(), "line 3");
+}
+
+#[test]
+fn shared_meshes_keep_per_node_checks_and_world_bounds() {
+    let data = |x| {
+        brick_file(&format!(
+            r#"{MESH},"nodes":[{{"mesh":0}},{{"mesh":0,"name":"copy","translation":[{x},0,0],"scale":[-2,1,1]}}],"scenes":[{{"nodes":[0,1]}}],"scene":0"#
+        ))
+    };
+    let file = data(1);
+    let (instances, skipped) = read_glb_instances(&file).unwrap();
+    assert_eq!((instances.len(), skipped), (2, 0));
+    assert!(std::ptr::eq(
+        instances[0].mesh.mesh(),
+        instances[1].mesh.mesh()
+    ));
+    let (measured, skipped) = read_glb_placements(&file, FileUnit::Meter).unwrap();
+    assert_eq!((measured.len(), skipped), (2, 0));
+    let world = read(&file).unwrap();
+    for (found, part) in measured.iter().zip(&world.parts) {
+        assert_eq!(found.name, part.name);
+        assert_eq!(found.triangles, 12);
+        assert_eq!(found.bounds, part.mesh.mesh().bounds().unwrap());
+    }
+    let far = data(1001);
+    let fault = read(&far).unwrap_err();
+    assert_eq!(fault.place, Some(Entry(Node, 1)));
+    assert_eq!(read_glb_instances(&far).unwrap_err(), fault);
+    assert_eq!(
+        read_glb_placements(&far, FileUnit::Meter).unwrap_err(),
+        fault
+    );
 }

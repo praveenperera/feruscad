@@ -4,6 +4,7 @@ pub(crate) mod alike;
 pub(crate) mod edges;
 
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use crate::bounds::Bounds;
 use crate::error::{
@@ -11,6 +12,7 @@ use crate::error::{
     ShapeErrorKind::{Nothing, OutOfReach, StrayCorner, Tangled},
 };
 use crate::ids::{Id, PointId, Table};
+use crate::in_file::point_in_file;
 use crate::solid::Solid;
 use crate::vector::V3;
 
@@ -83,10 +85,26 @@ impl Mesh {
     /// Takes the corners of every triangle, as an STL file stores them. Equal places become one
     /// point
     pub fn from_places(triangles: &[[V3; 3]]) -> Result<Self, ShapeError> {
-        let mut seen = HashMap::new();
+        // binary STL in millimeters already has exact f32 coordinates. Keep the original
+        // points, including signed zeros, and narrow only the lookup keys
+        if triangles.iter().flatten().all(|&p| point_in_file(p) == p) {
+            Self::indexed(triangles, |p| {
+                [p.x, p.y, p.z].map(|x| (x as f32 + 0.0).to_bits())
+            })
+        } else {
+            Self::indexed(triangles, V3::key)
+        }
+    }
+
+    fn indexed<K: Eq + Hash>(
+        triangles: &[[V3; 3]],
+        key: impl Fn(V3) -> K,
+    ) -> Result<Self, ShapeError> {
+        // a closed triangular surface has about one point for every two triangles
+        let mut seen = HashMap::with_capacity(triangles.len() / 2);
         let mut points = Vec::new();
         let mut id = |p: V3| {
-            *seen.entry(p.key()).or_insert_with(|| {
+            *seen.entry(key(p)).or_insert_with(|| {
                 points.push(p);
                 points.len() as u32 - 1
             })

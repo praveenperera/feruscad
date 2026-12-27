@@ -1,12 +1,17 @@
 //! Triangles of a file with their colors
 
+use std::sync::Arc;
+
 use feruscad_kernel::{Color, Mesh, Painted, V3};
 
 use crate::error::{ImportError, ImportErrorKind};
 
 /// A mesh with a color for each triangle that has one
 #[derive(Clone, Debug, PartialEq)]
-pub struct ColoredMesh {
+pub struct ColoredMesh(Arc<Geometry>);
+
+#[derive(Debug, PartialEq)]
+struct Geometry {
     mesh: Mesh,
     /// One for each triangle of the mesh
     colors: Vec<Option<Color>>,
@@ -15,27 +20,27 @@ pub struct ColoredMesh {
 impl ColoredMesh {
     /// The triangles without their colors. They may hold several bodies, see [`Mesh::to_solids`]
     pub fn mesh(&self) -> &Mesh {
-        &self.mesh
+        &self.0.mesh
     }
 
     /// The color of each triangle
     pub fn colors(&self) -> &[Option<Color>] {
-        &self.colors
+        &self.0.colors
     }
 
     /// The bodies with the colors of their faces, split as in [`Mesh::to_solids`]
     pub fn to_painted(&self) -> Result<Vec<Painted>, ImportError> {
-        Ok(self.mesh.clone().to_painted(&self.colors)?)
+        Ok(self.0.mesh.clone().to_painted(&self.0.colors)?)
     }
 }
 
 impl From<Mesh> for ColoredMesh {
     /// Triangles without any color
     fn from(mesh: Mesh) -> Self {
-        Self {
+        Self(Arc::new(Geometry {
             colors: vec![None; mesh.triangles().len()],
             mesh,
-        }
+        }))
     }
 }
 
@@ -64,9 +69,9 @@ impl ColoredTriangles {
         if self.places.is_empty() {
             return Err(ImportErrorKind::Empty.into());
         }
-        Ok(ColoredMesh {
+        Ok(ColoredMesh(Arc::new(Geometry {
             mesh: Mesh::from_places(&self.places)?,
             colors: self.colors,
-        })
+        })))
     }
 }

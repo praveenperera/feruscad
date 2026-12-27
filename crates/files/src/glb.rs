@@ -7,9 +7,9 @@ mod rows;
 mod scene;
 mod write;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
-use feruscad_kernel::{Affine, Color, ORIGIN, ShapeErrorKind::OutOfReach, V3, v3};
+use feruscad_kernel::{Affine, Bounds, Color, ORIGIN, ShapeErrorKind::OutOfReach, V3, v3};
 
 use crate::colored::{ColoredMesh, ColoredTriangles};
 use crate::error::{FilePlace, GlbList, ImportError, ImportErrorKind};
@@ -56,29 +56,173 @@ pub struct GlbPart {
 /// has a mesh gives a part. Fails with `Compressed` when the file has the triangles only packed,
 /// and with `Posed` when a skeleton shapes them
 pub fn read_glb(data: &[u8], unit: FileUnit) -> Result<Glb, ImportError> {
-    let (parts, skipped) = decode(data, unit, Space::World, |part, color| GlbPart {
-        name: part.name,
-        mesh: part.mesh,
-        color,
+    let (parts, skipped) = decode(data, unit, |visit, room| {
+        let placed = visit.place_mesh(visit.at, room)?;
+        Ok(placed.map(|(mesh, color)| GlbPart {
+            name: visit.name.into(),
+            mesh,
+            color,
+        }))
     })?;
     Ok(Glb { parts, skipped })
 }
 
 /// Reads shared local meshes and their world transforms in CAD axes, plus the skipped mesh count
 pub fn read_glb_instances(data: &[u8]) -> Result<(Vec<MeshInstance>, usize), ImportError> {
-    decode(data, FileUnit::Meter, Space::Local, |part, _| part)
+    let mut definitions = HashMap::new();
+    decode(data, FileUnit::Meter, |visit, room| {
+        let at = visit.at;
+        let local = visit.definition(&mut definitions, room, |room| {
+            // some exporters store millimeters under a 0.001 root scale. Fold the
+            // common reduction into the mesh once, using the same basis for every copy
+            let scale =
+                at.x.len()
+                    .max(at.y.len())
+                    .max(at.z.len())
+                    .min(FileUnit::Meter.millimeters());
+            let map = cad_axes(scale);
+            check_place(map)?;
+            let placed = visit.place_mesh(map, room)?;
+            let mut appearance = MeshAppearance::default();
+            for group in &visit.mesh.groups {
+                appearance.non_plain |= group.appearance.non_plain;
+                appearance.transparent |= group.appearance.transparent;
+                appearance.named_material |= group.appearance.named_material;
+            }
+            Ok(placed.map(|(mesh, _)| Local {
+                scale,
+                mesh,
+                appearance,
+            }))
+        })?;
+        let Some(local_mesh) = &local.value else {
+            return Ok(None);
+        };
+        let inverse = 1.0 / local_mesh.scale;
+        let place = Affine {
+            x: at.x * inverse,
+            y: at.z * -inverse,
+            z: at.y * inverse,
+            origin: at.origin,
+        };
+        let mesh = local_mesh.mesh.mesh();
+        if mesh.points().iter().any(|&p| !place.point(p).is_in_reach()) {
+            return Err(ImportErrorKind::Shape(OutOfReach.into()).into());
+        }
+        Ok(Some(MeshInstance {
+            definition: visit.index,
+            name: visit.name.into(),
+            mesh: local_mesh.mesh.clone(),
+            appearance: local_mesh.appearance,
+            place,
+            collapsed: local.triangles - mesh.triangles().len(),
+        }))
+    })
 }
 
-enum Space {
-    World,
-    Local,
+struct Local {
+    scale: f64,
+    mesh: ColoredMesh,
+    appearance: MeshAppearance,
+}
+
+/// Measurements of one visible GLB mesh after applying its full node transform
+#[derive(Debug, PartialEq)]
+pub struct GlbPlacement {
+    /// Node label, or the mesh label when the node has none
+    pub name: String,
+    /// Triangles with three distinct corners in world space
+    pub triangles: usize,
+    /// Bounds of their corners in millimeters
+    pub bounds: Bounds,
+}
+
+/// Checks the scene as in [`read_glb`] and returns placed measurements and the skipped count
+///
+/// Decodes each definition once. Measures every copy after the transform, including checks
+/// for points out of reach, coincident corners and surfaces that cover nothing
+pub fn read_glb_placements(
+    data: &[u8],
+    unit: FileUnit,
+) -> Result<(Vec<GlbPlacement>, usize), ImportError> {
+    let mut definitions = HashMap::new();
+    decode(data, unit, |visit, room| {
+        let local = visit.definition(&mut definitions, room, |room| {
+            let mut facets = Vec::new();
+            for group in &visit.mesh.groups {
+                visit.read_group(group, room, |points| {
+                    facets.push(points);
+                    Ok(())
+                })?;
+            }
+            Ok(facets)
+        })?;
+        let mut triangles = 0;
+        let mut bounds = Bounds::NONE;
+        let mut covers = false;
+        for &facet in &local.value {
+            let [a, b, c] = transformed(facet, visit.at)?;
+            if a == b || b == c || c == a {
+                continue;
+            }
+            triangles += 1;
+            covers |= triangle_cover([a, b, c]).1;
+            for p in [a, b, c] {
+                bounds = bounds.join(Bounds { low: p, high: p });
+            }
+        }
+        Ok(covers.then(|| GlbPlacement {
+            name: visit.name.into(),
+            triangles,
+            bounds,
+        }))
+    })
+}
+
+struct Definition<T> {
+    value: T,
+    triangles: usize,
+}
+
+struct Visit<'a> {
+    body: &'a [u8],
+    scene: &'a Scene,
+    mesh: &'a Mesh,
+    index: usize,
+    name: &'a str,
+    at: Affine,
+}
+
+impl Visit<'_> {
+    fn definition<'a, T>(
+        &self,
+        cache: &'a mut HashMap<usize, Definition<T>>,
+        room: &mut Room,
+        read: impl FnOnce(&mut Room) -> Result<T, ImportError>,
+    ) -> Result<&'a Definition<T>, ImportError> {
+        match cache.entry(self.index) {
+            Entry::Vacant(entry) => {
+                let before = room.triangles;
+                let value = read(room)?;
+                Ok(entry.insert(Definition {
+                    value,
+                    triangles: before - room.triangles,
+                }))
+            }
+            Entry::Occupied(entry) => {
+                let known = entry.into_mut();
+                // quotas include every instance, even if all its triangles collapsed
+                room.take(self.mesh.groups.len(), known.triangles)?;
+                Ok(known)
+            }
+        }
+    }
 }
 
 fn decode<T>(
     data: &[u8],
     unit: FileUnit,
-    space: Space,
-    part: impl Fn(MeshInstance, Option<Color>) -> T,
+    mut part: impl FnMut(Visit<'_>, &mut Room) -> Result<Option<T>, ImportError>,
 ) -> Result<(Vec<T>, usize), ImportError> {
     check_length(data)?;
     let file = chunks::split(data)?;
@@ -89,7 +233,6 @@ fn decode<T>(
         groups: MOST_GROUPS,
         triangles: MOST_TRIANGLES,
     };
-    let mut local_scales = HashMap::new();
     let mut waiting = Waiting::new(scene.nodes.len());
     waiting.add(&scene.roots, from_file(unit), false)?;
     while let Some(next) = waiting.places.pop() {
@@ -117,66 +260,27 @@ fn decode<T>(
             skipped += 1;
             continue;
         }
-        let before = room.triangles;
-        let (map, placement) = match space {
-            Space::World => (at, Affine::IDENTITY),
-            Space::Local => {
-                check_place(at).map_err(|e| e.at(place))?;
-                // some exporters store millimeters under a 0.001 root scale. Fold the
-                // common reduction into the mesh once, using the same basis for every copy
-                let scale = *local_scales.entry(definition).or_insert_with(|| {
-                    at.x.len()
-                        .max(at.y.len())
-                        .max(at.z.len())
-                        .min(unit.millimeters())
-                });
-                let inverse = 1.0 / scale;
-                let placement = Affine {
-                    x: at.x * inverse,
-                    y: at.z * -inverse,
-                    z: at.y * inverse,
-                    origin: at.origin,
-                };
-                (cad_axes(scale), placement)
-            }
+        check_place(at).map_err(|e| e.at(place))?;
+        let name = if node.name.is_empty() {
+            &mesh.name
+        } else {
+            &node.name
         };
-        let placed = place_mesh(file.body, &scene, mesh, map, &mut room);
-        let placed = placed.map_err(|e| ImportError {
+        let visit = Visit {
+            body: file.body,
+            scene: &scene,
+            mesh,
+            index: definition,
+            name,
+            at,
+        };
+        match part(visit, &mut room).map_err(|e| ImportError {
             place: e.place.or(Some(place)),
             ..e
-        })?;
-        let Some((mesh_there, color)) = placed else {
-            skipped += 1;
-            continue;
-        };
-        let name = [&node.name, &mesh.name].into_iter().find(|n| !n.is_empty());
-        let collapsed = before - room.triangles - mesh_there.mesh().triangles().len();
-        if matches!(space, Space::Local)
-            && mesh_there
-                .mesh()
-                .points()
-                .iter()
-                .any(|&p| !placement.point(p).is_in_reach())
-        {
-            return Err(ImportErrorKind::Shape(OutOfReach.into()).at(place));
+        })? {
+            Some(placed) => parts.push(placed),
+            None => skipped += 1,
         }
-        let mut appearance = MeshAppearance::default();
-        for group in &mesh.groups {
-            appearance.non_plain |= group.appearance.non_plain;
-            appearance.transparent |= group.appearance.transparent;
-            appearance.named_material |= group.appearance.named_material;
-        }
-        parts.push(part(
-            MeshInstance {
-                definition,
-                name: name.cloned().unwrap_or_default(),
-                mesh: mesh_there,
-                appearance,
-                place: placement,
-                collapsed,
-            },
-            color,
-        ));
     }
     if parts.is_empty() {
         return Err(ImportErrorKind::Empty.into());
@@ -243,9 +347,9 @@ struct Room {
 }
 
 impl Room {
-    fn take(&mut self, triangles: usize) -> Result<(), ImportError> {
+    fn take(&mut self, groups: usize, triangles: usize) -> Result<(), ImportError> {
         let too_many = |most| ImportErrorKind::TooMany { most };
-        let groups = self.groups.checked_sub(1);
+        let groups = self.groups.checked_sub(groups);
         self.groups = groups.ok_or(too_many(MOST_GROUPS))?;
         let left = self.triangles.checked_sub(triangles);
         self.triangles = left.ok_or(too_many(MOST_TRIANGLES))?;
@@ -253,97 +357,92 @@ impl Room {
     }
 }
 
-/// The triangles of a mesh at a place with the color of the largest area, or nothing when they
-/// cover nothing
-fn place_mesh(
-    body: &[u8],
-    scene: &Scene,
-    mesh: &Mesh,
-    at: Affine,
-    room: &mut Room,
-) -> Result<Option<(ColoredMesh, Option<Color>)>, ImportError> {
-    check_place(at)?;
-    let mut triangles = ColoredTriangles::default();
-    let mut areas: HashMap<Color, f64> = HashMap::new();
-    let mut covers = false;
-    for group in &mesh.groups {
-        let placed = place_group(body, scene, group, at, room, &mut triangles)?;
-        covers |= placed.covers;
-        if let Some(c) = group.color {
-            *areas.entry(c).or_default() += placed.twice_the_area;
+impl Visit<'_> {
+    /// The triangles of a mesh at a place with the color of the largest area, or nothing when they
+    /// cover nothing
+    fn place_mesh(
+        &self,
+        at: Affine,
+        room: &mut Room,
+    ) -> Result<Option<(ColoredMesh, Option<Color>)>, ImportError> {
+        let mesh = self.mesh;
+        let mut triangles = ColoredTriangles::default();
+        let mut areas: HashMap<Color, f64> = HashMap::new();
+        let mut covers = false;
+        for group in &mesh.groups {
+            let mut area = 0.0;
+            let mirrored = at.mirrors();
+            self.read_group(group, room, |corners| {
+                let [a, b, c] = transformed(corners, at)?;
+                let turned = if mirrored { [a, c, b] } else { [a, b, c] };
+                if triangles.push(turned, group.color) {
+                    let (twice, wide) = triangle_cover([a, b, c]);
+                    covers |= wide;
+                    area += twice;
+                }
+                Ok(())
+            })?;
+            if let Some(c) = group.color {
+                *areas.entry(c).or_default() += area;
+            }
         }
-    }
-    if !covers {
-        return Ok(None);
-    }
-    // in the order of the file, so that equal areas give the first
-    let (mut color, mut most) = (None, 0.0);
-    for c in mesh.groups.iter().filter_map(|g| g.color) {
-        if areas[&c] > most {
-            (color, most) = (Some(c), areas[&c]);
+        if !covers {
+            return Ok(None);
         }
+        // in the order of the file, so that equal areas give the first
+        let (mut color, mut most) = (None, 0.0);
+        for c in mesh.groups.iter().filter_map(|g| g.color) {
+            if areas[&c] > most {
+                (color, most) = (Some(c), areas[&c]);
+            }
+        }
+        Ok(Some((triangles.finish()?, color)))
     }
-    Ok(Some((triangles.finish()?, color)))
+
+    fn read_group(
+        &self,
+        group: &Group,
+        room: &mut Room,
+        mut visit: impl FnMut([V3; 3]) -> Result<(), ImportError>,
+    ) -> Result<(), ImportError> {
+        let (scene, body) = (self.scene, self.body);
+        let bad = |i| ImportErrorKind::BadEntry.at(FilePlace::Entry(GlbList::Accessor, i));
+        let points = scene.places(group)?;
+        let order = scene.order(group)?;
+        let corners = order.map_or(points.count, |(_, o)| o.count);
+        let count = match group.way {
+            Way::Threes => corners / 3,
+            Way::Strip | Way::Fan => corners.saturating_sub(2),
+        };
+        room.take(1, count)?;
+        for t in 0..count {
+            let mut places = [ORIGIN; 3];
+            for (place, corner) in places.iter_mut().zip(group.way.corners(t)) {
+                let i = match order {
+                    None => corner,
+                    Some((accessor, o)) => o.index(body, corner).ok_or(bad(accessor))?,
+                };
+                if i >= points.count {
+                    return Err(bad(group.order.unwrap_or(group.places)));
+                }
+                let p = points.place(body, i);
+                if !p.is_finite() {
+                    return Err(bad(group.places));
+                }
+                *place = p;
+            }
+            visit(places)?;
+        }
+        Ok(())
+    }
 }
 
-struct PlacedGroup {
-    twice_the_area: f64,
-    /// It has triangles that are more than needles
-    covers: bool,
-}
-
-fn place_group(
-    body: &[u8],
-    scene: &Scene,
-    group: &Group,
-    at: Affine,
-    room: &mut Room,
-    out: &mut ColoredTriangles,
-) -> Result<PlacedGroup, ImportError> {
-    let bad = |i| ImportErrorKind::BadEntry.at(FilePlace::Entry(GlbList::Accessor, i));
-    let points = scene.places(group)?;
-    let order = scene.order(group)?;
-    let corners = order.map_or(points.count, |(_, o)| o.count);
-    let count = match group.way {
-        Way::Threes => corners / 3,
-        Way::Strip | Way::Fan => corners.saturating_sub(2),
-    };
-    room.take(count)?;
-    let is_mirrored = at.mirrors();
-    let mut placed = PlacedGroup {
-        twice_the_area: 0.0,
-        covers: false,
-    };
-    for t in 0..count {
-        let mut places = [ORIGIN; 3];
-        for (place, corner) in places.iter_mut().zip(group.way.corners(t)) {
-            let i = match order {
-                None => corner,
-                Some((accessor, o)) => o.index(body, corner).ok_or(bad(accessor))?,
-            };
-            if i >= points.count {
-                return Err(bad(group.order.unwrap_or(group.places)));
-            }
-            let p = points.place(body, i);
-            if !p.is_finite() {
-                return Err(bad(group.places));
-            }
-            *place = at.point(p);
-            if !place.is_in_reach() {
-                return Err(ImportErrorKind::Shape(OutOfReach.into()).into());
-            }
-        }
-        let [a, b, c] = places;
-        let turned = if is_mirrored { [a, c, b] } else { places };
-        if !out.push(turned, group.color) {
-            continue;
-        }
-        let (twice, covers) = triangle_cover([a, b, c]);
-        // a flat needle stays, as its neighbors need it to meet
-        placed.covers |= covers;
-        placed.twice_the_area += twice;
+fn transformed(corners: [V3; 3], at: Affine) -> Result<[V3; 3], ImportError> {
+    let places = corners.map(|p| at.point(p));
+    if places.iter().any(|p| !p.is_in_reach()) {
+        return Err(ImportErrorKind::Shape(OutOfReach.into()).into());
     }
-    Ok(placed)
+    Ok(places)
 }
 
 /// Twice a triangle's area, and whether it is wider than a needle

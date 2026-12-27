@@ -1,16 +1,16 @@
 //! Puts the objects of a 3MF file in place
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
-use feruscad_kernel::{Affine, Color, ORIGIN, Place, ShapeError, ShapeErrorKind::OutOfReach};
+use feruscad_kernel::{Affine, Color, ORIGIN, Place, ShapeError, ShapeErrorKind::OutOfReach, V3};
 
-use crate::MeshInstance;
 use crate::colored::{ColoredMesh, ColoredTriangles};
 use crate::error::{ImportError, ImportErrorKind};
 use crate::mesh::MOST_TRIANGLES;
 use crate::unit::check_place;
+use crate::{MeshAppearance, MeshInstance};
 
 use super::model::{MOST_PLACED, Model, Object, Paint, Reference, Shape, Surface};
 use super::names::{Label, Names, Role};
@@ -35,8 +35,14 @@ enum Output {
     Placed(Vec<ThreeMfPart>),
     Local {
         parts: Vec<MeshInstance>,
-        bases: HashMap<*const Object, Basis>,
+        bases: HashMap<*const Object, Option<Definition>>,
     },
+}
+
+struct Definition {
+    basis: Basis,
+    mesh: ColoredMesh,
+    appearance: MeshAppearance,
 }
 
 /// One local unit for all copies, so kernel tolerances apply at the first copy's size
@@ -261,21 +267,41 @@ impl<'a> Build<'a> {
         match &mut self.out {
             Output::Local { parts, bases } => {
                 let next = bases.len();
-                let basis = bases
-                    .entry(std::ptr::from_ref(object))
-                    .or_insert_with(|| Basis::new(next, at.place));
-                let k = basis.scale;
-                let map = Affine::scale(k, k, k, ORIGIN);
-                let Some((mesh, _)) = placed(model, surface, map, at.place)? else {
+                let cached = match bases.entry(std::ptr::from_ref(object)) {
+                    Entry::Vacant(entry) => {
+                        let basis = Basis::new(next, at.place);
+                        let k = basis.scale;
+                        let map = Affine::scale(k, k, k, ORIGIN);
+                        let local = placed(model, surface, map, at.place)?;
+                        entry.insert(local.map(|(mesh, _)| Definition {
+                            basis,
+                            mesh,
+                            appearance: model.appearance(surface),
+                        }))
+                    }
+                    Entry::Occupied(entry) => {
+                        // include corners of collapsed triangles, even for an empty definition
+                        for t in &surface.triangles {
+                            world_points(t.points.map(|i| surface.points[i as usize]), at.place)?;
+                        }
+                        entry.into_mut()
+                    }
+                };
+                let Some(Definition {
+                    basis,
+                    mesh,
+                    appearance,
+                }) = cached
+                else {
                     self.skipped += 1;
                     return Ok(());
                 };
                 parts.push(MeshInstance {
                     definition: basis.definition,
                     name: name.into(),
-                    appearance: model.appearance(surface),
+                    appearance: *appearance,
                     collapsed: surface.triangles.len() - mesh.mesh().triangles().len(),
-                    mesh,
+                    mesh: mesh.clone(),
                     place: basis.residual(at.place),
                 });
             }
@@ -299,6 +325,18 @@ impl<'a> Build<'a> {
     }
 }
 
+fn world_points(corners: [V3; 3], world: Affine) -> Result<[V3; 3], ImportError> {
+    let positions = corners.map(|p| world.point(p));
+    if let Some(&far) = positions.iter().find(|p| !p.is_in_reach()) {
+        return Err(ShapeError {
+            kind: OutOfReach,
+            place: Some(Place::Space(far)),
+        }
+        .into());
+    }
+    Ok(positions)
+}
+
 /// The triangles of a surface at a place with the paint of its largest area, or nothing if it has
 /// none
 fn placed<'a>(
@@ -314,17 +352,7 @@ fn placed<'a>(
     for t in &surface.triangles {
         // only triangles are limited over all placements, so a point without one must cost nothing
         let corners = t.points.map(|i| surface.points[i as usize]);
-        let positions = corners.map(|p| world.point(p));
-        // asked before a triangle without area is left out, as numbers that are too large become the
-        // same one
-        if let Some(&far) = positions.iter().find(|p| !p.is_in_reach()) {
-            let place = Some(Place::Space(far));
-            return Err(ShapeError {
-                kind: OutOfReach,
-                place,
-            }
-            .into());
-        }
+        let positions = world_points(corners, world)?;
         let [a, b, c] = if at == world {
             positions
         } else {
