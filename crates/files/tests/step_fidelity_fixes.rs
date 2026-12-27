@@ -97,6 +97,7 @@ fn cone_has_a_seam_from_the_rim_to_the_tip_clear_of_the_cross_drill() {
             let text = export(&format!("cone-{orientation}"), &shape, schema);
             assert_eq!(text.matches("CONICAL_SURFACE(").count(), 1);
             assert_eq!(text.matches("SEAM_CURVE(").count(), 1);
+            check_cone_pcurves(&text);
             let model = read_step(text.as_bytes(), Tolerance::STANDARD).unwrap();
             let solid = model.bodies[0].solid().unwrap();
             let height = solid
@@ -453,4 +454,148 @@ fn through_pocket_on_the_inside_of_a_clevis_cuts_only_one_flange() {
         );
     }
     assert!(object("Sketch001").contains("Pz=\"8\""));
+}
+
+#[test]
+fn one_styled_face_leaves_the_other_five_unpainted() {
+    let solid = block(v3(10., 8., 6.), BoxPosition::Corner(ORIGIN)).unwrap();
+    let top = solid
+        .triangles()
+        .filter(|&t| solid.triangle(t).iter().all(|p| p.z == 6.))
+        .collect::<Vec<_>>();
+    let red = "#ff0000".parse().unwrap();
+    let shape = solid
+        .painted()
+        .with_face_color(&solid.choose_faces(&top).unwrap(), red)
+        .unwrap();
+    for schema in SCHEMAS {
+        let text = export("top", &shape, schema);
+        let model = read_step(text.as_bytes(), Tolerance::STANDARD).unwrap();
+        let body = model.bodies[0].shape.as_ref().unwrap();
+        assert_eq!(body.lost_face_colors, 0);
+        assert_eq!(body.painted.color(), None);
+        let colors = body.painted.triangle_colors();
+        assert_eq!(colors.iter().filter(|&&c| c == Some(red)).count(), 2);
+        assert_eq!(colors.iter().filter(|c| c.is_none()).count(), 10);
+    }
+}
+
+#[test]
+fn curve_style_alone_is_not_a_missing_surface_color() {
+    let solid = block(v3(10., 8., 6.), BoxPosition::Corner(ORIGIN)).unwrap();
+    let red = "#ff0000".parse().unwrap();
+    for schema in SCHEMAS {
+        let mut text = export("lines", &solid.painted().with_color(red), schema);
+        let face = text
+            .lines()
+            .find(|l| l.contains("=ADVANCED_FACE("))
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .0;
+        let extra = format!(
+            "#90000=COLOUR_RGB('',0.,0.,1.);\n#90001=CURVE_STYLE('',$,$,#90000);\n#90002=PRESENTATION_STYLE_ASSIGNMENT((#90001));\n#90003=STYLED_ITEM('',(#90002),{face});\n"
+        );
+        text.insert_str(text.rfind("ENDSEC;").unwrap(), &extra);
+        let model = read_step(text.as_bytes(), Tolerance::STANDARD).unwrap();
+        let body = model.bodies[0].shape.as_ref().unwrap();
+        assert_eq!(body.lost_face_colors, 0);
+        let colors = body.painted.triangle_colors();
+        assert_eq!(colors.iter().filter(|&&c| c == Some(red)).count(), 12);
+    }
+}
+
+#[test]
+fn many_slotted_cones_keep_the_plain_hole_exact() {
+    use feruscad_kernel::Solid;
+    let plate = block(v3(120., 60., 3.), BoxPosition::Corner(v3(-6., -6., -3.))).unwrap();
+    let slot = block(v3(10., 1., 2.), BoxPosition::Corner(v3(3., -0.5, -1.))).unwrap();
+    let cut = pointed_cone().cut(&slot).unwrap();
+    let mut parts: Vec<_> = (0..45)
+        .map(|i| {
+            let at = v3(f64::from(i % 9) * 12., f64::from(i / 9) * 12., 0.);
+            cut.moved(Affine::shift(at)).unwrap()
+        })
+        .collect();
+    parts.push(plate);
+    let hole = cylinder(
+        2.,
+        5.,
+        RoundOptions {
+            at: v3(108., 0., -4.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let part = Solid::join_all(&parts.iter().collect::<Vec<_>>())
+        .unwrap()
+        .cut(&hole)
+        .unwrap()
+        .painted();
+    let group = StepGroup {
+        name: "plate".parse().unwrap(),
+        children: vec![StepChild::Part(StepPart {
+            name: "array".parse().unwrap(),
+            shape: &part,
+            places: vec![Placement::STILL],
+        })],
+    };
+    for schema in SCHEMAS {
+        let file = write_step(&group, RoundFaces::Exact, schema).unwrap();
+        assert_eq!(file.curved.exact, 1);
+        assert_eq!(file.curved.facets, 45);
+        assert_eq!(file.text().matches("=CYLINDRICAL_SURFACE(").count(), 1);
+    }
+}
+
+/// Both longitudes must start at the apex and reach the rim at the same parameter
+/// as the unit line in space, even when the reference plane moves with the cone
+fn check_cone_pcurves(text: &str) {
+    use feruscad_kernel::trig::sin_cos;
+    use std::f64::consts::TAU;
+
+    let record = |id: &str| {
+        let prefix = format!("{id}=");
+        text.lines().find_map(|l| l.strip_prefix(&prefix)).unwrap()
+    };
+    fn link(line: &str, index: usize) -> &str {
+        line.split(',')
+            .nth(index)
+            .unwrap()
+            .trim_matches(['(', ')', ';'])
+    }
+    let xyz = |id| {
+        let r = record(id);
+        let [x, y, z] = [1, 2, 3].map(|i| link(r, i).parse().unwrap());
+        v3(x, y, z)
+    };
+    let seam = text.lines().find(|l| l.contains("=SEAM_CURVE(")).unwrap();
+    let line = record(link(seam, 1));
+    let tip = xyz(link(line, 1));
+    let vector = record(link(line, 2));
+    let along = xyz(link(vector, 1));
+    assert_eq!(link(vector, 2), "1.");
+    let length = v3(5., 0., 10.).len();
+    for (i, longitude) in [(2, TAU), (3, 0.)] {
+        let curve = record(link(seam, i));
+        let cone = record(link(curve, 1));
+        let frame = record(link(cone, 1));
+        let [center, z, x] = [1, 2, 3].map(|i| xyz(link(frame, i)));
+        let radius: f64 = link(cone, 2).parse().unwrap();
+        let (sin, cos) = sin_cos(link(cone, 3).parse().unwrap());
+        let def = record(link(curve, 2));
+        let line = record(link(def, 1));
+        let origin = record(link(line, 1));
+        let vector = record(link(line, 2));
+        let u: f64 = link(origin, 1).parse().unwrap();
+        assert!((u - longitude).abs() < 1e-12);
+        let v: f64 = link(origin, 2).parse().unwrap();
+        assert_eq!(record(link(vector, 1)), "DIRECTION('',(0.,1.));");
+        assert_eq!(link(vector, 2), "1.");
+        for distance in [0., length] {
+            let at = v + distance;
+            let on_surface = center + x * (radius + at * sin) + z * (at * cos);
+            assert!(on_surface.distance_to(tip + along * distance) < 1e-9);
+        }
+    }
 }

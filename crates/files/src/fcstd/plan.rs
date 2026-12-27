@@ -167,15 +167,21 @@ impl Planner {
         on: Id,
         base: Option<Growing>,
     ) -> Result<[Id; 2], Obstacle> {
-        let corners = removal.corners();
-        let ride = |at: V3| base?.ride(&corners, at);
-        let (sketch, kind) = match removal {
+        let ride = |at: V3| base?.removal_ride(&removal, at);
+        let (sketch, kind) = match &removal {
             Removal::Pocket { prism, depth } => {
                 let sketch = self.sketch(&prism.drawing, prism.plane, ride)?;
-                (sketch, Kind::Pocket { sketch, on, depth })
+                (
+                    sketch,
+                    Kind::Pocket {
+                        sketch,
+                        on,
+                        depth: *depth,
+                    },
+                )
             }
             Removal::Groove(own) => {
-                let own = upright(&own)?;
+                let own = upright(own)?;
                 let sketch = self.sketch(&own.drawing, own.plane, ride)?;
                 let degrees = own.degrees;
                 let groove = Kind::Groove {

@@ -2,7 +2,7 @@
 
 use feruscad_kernel::{Bounds2, Plane, V3, v2};
 
-use super::object::{Coordinate, Id, Ride};
+use super::object::{Coordinate, Depth, Id, Ride};
 use super::tools::{Removal, SAME, Tool, world_axis};
 use crate::history::{Prism, Turned};
 
@@ -73,13 +73,21 @@ impl Tool {
     }
 }
 
-impl Removal {
-    /// A pocket follows its entry face even when its floor reaches the foot of the pad
-    pub(super) fn corners(&self) -> Vec<V3> {
-        match self {
-            Self::Pocket { prism, .. } => prism_corners(prism, &[0.0]),
-            Self::Groove(own) => turned_corners(own),
-        }
+impl Growing {
+    /// A blind cutter drawn from the floor can reach the end of the pad below a taller boss.
+    /// A cutter pointing back into the pad follows its sketch even if it reaches the foot
+    pub(super) fn removal_ride(&self, removal: &Removal, at: V3) -> Option<Ride> {
+        let corners = match removal {
+            Removal::Pocket {
+                prism,
+                depth: Depth::Blind(length),
+            } if prism.plane.normal().vector().dot(self.way) * length > SAME => {
+                prism_corners(prism, &[0., *length])
+            }
+            Removal::Pocket { prism, .. } => prism_corners(prism, &[0.]),
+            Removal::Groove(own) => turned_corners(own),
+        };
+        self.ride(&corners, at)
     }
 }
 

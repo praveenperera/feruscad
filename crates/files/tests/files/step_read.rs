@@ -942,7 +942,7 @@ const GREEN: Color = Color {
 };
 
 #[test]
-fn a_body_has_its_own_color_or_that_of_most_of_its_faces() {
+fn infer_a_body_color_only_when_every_face_has_one() {
     let whole = one_bar(MILLI);
     let body = whole.all("MANIFOLD_SOLID_BREP")[0];
     let faces = whole.all("ADVANCED_FACE");
@@ -963,7 +963,7 @@ fn a_body_has_its_own_color_or_that_of_most_of_its_faces() {
     assert_eq!(color(&[(body, red), (faces[0], green)]), Some(RED));
     let mixed = [(faces[0], red), (faces[1], green), (faces[2], green)];
     assert_eq!(color(&mixed), Some(GREEN));
-    assert_eq!(color(&mixed[..2]), Some(RED));
+    assert_eq!(color(&mixed[..2]), None);
     // a color that nobody can read is no reason to lose the body
     for bad in [
         "COLOUR_RGB('',2.,0.,0.)",

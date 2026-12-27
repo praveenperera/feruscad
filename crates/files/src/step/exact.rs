@@ -689,6 +689,8 @@ impl Patches {
             let mut tips = HashMap::new();
             let mut fixed = HashSet::new();
             let mut shells = Vec::with_capacity(grouped.len());
+            // retry every unsupported trim together so repeated features cost one attempt
+            let mut unfit = Vec::new();
             for shell in &grouped {
                 let mut members = Vec::with_capacity(shell.len());
                 for g in shell {
@@ -699,7 +701,8 @@ impl Patches {
                         // an interior apex needs a complete rim and a clear meridian. A plain
                         // circle alone already bounds the cone without an explicit seam
                         let Some(tip) = ConeTip::fit(&mut body, f, &mut fixed) else {
-                            return Attempt::Again(vec![*g]);
+                            unfit.push(*g);
+                            continue;
                         };
                         if body.faces[f].outlines.len() > 1 {
                             tips.insert(f, tip);
@@ -717,7 +720,8 @@ impl Patches {
                         let Ok(Frame { x, z }) =
                             Frame::trimmed_sphere(&body, &body.faces[f], center, radius, hollow)
                         else {
-                            return Attempt::Again(vec![*g]);
+                            unfit.push(*g);
+                            continue;
                         };
                         spheres.insert(f, SphereTrim::Openings { x, z });
                     }
@@ -729,6 +733,9 @@ impl Patches {
                     }
                 }
                 shells.push(members);
+            }
+            if !unfit.is_empty() {
+                return Attempt::Again(unfit);
             }
             match proven(solid, &body, shrunk) {
                 Ok(off) => break (colors, spheres, tips, shells, off),

@@ -89,3 +89,28 @@ fn through_hole_grows_with_the_pad() {
         pocket.contains("name=\"Midplane\" type=\"App::PropertyBool\">\n<Bool value=\"true\"/>")
     );
 }
+
+#[test]
+fn upward_pocket_floor_follows_the_pad_below_a_taller_boss() {
+    let cylinder = |x, z, height| {
+        Solid::cylinder(mm(3.), mm(height), Point3::new(mm(x), mm(20.), mm(z))).unwrap()
+    };
+    let stock = pad().join(&cylinder(45., 10., 5.)).unwrap();
+    let part = stock.cut(&cylinder(10., 5., 7.)).unwrap();
+    let xml = document(&part);
+    let sketch = xml
+        .split_once("<Object name=\"Sketch002\"")
+        .unwrap()
+        .1
+        .split_once("</Object>")
+        .unwrap()
+        .0;
+    assert!(
+        sketch.contains("path=\".Placement.Base.z\" expression=\"-5 mm + Pad.Length\""),
+        "{sketch}"
+    );
+    assert!(
+        pocket(&xml)
+            .contains("name=\"Length\" type=\"App::PropertyLength\">\n<Float value=\"7\"/>")
+    );
+}

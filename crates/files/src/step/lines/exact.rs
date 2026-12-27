@@ -136,7 +136,8 @@ impl Lines {
             let along = self.direction(way.unit(), decimals_for(way.len()));
             let vector = self.vector(along);
             let generator = line!(self, "LINE('',{apex},{vector})");
-            let curve = self.seam_curve(surface.0, generator);
+            // v measures distance along the generator from the rim, while the line starts at the tip
+            let curve = self.seam_curve(surface.0, generator, -way.len());
             let seam = line!(self, "EDGE_CURVE('',{pole},{corner},{curve},.T.)");
             Some(TipLines {
                 surface,
@@ -223,7 +224,7 @@ impl Lines {
     }
 
     /// Both longitudes of the same meridian on a sphere or cone
-    fn seam_curve(&mut self, surface: Line, curve: Line) -> Line {
+    fn seam_curve(&mut self, surface: Line, curve: Line, start_v: f64) -> Line {
         let space = line!(
             self,
             "(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()REPRESENTATION_CONTEXT('',''))"
@@ -233,11 +234,12 @@ impl Lines {
         let [east, west] = [TAU, 0.0].map(|u| {
             let point = line!(
                 self,
-                "CARTESIAN_POINT('',({},0.))",
+                "CARTESIAN_POINT('',({},{}))",
                 Number {
                     value: u,
                     decimals: TURN_DECIMALS
-                }
+                },
+                size(start_v)
             );
             let line = line!(self, "LINE('',{point},{vector})");
             let def = line!(self, "DEFINITIONAL_REPRESENTATION('',({line}),{space})");
@@ -354,7 +356,8 @@ impl Lines {
                 // some programs refuse a cone that is told by its tip, so it starts at a corner
                 let way = axis.direction.vector();
                 let up = corner.map_or(0.0, |p| (p - axis.through).dot(way));
-                let up = if up > 0.01 { up } else { 1.0 };
+                // a meridian fixes the reference circle at its rim even for a short cone
+                let up = if seam.is_some() || up > 0.01 { up } else { 1.0 };
                 let origin = axis.through + way * up;
                 let axes = match seam {
                     Some(x) => self.framed(origin, x, way.cross(x)),
@@ -481,7 +484,7 @@ impl Lines {
             EdgeCurve::Spline(spline) => self.spline(spline),
             EdgeCurve::Parabola { .. } => unreachable!("such a border gets a spline"),
         };
-        let curve = seam.map_or(curve, |surface| self.seam_curve(surface, curve));
+        let curve = seam.map_or(curve, |surface| self.seam_curve(surface, curve, 0.));
         let (from, to) = (start.corner, end.corner);
         let made = line!(self, "EDGE_CURVE('',{from},{to},{curve},.T.)");
         b.edges[e] = Some(made);
