@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # keep the native release profile intact, including its overflow checks
-export CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_STRIP=true
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_STRIP=true
 export CARGO_PROFILE_RELEASE_DEBUG=false
 cargo build --locked --target wasm32-unknown-unknown --release -p feruscad-wasm
 file=site/convert/feruscad_wasm.wasm

@@ -19,7 +19,7 @@ rustup target add wasm32-unknown-unknown
 site/build-convert.sh
 ```
 
-The script prints raw and gzip sizes. Serve the resulting folder over HTTP and open `/convert/`.
+The converter uses release optimization level 3 to shorten STEP open time. The script prints raw and gzip sizes. Serve the resulting folder over HTTP and open `/convert/`.
 Keep the worker, module, fonts and scripts on the same origin. No JavaScript build or WASM tools are needed.
 To check [conversion](../docs/convert.md) against the CLI, build it with `cargo build -p feruscad-cli`,
 then run `node crates/wasm/tests/parity.mjs` with Node 22.7 or newer.
