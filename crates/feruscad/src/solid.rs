@@ -342,7 +342,17 @@ impl Solid {
     pub fn moved(&self, by: impl Into<Move>) -> Result<Self> {
         let by = by.into().0;
         let made = self.0.moved(by).step("move")?;
-        Ok(self.after(by, made, "stretch"))
+        let moved = self.after(by, made, "stretch");
+        if let ConstructionNode::Block(block) = self.construction()
+            && by == Affine::shift(by.origin)
+        {
+            let shifted = BlockRecord {
+                center: block.center + Point3::from(by.origin),
+                size: block.size,
+            };
+            return Ok(moved.constructed(ConstructionNode::Block(Arc::new(shifted))));
+        }
+        Ok(moved)
     }
 
     /// The volume of material

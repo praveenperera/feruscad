@@ -115,7 +115,7 @@ impl fmt::Display for Limit {
 impl std::error::Error for Limit {}
 
 /// A budget in use
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Watch {
     #[cfg(not(target_arch = "wasm32"))]
     ends: Option<Instant>,
@@ -173,6 +173,26 @@ impl Watch {
     fn reach(&self, limit: Limit) -> Limit {
         *self.reached.get_or_init(|| limit)
     }
+
+    // each active cap still applies, with a fresh latch only for this attempt
+    fn for_attempt(&self) -> Arc<Self> {
+        Arc::new(Self {
+            outer: self.outer.as_deref().map(Self::for_attempt),
+            reached: OnceLock::new(),
+            ..self.clone()
+        })
+    }
+
+    // a flag can clear after the worker sees it. Keep its first observation
+    // in the watch that supplied that flag, even under a nested budget
+    fn keep_cancellation(&self, trial: &Self) {
+        if let Some(&limit @ (Limit::Time | Limit::Stopped)) = trial.reached.get() {
+            self.reach(limit);
+        }
+        if let (Some(outer), Some(inner)) = (&self.outer, &trial.outer) {
+            outer.keep_cancellation(inner);
+        }
+    }
 }
 
 /// Puts the budget from before back, also when the work panics
@@ -209,6 +229,27 @@ impl Budget {
         let made = work();
         drop(restore);
         match watch.look() {
+            Some(limit) => Err(limit),
+            None => Ok(made),
+        }
+    }
+
+    /// Tries optional work under every active limit and discards its result on failure
+    ///
+    /// Only the triangle limit is local to this attempt. A timeout or a stop still
+    /// ends the enclosing run. A limit already reached prevents the attempt
+    pub fn attempt<R>(work: impl FnOnce() -> R) -> Result<R, Limit> {
+        let Some(outer) = WATCH.with(|w| w.borrow().clone()) else {
+            return Ok(work());
+        };
+        if let Some(limit) = outer.look() {
+            return Err(limit);
+        }
+        let trial = outer.for_attempt();
+        let made = SharedBudget(Some(Arc::clone(&trial))).lent_to(work);
+        let hit = trial.look();
+        outer.keep_cancellation(&trial);
+        match outer.look().or(hit) {
             Some(limit) => Err(limit),
             None => Ok(made),
         }
@@ -282,3 +323,97 @@ mod proofs;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod test_support {
+    use super::{Budget, Limit, check_triangles, limit_now};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::time::Duration;
+
+    fn cap(triangles: usize) -> Budget {
+        Budget {
+            triangles: Some(triangles),
+            ..Budget::default()
+        }
+    }
+
+    #[test]
+    fn an_attempt_discards_oversized_results_under_the_tightest_cap() {
+        for (a, b) in [(20, 10), (10, 20)] {
+            let run = cap(a).run(|| {
+                cap(b).run(|| {
+                    let attempt = Budget::attempt(|| {
+                        assert_eq!(check_triangles(10), Ok(()));
+                        assert_eq!(check_triangles(11), Err(Limit::Triangles));
+                        11
+                    });
+                    assert_eq!(attempt, Err(Limit::Triangles));
+                    assert_eq!(limit_now(), None);
+                    Budget::attempt(|| {
+                        check_triangles(9).unwrap();
+                        9
+                    })
+                })
+            });
+            assert_eq!(run, Ok(Ok(Ok(9))));
+        }
+    }
+
+    #[test]
+    fn stopping_after_a_triangle_limit_still_cancels_the_run() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let budget = Budget {
+            stop: Some(Arc::clone(&flag)),
+            ..cap(10)
+        };
+        let run = budget.run(|| {
+            let attempt = Budget::attempt(|| {
+                assert_eq!(check_triangles(11), Err(Limit::Triangles));
+                flag.store(true, Ordering::Relaxed);
+            });
+            assert_eq!(attempt, Err(Limit::Stopped));
+            flag.store(false, Ordering::Relaxed);
+        });
+        assert_eq!(run, Err(Limit::Stopped));
+    }
+
+    #[test]
+    fn a_stop_seen_in_an_attempt_ends_the_run() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let budget = Budget {
+            stop: Some(flag.clone()),
+            ..Budget::default()
+        };
+        let run = budget.run(|| {
+            let attempt = Budget::attempt(|| {
+                flag.store(true, Ordering::Relaxed);
+                assert_eq!(limit_now(), Some(Limit::Stopped));
+                flag.store(false, Ordering::Relaxed);
+            });
+            assert_eq!(attempt, Err(Limit::Stopped));
+            assert_eq!(
+                Budget::attempt(|| panic!("already stopped")),
+                Err(Limit::Stopped)
+            );
+        });
+        assert_eq!(run, Err(Limit::Stopped));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_outer_deadline_still_ends_an_attempt() {
+        let budget = Budget {
+            time: Some(Duration::ZERO),
+            ..Budget::default()
+        };
+        let run = budget.run(|| {
+            assert_eq!(
+                Budget::attempt(|| panic!("already out of time")),
+                Err(Limit::Time)
+            );
+        });
+        assert_eq!(run, Err(Limit::Time));
+    }
+}

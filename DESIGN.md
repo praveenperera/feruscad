@@ -281,13 +281,26 @@ Inputs (declared sizes with ranges) + Printer
   that was put at a single place, and `with_other_copies` is the call that leaves such a place alone. A copy that differs is a definition of its own,
   `part@copy`, so two definitions never share an id
 
+## Drill construction and identity
+
+- `Solid::construction()` exposes the SDK steps behind a drilled solid. A drill records its parent, local `FeatureId`,
+  axis, radius, head and depth rule. A through drill follows the stock thickness. A blind drill keeps its requested depth.
+  `with_plate_thickness` rebuilds a block about its center with its vertical drills. It refuses to discard face names
+- A resize keeps the drill ID when the edited shaft has a unique source and its cut can be reproduced. An edit that
+  cannot be reproduced keeps its parent and the reason in an opaque step. The edited surface is then fixed in FreeCAD.
+  If optional replay exceeds the triangle limit, the SDK keeps the successful edit this way. A stop or timeout ends the run
+- `DefinitionId` includes recorded construction intent. Two definitions can give the same mesh and legacy digest today
+  and give different holes after a thickness change. Only the `Verified` value that owns the checked design can export
+  that verification. A changed design needs a new check
+
 ## FreeCAD documents
 
 - Each `Solid` of the SDK carries a `History` beside its mesh: ready-made shapes, extruded and turned drawings, Booleans, moves, rounds and
   chamfers. The language calls the SDK, so it has the same. A step without a description is `Step::Fixed` with its surface and its name.
   `Solid::fixed` is the only way from a kernel solid to one of the SDK, so a new step cannot forget to say what it is
-- The history never decides about geometry. The mesh of the kernel is what gets checked, printed and measured, and the history is
-  only read by `write_fcstd` and `write_history`. The tests compare what FreeCAD builds from it with that mesh and with exact volumes
+- The history never decides about geometry. The mesh of the kernel is what gets checked, printed and measured.
+  A drill translates to cylinder and cone cuts in the history that `write_fcstd` and `write_history` read. The tests compare what FreeCAD
+  builds from it with that mesh and with exact volumes
 - Moves go down to the sketches and ready-made shapes, because a feature of FreeCAD has no factor and no mirror. A part that starts from a
   drawing becomes a body of `PartDesign`, and any other one a tree of the `Part` workbench
 - FreeCAD gives edges their numbers in the order in which Open CASCADE builds a solid. The numbers are known for a box and for a pad with

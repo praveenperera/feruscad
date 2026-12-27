@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use feruscad_files::{History, Primitive, Prism};
 use feruscad_kernel::{
-    self as kernel, EditError, FeatureError, FeatureErrorKind, InspectErrorKind, Placement,
+    self as kernel, EditError, FeatureError, FeatureErrorKind, InspectErrorKind, Limit, Placement,
     ShapeError, ShapeErrorKind, Tolerance,
 };
 use feruscad_units::{Angle, Length};
@@ -297,11 +297,15 @@ impl Solid {
         let made = Self::fixed(made, step);
         let reason = match &edit {
             DirectEdit::Resize(feature, radius) => {
-                match self.resized_drill(feature, *radius, &made) {
-                    Ok(Some(edited)) => return Ok(edited),
-                    Ok(None) => "no single drill replay reproduces the edited solid",
-                    Err(fault) if fault.code == FaultCode::OverBudget => return Err(fault),
-                    Err(_) => "the edited drill could not be replayed on its stock",
+                match kernel::Budget::attempt(|| self.resized_drill(feature, *radius, &made)) {
+                    Ok(Ok(Some(edited))) => return Ok(edited),
+                    Ok(Ok(None)) => "no single drill replay reproduces the edited solid",
+                    Err(Limit::Triangles) if kernel::limit_now().is_none() => {
+                        "replaying the drill history exceeded the triangle budget"
+                    }
+                    Err(limit) => return Err(Fault::of_shape(step, limit.into())),
+                    Ok(Err(fault)) if fault.code == FaultCode::OverBudget => return Err(fault),
+                    Ok(Err(_)) => "the edited drill could not be replayed on its stock",
                 }
             }
             DirectEdit::Push(..) => "the selected faces have no recorded displacement constraint",

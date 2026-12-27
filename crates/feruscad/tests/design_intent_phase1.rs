@@ -2,6 +2,9 @@
 
 use std::f64::consts::PI;
 use std::io::{Cursor, Read};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use feruscad::{
     Budget, ConstructionNode, DepthPolicy, Design, Direction, Drill, DrillHead, DrillRecord,
@@ -433,9 +436,8 @@ fn imported_holes_use_the_print_axis_and_inner_rounds_are_not_holes() {
     assert!(!has_hole_note(&round, 0.));
 }
 
-#[test]
-fn a_local_resize_does_not_charge_for_unrelated_intermediate_solids() {
-    let mut s = plate().drill(through(10.)).unwrap();
+fn with_hidden_drills(stock: Solid) -> Solid {
+    let mut s = stock.drill(through(10.)).unwrap();
     // the final large hole removes all of this detail from the opposite end
     for x in [-13., -11., -9., -7.] {
         for y in [-3., -1., 1., 3.] {
@@ -448,11 +450,15 @@ fn a_local_resize_does_not_charge_for_unrelated_intermediate_solids() {
                 .unwrap();
         }
     }
-    let budget = Budget::new().triangles(1500);
     assert!(s.triangle_count() > 1500);
-    let plate = s
-        .drill(Drill::through(top(-10.), -Direction::Z, mm(6.)))
-        .unwrap();
+    s.drill(Drill::through(top(-10.), -Direction::Z, mm(6.)))
+        .unwrap()
+}
+
+#[test]
+fn a_local_resize_does_not_charge_for_unrelated_intermediate_solids() {
+    let budget = Budget::new().triangles(1500);
+    let plate = with_hidden_drills(plate());
     let wall = plate
         .find_feature(&features().holes().with_radius(mm(3.)))
         .unwrap();
@@ -478,5 +484,136 @@ fn a_local_resize_does_not_charge_for_unrelated_intermediate_solids() {
             .at()
             .x,
         mm(10.)
+    );
+}
+
+#[test]
+fn a_hidden_drill_must_not_reappear_as_a_groove() {
+    for (small, x, radius) in [(1., 1.98, 2.8), (0.5, 2.48, 2.8), (0.3, 2.68, 2.7)] {
+        let first = Drill::through(top(x), -Direction::Z, mm(small));
+        let cut = plate().drill(first).unwrap().drill(through(0.)).unwrap();
+        let edited = resized(&cut, radius);
+        let plain = resized(&plate().drill(through(0.)).unwrap(), radius);
+        assert!((edited.volume().in_mm3() - plain.volume().in_mm3()).abs() < 1e-6);
+        assert!(
+            matches!(edited.construction(), ConstructionNode::Opaque(_)),
+            "R{small} at {x}"
+        );
+        let file = write_fcstd("groove", &edited).unwrap();
+        assert_eq!(file.bodies()[0].form(), FcstdForm::Fixed);
+        assert_eq!(file.bodies()[0].volume, edited.volume().in_mm3());
+        assert_eq!(
+            edited.with_plate_thickness(mm(10.)).unwrap_err().code,
+            FaultCode::BadOptions
+        );
+    }
+}
+
+#[test]
+fn a_round_wall_keeps_the_same_drill_after_two_resizes() {
+    let cylinder = Solid::cylinder(mm(20.), mm(30.), Point3::ORIGIN).unwrap();
+    let mut cut = cylinder
+        .drill(Drill::through(
+            (mm(0.), mm(0.), mm(15.)),
+            Direction::X,
+            mm(3.),
+        ))
+        .unwrap();
+    let id = record(&cut).id;
+    for r in [4., 5.] {
+        cut = resized(&cut, r);
+        assert_eq!(record(&cut).id, id);
+        assert_eq!(record(&cut).radius, mm(r));
+        let file = write_fcstd("cross", &cut).unwrap();
+        assert_eq!(file.bodies()[0].form(), FcstdForm::Parametric);
+        assert_eq!(cylinder_radii(file.bytes()), [20., r]);
+    }
+}
+
+#[test]
+fn translating_stock_preserves_the_block_and_a_local_edits_budget() {
+    let stock = plate().moved((mm(1.), mm(0.), mm(0.))).unwrap();
+    let cut = with_hidden_drills(stock);
+    let wall = cut
+        .find_feature(&features().holes().with_radius(mm(3.)))
+        .unwrap();
+    let edited = Budget::new()
+        .triangles(1500)
+        .run(|| cut.resize_feature(&wall, mm(4.5)))
+        .unwrap();
+    assert_eq!(edited.find_features(&features().holes()).unwrap().len(), 2);
+    let thick = edited.with_plate_thickness(mm(16.)).unwrap();
+    assert_eq!(thick.bounds().center().x, mm(1.));
+    assert_eq!(
+        thick
+            .find_feature(&features().holes().with_radius(mm(4.5)))
+            .unwrap()
+            .at()
+            .x,
+        mm(10.)
+    );
+}
+
+#[test]
+fn only_optional_replay_can_run_out_of_triangles() {
+    let stock = plate()
+        .moved(Move::turn(degrees(180.), Direction::Z))
+        .unwrap();
+    let cut = with_hidden_drills(stock);
+    let wall = cut
+        .find_feature(&features().holes().with_radius(mm(3.)))
+        .unwrap();
+    let edit = || cut.resize_feature(&wall, mm(4.5));
+    let edited = Budget::new()
+        .triangles(1500)
+        .run(|| Budget::new().run(edit))
+        .unwrap();
+    let ConstructionNode::Opaque(opaque) = edited.construction() else {
+        panic!("the intermediate stock exceeds the triangle budget");
+    };
+    assert_eq!(
+        opaque.reason,
+        "replaying the drill history exceeded the triangle budget"
+    );
+    assert_eq!(
+        write_fcstd("plate", &edited).unwrap().bodies()[0].form(),
+        FcstdForm::Fixed
+    );
+    assert_eq!(
+        edited
+            .find_feature(&features().holes().with_radius(mm(4.5)))
+            .unwrap()
+            .at()
+            .x,
+        mm(10.)
+    );
+    assert_eq!(
+        Budget::new().triangles(10).run(edit).unwrap_err().code,
+        FaultCode::OverBudget
+    );
+}
+
+#[test]
+fn cancellation_still_stops_a_resize() {
+    let cut = plate().drill(through(0.)).unwrap();
+    let wall = cut.find_feature(&features().holes()).unwrap();
+    let edit = || cut.resize_feature(&wall, mm(4.5));
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Budget::new()
+        .stop_with(Arc::clone(&stop))
+        .run(|| {
+            stop.store(true, Ordering::Relaxed);
+            edit()
+        })
+        .unwrap_err();
+    assert_eq!(stopped.code, FaultCode::OverBudget);
+    assert!(stopped.reason.contains("asked to stop"));
+    assert_eq!(
+        Budget::new()
+            .time(Duration::ZERO)
+            .run(edit)
+            .unwrap_err()
+            .code,
+        FaultCode::OverBudget
     );
 }

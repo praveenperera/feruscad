@@ -1,14 +1,14 @@
 //! Drill definitions and the direct edits that depend on them
 
 use std::f64::consts::PI;
-use std::ops::Range;
 use std::sync::Arc;
 
 use feruscad_files::{History, Step};
-use feruscad_kernel::{Id, SPECK, Surface, V3};
+use feruscad_kernel::{FaceNumber, Id, SPECK, Surface, V3, check_budget};
 use feruscad_units::{Angle, Length, Volume};
 
 use crate::digest::{Digest, Digested, Digester};
+use crate::fault::InStep;
 use crate::{
     Axis, Design, Direction, Drill, EdgeFinish, Faces, Fault, FaultCode, Feature, FeatureKind,
     Point3, Result, Solid, Verified, features,
@@ -204,8 +204,18 @@ pub struct DrillRecord {
     parent: ConstructionNode,
     // all drills in a run share the starting solid, without retaining each intermediate mesh
     stock: Arc<Solid>,
-    // Boolean cuts append the tool's face numbers, including numbers no longer in use
-    tool_faces: Range<usize>,
+    // exact shaft numbers in this evaluation, independent of the construction ID
+    shaft_faces: Vec<FaceNumber>,
+}
+
+impl Drill {
+    fn shaft(self) -> Surface {
+        Surface::Cylinder {
+            axis: self.axis.into(),
+            radius: self.radius.in_mm(),
+            hollow: true,
+        }
+    }
 }
 
 impl DrillRecord {
@@ -233,7 +243,15 @@ impl DrillRecord {
             head: drill.head,
             parent: parent.construction().clone(),
             stock,
-            tool_faces: parent.kernel().face_count()..made.kernel().face_count(),
+            // the initial Boolean appends the cutter's faces after the stock
+            shaft_faces: (parent.kernel().face_count()..made.kernel().face_count())
+                .map(FaceNumber::new)
+                .filter(|&face| {
+                    made.kernel()
+                        .surface(face)
+                        .is_some_and(|s| drill.shaft().is_flush_with(s))
+                })
+                .collect(),
         }
     }
 
@@ -387,66 +405,153 @@ impl Solid {
         };
         let faces = self.kernel().face_numbers();
         let selected = feature.kernel().triangles();
-        let shaft = |face| matches!(self.kernel().surface(face), Some(Surface::Cylinder { radius: r, hollow: true, .. }) if r == radius.in_mm());
+        let shaft = |face| matches!(self.kernel().surface(face), Some(Surface::Cylinder { radius: r, hollow: true, .. }) if (r - radius.in_mm()).abs() <= PLANE_GAP);
         let wall = selected.iter().map(|&t| faces[t]).find(|&f| shaft(f))?;
         let record = self
             .construction()
             .drills()
-            .find(|d| d.tool_faces.contains(&wall.index()))?;
-        if record.radius != radius {
+            .find(|d| d.shaft_faces.contains(&wall))?;
+        if (record.radius - radius).in_mm().abs() > PLANE_GAP {
             return None;
         }
         // the entire shaft must belong to this selection, and vice versa
         for t in faces.ids() {
             let f = faces[t];
-            if shaft(f)
-                && (record.tool_faces.contains(&f.index()) != selected.binary_search(&t).is_ok())
-            {
+            if shaft(f) && (record.shaft_faces.contains(&f) != selected.binary_search(&t).is_ok()) {
                 return None;
             }
         }
         Some(record)
     }
+}
 
-    // a cut through other cuts can expose an entirely different hole when it shrinks
-    fn agrees_with(&self, made: &Self, id: FeatureId, radius: Length) -> Result<bool> {
-        let (a, b) = (self.bounds(), made.bounds());
+// keep face numbers and samples tied to the same evaluation
+struct LiveFaces<'s> {
+    solid: &'s Solid,
+    faces: Vec<(FaceNumber, Surface)>,
+}
+
+impl<'s> LiveFaces<'s> {
+    // face tables retain removed faces. Only a surface that still carries triangles
+    // can disprove a replay or identify a shaft
+    fn new(solid: &'s Solid) -> Self {
+        let mut seen = vec![false; solid.kernel().face_count()];
+        let mut faces = Vec::new();
+        for &face in solid.kernel().face_numbers().iter() {
+            if !seen[face.index()] {
+                seen[face.index()] = true;
+                if let Some(surface) = solid.kernel().surface(face) {
+                    faces.push((face, surface));
+                }
+            }
+        }
+        Self { solid, faces }
+    }
+
+    // a groove can be too small for hole recognition, but its cylinder is still
+    // a distinct analytic surface. Compare supports independently of tessellation
+    fn covers(&self, other: &Self) -> Result<bool> {
+        for &(_, surface) in &other.faces {
+            check_budget().step("resize")?;
+            if !self
+                .faces
+                .iter()
+                .any(|&(_, candidate)| candidate.is_flush_with(surface))
+            {
+                return Ok(false);
+            }
+        }
+        // two independently faceted walls can each be 0.01 mm off the true wall
+        let near = self.solid.kernel().nearby();
+        let mesh = other.solid.kernel();
+        let centers = mesh.places().map(|[a, b, c]| (a + b + c) * (1. / 3.));
+        let samples = mesh.points().iter().copied().chain(centers);
+        for (i, p) in samples.enumerate() {
+            if i % 256 == 0 {
+                check_budget().step("resize")?;
+            }
+            if p.distance_to(near.nearest(p)) > 0.02 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn agrees_with(&self, other: &Self) -> Result<bool> {
+        let (a, b) = (self.solid.bounds(), other.solid.bounds());
         if a.low().distance_to(b.low()).in_mm() > PLANE_GAP
             || a.high().distance_to(b.high()).in_mm() > PLANE_GAP
         {
             return Ok(false);
         }
-        let mut holes = self.find_features(&features().holes())?;
-        let expected = made.find_features(&features().holes())?;
-        if holes.len() != expected.len() {
+        if !self.covers(other)? || !other.covers(self)? {
             return Ok(false);
         }
-        let mut edited_depth = None;
-        for hole in expected {
+        let mut holes = self.solid.find_features(&features().holes())?;
+        for hole in other.solid.find_features(&features().holes())? {
+            check_budget().step("resize")?;
             let Some(index) = holes.iter().position(|other| same_hole(&hole, other)) else {
                 return Ok(false);
             };
-            let other = holes.swap_remove(index);
-            if let FeatureKind::Hole {
-                radius: r, depth, ..
-            } = other.kind()
-                && r == radius
-                && self.source(&other).is_some_and(|source| source.id == id)
-            {
-                edited_depth = Some(depth.in_mm());
-            }
+            holes.swap_remove(index);
         }
-        // only the edited wall can have a different facet count. Bound its volume
-        // difference by its area times the standard 0.01 mm chord error
-        Ok(edited_depth.is_some_and(|depth| {
-            let slack = 2. * PI * radius.in_mm() * depth * 0.01;
-            (self.volume().in_mm3() - made.volume().in_mm3()).abs() <= slack
-        }))
+        Ok(holes.is_empty())
     }
 
+    // a direct edit on a curved wall can redrill the shaft under new numbers.
+    // Bind to the edited solid, never to face numbers from a temporary replay
+    fn rebind(
+        &self,
+        before: &Solid,
+        source: &DrillRecord,
+        radius: Length,
+    ) -> Result<Option<ConstructionNode>> {
+        let mut visible = vec![false; before.kernel().face_count()];
+        for &face in before.kernel().face_numbers().iter() {
+            visible[face.index()] = true;
+        }
+        let mut assigned = vec![false; self.faces.len()];
+        let mut parent = source.stock.construction().clone();
+        let drills: Vec<_> = before.construction().drills().collect();
+        for record in drills.into_iter().rev() {
+            check_budget().step("resize")?;
+            let mut next = record.clone();
+            next.parent = parent;
+            if record.id == source.id {
+                next.radius = radius;
+            }
+            // a later cut may have removed the entire shaft of this drill
+            next.shaft_faces.clear();
+            if record.shaft_faces.iter().any(|face| visible[face.index()]) {
+                let wall = next.drill().shaft();
+                for (i, &(face, surface)) in self.faces.iter().enumerate() {
+                    if wall.is_flush_with(surface) {
+                        if assigned[i] {
+                            return Ok(None);
+                        }
+                        assigned[i] = true;
+                        next.shaft_faces.push(face);
+                    }
+                }
+                if next.shaft_faces.is_empty() {
+                    return Ok(None);
+                }
+            }
+            parent = ConstructionNode::Replayable(Arc::new(next));
+        }
+        Ok(Some(parent))
+    }
+}
+
+impl Solid {
     // the old and new tools clear every other cut. Trace this tool on the original
-    // stock once, then copy just the dependent links of both immutable chains
-    fn resize_isolated(&self, source: &DrillRecord, radius: Length, made: &Self) -> Result<Self> {
+    // stock once, then copy just the dependent links of the export history
+    fn isolated_history(
+        &self,
+        source: &DrillRecord,
+        radius: Length,
+        made: &Self,
+    ) -> Result<History> {
         let mut drill = source.drill();
         drill.radius = radius;
         let traced = source.stock.drill_with_id(drill, Some(source.id))?;
@@ -456,14 +561,11 @@ impl Solid {
             if record.id == source.id {
                 break;
             }
-            later.push((record, history));
+            later.push(history);
             if let Step::Cut { base, .. } = history.step() {
                 history = base;
             }
         }
-        let mut changed = source.clone();
-        changed.radius = radius;
-        let mut node = ConstructionNode::Replayable(Arc::new(changed));
         // a history past the CAD depth limit has no path to the old cutter.
         // Keep the edited surface in that case, never a fixed copy of the old one
         let mut cad = match (history.step(), traced.history().step()) {
@@ -472,10 +574,7 @@ impl Solid {
             }
             _ => None,
         };
-        for (record, old) in later.into_iter().rev() {
-            let mut next = record.clone();
-            next.parent = node;
-            node = ConstructionNode::Replayable(Arc::new(next));
+        for old in later.into_iter().rev() {
             cad = match (cad, old.step()) {
                 (Some(base), Step::Cut { tools, room, .. }) => {
                     Some(History::cut(&base, tools.clone(), *room, &made.0))
@@ -483,10 +582,7 @@ impl Solid {
                 _ => None,
             };
         }
-        Ok(made
-            .clone()
-            .known_as(cad.unwrap_or_else(|| made.history().clone()))
-            .constructed(node))
+        Ok(cad.unwrap_or_else(|| made.history().clone()))
     }
 
     pub(crate) fn resized_drill(
@@ -498,32 +594,33 @@ impl Solid {
         let Some(source) = self.source(feature) else {
             return Ok(None);
         };
+        let live = LiveFaces::new(made);
         // other stock can itself contain an earlier void
-        if matches!(source.stock.construction(), ConstructionNode::Block(_))
+        let history = if matches!(source.stock.construction(), ConstructionNode::Block(_))
             && self
                 .construction()
                 .drills()
                 .all(|d| d.id == source.id || source.clears(d, radius))
         {
-            return self.resize_isolated(source, radius, made).map(Some);
-        }
-        let drills: Vec<_> = self.construction().drills().collect();
-        let mut rebuilt = source.stock.as_ref().clone();
-        for record in drills.into_iter().rev() {
-            let mut drill = record.drill();
-            if record.id == source.id {
-                drill.radius = radius;
+            self.isolated_history(source, radius, made)?
+        } else {
+            let drills: Vec<_> = self.construction().drills().collect();
+            let mut rebuilt = source.stock.as_ref().clone();
+            for record in drills.into_iter().rev() {
+                let mut drill = record.drill();
+                if record.id == source.id {
+                    drill.radius = radius;
+                }
+                rebuilt = rebuilt.drill_with_id(drill, Some(record.id))?;
             }
-            rebuilt = rebuilt.drill_with_id(drill, Some(record.id))?;
-        }
-        if !rebuilt.agrees_with(made, source.id, radius)? {
-            return Ok(None);
-        }
-        Ok(Some(
-            made.clone()
-                .known_as(rebuilt.history().clone())
-                .constructed(rebuilt.construction().clone()),
-        ))
+            if !live.agrees_with(&LiveFaces::new(&rebuilt))? {
+                return Ok(None);
+            }
+            rebuilt.history().clone()
+        };
+        Ok(live
+            .rebind(self, source, radius)?
+            .map(|node| made.clone().known_as(history).constructed(node)))
     }
 
     /// The definition of this stock and its recorded construction
