@@ -21,3 +21,7 @@ pub use write::{
     CurvedFaces, FacetReason, KeptPart, PatchExport, RoundFaces, StepChild, StepFile, StepForm,
     StepGroup, StepPart, StepWriteError, write_step,
 };
+
+// share the checked boundary without exposing the recovery internals
+#[path = "iges/recover.rs"]
+pub(crate) mod recover;

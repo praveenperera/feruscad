@@ -12,6 +12,7 @@ mod fcstd;
 pub mod gcode;
 mod glb;
 mod history;
+pub mod iges;
 mod mesh;
 mod obj;
 mod outline;
@@ -42,6 +43,7 @@ pub use history::{
     Turned,
 };
 pub use history::{graph, parametric};
+pub use iges::{IgesAssembly, IgesFile, IgesNameChange, IgesReport, IgesWriteError, write_iges};
 pub use mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
 pub use obj::{read_obj, write_obj};
 pub use outline::{MOST_CURVES, drawing_of};

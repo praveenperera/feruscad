@@ -1,0 +1,444 @@
+//! Independent checks on IGES records and representative solids
+
+use feruscad_files::{IgesAssembly, IgesFile, IgesWriteError, PartName, write_iges};
+use feruscad_kernel::{
+    Affine, BoxPosition, LoftCourse, LoftOptions, Loop, ORIGIN, Painted, Placement, Profile,
+    RectanglePosition, RingOptions, RoundOptions, Section, Solid, Tolerance, V3, block, cone,
+    cylinder, extrude, loft_shaped, sphere, torus, v3,
+};
+
+fn brick(x: f64, y: f64, z: f64, at: V3) -> Solid {
+    block(v3(x, y, z), BoxPosition::Corner(at)).unwrap()
+}
+
+fn rod(r: f64, h: f64, at: V3) -> Solid {
+    cylinder(
+        r,
+        h,
+        RoundOptions {
+            at,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn example(tag: &str, paint: &Painted) -> IgesFile {
+    let name: PartName = tag.parse().unwrap();
+    let mut a = IgesAssembly::new();
+    a.colored(name, paint);
+    let file = write_iges(&a).unwrap_or_else(|err| panic!("{tag}: {err}"));
+    assert_eq!(file.report.solids, 1);
+    assert_eq!(file.report.faceted, 0);
+    assert_eq!(
+        file.report.faces,
+        file.report.analytic + file.report.splines
+    );
+    validate(&file);
+    file
+}
+
+fn number(field: &str) -> usize {
+    field.trim().parse().unwrap()
+}
+
+// parse each physical record independently to catch split numbers and split strings
+fn tokens(mut row: &str) -> Vec<&str> {
+    let mut values = Vec::new();
+    while !row.is_empty() {
+        let digits = row.bytes().take_while(u8::is_ascii_digit).count();
+        let end = if row.as_bytes().get(digits) == Some(&b'H') {
+            digits + 1 + number(&row[..digits])
+        } else {
+            let end = row.find([',', ';']).unwrap();
+            if end > 0 {
+                assert!(
+                    row[..end]
+                        .replace('D', "E")
+                        .parse::<f64>()
+                        .unwrap()
+                        .is_finite()
+                );
+            }
+            end
+        };
+        values.push(&row[..end]);
+        assert!(matches!(row.as_bytes()[end], b',' | b';'));
+        row = &row[end + 1..];
+    }
+    values
+}
+
+fn validate(file: &IgesFile) {
+    let text = file.text();
+    assert!(text.is_ascii() && text.ends_with('\n'));
+    let mut lines = text.lines().peekable();
+    let mut section = |id: u8| {
+        let mut rows = Vec::new();
+        while lines.peek().is_some_and(|row| row.as_bytes()[72] == id) {
+            let row = lines.next().unwrap();
+            assert_eq!(row.len(), 80, "{row}");
+            assert_eq!(number(&row[73..]), rows.len() + 1);
+            rows.push(&row[..72]);
+        }
+        assert!(!rows.is_empty());
+        rows
+    };
+    let s = section(b'S');
+    let g = section(b'G');
+    let d = section(b'D');
+    let p = section(b'P');
+    let t = section(b'T');
+    assert!(lines.next().is_none());
+    assert_eq!(t.len(), 1);
+    assert_eq!(
+        t[0].trim_end(),
+        format!("S{:7}G{:7}D{:7}P{:7}", s.len(), g.len(), d.len(), p.len())
+    );
+    let global: Vec<_> = g.iter().flat_map(|r| tokens(r.trim_end())).collect();
+    assert_eq!(&global[13..15], ["2", "2HMM"]);
+    assert_eq!(global[22], "11");
+    assert_eq!(d.len() % 2, 0);
+    let mut next = 0;
+    let mut lists = std::collections::HashMap::new();
+    for (i, pair) in d.as_chunks::<2>().0.iter().enumerate() {
+        let kind = number(&pair[0][..8]);
+        assert_eq!(number(&pair[1][..8]), kind);
+        assert_ne!(kind, 144);
+        assert_eq!(number(&pair[0][8..16]), next + 1);
+        let end = next + number(&pair[1][24..32]);
+        let mut data = Vec::new();
+        for (j, r) in p[next..end].iter().enumerate() {
+            assert_eq!(number(&r[64..]), i * 2 + 1);
+            let row = r[..64].trim_end();
+            assert!(row.ends_with(if next + j + 1 == end { ';' } else { ',' }));
+            data.extend(tokens(row));
+        }
+        assert_eq!(number(data[0]), kind);
+        let target = |v: &str| {
+            let id = number(v);
+            assert_eq!(id % 2, 1);
+            number(&d[id - 1][..8])
+        };
+        if let Some(rgb) = pair[1][16..24].trim().strip_prefix('-') {
+            assert_eq!(target(rgb), 314);
+        }
+        match kind {
+            100 | 104 => assert_eq!(target(&pair[0][48..56]), 124),
+            186 => {
+                assert_eq!(target(data[1]), 514);
+                for j in 0..number(data[3]) {
+                    assert_eq!(target(data[4 + j * 2]), 514);
+                }
+                assert_eq!(target(data.last().unwrap()), 406);
+            }
+            514 => {
+                assert_eq!(number(&pair[1][32..40]), 1);
+                for face in data[2..].as_chunks::<2>().0 {
+                    assert_eq!(target(face[0]), 510);
+                }
+            }
+            510 => {
+                assert!(matches!(target(data[1]), 190 | 192 | 194 | 196 | 198 | 128));
+                for wire in &data[4..] {
+                    assert_eq!(target(wire), 508);
+                }
+            }
+            508 => {
+                let mut at = 2;
+                for _ in 0..number(data[1]) {
+                    let list = number(data[at + 1]);
+                    let index = number(data[at + 2]);
+                    assert_eq!(
+                        target(data[at + 1]),
+                        match data[at] {
+                            "0" => 504,
+                            "1" => 502,
+                            _ => panic!("invalid loop member"),
+                        }
+                    );
+                    assert!((1..=lists[&list]).contains(&index));
+                    assert!(matches!(data[at + 3], "0" | "1"));
+                    let curves = number(data[at + 4]);
+                    at += 5;
+                    for _ in 0..curves {
+                        assert!(matches!(target(data[at + 1]), 110 | 126));
+                        at += 2;
+                    }
+                }
+                assert_eq!(at, data.len());
+            }
+            502 => {
+                lists.insert(2 * i + 1, number(data[1]));
+                assert_eq!(data.len(), 2 + 3 * number(data[1]));
+            }
+            504 => {
+                lists.insert(2 * i + 1, number(data[1]));
+                assert_eq!(data.len(), 2 + 5 * number(data[1]));
+                for edge in data[2..].as_chunks::<5>().0 {
+                    assert!(matches!(target(edge[0]), 100 | 104 | 110 | 126));
+                    assert_eq!(target(edge[1]), 502);
+                    assert_eq!(target(edge[3]), 502);
+                }
+            }
+            406 => assert_eq!(number(&pair[1][32..40]), 15),
+            _ => {}
+        }
+        next = end;
+    }
+    assert_eq!(next, p.len());
+    assert_eq!(count(file, 186), file.report.solids);
+    assert_eq!(count(file, 510), file.report.faces);
+}
+fn count(file: &IgesFile, kind: usize) -> usize {
+    file.text()
+        .lines()
+        .filter(|l| l.as_bytes()[72] == b'D')
+        .step_by(2)
+        .filter(|l| l[..8].trim().parse::<usize>() == Ok(kind))
+        .count()
+}
+
+#[test]
+fn primitives() {
+    for (name, shape, kind, n) in [
+        ("box", brick(10., 8., 6., ORIGIN), 190, 6),
+        ("cylinder", rod(3., 8., ORIGIN), 192, 3),
+        (
+            "frustum",
+            cone(6., 3., 10., RoundOptions::default()).unwrap(),
+            194,
+            3,
+        ),
+        (
+            "tip",
+            cone(6., 0., 10., RoundOptions::default()).unwrap(),
+            194,
+            2,
+        ),
+        (
+            "sphere",
+            sphere(5., RingOptions::default()).unwrap(),
+            196,
+            1,
+        ),
+        (
+            "torus",
+            torus(8., 2., RingOptions::default()).unwrap(),
+            198,
+            1,
+        ),
+    ] {
+        let file = example(name, &shape.painted());
+        assert_eq!(file.report.faces, n);
+        assert!(count(&file, kind) > 0);
+    }
+}
+
+#[test]
+fn drilled_sphere() {
+    let ball = sphere(5., RingOptions::default()).unwrap();
+    let drilled = ball.cut(&rod(1., 14., v3(1.5, 0., -7.))).unwrap();
+    let file = example("drilled", &drilled.painted());
+    assert_eq!(count(&file, 196), 1);
+    assert_eq!(count(&file, 192), 1);
+}
+
+#[test]
+fn holes_and_fillets() {
+    let outline = Loop::rounded_rectangle(40., 30., 3., RectanglePosition::default()).unwrap();
+    let plate = extrude(&Profile::new(outline).unwrap(), 8., Tolerance::STANDARD)
+        .unwrap()
+        .cut(&rod(2., 12., v3(-10., 0., -2.)))
+        .unwrap()
+        .cut(&rod(4., 6., v3(9., 0., 5.)))
+        .unwrap();
+    let file = example("plate", &plate.painted());
+    assert_eq!(count(&file, 192), 6);
+}
+
+#[test]
+fn hollow() {
+    let shell = brick(10., 10., 10., ORIGIN)
+        .cut(&brick(6., 6., 6., v3(2., 2., 2.)))
+        .unwrap();
+    let file = example("hollow", &shell.painted());
+    assert_eq!(count(&file, 514), 2);
+}
+
+#[test]
+fn ellipse() {
+    let cutter = block(v3(40., 40., 40.), BoxPosition::Center(ORIGIN))
+        .unwrap()
+        .moved(Affine::turn_x(25.))
+        .unwrap();
+    let slanted = rod(5., 40., ORIGIN).cut(&cutter).unwrap();
+    let file = example("ellipse", &slanted.painted());
+    assert_eq!(count(&file, 104), 1);
+    // a full ellipse starts at its positive major axis, on the cylinder seam
+    let arc = file
+        .text()
+        .lines()
+        .filter(|l| l.as_bytes()[72] == b'P')
+        .map(|l| l[..64].trim_end())
+        .collect::<String>();
+    let fields: Vec<_> = arc
+        .split(';')
+        .find(|p| p.starts_with("104,"))
+        .unwrap()
+        .split(',')
+        .collect();
+    assert!(fields[8].parse::<f64>().unwrap() > 5.5);
+    assert!(fields[9].replace('D', "E").parse::<f64>().unwrap().abs() < 1e-9);
+}
+
+#[test]
+fn loft() {
+    let sections: Vec<_> = [8., 9.75, 10.5, 9.75, 8.]
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            Section::at_height(
+                Profile::new(Loop::circle(r).unwrap()).unwrap(),
+                i as f64 * 4.,
+            )
+        })
+        .collect();
+    let shape = loft_shaped(
+        &sections,
+        &LoftOptions {
+            course: LoftCourse::SMOOTH,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let file = example("loft", &shape.painted());
+    assert!(file.report.splines > 0);
+    assert_eq!(count(&file, 128), file.report.splines);
+    assert!(count(&file, 126) > 0);
+}
+
+#[test]
+fn colors_and_placements() {
+    let solid = brick(10., 8., 6., ORIGIN);
+    let first = solid.face_numbers().iter().next().copied().unwrap();
+    let triangles: Vec<_> = solid
+        .face_numbers()
+        .numbered()
+        .filter_map(|(t, &f)| (f == first).then_some(t))
+        .collect();
+    let faces = solid.choose_faces(&triangles).unwrap();
+    let painted = solid
+        .painted()
+        .with_color("#123456".parse().unwrap())
+        .with_face_color(&faces, "#fa4080".parse().unwrap())
+        .unwrap();
+    let file = example("painted", &painted);
+    assert_eq!(count(&file, 314), 2);
+    let pin = rod(2., 6., ORIGIN)
+        .painted()
+        .with_color("#20c080".parse().unwrap());
+    let mut a = IgesAssembly::new();
+    let turn = Placement::new(Affine::turn_z(90.))
+        .unwrap()
+        .then(Placement::shift(v3(30., 10., 2.)).unwrap());
+    a.colored("Left bracket".parse().unwrap(), &painted)
+        .place("Right bracket".parse().unwrap(), &painted, turn)
+        .place(
+            "Pin".parse().unwrap(),
+            &pin,
+            Placement::shift(v3(15., 0., 0.)).unwrap(),
+        );
+    let file = write_iges(&a).unwrap();
+    assert_eq!(file.report.solids, 3);
+    assert_eq!(count(&file, 314), 3);
+    assert_eq!(file.text(), write_iges(&a).unwrap().text());
+    validate(&file);
+}
+
+#[test]
+fn names() {
+    let mut a = IgesAssembly::new();
+    assert!(matches!(write_iges(&a), Err(IgesWriteError::Empty)));
+    let solid = brick(5., 6., 7., ORIGIN);
+    let name = "a,b;c'Ø".to_owned() + &"X".repeat(52);
+    a.part(name.parse().unwrap(), &solid);
+    let file = write_iges(&a).unwrap();
+    assert_eq!(file.report.names[0].written, name.replace('Ø', "_"));
+    validate(&file);
+}
+
+#[test]
+fn part_of_a_ring() {
+    let ring = torus(8., 2., RingOptions::default()).unwrap();
+    let half = ring
+        .intersect(&brick(24., 12., 8., v3(-12., 0., -4.)))
+        .unwrap();
+    let file = example("half", &half.painted());
+    assert_eq!(count(&file, 198), 1);
+    assert_eq!(file.report.faces, 3);
+}
+
+#[test]
+fn chamfered_nut() {
+    let hex = Profile::new(Loop::polysides(10., 6, 0.).unwrap()).unwrap();
+    let taper = cone(
+        18.,
+        0.,
+        18.,
+        RoundOptions {
+            at: v3(0., 0., -1.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let nut = extrude(&hex, 8., Tolerance::STANDARD)
+        .unwrap()
+        .intersect(&taper)
+        .unwrap();
+    let file = example("nut", &nut.painted());
+    assert_eq!(count(&file, 194), 6);
+    assert_eq!(count(&file, 126), 12);
+}
+
+#[test]
+fn unrecorded_mesh_faces_are_refused() {
+    let solids = sphere(5., RingOptions::default())
+        .unwrap()
+        .to_mesh()
+        .to_solids()
+        .unwrap();
+    let mut a = IgesAssembly::new();
+    a.part(PartName::default(), &solids[0]);
+    assert!(matches!(
+        write_iges(&a),
+        Err(IgesWriteError::UnknownSurface)
+    ));
+}
+
+#[test]
+fn rational_sweep() {
+    use feruscad_kernel::{
+        CompressionSpec, Hand, SpringEnds, SpringRise, SpringShape, SpringWire, compression_spring,
+    };
+    let spring = compression_spring(&CompressionSpec {
+        wire: SpringWire::Round(1.2),
+        coil: 10.0,
+        shape: SpringShape::Even,
+        turns: 3.0,
+        rise: SpringRise::Length(16.0),
+        ends: SpringEnds::Open,
+        hand: Hand::Right,
+        tolerance: Tolerance::STANDARD,
+    })
+    .unwrap()
+    .solid()
+    .unwrap();
+    let file = example("spring", &spring.painted());
+    assert!(file.report.splines >= 2);
+    assert!(
+        file.text()
+            .lines()
+            .any(|row| row.starts_with("128,") && row.split(',').nth(7) == Some("0"))
+    );
+}
