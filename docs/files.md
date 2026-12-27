@@ -58,8 +58,53 @@ fn main() -> feruscad::Result<()> {
   shapes stay whole, and supports, hidden meshes and lines of meshes. What would change a shape, such as a pose or packed triangles, is a fault instead
 - A file may have up to 512 MB and 4,000,000 triangles, or 200,000 curves
 - `write_obj` and `write_stl_text` write solids for other programs. For a printer, export the verified design
+- `write_glb` writes them for a page or a phone, as [below](#a-glb-file-for-a-page-or-a-phone)
 - [step.md](step.md) shows how to read a STEP file of a maker, and how to write one for a CAD program
 - [freecad.md](freecad.md) shows how to write a FreeCAD document with sketches and features that a person can change
 
 `Painted` holds a solid with colors and tags on its faces, which `join`, `cut` and `moved` carry along.
 `solid.painted().with_face_color(&face, color)?` starts one.
+
+## A GLB file for a page or a phone
+
+GLB is the binary form of glTF 2.0, which browsers, phones and renderers show. `feruscad export part.fcad --glb part.glb` writes the finished
+object of a design, and `verified.glb()?` does so in Rust. Loose solids go in one by one, or as the parts of a `StepAssembly`:
+
+```rust
+use feruscad::{Color, MeshFile, Move, Solid, StepAssembly, mm, write_glb};
+
+fn main() -> feruscad::Result<()> {
+    let plate = Solid::block(mm(40.0), mm(20.0), mm(4.0), (mm(0.0), mm(0.0), mm(2.0)))?;
+    let bolt = Solid::cylinder(mm(3.0), mm(12.0), (mm(0.0), mm(0.0), mm(4.0)))?;
+    let alone = write_glb("plate", &plate)?;
+    assert_eq!((alone.part_count(), alone.triangle_count()), (1, 12));
+
+    let steel = Color::rgb(160, 165, 170);
+    let places = [-12.0, 12.0].map(|x| Move::shift((mm(x), mm(0.0), mm(0.0))));
+    let mount = StepAssembly::new("mount")?
+        .with("plate", &plate)?
+        .with_copies("bolt", bolt.painted().with_color(steel), places)?
+        .write_glb()?;
+    // both bolts share their triangles
+    assert_eq!((mount.part_count(), mount.mesh_count()), (3, 2));
+
+    // it comes back in millimeters and with z up
+    let back = MeshFile::glb(mount.bytes())?;
+    let names: Vec<&str> = back.parts().iter().map(|p| p.name()).collect();
+    assert_eq!(names, ["plate", "bolt", "bolt"]);
+    assert!((back.parts()[2].bounds()?.high().z.in_mm() - 16.0).abs() < 1e-4);
+    // std::fs::write("mount.glb", mount.bytes()) saves it
+    Ok(())
+}
+```
+
+- **Lengths are in meters and y is up**, as the format wants it. The front of a model, which looks along -y, faces the viewer
+- **Groups and parts are nodes** with their names and places: a part of several bodies is a group of them, and so is each rigid group of a
+  verified design. Copies share one mesh
+- **Round faces look round and edges stay sharp.** Each corner has the direction of its surface, so light on a hole goes around it without
+  facets, and its rim is a clean line
+- **Colors are plain materials without metal.** A part with several colors has one group of triangles for each. What has no color is light
+  gray, `#C8C8C8`
+- The writer rounds coordinates to 32 bits in meters. It refuses flat triangles, open surfaces and parts that lose their volume or turn
+  inside out. After placement, every rounded corner must be within 1 km of the origin along each axis. The limit is 4,000,000 triangles
+  across all copies

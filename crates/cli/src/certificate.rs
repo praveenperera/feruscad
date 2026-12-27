@@ -8,7 +8,7 @@ use feruscad::{Budget, CertificateOutcome, Certificates, Fault, FaultCode};
 use feruscad_lang::Limits;
 use feruscad_lang::json::Json;
 
-use crate::file::{destination, put};
+use crate::file::{Destinations, put};
 use crate::model::Judged;
 use crate::show::{fault_json, in_ms};
 
@@ -57,27 +57,13 @@ impl Certified {
     }
 
     /// Starts the search only if the certificate has a path of its own
-    pub fn beside(
+    pub fn beside<'a>(
         path: &Path,
-        paths: impl Iterator<Item = PathBuf>,
+        taken: impl IntoIterator<Item = &'a mut Destinations>,
         search: impl FnOnce() -> Self,
     ) -> Self {
-        let check = || -> std::io::Result<()> {
-            let target = destination(path)?;
-            for path in paths {
-                if target
-                    .as_os_str()
-                    .eq_ignore_ascii_case(destination(&path)?.as_os_str())
-                {
-                    return Err(std::io::Error::other(format!(
-                        "the export already writes {}",
-                        path.display()
-                    )));
-                }
-            }
-            Ok(())
-        };
-        match check() {
+        let mut taken = taken.into_iter();
+        match taken.try_for_each(|own| own.reserve(path).map(drop)) {
             Ok(()) => search(),
             Err(error) => {
                 let what = format!("certificate {}", path.display());
@@ -173,11 +159,14 @@ mod tests {
     use std::path::Path;
 
     use super::Certified;
+    use crate::file::{Destinations, Taken};
 
     #[test]
     fn a_collision_stops_the_search_before_it_starts() {
         let path = Path::new("out/parts.json");
-        let result = Certified::beside(path, [path.to_owned()].into_iter(), || {
+        let mut taken = Destinations::default();
+        taken.protect(Taken::Written, [path.to_owned()]);
+        let result = Certified::beside(path, [&mut taken], || {
             panic!("started a certificate search for the manifest path")
         });
         assert!(matches!(result, Certified::Failed(fault) if fault.reason.contains("parts.json")));

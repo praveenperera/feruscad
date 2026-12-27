@@ -6,7 +6,7 @@ use crate::error::{ImportError, ImportErrorKind};
 
 /// Most bytes of the text that describes the scene. An entry of a few bytes takes many times that
 /// in memory
-const MOST_TEXT: usize = 67_108_864;
+pub(super) const MOST_TEXT: usize = 67_108_864;
 
 /// A GLB file taken apart
 pub(super) struct Chunks<'a> {

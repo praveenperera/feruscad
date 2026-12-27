@@ -72,21 +72,30 @@ impl NodeEntry {
                 origin: v3(n[12], n[13], n[14]),
             });
         }
-        let [x, y, z] = self.scale.unwrap_or([1.0; 3]);
-        let mut place = Affine {
-            x: v3(x, 0.0, 0.0),
-            y: v3(0.0, y, 0.0),
-            z: v3(0.0, 0.0, z),
-            origin: ORIGIN,
-        };
-        if let Some(turn) = self.rotation {
-            place = place.then(turned(turn)?);
-        }
-        if let Some([x, y, z]) = self.translation {
-            place.origin = v3(x, y, z);
-        }
-        Some(place)
+        transform(self.scale, self.rotation, self.translation)
     }
+}
+
+/// The transform of a node without a matrix, in file units
+pub(in crate::glb) fn transform(
+    scale: Option<[f64; 3]>,
+    rotation: Option<[f64; 4]>,
+    translation: Option<[f64; 3]>,
+) -> Option<Affine> {
+    let [x, y, z] = scale.unwrap_or([1.0; 3]);
+    let mut place = Affine {
+        x: v3(x, 0.0, 0.0),
+        y: v3(0.0, y, 0.0),
+        z: v3(0.0, 0.0, z),
+        origin: ORIGIN,
+    };
+    if let Some(turn) = rotation {
+        place = place.then(turned(turn)?);
+    }
+    if let Some([x, y, z]) = translation {
+        place.origin = v3(x, y, z);
+    }
+    Some(place)
 }
 
 /// The turn by a quaternion, which lists its real part last

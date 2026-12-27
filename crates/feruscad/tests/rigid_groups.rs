@@ -1,9 +1,9 @@
 //! Parts that are bound together: they move, mate, slide and get checked as one
 
 use feruscad::{
-    Assembly, Axis, Design, Direction, Exceptions, Fault, FaultCode, Follow, Length, Mate, Motion,
-    Move, Part, PartPlay, Plane, Point3, Printer, Pushed, Reach, Requirement, Result, RigidGroup,
-    Seat, Solid, Subject, Verdict, degrees, mm,
+    Assembly, Axis, Design, Direction, Exceptions, Fault, FaultCode, Follow, Length, Mate,
+    MeshFile, Motion, Move, Part, PartPlay, Plane, Point3, Printer, Pushed, Reach, Requirement,
+    Result, RigidGroup, Seat, Solid, Subject, Verdict, degrees, mm,
 };
 
 fn at(x: f64, y: f64, z: f64) -> Point3 {
@@ -583,6 +583,61 @@ fn a_design_knows_its_groups_and_older_ones_keep_their_digest() {
     let named = named.with_parts(&slider.parts().unwrap()).unwrap();
     let same = plain.with_rigid_group(&named);
     fault(same, FaultCode::NameTaken, "rigid group housing");
+}
+
+#[test]
+fn a_page_gets_the_groups_of_a_design_with_their_parts_in_place() {
+    let group = bracket();
+    let mut parts = vec![part(
+        "rail",
+        &span([-50.0, -5.0, -15.0], [50.0, 5.0, -10.0]),
+    )];
+    parts.extend(group.parts().unwrap());
+    let whole = design(parts.clone(), vec![])
+        .with_rigid_group(&group)
+        .unwrap();
+    // the parts are in the air to print, which is nothing to a file for a page
+    let open = match whole.clone().verify(&Exceptions::none()) {
+        Ok(_) => Vec::new(),
+        Err(r) => r.report.open().map(|a| a.id()).collect(),
+    };
+    let made = whole.verify(&Exceptions::named(open)).unwrap();
+    let glb = made.glb().unwrap();
+    let bytes = glb.bytes();
+    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let text: serde_json::Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+    let nodes = text["nodes"].as_array().unwrap();
+    let tree: Vec<(&str, String)> = nodes
+        .iter()
+        .map(|n| (n["name"].as_str().unwrap(), n["children"].to_string()))
+        .collect();
+    let wanted = [
+        ("design", "[1,2]"),
+        ("rail", "null"),
+        ("carrier", "[3,4,5]"),
+        ("bracket", "null"),
+        ("pin", "null"),
+        ("clamped", "[6,7]"),
+        ("clamp", "null"),
+        ("screw", "null"),
+    ];
+    assert_eq!(tree, wanted.map(|(name, inside)| (name, inside.to_owned())));
+
+    let back = MeshFile::glb(bytes).unwrap();
+    assert_eq!(back.parts().len(), parts.len());
+    for (found, own) in back.parts().iter().zip(&parts) {
+        assert_eq!(found.name(), own.name().as_str());
+        let [body] = &own.bodies()[..] else {
+            panic!("one body");
+        };
+        let place = group.place_of(own.name().as_str()).unwrap_or(Move::NONE);
+        let placed = body.solid().moved(place).unwrap().bounds();
+        let bounds = found.bounds().unwrap();
+        for off in [placed.low() - bounds.low(), placed.high() - bounds.high()] {
+            let most = [off.x, off.y, off.z].map(|x| x.in_mm().abs());
+            assert!(most.iter().all(|&x| x < 2e-5), "{}: {most:?}", own.name());
+        }
+    }
 }
 
 #[test]

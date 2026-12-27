@@ -121,6 +121,7 @@ fn main() -> feruscad::Result<()> {
 A whole design goes to a CAD program as `verified.step_assembly()?.write()?`, with every part where it belongs, its name and the colors
 of its filaments. Parts with the same shape and color are in the file once, as copies with a name each. Read back with `StepFile`,
 such copies are one body with several places, under the name of the first. Only a verified design has this call, so the checks come first.
+For a web page or a phone, `verified.glb()?` writes the same parts as a [GLB file](files.md#a-glb-file-for-a-page-or-a-phone).
 
 The STEP assembly keeps the nominal shape of each piece, including cuts for joints and loose pins.
 First-layer relief compensates for the spread of a print. It changes the STL and 3MF files, including plates,

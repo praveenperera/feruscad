@@ -1440,6 +1440,7 @@ feruscad ready models/starter.fcad                                   # everythin
 feruscad export models/starter.fcad --step starter.step               # also a STEP file of the finished object, for a CAD program
 feruscad export models/starter.fcad --step starter.step --step-schema ap242 # the same as AP242, for a program that asks for it
 feruscad export models/starter.fcad --fcstd starter.FCStd             # also a FreeCAD document with sketches and features to change
+feruscad export models/starter.fcad --glb starter.glb                 # also a GLB file of it, for a web page, a phone or a renderer
 feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, which feruscad-check proves again
 feruscad export models/starter.fcad --viewer-only                    # only viewer.html and report.json, for a quick look
 feruscad look models/starter.fcad --view front --cut y=0            # a picture, for a look between two checks
@@ -1790,21 +1791,32 @@ somebody changed. Such a file has the parts as they lay before, so do not use it
 `--anew` its part numbers do not fit either.
 
 `--viewer-only` checks the model as always and then writes only `viewer.html` and `report.json`, without files for a slicer and without
-pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd` or `--certificate`. `is_preview` in `report.json`
+pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`, `--glb` or `--certificate`. `is_preview` in `report.json`
 is true then, and `check` calls older files in the folder stale until the next export, or changed where somebody changed them. More is in
 [motion.md](https://github.com/praveenperera/feruscad/blob/master/docs/motion.md#a-quick-look).
 
-## A STEP file beside an export
+## The finished object for other programs
 
-`--step FILE.step` also writes the finished object for a CAD program: every part where it goes, as a closed solid with its name and color.
+`--step FILE.step` writes the finished object for a CAD program: every part where it goes, as a closed solid with its name and color.
 [step.md](https://github.com/praveenperera/feruscad/blob/master/docs/step.md#what-is-exact-and-what-is-not) says which faces are exact. The file is AP214, which old programs read too.
 `--step-schema ap242` writes AP242 instead, for a program or a customer that asks for it. Both have the same solids, surfaces, places,
 names and colors. AP242 adds no tolerances or notes to them. `listing`, `measure` and models read either one.
 AP242 keeps full edges on parts with enclosed hollows. If the file has such a part and still exceeds 45 MB after the other parts
 compact, the command reports `file_too_large`.
 
-`step` in `export` of the JSON has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
-`AP214` or `AP242`.
+`--glb FILE.glb` writes the finished object as binary glTF 2.0, for a web page, a phone or a renderer, with every part where it goes,
+its name and filament color, and also the [reference parts](https://github.com/praveenperera/feruscad/blob/master/docs/reference-parts.md). One export takes `--step`, `--fcstd` and `--glb` together.
+They work on one build, so choose a `--variant` where there are several. The folders for those files must exist. Give each file a
+separate path. The command follows links, and refuses the export if any path leads to another one, to a file that this export or an earlier
+one wrote into the output folder, or to a file that the design is made from: the model, its sizes, its printer or a file that it reads. The
+files of the output folder itself may be links to each other. If the command cannot prepare any of the files, it leaves the old files in
+place. The output folder stays locked until the command finishes writing the sidecar files.
+
+A GLB file is in meters with y up, as the format wants it, and the front of the model faces the viewer. It is for looking at: the shapes are
+triangles, and [files.md](https://github.com/praveenperera/feruscad/blob/master/docs/files.md#a-glb-file-for-a-page-or-a-phone) says what is in it.
+
+In the JSON, `step` in `export` has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
+`AP214` or `AP242`. `glb` in `export` has `file`, `parts`, `shapes`, `triangles` and `colors`, or is `null` without the option.
 
 ## Proofs beside a check or an export
 
@@ -1812,8 +1824,8 @@ compact, the command reports `file_too_large`.
 certificate` proves again. The answer names each claim that is refuted or unsupported, with the reason, and how many there are of each. That
 changes nothing about whether the design holds or about the exit code, which is 2 only when no certificate could be made or written. The
 certificate must have its own path. For example, `export --out out --certificate out/cert.json` can replace an earlier
-certificate there. Choosing an export file such as `out/parts.json` stops the export before it writes any files. The
-search has as much time as the checks. It is for one build, so a file with variants needs one `--variant`.
+certificate there. Choosing an export file such as `out/parts.json`, or a file that the design is made from, stops the export before it
+writes any files. The search has as much time as the checks. It is for one build, so a file with variants needs one `--variant`.
 
 In the JSON `certificate` is `null` when nobody asked or there is no design, and else has `file`, `certified`, `refuted`, `unsupported`,
 `claims` with `outcome`, `reason` and `text`, and `certify_ms`, or `problem` when it failed.
@@ -2085,6 +2097,9 @@ Options:
 
       --fcstd <FILE>
           Also write the finished object into this FreeCAD document, with the sketches, pads, pockets and other features that made each part, so that a person can change their sizes there. It replaces a file that is there
+
+      --glb <FILE>
+          Also write the finished object into this GLB file, for a web page, a phone or a renderer: every part where it goes, with its name and color. It replaces a file that is there
 
       --certificate <FILE>
           Also write a certificate into this JSON file: proofs for the gaps, the contacts and that no parts overlap, which `feruscad-check certificate` proves again from the files of an export. It replaces a file that is there

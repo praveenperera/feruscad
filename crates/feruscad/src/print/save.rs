@@ -212,6 +212,12 @@ impl<'a, D: Disk> Lock<'a, D> {
         Plan::new(&self.folder, files, leftovers).map(drop)
     }
 
+    /// The paths of all files that exports before have in their list, also of parts that are gone
+    pub(crate) fn listed(&self) -> Result<Vec<String>> {
+        let record = Record::read(&self.folder)?;
+        Ok(record.files.into_iter().map(|e| e.path).collect())
+    }
+
     /// A file that an export wrote here and somebody changed since, with its hash
     pub(crate) fn changed(&self, path: &str) -> Result<Option<ChangedFile>> {
         let record = Record::read(&self.folder)?;
@@ -231,7 +237,7 @@ impl<'a, D: Disk> Lock<'a, D> {
     ///
     /// Where the disk fails, the files that nothing needs may be what it has no room for, so the
     /// others get a second try without them
-    pub(crate) fn save(self, files: &[File], leftovers: Leftovers) -> Result<Saved> {
+    pub(crate) fn save(&self, files: &[File], leftovers: Leftovers) -> Result<Saved> {
         let first = match self.save_all(files, leftovers) {
             Err(e) if e.is_of_disk() && files.iter().any(File::is_spare) => e,
             made => return made.map_err(|e| e.fault(&self.folder)),

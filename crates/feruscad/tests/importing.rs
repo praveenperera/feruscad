@@ -6,7 +6,7 @@ use feruscad::{
     Body, Color, Design, Direction, DrawingFile, DxfOptions, Exceptions, Face, Fault, FaultCode,
     FaultPlace, Filament, FilePlace, FileUnit, HeightPicture, Length, MeshFile, Move, Part,
     PictureChannel, Plane, Point3, Printer, Result, ScaleSource, Solid, StepAssembly, StepFile,
-    StepSchema, degrees, faces, features, mm, write_obj, write_step, write_stl_text,
+    StepSchema, degrees, faces, features, mm, write_glb, write_obj, write_step, write_stl_text,
 };
 use tempfile::TempDir;
 
@@ -288,6 +288,33 @@ fn parts_go_into_a_step_file_with_their_names_colors_places_and_hollows() {
     // alone, a part needs no assembly
     let alone = write_step("bolt", &bolt).unwrap().into_text();
     assert!(alone.contains("'bolt'") && !alone.contains("NEXT_ASSEMBLY"));
+}
+
+#[test]
+fn parts_go_into_a_glb_file_and_faults_name_it() {
+    let red = block([10.0; 3], [0.0; 3]).painted().with_color(RED);
+    let file = write_glb("cube", &red).unwrap();
+    let counts = (file.part_count(), file.triangle_count(), file.color_count());
+    assert_eq!(counts, (1, 12, 1));
+    let back = MeshFile::glb(file.bytes()).unwrap();
+    assert_eq!(back.parts()[0].color(), Some(RED));
+    assert!(near(back.solid().unwrap().bounds().high().z, 5.0));
+
+    let empty = || StepAssembly::new("all").unwrap();
+    let none = fault(empty().write_glb(), FaultCode::File);
+    assert_eq!(none.subject, "GLB file all");
+    let foil = Move::stretch(1.0, 1e-8, 1.0, Point3::ORIGIN);
+    let foil = red.solid().moved(foil).unwrap();
+    let thin = fault(write_glb("foil", &foil), FaultCode::BadMesh);
+    assert_eq!(thin.subject, "GLB file foil");
+    let far = || Move::shift((mm(600_000.0), mm(0.0), mm(0.0)));
+    let inner = empty().with_copies("cube", &red, [far()]).unwrap();
+    let outer = empty().with_group(inner, far()).unwrap();
+    fault(outer.write_glb(), FaultCode::OutOfReach);
+    let copies = vec![Move::NONE; 333_334];
+    let many = empty().with_copies("cube", &red, copies).unwrap();
+    let many = fault(many.write_glb(), FaultCode::FileTooLarge);
+    assert!(many.reason.contains("4000008 triangles"), "{many}");
 }
 
 #[test]

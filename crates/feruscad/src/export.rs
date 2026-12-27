@@ -3,6 +3,7 @@
 mod diff;
 mod fcstd;
 mod files_in;
+mod glb;
 mod report;
 mod stack;
 mod step;
@@ -99,6 +100,8 @@ pub struct ReadyExport {
     lock: Lock<'static>,
     folder: PathBuf,
     files: Vec<File>,
+    /// What exports before have in their list, by paths inside of the folder
+    listed: Vec<String>,
     layout: LayoutPolicy,
     moved: Vec<MovedPart>,
     notes: Vec<String>,
@@ -125,6 +128,16 @@ impl ReadyExport {
             .map(|name| self.folder.join(name))
     }
 
+    /// Files of earlier exports in the folder that this one does not make. They stay or go away as the
+    /// [`LayoutPolicy`] says, and somebody may have changed them
+    pub fn earlier_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        let is_new = |path: &str| self.files.iter().any(|file| file.path() == path);
+        self.listed
+            .iter()
+            .filter(move |path| !is_new(path))
+            .map(|path| self.folder.join(path))
+    }
+
     /// What this changes in the size of the design, as in [`Export::delta`]
     pub fn delta(&self) -> Option<&DesignDelta> {
         self.delta.as_ref()
@@ -132,17 +145,26 @@ impl ReadyExport {
 
     /// Writes the files, as [`Verified::export_with`] does
     pub fn write(self) -> Result<Export> {
+        self.write_with(|| Ok(()))
+    }
+
+    /// Writes the files and commits any staged companion files before releasing the folder lock
+    ///
+    /// If the export fails, the closure and its staged files are dropped under the lock without
+    /// calling it. If the closure fails, the print files have already been written
+    pub fn write_with(self, commit: impl FnOnce() -> Result<()>) -> Result<Export> {
+        let saved = self.lock.save(&self.files, self.layout.leftovers())?;
+        commit()?;
         let Self {
-            lock,
             folder,
             files,
             layout,
             moved,
             mut notes,
             delta,
+            ..
         } = self;
         let mut paths: Vec<String> = files.iter().map(|f| f.path().into()).collect();
-        let saved = lock.save(&files, layout.leftovers())?;
         paths.retain(|path| !saved.skipped.iter().any(|s| s.path == *path));
         let skipped = saved.skipped.iter();
         notes.extend(skipped.map(|s| format!("{}: it was not written, as {}", s.path, s.reason)));
@@ -321,6 +343,7 @@ impl Verified {
         let files = vec![self.viewer_page(&plates)?, report];
         lock.check(&files, Leftovers::Keep)?;
         Ok(ReadyExport {
+            listed: lock.listed()?,
             lock,
             folder: folder.into(),
             files,
@@ -430,6 +453,7 @@ impl Verified {
             }
         })?;
         Ok(ReadyExport {
+            listed: lock.listed()?,
             lock,
             folder: folder.into(),
             files,

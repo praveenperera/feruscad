@@ -32,7 +32,7 @@ pub use fcstd::{
     FcstdBody, FcstdBodyReport, FcstdFile, FcstdForm, FcstdModel, FcstdPaint, FcstdPart,
     FcstdWriteError, write_fcstd,
 };
-pub use glb::{Glb, GlbPart, read_glb};
+pub use glb::{Glb, GlbFile, GlbPart, GlbWriteError, read_glb, write_glb};
 pub use history::{
     EdgeTrace, Finish, FixedReason, History, Primitive, PrimitiveKind, Prism, Similarity, Step,
     Turned,

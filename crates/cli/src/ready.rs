@@ -315,6 +315,7 @@ fn ready_all(args: &ReadyArgs) -> Result<Answer, Answer> {
         scope: Scope::Export(layout),
         step: None,
         fcstd: None,
+        glb: None,
     };
     // cases have their own inputs, so one run covers all requested variants
     let tests = runs
@@ -327,7 +328,9 @@ fn ready_all(args: &ReadyArgs) -> Result<Answer, Answer> {
     let mut written: Vec<Option<Written>> = runs.iter().map(|_| None).collect();
     // preparing an export already creates its folder and takes its lock
     let prepared = match &tests {
-        Some(tests) if tests.is_good() => make_all(&runs, &wanted).map(|all| Some((tests, all))),
+        Some(tests) if tests.is_good() => {
+            make_all(&runs, &wanted, &session.inputs()).map(|all| Some((tests, all)))
+        }
         _ => Ok(None),
     };
     match prepared {

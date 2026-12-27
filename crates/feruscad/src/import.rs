@@ -4,6 +4,7 @@
 //! line or the entry, and what a reader leaves out is counted
 
 mod bought;
+mod glb;
 mod mesh;
 mod outline;
 mod picture;
@@ -14,6 +15,7 @@ use feruscad_files::{ImportError, ImportErrorKind};
 use crate::fault::{Fault, FaultCode};
 
 pub use bought::{StepBody, StepFile};
+pub use glb::{WrittenGlb, write_glb};
 pub(crate) use mesh::name_of;
 pub use mesh::{MeshFile, ScannedPart, write_obj, write_stl_text};
 pub use outline::{DrawingFile, FileOutline};

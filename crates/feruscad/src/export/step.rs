@@ -10,7 +10,7 @@ use crate::verify::Verified;
 
 /// The shapes of a file, each once
 #[derive(Default)]
-struct Shapes(Vec<(Body, Option<Color>, Painted)>);
+pub(super) struct Shapes(Vec<(Body, Option<Color>, Painted)>);
 
 impl Shapes {
     /// The body in the colors of its filaments, or in `look` for one that nobody prints. Copies give the same value, which a STEP file then has
@@ -27,6 +27,28 @@ impl Shapes {
         self.0.push((body.clone(), look, made.clone()));
         made
     }
+
+    /// Adds a piece of the finished object where it goes, in its colors. One with several bodies is a group of them
+    pub(super) fn put(
+        &mut self,
+        all: StepAssembly,
+        entry: AssemblyPiece<'_>,
+    ) -> Result<StepAssembly> {
+        let piece = entry.piece();
+        let look = match entry {
+            AssemblyPiece::Printed(_) => None,
+            AssemblyPiece::Reference(one) => Some(one.color),
+        };
+        let (name, place) = (piece.name.as_str(), piece.options.place);
+        if let [only] = &piece.nominal[..] {
+            return all.with_copies(name, self.of(only, look), [place]);
+        }
+        let mut group = StepAssembly::new(name)?;
+        for body in &piece.nominal {
+            group = group.with(body.name().as_str(), self.of(body, look))?;
+        }
+        all.with_group(group, place)
+    }
 }
 
 impl Verified {
@@ -41,24 +63,8 @@ impl Verified {
     pub fn step_assembly(&self) -> Result<StepAssembly> {
         self.set.check_whole()?;
         let mut shapes = Shapes::default();
-        let mut all = StepAssembly::new(self.design().name().as_str())?;
-        for entry in self.set.assembly() {
-            let piece = entry.piece();
-            let look = match entry {
-                AssemblyPiece::Printed(_) => None,
-                AssemblyPiece::Reference(one) => Some(one.color),
-            };
-            let (name, place) = (piece.name.as_str(), piece.options.place);
-            all = if let [only] = &piece.nominal[..] {
-                all.with_copies(name, shapes.of(only, look), [place])?
-            } else {
-                let mut group = StepAssembly::new(name)?;
-                for body in &piece.nominal {
-                    group = group.with(body.name().as_str(), shapes.of(body, look))?;
-                }
-                all.with_group(group, place)?
-            };
-        }
-        Ok(all)
+        let empty = StepAssembly::new(self.design().name().as_str())?;
+        let mut pieces = self.set.assembly();
+        pieces.try_fold(empty, |all, entry| shapes.put(all, entry))
     }
 }

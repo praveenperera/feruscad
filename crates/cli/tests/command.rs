@@ -322,7 +322,16 @@ fn a_command_line_that_says_nothing_clear_ends_with_the_usage() {
         // what only one of the two commands does is no option of the other
         (&["check", model, "--step", "a.step"], "'--step'"),
         (&["check", model, "--fcstd", "a.FCStd"], "'--fcstd'"),
+        (&["check", model, "--glb", "a.glb"], "'--glb'"),
         (&["check", model, "--anew"], "'--anew'"),
+        (
+            &["export", model, "--glb", "a.gltf"],
+            "a GLB file ends in .glb",
+        ),
+        (
+            &["export", model, "--glb", "a.glb", "--viewer-only"],
+            "cannot be used with",
+        ),
         (&["export", model, "--ends"], "'--ends'"),
         (
             &["check", model, "--printer", "a", "--printer", "b"],
@@ -1295,6 +1304,91 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn a_missing_export_folder_leaves_the_other_files_alone() {
+    let folder = Folder::new(
+        "missing-export",
+        &[
+            ("block.fcad", BLOCK),
+            ("old.step", "old STEP"),
+            ("old.glb", "old GLB"),
+        ],
+    );
+    for (step, glb, reason) in [
+        ("missing/new.step", "old.glb", "STEP file missing/new.step"),
+        ("old.step", "missing/new.glb", "GLB file missing/new.glb"),
+    ] {
+        let (exit, text) = folder.told(&[
+            "export",
+            "block.fcad",
+            "--out",
+            "new",
+            "--step",
+            step,
+            "--glb",
+            glb,
+        ]);
+        assert_eq!(exit, 2, "{text}");
+        assert_has(&text, &[reason]);
+        assert!(!folder.0.join("new/block.3mf").exists());
+        assert_eq!(fs::read(folder.0.join("old.step")).unwrap(), b"old STEP");
+        assert_eq!(fs::read(folder.0.join("old.glb")).unwrap(), b"old GLB");
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 4);
+    }
+}
+
+#[test]
+fn a_glb_file_holds_the_finished_object_for_a_page() {
+    let folder = Folder::new("glb", &[("block.fcad", BLOCK), ("old.glb", "old")]);
+    let export = [
+        "export",
+        "block.fcad",
+        "--glb",
+        "old.glb",
+        "--step",
+        "a.step",
+    ];
+    let (exit, text) = folder.told(&export);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "wrote a.step: 1 body, 6 faces, 0 exact curves\n",
+            "wrote old.glb: 1 part, 1 shape, 12 triangles, 1 color\n",
+        ],
+    );
+    let (_, json) = folder.told(&[&export[..], &["--json"]].concat());
+    let told = r#""glb":{"file":"old.glb","parts":1,"shapes":1,"triangles":12,"colors":1}"#;
+    assert_has(&json, &[told]);
+    let (exit, measured) = folder.told(&["measure", "old.glb"]);
+    assert_eq!(exit, 0, "{measured}");
+    assert_has(&measured, &["block"]);
+
+    // one that cannot be written keeps the others from being written
+    let nowhere = [
+        "export",
+        "block.fcad",
+        "--out",
+        "new",
+        "--glb",
+        "none/a.glb",
+    ];
+    let (exit, text) = folder.told(&nowhere);
+    assert_eq!(exit, 2, "{text}");
+    assert!(!folder.0.join("new/block.3mf").exists());
+    assert_has(
+        &text,
+        &[
+            "GLB file none/a.glb",
+            "name a file in a folder that is there",
+        ],
+    );
+
+    // without it, the answer says so
+    let (_, json) = folder.told(&["export", "block.fcad", "--json"]);
+    assert_has(&json, &[r#""glb":null"#]);
+}
+
+#[test]
 fn a_step_file_tells_which_faces_nobody_can_measure() {
     let oval = BLOCK.replace(
         "box(width, depth: 5mm, height: 5mm, center: (0mm, 0mm, 2.5mm))?",
@@ -1809,4 +1903,322 @@ fn a_new_layout_tells_the_same_places_as_its_report_and_which_plate_somebody_cha
         "{meaning}"
     );
     assert_eq!(fs::read(&plate).expect("a file"), b"mine");
+}
+
+#[cfg(unix)]
+mod sidecar {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    fn refuses_alias(name: &str, alias: &str, target: &str, options: &[&str]) {
+        let folder = Folder::new(name, &[("block.fcad", BLOCK), ("old.step", "old STEP")]);
+        let export = ["export", "block.fcad", "--out", "out"];
+        assert_eq!(folder.told(&export).0, 0);
+        symlink("out", folder.0.join("link")).unwrap();
+        let path = folder.0.join(alias);
+        symlink(target, &path).unwrap();
+        let snapshot = || {
+            [
+                "out/block.3mf",
+                "out/report.json",
+                "out/.print-files.json",
+                "old.step",
+                target,
+            ]
+            .map(|name| fs::read(folder.0.join(name)).unwrap())
+        };
+        let before = snapshot();
+        let (exit, text) = folder.told(&[&export[..], &["width=30mm"], options].concat());
+        assert_eq!(exit, 2, "{text}");
+        assert_has(&text, &[alias, "the export already writes"]);
+        assert_eq!(fs::read_link(path).unwrap(), Path::new(target));
+        assert!(snapshot() == before, "an output changed");
+    }
+
+    #[test]
+    fn glb_cannot_replace_a_plate() {
+        refuses_alias(
+            "glb-plate",
+            "alias.glb",
+            "out/block.3mf",
+            &["--glb", "alias.glb"],
+        );
+    }
+
+    #[test]
+    fn step_cannot_replace_a_plate() {
+        refuses_alias(
+            "step-plate",
+            "alias.step",
+            "link/block.3mf",
+            &["--step", "alias.step"],
+        );
+    }
+
+    #[test]
+    fn glb_cannot_replace_step() {
+        refuses_alias(
+            "glb-step",
+            "alias.glb",
+            "old.step",
+            &["--step", "old.step", "--glb", "alias.glb"],
+        );
+    }
+
+    #[test]
+    fn glb_cannot_replace_an_stl() {
+        refuses_alias(
+            "glb-stl",
+            "alias.glb",
+            "link/parts/block.stl",
+            &["--glb", "alias.glb"],
+        );
+    }
+
+    #[test]
+    fn a_hard_link_to_an_assembly_is_also_an_alias() {
+        let folder = Folder::new("linked-assembly", &[("block.fcad", BLOCK)]);
+        let export = ["export", "block.fcad", "--out", "out"];
+        assert_eq!(folder.told(&export).0, 0);
+        let assembly = folder.0.join("out/assembly.3mf");
+        let step = folder.0.join("assembly.step");
+        fs::hard_link(&assembly, &step).unwrap();
+        let before = fs::read(&assembly).unwrap();
+        let (exit, text) =
+            folder.told(&[&export[..], &["width=30mm", "--step", "assembly.step"]].concat());
+        assert_eq!(exit, 2, "{text}");
+        assert_has(
+            &text,
+            &[
+                "assembly.step",
+                "the export already writes out/assembly.3mf",
+            ],
+        );
+        assert!(fs::read(assembly).unwrap() == before && fs::read(step).unwrap() == before);
+    }
+
+    #[test]
+    fn a_missing_folder_cannot_be_skipped_to_replace_a_file() {
+        let folder = Folder::new(
+            "missing-parent",
+            &[("block.fcad", BLOCK), ("old.glb", "mine")],
+        );
+        for path in ["missing/../old.glb", "block.fcad/../old.glb"] {
+            let (exit, text) =
+                folder.told(&["export", "block.fcad", "--out", "out", "--glb", path]);
+            assert_eq!(exit, 2, "{text}");
+            assert_has(&text, &["error[file]", path]);
+            assert_eq!(fs::read(folder.0.join("old.glb")).unwrap(), b"mine");
+            assert_eq!(fs::read_dir(folder.0.join("out")).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_dangling_link_cannot_take_a_new_plate_name() {
+        let folder = Folder::new("new-plate", &[("block.fcad", BLOCK)]);
+        let alias = folder.0.join("alias.glb");
+        symlink("out/block.3mf", &alias).unwrap();
+        let (exit, text) =
+            folder.told(&["export", "block.fcad", "--out", "out", "--glb", "alias.glb"]);
+        assert_eq!(exit, 2, "{text}");
+        assert_has(&text, &["error[file]", "alias.glb"]);
+        assert_eq!(fs::read_link(alias).unwrap(), Path::new("out/block.3mf"));
+        assert_eq!(fs::read_dir(folder.0.join("out")).unwrap().count(), 0);
+    }
+    /// Two blocks, or one of them
+    const PAIR: &str = r#"//! Blocks
+
+/// Along x
+input width: Length = 20mm in 4mm..=300mm
+
+/// Whether there is another one
+input pair: Bool = true
+
+fn build() -> Result<Design> {
+    let block = part("block", box(width, depth: 5mm, height: 5mm, center: (0mm, 0mm, 2.5mm))?)?
+    let other = part("other", box(width, depth: 5mm, height: 5mm, center: (0mm, 20mm, 2.5mm))?)?
+    design(parts: if pair { [block, other] } else { [block] }, requirements: [])
+}
+"#;
+
+    const PLAIN: [&str; 4] = ["export", "block.fcad", "--out", "out"];
+    const WIDER: &str = "width=30mm";
+    const BESIDE: [&str; 4] = ["--step", "a.step", "--glb", "a.glb"];
+
+    #[test]
+    fn linked_print_files_are_replaced_one_by_one() {
+        let folder = Folder::new("linked-stl", &[("block.fcad", BLOCK)]);
+        let new = ["export", "block.fcad", "--out", "new", WIDER];
+        assert_eq!(folder.told(&new).0, 0);
+        let bytes = |name: &str| fs::read(folder.0.join(name)).unwrap();
+        for beside in [&[][..], &BESIDE] {
+            assert_eq!(folder.told(&PLAIN).0, 0);
+            let part = folder.0.join("out/parts/block.stl");
+            let old = fs::read(&part).unwrap();
+            fs::remove_file(&part).unwrap();
+            fs::hard_link(folder.0.join("out/assembled/block.stl"), &part).unwrap();
+            let (exit, text) = folder.told(&[&PLAIN[..], &[WIDER], beside].concat());
+            assert_eq!(exit, 0, "{text}");
+            for name in ["parts/block.stl", "assembled/block.stl"] {
+                let wanted = bytes(&format!("new/{name}"));
+                assert!(wanted != old, "both sizes give one {name}");
+                assert!(bytes(&format!("out/{name}")) == wanted, "{name}");
+            }
+        }
+        assert!(bytes("a.glb").starts_with(b"glTF"));
+        assert!(bytes("a.step").starts_with(b"ISO-10303-21"));
+    }
+
+    /// Exports a wider block over one whose optional `name` was replaced, with and without files beside it
+    fn exports_without(case: &str, name: &str, spoil: impl Fn(&Path)) {
+        let folder = Folder::new(case, &[("block.fcad", BLOCK)]);
+        let report = folder.0.join("out/report.json");
+        assert_eq!(folder.told(&PLAIN).0, 0);
+        let first = fs::read(&report).unwrap();
+        let path = folder.0.join("out").join(name);
+        match path.is_dir() {
+            true => fs::remove_dir_all(&path).unwrap(),
+            false => fs::remove_file(&path).unwrap(),
+        }
+        spoil(&path);
+        let state = || (fs::read_link(&path).ok(), path.is_file(), path.is_dir());
+        let before = state();
+        for beside in [&[][..], &BESIDE] {
+            let (exit, text) = folder.told(&[&PLAIN[..], &[WIDER], beside].concat());
+            assert_eq!(exit, 0, "{text}");
+            assert_has(&text, &[&format!("note: {name}"), "it was not written"]);
+            assert_eq!(state(), before);
+        }
+        assert!(fs::read(report).unwrap() != first, "the report is old");
+        assert!(folder.0.join("a.glb").is_file() && folder.0.join("a.step").is_file());
+    }
+
+    #[test]
+    fn a_viewer_link_that_leads_nowhere_stops_no_export() {
+        exports_without("lost-viewer", "viewer.html", |path| {
+            symlink("nowhere", path).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_viewer_link_to_the_report_stops_no_export() {
+        exports_without("report-viewer", "viewer.html", |path| {
+            symlink("report.json", path).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_viewer_link_to_itself_stops_no_export() {
+        exports_without("loop-viewer", "viewer.html", |path| {
+            symlink("viewer.html", path).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_file_named_pictures_stops_no_export() {
+        exports_without("file-pictures", "pictures", |path| {
+            fs::write(path, "mine").unwrap();
+        });
+    }
+
+    #[test]
+    fn a_pictures_link_that_leads_nowhere_stops_no_export() {
+        exports_without("lost-pictures", "pictures", |path| {
+            symlink("nowhere", path).unwrap();
+        });
+    }
+
+    #[test]
+    fn no_file_beside_an_export_replaces_one_of_an_earlier_export() {
+        let folder = Folder::new("earlier", &[("block.fcad", PAIR)]);
+        assert_eq!(folder.told(&PLAIN).0, 0);
+        let older = "out/parts/other.stl";
+        let bytes = |name: &str| fs::read(folder.0.join(name)).unwrap();
+        let before = [bytes(older), bytes("out/report.json")];
+        for (option, alias) in [
+            ("--step", "a.step"),
+            ("--glb", "a.glb"),
+            ("--certificate", "a.json"),
+        ] {
+            symlink(older, folder.0.join(alias)).unwrap();
+            for layout in [&[][..], &["--anew"]] {
+                let own = ["pair=false", option, alias];
+                let (exit, text) = folder.told(&[&PLAIN[..], &own, layout].concat());
+                assert_eq!(exit, 2, "{text}");
+                assert_has(
+                    &text,
+                    &[alias, "an earlier export wrote out/parts/other.stl"],
+                );
+                assert!([bytes(older), bytes("out/report.json")] == before, "{text}");
+            }
+        }
+        // without such a link the file goes away as before
+        let (exit, text) = folder.told(&[&PLAIN[..], &["pair=false", "--anew"]].concat());
+        assert_eq!(exit, 0, "{text}");
+        assert!(!folder.0.join(older).exists());
+    }
+
+    #[test]
+    fn no_file_beside_an_export_replaces_what_the_design_is_made_from() {
+        let model = r#"//! A plug from a file
+
+/// The plug
+input file: File = "plug.step"
+
+fn build() -> Result<Design> {
+    design(parts: [part("plug", file.read_step()?.body("block")?.solid()?)?], requirements: [])
+}
+"#;
+        let folder = Folder::new(
+            "inputs",
+            &[
+                ("block.fcad", BLOCK),
+                ("plug.fcad", model),
+                ("sizes.json", r#"{"sizes": {}}"#),
+                (
+                    "printer.json",
+                    r#"{"format":"kit-printer","version":1,"name":"mine"}"#,
+                ),
+            ],
+        );
+        let made = ["export", "block.fcad", "--step", "plug.step"];
+        assert_eq!(folder.told(&made).0, 0);
+        let export = [
+            "export",
+            "plug.fcad",
+            "--out",
+            "out",
+            "--file",
+            "sizes.json",
+        ];
+        let inputs = ["plug.fcad", "plug.step", "sizes.json", "printer.json"];
+        let snapshot = || inputs.map(|name| fs::read(folder.0.join(name)).unwrap());
+        let before = snapshot();
+        for input in inputs {
+            for (option, alias) in [
+                ("--step", "a.step"),
+                ("--glb", "a.glb"),
+                ("--certificate", "a.json"),
+            ] {
+                let link = folder.0.join(alias);
+                symlink(input, &link).unwrap();
+                let (exit, text) = folder.told(&[&export[..], &[option, alias]].concat());
+                assert_eq!(exit, 2, "{text}");
+                assert_has(&text, &[alias, &format!("the export reads {input}")]);
+                assert!(snapshot() == before, "{input} changed");
+                assert!(!folder.0.join("out/report.json").exists());
+                fs::remove_file(link).unwrap();
+            }
+        }
+        // the inputs themselves stop no export, and neither does another file with nearly the same name
+        let step = match cfg!(target_os = "linux") {
+            true => "Plug.step",
+            false => "other.step",
+        };
+        let beside = ["--glb", "a.glb", "--step", step];
+        let (exit, text) = folder.told(&[&export[..], &beside].concat());
+        assert_eq!(exit, 0, "{text}");
+        assert!(snapshot() == before && folder.0.join(step).is_file());
+    }
 }

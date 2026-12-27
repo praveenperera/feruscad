@@ -2,12 +2,14 @@
 
 mod chunks;
 mod json;
+mod normals;
 mod rows;
 mod scene;
+mod write;
 
 use std::collections::HashMap;
 
-use feruscad_kernel::{Affine, Color, ORIGIN, ShapeErrorKind::OutOfReach, v3};
+use feruscad_kernel::{Affine, Color, ORIGIN, ShapeErrorKind::OutOfReach, V3, v3};
 
 use crate::colored::{ColoredMesh, ColoredTriangles};
 use crate::error::{FilePlace, GlbList, ImportError, ImportErrorKind};
@@ -16,6 +18,8 @@ use crate::text::check_length;
 use crate::unit::{FileUnit, check_place};
 
 use scene::{Form, Group, Mesh, Scene, Way};
+
+pub use write::{GlbFile, GlbWriteError, write_glb};
 
 /// Most groups of triangles over all placed meshes
 const MOST_GROUPS: usize = 100_000;
@@ -54,14 +58,6 @@ pub fn read_glb(data: &[u8], unit: FileUnit) -> Result<Glb, ImportError> {
     check_length(data)?;
     let file = chunks::split(data)?;
     let scene = scene::read(&file)?;
-    let k = unit.millimeters();
-    // y is up in the file, and what faces the viewer looks along z
-    let upright = Affine {
-        x: v3(k, 0.0, 0.0),
-        y: v3(0.0, 0.0, k),
-        z: v3(0.0, -k, 0.0),
-        origin: ORIGIN,
-    };
     let mut out = Glb {
         parts: Vec::new(),
         skipped: 0,
@@ -71,7 +67,7 @@ pub fn read_glb(data: &[u8], unit: FileUnit) -> Result<Glb, ImportError> {
         triangles: MOST_TRIANGLES,
     };
     let mut waiting = Waiting::new(scene.nodes.len());
-    waiting.add(&scene.roots, upright, false)?;
+    waiting.add(&scene.roots, from_file(unit), false)?;
     while let Some(next) = waiting.places.pop() {
         let node = &scene.nodes[next.node];
         let at = node.place.then(next.around);
@@ -111,6 +107,17 @@ pub fn read_glb(data: &[u8], unit: FileUnit) -> Result<Glb, ImportError> {
         return Err(ImportErrorKind::Empty.into());
     }
     Ok(out)
+}
+
+/// From y up in the file to z up in millimeters
+fn from_file(unit: FileUnit) -> Affine {
+    let k = unit.millimeters();
+    Affine {
+        x: v3(k, 0.0, 0.0),
+        y: v3(0.0, 0.0, k),
+        z: v3(0.0, -k, 0.0),
+        origin: ORIGIN,
+    }
 }
 
 /// A node that still has to be placed, and what the ones around it say
@@ -258,11 +265,17 @@ fn place_group(
         if !out.push(turned, group.color) {
             continue;
         }
-        let (u, v) = (b - a, c - a);
-        let twice = u.cross(v).len();
+        let (twice, covers) = triangle_cover([a, b, c]);
         // a flat needle stays, as its neighbors need it to meet
-        placed.covers |= twice > 1e-9 * (u.dot(u) + v.dot(v));
+        placed.covers |= covers;
         placed.twice_the_area += twice;
     }
     Ok(placed)
+}
+
+/// Twice a triangle's area, and whether it is wider than a needle
+fn triangle_cover([a, b, c]: [V3; 3]) -> (f64, bool) {
+    let (u, v) = (b - a, c - a);
+    let twice = u.cross(v).len();
+    (twice, twice > 1e-9 * (u.dot(u) + v.dot(v)))
 }

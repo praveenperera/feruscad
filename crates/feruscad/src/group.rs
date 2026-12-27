@@ -43,7 +43,7 @@ pub struct RigidGroup {
 }
 
 #[derive(Clone, Debug)]
-enum Member {
+pub(crate) enum Member {
     /// With its place in the group, which is proven to keep its shape
     Part(Part, Placement),
     Group(RigidGroup),
@@ -132,6 +132,11 @@ impl RigidGroup {
     /// Its name
     pub fn name(&self) -> &Name {
         &self.name
+    }
+
+    /// What was put into it, in that order
+    pub(crate) fn members(&self) -> &[Member] {
+        &self.members
     }
 
     /// Where it is

@@ -3,6 +3,7 @@
 mod files {
     mod dxf;
     mod glb;
+    mod glb_write;
     mod obj;
     mod picture;
     mod step_exact;

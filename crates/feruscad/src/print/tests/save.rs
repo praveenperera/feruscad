@@ -315,6 +315,8 @@ fn a_second_export_is_told_to_wait_and_the_lock_goes_away_with_the_first() {
     );
     assert!(!out.join("base.stl").exists());
     assert_eq!(lock.save(&files, KEEP).unwrap().written, ["base.stl"]);
+    assert_eq!(save(out, &files, KEEP).unwrap_err().code, FaultCode::Busy);
+    drop(lock);
     assert_eq!(save(out, &files, KEEP).unwrap().unchanged, ["base.stl"]);
     // one that failed keeps no lock either
     let double = save(out, &[files[0].clone(), files[0].clone()], KEEP);

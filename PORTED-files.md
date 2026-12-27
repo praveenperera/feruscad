@@ -64,6 +64,11 @@ That is `RoundFaces::Facets`, which writes every curved surface as flat facets, 
   this for lists of parts only
 - **Where a body touches itself along an edge**, the face across is the one that the solid knows. Blood takes the last of the two
 
+### Writing GLB files
+
+New here: `write_glb` writes the parts of a `StepGroup` as binary glTF 2.0, which Blood only reads. `verified.glb()` and
+`feruscad export --glb` use it.
+
 ### Exact round faces in a STEP file
 
 New here: `RoundFaces::Exact`, which `StepAssembly` and `write_step` use, writes cylinders, cones, balls and rings as one exact face

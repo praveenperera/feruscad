@@ -44,7 +44,7 @@ a `split` part cannot be a reference.
 | `overlap`: a printed part in the same place as the motor stops the export | Every check about printing, such as `overhang`, `body-width`, `contact`, `foot`, `mid-air` and `bed` |
 | Fits: `clearance`, `press`, `rests_on` and `seats` | Plates, and the room on them |
 | Motions and play, in the library | `NAME.3mf`, `plate-1.3mf`, `parts/` and `part-order.json` |
-| `assembly.3mf`, `assembled/motor.stl` and the STEP file | `pictures/parts/`, and the twelve parts that `pictures/overview.png` has room for |
+| `assembly.3mf`, `assembled/motor.stl`, the STEP file and the GLB file | `pictures/parts/`, and the twelve parts that `pictures/overview.png` has room for |
 | `pictures/assembled.png` and `viewer.html` | |
 
 - Its file still has to be sound, so an open edge or triangles that cross are found in it too

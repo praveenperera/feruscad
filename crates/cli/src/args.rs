@@ -438,13 +438,17 @@ pub struct ExportArgs {
     /// part, so that a person can change their sizes there. It replaces a file that is there
     #[arg(long, value_name = "FILE", value_parser = fcstd_file)]
     pub fcstd: Option<PathBuf>,
+    /// Also write the finished object into this GLB file, for a web page, a phone or a renderer: every part where it goes, with its
+    /// name and color. It replaces a file that is there
+    #[arg(long, value_name = "FILE", value_parser = glb_file)]
+    pub glb: Option<PathBuf>,
     /// Also write a certificate into this JSON file: proofs for the gaps, the contacts and that no parts overlap, which
     /// `feruscad-check certificate` proves again from the files of an export. It replaces a file that is there
     #[arg(long, value_name = "FILE", value_parser = json_file)]
     pub certificate: Option<PathBuf>,
     /// Write only `viewer.html` and `report.json`, for a quick look while a design still changes. There are no files for a slicer and
     /// no pictures, and places in the files of an earlier export do not count
-    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "certificate"])]
+    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "glb", "certificate"])]
     pub viewer_only: bool,
 }
 
@@ -697,6 +701,19 @@ fn fcstd_file(text: &str) -> Result<PathBuf, String> {
         Ok(path)
     } else {
         Err("a FreeCAD document ends in .FCStd".into())
+    }
+}
+
+/// A file for a GLB export, with the same care
+fn glb_file(text: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(text);
+    if path
+        .extension()
+        .is_some_and(|own| own.eq_ignore_ascii_case("glb"))
+    {
+        Ok(path)
+    } else {
+        Err("a GLB file ends in .glb".into())
     }
 }
 

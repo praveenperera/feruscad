@@ -198,7 +198,11 @@ impl StepAssembly {
             .map_err(|e| refused_by_cad(&format!("STEP file {}", self.name), e))
     }
 
-    fn group(&self) -> StepGroup<'_> {
+    pub(super) fn name(&self) -> String {
+        self.name.to_string()
+    }
+
+    pub(super) fn group(&self) -> StepGroup<'_> {
         let children = self.children.iter().map(|child| match child {
             Child::Part {
                 name,

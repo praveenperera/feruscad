@@ -5,9 +5,9 @@ use std::path::Path;
 
 use feruscad::{
     Answer, Axis, Basis, Body, Brim, Color, Design, Direction, Exceptions, FaultCode, Filament,
-    Fit, Follow, Limits, Motion, Move, Part, PartFit, PartPlay, PartRole, Plane, Point2, Point3,
-    Printer, Project, Reach, Relief, Report, Requirement, Seam, Solid, StepFile, Subject, Supports,
-    Verdict, Verified, degrees, mm,
+    Fit, Follow, Limits, MeshFile, Motion, Move, Part, PartFit, PartPlay, PartRole, Plane, Point2,
+    Point3, Printer, Project, Reach, Relief, Report, Requirement, Seam, Solid, StepFile, Subject,
+    Supports, Verdict, Verified, degrees, mm,
 };
 use feruscad_check::{check_parts, read_file, read_project};
 use serde_json::{Value, json};
@@ -740,6 +740,11 @@ fn hardware_is_in_the_files_of_the_finished_object_and_in_none_to_print() {
     let own = colors.iter().filter(|(name, _)| name.contains("motor"));
     assert!(own.clone().count() > 0, "{colors:?}");
     assert!(own.clone().all(|(_, color)| *color == Some(gold)));
+
+    // and so does a page
+    let glb = MeshFile::glb(made.glb().unwrap().bytes()).unwrap();
+    let motor = glb.parts().iter().find(|p| p.name() == "motor").unwrap();
+    assert_eq!(motor.color(), Some(gold));
 }
 
 #[test]

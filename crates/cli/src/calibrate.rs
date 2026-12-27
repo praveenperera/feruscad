@@ -23,6 +23,7 @@ pub fn calibrate(args: &CalibrateArgs) -> Answer {
         layout: LayoutArgs::anew(args.anew),
         step: StepArgs::default(),
         fcstd: None,
+        glb: None,
         certificate: None,
         viewer_only: false,
     };

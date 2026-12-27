@@ -9,8 +9,8 @@ use std::str::FromStr;
 use feruscad::{
     Area, Body, Bounds3, Brim, Color, Density, Design, Direction, Dovetails, Exceptions, Export,
     FaceName, Fault, FaultCode, Filament, FilesIn, Fit, Input, InputFile, InputValue, Joint,
-    Length, Loop, Mass, Move, Part, Plane, Point2, Point3, Printer, Project, Relief, Requirement,
-    Seam, Solid, StepFile, Supports, Verified, degrees, mm, write_obj, write_stl_text,
+    Length, Loop, Mass, MeshFile, Move, Part, Plane, Point2, Point3, Printer, Project, Relief,
+    Requirement, Seam, Solid, StepFile, Supports, Verified, degrees, mm, write_obj, write_stl_text,
 };
 use feruscad_check::{
     Bounds, Limits, NamedMesh, Point, Sound, Verdict, check_parts, overlapping, read_file,
@@ -741,6 +741,7 @@ fn a_design_without_one_of_its_parts_gives_no_files() {
     let refusals = [
         made.export(base.path()).unwrap_err(),
         made.step_assembly().unwrap_err(),
+        made.glb().unwrap_err(),
     ];
     for refused in refusals {
         assert_eq!(refused.code, FaultCode::NotVerified);
@@ -866,6 +867,75 @@ fn a_cad_program_gets_every_part_in_its_place_and_copies_once() {
         .sum();
     // the joint has a gap
     assert!(halves < 32_000.0 && halves > 31_000.0, "{halves}");
+}
+
+#[test]
+fn a_page_gets_every_part_in_its_place_with_its_colors() {
+    let ink = |slot, name, color| Filament::new(slot, name, color).unwrap();
+    let (white, red) = (Color::rgb(255, 255, 255), Color::rgb(200, 0, 0));
+    let (paper, paint) = (ink(1, "white", white), ink(3, "red", red));
+    let shift = |x: f64, y: f64, z: f64| Move::shift((mm(x), mm(y), mm(z)));
+    let turned = Move::turn(degrees(30.0), Direction::Z).then(shift(20.0, 0.0, -30.0));
+    let post = Solid::cylinder(mm(5.0), mm(30.0), (mm(0.0), mm(0.0), mm(0.0))).unwrap();
+    let post = post
+        .cut(&block([4.0, 10.0, 6.0], [2.0, -5.0, 24.0]))
+        .unwrap();
+    let places = [shift(-20.0, 0.0, -30.0), turned];
+    let legs = ["left-leg", "right-leg"]
+        .iter()
+        .zip(places)
+        .map(|(name, to)| {
+            // what lies down to print still stands in the file
+            let part = Part::new(name, &post).unwrap().with_filament(&paint);
+            let part = part
+                .unwrap()
+                .with_print(Move::turn(degrees(90.0), Direction::Y));
+            part.unwrap().with_place(to).unwrap()
+        });
+    let bar = block([30.0, 4.0, 1.0], [-15.0, 8.0, 3.0]);
+    let plate = block([50.0, 20.0, 4.0], [-25.0, 0.0, 0.0])
+        .cut(&bar)
+        .unwrap();
+    let bodies = vec![
+        Body::new("plate", &plate, &paper).unwrap(),
+        Body::new("bar", &bar, &paint).unwrap(),
+    ];
+    let sign = Part::of_bodies("sign", bodies).unwrap();
+    let above = shift(0.0, 100.0, 7.0);
+    let mut parts = vec![sign.with_place(above).unwrap()];
+    parts.extend(legs);
+    let made = verified(design(parts).with_name("stand").unwrap());
+
+    let glb = made.glb().unwrap();
+    // the leg is there once, for both of its places
+    let counts = (glb.part_count(), glb.mesh_count(), glb.color_count());
+    assert_eq!(counts, (4, 3, 2));
+    let back = MeshFile::glb(glb.bytes()).unwrap();
+    let wanted = [
+        ("plate", white, &plate, above),
+        ("bar", red, &bar, above),
+        ("left-leg", red, &post, places[0]),
+        ("right-leg", red, &post, places[1]),
+    ];
+    assert_eq!(back.parts().len(), wanted.len());
+    let mut triangles = 0;
+    for (found, (name, color, solid, place)) in back.parts().iter().zip(wanted) {
+        assert_eq!((found.name(), found.color()), (name, Some(color)));
+        let solid = solid.moved(place).unwrap();
+        let read = found.solid().unwrap();
+        let share = read.volume().in_mm3() / solid.volume().in_mm3();
+        assert!((share - 1.0).abs() < 1e-5, "{name}: {share}");
+        for (p, q) in [
+            (read.bounds().low(), solid.bounds().low()),
+            (read.bounds().high(), solid.bounds().high()),
+        ] {
+            let off = p - q;
+            let most = [off.x, off.y, off.z].map(|x| x.in_mm().abs());
+            assert!(most.iter().all(|&x| x < 2e-5), "{name}: {most:?}");
+        }
+        triangles += solid.triangle_count();
+    }
+    assert_eq!(glb.triangle_count(), triangles);
 }
 
 #[test]

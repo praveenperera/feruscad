@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use feruscad::{
     Budget, Design, Exceptions, Export, Fault, FaultCode, FilesIn, LayoutPolicy, Look, LookError,
-    Looked, Name, ReadyExport, Refused, Report, StepSchema, Verified, WrittenFcstd, WrittenStep,
+    Looked, Name, ReadyExport, Refused, Report, StepSchema, Verified, WrittenFcstd, WrittenGlb,
+    WrittenStep,
 };
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::nearest::nearest;
@@ -26,7 +27,7 @@ use crate::calibrate::PLATE;
 use crate::certificate::Certified;
 use crate::crash::will_write;
 use crate::ends::{self, EndBuild, Ends, MOST_BUILDS, Moved, try_ends};
-use crate::file::{put, read};
+use crate::file::{Destination, Destinations, Staged, Taken, read};
 use crate::model_tests::ModelTests;
 use crate::motion::Certifications;
 use crate::printer::{Chosen, For};
@@ -291,19 +292,23 @@ pub struct Files {
     pub step: Option<StepWritten>,
     /// For FreeCAD, if the caller wants one
     pub fcstd: Option<FcstdWritten>,
+    /// For a page or a renderer, if the caller wants one
+    pub glb: Option<GlbWritten>,
 }
 
-/// A FreeCAD document with what is in it
-pub struct FcstdWritten {
+/// An extra file with its name for the caller and its distinct destination on disk
+pub struct Sidecar<T> {
     pub path: PathBuf,
-    pub contents: WrittenFcstd,
+    pub contents: T,
+    target: Destination,
 }
 
 /// A STEP file with what is in it
-pub struct StepWritten {
-    pub path: PathBuf,
-    pub contents: WrittenStep,
-}
+pub type StepWritten = Sidecar<WrittenStep>;
+/// A FreeCAD document with what is in it
+pub type FcstdWritten = Sidecar<WrittenFcstd>;
+/// A GLB file with what is in it
+pub type GlbWritten = Sidecar<WrittenGlb>;
 
 /// Which files a caller wants in a folder
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,6 +333,8 @@ pub struct Wanted<'a> {
     pub step: Option<StepWanted<'a>>,
     /// The FreeCAD document to write
     pub fcstd: Option<&'a Path>,
+    /// The GLB file to write
+    pub glb: Option<&'a Path>,
 }
 
 /// All files of an export, which their folder takes. Nothing is written yet
@@ -336,15 +343,40 @@ pub struct ReadyFiles {
     folder: PathBuf,
     step: Option<StepWritten>,
     fcstd: Option<FcstdWritten>,
+    glb: Option<GlbWritten>,
+    /// What a further file of the caller may not replace
+    taken: Destinations,
     /// How long it took to make them
     time: Duration,
 }
 
 impl ReadyFiles {
-    fn of(verified: &Verified, folder: &Path, wanted: &Wanted<'_>) -> Result<Self, Fault> {
+    /// Makes the files of a design that comes from these `inputs`
+    fn of(
+        verified: &Verified,
+        folder: &Path,
+        wanted: &Wanted<'_>,
+        inputs: &[PathBuf],
+    ) -> Result<Self, Fault> {
+        let export = match wanted.scope {
+            Scope::Export(policy) => verified.ready_export_with(folder, policy),
+            Scope::Viewer => verified.ready_preview(folder),
+        }?;
+        let mut taken = Destinations::default();
+        taken.protect(Taken::Written, export.planned_paths());
+        taken.protect(Taken::Earlier, export.earlier_paths());
+        taken.protect(Taken::Read, inputs.iter().cloned());
+        let mut reserve = |kind: &str, path: &Path| {
+            taken.reserve(path).map_err(|error| {
+                let what = format!("{kind} {}", path.display());
+                Fault::new(FaultCode::File, what, error.to_string())
+                    .hint("choose a separate file in an existing folder")
+            })
+        };
         let step = match wanted.step {
             Some(StepWanted { path, schema }) => Some(StepWritten {
                 path: path.into(),
+                target: reserve("STEP file", path)?,
                 contents: verified.step_assembly()?.write_as(schema)?,
             }),
             None => None,
@@ -352,60 +384,87 @@ impl ReadyFiles {
         let fcstd = match wanted.fcstd {
             Some(path) => Some(FcstdWritten {
                 path: path.into(),
+                target: reserve("FreeCAD document", path)?,
                 contents: verified.fcstd()?,
             }),
             None => None,
         };
-        let export = match wanted.scope {
-            Scope::Export(policy) => verified.ready_export_with(folder, policy),
-            Scope::Viewer => verified.ready_preview(folder),
-        }?;
+        let glb = match wanted.glb {
+            Some(path) => Some(GlbWritten {
+                path: path.into(),
+                target: reserve("GLB file", path)?,
+                contents: verified.glb()?,
+            }),
+            None => None,
+        };
         Ok(Self {
             export,
             folder: folder.into(),
             step,
             fcstd,
+            glb,
+            taken,
             time: Duration::ZERO,
         })
     }
 
-    fn planned_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.export
-            .planned_paths()
-            .chain(self.step.iter().map(|step| step.path.clone()))
-            .chain(self.fcstd.iter().map(|fcstd| fcstd.path.clone()))
+    fn write(self) -> Result<Files, Fault> {
+        self.write_with(Staged::commit)
     }
 
-    fn write(self) -> Result<Files, Fault> {
+    fn write_with(self, mut commit: impl FnMut(Staged) -> io::Result<()>) -> Result<Files, Fault> {
         let Self {
             export,
             folder,
             step,
             fcstd,
+            glb,
             ..
         } = self;
         for file in export.files() {
             will_write(&folder.join(file.path()), file.bytes());
         }
-        let put_named = |kind: &str, path: &Path, bytes: &[u8]| {
-            put(path, bytes).map_err(|error| {
-                let what = format!("{kind} {}", path.display());
-                Fault::new(FaultCode::File, what, error.to_string())
+        let mut staged = Vec::new();
+        let mut beside = |kind: &str, path: &Path, target: &Destination, contents: &[u8]| {
+            let what = format!("{kind} {}", path.display());
+            let failed = move |error: io::Error| {
+                Fault::new(FaultCode::File, what.clone(), error.to_string())
                     .hint("name a file in a folder that is there")
-            })
+            };
+            let file = target.stage(path, contents).map_err(&failed)?;
+            staged.push((file, failed));
+            Ok::<_, Fault>(())
         };
-        // before the others, so that a refusal of one leaves none of them behind
         if let Some(step) = &step {
-            put_named("STEP file", &step.path, step.contents.text().as_bytes())?;
+            beside(
+                "STEP file",
+                &step.path,
+                &step.target,
+                step.contents.text().as_bytes(),
+            )?;
         }
         if let Some(fcstd) = &fcstd {
-            put_named("FreeCAD document", &fcstd.path, fcstd.contents.bytes())?;
+            beside(
+                "FreeCAD document",
+                &fcstd.path,
+                &fcstd.target,
+                fcstd.contents.bytes(),
+            )?;
         }
-        let export = export.write()?;
+        if let Some(glb) = &glb {
+            beside("GLB file", &glb.path, &glb.target, glb.contents.bytes())?;
+        }
+        let export = export.write_with(move || {
+            for (file, failed) in staged {
+                commit(file).map_err(failed)?;
+            }
+            Ok(())
+        })?;
         Ok(Files {
             export,
             step,
             fcstd,
+            glb,
         })
     }
 }
@@ -426,6 +485,8 @@ pub fn read_model(path: &Path, json: bool) -> Result<Source, Answer> {
 /// A model with all that its builds need
 pub struct Session {
     source: Source,
+    /// The file with the model, unless it is in the program
+    file: Option<PathBuf>,
     /// What the design and its file with all plates are called
     name: String,
     /// Where the model lies
@@ -483,10 +544,10 @@ impl Session {
 
     fn of(source: Source, wanted: &For<'_>, args: &ModelArgs) -> Result<Self, Answer> {
         let printer = Chosen::new(args.printer.as_deref(), args.bed_margin, wanted, args.json)?;
-        let folder = match wanted {
-            For::Model(folder) => folder.to_path_buf(),
+        let (file, folder) = match wanted {
+            For::Model(folder) => (Some(args.file.clone()), folder.to_path_buf()),
             // it reads no file
-            For::Plate => PathBuf::new(),
+            For::Plate => (None, PathBuf::new()),
         };
         let values = match &args.values {
             Some(path) => Some(Values::read(path, args.json)?),
@@ -498,6 +559,7 @@ impl Session {
         let runs = Self::sizes_of(args, values.as_ref(), out)?;
         Ok(Self {
             source,
+            file,
             name: design_name(&stem.to_string_lossy()),
             folder,
             printer,
@@ -527,6 +589,17 @@ impl Session {
     /// The text of the model
     pub fn text(&self) -> &str {
         self.source.text()
+    }
+
+    /// The files that the builds so far come from: the model, its printer, its sizes and all that it has read
+    pub fn inputs(&self) -> Vec<PathBuf> {
+        let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let file = self.file.as_deref().into_iter();
+        file.chain(self.printer.file())
+            .chain(self.values.iter().map(|own| own.path.as_path()))
+            .chain(seen.keys().map(PathBuf::as_path))
+            .map(Path::to_path_buf)
+            .collect()
     }
 
     /// The files that are not as they were when this began: the model, its printer, its sizes and all that it has read
@@ -1122,6 +1195,9 @@ pub fn export_of(
     if args.fcstd.is_some() {
         session.only_one("--fcstd", json)?;
     }
+    if args.glb.is_some() {
+        session.only_one("--glb", json)?;
+    }
     if args.certificate.is_some() {
         session.only_one("--certificate", json)?;
     }
@@ -1136,6 +1212,7 @@ pub fn export_of(
         },
         step,
         fcstd: args.fcstd.as_deref(),
+        glb: args.glb.as_deref(),
     };
     let (all, end) = session.export_with_certificate(&wanted, args.certificate.as_deref());
     Ok(session.answer(session.results(all), Command::Export, json, end))
@@ -1158,18 +1235,17 @@ impl Session {
             .iter()
             .map(|run| (run, self.main_build(run)))
             .collect();
-        let plan = make_all(&runs, wanted);
+        let mut plan = make_all(&runs, wanted, &self.inputs());
         let certificates: Vec<Certified> = runs
             .iter()
             .map(|(_, build)| match wanted_proofs {
                 Some(_) if !build.is_good() => Certified::None("the design does not hold"),
                 None => Certified::NotAsked,
-                Some(path) => match &plan {
-                    Ok(files) => Certified::beside(
-                        path,
-                        files.iter().flat_map(ReadyFiles::planned_paths),
-                        || self.certificate(build, Some(path)),
-                    ),
+                Some(path) => match &mut plan {
+                    Ok(files) => {
+                        let taken = files.iter_mut().map(|own| &mut own.taken);
+                        Certified::beside(path, taken, || self.certificate(build, Some(path)))
+                    }
                     Err(_) => Certified::None("its files are not written"),
                 },
             })
@@ -1224,10 +1300,11 @@ impl Session {
 }
 
 /// The files of each build, or none while one of them does not hold. A folder that refuses its files is told with the place of its
-/// build
+/// build. No file that the caller asks for beside them may replace one of the `inputs`
 pub fn make_all(
     runs: &[(&Run, Build)],
     wanted: &Wanted<'_>,
+    inputs: &[PathBuf],
 ) -> Result<Vec<ReadyFiles>, Box<(usize, Written)>> {
     let mut out = Vec::new();
     if !runs.iter().all(|(_, build)| build.is_good()) {
@@ -1238,7 +1315,7 @@ pub fn make_all(
             continue;
         };
         let start = Instant::now();
-        match ReadyFiles::of(verified, &run.out, wanted) {
+        match ReadyFiles::of(verified, &run.out, wanted, inputs) {
             Ok(files) => out.push(ReadyFiles {
                 time: start.elapsed(),
                 ..files
@@ -1279,4 +1356,70 @@ pub fn write_all(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use feruscad::{Part, Printer, Solid, mm};
+
+    use super::*;
+
+    #[test]
+    fn sidecar_commits_keep_the_folder_locked() {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("out");
+        let step = root.path().join("block.step");
+        let glb = root.path().join("block.glb");
+        let solid =
+            Solid::block(mm(10.0), mm(10.0), mm(10.0), (mm(0.0), mm(0.0), mm(5.0))).unwrap();
+        let part = Part::new("block", &solid).unwrap();
+        let verified = Design::new(&Printer::unmeasured(), vec![part], vec![], vec![])
+            .unwrap()
+            .verify(&Exceptions::none())
+            .unwrap();
+        let wanted = Wanted {
+            scope: Scope::Export(LayoutPolicy::Preserve),
+            step: Some(StepWanted {
+                path: &step,
+                schema: StepSchema::default(),
+            }),
+            fcstd: None,
+            glb: Some(&glb),
+        };
+        let prepare = || ReadyFiles::of(&verified, &out, &wanted, &[]).unwrap();
+        // a file that arrives after planning makes the plate writer refuse both staged files
+        let ready = prepare();
+        let parts = out.join("parts.json");
+        fs::write(&parts, "mine").unwrap();
+        let failed = ready.write_with(|_| panic!("committed after a plate failure"));
+        assert!(matches!(failed, Err(e) if e.code == FaultCode::NotOurs));
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(&parts).unwrap(), "mine");
+        fs::remove_file(parts).unwrap();
+
+        let failed = prepare().write_with(|_| {
+            assert!(matches!(verified.ready_export(&out), Err(e) if e.code == FaultCode::Busy));
+            Err(io::Error::other("failed rename"))
+        });
+        assert!(
+            matches!(failed, Err(e) if e.code == FaultCode::File && e.reason == "failed rename")
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+
+        let mut commits = 0;
+        prepare()
+            .write_with(|file| {
+                assert!(out.join("report.json").is_file());
+                assert!(matches!(verified.ready_export(&out), Err(e) if e.code == FaultCode::Busy));
+                commits += 1;
+                file.commit()
+            })
+            .unwrap();
+        assert_eq!(commits, 2);
+        assert!(fs::read(step).unwrap().starts_with(b"ISO-10303-21"));
+        assert!(fs::read(glb).unwrap().starts_with(b"glTF"));
+        assert!(verified.ready_export(&out).is_ok());
+    }
 }

@@ -155,6 +155,14 @@ impl Chosen {
         })
     }
 
+    /// The file with its profile, if there is one
+    pub fn file(&self) -> Option<&Path> {
+        match &self.from {
+            Origin::Caller(path) | Origin::Beside(path) => Some(path),
+            Origin::Defaults | Origin::ToMeasure => None,
+        }
+    }
+
     /// The selected profile and the sources of its settings
     pub fn text(&self) -> String {
         let name = self

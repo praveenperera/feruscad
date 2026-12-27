@@ -1,6 +1,7 @@
 //! What the text of a GLB file describes
 
 mod node;
+pub(super) use node::transform;
 #[cfg(kani)]
 mod proofs;
 
@@ -485,7 +486,7 @@ impl Material {
 }
 
 /// A part of a color as screens take it. The file counts light, while screens follow the eye
-fn on_screen(light: f64) -> u8 {
+pub(super) fn on_screen(light: f64) -> u8 {
     let x = light.clamp(0.0, 1.0);
     let seen = if x <= 0.003_130_8 {
         12.92 * x

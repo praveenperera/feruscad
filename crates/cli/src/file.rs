@@ -1,5 +1,7 @@
 //! Reading and replacing the files of a caller
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
@@ -26,24 +28,34 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 
 /// Puts a text or other bytes in the place of a file, so that at every moment the old one or the new one is there whole
 pub fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
-    // a link stays a link, and what it leads to is replaced
-    let target = fs::canonicalize(path)?;
-    // a rename asks only for the folder, so a file that is closed to writing has to be asked itself
-    OpenOptions::new().write(true).open(&target)?;
-    let beside = Beside::new(&target)?;
-    beside.fill(contents, &target)?;
-    will_write(path, contents);
-    beside.take_place_of(&target)
+    Destination::Existing(fs::canonicalize(path)?)
+        .stage(path, contents)?
+        .commit()
+}
+
+/// Writes a file, in the place of one that is there or as a new one
+pub fn put(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if path.try_exists()? {
+        return replace(path, contents);
+    }
+    Destination::New(path.into())
+        .stage(path, contents)?
+        .commit()
 }
 
 /// Resolves the existing part of a path before an export creates its files
-pub fn destination(path: &Path) -> io::Result<PathBuf> {
+fn destination(path: &Path) -> io::Result<PathBuf> {
     let path = std::path::absolute(path)?;
     let mut resolved = PathBuf::new();
     for component in path.components() {
         match component {
             Component::ParentDir => {
-                resolved.pop();
+                // skipping a missing folder or a file before .. could replace an unrelated file;
+                // macOS realpath collapses file/.. without checking for a directory
+                if !fs::metadata(&resolved)?.is_dir() {
+                    return Err(io::Error::from(io::ErrorKind::NotADirectory));
+                }
+                resolved = resolved.join(component).canonicalize()?;
                 continue;
             }
             Component::Normal(_) => resolved.push(component),
@@ -61,15 +73,165 @@ pub fn destination(path: &Path) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 
-/// Writes a file, in the place of one that is there or as a new one
-pub fn put(path: &Path, contents: &[u8]) -> io::Result<()> {
-    if path.try_exists()? {
-        return replace(path, contents);
+/// Why a file may not be replaced by one that a caller asks for beside an export
+#[derive(Clone, Copy, Debug)]
+pub enum Taken {
+    /// The export writes it
+    Written,
+    /// An earlier export wrote it into the folder, and this design no longer has it
+    Earlier,
+    /// The design is made from it
+    Read,
+}
+
+#[derive(Clone)]
+struct Claim {
+    why: Taken,
+    /// The name that the caller knows
+    path: PathBuf,
+}
+
+impl Claim {
+    fn collision(&self) -> io::Error {
+        let why = match self.why {
+            Taken::Written => "the export already writes",
+            Taken::Earlier => "an earlier export wrote",
+            Taken::Read => "the export reads",
+        };
+        let reason = format!("{why} {}", self.path.display());
+        io::Error::new(io::ErrorKind::AlreadyExists, reason)
     }
-    let beside = Beside::new(path)?;
-    beside.write(contents)?;
-    will_write(path, contents);
-    beside.take_place_of(path)
+}
+
+/// The name of a file, which is the same for all paths that lead to it
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Name {
+    /// The system gives one name to a file that is there
+    Existing(PathBuf),
+    /// In small letters, as nobody knows yet whether the disk tells large ones apart
+    New(OsString),
+}
+
+/// Where a path leads, and what tells whether another one leads there too
+struct Spot {
+    target: Destination,
+    name: Name,
+    /// Hard links have different names and the same file
+    #[cfg(unix)]
+    link: Option<(u64, u64)>,
+}
+
+impl Spot {
+    fn of(path: &Path) -> io::Result<Self> {
+        let target = destination(path)?;
+        let metadata = match fs::metadata(&target) {
+            Ok(metadata) => Some(metadata),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        #[cfg(unix)]
+        let link = {
+            use std::os::unix::fs::MetadataExt as _;
+            let file = metadata.as_ref().filter(|own| own.is_file());
+            file.map(|own| (own.dev(), own.ino()))
+        };
+        let (name, target) = match metadata {
+            Some(_) => (
+                Name::Existing(target.clone()),
+                Destination::Existing(target),
+            ),
+            None => (
+                Name::New(target.as_os_str().to_ascii_lowercase()),
+                Destination::New(target),
+            ),
+        };
+        Ok(Self {
+            target,
+            name,
+            #[cfg(unix)]
+            link,
+        })
+    }
+}
+
+/// The files that nothing beside an export may replace
+#[derive(Default)]
+pub struct Destinations {
+    paths: HashMap<Name, Claim>,
+    #[cfg(unix)]
+    links: HashMap<(u64, u64), Claim>,
+}
+
+impl Destinations {
+    /// Keeps files from being replaced by one that is reserved later
+    ///
+    /// They are not compared with each other, as the export replaces each of its files by itself, also
+    /// where two are hard links to one. A path that leads nowhere is left out, since nothing can be
+    /// reserved there either, and whoever writes it decides whether the export goes on without it
+    pub fn protect(&mut self, why: Taken, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            if let Ok(spot) = Spot::of(&path) {
+                self.claim(&spot, Claim { why, path });
+            }
+        }
+    }
+
+    /// Resolves links before staging so that the rename uses the same destination as the check
+    pub fn reserve(&mut self, path: &Path) -> io::Result<Destination> {
+        let spot = Spot::of(path)?;
+        if let Some(other) = self.claimed(&spot) {
+            return Err(other.collision());
+        }
+        let claim = Claim {
+            why: Taken::Written,
+            path: path.into(),
+        };
+        self.claim(&spot, claim);
+        Ok(spot.target)
+    }
+
+    fn claimed(&self, spot: &Spot) -> Option<&Claim> {
+        let named = self.paths.get(&spot.name);
+        #[cfg(unix)]
+        let named = named.or_else(|| self.links.get(&spot.link?));
+        named
+    }
+
+    /// The first claim to a file stays, so a refusal names what the export does with it
+    fn claim(&mut self, spot: &Spot, claim: Claim) {
+        #[cfg(unix)]
+        if let Some(link) = spot.link {
+            self.links.entry(link).or_insert_with(|| claim.clone());
+        }
+        self.paths.entry(spot.name.clone()).or_insert(claim);
+    }
+}
+
+/// A file at its resolved location
+pub enum Destination {
+    Existing(PathBuf),
+    New(PathBuf),
+}
+
+impl Destination {
+    /// Prepares the whole file beside its destination without replacing it
+    pub fn stage(&self, path: &Path, contents: &[u8]) -> io::Result<Staged> {
+        let staged = match self {
+            Self::Existing(target) => {
+                // a rename only needs permission on the folder
+                let file = OpenOptions::new().write(true).open(target)?;
+                let staged = Staged::new(target.clone())?;
+                staged
+                    .file
+                    .set_permissions(file.metadata()?.permissions())?;
+                staged
+            }
+            Self::New(target) => Staged::new(target.clone())?,
+        };
+        staged.write(contents)?;
+        will_write(path, contents);
+        Ok(staged)
+    }
 }
 
 /// Writes a file, unless something of this name is there. What stops halfway leaves nothing behind
@@ -82,24 +244,20 @@ pub fn create(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// A file beside the one it is going to replace. It goes away unless it takes that place
-struct Beside {
+#[must_use = "the file goes away unless committed"]
+pub struct Staged {
+    target: PathBuf,
     path: PathBuf,
     file: File,
 }
 
-impl Beside {
-    fn new(target: &Path) -> io::Result<Self> {
+impl Staged {
+    fn new(target: PathBuf) -> io::Result<Self> {
         let mut name = target.file_name().unwrap_or_default().to_os_string();
         name.push(format!(".{}.tmp", process::id()));
         let path = target.with_file_name(name);
         let file = File::create_new(&path)?;
-        Ok(Self { path, file })
-    }
-
-    fn fill(&self, contents: &[u8], target: &Path) -> io::Result<()> {
-        self.file
-            .set_permissions(fs::metadata(target)?.permissions())?;
-        self.write(contents)
+        Ok(Self { target, path, file })
     }
 
     fn write(&self, contents: &[u8]) -> io::Result<()> {
@@ -107,12 +265,13 @@ impl Beside {
         self.file.sync_all()
     }
 
-    fn take_place_of(self, target: &Path) -> io::Result<()> {
-        fs::rename(&self.path, target)
+    /// Moves the complete file into place
+    pub fn commit(self) -> io::Result<()> {
+        fs::rename(&self.path, &self.target)
     }
 }
 
-impl Drop for Beside {
+impl Drop for Staged {
     fn drop(&mut self) {
         // after the rename there is nothing of this name
         let _ = fs::remove_file(&self.path);

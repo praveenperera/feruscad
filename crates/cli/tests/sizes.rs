@@ -930,6 +930,10 @@ fn what_is_wrong_in_any_variant_is_told_at_once() {
             &["export", "tag.fcad", "--fcstd", "a.FCStd"],
             "--fcstd is for one build",
         ),
+        (
+            &["export", "tag.fcad", "--glb", "a.glb"],
+            "--glb is for one build",
+        ),
     ] {
         let (exit, text) = folder.told(&[arguments, &file].concat());
         assert_eq!(exit, 2, "{text}");

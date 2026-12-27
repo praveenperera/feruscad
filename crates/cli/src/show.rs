@@ -23,8 +23,8 @@ use crate::features;
 use crate::growth::{delta_json, mass_field, total_json, total_text};
 use crate::list::shell_word;
 use crate::model::{
-    Build, Compared, Done, EndsTried, FcstdWritten, Files, FilesThere, Judged, Misnamed, Results,
-    StepWritten, Written,
+    Build, Compared, Done, EndsTried, FcstdWritten, Files, FilesThere, GlbWritten, Judged,
+    Misnamed, Results, StepWritten, Written,
 };
 use crate::printer::Chosen;
 use crate::values::Values;
@@ -414,6 +414,7 @@ impl Shown<'_> {
                 export,
                 step,
                 fcstd,
+                glb,
             }) => Json::Object(vec![
                 ("folder", written.folder.display().to_string().into()),
                 (
@@ -455,6 +456,7 @@ impl Shown<'_> {
                 ),
                 ("step", step.as_ref().map_or(Json::Null, step_json)),
                 ("fcstd", fcstd.as_ref().map_or(Json::Null, fcstd_json)),
+                ("glb", glb.as_ref().map_or(Json::Null, glb_json)),
                 ("write_ms", in_ms(written.time)),
             ]),
             Err(fault) => Json::Object(vec![("problem", fault_json(fault))]),
@@ -522,6 +524,9 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
     }
     if let Some(fcstd) = &files.fcstd {
         fcstd_text(out, fcstd);
+    }
+    if let Some(glb) = &files.glb {
+        glb_text(out, glb);
     }
     if let Some(delta) = &files.export.delta {
         let _ = writeln!(out, "{delta}");
@@ -860,6 +865,33 @@ fn fcstd_json(fcstd: &FcstdWritten) -> Json {
             "bodies",
             Json::List(own.bodies().iter().map(body).collect()),
         ),
+    ])
+}
+
+/// What a page or a renderer finds in a GLB file
+fn glb_text(out: &mut String, glb: &GlbWritten) {
+    let own = &glb.contents;
+    let (parts, shapes) = (own.part_count(), own.mesh_count());
+    let (triangles, colors) = (own.triangle_count(), own.color_count());
+    let _ = writeln!(
+        out,
+        "wrote {}: {parts} {}, {shapes} {}, {triangles} {}, {colors} {}",
+        glb.path.display(),
+        counted(parts, "part", "parts"),
+        counted(shapes, "shape", "shapes"),
+        counted(triangles, "triangle", "triangles"),
+        counted(colors, "color", "colors"),
+    );
+}
+
+fn glb_json(glb: &GlbWritten) -> Json {
+    let own = &glb.contents;
+    Json::Object(vec![
+        ("file", glb.path.display().to_string().into()),
+        ("parts", own.part_count().into()),
+        ("shapes", own.mesh_count().into()),
+        ("triangles", own.triangle_count().into()),
+        ("colors", own.color_count().into()),
     ])
 }
 
