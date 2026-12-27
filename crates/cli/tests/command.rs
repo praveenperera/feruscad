@@ -1400,6 +1400,47 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn a_design_from_a_file_with_a_lost_body_says_that_nothing_from_it_is_whole() {
+    let motor = include_str!("../../feruscad/tests/samples/motor.step");
+    // the first body has a face that nobody can read
+    let odd = motor.replacen("CYLINDRICAL_SURFACE", "OFFSET_SURFACE", 1);
+    let model = r#"//! The plug of a motor
+
+/// The motor
+input file: File = "motor.step"
+
+fn build() -> Result<Design> {
+    design(parts: [part("plug", file.read_step()?.body("plug")?.solid()?)?], requirements: [])
+}
+"#;
+    let files = [("plug.fcad", model), ("motor.step", &*odd)];
+    let folder = Folder::new("lost-body", &files);
+    let export = ["export", "plug.fcad", "--step", "plug.step"];
+    let (exit, text) = folder.told(&export);
+    assert_eq!(exit, 0, "{text}");
+    let warning = "warning: motor.step: 1 of its 2 bodies could not be read, so no file from it is \
+                   whole: \"motor\", because ";
+    assert_has(&text, &["wrote plug.step: ", warning]);
+    let (_, json) = folder.told(&[&export[..], &["--json"]].concat());
+    assert_has(
+        &json,
+        &[
+            r#""bought":[{"file":"motor.step","bodies":2,"is_whole":false,"unread":[{"name":"motor","places":1,"reason":"#,
+            r#""beside":[]}]"#,
+        ],
+    );
+    let (exit, text) = folder.told(&["listing", "motor.step"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["NOT READ: body 1 \"motor\""]);
+
+    // the whole file warns of nothing
+    fs::write(folder.0.join("motor.step"), motor).expect("a file");
+    let (exit, text) = folder.told(&export);
+    assert_eq!(exit, 0, "{text}");
+    assert!(!text.contains("could not be read"), "{text}");
+}
+
+#[test]
 fn a_missing_export_folder_leaves_the_other_files_alone() {
     let folder = Folder::new(
         "missing-export",

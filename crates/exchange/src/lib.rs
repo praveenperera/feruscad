@@ -296,7 +296,7 @@ fn assembly(name: &str, data: &[u8]) -> Result<(Inventory, Model), ExchangeError
     let mut inv = Inventory::new(name, Format::Step, model.unit);
     for (index, body) in model.bodies.iter().enumerate() {
         let id = format!("body-{}", index + 1);
-        let count = body.places.len() + body.unplaced;
+        let count = body.copies.len() + body.unplaced;
         let missing = match &body.shape {
             Ok(shape) => {
                 inv.definitions.known += 1;
@@ -321,7 +321,7 @@ fn assembly(name: &str, data: &[u8]) -> Result<(Inventory, Model), ExchangeError
             }
             Err(fault) => {
                 inv.definitions.incomplete += 1;
-                inv.occurrences.incomplete += body.places.len();
+                inv.occurrences.incomplete += body.copies.len();
                 inv.occurrences.unknown += body.unplaced;
                 inv.transfers.push(
                     Transfer::imported(&id, "solid", Outcome::Missing, "unavailable_body")

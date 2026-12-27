@@ -1890,6 +1890,9 @@ names and colors. AP242 adds no tolerances or notes to them. `listing`, `measure
 AP242 keeps full edges on parts with enclosed hollows. If the file has such a part and still exceeds 45 MB after the other parts
 compact, the command reports `file_too_large`.
 
+When the design reads a STEP file with a body that nobody can read, `--step` and `--fcstd` warn that no file from it is whole, and
+`export.bought` has the names and reasons.
+
 `--glb FILE.glb` writes the finished object as binary glTF 2.0, for a web page, a phone or a renderer, with every part where it goes,
 its name and filament color, and also the [reference parts](https://github.com/praveenperera/feruscad/blob/master/docs/reference-parts.md). One export takes `--step`, `--fcstd`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
 They work on one build, so choose a `--variant` where there are several. The folders for those files must exist. Give each file a

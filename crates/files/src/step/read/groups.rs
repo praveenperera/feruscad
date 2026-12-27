@@ -11,6 +11,7 @@ use crate::error::{
     ImportError,
     ImportErrorKind::{Cycle, Missing, Unsupported},
 };
+use crate::step::identity::said;
 
 /// The shapes that the file places as one, such as those of a part. It may name them in several
 /// lists
@@ -18,6 +19,8 @@ use crate::error::{
 pub(super) struct Group {
     pub(super) items: Vec<Id>,
     pub(super) name: String,
+    /// The `id` of its product, or nothing
+    pub(super) id: String,
     pub(super) below: Vec<Below>,
     /// It lies in another group
     pub(super) is_below: bool,
@@ -28,6 +31,8 @@ pub(super) struct Group {
 pub(super) struct Below {
     pub(super) group: usize,
     pub(super) name: String,
+    /// The `id` of this use, or the number of its record
+    pub(super) id: String,
     /// None when the file stretches or mirrors it there
     pub(super) place: Option<Placement>,
 }
@@ -53,6 +58,7 @@ struct List {
 /// What the file says about a placed part besides its place
 struct Use {
     name: String,
+    id: String,
     part: Id,
 }
 
@@ -163,14 +169,14 @@ impl Maker<'_> {
             let part = about.id(2)?;
             if self.book.word(part) == "PRODUCT_DEFINITION" {
                 parts.insert(group, part);
-                self.groups.all[group].name = self.part_name(part)?;
+                (self.groups.all[group].name, self.groups.all[group].id) = self.part_name(part)?;
             }
         }
         Ok(parts)
     }
 
-    /// The name of the product behind a definition
-    fn part_name(&self, definition: Id) -> Result<String, ImportError> {
+    /// The name and the `id` of the product behind a definition
+    fn part_name(&self, definition: Id) -> Result<(String, String), ImportError> {
         let version = self.book.record(definition)?.id(2)?;
         let product = self.book.record(self.book.record(version)?.id(2)?)?;
         let name = match product.name(1) {
@@ -179,7 +185,9 @@ impl Maker<'_> {
         };
         // what a well known writer puts there when nobody named the part
         let is_made_up = name.starts_with("Open CASCADE STEP translator");
-        Ok(if is_made_up { String::new() } else { name })
+        let name = if is_made_up { String::new() } else { name };
+        let id = product.name(0);
+        Ok((name, said(&id).unwrap_or_default().to_owned()))
     }
 
     /// The uses of parts, by the link that places them
@@ -192,8 +200,8 @@ impl Maker<'_> {
                 continue;
             }
             let used = self.book.record(used)?;
-            let (name, part) = (used.name(1), used.id(4)?);
-            out.insert(r.id(0)?, Use { name, part });
+            let (id, name, part) = (used.name(0), used.name(1), used.id(4)?);
+            out.insert(r.id(0)?, Use { name, id, part });
         }
         Ok(out)
     }
@@ -243,6 +251,10 @@ impl Maker<'_> {
             }
             let below = Below {
                 group: inner,
+                id: match about.as_ref().and_then(|own| said(&own.id)) {
+                    Some(id) => id.to_owned(),
+                    None => format!("#{}", link.id.number()),
+                },
                 name: about.map_or_else(String::new, |u| u.name),
                 place,
             };
@@ -329,6 +341,7 @@ impl Maker<'_> {
         Ok(Below {
             group,
             name: r.name(0),
+            id: format!("#{}", item.number()),
             place,
         })
     }

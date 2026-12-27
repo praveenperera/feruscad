@@ -23,6 +23,7 @@ use feruscad_lang::{
 
 use crate::args::{Axis, CheckArgs, CutAt, ExportArgs, FlatLook, ModelArgs, Side};
 use crate::blame::{AtDefault, Blame, Tried, blame, is_blamable};
+use crate::bought::Bought;
 use crate::calibrate::PLATE;
 use crate::certificate::Certified;
 use crate::crash::will_write;
@@ -298,6 +299,8 @@ pub struct Files {
     pub dxf: Option<FlatWritten>,
     /// The same drawing for a drawing program
     pub svg: Option<FlatWritten>,
+    /// The STEP files that the design came from, if it goes to another CAD program
+    pub bought: Vec<Bought>,
 }
 
 /// An extra file with its name for the caller and its distinct destination on disk
@@ -431,6 +434,7 @@ pub struct ReadyFiles {
     glb: Option<GlbWritten>,
     dxf: Option<FlatWritten>,
     svg: Option<FlatWritten>,
+    bought: Vec<Bought>,
     /// The certificate that a caller wants beside the files, which is ready to take its place
     proofs: Option<(PathBuf, Staged)>,
     /// What a further file of the caller may not replace
@@ -512,6 +516,11 @@ impl ReadyFiles {
                 svg = Some(file(place, print.svg(look)?));
             }
         }
+        let bought = if step.is_some() || fcstd.is_some() {
+            Bought::among(inputs)?
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             export,
             folder: folder.into(),
@@ -520,6 +529,7 @@ impl ReadyFiles {
             glb,
             dxf,
             svg,
+            bought,
             proofs: None,
             taken,
             time: Duration::ZERO,
@@ -539,6 +549,7 @@ impl ReadyFiles {
             glb,
             dxf,
             svg,
+            bought,
             proofs,
             ..
         } = self;
@@ -604,6 +615,7 @@ impl ReadyFiles {
             glb,
             dxf,
             svg,
+            bought,
         })
     }
 

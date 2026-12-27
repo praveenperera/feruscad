@@ -205,9 +205,9 @@ fn bodies(m: &StepModel) -> String {
         h.add_number(m.unit.unwrap_or(0.0))
     })];
     for b in &m.bodies {
-        let about = stated(b.places.len(), |h| {
+        let about = stated(b.places().len(), |h| {
             h.add_text(&b.name);
-            for x in b.places.iter().flat_map(|p| p.numbers()) {
+            for x in b.places().flat_map(|p| p.numbers()) {
                 h.add_number(x);
             }
         });

@@ -8,6 +8,7 @@ mod fault;
 mod frame;
 mod groups;
 mod links;
+mod loose;
 mod model;
 mod scan;
 mod splines;
@@ -20,12 +21,15 @@ use std::collections::HashMap;
 use feruscad_kernel::{Bounds, Tolerance, TrimmedBody, TrimmedErrorKind};
 
 pub use fault::StepFault;
-pub use model::{StepBody, StepMissing, StepModel, StepRepair, StepShape};
+pub use model::{
+    Incomplete, LostBody, ReadBody, ReferenceKind, StepBody, StepCopy, StepMissing, StepModel,
+    StepReference, StepRepair, StepShape, WholeStep,
+};
 
 use crate::error::{ImportError, ImportErrorKind::Empty};
 use book::Book;
 use drawing::Drawing;
-use tree::Leaf;
+use tree::{Contents, Leaf};
 
 /// The farthest that an edge may be from the surface of a face beside it, in mm
 ///
@@ -43,12 +47,12 @@ const SEW: f64 = 1e-5;
 /// that a circle, an ellipse or a spline leaves behind when it is turned or pulled. With them come
 /// the assembly, the names and one color for each body. A plain face keeps its exact surface, so a
 /// bore of 22 mm is 22 mm wide for everything that measures. A body with any other face is listed
-/// with a [`StepFault`]
+/// with a [`StepFault`], and points and lines beside the bodies are [`StepReference`]s
 ///
 /// Fails when the file itself is damaged, and with [`Empty`] when it has no body
 pub fn read_step(data: &[u8], tolerance: Tolerance) -> Result<StepModel, ImportError> {
     let book = Book::read(data)?;
-    let leaves = book.leaves()?;
+    let Contents { leaves, references } = book.contents()?;
     if leaves.is_empty() {
         return Err(Empty.into());
     }
@@ -66,7 +70,8 @@ pub fn read_step(data: &[u8], tolerance: Tolerance) -> Result<StepModel, ImportE
         }
         bodies.push(StepBody {
             name: leaf.name,
-            places: leaf.places,
+            definition: leaf.definition,
+            copies: leaf.copies,
             unplaced: leaf.unplaced,
             shape,
             span,
@@ -79,7 +84,11 @@ pub fn read_step(data: &[u8], tolerance: Tolerance) -> Result<StepModel, ImportE
             bodies[i].shape = Err(StepFault::Nested);
         }
     }
-    Ok(StepModel { bodies, unit })
+    Ok(StepModel {
+        bodies,
+        references,
+        unit,
+    })
 }
 
 /// The bodies that lie in another one of the same model, or around one

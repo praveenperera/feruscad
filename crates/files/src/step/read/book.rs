@@ -47,6 +47,13 @@ pub(super) struct Id {
     at: usize,
 }
 
+impl Id {
+    /// The number behind the `#`
+    pub(super) fn number(self) -> u64 {
+        self.number
+    }
+}
+
 /// The records of a file by their numbers and their words
 #[derive(Debug)]
 pub(super) struct Book<'a> {

@@ -2,6 +2,7 @@
 
 mod args;
 mod blame;
+mod bought;
 mod calibrate;
 mod certificate;
 mod crash;

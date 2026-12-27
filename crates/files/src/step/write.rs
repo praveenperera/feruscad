@@ -10,7 +10,9 @@ use thiserror::Error;
 
 use super::exact::{ExactBody, Rounds};
 use super::flat::{FlatBody, FlatFace};
+use super::identity::StepId;
 use super::lines::Lines;
+use super::read::StepCopy;
 use super::schema::StepSchema;
 use crate::PartName;
 
@@ -175,6 +177,19 @@ pub struct StepPart<'a> {
     pub places: Vec<Placement>,
 }
 
+/// A part that came from a STEP file and goes into the next one
+#[derive(Clone, Debug)]
+pub struct KeptPart<'a> {
+    /// The name that programs show
+    pub name: PartName,
+    /// The solid with its colors
+    pub shape: &'a Painted,
+    /// What the file calls the part
+    pub definition: StepId,
+    /// Where copies of it go, and what the file calls each
+    pub copies: Vec<StepCopy>,
+}
+
 /// Parts and other groups that belong together
 #[derive(Clone, Debug, Default)]
 pub struct StepGroup<'a> {
@@ -189,6 +204,8 @@ pub struct StepGroup<'a> {
 pub enum StepChild<'a> {
     /// A part at all of its places
     Part(StepPart<'a>),
+    /// A part of another file at all of its places, which keeps what that file calls them
+    Kept(KeptPart<'a>),
     /// Another group, which goes to one place
     Group(StepGroup<'a>, Placement),
 }
@@ -210,6 +227,8 @@ pub(super) enum CornerForm {
 /// A shape that some place of the file shows
 pub(super) struct Shape<'a> {
     pub(super) name: PartName,
+    /// What an earlier file calls it
+    pub(super) id: Option<StepId>,
     pub(super) paint: &'a Painted,
     pub(super) bodies: Vec<Body>,
 }
@@ -265,6 +284,8 @@ pub(super) enum Node {
 /// A copy of something
 pub(super) struct Placed {
     pub(super) name: PartName,
+    /// What an earlier file calls it
+    pub(super) id: Option<StepId>,
     pub(super) place: Placement,
     pub(super) node: Node,
 }
@@ -298,11 +319,14 @@ fn write_within(
         && let [
             Placed {
                 place,
+                id,
                 node: Node::Shape(0),
                 ..
             },
         ] = children.as_slice()
         && *place == Placement::STILL
+        // a copy with a name of its own would lose that
+        && (id.is_none() || *id == shapes[0].id)
     {
         root = Node::Shape(0);
     }
@@ -430,26 +454,24 @@ fn node_of<'a>(
     let mut children = Vec::new();
     for child in &group.children {
         match child {
-            StepChild::Part(part) if part.places.is_empty() => {}
             StepChild::Part(part) => {
-                let known = shapes.iter().position(|s| ptr::eq(s.paint, part.shape));
-                let shape = known.unwrap_or(shapes.len());
-                if known.is_none() {
-                    shapes.push(Shape {
-                        name: part.name.clone(),
-                        paint: part.shape,
-                        bodies: bodies_of(part.shape, round)?,
-                    });
-                }
-                children.extend(part.places.iter().map(|&place| Placed {
-                    name: part.name.clone(),
-                    place,
-                    node: Node::Shape(shape),
-                }));
+                let copies = part.places.iter().map(|&place| (None, place));
+                children.extend(copies_of(
+                    &part.name, part.shape, None, copies, round, shapes,
+                )?);
+            }
+            StepChild::Kept(part) => {
+                let copies = part.copies.iter();
+                let copies = copies.map(|own| (Some(own.id.clone()), own.place));
+                let id = Some(&part.definition);
+                children.extend(copies_of(
+                    &part.name, part.shape, id, copies, round, shapes,
+                )?);
             }
             StepChild::Group(group, place) => {
                 children.extend(node_of(group, round, shapes)?.map(|node| Placed {
                     name: group.name.clone(),
+                    id: None,
                     place: *place,
                     node,
                 }));
@@ -458,6 +480,38 @@ fn node_of<'a>(
     }
     let name = group.name.clone();
     Ok((!children.is_empty()).then_some(Node::Group { name, children }))
+}
+
+/// A part at each of its places. Its shape is in the file once, and not at all without a place
+fn copies_of<'a>(
+    name: &PartName,
+    paint: &'a Painted,
+    id: Option<&StepId>,
+    copies: impl ExactSizeIterator<Item = (Option<StepId>, Placement)>,
+    round: RoundFaces,
+    shapes: &mut Vec<Shape<'a>>,
+) -> Result<Vec<Placed>, StepWriteError> {
+    if copies.len() == 0 {
+        return Ok(Vec::new());
+    }
+    let is_known = |s: &Shape| ptr::eq(s.paint, paint) && s.id.as_ref() == id;
+    let known = shapes.iter().position(is_known);
+    let shape = known.unwrap_or(shapes.len());
+    if known.is_none() {
+        shapes.push(Shape {
+            name: name.clone(),
+            id: id.cloned(),
+            paint,
+            bodies: bodies_of(paint, round)?,
+        });
+    }
+    let placed = copies.map(|(id, place)| Placed {
+        name: name.clone(),
+        id,
+        place,
+        node: Node::Shape(shape),
+    });
+    Ok(placed.collect())
 }
 
 fn bodies_of(paint: &Painted, round: RoundFaces) -> Result<Vec<Body>, StepWriteError> {
@@ -744,17 +798,17 @@ mod tests {
         // verify round-trip reads both unique shapes with their placements and colors intact
         let back = crate::read_step(text.as_bytes(), feruscad_kernel::Tolerance::STANDARD).unwrap();
         let shaft_body = back.body("shaft").unwrap();
-        assert_eq!(shaft_body.places.len(), 2);
+        assert_eq!(shaft_body.copies.len(), 2);
         assert_eq!(
             shaft_body.shape.as_ref().unwrap().painted.color(),
             Some(red)
         );
         let block_body = back.body("block").unwrap();
-        assert_eq!(block_body.places.len(), 1);
+        assert_eq!(block_body.copies.len(), 1);
         let moved_block = block_body
             .solid()
             .unwrap()
-            .moved(block_body.places[0].map())
+            .moved(block_body.copies[0].place.map())
             .unwrap();
         assert!((moved_block.bounds().low.y - 25.0).abs() < 1e-3);
     }

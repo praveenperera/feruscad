@@ -172,9 +172,9 @@ pub use hardware::{
 };
 pub use implicit::{Graded, Implicit, Ramp};
 pub use import::{
-    DrawingFile, FileOutline, HeightPicture, MeshFile, ScannedPart, StepAssembly, StepBody,
-    StepFile, StepSchema, WrittenGlb, WrittenStep, write_glb, write_obj, write_step,
-    write_stl_text,
+    DrawingFile, FileOutline, HeightPicture, LostBody, MeshFile, ReferenceKind, ScannedPart,
+    StepAssembly, StepBody, StepFault, StepFile, StepId, StepReference, StepSchema, WholeCopy,
+    WholeStepFile, WrittenGlb, WrittenStep, write_glb, write_obj, write_step, write_stl_text,
 };
 pub use input::{Input, InputFile, InputValue};
 pub use item::PartItem;

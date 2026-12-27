@@ -18,6 +18,7 @@ use feruscad_lang::{
 };
 
 use crate::blame::Blame;
+use crate::bought::Bought;
 use crate::certificate::Certified;
 use crate::features;
 use crate::growth::{delta_json, mass_field, total_json, total_text};
@@ -417,6 +418,7 @@ impl Shown<'_> {
                 glb,
                 dxf,
                 svg,
+                bought,
             }) => Json::Object(vec![
                 ("folder", written.folder.display().to_string().into()),
                 (
@@ -461,6 +463,10 @@ impl Shown<'_> {
                 ("glb", glb.as_ref().map_or(Json::Null, glb_json)),
                 ("dxf", dxf.as_ref().map_or(Json::Null, flat_json)),
                 ("svg", svg.as_ref().map_or(Json::Null, flat_json)),
+                (
+                    "bought",
+                    Json::List(bought.iter().map(Bought::json).collect()),
+                ),
                 ("write_ms", in_ms(written.time)),
             ]),
             Err(fault) => Json::Object(vec![("problem", fault_json(fault))]),
@@ -528,6 +534,9 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
     }
     if let Some(fcstd) = &files.fcstd {
         fcstd_text(out, fcstd);
+    }
+    for warning in files.bought.iter().filter_map(Bought::warning) {
+        let _ = writeln!(out, "{warning}");
     }
     if let Some(glb) = &files.glb {
         glb_text(out, glb);

@@ -65,6 +65,13 @@ impl Solid {
         Self(solid, history)
     }
 
+    /// A solid of a file that another program wrote. Steps after it are kept as steps on this base
+    pub(crate) fn imported(solid: kernel::Solid) -> Self {
+        Self::recorded(solid, |own| {
+            History::fixed(Arc::clone(own), FixedReason::Imported)
+        })
+    }
+
     /// The same for a step that may fail
     pub(crate) fn made(
         made: std::result::Result<kernel::Solid, ShapeError>,

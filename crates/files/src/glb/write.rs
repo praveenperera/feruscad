@@ -215,6 +215,15 @@ impl<'a> Plan<'a> {
                         });
                     }
                 }
+                StepChild::Kept(part) => {
+                    for copy in &part.copies {
+                        children.push(Placed {
+                            name: part.name.clone(),
+                            place: copy.place,
+                            what: What::Shape(self.shape(&part.name, part.shape)),
+                        });
+                    }
+                }
                 StepChild::Group(inner, place) => {
                     if let Some(found) = self.group(inner) {
                         children.push(Placed {

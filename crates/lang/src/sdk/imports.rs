@@ -95,6 +95,12 @@ fn bought(all: &mut Registry) {
         |file: StepFile| file.solids().map(List),
     );
     all.function(
+        "whole",
+        "the same file, refused with all names and reasons when one of its bodies cannot be read. Take it before a file goes out again as a whole. Points and lines beside the bodies do not count",
+        ["file"],
+        |file: StepFile| file.whole().map(|_| file),
+    );
+    all.function(
         "listing",
         "what is in it, in words: bodies with their sizes, holes, shafts and flats, or more about the body with this name",
         ["file", "body"],

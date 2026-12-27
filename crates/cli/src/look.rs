@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use feruscad::{Budget, Fault, StepFile};
 use feruscad_lang::diagnostic::Code;
 use feruscad_lang::json::Json;
-use feruscad_lang::source::Source;
+use feruscad_lang::source::Source as Text;
 use feruscad_lang::{
     CallInfo, Explanation, Limits, calls as calls_of, calls_that_tell, codes,
     explain as explanation_of, format, known_elsewhere,
 };
 
+use crate::bought::Source;
 use crate::file::{read, replace};
 use crate::show::{failure, failure_of, file_hint, line};
 use crate::{Answer, End};
@@ -90,7 +91,7 @@ fn format_file(path: &Path, name: &str, only_check: bool) -> Formatted {
         Ok(Err(_)) => return Formatted::Failed(Code::MissingFile, "it is no text in UTF-8".into()),
         Err(error) => return Formatted::Failed(Code::MissingFile, error.to_string()),
     };
-    let source = Source::new(name, text.as_str());
+    let source = Text::new(name, text.as_str());
     match format(&source) {
         Err(problems) => {
             let shown = problems
@@ -190,17 +191,22 @@ pub fn listing(path: &Path, body: Option<&str>, json: bool) -> Answer {
     let budget = Budget::new().time(limits.time).triangles(limits.triangles);
     let told = budget.run(|| {
         let file = StepFile::read(&bytes)?;
-        match body {
-            Some(body) => file.listing_of(&name, body),
-            None => Ok(file.listing(&name)),
-        }
+        let text = match body {
+            Some(body) => file.listing_of(&name, body)?,
+            None => file.listing(&name),
+        };
+        Ok((text, file))
     });
     match told {
-        Ok(text) if json => Answer {
-            text: line(vec![("ok", Json::Bool(true)), ("listing", text.into())]),
-            end: End::Done,
-        },
-        Ok(text) => Answer {
+        Ok((text, file)) if json => {
+            let mut fields = vec![("ok", Json::Bool(true)), ("listing", text.into())];
+            fields.extend(Source::of(&file).fields());
+            Answer {
+                text: line(fields),
+                end: End::Done,
+            }
+        }
+        Ok((text, _)) => Answer {
             text,
             end: End::Done,
         },

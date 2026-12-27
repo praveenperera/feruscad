@@ -110,11 +110,11 @@ pub(super) fn sorted(model: &StepModel, only: Option<BodyNumber>) -> Sorted {
             name: tidy(&body.name),
         };
         if let Err(fault) = out.take(body, named.clone()) {
-            let at = |&place: &Placement| body.span.map(|b| moved_box(b, place));
+            let at = |place: Placement| body.span.map(|b| moved_box(b, place));
             out.missing.push(Lost {
                 named,
                 fault,
-                boxes: body.places.iter().filter_map(at).collect(),
+                boxes: body.places().filter_map(at).collect(),
             });
         }
     }
@@ -128,16 +128,16 @@ pub(super) fn sorted(model: &StepModel, only: Option<BodyNumber>) -> Sorted {
 
 /// The boxes of all copies, with those together that lie the same way round. The first one is at the
 /// first place
-fn turns_of(extent: &Extent<'_>, places: &[Placement]) -> Vec<Turned> {
+fn turns_of(extent: &Extent<'_>, places: impl Iterator<Item = Placement> + Clone) -> Vec<Turned> {
     /// The box of a turn with its origin at zero
     struct AtZero(Bounds);
     let mut out: Vec<(AtZero, Turned)> = Vec::new();
     let mut known: HashMap<[i64; 6], usize> = HashMap::new();
-    let Some(first) = places.first() else {
+    let Some(first) = places.clone().next() else {
         return Vec::new();
     };
     let back = first.inverse();
-    for &place in places {
+    for place in places {
         let [x, y, _, origin] = place.map().columns();
         // equal ones are found by their parts as whole numbers
         let key = [x.x, x.y, x.z, y.x, y.y, y.z].map(|v| (v * 1e6).round() as i64);
@@ -176,10 +176,10 @@ impl Sorted {
         };
         let turns = turns_of(
             &Extent::of(&solid.topology().map_err(Unlisted::Unseen)?),
-            &body.places,
+            body.places(),
         );
         let mut turns = turns.into_iter();
-        let (Some(first), Some(place)) = (turns.next(), body.places.first()) else {
+        let (Some(first), Some(place)) = (turns.next(), body.places().next()) else {
             return Ok(());
         };
         let solid = solid.moved(place.map()).map_err(broken)?;

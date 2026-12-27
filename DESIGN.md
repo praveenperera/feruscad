@@ -259,6 +259,14 @@ Inputs (declared sizes with ranges) + Printer
   [Width limits](docs/limits.md#wall-width) describe the exceptions
 - Every answer gives its assumptions. No years of service from a static strength
 
+## STEP files of others
+
+- `StepModel::whole` is the only way to a `WholeStep`, and that is what a file is written from again. So a body that could not be read stops a complete export by
+  type. Points, curves and axes beside the bodies are `StepReference`, and surfaces that enclose nothing are a lost body, as they may be the rest of a solid
+- A body of a STEP file has the id of its definition, and each copy its own. In a `WholeStepFile` the last call wins: a body for all places also replaces one
+  that was put at a single place, and `with_other_copies` is the call that leaves such a place alone. A copy that differs is a definition of its own,
+  `part@copy`, so two definitions never share an id
+
 ## FreeCAD documents
 
 - Each `Solid` of the SDK carries a `History` beside its mesh: ready-made shapes, extruded and turned drawings, Booleans, moves, rounds and

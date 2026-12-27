@@ -1,7 +1,8 @@
 //! What a listing of a STEP file says
 
 use feruscad_files::{
-    BodyNumber, ImportError, ImportErrorKind, NoSuchBody, StepBody, StepFault, StepModel, StepShape,
+    BodyNumber, ImportError, ImportErrorKind, NoSuchBody, StepBody, StepCopy, StepFault, StepModel,
+    StepShape,
 };
 use feruscad_kernel::{
     Affine, Bounds, BoxPosition, Direction, ORIGIN, Placement, RingOptions, RoundOptions, Solid,
@@ -49,11 +50,21 @@ fn joined(parts: &[Solid]) -> Solid {
         .fold(first.clone(), |all, s| all.union(s).unwrap())
 }
 
+fn copies(at: impl IntoIterator<Item = Placement>) -> Vec<StepCopy> {
+    let at = at.into_iter().zip(1..);
+    at.map(|(place, n)| StepCopy {
+        id: n.to_string().parse().unwrap(),
+        place,
+    })
+    .collect()
+}
+
 fn body_at(name: &str, solid: Solid, places: Vec<Placement>) -> StepBody {
     StepBody {
         name: name.into(),
+        definition: "part".parse().unwrap(),
+        copies: copies(places),
         unplaced: 0,
-        places,
         span: Some(solid.bounds()),
         shape: Ok(StepShape {
             painted: solid.painted(),
@@ -70,8 +81,9 @@ fn body(name: &str, solid: Solid) -> StepBody {
 fn missing(name: &str, fault: StepFault, size: f64) -> StepBody {
     StepBody {
         name: name.into(),
+        definition: name.parse().unwrap(),
+        copies: copies([place(shift(0.0, 0.0, 0.0))]),
         unplaced: 0,
-        places: vec![place(shift(0.0, 0.0, 0.0))],
         shape: Err(fault),
         span: Some(Bounds {
             low: ORIGIN,
@@ -90,6 +102,7 @@ fn spline(faces: usize) -> StepFault {
 fn model(bodies: Vec<StepBody>) -> StepModel {
     StepModel {
         bodies,
+        references: Vec::new(),
         unit: Some(1.0),
     }
 }
@@ -580,7 +593,7 @@ fn step_copies_that_lie_another_way_round_have_a_box_of_their_own() {
     assert!(!lines.iter().any(|l| l.contains("turned")), "{lines:#?}");
     // copies of what cannot be read count one by one too
     let lost = StepBody {
-        places: vec![there[0], there[2]],
+        copies: copies([there[0], there[2]]),
         span: Some(bracket.bounds()),
         ..missing("cover", spline(1), 1.0)
     };

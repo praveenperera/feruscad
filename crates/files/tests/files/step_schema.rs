@@ -213,7 +213,7 @@ fn told(m: &StepModel) -> Vec<Told> {
             let solid = shape.solid();
             Told {
                 name: b.name.clone(),
-                places: b.places.clone(),
+                places: b.places().collect(),
                 color: shape.color(),
                 radii: radii(solid),
                 volume: solid.volume_props().volume,

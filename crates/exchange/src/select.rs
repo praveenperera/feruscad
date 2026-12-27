@@ -87,7 +87,7 @@ impl Session {
                     let shape = body.shape.as_ref().map_err(|_| Refusal::UnavailableItem {
                         id: item.id.clone(),
                     })?;
-                    let places = positions.iter().map(|&i| body.places[i]).collect();
+                    let places = positions.iter().map(|&i| body.copies[i].place).collect();
                     occurrences += positions.len();
                     parts.push(Part {
                         id: &item.id,

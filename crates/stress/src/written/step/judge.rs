@@ -58,11 +58,11 @@ fn body_fault(found: &StepBody, wanted: &WrittenBody) -> Option<String> {
         let (is, right) = (shape.painted.color(), wanted.color);
         return Some(format!("the color {is:?} instead of {right:?}"));
     }
-    if found.places.len() != wanted.places.len() {
-        let (is, right) = (found.places.len(), wanted.places.len());
+    if found.places().len() != wanted.places.len() {
+        let (is, right) = (found.places().len(), wanted.places.len());
         return Some(format!("{is} places instead of {right}"));
     }
-    let mut left: Vec<Affine> = found.places.iter().map(|p| p.map()).collect();
+    let mut left: Vec<Affine> = found.places().map(|p| p.map()).collect();
     for &place in &wanted.places {
         let near = left.iter().position(|&p| gap(p, place) < EXACT);
         let Some(near) = near else {

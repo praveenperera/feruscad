@@ -2,6 +2,7 @@
 
 mod exact;
 pub(crate) mod flat;
+mod identity;
 mod lines;
 mod list;
 mod read;
@@ -9,12 +10,14 @@ mod schema;
 mod text;
 mod write;
 
+pub use identity::{BadStepId, StepId};
 pub use list::{BodyNumber, NoSuchBody};
 pub use read::{
-    MOST_EDGE_GAP, StepBody, StepFault, StepMissing, StepModel, StepRepair, StepShape, read_step,
+    Incomplete, LostBody, MOST_EDGE_GAP, ReadBody, ReferenceKind, StepBody, StepCopy, StepFault,
+    StepMissing, StepModel, StepReference, StepRepair, StepShape, WholeStep, read_step,
 };
 pub use schema::StepSchema;
 pub use write::{
-    CurvedFaces, FacetReason, PatchExport, RoundFaces, StepChild, StepFile, StepForm, StepGroup,
-    StepPart, StepWriteError, write_step,
+    CurvedFaces, FacetReason, KeptPart, PatchExport, RoundFaces, StepChild, StepFile, StepForm,
+    StepGroup, StepPart, StepWriteError, write_step,
 };

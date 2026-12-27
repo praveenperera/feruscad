@@ -22,10 +22,10 @@ pub enum StepFault {
         /// What the file calls it
         kind: Box<str>,
     },
-    /// Surfaces that enclose nothing, or only lines
+    /// Surfaces that enclose nothing, or a kind of shape that the reader does not know
     #[error("it has only {kind}, which enclose nothing")]
     Loose {
-        /// What there is instead, such as `geometric curve set`
+        /// What there is instead, such as `surfaces`
         kind: Box<str>,
     },
     /// An edge misses the surface beside it by too much to close the gap

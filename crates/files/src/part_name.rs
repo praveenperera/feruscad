@@ -5,9 +5,6 @@ use std::str::FromStr;
 
 use thiserror::Error;
 
-/// Most bytes of a name
-const MOST_BYTES: usize = 60;
-
 /// The name of a part in a text file: up to 60 bytes in one line
 ///
 /// Names go into text files line by line, so a line break would start a line of its own
@@ -15,12 +12,15 @@ const MOST_BYTES: usize = 60;
 pub struct PartName(String);
 
 impl PartName {
+    /// Most bytes of a name
+    pub const MOST_BYTES: usize = 60;
+
     /// Fit an imported label to a single line without splitting a Unicode character
     ///
     /// Returns a name error if the label has no usable text
     pub fn from_label(label: &str) -> Result<Self, NameError> {
         let label = label.trim();
-        let prefix = &label[..label.floor_char_boundary(MOST_BYTES)];
+        let prefix = &label[..label.floor_char_boundary(Self::MOST_BYTES)];
         let text = prefix.replace(|c: char| c.is_ascii_control(), "_");
         text.trim_end_matches(|c: char| c == '\\' || c.is_whitespace())
             .parse()
@@ -45,7 +45,7 @@ impl FromStr for PartName {
     /// Leaves out blanks around the name
     fn from_str(name: &str) -> Result<Self, NameError> {
         let text = name.trim();
-        if text.is_empty() || text.len() > MOST_BYTES {
+        if text.is_empty() || text.len() > Self::MOST_BYTES {
             return Err(NameError::BadLength);
         }
         if text.bytes().any(|b| b.is_ascii_control()) || text.ends_with('\\') {

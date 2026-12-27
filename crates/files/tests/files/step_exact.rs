@@ -1428,13 +1428,13 @@ fn assembly_above_45mb_preserves_smooth_geometry_names_groups_colors_and_placeme
 
     let back = feruscad_files::read_step(text.as_bytes(), Tolerance::STANDARD).unwrap();
     let s_body = back.body("coil_spring").unwrap();
-    assert_eq!(s_body.places.len(), 2);
+    assert_eq!(s_body.places().len(), 2);
     assert_eq!(s_body.shape.as_ref().unwrap().painted.color(), Some(gold));
     let p_body = back.body("guide_pin").unwrap();
-    assert_eq!(p_body.places.len(), 1);
+    assert_eq!(p_body.places().len(), 1);
     assert_eq!(p_body.shape.as_ref().unwrap().painted.color(), Some(blue));
     let f_body = back.body("faceted_shell").unwrap();
-    assert_eq!(f_body.places.len(), 1);
+    assert_eq!(f_body.places().len(), 1);
 }
 
 fn patch_queries(solid: &Solid) -> Vec<(f64, feruscad_kernel::SplineQuery)> {

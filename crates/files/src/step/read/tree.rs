@@ -8,11 +8,14 @@ use super::book::{Book, Id};
 use super::fault::StepFault;
 use super::groups::Groups;
 use super::links::{BODIES, SURFACES, is_body};
+use super::loose::Loose;
+use super::model::{StepCopy, StepReference};
 use super::units::Units;
 use crate::error::{
     ImportError,
     ImportErrorKind::{Cycle, TooDeep, TooMany},
 };
+use crate::step::identity::{StepId, StepIds};
 
 /// Most groups inside each other
 const MOST_DEEP: usize = 64;
@@ -34,7 +37,8 @@ const QUIET: [&str; 4] = [
 pub(super) struct Leaf {
     pub(super) id: Id,
     pub(super) name: String,
-    pub(super) places: Vec<Placement>,
+    pub(super) definition: StepId,
+    pub(super) copies: Vec<StepCopy>,
     pub(super) unplaced: usize,
     /// Without them nobody knows how large the body is
     pub(super) units: Option<Units>,
@@ -100,17 +104,65 @@ struct Step<'g> {
     place: Option<Placement>,
 }
 
+/// What the `id` fields of the file say about a body at one place. Empty where they say nothing
+#[derive(Default)]
+struct Told {
+    definition: String,
+    copy: String,
+}
+
+impl Told {
+    /// `row` counts the bodies of a part that has several, from 1
+    fn of(part: &str, way: &[String], row: Option<usize>) -> Self {
+        let with_row = |text: String, sign: char| match row {
+            Some(row) if !text.is_empty() => format!("{text}{sign}{row}"),
+            _ => text,
+        };
+        Self {
+            definition: with_row(part.to_owned(), '/'),
+            copy: with_row(way.join("/"), ':'),
+        }
+    }
+}
+
+/// What a group holds
+#[derive(Default)]
+struct Held {
+    bodies: Vec<Body>,
+    /// Points and lines that belong to no body
+    loose: Vec<Loose>,
+}
+
+/// Points and lines on the way down through the assembly
+struct Seen {
+    told: StepReference,
+    /// See [`Leaf`]
+    is_bare: bool,
+}
+
+/// All that a file holds
+pub(super) struct Contents {
+    pub(super) leaves: Vec<Leaf>,
+    pub(super) references: Vec<StepReference>,
+}
+
 /// Goes down through the groups and collects bodies with their places
 struct Walk<'b> {
     book: &'b Book<'b>,
     groups: &'b Groups,
-    /// The bodies of each group
-    bodies: Vec<Vec<Body>>,
+    held: Vec<Held>,
     leaves: Vec<Leaf>,
+    references: Vec<Seen>,
     /// Which leaf a record has
     found: HashMap<Id, usize>,
+    /// And which one of the points and lines
+    found_loose: HashMap<Id, usize>,
     /// The groups that the present one is in
     open: Vec<usize>,
+    /// The ids of the uses that lead to the present group
+    way: Vec<String>,
+    definitions: StepIds,
+    copies: StepIds,
     visits: usize,
     places: usize,
     /// The groups that were visited
@@ -119,15 +171,20 @@ struct Walk<'b> {
 
 impl Book<'_> {
     /// The bodies that the file places, and those that it only holds, in the order of the assembly
-    pub(super) fn leaves(&self) -> Result<Vec<Leaf>, ImportError> {
+    pub(super) fn contents(&self) -> Result<Contents, ImportError> {
         let groups = Groups::of(self)?;
-        let bodies = groups.all.iter().map(|g| self.bodies(&g.items, &groups));
+        let held = groups.all.iter().map(|g| self.held(&g.items, &groups));
         let mut walk = Walk {
             book: self,
-            bodies: bodies.collect::<Result<_, _>>()?,
+            held: held.collect::<Result<_, _>>()?,
             leaves: Vec::new(),
+            references: Vec::new(),
             found: HashMap::new(),
+            found_loose: HashMap::new(),
             open: Vec::new(),
+            way: Vec::new(),
+            definitions: StepIds::default(),
+            copies: StepIds::default(),
             visits: 0,
             places: 0,
             seen: vec![false; groups.all.len()],
@@ -150,26 +207,29 @@ impl Book<'_> {
         for &id in BODIES.iter().flat_map(|word| self.all(word)) {
             if !walk.found.contains_key(&id) {
                 let body = Body::solid(id, groups.common);
-                walk.leaf(&body, || self.label(id), Some(Placement::STILL))?;
+                let name = || self.label(id);
+                walk.leaf(&body, name, Told::default(), Some(Placement::STILL))?;
             }
         }
         let mut leaves = walk.leaves;
         number_names(&mut leaves);
-        Ok(leaves)
+        let references = walk.references.into_iter().map(|own| own.told).collect();
+        Ok(Contents { leaves, references })
     }
 
-    /// The bodies among the items of a group, and those things that a person may take for one
-    fn bodies(&self, items: &[Id], groups: &Groups) -> Result<Vec<Body>, ImportError> {
-        let mut out = Vec::new();
+    /// The bodies among the items of a group, those things that a person may take for one, and what
+    /// was drawn beside them
+    fn held(&self, items: &[Id], groups: &Groups) -> Result<Held, ImportError> {
+        let mut out = Held::default();
         for &item in items {
             let units = groups.units_of.get(&item).copied();
             match self.word(item) {
-                word if is_body(word) => out.push(Body::solid(item, units)),
+                word if is_body(word) => out.bodies.push(Body::solid(item, units)),
                 // some programs write a closed body as nothing but its surface
                 SURFACES => {
                     let shells = self.record(item)?.ids(1)?;
                     let model = (shells.len() > 1).then_some(item);
-                    out.extend(shells.iter().map(|&id| Body {
+                    out.bodies.extend(shells.iter().map(|&id| Body {
                         id,
                         units,
                         model,
@@ -179,12 +239,15 @@ impl Book<'_> {
                     }));
                 }
                 word if QUIET.contains(&word) => {}
-                word => out.push(Body {
-                    fault: Some(StepFault::Loose {
-                        kind: plain_word(word),
+                word => match self.loose(item) {
+                    Some(loose) => out.loose.push(loose),
+                    None => out.bodies.push(Body {
+                        fault: Some(StepFault::Loose {
+                            kind: plain_word(word),
+                        }),
+                        ..Body::solid(item, units)
                     }),
-                    ..Body::solid(item, units)
-                }),
+                },
             }
         }
         Ok(out)
@@ -214,7 +277,7 @@ impl<'b> Walk<'b> {
             name => name,
         };
         let home = if own.is_empty() { step.around } else { own };
-        let bodies = std::mem::take(&mut self.bodies[step.group]);
+        let Held { bodies, loose } = std::mem::take(&mut self.held[step.group]);
         for (i, body) in bodies.iter().enumerate() {
             let is_alone = bodies.len() == 1;
             let book = self.book;
@@ -227,24 +290,64 @@ impl<'b> Walk<'b> {
                 },
                 (inner, own) => format!("{own}/{inner}"),
             };
-            self.leaf(body, name, step.place)?;
+            let told = Told::of(&group.id, &self.way, (!is_alone).then_some(i + 1));
+            self.leaf(body, name, told, step.place)?;
         }
-        self.bodies[step.group] = bodies;
+        for own in &loose {
+            self.reference(own, home);
+        }
+        self.held[step.group] = Held { bodies, loose };
         for below in &group.below {
             self.visits += 1;
             if self.visits > MOST_VISITS {
                 return Err(TooMany { most: MOST_VISITS }.into());
             }
             let ways = below.place.zip(step.place);
+            self.way.push(below.id.clone());
             self.visit(Step {
                 group: below.group,
                 name: &below.name,
                 around: home,
                 place: ways.map(|(first, next)| first.then(next)),
             })?;
+            self.way.pop();
         }
         self.open.pop();
         Ok(())
+    }
+
+    /// Notes points and lines at one more place
+    fn reference(&mut self, own: &Loose, home: &str) {
+        let is_bare = self.is_bare();
+        let told = || StepReference {
+            name: match self.book.label(own.id) {
+                inner if inner.is_empty() => home.to_owned(),
+                inner => inner,
+            },
+            kind: own.kind,
+            count: own.count,
+            places: 1,
+        };
+        let Some(&at) = self.found_loose.get(&own.id) else {
+            let told = told();
+            self.found_loose.insert(own.id, self.references.len());
+            self.references.push(Seen { told, is_bare });
+            return;
+        };
+        if is_bare {
+            return;
+        }
+        if self.references[at].is_bare {
+            let told = told();
+            self.references[at] = Seen { told, is_bare };
+        } else {
+            self.references[at].told.places += 1;
+        }
+    }
+
+    /// Whether the present group is a list that nobody uses, which says nothing about the place
+    fn is_bare(&self) -> bool {
+        self.open.len() < 2
     }
 
     /// Notes a body at a place. Only its first place asks for its name
@@ -252,10 +355,10 @@ impl<'b> Walk<'b> {
         &mut self,
         body: &Body,
         name: impl FnOnce() -> String,
+        told: Told,
         place: Option<Placement>,
     ) -> Result<(), ImportError> {
-        // a list that nobody uses says nothing about the place
-        let is_bare = self.open.len() < 2;
+        let is_bare = self.is_bare();
         let leaf = if let Some(&at) = self.found.get(&body.id) {
             let leaf = &mut self.leaves[at];
             if is_bare {
@@ -264,8 +367,11 @@ impl<'b> Walk<'b> {
             if leaf.is_bare {
                 leaf.is_bare = false;
                 leaf.name = name();
-                leaf.places.clear();
+                leaf.copies.clear();
                 leaf.unplaced = 0;
+                if !told.definition.is_empty() && told.definition != leaf.definition.as_str() {
+                    leaf.definition = self.definitions.only(&told.definition, body.id.number());
+                }
             }
             leaf
         } else {
@@ -273,7 +379,8 @@ impl<'b> Walk<'b> {
             self.leaves.push(Leaf {
                 id: body.id,
                 name: name(),
-                places: Vec::new(),
+                definition: self.definitions.only(&told.definition, body.id.number()),
+                copies: Vec::new(),
                 unplaced: 0,
                 units: body.units,
                 fault: body.fault.clone(),
@@ -288,7 +395,15 @@ impl<'b> Walk<'b> {
             return Err(TooMany { most: MOST_PLACES }.into());
         }
         match place {
-            Some(place) => leaf.places.push(place),
+            Some(place) => {
+                let text = if told.copy.is_empty() {
+                    leaf.definition.as_str()
+                } else {
+                    &told.copy
+                };
+                let id = self.copies.only(text, self.places);
+                leaf.copies.push(StepCopy { id, place });
+            }
             None => {
                 leaf.unplaced += 1;
                 leaf.fault.get_or_insert(StepFault::BadPlace);

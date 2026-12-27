@@ -14,7 +14,8 @@ use feruscad_files::{ImportError, ImportErrorKind};
 
 use crate::fault::{Fault, FaultCode};
 
-pub use bought::{StepBody, StepFile};
+pub use bought::{StepBody, StepFile, WholeCopy, WholeStepFile};
+pub use feruscad_files::{LostBody, ReferenceKind, StepFault, StepId, StepReference};
 pub use glb::{WrittenGlb, write_glb};
 pub(crate) use mesh::name_of;
 pub use mesh::{MeshFile, ScannedPart, write_obj, write_stl_text};

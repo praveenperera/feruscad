@@ -47,9 +47,11 @@ pub use outline::{MOST_CURVES, drawing_of};
 pub use part_name::{NameError, PartName};
 pub use picture::{MOST_PIXELS, PictureChannel, PictureError, PictureHeights, read_height_picture};
 pub use step::{
-    BodyNumber, CurvedFaces, FacetReason, MOST_EDGE_GAP, NoSuchBody, PatchExport, RoundFaces,
-    StepBody, StepChild, StepFault, StepFile, StepForm, StepGroup, StepMissing, StepModel,
-    StepPart, StepRepair, StepSchema, StepShape, StepWriteError, read_step, write_step,
+    BadStepId, BodyNumber, CurvedFaces, FacetReason, Incomplete, KeptPart, LostBody, MOST_EDGE_GAP,
+    NoSuchBody, PatchExport, ReadBody, ReferenceKind, RoundFaces, StepBody, StepChild, StepCopy,
+    StepFault, StepFile, StepForm, StepGroup, StepId, StepMissing, StepModel, StepPart,
+    StepReference, StepRepair, StepSchema, StepShape, StepWriteError, WholeStep, read_step,
+    write_step,
 };
 pub use stl::{read_stl, read_stl_facets, write_stl_text};
 pub use svg::{Svg, SvgLook, SvgScale, SvgShape, read_svg, read_svg_path, write_svg};

@@ -7,6 +7,7 @@ use std::fmt::{self, Display, Formatter, Write as _};
 use feruscad_kernel::{Color, Placement, PointId, Table, V3};
 
 use super::flat::{Anchor, FlatBody, FlatFace, decimals_for, steps_of};
+use super::identity::StepId;
 use super::schema::StepSchema;
 use super::text::{Number, PLACE_DECIMALS, Quoted, TURN_DECIMALS, triple};
 use super::write::{CornerForm, Node, Shape, ShapeForm, Shown};
@@ -262,10 +263,18 @@ impl Lines {
     }
 
     /// The entry of a part or group in the list of products. Gives its definition and its shape
-    fn product(&mut self, name: &PartName, categories: &[&str], frame: &Frame) -> (Line, Line) {
+    fn product(
+        &mut self,
+        name: &PartName,
+        id: Option<&StepId>,
+        categories: &[&str],
+        frame: &Frame,
+    ) -> (Line, Line) {
         let name = name.to_string();
         let text = Quoted(&name);
-        let product = line!(self, "PRODUCT({text},{text},'',({}))", frame.product);
+        let id = id.map_or(name.as_str(), StepId::as_str);
+        let id = Quoted(id);
+        let product = line!(self, "PRODUCT({id},{text},'',({}))", frame.product);
         for category in categories {
             line!(
                 self,
@@ -284,7 +293,7 @@ impl Lines {
 
     fn part(&mut self, s: &Shape, form: ShapeForm, frame: &Frame) -> Product {
         self.form = form;
-        let (definition, shown) = self.product(&s.name, &["part"], frame);
+        let (definition, shown) = self.product(&s.name, s.id.as_ref(), &["part"], frame);
         let origin = self.axes(Placement::STILL);
         let name = s.name.to_string();
         let name = Quoted(&name);
@@ -325,7 +334,8 @@ impl Lines {
         for c in children {
             made.push(self.node(&c.node, products, frame));
         }
-        let (definition, shown) = self.product(name, self.schema.assembly_categories(), frame);
+        let (definition, shown) =
+            self.product(name, None, self.schema.assembly_categories(), frame);
         let origin = self.axes(Placement::STILL);
         let mut items = vec![origin];
         for c in children {
@@ -355,10 +365,14 @@ impl Lines {
                 product.shape
             );
             let name = child.name.to_string();
+            let id = match &child.id {
+                Some(id) => id.to_string(),
+                None => (i + 1).to_string(),
+            };
             let used = line!(
                 self,
-                "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{}',{},'',{definition},{},$)",
-                i + 1,
+                "NEXT_ASSEMBLY_USAGE_OCCURRENCE({},{},'',{definition},{},$)",
+                Quoted(&id),
                 Quoted(&name),
                 product.definition
             );

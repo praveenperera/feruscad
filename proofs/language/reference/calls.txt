@@ -728,6 +728,7 @@ read_step(file: File) -> Result<StepFile>
 bodies(file: StepFile) -> List<StepBody>
 body(file: StepFile, name: Text) -> Result<StepBody>
 solids(file: StepFile) -> Result<List<Solid>>
+whole(file: StepFile) -> Result<StepFile>
 listing(file: StepFile, body: Option<Text>) -> Result<Text>
 unit(file: StepFile) -> Option<Length>
 name(body: StepBody) -> Text

@@ -7,10 +7,12 @@ mod rounds;
 mod sight;
 mod words;
 
+use std::collections::BTreeMap;
+
 use feruscad_kernel::{Bounds, V3};
 use thiserror::Error;
 
-use super::{StepFault, StepModel};
+use super::{ReferenceKind, StepFault, StepModel};
 use bodies::{Lost, Named, Shown, Sorted, Unlisted, sorted};
 use words::{About, SAME, Sizes, Way, Whole, counted, cut, pattern, some_of, tidy, why};
 
@@ -140,7 +142,42 @@ impl StepModel {
         for (i, shown) in sorted.shown.iter().enumerate() {
             shown.lines(i, only.is_some(), lines);
         }
+        if only.is_none()
+            && let Some(text) = self.beside()
+        {
+            lines.push(Line::first(text));
+        }
         fitted(lines, only.is_some())
+    }
+}
+
+impl StepModel {
+    /// What was drawn beside the bodies, in one line. None when there is nothing
+    fn beside(&self) -> Option<String> {
+        let mut kinds: BTreeMap<ReferenceKind, usize> = BTreeMap::new();
+        let mut names = Vec::new();
+        for own in &self.references {
+            *kinds.entry(own.kind).or_default() += own.count;
+            let name = tidy(&own.name);
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if kinds.is_empty() {
+            return None;
+        }
+        let counts: Vec<String> = kinds
+            .iter()
+            .map(|(kind, &count)| format!("{count} {}", kind.noun(count)))
+            .collect();
+        let named = match some_of(&names, 3) {
+            names if names.is_empty() => String::new(),
+            names => format!(" of {names}"),
+        };
+        Some(format!(
+            "drawn beside the bodies, with no solid missing: {}{named}",
+            counts.join(", ")
+        ))
     }
 }
 

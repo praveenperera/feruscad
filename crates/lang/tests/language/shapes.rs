@@ -443,7 +443,8 @@ let holes = motor.solid()?.find_features(features().holes().with_radius(1.25mm))
 let _count = dbg((holes.len(), motor.places().len(), motor.placed()?.len()))
 let _all = dbg(bought.solids()?.len())
 let _told = dbg(bought.listing()?)
-let _none = dbg(match bought.body(\"gear\") { Ok(_) => \"there\", Err(own) => own.reason() })";
+let _none = dbg(match bought.body(\"gear\") { Ok(_) => \"there\", Err(own) => own.reason() })
+let _whole = dbg(bought.whole()?.bodies().len())";
     let told = told_with(motor, lines).expect("the file is read");
     let has = |text: &str| told.iter().any(|own| own.contains(text));
     assert!(
@@ -454,6 +455,10 @@ let _none = dbg(match bought.body(\"gear\") { Ok(_) => \"there\", Err(own) => ow
     assert!(told.iter().any(|own| own == "2"), "{told:?}");
     assert!(has("42.3 x 42.3 x 60"), "{told:?}");
     assert!(has("gear"), "{told:?}");
+    let odd = String::from_utf8_lossy(motor).replacen("CYLINDRICAL_SURFACE", "OFFSET_SURFACE", 1);
+    let odd = told_with(odd.as_bytes(), "let _whole = file.read_step()?.whole()?");
+    let odd = format!("{odd:?}");
+    assert!(odd.contains("1 of its 2 bodies cannot be read"), "{odd}");
     let broken = told_with(b"no step file", "let _bought = file.read_step()?");
     assert!(broken.is_err(), "{broken:?}");
 }

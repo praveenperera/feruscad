@@ -599,7 +599,7 @@ fn build() -> Result<Design> {
 | SVG, DXF | `file.read_svg()?`, `file.read_dxf(layer: "cut")?` | `.drawing()?`, or `.outlines()` one by one |
 | STL, OBJ | `file.read_stl(unit: .Millimeter)?`, `file.read_obj(unit)?` | `.solid()?` for a file with one body, or `.parts()` one by one |
 | 3MF, GLB | `file.read_3mf()?`, `file.read_glb()?` | the same |
-| STEP | `file.read_step()?` | `.body("motor")?.solid()?`, or `.solids()?` for each body at each of its places |
+| STEP | `file.read_step()?` | `.body("motor")?.solid()?`, or `.solids()?` for each body at each of its places. `.whole()?` first refuses a file with an unreadable body |
 | PNG as heights | `file.read_heights()?` | a map for a texture |
 
 Do not open the STEP file of a motor or a bearing, since it has thousands of lines of numbers. `feruscad listing motor.step` gives its bodies with

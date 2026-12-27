@@ -101,6 +101,8 @@ pub enum Finish {
 pub enum FixedReason {
     /// The step with this name keeps no description, such as a loft
     Step(&'static str),
+    /// It came from a file of another program, which keeps no steps
+    Imported,
     /// The steps, or the features they stand for, are too many to be of use to a person
     TooLong,
     /// The other program numbers its edges in its own way, and nobody can tell which are meant
@@ -117,6 +119,7 @@ impl fmt::Display for FixedReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Step(name) => f.write_str(name),
+            Self::Imported => f.write_str("imported from a file without its steps"),
             Self::TooLong => f.write_str("too many steps"),
             Self::Edges => f.write_str("a fillet or chamfer on edges without a sure number"),
             Self::Outline => f.write_str("an outline with too many lines and arcs"),

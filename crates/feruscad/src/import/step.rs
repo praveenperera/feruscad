@@ -2,7 +2,8 @@
 
 pub use feruscad_files::StepSchema;
 use feruscad_files::{
-    self as files, PartName, RoundFaces, StepChild, StepForm, StepGroup, StepPart, StepWriteError,
+    self as files, KeptPart, PartName, RoundFaces, StepChild, StepCopy, StepForm, StepGroup,
+    StepId, StepPart, StepWriteError,
 };
 use feruscad_kernel::{Placement, PlacementError};
 use feruscad_units::Length;
@@ -27,6 +28,13 @@ enum Child {
         name: PartName,
         shape: Painted,
         places: Vec<Placement>,
+    },
+    /// A part of a file that was read, with what that file calls it and its copies
+    Kept {
+        name: PartName,
+        shape: Painted,
+        definition: StepId,
+        copies: Vec<StepCopy>,
     },
     Group(StepAssembly, Placement),
 }
@@ -171,6 +179,23 @@ impl StepAssembly {
         Ok(self)
     }
 
+    /// Adds a part of a file that was read at its places there
+    pub(super) fn with_kept(
+        mut self,
+        name: &str,
+        shape: Painted,
+        definition: StepId,
+        copies: Vec<StepCopy>,
+    ) -> Result<Self> {
+        self.children.push(Child::Kept {
+            name: name_of(name)?,
+            shape,
+            definition,
+            copies,
+        });
+        Ok(self)
+    }
+
     /// Adds another assembly as a group at a place
     pub fn with_group(mut self, group: Self, at: impl Into<Move>) -> Result<Self> {
         let place = place_of(&group.name, at.into())?;
@@ -212,6 +237,17 @@ impl StepAssembly {
                 name: name.clone(),
                 shape: shape.kernel(),
                 places: places.clone(),
+            }),
+            Child::Kept {
+                name,
+                shape,
+                definition,
+                copies,
+            } => StepChild::Kept(KeptPart {
+                name: name.clone(),
+                shape: shape.kernel(),
+                definition: definition.clone(),
+                copies: copies.clone(),
             }),
             Child::Group(group, place) => StepChild::Group(group.group(), *place),
         });

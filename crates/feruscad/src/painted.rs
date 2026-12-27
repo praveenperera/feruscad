@@ -26,6 +26,14 @@ impl From<kernel::Painted> for Painted {
     }
 }
 
+impl Painted {
+    /// A solid with its colors from a file of another program
+    pub(crate) fn imported(painted: kernel::Painted) -> Self {
+        let solid = Solid::imported(painted.solid().clone());
+        Self::shown(painted, &solid)
+    }
+}
+
 impl From<&Solid> for Painted {
     /// The solid without any color
     fn from(solid: &Solid) -> Self {

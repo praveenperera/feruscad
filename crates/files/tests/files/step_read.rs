@@ -6,8 +6,8 @@ use feruscad_files::ImportErrorKind::{
     BadNumber, BadSyntax, BadUnit, Cycle, Empty, Missing, TooDeep, TooMany, Truncated, Unsupported,
 };
 use feruscad_files::{
-    FilePlace, ImportErrorKind, PartName, RoundFaces, StepChild, StepFault, StepGroup, StepMissing,
-    StepModel, StepPart, StepSchema, read_step, write_step,
+    FilePlace, ImportErrorKind, PartName, ReferenceKind, RoundFaces, StepChild, StepFault,
+    StepGroup, StepMissing, StepModel, StepPart, StepReference, StepSchema, read_step, write_step,
 };
 use feruscad_kernel::ShapeErrorKind::InsideOut;
 use feruscad_kernel::{
@@ -54,7 +54,7 @@ fn only(m: &StepModel) -> &Solid {
 
 /// Where the assembly puts the origin of a body
 fn origins(m: &StepModel, body: usize) -> Vec<f64> {
-    let places = m.bodies[body].places.iter();
+    let places = m.bodies[body].places();
     places.map(|p| p.point(ORIGIN).len()).collect()
 }
 
@@ -100,7 +100,7 @@ fn a_bar_with_an_exact_cylinder_comes_back_in_millimeters_from_any_unit() {
 fn an_assembly_puts_its_copies_in_their_places_whichever_way_it_is_written() {
     for turned in [false, true] {
         let m = two_bars(turned).read();
-        assert_eq!((m.bodies.len(), m.bodies[0].places.len()), (1, 2));
+        assert_eq!((m.bodies.len(), m.bodies[0].places().len()), (1, 2));
         let placed = m.solids().unwrap();
         assert_eq!(placed.len(), 2);
         let (a, b) = (placed[0].bounds(), placed[1].bounds());
@@ -252,17 +252,87 @@ fn a_ring_through_its_own_axis_is_read_on_either_side() {
 }
 
 #[test]
-fn surfaces_without_a_body_are_told() {
+fn points_and_lines_beside_the_bodies_are_no_missing_solid() {
+    let mut s = one_bar(MILLI);
+    let at = s.frame([0.0; 3]);
+    let point = s.all("CARTESIAN_POINT")[0];
+    let circle = s.all("CIRCLE")[0];
+    let c = s.context();
+    let set = s.add(format!(
+        "GEOMETRIC_CURVE_SET('',({point},{circle},{circle}))"
+    ));
+    let axis = s.add(format!("AXIS1_PLACEMENT('hinge',{point},$)"));
+    s.part_as("SHAPE_REPRESENTATION", "Guides", &[set, axis, at], c);
+    let m = s.read();
+    let told = |name: &str, kind, count| StepReference {
+        name: name.into(),
+        kind,
+        count,
+        places: 1,
+    };
+    assert_eq!(
+        m.references,
+        [
+            told("Guides", ReferenceKind::Mixed, 3),
+            told("hinge", ReferenceKind::Axes, 1)
+        ]
+    );
+    // the bar is all that there is
+    assert_eq!(m.bodies.len(), 1);
+    assert_eq!(m.solids().unwrap().len(), 1);
+    assert_eq!(m.whole().unwrap().bodies().len(), 1);
+    let listing = m.listing("bar.step");
+    assert!(listing.starts_with("bar.step: 1 body. "), "{listing}");
+    let line = "drawn beside the bodies, with no solid missing: 1 axis, 3 points, curves and axes of Guides, hinge\n";
+    assert!(listing.ends_with(line), "{listing}");
+
+    // without any body there is nothing to read
     let mut s = Sample::default();
     let at = s.frame([0.0; 3]);
     let c = s.context();
-    let lines = s.add("GEOMETRIC_CURVE_SET('',(#1))");
-    s.part_as("SHAPE_REPRESENTATION", "Lines", &[lines, at], c);
-    let m = s.read();
-    assert_eq!(m.bodies.len(), 1);
-    let kind = "geometric curve set".into();
-    assert_eq!(fault_of(&m, "Lines"), StepFault::Loose { kind });
+    let set = s.add("GEOMETRIC_SET('',(#1))");
+    s.part_as("SHAPE_REPRESENTATION", "Lines", &[set, at], c);
+    assert_eq!(s.try_read().unwrap_err().kind, Empty);
+}
 
+#[test]
+fn a_file_with_a_lost_body_is_not_whole() {
+    let mut s = one_bar(MILLI);
+    let c = s.context();
+    let point = s.all("CARTESIAN_POINT")[0];
+    let plane = s.all("PLANE")[0];
+    // a set with a surface may be what is left of a solid, and so may a shape that nobody knows
+    let set = s.add(format!("GEOMETRIC_SET('',({point},{plane}))"));
+    s.part_as("SHAPE_REPRESENTATION", "Skin", &[set], c);
+    let csg = s.add("CSG_SOLID('',#1)");
+    s.part_as("SHAPE_REPRESENTATION", "Rib", &[csg], c);
+    let m = s.read();
+    assert_eq!(m.references, []);
+    let lost = m.whole().unwrap_err();
+    assert_eq!(lost.bodies, 3);
+    let told: Vec<(&str, &StepFault)> = lost
+        .lost
+        .iter()
+        .map(|own| (own.name.as_str(), &own.fault))
+        .collect();
+    let loose = |kind: &str| StepFault::Loose { kind: kind.into() };
+    assert_eq!(
+        told,
+        [
+            ("Skin", &loose("geometric set")),
+            ("Rib", &loose("csg solid"))
+        ]
+    );
+    assert!(
+        lost.to_string()
+            .starts_with("2 of its 3 bodies cannot be read: \"Skin\", because it has only"),
+        "{lost}"
+    );
+    assert!(m.solids().is_err());
+}
+
+#[test]
+fn surfaces_without_a_body_are_told() {
     let mut s = Sample::default();
     let b = s.bar("bar", 1.0, 2.0);
     let c = s.context();
@@ -308,7 +378,7 @@ fn what_feruscad_writes_comes_back_the_same() {
     let told: Vec<_> = m
         .bodies
         .iter()
-        .map(|b| (&*b.name, b.places.len()))
+        .map(|b| (&*b.name, b.places().len()))
         .collect();
     assert_eq!(told, [("plate", 2), ("box in a box", 1)]);
     for (name, s) in [("plate", &holed), ("box in a box", &hollow)] {
@@ -390,8 +460,8 @@ fn nested(levels: usize, copies: usize) -> Sample {
 #[test]
 fn assemblies_have_a_limit_on_their_depth_and_their_parts() {
     let m = nested(60, 1).read();
-    assert_eq!((m.bodies.len(), m.bodies[0].places.len()), (1, 1));
-    assert_eq!(nested(5, 6).read().bodies[0].places.len(), 7_776);
+    assert_eq!((m.bodies.len(), m.bodies[0].places().len()), (1, 1));
+    assert_eq!(nested(5, 6).read().bodies[0].places().len(), 7_776);
     let deep = nested(70, 1).try_read().unwrap_err();
     assert_eq!(deep, TooDeep { most: 64 }.into());
     // a file of 40 kB that asks for ten billion bars
@@ -675,7 +745,7 @@ fn a_list_of_shapes_and_its_links_are_read_as_one_word_or_as_several() {
 #[test]
 fn a_place_that_leads_to_something_unknown_is_no_reason_to_leave_the_part_at_the_origin() {
     let text = two_bars(false).text();
-    assert_eq!(read(&text).unwrap().bodies[0].places.len(), 2);
+    assert_eq!(read(&text).unwrap().bodies[0].places().len(), 2);
     let lost = changed(&text, "=SHAPE_REPRESENTATION('',", "=ODD_LIST('',");
     assert_eq!(read(&lost).unwrap_err().kind, Unsupported);
 }
@@ -703,7 +773,7 @@ fn each_place_counts_in_the_unit_of_its_own_list() {
     let m = s.read();
     // the bar is 2 inches long, but 10 mm is no 10 inches
     let solid = only(&m);
-    assert_eq!(m.bodies[0].places[0].point(ORIGIN).x, -10.0);
+    assert_eq!(m.bodies[0].copies[0].place.point(ORIGIN).x, -10.0);
     assert!(is_close(solid.bounds().size().z, 50.8, 1e-9));
 }
 
@@ -999,7 +1069,7 @@ fn a_direction_too_long_for_its_length_is_refused_and_not_left_out() {
         let used = s.add(format!("MAPPED_ITEM('',{map},{to})"));
         s.part_as("SHAPE_REPRESENTATION", "Stack", &[used], c);
         s.try_read()
-            .map(|m| m.bodies[0].places[0].map().x.y.round())
+            .map(|m| m.bodies[0].copies[0].place.map().x.y.round())
     };
     assert_eq!(placed("0.,7.,0.").unwrap(), 1.0);
     assert_eq!(placed("0.,1.E200,0.").unwrap_err().kind, BadNumber);

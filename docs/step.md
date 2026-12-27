@@ -186,6 +186,46 @@ always keep full edges (`ADVANCED_BREP_SHAPE_REPRESENTATION`). In AP242, parts w
 Open CASCADE reads both, and with it FreeCAD. How other programs take the shorter form is not tested. If one refuses it, use fewer
 cells for a texture.
 
+## Change a file and write it again
+
+`whole()` takes every body of a file with its name, color, places and ids, so that you can change some of them and write all of it again:
+
+```rust
+use feruscad::{Drill, Direction, Solid, StepAssembly, StepFile, StepSchema, mm};
+
+fn main() -> feruscad::Result<()> {
+    let plate = Solid::block(mm(30.0), mm(20.0), mm(4.0), (mm(0.0), mm(0.0), mm(2.0)))?;
+    let bought = StepAssembly::new("bought")?.with("plate", &plate)?.write()?;
+
+    let whole = StepFile::read(bought.text().as_bytes())?.whole()?;
+    let hole = Drill::through((mm(8.0), mm(0.0), mm(4.0)), -Direction::Z, mm(2.5));
+    let drilled = whole.solid("plate")?.drill(hole)?;
+    let file = whole.with("plate", &drilled)?.assembly("changed")?.write_as(StepSchema::Ap242)?;
+    // six flat faces and an exact cylinder
+    assert_eq!((file.face_count(), file.exact_curve_count()), (7, 1));
+    Ok(())
+}
+```
+
+- **It is all or nothing.** `whole()` fails with the names and reasons of all bodies that cannot be read, so no file passes for the whole
+  with a part missing. In the language, `file.read_step()?.whole()?` asks for the same. `lost()` lists such bodies. To go on without
+  them, take each `body` that you need
+- **Points, curves and axes beside the bodies are no loss.** Designers leave the axis of a hole or a sketch in a file. `references()` and
+  the listing count them, and they are not written again
+- Any edit of a solid works: `drill`, `resize_feature` for a bore, `push_faces`, `fillet`, `cut` and `join`. Faces that the edit does not
+  touch keep their exact surface. [editing.md](editing.md) has more
+- **A change goes to every copy or to one.** `with(name, solid)` replaces the body at all of its places, also where `with_copy` put another
+  solid before. `with_copy(name, 2, solid)` changes only the second copy. `with_other_copies(name, solid)` changes all that have no solid of
+  their own. The last call wins
+- **Ids stay.** `definition(name)` is what the file calls the part, and `copies(name)` has the id and place of each copy. Both are in the new
+  file. A copy with a solid of its own is a new part there, with the id `part@copy`
+- What the format has beyond bodies is not written again: groups of parts, notes, tolerances, layers and materials. Names are cut after 60 bytes
+- The body of a file has no steps. In a [FreeCAD document](freecad.md) it is a fixed surface of flat facets, and only what you cut or join
+  afterwards is a feature with sizes
+
+When a `.fcad` model takes one body from a file that has an unreadable one, `feruscad export` with `--step` or `--fcstd` warns that no
+file from it is whole. With `--json`, `export.bought` has `is_whole`, `unread` and `beside` for each STEP file.
+
 ## Faults
 
 When reading:
@@ -193,7 +233,7 @@ When reading:
 - `bad_file` and `file_too_large` with the line, when the file itself is damaged. Damage in one body alone does not stop the others
 - `empty_file` when there is no body in it
 - `not_found` when no body has the name, with the names that there are, and `several` when more than one fits
-- `unread_content` for a body with a kind of face or edge that is not read yet, or with only surfaces or lines that enclose nothing
+- `unread_content` for a body with a kind of face or edge that is not read yet, or with only surfaces that enclose nothing. `whole()` fails with it when any body is lost
 - `undecided` when surfaces lie inside each other and nothing says which of them is a hollow
 - `bad_file` with `measured` and `required` when an edge lies beside its face
 - `open_surface`, `tangled` and others with a place when the faces do not make a solid
