@@ -10,6 +10,7 @@ mod document;
 mod edges;
 mod object;
 mod plan;
+mod read;
 mod ride;
 mod shape;
 mod tools;
@@ -29,6 +30,7 @@ use self::shape::Shape;
 use crate::history::sketch::Sketched;
 use crate::history::{FixedReason, History, Similarity};
 use crate::{PartName, StepWriteError};
+pub use read::{FcstdCache, FcstdObject, FcstdRead, FcstdReadError, FcstdShapeError, read_fcstd};
 
 /// The parts of a FreeCAD document
 #[derive(Clone, Debug)]
@@ -94,7 +96,7 @@ pub enum FcstdForm {
     Parametric,
     /// Some steps are, and work on finished surfaces
     Mixed,
-    /// The body is one finished surface with flat facets
+    /// The body is one finished surface
     Fixed,
 }
 
@@ -125,6 +127,10 @@ pub struct FcstdBodyReport {
     pub loose_sketches: usize,
     /// Why each finished surface in it has no description
     pub fixed: Vec<FixedReason>,
+    /// Analytic curved and spline faces in the fixed shapes
+    pub curved_faces: usize,
+    /// Planes in the fixed shapes, including facets of unrecovered patches
+    pub planar_faces: usize,
     /// Whether faces had other colors than the body, which the file does not have
     pub lost_colors: bool,
 }
@@ -192,6 +198,16 @@ pub fn write_fcstd(model: &FcstdModel) -> Result<FcstdFile, FcstdWriteError> {
                 })?;
             children.extend(planned.members);
             let sketches = || planner.objects.sketches_from(first);
+            let (curved_faces, planar_faces) = planner
+                .objects
+                .from(first)
+                .filter_map(|id| match &planner.objects.get(id).kind {
+                    object::Kind::Fixed(s) => Some(s),
+                    _ => None,
+                })
+                .fold((0, 0), |(c, p), s| {
+                    (c + s.curved, p + s.face_count - s.curved)
+                });
             reports.push(FcstdBodyReport {
                 part: part.name.clone(),
                 body: own.name.clone(),
@@ -203,6 +219,8 @@ pub fn write_fcstd(model: &FcstdModel) -> Result<FcstdFile, FcstdWriteError> {
                 inferred_through_pockets: planner.objects.inferred_pockets_from(first),
                 loose_sketches: sketches().filter(|own| own.freedom > 0).count(),
                 fixed: planned.fixed,
+                curved_faces,
+                planar_faces,
                 lost_colors: matches!(own.paint, FcstdPaint::Faces { .. }),
             });
         }
@@ -251,6 +269,12 @@ fn zipped<'a>(
         archive.write_all(bytes)?;
     }
     Ok(archive.finish()?.into_inner())
+}
+
+pub(crate) struct Recovered {
+    pub(crate) body: feruscad_kernel::TrimmedBody,
+    pub(crate) shells: Vec<Vec<feruscad_kernel::FaceNumber>>,
+    pub(crate) off: f64,
 }
 
 #[cfg(test)]

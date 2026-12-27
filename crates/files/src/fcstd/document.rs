@@ -690,7 +690,7 @@ impl Documents {
                     let (Finish::Round(size) | Finish::Chamfer(size)) = *finish;
                     ("Edges", edge_list(edges, size))
                 }
-                Kind::Fixed(surface) => ("Shape.brp", surface.clone().into_bytes()),
+                Kind::Fixed(surface) => ("Shape.brp", surface.text.clone().into_bytes()),
                 Kind::Sketch { drawn, .. } => {
                     let text = brep::text_of_sketch(drawn, own.place);
                     ("Shape.brp", text.into_bytes())

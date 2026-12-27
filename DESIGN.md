@@ -311,6 +311,11 @@ Inputs (declared sizes with ranges) + Printer
   round makes the surface fixed, because a guess could round another edge
 - A Boolean with a fixed surface does not merge its seams (`Refine`). FreeCAD would also merge facets that lean a little against each other,
   and the solid breaks. An intersection of several is one of two after the other, as FreeCAD 1.0 joins all but the first
+- Fixed FreeCAD shapes use the shared STEP recovery of closed shells. The B-Rep writer supplies parameter curves on curved faces,
+  including both sides of a periodic seam. A trace must follow the space curve within the measured tolerance. If the remaining
+  trims cannot close, the writer keeps that solid as flat faces. A fixed shape stays fixed in either form
+- `feruscad_files::read_fcstd` reads a bounded snapshot. Each object owns its cache result. An absent shape, an absent entry and
+  a non-solid object have separate states. Group and shape placements apply once. No feature runs and no verification survives
 
 ## Continuous motion certificates
 

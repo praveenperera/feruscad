@@ -35,8 +35,9 @@ pub use dxf::{
 };
 pub use error::{FilePlace, GlbList, ImportError, ImportErrorKind};
 pub use fcstd::{
-    FcstdBody, FcstdBodyReport, FcstdFile, FcstdForm, FcstdModel, FcstdPaint, FcstdPart,
-    FcstdWriteError, write_fcstd,
+    FcstdBody, FcstdBodyReport, FcstdCache, FcstdFile, FcstdForm, FcstdModel, FcstdObject,
+    FcstdPaint, FcstdPart, FcstdRead, FcstdReadError, FcstdShapeError, FcstdWriteError, read_fcstd,
+    write_fcstd,
 };
 pub use glb::{Glb, GlbFile, GlbPart, GlbWriteError, read_glb, read_glb_instances, write_glb};
 pub use history::{

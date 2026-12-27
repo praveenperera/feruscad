@@ -316,3 +316,190 @@ fn a_document_without_a_body_is_refused() {
     assert_eq!(report.fixed, [FixedReason::Step("mesh")]);
     assert!((report.volume - 6.0).abs() < 1e-12);
 }
+
+fn document(solid: &Arc<Solid>, history: &History, place: Placement) -> FcstdFile {
+    let body = FcstdBody {
+        name: "pin".parse().unwrap(),
+        solid,
+        history,
+        paint: FcstdPaint::Plain,
+    };
+    let part = FcstdPart {
+        name: "fixture".parse().unwrap(),
+        place,
+        bodies: vec![body],
+    };
+    write_fcstd(&FcstdModel {
+        name: "example".parse().unwrap(),
+        parts: vec![part],
+    })
+    .unwrap()
+}
+
+fn cached(doc: &FcstdRead) -> &[Solid] {
+    doc.objects
+        .iter()
+        .find_map(|o| match &o.cache {
+            FcstdCache::Solids(solids) => Some(solids.as_slice()),
+            _ => None,
+        })
+        .expect("saved solids")
+}
+
+#[test]
+fn fixed_round_faces_keep_their_seams_and_placement() {
+    use crate::history::Outcome;
+    use feruscad_kernel::cylinder;
+
+    // the tiny tilt used to produce a real token too long for the OCCT reader
+    let pin = cylinder(10., 8., Default::default()).unwrap();
+    let pin = Arc::new(pin.moved(Affine::turn_x(1e-13)).unwrap());
+    let history = History::fixed(Arc::clone(&pin), FixedReason::Step("STEP"));
+    let place = Placement::shift(v3(12., 0., 1.)).unwrap();
+    let file = document(&pin, &history, place);
+    assert_eq!(file.bytes, document(&pin, &history, place).bytes);
+    let report = &file.bodies[0];
+    assert_eq!(
+        (report.form(), report.curved_faces, report.planar_faces),
+        (FcstdForm::Fixed, 1, 2)
+    );
+    let mut archive = ZipArchive::new(Cursor::new(&file.bytes)).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("Shape.Shape.brp")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(text.contains("CN ") && text.contains("Curve2ds 4\n"));
+    assert!(text.split_ascii_whitespace().all(|w| w.len() <= 30));
+    let doc = read_fcstd(&file.bytes).unwrap();
+    let pin = doc.objects.iter().find(|o| o.label == "pin").unwrap();
+    assert_eq!(
+        pin.cache.transfer(),
+        Some((Origin::Imported, Outcome::Fixed))
+    );
+    assert_eq!(doc.objects[pin.parent.unwrap()].label, "fixture");
+    assert_eq!(pin.place, place);
+    let [shape] = cached(&doc) else {
+        panic!("one pin")
+    };
+    assert_eq!(shape.face_count(), 3);
+    assert!((shape.volume() - 800. * std::f64::consts::PI).abs() < 3.);
+    assert!(shape.bounds().low.distance_to(v3(2., -10., 1.)) < 0.01);
+    assert!(shape.bounds().high.distance_to(v3(22., 10., 9.)) < 0.01);
+}
+
+#[test]
+fn an_unrecomputed_body_is_missing_even_when_its_sketch_has_a_cache() {
+    use crate::history::Outcome;
+    let p = prism(notched(), 5.);
+    let solid = Arc::new(
+        p.drawing
+            .as_ref()
+            .clone()
+            .on(p.plane)
+            .extrude(p.height, Tolerance::STANDARD)
+            .unwrap(),
+    );
+    let file = document(&solid, &History::prism(p), Placement::STILL);
+    let doc = read_fcstd(&file.bytes).unwrap();
+    let body = doc
+        .objects
+        .iter()
+        .find(|o| o.kind == "PartDesign::Body")
+        .unwrap();
+    assert_eq!(
+        body.cache.transfer(),
+        Some((Origin::Imported, Outcome::Missing))
+    );
+    assert!(
+        doc.objects
+            .iter()
+            .any(|o| o.kind == "PartDesign::Pad" && matches!(o.cache, FcstdCache::Unrecomputed))
+    );
+    assert!(
+        !doc.objects
+            .iter()
+            .any(|o| matches!(o.cache, FcstdCache::Solids(_)))
+    );
+}
+
+#[test]
+fn occt_caches_keep_splines_seams_and_locations() {
+    // synthetic shapes written with OCP 7.9.3.1, one for each text version
+    for (file, low) in [
+        (&include_bytes!("samples/spline1.FCStd")[..], v3(0., 0., 0.)),
+        (&include_bytes!("samples/shift3.FCStd")[..], v3(5., 6., 7.)),
+    ] {
+        let doc = read_fcstd(file).unwrap();
+        let [shape] = cached(&doc) else {
+            panic!("one box")
+        };
+        assert_eq!(shape.face_count(), 6);
+        assert!((shape.volume() - 24.).abs() < 1e-8);
+        assert_eq!(shape.bounds().low, low);
+        assert_eq!(shape.bounds().high, low + v3(2., 3., 4.));
+    }
+    let doc = read_fcstd(include_bytes!("samples/cyl2.FCStd")).unwrap();
+    let [shape] = cached(&doc) else {
+        panic!("one cylinder")
+    };
+    assert_eq!(shape.face_count(), 3);
+    assert!((shape.volume() - 250. * std::f64::consts::PI).abs() < 2.);
+}
+
+#[test]
+fn a_compound_in_a_rotated_group_keeps_both_solids() {
+    let a = block(v3(2., 3., 4.), BoxPosition::Corner(v3(0., 0., 0.))).unwrap();
+    let b = a.moved(Affine::shift(v3(10., 0., 0.))).unwrap();
+    let solid = Arc::new(a.union(&b).unwrap());
+    let h = History::fixed(Arc::clone(&solid), FixedReason::Step("mesh"));
+    let file = document(&solid, &h, Placement::new(Affine::turn_z(90.)).unwrap());
+    let doc = read_fcstd(&file.bytes).unwrap();
+    let shapes = cached(&doc);
+    assert_eq!(shapes.len(), 2);
+    assert!(
+        shapes
+            .iter()
+            .all(|s| s.face_count() == 6 && (s.volume() - 24.).abs() < 1e-8)
+    );
+    for y in [0., 10.] {
+        assert!(
+            shapes
+                .iter()
+                .any(|s| s.bounds().low.distance_to(v3(-3., y, 0.)) < 1e-9)
+        );
+    }
+}
+
+#[test]
+fn missing_cache_unsafe_archive_and_bad_records_are_distinct() {
+    let xml = br#"<Document><Objects><Object type="Part::Feature" name="A"/></Objects>
+    <ObjectData><Object name="A"><Properties>
+    <Property name="Shape"><Part file="A.brp"/></Property>
+    <Property name="Proxy"><Python file="script.py"/></Property>
+    </Properties></Object></ObjectData></Document>"#;
+    let zip = |name, data: &[u8]| zipped([("Document.xml", xml.as_slice()), (name, data)]).unwrap();
+    let doc = read_fcstd(&zip("script.py", b"raise RuntimeError()")).unwrap();
+    assert!(matches!(&doc.objects[0].cache,FcstdCache::Missing(s) if s=="A.brp"));
+    assert!(matches!(
+        read_fcstd(&zip("../A.brp", &[])),
+        Err(FcstdReadError::Archive)
+    ));
+    let bomb = b"CASCADE Topology V1, (c) Matra-Datavision\nLocations 0 Curve2ds 0 Curves 100001";
+    assert!(matches!(
+        read_fcstd(&zip("A.brp", bomb)),
+        Err(FcstdReadError::Shape {
+            source: FcstdShapeError::Limit,
+            ..
+        })
+    ));
+    let bad=b"CASCADE Topology V3, (c) Open Cascade\nLocations 0 Curve2ds 0 Curves 0 Polygon3D 0 PolygonOnTriangulations 0 Surfaces 0 Triangulations 0 TShapes 1 Co 1100000 +1 0 * +1 0";
+    assert!(matches!(
+        read_fcstd(&zip("A.brp", bad)),
+        Err(FcstdReadError::Shape {
+            source: FcstdShapeError::Bad,
+            ..
+        })
+    ));
+}

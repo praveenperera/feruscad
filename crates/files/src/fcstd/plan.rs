@@ -268,7 +268,7 @@ impl Planner {
                 if surface.face_count > MOST_FACES {
                     return Err(Obstacle::Fixed(FixedReason::ManyFaces));
                 }
-                Kind::Fixed(surface.text)
+                Kind::Fixed(surface)
             }
         };
         Ok(self.objects.add_hidden(kind))
@@ -291,7 +291,7 @@ impl Planner {
 
     /// A finished surface that stands for all of a body, however many faces it has
     fn surface(&mut self, solid: &Solid) -> Result<Id, StepWriteError> {
-        let surface = Kind::Fixed(brep::surface_of(solid)?.text);
+        let surface = Kind::Fixed(brep::surface_of(solid)?);
         Ok(self.objects.add_hidden(surface))
     }
 

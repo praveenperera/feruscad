@@ -44,7 +44,9 @@ which FreeCAD shows under `Placement`. This needs a pad that runs along x, y or 
 ## What stays a fixed surface
 
 FreeCAD has no feature for every step, such as a loft, a twisted extrusion, a thread, a texture or a shell. The result of such a step is in the document as a
-closed solid with flat facets, and later steps work on it as features. The answer names each one with the reason:
+closed solid. Later features can work on it. A fixed shape can have planes, cylinders, cones, spheres, tori and B-spline surfaces.
+The writer keeps flat facets where it cannot recover the surface and its shared edges. A smooth face has no editable size.
+The answer names each fixed shape and gives the reason.
 
 ```text
 wrote hopper.FCStd: 0 of 1 body is parametric, 2 features, 1 fixed surface
@@ -60,17 +62,16 @@ sketches, constraints, `inferred_constraints`, `inferred_through_pockets`, reaso
 - **An outline with several hundred lines or arcs**, such as text, would take FreeCAD minutes to solve. The whole body is a fixed surface then
 - **A body from a STEP or mesh file** has no steps that anybody knows, so it is a fixed surface. What the model cuts from it or joins to it afterwards is a
   feature. A fillet or a moved face changes the surface itself, and all of it is one new fixed surface
-- **A fixed surface with more than 4,000 flat faces** goes with no features, as each of them would take long. The whole body is one surface
+- **A fixed surface with more than 4,000 faces** goes with no features, as each of them would take long. The whole body is one surface
 - **Colors of single faces** are left out, because FreeCAD makes the faces itself. The body has its own color, and the answer says so
 
 ## In FreeCAD
 
-- FreeCAD 1.0 or later. The document has recipes and no finished solids, so FreeCAD builds them when it opens the file. If it asks for a
+- FreeCAD 1.0 or later. FreeCAD builds the editable features when it opens the file. If it asks for a
   recompute, say yes
 - Rounds are exact there. In a model they have facets within 0.01 mm, so the volumes differ a little, such as 0.3 % for a thin pin
 - Every part is there, also copies, and a split part comes as its pieces, which are fixed surfaces
-- The way back is a STEP or 3MF file from FreeCAD, which [step.md](step.md) and [files.md](files.md) show how to read. FerusCAD does not
-  read `.FCStd`
+- For STEP or 3MF import, see [step.md](step.md) and [files.md](files.md)
 - FreeCAD sees sizes, not equations. An equation of the model is its number in the document. [history.md](history.md) shows how to get the steps as JSON
 
 ## From Rust
@@ -93,6 +94,33 @@ fn main() -> feruscad::Result<()> {
 ```
 
 `verified.fcstd()?` writes a whole design. Like STEP, only a design that passed its checks has this call.
+
+For each fixed shape, `feruscad_files::FcstdBodyReport` counts the curved and spline faces in `curved_faces` and all planes in
+`planar_faces`, including flat facets. The counts are totals for the body. Its reported volume is the kernel mesh volume in mm³.
+
+## Read saved solids from Rust
+
+Use `feruscad_files::read_fcstd(&bytes)` to read a saved document without starting FreeCAD. The result lists objects in file order.
+Each object has its internal name, label, FreeCAD type, parent index and placement. The solids are already in document coordinates.
+
+| `FcstdCache` | Meaning |
+|---|---|
+| `Solids` | Fixed geometry from the saved shape |
+| `Unrecomputed` | A body or feature has no saved result. Recompute and save it in FreeCAD |
+| `Missing` | The archive lacks the named shape file |
+| `NotSolid` | A group, sketch, datum or other object outside the solid import |
+
+A body and its features can contain the same material. Select the result you need before measuring it. A saved shape can be out of date.
+The reader does not recompute it. It never runs Python, macros or expressions. Feature history, sketches, constraints, equations,
+materials and verification results do not transfer. Check the imported part again after conversion.
+
+The reader accepts ASCII Open CASCADE V1, V2 and V3 solid caches and compounds with rigid placements. It reads lines, circles,
+ellipses, the surfaces listed above and nonperiodic B-splines. It rejects unsupported records, including stored triangulations,
+and invalid solids. Curved faces are meshed at the kernel's standard tolerance, so measured volumes can differ from analytic volumes.
+
+Limits include 4,096 ZIP entries, 64 MiB each for the archive and total extracted data, 8 MiB for `Document.xml`,
+8,192 objects, 64 levels of groups or compounds, 100,000 records per geometry or topology table, 16,384 controls per spline
+and 500,000 output triangles. Expanded references, controls and edge samples share a separate limit of 500,000.
 
 ## Checked with FreeCAD itself
 

@@ -154,7 +154,7 @@ pub(super) enum Kind {
         finish: Finish,
     },
     /// `Part::Feature` with a finished surface, in the text form of Open CASCADE
-    Fixed(String),
+    Fixed(super::brep::Surface),
 }
 
 /// The lines and planes of an origin

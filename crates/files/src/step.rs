@@ -25,3 +25,21 @@ pub use write::{
 // share the checked boundary without exposing the recovery internals
 #[path = "iges/recover.rs"]
 pub(crate) mod recover;
+
+/// The same closed shells and shared trims used for exact STEP faces
+pub(crate) fn recovered(
+    solid: &feruscad_kernel::Solid,
+    faces: usize,
+) -> Result<Option<crate::fcstd::Recovered>, StepWriteError> {
+    let colors = feruscad_kernel::Table::filled(faces, None);
+    Ok(
+        match exact::Rounds::of(solid, &colors, RoundFaces::Exact)? {
+            exact::Rounds::Exact(b) => Some(crate::fcstd::Recovered {
+                body: b.body,
+                shells: b.shells,
+                off: b.off,
+            }),
+            exact::Rounds::Facets { .. } => None,
+        },
+    )
+}
