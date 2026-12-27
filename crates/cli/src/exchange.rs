@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 
 use feruscad_exchange::{
-    Exchange, ExchangeError, FileUnit, Inputs, Inventory, Limits, Policy, Report, Selection,
+    Exchange, ExchangeError, FileUnit, Format, Inventory, Limits, Policy, Report, Selection,
     Session, SvgLook, Target, supported_formats,
 };
 use serde::Serialize;
@@ -50,7 +50,15 @@ fn refused(
     let text = if json {
         line(&Report::refused(source, request, target, error))
     } else {
-        format!("Conversion refused. {error}\n")
+        let mut text = format!("Conversion refused. {error}\n");
+        if matches!(target, Some(Target::Ipt))
+            || source.is_some_and(|s| matches!(s.format, Format::F3d | Format::F3z))
+            || matches!(error, ExchangeError::InvalidArchive { .. })
+        {
+            let report = Report::refused(source, request, target, error);
+            write_transfers(&mut text, &report);
+        }
+        text
     };
     Answer {
         text,
@@ -61,8 +69,7 @@ fn refused(
 fn open(args: &SourceArgs, target: Option<Target>) -> Result<Session, Answer> {
     let bytes = file::read(&args.file).map_err(|e| file_failure(&args.file, e, args.json))?;
     let name = args.file.file_name().unwrap_or_default().to_string_lossy();
-    let mut inputs = Inputs::new(&name, &bytes);
-    inputs.unit = args.unit.map(|unit| match unit {
+    let unit = args.unit.map(|unit| match unit {
         SourceUnit::Um => FileUnit::Micron,
         SourceUnit::Mm => FileUnit::Millimeter,
         SourceUnit::Cm => FileUnit::Centimeter,
@@ -70,7 +77,8 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<Session, Answer> {
         SourceUnit::In => FileUnit::Inch,
         SourceUnit::Ft => FileUnit::Foot,
     });
-    Exchange::open(inputs, Limits::default()).map_err(|e| refused(e, args.json, None, None, target))
+    Exchange::open_owned(&name, bytes, unit, Limits::default())
+        .map_err(|e| refused(e, args.json, None, None, target))
 }
 
 fn file_failure(path: &Path, error: io::Error, json: bool) -> Answer {
@@ -166,6 +174,8 @@ fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
                 json,
             ));
         }
+        (OutputFormat::Ipt, None) => (Target::Ipt, "ipt"),
+        (OutputFormat::Step, None) => (Target::Step, "step"),
         (OutputFormat::Threemf, None) => (Target::Threemf, "3mf"),
         (OutputFormat::Obj, None) => (Target::Obj, "obj"),
         (OutputFormat::Glb, None) => (Target::Glb, "glb"),
@@ -247,21 +257,25 @@ fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
         if !report.excluded().is_empty() {
             writeln!(text, "Excluded {}", report.excluded().join(", ")).unwrap();
         }
-        for transfer in report.transfers() {
-            writeln!(
-                text,
-                "{}  {}  {:?}  {}",
-                transfer.item, transfer.property, transfer.outcome, transfer.reason
-            )
-            .unwrap();
-            if let Some(detail) = &transfer.consequence {
-                writeln!(text, "  {detail}").unwrap();
-            }
-        }
+        write_transfers(&mut text, report);
         text
     };
     Ok(Answer {
         text,
         end: End::Done,
     })
+}
+
+fn write_transfers(text: &mut String, report: &Report<'_>) {
+    for transfer in report.transfers() {
+        writeln!(
+            text,
+            "{}  {}  {:?}  {}",
+            transfer.item, transfer.property, transfer.outcome, transfer.reason
+        )
+        .unwrap();
+        if let Some(detail) = &transfer.consequence {
+            writeln!(text, "  {detail}").unwrap();
+        }
+    }
 }

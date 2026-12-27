@@ -20,6 +20,11 @@ scene for viewing. Add `--report motor.json` to see any changes to part names.
 Use `feruscad convert motor.step --to 3mf` for a nominal assembly with
 shared meshes and colors. It has no printer settings or bed layout.
 STEP, 3MF, GLB, STL and OBJ can each convert to 3MF, GLB, binary STL or OBJ.
+Fusion F3D and F3Z files also convert to those mesh formats or STEP.
+Use `feruscad convert plate.f3d --to ipt` for a fixed imported solid from Fusion.
+STEP input also works. For multiple placements, use `feruscad inspect` and
+pass one occurrence ID with `--select`. The IPT file has no editable timeline.
+It has had no native Autodesk Inventor validation.
 For STL and OBJ input, specify the unit, as in
 `feruscad convert plate.stl --unit mm --to obj`.
 For drawings, the report lists renamed layers and changes to display settings

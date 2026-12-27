@@ -3,13 +3,13 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use feruscad_files::{StepRepair, StepShape};
+use feruscad_files::{MOST_TRIANGLES, StepRepair};
 use feruscad_kernel::{Painted, Placement};
 use serde::Serialize;
 
 use crate::mesh::Occurrence;
 use crate::report::Chosen;
-use crate::{Coverage, Inventory, Item, Model, Refusal, Session};
+use crate::{Coverage, Inventory, Item, Model, Policy, Refusal, Session};
 
 /// Desired scope, with IDs from the inspected inventory
 #[derive(Clone, Debug, Serialize)]
@@ -31,7 +31,8 @@ pub struct Selected<'a> {
 
 #[derive(Debug)]
 pub(crate) enum Geometry<'a> {
-    Assembly(Vec<Part<'a>>),
+    Solids(Vec<SolidPart<'a>>),
+    Meshes(Vec<Part<'a>>),
     Drawing(Vec<&'a crate::drawing::SourceLayer>),
 }
 
@@ -48,22 +49,39 @@ pub(crate) struct Part<'a> {
     pub colors: Colors,
     // a single selectable item can contain several independently closed solids
     pub shapes: &'a [Painted],
-    pub repair: StepRepair,
     pub places: Vec<Occurrence<&'a str>>,
 }
 
-impl<'a> Part<'a> {
-    fn step(item: &'a Item, shape: &'a StepShape, places: Vec<Placement>) -> Self {
-        Self {
-            id: &item.id,
-            colors: NonZeroUsize::new(shape.lost_face_colors)
-                .map_or(Colors::Exact, Colors::MissingFaces),
-            shapes: std::slice::from_ref(&shape.painted),
-            repair: shape.repair,
-            places: places
+#[cfg(feature = "inventor")]
+#[derive(Debug)]
+pub(super) enum Boundary<'a> {
+    Step(&'a crate::step::Boundaries),
+    #[cfg(feature = "fusion")]
+    Fusion(&'a crate::ExactBody),
+}
+
+#[derive(Debug)]
+pub(super) struct SolidPart<'a> {
+    pub item: &'a Item,
+    pub shape: &'a Painted,
+    pub colors: Colors,
+    pub repair: StepRepair,
+    pub places: Vec<(&'a str, Placement)>,
+    #[cfg(feature = "inventor")]
+    pub boundary: Boundary<'a>,
+}
+
+impl<'a> SolidPart<'a> {
+    pub fn mesh(self) -> Part<'a> {
+        Part {
+            id: &self.item.id,
+            colors: self.colors,
+            shapes: std::slice::from_ref(self.shape),
+            places: self
+                .places
                 .into_iter()
-                .map(|p| Occurrence {
-                    name: item.name.as_str(),
+                .map(|(_, p)| Occurrence {
+                    name: self.item.name.as_str(),
                     at: p.map(),
                 })
                 .collect(),
@@ -97,6 +115,7 @@ impl Session {
         let mut occurrences = 0;
         let mut definitions = 0;
         let mut parts = Vec::new();
+        let mut solids = Vec::new();
         let mut layers = Vec::new();
         for (index, item) in source.items.iter().enumerate() {
             let all = includes(&item.id);
@@ -114,14 +133,53 @@ impl Session {
             }
             definitions += 1;
             match &self.model {
-                Model::Assembly(bodies) => {
+                Model::Step {
+                    bodies,
+                    #[cfg(feature = "inventor")]
+                    boundaries,
+                } => {
                     let body = &bodies[index];
                     let shape = body.shape.as_ref().map_err(|_| Refusal::UnavailableItem {
                         id: item.id.clone(),
                     })?;
-                    let places = positions.iter().map(|&i| body.copies[i].place).collect();
                     occurrences += positions.len();
-                    parts.push(Part::step(item, shape, places));
+                    let places = positions
+                        .into_iter()
+                        .map(|i| (item.occurrences[i].as_str(), body.copies[i].place))
+                        .collect();
+                    solids.push(SolidPart {
+                        item,
+                        shape: &shape.painted,
+                        colors: NonZeroUsize::new(shape.lost_face_colors)
+                            .map_or(Colors::Exact, Colors::MissingFaces),
+                        repair: shape.repair,
+                        places,
+                        #[cfg(feature = "inventor")]
+                        boundary: Boundary::Step(boundaries),
+                    });
+                }
+                #[cfg(feature = "fusion")]
+                Model::Fusion(model) => {
+                    let (_body, shape, nodes) =
+                        model
+                            .definition(&item.id)
+                            .ok_or_else(|| Refusal::UnavailableItem {
+                                id: item.id.clone(),
+                            })?;
+                    occurrences += positions.len();
+                    let places = positions
+                        .into_iter()
+                        .map(|i| (item.occurrences[i].as_str(), nodes[i].placement()))
+                        .collect();
+                    solids.push(SolidPart {
+                        item,
+                        shape,
+                        repair: StepRepair::None,
+                        colors: Colors::Exact,
+                        places,
+                        #[cfg(feature = "inventor")]
+                        boundary: Boundary::Fusion(_body),
+                    });
                 }
                 Model::Meshes(meshes) => {
                     let mesh = meshes[index]
@@ -138,7 +196,6 @@ impl Session {
                             Colors::Exact
                         },
                         shapes: &mesh.solids,
-                        repair: StepRepair::None,
                         places: positions
                             .iter()
                             .map(|&i| {
@@ -162,7 +219,10 @@ impl Session {
             return Err(Refusal::EmptySelection);
         }
         let geometry = match self.model {
-            Model::Assembly(_) | Model::Meshes(_) => Geometry::Assembly(parts),
+            Model::Step { .. } => Geometry::Solids(solids),
+            #[cfg(feature = "fusion")]
+            Model::Fusion(_) => Geometry::Solids(solids),
+            Model::Meshes(_) => Geometry::Meshes(parts),
             Model::Drawing(_) => Geometry::Drawing(layers),
         };
         Ok(Selected {
@@ -175,5 +235,35 @@ impl Session {
             },
             geometry,
         })
+    }
+}
+
+impl Geometry<'_> {
+    pub fn check(&self, policy: Policy, triangles: usize) -> Result<(), Refusal> {
+        let mut remaining = triangles.min(MOST_TRIANGLES);
+        let mut count = |shape: &Painted, copies| {
+            let n = shape.solid().triangle_count().saturating_mul(copies);
+            remaining = remaining.checked_sub(n).ok_or(Refusal::LimitExceeded)?;
+            Ok::<_, Refusal>(())
+        };
+        match self {
+            Self::Solids(parts) => {
+                for part in parts {
+                    if part.repair != StepRepair::None && policy != Policy::AllowRepairs {
+                        return Err(Refusal::RepairRequired);
+                    }
+                    count(part.shape, part.places.len())?;
+                }
+            }
+            Self::Meshes(parts) => {
+                for part in parts {
+                    for shape in part.shapes {
+                        count(shape, part.places.len())?;
+                    }
+                }
+            }
+            Self::Drawing(_) => {}
+        }
+        Ok(())
     }
 }

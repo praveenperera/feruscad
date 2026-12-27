@@ -10,7 +10,7 @@ import { triangles } from "../../../site/convert/preview.js";
 import { assertMatchesCli } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
-const wasm = readFileSync("site/convert/feruscad_wasm.wasm");
+const wasm = readFileSync(process.argv[3] || "site/convert/feruscad_wasm.wasm");
 const motor = readFileSync("crates/feruscad/tests/samples/motor.step", "utf8");
 const incomplete = motor.replace("CYLINDRICAL_SURFACE", "OFFSET_SURFACE");
 // reuse existing part definitions with new placements in the assembly
@@ -40,7 +40,11 @@ function native(args, refused = false) {
   const result = spawnSync(cli, [...args, "--json"], { cwd: dir, encoding: "utf8" });
   if (result.error) throw result.error;
   assert.equal(result.status === 0, !refused, result.stderr || result.stdout);
-  return JSON.parse(result.stdout);
+  const reply = JSON.parse(result.stdout);
+  // only the CLI can write Inventor parts from STEP
+  const inventory = reply.source ?? reply;
+  if (inventory.format === "step") inventory.targets = inventory.targets.filter(t => t !== "ipt");
+  return reply;
 }
 
 async function compare(name, source, format, { look, ids, failure, unit } = {}) {
@@ -109,7 +113,10 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
 try {
   const { call, memory } = await load(wasm);
   const limits = call({ op: "init" });
-  assert.deepEqual(limits.formats, native(["formats"]).formats);
+  const shared = native(["formats"]).formats
+    .filter(({ source }) => !["f3d", "f3z"].includes(source))
+    .map(({ source, targets }) => ({ source, targets: targets.filter(t => t !== "ipt") }));
+  assert.deepEqual(limits.formats, shared);
   assert.equal(limits.input_bytes, 25 * 1024 * 1024);
   assert.equal(limits.triangles, 500000);
   const mesh = ["glb", "stl", "3mf", "obj"];

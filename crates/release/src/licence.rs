@@ -10,7 +10,7 @@ struct Allowed {
 
 /// The licences that let anyone pass on a program, and only ask that their text goes along. Whoever adds one reads it first: a
 /// licence that also asks for the source code, or that forbids a use, has no place here
-const ALLOWED: [Allowed; 5] = [
+const ALLOWED: [Allowed; 6] = [
     Allowed {
         name: "MIT",
         words: "permission is hereby granted, free of charge, to any person obtaining",
@@ -22,6 +22,10 @@ const ALLOWED: [Allowed; 5] = [
     Allowed {
         name: "BSD-2-Clause",
         words: "redistribution and use in source and binary forms",
+    },
+    Allowed {
+        name: "BSD-3-Clause",
+        words: "endorse or promote products derived from this software without specific prior written permission",
     },
     Allowed {
         name: "Zlib",
@@ -208,6 +212,8 @@ mod tests {
     fn only_what_the_list_names_is_allowed() {
         let cases = [
             ("MIT", true),
+            ("BSD-3-Clause", true),
+            ("(Apache-2.0 OR MIT) AND BSD-3-Clause", true),
             ("GPL-3.0-only", false),
             ("MIT OR GPL-3.0-only", true),
             ("MIT AND GPL-3.0-only", false),
@@ -267,6 +273,16 @@ mod tests {
         };
         let met =
             |text: &str, held: &[&str]| Licence::read(text).expect(text).is_met_by(&texts(held));
+        let two = "Redistribution and use in source and binary forms";
+        let three = "Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from\nthis software without specific prior written permission.";
+        let combined = "(Apache-2.0 OR MIT) AND BSD-3-Clause";
+        assert!(met("BSD-2-Clause", &[two]));
+        assert!(!met("BSD-3-Clause", &[two]));
+        assert!(met("BSD-3-Clause", &[three]));
+        assert!(!met(combined, &[MIT, two]));
+        assert!(!met(combined, &[three]));
+        assert!(met(combined, &[MIT, three]));
+        assert!(met(combined, &[APACHE, three]));
         assert!(met("MIT", &[MIT]));
         assert!(!met("MIT", &[]));
         assert!(!met("MIT", &["see the licence on our web page"]));

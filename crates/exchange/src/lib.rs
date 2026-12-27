@@ -4,11 +4,25 @@
 //! become a plan. Execution publishes bytes to the caller after target readback succeeds
 
 mod drawing;
+#[cfg(any(feature = "fusion", feature = "inventor"))]
+mod exact;
+#[cfg(any(feature = "fusion", feature = "inventor"))]
+use exact::ExactBody;
+#[cfg(feature = "fusion")]
+mod fusion;
+#[cfg(any(feature = "fusion", feature = "inventor"))]
+mod geometry;
+#[cfg(feature = "inventor")]
+mod inventor;
 mod mesh;
 mod output;
 mod plan;
 mod report;
 mod select;
+#[cfg(any(feature = "fusion", feature = "inventor"))]
+mod solid;
+#[cfg(feature = "inventor")]
+mod step;
 
 use feruscad_files::{MOST_BYTES, MOST_TRIANGLES, StepBody, StepRepair, read_step};
 use feruscad_kernel::{Budget, Tolerance};
@@ -74,10 +88,16 @@ impl Default for Limits {
     }
 }
 
-/// File families available in this build
+/// File families known to the converter. See [supported_formats] for available pairs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
+    /// Fusion document
+    F3d,
+    /// Fusion package with embedded documents
+    F3z,
+    /// Inventor part
+    Ipt,
     /// STEP solids and assemblies
     Step,
     /// 3MF Core
@@ -99,6 +119,9 @@ impl Format {
     /// File extension and command name
     pub fn name(self) -> &'static str {
         match self {
+            Self::F3d => "f3d",
+            Self::F3z => "f3z",
+            Self::Ipt => "ipt",
             Self::Step => "step",
             Self::Glb => "glb",
             Self::Threemf => "3mf",
@@ -123,10 +146,33 @@ pub struct Capability {
 pub fn supported_formats() -> &'static [Capability] {
     use Format::{Dxf, Glb, Obj, Step, Stl, Svg, Threemf};
     const MESH: &[Format] = &[Glb, Stl, Threemf, Obj];
+    #[cfg(feature = "fusion")]
+    const FUSION: &[Format] = &[
+        Glb,
+        Stl,
+        Threemf,
+        Obj,
+        Step,
+        #[cfg(feature = "inventor")]
+        Format::Ipt,
+    ];
     &[
         Capability {
             source: Step,
+            #[cfg(feature = "inventor")]
+            targets: &[Glb, Stl, Threemf, Obj, Format::Ipt],
+            #[cfg(not(feature = "inventor"))]
             targets: MESH,
+        },
+        #[cfg(feature = "fusion")]
+        Capability {
+            source: Format::F3d,
+            targets: FUSION,
+        },
+        #[cfg(feature = "fusion")]
+        Capability {
+            source: Format::F3z,
+            targets: FUSION,
         },
         Capability {
             source: Threemf,
@@ -158,6 +204,10 @@ pub fn supported_formats() -> &'static [Capability] {
 /// A writer and only the options it understands
 #[derive(Debug, Clone, Copy)]
 pub enum Target {
+    /// One fixed solid at its world placement
+    Ipt,
+    /// AP242 solids and placements
+    Step,
     /// Shared meshes in meters with Y up
     Glb,
     /// Placed triangles in millimeters
@@ -176,6 +226,8 @@ impl Target {
     /// Format of the artifact
     pub fn format(self) -> Format {
         match self {
+            Self::Step => Format::Step,
+            Self::Ipt => Format::Ipt,
             Self::Glb => Format::Glb,
             Self::StlBinary => Format::Stl,
             Self::Threemf => Format::Threemf,
@@ -262,7 +314,13 @@ pub struct Session {
 
 #[derive(Debug)]
 enum Model {
-    Assembly(Vec<StepBody>),
+    Step {
+        bodies: Vec<StepBody>,
+        #[cfg(feature = "inventor")]
+        boundaries: step::Boundaries,
+    },
+    #[cfg(feature = "fusion")]
+    Fusion(Box<exact::ExactAssembly>),
     Meshes(Vec<Option<mesh::Definition>>),
     Drawing(Vec<drawing::SourceLayer>),
 }
@@ -278,25 +336,60 @@ impl Exchange {
         if total.is_none_or(|n| n > limits.input_bytes) {
             return Err(Refusal::LimitExceeded.into());
         }
-        let data = bytes
-            .strip_prefix(b"\xef\xbb\xbf")
-            .unwrap_or(bytes)
-            .trim_ascii_start();
+        Self::decode(name, bytes.into(), inputs.unit, limits)
+    }
+
+    /// Take ownership of one file so a STEP session can keep its trim data without copying it
+    #[cfg(feature = "inventor")]
+    pub fn open_owned(
+        name: &str,
+        bytes: Vec<u8>,
+        unit: Option<FileUnit>,
+        limits: Limits,
+    ) -> Result<Session, ExchangeError> {
+        if bytes.len() > limits.input_bytes {
+            return Err(Refusal::LimitExceeded.into());
+        }
+        Self::decode(name, bytes.into(), unit, limits)
+    }
+
+    fn decode(
+        name: &str,
+        source: std::borrow::Cow<'_, [u8]>,
+        unit: Option<FileUnit>,
+        limits: Limits,
+    ) -> Result<Session, ExchangeError> {
         let (mut inventory, model) = limits.budget.run(|| {
+            let bytes = source.as_ref();
+            let data = bytes
+                .strip_prefix(b"\xef\xbb\xbf")
+                .unwrap_or(bytes)
+                .trim_ascii_start();
+            #[cfg(feature = "fusion")]
+            if let Some(format) = fusion::detect(name, bytes) {
+                if unit.is_some() {
+                    return Err(Refusal::InvalidInput {
+                        message: "Fusion units come from the file".into(),
+                    }
+                    .into());
+                }
+                return fusion::open(name, bytes, format);
+            }
             if let Some(format) = mesh::detect(name, bytes, data) {
-                mesh::open(name, bytes, format, inputs.unit)
+                mesh::open(name, bytes, format, unit)
             } else if data.starts_with(b"ISO-10303-21") || data.starts_with(b"/*") {
-                if inputs.unit.is_some() {
+                if unit.is_some() {
                     return Err(Refusal::InvalidInput {
                         message: "STEP units come from the file".into(),
                     }
                     .into());
                 }
-                assembly(name, data)
+                let start = bytes.len() - data.len();
+                assembly(name, source, start)
             } else if data.starts_with(b"<") {
-                drawing::svg(name, bytes, inputs.unit)
+                drawing::svg(name, bytes, unit)
             } else if data.starts_with(b"0") || data.starts_with(b"999") {
-                drawing::dxf(name, bytes, inputs.unit)
+                drawing::dxf(name, bytes, unit)
             } else {
                 Err(Refusal::UnsupportedFormat.into())
             }
@@ -339,8 +432,12 @@ impl Inventory {
     }
 }
 
-fn assembly(name: &str, data: &[u8]) -> Result<(Inventory, Model), ExchangeError> {
-    let model = read_step(data, Tolerance::STANDARD)?;
+fn assembly(
+    name: &str,
+    source: std::borrow::Cow<'_, [u8]>,
+    start: usize,
+) -> Result<(Inventory, Model), ExchangeError> {
+    let model = read_step(&source[start..], Tolerance::STANDARD)?;
     let mut inv = Inventory::new(name, Format::Step, model.unit);
     if model.unit.is_some_and(|scale| scale != 1.) {
         inv.transfers.push(Transfer::imported(
@@ -394,5 +491,12 @@ fn assembly(name: &str, data: &[u8]) -> Result<(Inventory, Model), ExchangeError
             missing,
         });
     }
-    Ok((inv, Model::Assembly(model.bodies)))
+    Ok((
+        inv,
+        Model::Step {
+            bodies: model.bodies,
+            #[cfg(feature = "inventor")]
+            boundaries: step::Boundaries::new(source.into_owned(), start),
+        },
+    ))
 }

@@ -1,0 +1,374 @@
+use crate::ExactBody;
+use eyre::{Result, WrapErr, bail, ensure, eyre};
+use feruscad_kernel::{
+    Axis, Direction, EdgeCurve, EdgeUse, Surface, Tolerance, TrimmedBody, TrimmedEdge, TrimmedFace,
+    TrimmedSurface, V3, v3,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Read,
+};
+
+pub(crate) const MAGIC: &[u8] = b"ASM BinaryFile4";
+
+#[derive(Debug)]
+enum Value {
+    Link(i32),
+    Int(i32),
+    Real(f64),
+    Vec(V3),
+    Flag(bool),
+    Other,
+}
+fn bytes<const N: usize>(s: &mut &[u8]) -> Result<[u8; N]> {
+    let mut a = [0; N];
+    s.read_exact(&mut a)?;
+    Ok(a)
+}
+fn real(s: &mut &[u8]) -> Result<f64> {
+    let n = f64::from_le_bytes(bytes(s)?);
+    ensure!(n.is_finite(), "nonfinite SAB number");
+    Ok(n)
+}
+fn word(s: &mut &[u8]) -> Result<String> {
+    let [n] = bytes(s)?;
+    let mut v = vec![0; n as usize];
+    s.read_exact(&mut v)?;
+    Ok(String::from_utf8_lossy(&v).into_owned())
+}
+struct Record {
+    kind: String,
+    fields: Vec<Value>,
+    name: i32,
+}
+impl Record {
+    fn link(&self, i: usize) -> Result<i32> {
+        match self.fields.get(i) {
+            Some(Value::Link(n)) => Ok(*n),
+            _ => bail!("{} link {i}", self.kind),
+        }
+    }
+    fn flag(&self, i: usize) -> Result<bool> {
+        match self.fields.get(i) {
+            Some(Value::Flag(n)) => Ok(*n),
+            _ => bail!("{} flag {i}", self.kind),
+        }
+    }
+    fn num(&self, i: usize) -> Result<f64> {
+        match self.fields.get(i) {
+            Some(Value::Real(n)) => Ok(*n),
+            _ => bail!("{} number {i}", self.kind),
+        }
+    }
+    fn vec(&self, i: usize) -> Result<V3> {
+        match self.fields.get(i) {
+            Some(Value::Vec(v)) => Ok(*v),
+            _ => bail!("{} vector {i}", self.kind),
+        }
+    }
+    fn surface(&self, rev: bool) -> Result<Surface> {
+        let through = self.vec(0)? * 10.;
+        let sign = if rev { -1. } else { 1. };
+        let axis = |v| -> Result<Axis> {
+            Ok(Axis {
+                through,
+                direction: Direction::new(v)?,
+            })
+        };
+        Ok(match self.kind.as_str() {
+            "plane-surface" => Surface::Flat {
+                through,
+                outward: Direction::new(self.vec(1)? * sign)?,
+            },
+            "cone-surface" => {
+                ensure!(self.num(3)? == 1., "elliptic cone");
+                let z = self.vec(1)?;
+                let radius = self.vec(2)?.len() * 10.;
+                let (sin, cos) = (self.num(6)?, self.num(7)?);
+                let hollow = rev ^ (cos < 0.);
+                if sin == 0. {
+                    Surface::Cylinder {
+                        axis: axis(z)?,
+                        radius,
+                        hollow,
+                    }
+                } else {
+                    Surface::Cone {
+                        axis: Axis {
+                            through: through - z * (radius * cos / sin),
+                            direction: Direction::new(z * (cos / sin).signum())?,
+                        },
+                        degrees: feruscad_trig::atan2(sin.abs(), cos.abs()).to_degrees(),
+                        hollow,
+                    }
+                }
+            }
+            "sphere-surface" => Surface::Sphere {
+                center: through,
+                radius: self.num(1)?.abs() * 10.,
+                hollow: rev ^ (self.num(1)? < 0.),
+            },
+            "torus-surface" => Surface::Torus {
+                axis: axis(self.vec(1)?)?,
+                ring_radius: self.num(2)? * 10.,
+                tube_radius: self.num(3)?.abs() * 10.,
+                hollow: rev ^ (self.num(3)? < 0.),
+            },
+            k => bail!("unsupported surface {k}"),
+        })
+    }
+    fn curve(&self) -> Result<EdgeCurve> {
+        Ok(match self.kind.as_str() {
+            "straight-curve" => EdgeCurve::Line,
+            "ellipse-curve" => {
+                let x = self.vec(2)? * 10.;
+                EdgeCurve::Ellipse {
+                    center: self.vec(0)? * 10.,
+                    x,
+                    y: self.vec(1)?.cross(x) * self.num(3)?,
+                }
+            }
+            k => bail!("unsupported curve {k}"),
+        })
+    }
+}
+
+pub(crate) struct Graph(Vec<Record>);
+impl Graph {
+    pub(crate) fn parse(data: &[u8]) -> Result<Self> {
+        let mut s = data.get(31..).ok_or_else(|| eyre!("short SAB"))?;
+        let mut rows = Vec::new();
+        let mut fields = Vec::new();
+        let mut kind = String::new();
+        loop {
+            let [tag] = bytes(&mut s)?;
+            let v = match tag {
+                4 => Value::Int(i32::from_le_bytes(bytes(&mut s)?)),
+                6 => Value::Real(real(&mut s)?),
+                7 => {
+                    word(&mut s)?;
+                    Value::Other
+                }
+                10 | 11 => Value::Flag(tag == 10),
+                12 => Value::Link(i32::from_le_bytes(bytes(&mut s)?)),
+                13 | 14 if fields.is_empty() => {
+                    let w = word(&mut s)?;
+                    if !kind.is_empty() {
+                        kind.push('-')
+                    }
+                    kind.push_str(&w);
+                    if kind == "Begin-of-ASM-History-Data" || kind == "End-of-ASM-data" {
+                        break;
+                    }
+                    continue;
+                }
+                13 | 14 => {
+                    word(&mut s)?;
+                    Value::Other
+                }
+                15 | 16 => Value::Other,
+                17 => {
+                    if rows.is_empty() {
+                        ensure!(
+                            matches!(fields.get(3), Some(Value::Real(10.))),
+                            "expected cm units"
+                        )
+                    }
+                    let name = match fields.get(1) {
+                        Some(Value::Int(i)) => *i,
+                        _ => -1,
+                    };
+                    rows.push(Record {
+                        kind: std::mem::take(&mut kind),
+                        fields: fields.into_iter().skip(3).collect(),
+                        name,
+                    });
+                    fields = Vec::new();
+                    continue;
+                }
+                19 | 20 => Value::Vec(v3(real(&mut s)?, real(&mut s)?, real(&mut s)?)),
+                21 => {
+                    bytes::<4>(&mut s)?;
+                    Value::Other
+                }
+                _ => bail!("SAB tag {tag} at {}", data.len() - s.len() - 1),
+            };
+            fields.push(v);
+        }
+        Ok(Self(rows))
+    }
+    pub(crate) fn names(&self) -> impl Iterator<Item = (usize, &str, i32)> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r.kind.as_str(), "edge" | "face"))
+            .map(|(i, r)| (i, r.kind.as_str(), r.name))
+    }
+    fn bodies(&self) -> impl Iterator<Item = (usize, Result<ExactBody>)> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == "body")
+            .map(|(i, r)| (i, self.build(r)))
+    }
+    fn get(&self, i: i32) -> Result<&Record> {
+        self.0
+            .get(i as usize)
+            .ok_or_else(|| eyre!("missing SAB row {i}"))
+    }
+    fn chain(&self, mut i: i32, k: &str) -> Result<Vec<&Record>> {
+        let mut seen = HashSet::new();
+        let mut out = vec![];
+        let first = i;
+        while i != -1 {
+            ensure!(seen.insert(i), "cycle in {k}");
+            let r = self.get(i)?;
+            ensure!(r.kind == k, "expected {k} at {i}, got {}", r.kind);
+            out.push(r);
+            i = r.link(0)?;
+            if k == "coedge" && i == first {
+                break;
+            }
+        }
+        Ok(out)
+    }
+    fn build(&self, body: &Record) -> Result<ExactBody> {
+        ensure!(body.link(2)? == -1, "unsupported body transform");
+        let mut b = TrimmedBody::default();
+        let mut vertices = HashMap::new();
+        let mut edges = HashMap::new();
+        let mut tips = HashMap::new();
+        for lump in self.chain(body.link(0)?, "lump")? {
+            for shell in self.chain(lump.link(1)?, "shell")? {
+                for face in self.chain(shell.link(2)?, "face")? {
+                    let surface =
+                        TrimmedSurface::Plain(self.get(face.link(4)?)?.surface(face.flag(5)?)?);
+                    let mut outlines = vec![];
+                    for ring in self.chain(face.link(1)?, "loop")? {
+                        let mut outline = vec![];
+                        for co in self.chain(ring.link(1)?, "coedge")? {
+                            let id = co.link(3)?;
+                            let edge = if let Some(e) = edges.get(&id) {
+                                *e
+                            } else {
+                                let e = self.get(id)?;
+                                // a collapsed loop marks a cone tip and has no curve
+                                if e.link(5)? == -1
+                                    && e.link(0)? == e.link(2)?
+                                    && matches!(
+                                        surface,
+                                        TrimmedSurface::Plain(Surface::Cone { .. })
+                                    )
+                                {
+                                    let tip =
+                                        self.get(self.get(e.link(0)?)?.link(2)?)?.vec(0)? * 10.;
+                                    ensure!(
+                                        tips.insert(b.faces.len(), tip).is_none(),
+                                        "duplicate cone tip"
+                                    );
+                                    continue;
+                                }
+                                let mut corner = |v: i32| -> Result<_> {
+                                    let point = self.get(self.get(v)?.link(2)?)?.vec(0)? * 10.;
+                                    Ok(*vertices.entry(v).or_insert_with(|| b.corners.push(point)))
+                                };
+                                let curve = self
+                                    .get(e.link(5)?)?
+                                    .curve()
+                                    .wrap_err_with(|| format!("edge {id}"))?;
+                                let index = b.edges.push(TrimmedEdge {
+                                    from: corner(e.link(0)?)?,
+                                    to: corner(e.link(2)?)?,
+                                    curve,
+                                    reversed: e.flag(6)?,
+                                });
+                                edges.insert(id, index);
+                                index
+                            };
+                            outline.push(EdgeUse {
+                                edge,
+                                forward: !co.flag(4)?,
+                            });
+                        }
+                        if !outline.is_empty() {
+                            outlines.push(outline);
+                        }
+                    }
+                    b.faces.push(TrimmedFace {
+                        surface,
+                        outlines,
+                        is_open_side: false,
+                    });
+                }
+            }
+        }
+        let tol = Tolerance::new(0.001, 1.5)?;
+        ExactBody::with_point_loops(b, tips, tol)
+    }
+}
+
+/// Reopen only the finished CFB bytes, using the separate Inventor SAB reader
+pub fn solid(ipt: &[u8]) -> Result<ExactBody> {
+    use super::{class, document::Container};
+    let file = Container::read(ipt)?;
+    let segments = file.segments()?;
+    ensure!(
+        segments.len() == 7 && file.registry()?.entries.len() == 7,
+        "missing segment"
+    );
+    let segment = segments
+        .iter()
+        .find(|s| s.kind == "PmBrepSegmentType")
+        .ok_or_else(|| eyre!("missing BRep segment"))?;
+    let mut streams = segment
+        .bulk
+        .records
+        .iter()
+        .filter(|r| r.id == class::KERNEL);
+    let carrier = &streams
+        .next()
+        .ok_or_else(|| eyre!("missing kernel"))?
+        .payload;
+    ensure!(streams.next().is_none(), "multiple streams");
+    let data = carrier
+        .get(14..carrier.len().saturating_sub(18))
+        .ok_or_else(|| eyre!("short kernel record"))?;
+    ensure!(data.starts_with(MAGIC), "missing SAB signature");
+    let graph = Graph::parse(data)?;
+    let mut bodies = graph.bodies();
+    let solid = bodies.next().ok_or_else(|| eyre!("no body"))?.1?;
+    ensure!(bodies.next().is_none(), "multiple bodies");
+    let result = segments
+        .iter()
+        .find(|s| s.kind == "PmResultSegmentType")
+        .and_then(|s| s.bulk.records.iter().find(|r| r.id == class::RESULTS))
+        .ok_or_else(|| eyre!("missing result bounds"))?;
+    // the fixed result header, body reference and two empty lists precede
+    // the six coordinates, stored in cm
+    let mut coordinates = result
+        .payload
+        .get(50..98)
+        .ok_or_else(|| eyre!("short result record"))?;
+    let mut corner = || -> Result<V3> {
+        Ok(v3(
+            real(&mut coordinates)?,
+            real(&mut coordinates)?,
+            real(&mut coordinates)?,
+        ) * super::records::CM)
+    };
+    let slack = v3(1e-6, 1e-6, 1e-6);
+    let stored = feruscad_kernel::Bounds {
+        low: corner()? - slack,
+        high: corner()? + slack,
+    };
+    ensure!(
+        stored.holds(solid.solid.bounds()),
+        "IPT result bounds omit geometry"
+    );
+    let names: HashSet<_> = graph.names().map(|(_, _, id)| id).collect();
+    ensure!(
+        names.len() == graph.names().count() && !names.is_empty(),
+        "invalid topology keys"
+    );
+    Ok(solid)
+}

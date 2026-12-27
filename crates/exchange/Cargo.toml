@@ -9,7 +9,7 @@ license.workspace = true
 repository.workspace = true
 publish = true
 # the integration tests share the SDK's STEP samples in the workspace
-include = ["/src/**", "/LICENSE"]
+include = ["/src/**", "/LICENSE", "/NOTICES.md"]
 
 [dependencies]
 feruscad-kernel.workspace = true
@@ -17,6 +17,30 @@ feruscad-files.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+
+feruscad-trig = { workspace = true, optional = true }
+eyre = { version = "0.6", optional = true }
+cadmpeg-codec-step = { version = "=0.7.17", optional = true }
+sha2 = { workspace = true, optional = true }
+zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
+cadmpeg-codec-f3d = { version = "=0.7.17", optional = true }
+cadmpeg-ir = { version = "=0.7.17", optional = true }
+cadmpeg-container = { version = "=0.7.17", optional = true }
+cadmpeg-core = { version = "=0.7.17", optional = true }
+cfb = { version = "0.14", optional = true }
+flate2 = { version = "1.1", optional = true }
+uuid = { version = "1", optional = true }
+web-time = { version = "1", optional = true }
+
+[features]
+fusion = [
+    "dep:feruscad-trig", "dep:eyre", "dep:cadmpeg-ir", "dep:cadmpeg-codec-f3d",
+    "dep:cadmpeg-container", "dep:cadmpeg-core", "dep:zip",
+]
+inventor = [
+    "dep:feruscad-trig", "dep:eyre", "dep:cadmpeg-ir", "dep:cadmpeg-core", "dep:cadmpeg-codec-step",
+    "dep:cfb", "dep:flate2", "dep:uuid", "dep:web-time", "dep:sha2",
+]
 
 [lints]
 workspace = true

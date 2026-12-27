@@ -26,7 +26,7 @@ pub enum Command {
     },
     /// List available and missing parts or layers
     Inspect(SourceArgs),
-    /// Convert a STEP assembly, mesh or flat drawing
+    /// Convert a Fusion archive, STEP assembly, mesh or flat drawing
     Convert(ConvertArgs),
     /// Check a model, build it, and look at everything that it has to hold
     #[command(group(clap::ArgGroup::new("range_mode").args(["ends", "all_sizes"])))]
@@ -184,6 +184,8 @@ pub enum SourceUnit {
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum OutputFormat {
+    Step,
+    Ipt,
     #[value(name = "3mf")]
     Threemf,
     Obj,

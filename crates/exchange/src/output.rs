@@ -4,16 +4,15 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use feruscad_files::{
-    FileUnit, MOST_TRIANGLES, PartName, StepChild, StepGroup, StepPart, StepRepair, ThreeMfObject,
-    read_glb, read_obj, read_stl, read_threemf, threemf_name, write_glb, write_obj_with_counts,
-    write_threemf,
+    FileUnit, PartName, StepChild, StepGroup, StepPart, ThreeMfObject, read_glb, read_obj,
+    read_stl, read_threemf, threemf_name, write_glb, write_obj_with_counts, write_threemf,
 };
 use feruscad_kernel::{Affine, Bounds, FileMesh, Mesh, Painted, Placement, Solid, V3, limit_now};
 
 use crate::mesh::Occurrence;
 use crate::plan::{encoding, readback};
 use crate::select::Part;
-use crate::{Format, Limits, Outcome, Policy, Refusal, Transfer};
+use crate::{Format, Outcome, Refusal, Transfer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Writer {
@@ -35,7 +34,7 @@ pub(super) struct Encoded {
     counts: Vec<usize>,
 }
 
-fn label(id: &str, name: &str) -> PartName {
+pub(super) fn label(id: &str, name: &str) -> PartName {
     PartName::from_label(name).unwrap_or_else(|_| id.parse().expect("generated part ID"))
 }
 
@@ -44,23 +43,9 @@ impl<'a> MeshJob<'a> {
         mut parts: Vec<Part<'a>>,
         source: Format,
         writer: Writer,
-        policy: Policy,
-        limits: &Limits,
         transfers: &mut Vec<Transfer>,
     ) -> Result<Self, Refusal> {
-        let max = limits.triangles.min(MOST_TRIANGLES);
-        let mut remaining = max;
         for part in &mut parts {
-            if part.repair != StepRepair::None && policy != Policy::AllowRepairs {
-                return Err(Refusal::RepairRequired);
-            }
-            for shape in part.shapes {
-                let count = shape
-                    .solid()
-                    .triangle_count()
-                    .saturating_mul(part.places.len());
-                remaining = remaining.checked_sub(count).ok_or(Refusal::LimitExceeded)?;
-            }
             if part.shapes.is_empty() || part.places.is_empty() {
                 return Err(Refusal::UnavailableItem { id: part.id.into() });
             }
@@ -422,7 +407,7 @@ impl Writer {
         let mut add = |property, outcome, reason| {
             transfers.push(Transfer::imported(part.id, property, outcome, reason));
         };
-        if source == Format::Step {
+        if matches!(source, Format::Step | Format::F3d | Format::F3z) {
             add(
                 "surface_geometry",
                 Approximated,
@@ -517,7 +502,7 @@ mod tests {
     use super::{Encoded, MeshJob, Occurrence, Writer};
     use crate::Refusal;
     use crate::select::{Colors, Part};
-    use feruscad_files::{StepRepair, write_obj};
+    use feruscad_files::write_obj;
     use feruscad_kernel::{Affine, BoxPosition, ORIGIN, block, v3};
 
     #[test]
@@ -530,7 +515,6 @@ mod tests {
                 id: "mesh-1",
                 colors: Colors::Exact,
                 shapes: std::slice::from_ref(&paint),
-                repair: StepRepair::None,
                 places: vec![Occurrence {
                     name: "box",
                     at: Affine::shift(v3(1., 0., 0.)),

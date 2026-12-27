@@ -1327,3 +1327,25 @@ fn step_face_colors_in_the_glb_and_loss_report() {
         }
     }
 }
+
+#[test]
+fn step_requires_the_inventor_feature_for_a_fixed_part() {
+    let session = open(step::boxes(1).as_bytes());
+    let plan = |target| {
+        session.plan(
+            session.select(Selection::Whole).unwrap(),
+            target,
+            Policy::default(),
+        )
+    };
+    assert!(matches!(plan(Target::Step), Err(Refusal::UnsupportedPair)));
+    assert!(plan(Target::Glb).is_ok());
+    if cfg!(feature = "inventor") {
+        let (bytes, report) = convert(&session, Selection::Whole, Target::Ipt);
+        assert!(bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"));
+        assert_eq!(report["target"]["native_inventor_runs"], 0);
+        assert_eq!(report["target"]["editable_timeline"], false);
+    } else {
+        assert!(matches!(plan(Target::Ipt), Err(Refusal::UnsupportedPair)));
+    }
+}

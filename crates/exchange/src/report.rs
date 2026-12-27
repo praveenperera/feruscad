@@ -2,8 +2,8 @@
 
 use feruscad_files::SvgLook;
 use feruscad_kernel::Limit;
+use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use serde_json::json;
 use thiserror::Error;
 
 use crate::{Inventory, Selection, Target};
@@ -108,6 +108,12 @@ pub enum Refusal {
     /// An explicit subset must have at least one item
     #[error("select at least one item")]
     EmptySelection,
+    /// The part writer requires exactly one placed solid
+    #[error("IPT needs one placed solid. {remedy}")]
+    OneSolidRequired {
+        /// How to choose one placement
+        remedy: &'static str,
+    },
     /// Another session owns the selected geometry
     #[error("selection belongs to another input")]
     WrongSession,
@@ -185,6 +191,14 @@ pub struct Coverage {
 /// A failed import, conversion or output check
 #[derive(Debug, Error)]
 pub enum ExchangeError {
+    /// A refused archive with evidence collected before the failure
+    #[error("{reason}")]
+    InvalidArchive {
+        /// Reason the archive could not be admitted
+        reason: Refusal,
+        /// Readable source information, with no available targets
+        inventory: Box<Inventory>,
+    },
     /// Conversion policy or input error
     #[error(transparent)]
     Refused(#[from] Refusal),
@@ -204,21 +218,37 @@ impl From<feruscad_files::ImportError> for ExchangeError {
 
 impl Serialize for Target {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let value = match self {
-            Self::Glb => json!({"format":"glb","geometry":"mesh","unit":"m","up":"y"}),
-            Self::StlBinary => {
-                json!({"format":"stl","encoding":"binary","unit":"mm","unitless":true,"up":"z"})
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("format", self.format().name())?;
+        map.serialize_entry("unit", if matches!(self, Self::Glb) { "m" } else { "mm" })?;
+        match self {
+            Self::Step => map.serialize_entry("schema", "AP242")?,
+            Self::Ipt => {
+                map.serialize_entry("geometry", "fixed_imported_brep")?;
+                map.serialize_entry("editable_timeline", &false)?;
+                map.serialize_entry("native_inventor_runs", &0)?;
             }
-            Self::Threemf => json!({"format":"3mf","geometry":"mesh","unit":"mm","up":"z"}),
-            Self::Obj => {
-                json!({"format":"obj","geometry":"mesh","unit":"mm","unitless":true,"up":"z"})
+            Self::Glb | Self::Threemf | Self::Obj | Self::StlBinary => {
+                if matches!(self, Self::StlBinary) {
+                    map.serialize_entry("encoding", "binary")?;
+                } else {
+                    map.serialize_entry("geometry", "mesh")?;
+                }
+                if matches!(self, Self::Obj | Self::StlBinary) {
+                    map.serialize_entry("unitless", &true)?;
+                }
+                map.serialize_entry("up", if matches!(self, Self::Glb) { "y" } else { "z" })?;
             }
             Self::Svg(look) => {
-                json!({"format":"svg","unit":"mm","look":match look { SvgLook::Cut=>"cut", SvgLook::Picture=>"picture" }})
+                let look = match look {
+                    SvgLook::Cut => "cut",
+                    SvgLook::Picture => "picture",
+                };
+                map.serialize_entry("look", look)?;
             }
-            Self::Dxf => json!({"format":"dxf","unit":"mm"}),
-        };
-        value.serialize(serializer)
+            Self::Dxf => {}
+        }
+        map.end()
     }
 }
 
@@ -259,6 +289,22 @@ struct Written {
     bytes: usize,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum Source<'a> {
+    Session(&'a Inventory),
+    Refused(Box<Inventory>),
+}
+
+impl Source<'_> {
+    fn inventory(&self) -> &Inventory {
+        match self {
+            Self::Session(source) => source,
+            Self::Refused(source) => source,
+        }
+    }
+}
+
 /// The feruscad.exchange version 1 report
 #[derive(Debug, Serialize)]
 pub struct Report<'a> {
@@ -266,7 +312,7 @@ pub struct Report<'a> {
     version: u8,
     #[serde(flatten)]
     state: State,
-    source: Option<&'a Inventory>,
+    source: Option<Source<'a>>,
     selection: Option<Scope>,
     target: Option<Target>,
     transfers: Vec<Transfer>,
@@ -290,7 +336,7 @@ impl<'a> Report<'a> {
             schema: "feruscad.exchange",
             version: 1,
             state: State::Planned { artifact: () },
-            source: Some(source),
+            source: Some(Source::Session(source)),
             selection: Some(Scope::Resolved(chosen)),
             target: Some(target),
             transfers,
@@ -316,9 +362,25 @@ impl<'a> Report<'a> {
         target: Option<Target>,
         error: ExchangeError,
     ) -> Self {
-        let refusal = match error {
-            ExchangeError::Refused(reason) => reason,
-            ExchangeError::Budget(limit) => limit.into(),
+        let (source, refusal) = match error {
+            ExchangeError::Refused(reason) => (source.map(Source::Session), reason),
+            ExchangeError::Budget(limit) => (source.map(Source::Session), limit.into()),
+            ExchangeError::InvalidArchive { reason, inventory } => {
+                (Some(Source::Refused(inventory)), reason)
+            }
+        };
+        let transfers = source
+            .as_ref()
+            .map(|s| s.inventory().transfers.clone())
+            .unwrap_or_default();
+        #[cfg(feature = "inventor")]
+        let transfers = if matches!(target, Some(Target::Ipt)) {
+            transfers
+                .into_iter()
+                .chain(crate::inventor::notices(Outcome::Missing))
+                .collect()
+        } else {
+            transfers
         };
         let output_readback = if matches!(refusal, Refusal::ReadbackFailed { .. }) {
             "failed"
@@ -335,7 +397,7 @@ impl<'a> Report<'a> {
             source,
             selection: selection.map(Scope::Requested),
             target,
-            transfers: source.map(|i| i.transfers.clone()).unwrap_or_default(),
+            transfers,
             checks: Checks {
                 output_readback,
                 design_requirements: "not_run",

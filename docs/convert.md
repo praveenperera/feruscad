@@ -55,8 +55,12 @@ feruscad convert plate.dxf --to svg -o plate.svg --unit mm --svg-look cut
 feruscad convert plate.svg --to dxf -o plate.dxf
 ```
 
-Use `--dry-run --json` to read the plan first. The CLI has its own limits and uses the same readers and writers.
+Use `--dry-run --json` to read the plan first. The CLI has its own limits.
 It cannot recover a missing part.
+
+The [local command](command.md#fusion-and-inventor-solids) also reads Fusion F3D and F3Z files.
+It writes STEP or meshes from Fusion and one fixed Inventor IPT solid from Fusion or STEP.
+These conversions require the CLI. There is no editable feature timeline or native Inventor validation.
 
 To serve a local copy, install the Rust target with `rustup target add wasm32-unknown-unknown`
 and run `site/build-convert.sh` from the repository root. Serve the whole `site/` folder over HTTP.

@@ -263,7 +263,9 @@ fn preview(output: Target, bytes: &[u8]) -> Result<Option<(Target, Vec<u8>)>, Ex
         Target::Dxf => ("preview.dxf", None, Target::Svg(SvgLook::Picture)),
         Target::Threemf => ("preview.3mf", None, Target::Glb),
         Target::Obj => ("preview.obj", Some(FileUnit::Millimeter), Target::StlBinary),
-        Target::Glb | Target::StlBinary | Target::Svg(_) => return Ok(None),
+        Target::Glb | Target::StlBinary | Target::Svg(_) | Target::Step | Target::Ipt => {
+            return Ok(None);
+        }
     };
     let mut inputs = Inputs::new(file, bytes);
     inputs.unit = unit;

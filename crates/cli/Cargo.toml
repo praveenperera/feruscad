@@ -15,7 +15,7 @@ include = ["/src/**", "/build.rs", "/README.md", "/LICENSE", "/NOTICES.md", "/do
 [dependencies]
 feruscad = { workspace = true }
 feruscad-check = { workspace = true }
-feruscad-exchange.workspace = true
+feruscad-exchange = { workspace = true, features = ["fusion", "inventor"] }
 feruscad-kernel = { workspace = true }
 feruscad-lang = { workspace = true }
 feruscad-trig = { workspace = true }
@@ -34,6 +34,9 @@ libc = "0.2"
 rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
+cadmpeg-codec-f3d = "=0.7.17"
+cadmpeg-ir = "=0.7.17"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 feruscad-files.workspace = true
 feruscad-compare = { path = "../compare" }
 feruscad-models = { path = "../models" }

@@ -25,7 +25,7 @@ fn inspect_plan_and_write_a_single_placement() {
     let formats = run(&dir, &["formats"], 0);
     assert_eq!(
         formats["formats"][0],
-        json!({"source":"step","targets":["glb","stl","3mf","obj"]})
+        json!({"source":"step","targets":["glb","stl","3mf","obj","ipt"]})
     );
     let inventory = run(&dir, &["inspect", "boxes.stp"], 0);
     assert_eq!(inventory["occurrences"]["known"], 3);
@@ -207,11 +207,14 @@ fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
     let dir = Folder::new("mesh-commands", &[("boxes.step", &step::boxes(2))]);
     let (code, text) = dir.told(&["formats"]);
     assert_eq!(code, 0);
-    assert_eq!(text.lines().count(), 22);
+    assert_eq!(text.lines().count(), 35);
     assert_has(
         &text,
         &[
             "step -> 3mf",
+            "step -> ipt",
+            "f3d -> step",
+            "f3z -> ipt",
             "3mf -> glb",
             "obj -> stl",
             "glb -> obj",
@@ -265,4 +268,236 @@ fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
         plan
     );
     assert!(!dir.0.join("copy.obj").exists());
+}
+
+#[path = "shared/fusion.rs"]
+mod fusion;
+
+fn fixed_part(dir: &Folder, file: &str, report: &Value) {
+    assert_eq!(report["status"], "written");
+    assert_eq!(report["selection"]["occurrences"], 1);
+    assert_eq!(report["checks"]["output_readback"], "passed");
+    assert_eq!(report["target"]["geometry"], "fixed_imported_brep");
+    assert_eq!(report["target"]["editable_timeline"], false);
+    assert_eq!(report["target"]["native_inventor_runs"], 0);
+    let bytes = fs::read(dir.0.join(file)).unwrap();
+    assert!(bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"));
+    assert_eq!(
+        bytes.len(),
+        report["artifact"]["bytes"].as_u64().unwrap() as usize
+    );
+}
+
+#[test]
+fn fusion_document_exports_solids_and_meshes_with_losses() {
+    let dir = Folder::new("fusion-document", &[]);
+    let bytes = fusion::cube();
+    fs::write(dir.0.join("cube.f3d"), &bytes).unwrap();
+    fs::write(dir.0.join("renamed.3mf"), &bytes).unwrap();
+    let inv = run(&dir, &["inspect", "renamed.3mf"], 0);
+    assert_eq!(inv["format"], "f3d");
+    assert_eq!(inv["occurrences"]["known"], 1);
+    assert_eq!(inv["unit"], "mm");
+    assert!(
+        inv["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "fusion_appearance_omitted")
+    );
+    let (status, message) =
+        dir.told(&["convert", "cube.f3d", "--to", "step", "--select", "absent"]);
+    assert_eq!(status, 1);
+    assert_has(
+        &message,
+        &[
+            "Fusion timeline omitted",
+            "Fusion display colors and materials omitted",
+        ],
+    );
+    let (code, text) = dir.told(&[
+        "convert",
+        "cube.f3d",
+        "--to",
+        "ipt",
+        "--report",
+        "part.json",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "Fixed imported B-Rep solid",
+            "No editable feature timeline",
+            "0 native Autodesk Inventor runs",
+        ],
+    );
+    let report: Value =
+        serde_json::from_slice(&fs::read(dir.0.join("part.json")).unwrap()).unwrap();
+    fixed_part(&dir, "cube.ipt", &report);
+    assert!(
+        report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "ipt_name_omitted")
+    );
+    for property in [
+        "timeline",
+        "sketches",
+        "constraints",
+        "parameters",
+        "joints",
+    ] {
+        assert!(text.contains(&format!("Fusion {property} omitted")));
+        assert!(
+            report["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["property"] == property && t["outcome"] == "unsupported")
+        );
+    }
+    for target in ["step", "glb", "stl", "3mf", "obj"] {
+        let r = run(&dir, &["convert", "cube.f3d", "--to", target], 0);
+        assert_eq!(r["checks"]["output_readback"], "passed");
+        assert_eq!(r["target"]["format"], target);
+        assert!(
+            fs::metadata(dir.0.join(format!("cube.{target}")))
+                .unwrap()
+                .len()
+                > 100
+        );
+    }
+    let r = run(
+        &dir,
+        &["convert", "cube.step", "--to", "ipt", "-o", "via-step.ipt"],
+        0,
+    );
+    fixed_part(&dir, "via-step.ipt", &r);
+}
+
+#[test]
+fn select_one_world_placement_for_each_part_file() {
+    let dir = Folder::new("fusion-placements", &[("copies.step", &step::boxes(2))]);
+    let cube = fusion::cube();
+    fs::write(
+        dir.0.join("placed.f3z"),
+        fusion::assembly(&cube, Some(&cube)),
+    )
+    .unwrap();
+    for file in ["placed.f3z", "copies.step"] {
+        let inv = run(&dir, &["inspect", file], 0);
+        assert_eq!(inv["occurrences"]["known"], 2);
+        let (code, text) = dir.told(&["convert", file, "--to", "ipt", "-o", "absent.ipt"]);
+        assert_eq!(code, 1, "{text}");
+        assert_has(&text, &["feruscad inspect", "--select <id>"]);
+        assert!(!dir.0.join("absent.ipt").exists());
+        let ids: Vec<_> = inv["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| item["occurrences"].as_array().unwrap())
+            .map(|id| id.as_str().unwrap())
+            .collect();
+        let r = run(
+            &dir,
+            &["convert", file, "--to", "ipt", "--select", ids[0], ids[1]],
+            1,
+        );
+        assert_eq!(r["code"], "one_solid_required");
+        let r = run(
+            &dir,
+            &[
+                "convert",
+                file,
+                "--to",
+                "ipt",
+                "--select",
+                ids[1],
+                "--out",
+                "second.ipt",
+            ],
+            0,
+        );
+        fixed_part(&dir, "second.ipt", &r);
+        assert!(
+            r["selection"]["excluded"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(ids[0]))
+        );
+    }
+}
+
+#[test]
+fn unusable_fusion_archives_leave_the_destination_alone() {
+    let dir = Folder::new("fusion-refusal", &[("existing.ipt", "old")]);
+    for (file, bytes, reason) in [
+        ("empty.f3d", fusion::pack(vec![]), "ZIP directory"),
+        ("damaged.f3d", b"PK\x03\x04".to_vec(), "ZIP directory"),
+        (
+            "missing.f3z",
+            fusion::assembly(&fusion::cube(), None),
+            "block.f3d",
+        ),
+    ] {
+        fs::write(dir.0.join(file), bytes).unwrap();
+        let r = run(
+            &dir,
+            &["convert", file, "--to", "ipt", "-o", "existing.ipt"],
+            1,
+        );
+        assert!(r["message"].as_str().unwrap().contains(reason), "{r}");
+        assert_eq!(r["source"]["format"], file.rsplit_once('.').unwrap().1);
+        assert_eq!(r["target"]["native_inventor_runs"], 0);
+        assert!(
+            r["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["reason"] == "fixed_imported_brep" && t["outcome"] == "missing")
+        );
+        assert_eq!(fs::read(dir.0.join("existing.ipt")).unwrap(), b"old");
+    }
+}
+
+#[test]
+fn fusion_archive_limits_and_omitted_meshes_are_explicit() {
+    let dir = Folder::new("fusion-limits", &[]);
+    fs::write(
+        dir.0.join("ordinary.zip"),
+        fusion::pack(vec![("attachment.f3d", fusion::cube())]),
+    )
+    .unwrap();
+    let report = run(&dir, &["inspect", "ordinary.zip"], 1);
+    assert_eq!(report["code"], "invalid_input");
+    assert_ne!(report["source"]["format"], "f3z");
+    for (name, members) in [
+        ("large.f3d", vec![("large.smbh", vec![0; (8 << 20) + 1])]),
+        (
+            "total.f3d",
+            ["1.smb", "2.smb", "3.smb", "4.smb", "5.smb"]
+                .map(|name| (name, vec![0; 7 << 20]))
+                .to_vec(),
+        ),
+    ] {
+        fs::write(dir.0.join(name), fusion::pack(members)).unwrap();
+        let report = run(&dir, &["inspect", name], 1);
+        assert_eq!(report["code"], "limit_exceeded", "{report}");
+    }
+    fs::write(
+        dir.0.join("mesh.f3d"),
+        fusion::pack(vec![("body.paramesh", vec![1])]),
+    )
+    .unwrap();
+    let report = run(&dir, &["inspect", "mesh.f3d"], 1);
+    assert!(
+        report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "fusion_mesh_omitted")
+    );
+    assert!(report["message"].as_str().unwrap().contains(".paramesh"));
 }

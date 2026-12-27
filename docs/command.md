@@ -58,10 +58,12 @@ accept `--json` for one JSON object on standard output.
 
 | Input | Output | What changes |
 | --- | --- | --- |
-| STEP, 3MF, GLB, STL or OBJ | `--to 3mf` | Core 3MF keeps names, display colors and shared meshes at their nominal placements in millimeters with Z up |
-| STEP, 3MF, GLB, STL or OBJ | `--to glb` | GLB keeps names, plain colors and rigid placements in meters with Y up |
-| STEP, 3MF, GLB, STL or OBJ | `--to obj` | One named object per placed solid. The coordinates use millimeters. There is no material library |
-| STEP, 3MF, GLB, STL or OBJ | `--to stl` | Binary STL combines placed triangles in one file. Read the coordinates as millimeters. STL has no unit, color, part name or assembly information |
+| F3D, F3Z or STEP | `--to ipt` | One fixed Inventor solid in world coordinates |
+| F3D or F3Z | `--to step` | AP242 solids with their placements. Check the report for curved faces written as facets |
+| F3D, F3Z, STEP, 3MF, GLB, STL or OBJ | `--to 3mf` | Core 3MF keeps names and shared meshes at their nominal placements in millimeters with Z up. Display colors transfer except from Fusion |
+| F3D, F3Z, STEP, 3MF, GLB, STL or OBJ | `--to glb` | GLB keeps names and rigid placements in meters with Y up. Plain colors transfer except from Fusion |
+| F3D, F3Z, STEP, 3MF, GLB, STL or OBJ | `--to obj` | One named object per placed solid. The coordinates use millimeters. There is no material library |
+| F3D, F3Z, STEP, 3MF, GLB, STL or OBJ | `--to stl` | Binary STL combines placed triangles in one file. Read the coordinates as millimeters. STL has no unit, color, part name or assembly information |
 | Text DXF | `--to svg` | Use `--svg-look cut` (the default) for thin lines or `--svg-look picture` for a page with margins and filled areas |
 | SVG | `--to dxf` | Named groups become layers. Coordinates use the page corner as the origin. DXF uses millimeters with Y up |
 
@@ -74,11 +76,51 @@ requires an explicit selection. Every selected item must be available. The
 report lists all excluded items. Use `--allow-repairs` to accept STEP edges
 sewn by the reader or outlines it had to reverse.
 
+### Fusion and Inventor solids
+
+```sh
+feruscad inspect bracket.f3z
+feruscad convert bracket.f3z --select body-1.2 --to ipt --out copy.ipt
+feruscad convert plate.f3d --to ipt --report plate.json
+feruscad convert plate.f3d --to step
+feruscad convert plate.step --to ipt --out imported.ipt
+```
+
+An IPT file holds **one fixed imported B-Rep solid** in its assembly position.
+If there is more than one placement, use `inspect` and select one occurrence.
+Use the ID from your file in place of `body-1.2`. The part has no editable
+feature timeline. FerusCAD reads the output back. No native Autodesk
+Inventor validation has been done. The IPT writer generates a new part
+name and reports the original name.
+
+The experimental IPT writer accepts one closed shell with planes, cylinders,
+cones and tori. Its edges can be lines, circles or ellipses. It refuses
+splines, open shells and unsupported curves. It does not substitute triangles.
+The STEP input must have an exact boundary that matches the selected solid.
+
+Fusion input uses active solids, including hidden copies, in the local
+document or in F3D files embedded in an F3Z package. A missing member,
+an unresolved placement or a design with no active solid stops conversion.
+FerusCAD does not fetch cloud documents. Fusion exports omit the timeline,
+sketches, constraints, parameters, joints, display colors and materials.
+The report lists inactive items and omitted mesh bodies. If only meshes
+remain, conversion stops.
+
+Run `inspect` to see which bodies are available. If a body has an open
+shell, an unsupported curve or an edge shared by more than two faces,
+select a different body with `--select`. A whole assembly must be complete.
+A conflicting local placement or an unknown decoder warning stops import.
+
+The Fusion reader limits expanded structural data to 8 MiB per member
+and 32 MiB in total, including embedded documents. STEP export reports
+when it uses facets or fits a smooth patch. A smooth patch can differ
+from the source by up to 0.025 mm.
+
 ### Mesh units, colors and names
 
 STL and OBJ require `--unit um|mm|cm|m|in|ft` for inspection and conversion.
 For example, `feruscad convert frame.obj --unit in --to 3mf` reads each
-unit as 25.4 mm. STEP, GLB and 3MF supply their own units. STEP surfaces
+unit as 25.4 mm. Fusion, STEP, GLB and 3MF supply their own units. For mesh output, solid surfaces
 become triangles. 3MF and GLB retain shared definitions in a flat assembly.
 OBJ and STL apply each placement to the triangle coordinates. GLB does
 the same for non-rigid transforms. Only plain display colors transfer.
