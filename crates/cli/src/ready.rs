@@ -315,6 +315,7 @@ fn ready_all(args: &ReadyArgs) -> Result<Answer, Answer> {
         scope: Scope::Export(layout),
         step: None,
         fcstd: None,
+        history: None,
         glb: None,
         flat: None,
     };

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use feruscad::{
     BlueprintView, Budget, Design, Direction, Exceptions, Export, Fault, FaultCode, FilesIn,
     LayoutPolicy, Length, Look, LookError, Looked, Name, Plane, ReadyExport, Refused, Report,
-    StepSchema, SvgLook, Verified, WrittenFcstd, WrittenGlb, WrittenStep,
+    StepSchema, SvgLook, Verified, WrittenFcstd, WrittenGlb, WrittenHistory, WrittenStep,
 };
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::nearest::nearest;
@@ -293,6 +293,8 @@ pub struct Files {
     pub step: Option<StepWritten>,
     /// For FreeCAD, if the caller wants one
     pub fcstd: Option<FcstdWritten>,
+    /// The steps that made it, if the caller wants them
+    pub history: Option<HistoryWritten>,
     /// For a page or a renderer, if the caller wants one
     pub glb: Option<GlbWritten>,
     /// For a laser cutter or a router, if the caller wants one
@@ -314,6 +316,8 @@ pub struct Sidecar<T> {
 pub type StepWritten = Sidecar<WrittenStep>;
 /// A FreeCAD document with what is in it
 pub type FcstdWritten = Sidecar<WrittenFcstd>;
+/// The steps of a design as JSON with what is in them
+pub type HistoryWritten = Sidecar<WrittenHistory>;
 /// A GLB file with what is in it
 pub type GlbWritten = Sidecar<WrittenGlb>;
 /// A DXF or SVG file with what is in it
@@ -351,6 +355,7 @@ pub struct Wanted<'a> {
     pub step: Option<StepWanted<'a>>,
     /// The FreeCAD document to write
     pub fcstd: Option<&'a Path>,
+    pub history: Option<&'a Path>,
     /// The GLB file to write
     pub glb: Option<&'a Path>,
     /// The flat drawing to write
@@ -431,6 +436,7 @@ pub struct ReadyFiles {
     folder: PathBuf,
     step: Option<StepWritten>,
     fcstd: Option<FcstdWritten>,
+    history: Option<HistoryWritten>,
     glb: Option<GlbWritten>,
     dxf: Option<FlatWritten>,
     svg: Option<FlatWritten>,
@@ -482,6 +488,14 @@ impl ReadyFiles {
             }),
             None => None,
         };
+        let history = match wanted.history {
+            Some(path) => Some(HistoryWritten {
+                path: path.into(),
+                target: reserve("history", path)?,
+                contents: verified.history()?,
+            }),
+            None => None,
+        };
         let glb = match wanted.glb {
             Some(path) => Some(GlbWritten {
                 path: path.into(),
@@ -516,7 +530,7 @@ impl ReadyFiles {
                 svg = Some(file(place, print.svg(look)?));
             }
         }
-        let bought = if step.is_some() || fcstd.is_some() {
+        let bought = if step.is_some() || fcstd.is_some() || history.is_some() {
             Bought::among(inputs)?
         } else {
             Vec::new()
@@ -526,6 +540,7 @@ impl ReadyFiles {
             folder: folder.into(),
             step,
             fcstd,
+            history,
             glb,
             dxf,
             svg,
@@ -546,6 +561,7 @@ impl ReadyFiles {
             folder,
             step,
             fcstd,
+            history,
             glb,
             dxf,
             svg,
@@ -583,6 +599,14 @@ impl ReadyFiles {
                 fcstd.contents.bytes(),
             )?;
         }
+        if let Some(history) = &history {
+            beside(
+                "history",
+                &history.path,
+                &history.target,
+                history.contents.text().as_bytes(),
+            )?;
+        }
         if let Some(glb) = &glb {
             beside("GLB file", &glb.path, &glb.target, glb.contents.bytes())?;
         }
@@ -612,6 +636,7 @@ impl ReadyFiles {
             export,
             step,
             fcstd,
+            history,
             glb,
             dxf,
             svg,
@@ -1367,6 +1392,9 @@ pub fn export_of(
     if args.fcstd.is_some() {
         session.only_one("--fcstd", json)?;
     }
+    if args.history.is_some() {
+        session.only_one("--history", json)?;
+    }
     if args.glb.is_some() {
         session.only_one("--glb", json)?;
     }
@@ -1390,6 +1418,7 @@ pub fn export_of(
         },
         step,
         fcstd: args.fcstd.as_deref(),
+        history: args.history.as_deref(),
         glb: args.glb.as_deref(),
         flat: FlatWanted::of(args),
     };
@@ -1561,6 +1590,7 @@ mod tests {
                 schema: StepSchema::default(),
             }),
             fcstd: None,
+            history: None,
             glb: Some(&glb),
             flat: None,
         };

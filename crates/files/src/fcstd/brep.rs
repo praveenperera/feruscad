@@ -10,8 +10,8 @@ use std::fmt::Write;
 
 use feruscad_kernel::{Affine, Placement, PointId, Solid, Table, V2, V3, v3};
 
-use super::sketch::{Element, Sketched, Spot};
 use crate::StepWriteError;
+use crate::history::sketch::{Element, Sketched, Spot};
 use crate::step::flat::{Anchor, FlatBody, FlatFace, axes, steps_of};
 
 /// How far a corner or an edge may be from a face, which is the usual number of Open CASCADE

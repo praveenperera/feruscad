@@ -8,6 +8,7 @@ use feruscad_kernel::trig::{atan2, sin_cos};
 
 use super::freedom::{Held, Row};
 use super::{Drawn, Element, SAME, SMOOTH, Spot};
+use crate::history::Origin;
 
 /// How far a place may be off a rule of the drawing that nobody has written down, in mm. More than
 /// the rounding of a turn, and much less than anybody means
@@ -15,14 +16,14 @@ const MEANT: f64 = 1e-7;
 
 /// An axis of the sketch
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::fcstd) enum SketchAxis {
+pub(crate) enum SketchAxis {
     X,
     Y,
 }
 
 /// A place that a rule is about
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::fcstd) enum Subject {
+pub(crate) enum Subject {
     /// The origin of the sketch
     Origin,
     /// A place on an element, by its number
@@ -31,7 +32,7 @@ pub(in crate::fcstd) enum Subject {
 
 /// What has to hold in a sketch. Sizes are in mm and above zero
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::fcstd) enum Rule {
+pub(crate) enum Rule {
     Coincident(Subject, Subject),
     /// Both elements meet there and go on smoothly
     Tangent {
@@ -62,6 +63,38 @@ pub(in crate::fcstd) enum Rule {
     Radius(usize, f64),
     /// The size of a circle, as a drill has it
     Diameter(usize, f64),
+}
+
+/// A rule with where the knowledge about it comes from
+///
+/// A drawing says where its lines are and how wide its circles are. That two circles are equally wide
+/// on purpose, or that a line has to stay level, is a guess, however exact the numbers are
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Ruled {
+    pub(crate) rule: Rule,
+    pub(crate) origin: Origin,
+}
+
+impl Rule {
+    /// The word for it in a feature graph and in the names of FreeCAD
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Coincident(..) => "coincident",
+            Self::Tangent { .. } => "tangent",
+            Self::Horizontal(_) => "horizontal",
+            Self::Vertical(_) => "vertical",
+            Self::Equal(..) => "equal",
+            Self::AroundOrigin(_) | Self::AcrossAxis(..) => "symmetric",
+            Self::OnAxis(..) => "on_axis",
+            Self::Block(_) => "block",
+            Self::DistanceX(..) => "distance_x",
+            Self::DistanceY(..) => "distance_y",
+            Self::Length(..) => "length",
+            Self::Angle(..) => "angle",
+            Self::Radius(..) => "radius",
+            Self::Diameter(..) => "diameter",
+        }
+    }
 }
 
 /// The numbers of the elements, one after the other
@@ -209,11 +242,11 @@ struct Finder<'a> {
     all: &'a [Drawn],
     numbers: Numbers<'a>,
     held: Held,
-    rules: Vec<Rule>,
+    rules: Vec<Ruled>,
 }
 
 /// The rules of a sketch, and in how many ways its elements can still move
-pub(super) fn rules_of(all: &[Drawn], loops: &[Range<usize>]) -> (Vec<Rule>, usize) {
+pub(super) fn rules_of(all: &[Drawn], loops: &[Range<usize>]) -> (Vec<Ruled>, usize) {
     let mut own = Finder {
         numbers: Numbers::of(all),
         all,
@@ -242,11 +275,25 @@ impl Finder<'_> {
         self.held.count() == self.numbers.count
     }
 
-    /// Adds a rule, unless it says nothing new
-    fn add(&mut self, rule: Rule) -> bool {
+    /// Adds a rule that the drawing itself says, unless it says nothing new
+    fn say(&mut self, rule: Rule) -> bool {
+        self.add(rule, Origin::Authored)
+    }
+
+    /// Adds a rule that the drawing only looks like
+    fn guess(&mut self, rule: Rule) -> bool {
+        self.add(rule, Origin::Inferred)
+    }
+
+    /// Adds one of several sizes that would all say the same, so the choice means nothing
+    fn choose(&mut self, rule: Rule) -> bool {
+        self.add(rule, Origin::Generated)
+    }
+
+    fn add(&mut self, rule: Rule, origin: Origin) -> bool {
         let is_new = !self.is_done() && self.held.take(&self.numbers.rows(rule));
         if is_new {
-            self.rules.push(rule);
+            self.rules.push(Ruled { rule, origin });
         }
         is_new
     }
@@ -269,7 +316,11 @@ impl Finder<'_> {
     fn fix_splines(&mut self) {
         let all = self.all.iter().enumerate();
         let splines = all.filter(|(_, own)| own.element.is_spline());
-        self.rules.extend(splines.map(|(i, _)| Rule::Block(i)));
+        let block = |(i, _)| Ruled {
+            rule: Rule::Block(i),
+            origin: Origin::Generated,
+        };
+        self.rules.extend(splines.map(block));
     }
 
     /// Lets the elements around an outline meet at their ends
@@ -293,14 +344,14 @@ impl Finder<'_> {
             let is_smooth = has_arc && !has_spline && out.cross(on).abs() <= SMOOTH;
             let is_tangent = is_smooth && out.dot(on) > 0.0 && {
                 let runs_alike = a.is_backward == b.is_backward;
-                self.add(Rule::Tangent {
+                self.guess(Rule::Tangent {
                     first,
                     second,
                     angle: if runs_alike { -FRAC_PI_2 } else { FRAC_PI_2 },
                 })
             };
             if !is_tangent {
-                self.add(Rule::Coincident(
+                self.say(Rule::Coincident(
                     Subject::On(first.0, first.1),
                     Subject::On(second.0, second.1),
                 ));
@@ -314,9 +365,9 @@ impl Finder<'_> {
                 continue;
             };
             if (to.y - from.y).abs() <= SAME {
-                self.add(Rule::Horizontal(i));
+                self.guess(Rule::Horizontal(i));
             } else if (to.x - from.x).abs() <= SAME {
-                self.add(Rule::Vertical(i));
+                self.guess(Rule::Vertical(i));
             }
         }
     }
@@ -327,12 +378,12 @@ impl Finder<'_> {
         for &(i, center) in &circles {
             let own = Subject::On(i, Spot::Middle);
             if center.len() <= MEANT {
-                self.add(Rule::Coincident(own, Subject::Origin));
+                self.guess(Rule::Coincident(own, Subject::Origin));
                 continue;
             }
             let same = |&&(j, other): &&(usize, V2)| j < i && other.distance_to(center) <= MEANT;
             if let Some(&(j, _)) = circles.iter().find(same) {
-                self.add(Rule::Coincident(own, Subject::On(j, Spot::Middle)));
+                self.guess(Rule::Coincident(own, Subject::On(j, Spot::Middle)));
             }
         }
         for (k, &(i, a)) in circles.iter().enumerate() {
@@ -342,11 +393,11 @@ impl Finder<'_> {
                     continue;
                 }
                 if (a + b).len() <= MEANT {
-                    self.add(Rule::AroundOrigin(pair(j)));
+                    self.guess(Rule::AroundOrigin(pair(j)));
                 } else if (a.x + b.x).abs() <= MEANT && (a.y - b.y).abs() <= MEANT {
-                    self.add(Rule::AcrossAxis(pair(j), SketchAxis::Y));
+                    self.guess(Rule::AcrossAxis(pair(j), SketchAxis::Y));
                 } else if (a.y + b.y).abs() <= MEANT && (a.x - b.x).abs() <= MEANT {
-                    self.add(Rule::AcrossAxis(pair(j), SketchAxis::X));
+                    self.guess(Rule::AcrossAxis(pair(j), SketchAxis::X));
                 }
             }
         }
@@ -357,10 +408,10 @@ impl Finder<'_> {
 
     fn on_axes(&mut self, own: (usize, Spot), at: V2) {
         if at.y.abs() <= MEANT {
-            self.add(Rule::OnAxis(own, SketchAxis::X));
+            self.guess(Rule::OnAxis(own, SketchAxis::X));
         }
         if at.x.abs() <= MEANT {
-            self.add(Rule::OnAxis(own, SketchAxis::Y));
+            self.guess(Rule::OnAxis(own, SketchAxis::Y));
         }
     }
 
@@ -380,13 +431,15 @@ impl Finder<'_> {
         for (k, &a) in corners.iter().enumerate() {
             for &b in &corners[k + 1..] {
                 if (self.at(a) + self.at(b)).len() <= MEANT && self.at(a).len() > MEANT {
-                    self.add(Rule::AroundOrigin([a, b]));
+                    self.guess(Rule::AroundOrigin([a, b]));
                 }
             }
         }
     }
 
     /// One size for all round corners of an outline that are alike, and one for all holes
+    ///
+    /// Whoever drew them gave each a size of its own. That the sizes belong together is a guess
     fn radii(&mut self, loops: &[Range<usize>]) {
         let circles = self.round(false).into_iter().map(|own| own.0).collect();
         let arcs = loops.iter().map(|range| {
@@ -398,13 +451,13 @@ impl Finder<'_> {
             for (k, &i) in group.iter().enumerate() {
                 let same = |&&j: &&usize| self.radius_of(j) == self.radius_of(i);
                 if let Some(&j) = group[..k].iter().find(same) {
-                    self.add(Rule::Equal(j, i));
+                    self.guess(Rule::Equal(j, i));
                 }
             }
             for i in group {
                 match self.all[i].element {
-                    Element::Circle { radius, .. } => self.add(Rule::Diameter(i, 2.0 * radius)),
-                    Element::Arc { radius, .. } => self.add(Rule::Radius(i, radius)),
+                    Element::Circle { radius, .. } => self.say(Rule::Diameter(i, 2.0 * radius)),
+                    Element::Arc { radius, .. } => self.say(Rule::Radius(i, radius)),
                     Element::Line { .. } | Element::Spline(_) => false,
                 };
             }
@@ -449,18 +502,18 @@ impl Finder<'_> {
     fn size_x(&mut self, a: Subject, b: Subject) {
         let by = self.place_of(b).x - self.place_of(a).x;
         if by > MEANT {
-            self.add(Rule::DistanceX(a, b, by));
+            self.choose(Rule::DistanceX(a, b, by));
         } else if by < -MEANT {
-            self.add(Rule::DistanceX(b, a, -by));
+            self.choose(Rule::DistanceX(b, a, -by));
         }
     }
 
     fn size_y(&mut self, a: Subject, b: Subject) {
         let by = self.place_of(b).y - self.place_of(a).y;
         if by > MEANT {
-            self.add(Rule::DistanceY(a, b, by));
+            self.choose(Rule::DistanceY(a, b, by));
         } else if by < -MEANT {
-            self.add(Rule::DistanceY(b, a, -by));
+            self.choose(Rule::DistanceY(b, a, -by));
         }
     }
 
@@ -477,8 +530,8 @@ impl Finder<'_> {
                 self.size_y(ends[0], ends[1]);
             } else {
                 let way = own.element.heading(Spot::Start);
-                self.add(Rule::Angle(i, atan2(way.y, way.x)));
-                self.add(Rule::Length(i, from.distance_to(to)));
+                self.choose(Rule::Angle(i, atan2(way.y, way.x)));
+                self.choose(Rule::Length(i, from.distance_to(to)));
             }
         }
     }

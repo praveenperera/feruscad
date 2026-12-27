@@ -515,6 +515,11 @@ pub struct ExportArgs {
     /// part, so that a person can change their sizes there. It replaces a file that is there
     #[arg(long, value_name = "FILE", value_parser = fcstd_file)]
     pub fcstd: Option<PathBuf>,
+    /// Also write the steps that made each part into this JSON file, for a program or an agent that goes on working with them: their
+    /// sizes, sketches and rules, which step made each face, and what nobody knows, such as the steps of an imported solid. It replaces
+    /// a file that is there
+    #[arg(long, value_name = "FILE", value_parser = json_file)]
+    pub history: Option<PathBuf>,
     /// Also write the finished object into this GLB file, for a web page, a phone or a renderer: every part where it goes, with its
     /// name and color. It replaces a file that is there
     #[arg(long, value_name = "FILE", value_parser = glb_file)]
@@ -545,7 +550,7 @@ pub struct ExportArgs {
     pub certificate: Option<PathBuf>,
     /// Write only `viewer.html` and `report.json`, for a quick look while a design still changes. There are no files for a slicer and
     /// no pictures, and places in the files of an earlier export do not count
-    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "glb", "dxf", "svg", "certificate"])]
+    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "history", "glb", "dxf", "svg", "certificate"])]
     pub viewer_only: bool,
 }
 
@@ -861,17 +866,9 @@ fn flat_file(text: &str, ending: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("a file for this ends in .{ending}"))
 }
 
-/// A file for a certificate, with the same care
+/// A file for a certificate or for the steps of a design, with the same care
 fn json_file(text: &str) -> Result<PathBuf, String> {
-    let path = PathBuf::from(text);
-    if path
-        .extension()
-        .is_some_and(|own| own.eq_ignore_ascii_case("json"))
-    {
-        Ok(path)
-    } else {
-        Err("a certificate ends in .json".into())
-    }
+    flat_file(text, "json")
 }
 
 /// A margin for all four edges, in millimeters

@@ -7,10 +7,10 @@ use feruscad_kernel::{Color, Drawing, Placement, Plane, Solid, V3};
 use super::object::{Id, Kind, Object, Objects, Ride, Seams};
 use super::ride::Growing;
 use super::shape::Shape;
-use super::sketch::{Sketched, TooManyElements};
 use super::tools::{Removal, Tool, removals};
 use super::{FcstdBody, brep};
 use crate::StepWriteError;
+use crate::history::sketch::{Sketched, TooManyElements};
 use crate::history::{Finish, FixedReason, Similarity, Turned};
 
 /// Most faces of a finished surface that other features work on. Open CASCADE compares the faces of
@@ -332,10 +332,15 @@ fn chain_of(shape: &Shape) -> Option<Chain> {
             first: Tool::of(shape)?,
             rest: Vec::new(),
         }),
-        Shape::Cut { base, tools, room } => {
+        Shape::Cut {
+            base,
+            tools,
+            room,
+            depth,
+        } => {
             let mut chain = chain_of(base)?;
             let tools: Vec<Tool> = tools.iter().map(Tool::of).collect::<Option<_>>()?;
-            let removals = removals(tools, room).into_iter();
+            let removals = removals(tools, room, *depth).into_iter();
             chain.rest.extend(removals.map(Step::Remove));
             Some(chain)
         }

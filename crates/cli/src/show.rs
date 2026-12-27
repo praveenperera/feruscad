@@ -25,7 +25,7 @@ use crate::growth::{delta_json, mass_field, total_json, total_text};
 use crate::list::shell_word;
 use crate::model::{
     Build, Compared, Done, EndsTried, FcstdWritten, Files, FilesThere, FlatWritten, GlbWritten,
-    Judged, Misnamed, Results, StepWritten, Written,
+    HistoryWritten, Judged, Misnamed, Results, StepWritten, Written,
 };
 use crate::printer::Chosen;
 use crate::values::Values;
@@ -415,6 +415,7 @@ impl Shown<'_> {
                 export,
                 step,
                 fcstd,
+                history,
                 glb,
                 dxf,
                 svg,
@@ -460,6 +461,7 @@ impl Shown<'_> {
                 ),
                 ("step", step.as_ref().map_or(Json::Null, step_json)),
                 ("fcstd", fcstd.as_ref().map_or(Json::Null, fcstd_json)),
+                ("history", history.as_ref().map_or(Json::Null, history_json)),
                 ("glb", glb.as_ref().map_or(Json::Null, glb_json)),
                 ("dxf", dxf.as_ref().map_or(Json::Null, flat_json)),
                 ("svg", svg.as_ref().map_or(Json::Null, flat_json)),
@@ -534,6 +536,9 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
     }
     if let Some(fcstd) = &files.fcstd {
         fcstd_text(out, fcstd);
+    }
+    if let Some(history) = &files.history {
+        history_text(out, history);
     }
     for warning in files.bought.iter().filter_map(Bought::warning) {
         let _ = writeln!(out, "{warning}");
@@ -844,6 +849,26 @@ fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
         if body.lost_colors {
             let _ = writeln!(out, "  {name}: its faces have one color there");
         }
+        let guesses = [
+            (body.inferred_constraints, "sketch rule", "sketch rules"),
+            (
+                body.inferred_through_pockets,
+                "through pocket",
+                "through pockets",
+            ),
+        ];
+        let guesses: Vec<String> = guesses
+            .into_iter()
+            .filter(|own| own.0 > 0)
+            .map(|(count, one, more)| format!("{count} {}", counted(count, one, more)))
+            .collect();
+        if !guesses.is_empty() {
+            let what = guesses.join(" and ");
+            let _ = writeln!(
+                out,
+                "  {name}: {what} inferred from the shape, not stated by the model"
+            );
+        }
         if body.loose_sketches > 0 {
             let count = body.loose_sketches;
             let what = counted(count, "sketch is", "sketches are");
@@ -865,6 +890,11 @@ fn fcstd_json(fcstd: &FcstdWritten) -> Json {
             ("features", body.features.into()),
             ("sketches", body.sketches.into()),
             ("constraints", body.constraints.into()),
+            ("inferred_constraints", body.inferred_constraints.into()),
+            (
+                "inferred_through_pockets",
+                body.inferred_through_pockets.into(),
+            ),
             ("loose_sketches", body.loose_sketches.into()),
             ("fixed", Json::List(whys.collect())),
             ("lost_colors", Json::Bool(body.lost_colors)),
@@ -881,6 +911,34 @@ fn fcstd_json(fcstd: &FcstdWritten) -> Json {
             "bodies",
             Json::List(own.bodies().iter().map(body).collect()),
         ),
+    ])
+}
+
+/// What another program finds in the steps of a design
+fn history_text(out: &mut String, history: &HistoryWritten) {
+    let own = &history.contents;
+    let (steps, bodies) = (own.step_count(), own.body_count());
+    let _ = writeln!(
+        out,
+        "wrote {}: {steps} {} of {bodies} {}",
+        history.path.display(),
+        counted(steps, "step", "steps"),
+        counted(bodies, "body", "bodies"),
+    );
+    let nameless = own.nameless_face_count();
+    if nameless > 0 {
+        let what = counted(nameless, "face has", "faces have");
+        let _ = writeln!(out, "  {nameless} {what} no known step");
+    }
+}
+
+fn history_json(history: &HistoryWritten) -> Json {
+    let own = &history.contents;
+    Json::Object(vec![
+        ("file", history.path.display().to_string().into()),
+        ("bodies", own.body_count().into()),
+        ("steps", own.step_count().into()),
+        ("faces_without_a_step", own.nameless_face_count().into()),
     ])
 }
 

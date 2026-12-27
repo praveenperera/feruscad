@@ -10,7 +10,8 @@ use feruscad::{
     Area, Body, Bounds3, Brim, Color, Density, Design, Direction, Dovetails, Exceptions, Export,
     FaceName, Fault, FaultCode, Filament, FilesIn, Fit, Input, InputFile, InputValue, Joint,
     Length, Loop, Mass, MeshFile, Move, Part, Plane, Point2, Point3, Printer, Project, Relief,
-    Requirement, Seam, Solid, StepFile, Supports, Verified, degrees, mm, write_obj, write_stl_text,
+    Requirement, Seam, Solid, StepFile, Supports, Verified, degrees, mm, write_obj, write_step,
+    write_stl_text,
 };
 use feruscad_check::{
     Bounds, Limits, NamedMesh, Point, Sound, Verdict, check_parts, overlapping, read_file,
@@ -1483,4 +1484,36 @@ fn the_viewer_is_written_self_contained_deterministic_and_spare() {
     let updated_html = fs::read_to_string(second_dir.path().join("viewer.html")).unwrap();
     assert!(updated_html.contains("\"name\":\"one\""));
     assert!(!updated_html.contains("\"name\":\"peg\""));
+}
+
+#[test]
+fn the_history_of_a_design_names_the_step_of_every_face_and_what_nobody_knows() {
+    let own = cube("one", 10.0);
+    let step = write_step(
+        "bought",
+        &Solid::block(mm(10.0), mm(10.0), mm(10.0), Point3::ORIGIN).unwrap(),
+    );
+    let file = StepFile::read(step.unwrap().text().as_bytes()).unwrap();
+    let bought = Part::new("bought", &file.bodies().next().unwrap().solid().unwrap()).unwrap();
+    let away = bought.with_place((mm(40.0), mm(0.0), mm(0.0))).unwrap();
+    let written = verified(design(vec![own, away])).history().unwrap();
+    assert_eq!((written.body_count(), written.step_count()), (2, 2));
+    // the faces of the bought cube come from the import, and nobody knows a step before that
+    assert_eq!(written.nameless_face_count(), 0);
+    let json: Value = serde_json::from_str(written.text()).unwrap();
+    // a report about the steps, which hands on nothing from the check of the design
+    assert_eq!(json["purpose"], "report");
+    assert_eq!(json["requirements"], json!([]));
+    assert!(!written.text().contains("verified"));
+    let parts = json["parts"].as_array().unwrap();
+    let origins: Vec<&str> = parts
+        .iter()
+        .map(|own| own["features"][0]["origin"].as_str().unwrap())
+        .collect();
+    assert_eq!(origins, ["authored", "imported"]);
+    let lost = json["transfers"].as_array().unwrap();
+    let is_import = |own: &&Value| {
+        own["what"] == "features" && own["origin"] == "imported" && own["outcome"] == "fixed"
+    };
+    assert_eq!(lost.iter().filter(is_import).count(), 1, "{lost:?}");
 }

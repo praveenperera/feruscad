@@ -2,7 +2,7 @@
 
 use feruscad_kernel::{Affine, Color, Placement, V3, v3};
 
-use super::sketch::Sketched;
+use crate::history::sketch::Sketched;
 use crate::history::{Finish, PrimitiveKind};
 
 /// The place of an object in the list of a document
@@ -32,7 +32,10 @@ pub(super) struct Object {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Depth {
     /// Through everything on both sides of the sketch
-    Through,
+    Through {
+        /// Nobody said so. The tool only comes out on the other side
+        is_inferred: bool,
+    },
     /// So far along the normal of the sketch, or against it below zero
     Blind(f64),
 }
@@ -281,6 +284,15 @@ impl Objects {
             .iter()
             .filter(|own| own.is_feature())
             .count()
+    }
+
+    /// Pockets that go through all of the part because their tool came out on the other side
+    pub(super) fn inferred_pockets_from(&self, first: usize) -> usize {
+        let is_inferred = |own: &&Object| {
+            let through = Depth::Through { is_inferred: true };
+            matches!(own.kind, Kind::Pocket { depth, .. } if depth == through)
+        };
+        self.0[first..].iter().filter(is_inferred).count()
     }
 
     pub(super) fn sketches_from(&self, first: usize) -> impl Iterator<Item = &Sketched> {

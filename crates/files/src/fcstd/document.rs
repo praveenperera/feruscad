@@ -7,9 +7,9 @@ use feruscad_kernel::{Color, Placement, V3};
 
 use super::brep;
 use super::object::{Coordinate, Depth, Id, Kind, Object, Objects, Ride, Seams};
-use super::sketch::{Drawn, Element, Rule, SketchAxis, Spot, Subject};
 use crate::PartName;
-use crate::history::{Finish, PrimitiveKind};
+use crate::history::sketch::{Drawn, Element, Rule, Ruled, SketchAxis, Spot, Subject};
+use crate::history::{Finish, Origin, PrimitiveKind};
 
 /// The FreeCAD whose files these are like. Later ones read them as files of this one
 const PROGRAM: &str = "1.0R";
@@ -47,7 +47,7 @@ enum Value<'a> {
     /// Numbered edges with a size each, in a file of its own
     Edges(&'a str),
     Geometry(&'a [Drawn]),
-    Rules(&'a [Rule]),
+    Rules(&'a [Ruled]),
     /// A formula for the place of the object
     Ride(Ride),
 }
@@ -170,7 +170,7 @@ impl Kind {
             ],
             Self::Pocket { sketch, on, depth } => {
                 let (choice, length, is_reversed) = match depth {
-                    Depth::Through => (1, 5.0, false),
+                    Depth::Through { .. } => (1, 5.0, false),
                     // a pocket goes against the normal of its sketch by itself
                     Depth::Blind(length) => (0, length.abs(), *length > 0.0),
                 };
@@ -180,7 +180,10 @@ impl Kind {
                     with("Type", Value::Choice(choice)),
                     with("Length", Value::Length(length)),
                     with("Reversed", Value::Bool(is_reversed)),
-                    with("Midplane", Value::Bool(*depth == Depth::Through)),
+                    with(
+                        "Midplane",
+                        Value::Bool(matches!(depth, Depth::Through { .. })),
+                    ),
                     refine(),
                 ]
             }
@@ -476,14 +479,19 @@ impl Xml<'_> {
         self.line("</GeometryList>");
     }
 
-    fn rules(&mut self, all: &[Rule]) {
+    /// A rule that is only a guess has a name that says so, which FreeCAD shows in its list
+    fn rules(&mut self, all: &[Ruled]) {
         let _ = writeln!(self.out, "<ConstraintList count=\"{}\">", all.len());
-        for rule in all {
-            let Constraint { kind, value, ends } = constraint(*rule);
+        for (row, own) in (1..).zip(all) {
+            let Constraint { kind, value, ends } = constraint(own.rule);
+            let name = match own.origin {
+                Origin::Inferred => format!("inferred_{}_{row}", own.rule.kind()),
+                Origin::Authored | Origin::Imported | Origin::Generated => String::new(),
+            };
             let [first, second, third] = ends;
             let _ = writeln!(
                 self.out,
-                "<Constrain Name=\"\" Type=\"{kind}\" Value=\"{value}\" \
+                "<Constrain Name=\"{name}\" Type=\"{kind}\" Value=\"{value}\" \
                  First=\"{}\" FirstPos=\"{}\" Second=\"{}\" SecondPos=\"{}\" \
                  Third=\"{}\" ThirdPos=\"{}\" LabelDistance=\"10\" LabelPosition=\"0\" \
                  IsDriving=\"1\" IsInVirtualSpace=\"0\" IsActive=\"1\"/>",

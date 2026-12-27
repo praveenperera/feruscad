@@ -41,6 +41,7 @@ pub use history::{
     EdgeTrace, Finish, FixedReason, History, Primitive, PrimitiveKind, Prism, Similarity, Step,
     Turned,
 };
+pub use history::{graph, parametric};
 pub use mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
 pub use obj::{read_obj, write_obj};
 pub use outline::{MOST_CURVES, drawing_of};

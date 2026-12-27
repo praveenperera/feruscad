@@ -1,0 +1,393 @@
+//! Sketches whose points follow from rules, and whose sizes follow from formulas
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use feruscad_kernel::{Affine2, Drawing, Loop, Pin, Profile, Sketch, SketchRule, V2, v2};
+use feruscad_units::Dimension;
+use thiserror::Error;
+
+use super::formula::Parameters;
+use super::{Formula, FormulaError, Key};
+
+/// A condition between the points of a sketch
+#[derive(Clone, Debug, PartialEq)]
+#[expect(missing_docs, reason = "the variants explain their fields")]
+pub enum PlannedRule {
+    /// The point lies there, counted from the origin of the sketch
+    At { point: Key, x: Formula, y: Formula },
+    /// Both points have the same y
+    Horizontal { a: Key, b: Key },
+    /// Both points have the same x
+    Vertical { a: Key, b: Key },
+    /// The points are this far apart
+    Distance { a: Key, b: Key, length: Formula },
+    /// The point lies on the endless line through `a` and `b`
+    OnLine { point: Key, a: Key, b: Key },
+    /// `a` is as far from `b` as `c` is from `d`
+    EqualLength { a: Key, b: Key, c: Key, d: Key },
+    /// The counterclockwise angle from the direction a-b to the direction c-d
+    Angle {
+        a: Key,
+        b: Key,
+        c: Key,
+        d: Key,
+        angle: Formula,
+    },
+}
+
+/// A closed line through points of a sketch
+#[derive(Clone, Debug, PartialEq)]
+#[expect(missing_docs, reason = "the variants explain their fields")]
+pub enum PlannedLoop {
+    /// Straight sides from point to point, counterclockwise, and back to the first one. Side 0 of
+    /// the feature starts at the first point
+    Polygon(Vec<Key>),
+    /// A circle around a point
+    Circle { center: Key, radius: Formula },
+}
+
+/// A point of a sketch
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedPoint {
+    /// Its name in the sketch
+    pub name: Key,
+    /// Where the search for its place starts. With several solutions the sketch takes one near it
+    pub near: V2,
+}
+
+/// A sketch that is solved again whenever a size changes
+///
+/// Every rule and every outline is about points that are there
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedSketch {
+    points: Vec<PlannedPoint>,
+    rules: Vec<PlannedRule>,
+    outline: PlannedLoop,
+    holes: Vec<PlannedLoop>,
+}
+
+/// Why something is no sketch
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum SketchPlanError {
+    /// Two points have one name
+    #[error("there are two points {point}")]
+    Twice {
+        /// Their name
+        point: Key,
+    },
+    /// A rule or an outline is about a point that is not there
+    #[error("there is no point {point}")]
+    NoPoint {
+        /// The one that is missing
+        point: Key,
+    },
+    /// An outline of fewer than three points
+    #[error("an outline needs three points")]
+    TooFewPoints,
+}
+
+/// What the rules of a sketch give for the sizes of now
+#[derive(Clone, Debug)]
+pub(super) struct SolvedPlan {
+    pub(super) drawing: Drawing,
+    pub(super) places: Vec<(Key, V2)>,
+    /// In how many ways its points can still move. The guesses decide about those
+    pub(super) freedom: usize,
+}
+
+/// A formula with what it stands for in its place
+pub(crate) struct Sized<'a> {
+    pub(crate) label: &'static str,
+    pub(crate) formula: &'a Formula,
+    pub(crate) dimension: Dimension,
+}
+
+impl<'a> Sized<'a> {
+    pub(super) fn length(label: &'static str, formula: &'a Formula) -> Self {
+        Self {
+            label,
+            formula,
+            dimension: Dimension::LENGTH,
+        }
+    }
+
+    fn angle(label: &'static str, formula: &'a Formula) -> Self {
+        Self {
+            label,
+            formula,
+            dimension: Dimension::ANGLE,
+        }
+    }
+}
+
+impl PlannedRule {
+    /// The points that it is about
+    pub fn points(&self) -> Vec<&Key> {
+        match self {
+            Self::At { point, .. } => vec![point],
+            Self::Horizontal { a, b } | Self::Vertical { a, b } | Self::Distance { a, b, .. } => {
+                vec![a, b]
+            }
+            Self::OnLine { point, a, b } => vec![point, a, b],
+            Self::EqualLength { a, b, c, d } | Self::Angle { a, b, c, d, .. } => vec![a, b, c, d],
+        }
+    }
+
+    /// Its name in a feature graph
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::At { .. } => "at",
+            Self::Horizontal { .. } => "horizontal",
+            Self::Vertical { .. } => "vertical",
+            Self::Distance { .. } => "distance",
+            Self::OnLine { .. } => "on_line",
+            Self::EqualLength { .. } => "equal_length",
+            Self::Angle { .. } => "angle",
+        }
+    }
+
+    pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
+        match self {
+            Self::At { x, y, .. } => vec![Sized::length("x", x), Sized::length("y", y)],
+            Self::Distance { length, .. } => vec![Sized::length("length", length)],
+            Self::Angle { angle, .. } => vec![Sized::angle("angle", angle)],
+            Self::Horizontal { .. }
+            | Self::Vertical { .. }
+            | Self::OnLine { .. }
+            | Self::EqualLength { .. } => Vec::new(),
+        }
+    }
+
+    fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        match self {
+            Self::At { x, y, .. } => vec![x, y],
+            Self::Distance { length: own, .. } | Self::Angle { angle: own, .. } => vec![own],
+            Self::Horizontal { .. }
+            | Self::Vertical { .. }
+            | Self::OnLine { .. }
+            | Self::EqualLength { .. } => Vec::new(),
+        }
+    }
+
+    fn solvable(
+        &self,
+        pins: &BTreeMap<&Key, Pin>,
+        parameters: &Parameters,
+    ) -> Result<SketchRule, FormulaError> {
+        let length = |own: &Formula| parameters.as_kind(own, Dimension::LENGTH);
+        let pin = |name: &Key| pins[name];
+        Ok(match self {
+            Self::At { point, x, y } => SketchRule::At {
+                pin: pin(point),
+                place: v2(length(x)?, length(y)?),
+            },
+            Self::Horizontal { a, b } => SketchRule::Horizontal {
+                a: pin(a),
+                b: pin(b),
+            },
+            Self::Vertical { a, b } => SketchRule::Vertical {
+                a: pin(a),
+                b: pin(b),
+            },
+            Self::Distance { a, b, length: own } => SketchRule::Distance {
+                a: pin(a),
+                b: pin(b),
+                length: length(own)?,
+            },
+            Self::OnLine { point, a, b } => SketchRule::OnLine {
+                pin: pin(point),
+                a: pin(a),
+                b: pin(b),
+            },
+            Self::EqualLength { a, b, c, d } => SketchRule::EqualLength {
+                a: pin(a),
+                b: pin(b),
+                c: pin(c),
+                d: pin(d),
+            },
+            Self::Angle { a, b, c, d, angle } => SketchRule::Angle {
+                a: pin(a),
+                b: pin(b),
+                c: pin(c),
+                d: pin(d),
+                degrees: parameters.as_kind(angle, Dimension::ANGLE)?,
+            },
+        })
+    }
+}
+
+impl PlannedLoop {
+    /// The points that it goes through or around
+    pub fn points(&self) -> Vec<&Key> {
+        match self {
+            Self::Polygon(points) => points.iter().collect(),
+            Self::Circle { center, .. } => vec![center],
+        }
+    }
+
+    pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
+        match self {
+            Self::Polygon(_) => Vec::new(),
+            Self::Circle { radius, .. } => vec![Sized::length("radius", radius)],
+        }
+    }
+
+    fn drawn(
+        &self,
+        places: &BTreeMap<&Key, V2>,
+        parameters: &Parameters,
+    ) -> Result<Loop, NoDrawing> {
+        match self {
+            Self::Polygon(points) => {
+                let corners: Vec<V2> = points.iter().map(|name| places[name]).collect();
+                let next = corners.iter().cycle().skip(1);
+                let doubled: f64 = corners.iter().zip(next).map(|(a, b)| a.cross(*b)).sum();
+                // the other way around, the kernel would turn the outline and number its sides anew
+                if doubled <= 0.0 {
+                    return Err(NoDrawing::TurnedOver);
+                }
+                Loop::polygon(&corners).map_err(NoDrawing::shape)
+            }
+            Self::Circle { center, radius } => {
+                let radius = parameters.as_kind(radius, Dimension::LENGTH)?;
+                let V2 { x, y } = places[center];
+                Loop::circle(radius)
+                    .and_then(|own| own.moved(Affine2::shift(x, y)))
+                    .map_err(NoDrawing::shape)
+            }
+        }
+    }
+}
+
+/// Why a sketch gives no drawing for the sizes of now
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum NoDrawing {
+    /// A size without a value
+    #[error(transparent)]
+    Formula(#[from] FormulaError),
+    /// Rules that contradict each other for these sizes
+    #[error("{0}")]
+    Rules(String),
+    /// An outline that runs clockwise or has no area for these sizes, so its sides would change
+    /// places
+    #[error("the outline turns over or has no area")]
+    TurnedOver,
+    /// An outline that crosses itself, a hole outside of it, or another drawing that is none
+    #[error("{0}")]
+    Shape(String),
+}
+
+impl NoDrawing {
+    fn shape(why: impl ToString) -> Self {
+        Self::Shape(why.to_string())
+    }
+}
+
+impl PlannedSketch {
+    /// A sketch with material inside of `outline` and none inside of the holes
+    pub fn new(
+        points: Vec<PlannedPoint>,
+        rules: Vec<PlannedRule>,
+        outline: PlannedLoop,
+        holes: Vec<PlannedLoop>,
+    ) -> Result<Self, SketchPlanError> {
+        let mut known = BTreeSet::new();
+        for own in &points {
+            if !known.insert(&own.name) {
+                let point = own.name.clone();
+                return Err(SketchPlanError::Twice { point });
+            }
+        }
+        let loops = || [&outline].into_iter().chain(&holes);
+        let named = rules
+            .iter()
+            .flat_map(PlannedRule::points)
+            .chain(loops().flat_map(PlannedLoop::points));
+        for point in named {
+            if !known.contains(point) {
+                let point = point.clone();
+                return Err(SketchPlanError::NoPoint { point });
+            }
+        }
+        let is_too_short = |own: &PlannedLoop| match own {
+            PlannedLoop::Polygon(points) => points.len() < 3,
+            PlannedLoop::Circle { .. } => false,
+        };
+        if loops().any(is_too_short) {
+            return Err(SketchPlanError::TooFewPoints);
+        }
+        Ok(Self {
+            points,
+            rules,
+            outline,
+            holes,
+        })
+    }
+
+    /// Its points
+    pub fn points(&self) -> &[PlannedPoint] {
+        &self.points
+    }
+
+    /// The conditions between them
+    pub fn rules(&self) -> &[PlannedRule] {
+        &self.rules
+    }
+
+    /// The line around the material
+    pub fn outline(&self) -> &PlannedLoop {
+        &self.outline
+    }
+
+    /// The lines around its holes
+    pub fn holes(&self) -> &[PlannedLoop] {
+        &self.holes
+    }
+
+    pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
+        let loops = [&self.outline].into_iter().chain(&self.holes);
+        let rules = self.rules.iter().flat_map(PlannedRule::sizes);
+        rules.chain(loops.flat_map(PlannedLoop::sizes)).collect()
+    }
+
+    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        let radii = [&mut self.outline].into_iter().chain(&mut self.holes);
+        let radii = radii.filter_map(|own| match own {
+            PlannedLoop::Polygon(_) => None,
+            PlannedLoop::Circle { radius, .. } => Some(radius),
+        });
+        let rules = self.rules.iter_mut().flat_map(PlannedRule::formulas_mut);
+        rules.chain(radii).collect()
+    }
+
+    pub(super) fn solved(&self, parameters: &Parameters) -> Result<SolvedPlan, NoDrawing> {
+        let mut sketch = Sketch::new();
+        let pins: BTreeMap<&Key, Pin> = self
+            .points
+            .iter()
+            .map(|own| (&own.name, sketch.pin(own.near)))
+            .collect();
+        for rule in &self.rules {
+            sketch.require(rule.solvable(&pins, parameters)?);
+        }
+        let refused = |e: feruscad_kernel::SketchError| NoDrawing::Rules(e.to_string());
+        let solved = sketch.solve().map_err(refused)?;
+        let mut places = BTreeMap::new();
+        for (name, pin) in &pins {
+            places.insert(*name, solved.place(*pin).map_err(refused)?);
+        }
+        let outline = self.outline.drawn(&places, parameters)?;
+        let holes = self
+            .holes
+            .iter()
+            .map(|own| own.drawn(&places, parameters))
+            .collect::<Result<Vec<_>, _>>()?;
+        let profile = Profile::with_holes(outline, holes).map_err(NoDrawing::shape)?;
+        let named = |own: &PlannedPoint| (own.name.clone(), places[&own.name]);
+        Ok(SolvedPlan {
+            drawing: profile.into(),
+            places: self.points.iter().map(named).collect(),
+            freedom: solved.freedom(),
+        })
+    }
+}

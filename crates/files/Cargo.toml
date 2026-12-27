@@ -11,6 +11,7 @@ publish = true
 
 [dependencies]
 feruscad-kernel = { workspace = true }
+feruscad-units = { workspace = true }
 png = "0.18"
 quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }

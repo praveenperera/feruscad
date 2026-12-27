@@ -9,6 +9,7 @@ feruscad export models/bracket.fcad --fcstd bracket.FCStd
 
 ```text
 wrote bracket.FCStd: 1 of 1 body is parametric, 8 features, 0 fixed surfaces
+  bracket: 20 sketch rules and 2 through pockets inferred from the shape, not stated by the model
 ```
 
 The checks come first, as for all files of an export. A design that is refused leaves an older document as it was.
@@ -31,6 +32,12 @@ Sketches are fully constrained, with no constraint too many. Lines that meet sha
 same radius are equal, so one size changes all of them. A drawing around its middle stays symmetric. Holes of the same step with the same
 depth share a sketch. Curves such as an ellipse keep their shape: they have no size to change.
 
+A drawing says where its lines are and not why. That two circles are equally wide, two lines are tangent or a shape lies around its middle is a
+**guess** from the shape. FreeCAD needs such rules to keep a sketch together when a size changes, so they are in the document, and their names
+start with `inferred_`, such as `inferred_equal_7`. Delete one there if the two sizes only happen to be the same. A hole that was cut to a depth and
+reaches the far side becomes a pocket through all, which is a guess too. The answer counts both, as in the last
+line of the example above
+
 Pockets, bosses and holes in the end of the first pad go along when the pad gets longer. A formula in the place of their sketch does that,
 which FreeCAD shows under `Placement`. This needs a pad that runs along x, y or z.
 
@@ -45,12 +52,14 @@ wrote hopper.FCStd: 0 of 1 body is parametric, 2 features, 1 fixed surface
 ```
 
 With `--json`, `export.fcstd` has `parametric`, `mixed` and `fixed` with how many bodies are of each kind, and `bodies` with the features,
-sketches, constraints, reasons and volume of each.
+sketches, constraints, `inferred_constraints`, `inferred_through_pockets`, reasons and volume of each.
 
 - **A fillet or chamfer** in FreeCAD names its edges by number. The numbers are known for a box and for an extruded drawing without
   holes. The edges have to be whole ones of that first shape, and cuts and joins have to stay away from them. Otherwise the solid with its
   rounds is a fixed surface. Round the drawing itself with `rounded` to keep such corners as arcs of the sketch
 - **An outline with several hundred lines or arcs**, such as text, would take FreeCAD minutes to solve. The whole body is a fixed surface then
+- **A body from a STEP or mesh file** has no steps that anybody knows, so it is a fixed surface. What the model cuts from it or joins to it afterwards is a
+  feature. A fillet or a moved face changes the surface itself, and all of it is one new fixed surface
 - **A fixed surface with more than 4,000 flat faces** goes with no features, as each of them would take long. The whole body is one surface
 - **Colors of single faces** are left out, because FreeCAD makes the faces itself. The body has its own color, and the answer says so
 
@@ -62,6 +71,7 @@ sketches, constraints, reasons and volume of each.
 - Every part is there, also copies, and a split part comes as its pieces, which are fixed surfaces
 - The way back is a STEP or 3MF file from FreeCAD, which [step.md](step.md) and [files.md](files.md) show how to read. FerusCAD does not
   read `.FCStd`
+- FreeCAD sees sizes, not equations. An equation of the model is its number in the document. [history.md](history.md) shows how to get the steps as JSON
 
 ## From Rust
 

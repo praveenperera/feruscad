@@ -5,6 +5,7 @@ mod diff;
 mod fcstd;
 mod files_in;
 mod glb;
+mod history;
 mod report;
 mod stack;
 mod step;
@@ -13,6 +14,7 @@ pub use blueprint::BlueprintView;
 pub use diff::{Change, DesignDelta, PartDelta, ReportFile, diff_reports};
 pub use fcstd::{WrittenFcstd, write_fcstd};
 pub use files_in::FilesIn;
+pub use history::{WrittenHistory, write_history};
 
 use std::borrow::Cow;
 use std::fmt;

@@ -77,6 +77,7 @@ fn make(args: &DemoArgs) -> Result<Answer, Answer> {
             schema: StepSchema::default(),
         }),
         fcstd: None,
+        history: None,
         glb: None,
         flat: None,
     });

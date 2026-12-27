@@ -12,7 +12,6 @@ mod object;
 mod plan;
 mod ride;
 mod shape;
-mod sketch;
 mod tools;
 
 use std::io::{Cursor, Write};
@@ -26,7 +25,9 @@ use zip::{CompressionMethod, DateTime, System, ZipWriter};
 use self::document::Documents;
 use self::object::Id;
 use self::plan::Planner;
-use crate::history::{FixedReason, History};
+use self::shape::Shape;
+use crate::history::sketch::Sketched;
+use crate::history::{FixedReason, History, Similarity};
 use crate::{PartName, StepWriteError};
 
 /// The parts of a FreeCAD document
@@ -113,6 +114,13 @@ pub struct FcstdBodyReport {
     pub sketches: usize,
     /// Rules between the elements of all sketches, with their sizes
     pub constraints: usize,
+    /// Those among the rules that were read out of the drawing, such as that two circles are equally
+    /// wide. In the file their names start with `inferred_`, for a person to delete those that only
+    /// look like it
+    pub inferred_constraints: usize,
+    /// Pockets that go through all of the part because their tool came out on the other side, and
+    /// not because somebody said so
+    pub inferred_through_pockets: usize,
     /// Sketches where something can still move, as no rule holds it
     pub loose_sketches: usize,
     /// Why each finished surface in it has no description
@@ -191,6 +199,8 @@ pub fn write_fcstd(model: &FcstdModel) -> Result<FcstdFile, FcstdWriteError> {
                 features: planner.objects.features_from(first),
                 sketches: sketches().count(),
                 constraints: sketches().map(|own| own.rules.len()).sum(),
+                inferred_constraints: sketches().map(Sketched::inferred_rules).sum(),
+                inferred_through_pockets: planner.objects.inferred_pockets_from(first),
                 loose_sketches: sketches().filter(|own| own.freedom > 0).count(),
                 fixed: planned.fixed,
                 lost_colors: matches!(own.paint, FcstdPaint::Faces { .. }),
@@ -218,6 +228,12 @@ pub fn write_fcstd(model: &FcstdModel) -> Result<FcstdFile, FcstdWriteError> {
         bytes: zipped(entries)?,
         bodies: reports,
     })
+}
+
+/// Whether a FreeCAD document has nothing but the finished surface for a history
+pub(crate) fn is_only_surface(history: &History) -> bool {
+    let shape = Shape::of(history, Similarity::NONE);
+    matches!(shape, Ok(Shape::Fixed { .. }) | Err(_))
 }
 
 /// An archive without times and with one system named as its writer, whichever wrote it, so that

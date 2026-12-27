@@ -424,6 +424,7 @@ fn a_preview_goes_with_no_option_about_other_files() {
         &["--layout", "repack"],
         &["--step", "all.step"],
         &["--fcstd", "all.FCStd"],
+        &["--history", "steps.json"],
         &["--certificate", "proof.json"],
     ] {
         let line = [&["export", "stack.fcad", "--viewer-only"], other].concat();

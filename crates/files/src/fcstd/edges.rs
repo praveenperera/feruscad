@@ -7,7 +7,7 @@
 use feruscad_kernel::{Affine, Bounds, V2, V3, v2, v3};
 
 use super::shape::Shape;
-use super::sketch::{Element, Sketched};
+use crate::history::sketch::{Element, Sketched};
 use crate::history::{EdgeTrace, Finish, Primitive, PrimitiveKind, Prism, Turned, corners_of};
 
 /// How far a facet of a solid is from the round edge that it stands for at most, in mm, with some
@@ -130,7 +130,7 @@ fn of_prism(own: &Prism) -> Option<Vec<Edge>> {
 
 /// The numbers of the chosen edges. None unless each of them is one whole edge in FreeCAD
 pub(super) fn numbers_of(shape: &Shape, traces: &[EdgeTrace]) -> Option<Vec<usize>> {
-    let is_on = |p: V3| traces.iter().any(|own| distance(p, own.0) <= OFF);
+    let is_on = |p: V3| traces.iter().any(|own| own.distance_to(p) <= OFF);
     let edges = edges_of(shape)?;
     let (found, others): (Vec<Edge>, Vec<Edge>) = edges
         .into_iter()
@@ -270,15 +270,4 @@ fn room_of_turned(own: &Turned) -> Bounds {
         [middle - out, middle + out]
     };
     around(places.into_iter().flat_map(ball))
-}
-
-fn distance(p: V3, [a, b]: [V3; 2]) -> f64 {
-    let way = b - a;
-    let long = way.dot(way);
-    let part = if long > 0.0 {
-        ((p - a).dot(way) / long).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p - (a + way * part)).len()
 }

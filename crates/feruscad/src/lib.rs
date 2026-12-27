@@ -129,7 +129,7 @@ pub use edge::{Across, RadiusAt, RoundRoom};
 pub use estimate::{Plastic, SolidEstimate};
 pub use export::{
     BlueprintView, Change, DesignDelta, Export, FilesIn, LayoutPolicy, PartDelta, ReadyExport,
-    ReportFile, WrittenFcstd, diff_reports, write_fcstd,
+    ReportFile, WrittenFcstd, WrittenHistory, diff_reports, write_fcstd, write_history,
 };
 pub use extrude::{ExtrudeOptions, LoftCourse, LoftOptions, PunchOptions};
 pub use face::{Corner, Edge, EdgeShape, Edges, Face, Faces, Surface};
@@ -325,6 +325,10 @@ struct RepairGuide;
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/step.md")]
 struct StepGuide;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/history.md")]
+struct HistoryGuide;
 
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/surfaces.md")]

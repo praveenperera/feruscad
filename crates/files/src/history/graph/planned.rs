@@ -1,0 +1,328 @@
+//! The graph of a parametric model
+
+use std::collections::BTreeMap;
+
+use feruscad_kernel::{InspectError, Placement, V2};
+use feruscad_units::Quantity;
+
+use super::faces::described;
+use super::{
+    FeatureGraph, FeatureKind, GraphConstraint, GraphElement, GraphFaceName, GraphFeature,
+    GraphMate, GraphOccurrence, GraphOutput, GraphParameter, GraphPart, GraphRequirement,
+    GraphSize, GraphSketch, GraphTransfer,
+};
+use crate::history::parametric::{
+    Check, Checker, Depth, FirstWork, Formula, Key, OccurrenceFace, Parameters, ParametricModel,
+    PlannedLoop, PlannedPart, PlannedSketch, Rebuilt, RebuiltPart, Sized, SketchState, Status,
+    Work, WrittenOutput,
+};
+use crate::history::{Origin, Transfer};
+
+/// The text of an id. Everything in a model has one
+fn text(id: Option<impl ToString>) -> String {
+    id.map(|own| own.to_string()).unwrap_or_default()
+}
+
+pub(super) fn graph(
+    built: &Rebuilt,
+    written: &[WrittenOutput],
+) -> Result<FeatureGraph, InspectError> {
+    let model = built.model();
+    let known = model.parameters();
+    let parameters = known.formulas().iter().map(|(name, formula)| {
+        let (value, unit) = amount(known, formula);
+        let needs = formula.parameters();
+        GraphParameter {
+            id: text(model.param_id(name)),
+            name: name.to_string(),
+            value,
+            unit,
+            formula: written_as(formula),
+            needs: needs.iter().map(ToString::to_string).collect(),
+        }
+    });
+    let parts = model
+        .parts()
+        .iter()
+        .zip(built.parts())
+        .map(|(plan, own)| part(model, plan, own))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut held: BTreeMap<&str, bool> = BTreeMap::new();
+    for own in model.occurrences() {
+        held.insert(own.name.as_str(), own.is_held);
+    }
+    let occurrences = built.placed().iter().map(|own| GraphOccurrence {
+        id: model.occurrence_id(&own.name).map(|own| own.to_string()),
+        name: own.name.to_string(),
+        part: built.parts()[own.part].name.to_string(),
+        place: own.place.numbers(),
+        is_held: held.get(own.name.as_str()).copied().unwrap_or(true),
+    });
+    let side = |own: &OccurrenceFace| (own.of.to_string(), GraphFaceName::from(&own.face));
+    let mates = model.mates().iter().map(|own| GraphMate {
+        id: text(model.mate_id(&own.name)),
+        name: own.name.to_string(),
+        kind: own.kind(),
+        stays: side(&own.stays),
+        moves: side(&own.moves),
+        sizes: sizes(own.sizes(), known),
+    });
+    let requirements = model.requirements().map(|(own, status)| GraphRequirement {
+        id: text(model.requirement_id(&own.name)),
+        name: own.name.to_string(),
+        purpose: own.purpose.as_str(),
+        reason: own.reason.clone(),
+        check: check_text(&own.check),
+        status: status.as_str(),
+        note: status_note(status),
+    });
+    let told = |all: &[Transfer]| {
+        let all = all.iter();
+        all.map(|own| GraphTransfer::new(own, model)).collect()
+    };
+    let outputs = written.iter().map(|own| GraphOutput {
+        id: own.id.to_string(),
+        name: own.planned.name.to_string(),
+        format: own.planned.format.as_str(),
+        transfers: told(&own.transfers),
+    });
+    Ok(FeatureGraph {
+        name: model.name().to_string(),
+        parameters: parameters.collect(),
+        parts,
+        occurrences: occurrences.collect(),
+        mates: mates.collect(),
+        requirements: requirements.collect(),
+        transfers: told(&model.transfers()),
+        outputs: outputs.collect(),
+    })
+}
+
+/// The text of a formula that says more than its value does
+fn written_as(formula: &Formula) -> Option<String> {
+    (!formula.is_fixed()).then(|| formula.to_string())
+}
+
+/// The value of a formula and its unit in a model that was built, where all of them have one
+fn amount(known: &Parameters, formula: &Formula) -> (f64, String) {
+    let own = known.value_of(formula);
+    own.map_or((f64::NAN, String::new()), Quantity::in_usual_unit)
+}
+
+fn sizes(all: Vec<Sized<'_>>, known: &Parameters) -> Vec<GraphSize> {
+    let own = |own: Sized<'_>| {
+        let (value, unit) = amount(known, own.formula);
+        GraphSize {
+            name: own.label.into(),
+            value,
+            unit,
+            formula: written_as(own.formula),
+        }
+    };
+    all.into_iter().map(own).collect()
+}
+
+fn check_text(check: &Check) -> String {
+    match check {
+        Check::Formula { left, limit, right } => format!("{left} {} {right}", limit.as_str()),
+        Check::Diameter {
+            part,
+            face,
+            limit,
+            size,
+        } => format!("diameter of {face} on {part} {} {size}", limit.as_str()),
+        Check::Distance {
+            part,
+            between: [a, b],
+            limit,
+            size,
+        } => format!(
+            "distance from {a} to {b} on {part} {} {size}",
+            limit.as_str()
+        ),
+        Check::Outside => "somebody outside has to say it".into(),
+    }
+}
+
+fn checker_text(by: &Checker) -> String {
+    match by {
+        Checker::Rebuild => "measured by a rebuild".into(),
+        Checker::Outside(name) => format!("said by {name}"),
+    }
+}
+
+fn status_note(status: &Status) -> Option<String> {
+    match status {
+        Status::Unchecked => None,
+        Status::Measured => Some(checker_text(&Checker::Rebuild)),
+        Status::Claimed { by } => Some(format!("claimed by {by}, and nobody here checked it")),
+        Status::Failed { by, reason } => Some(format!("{}: {reason}", checker_text(by))),
+        Status::Invalidated {
+            held_before,
+            by,
+            by_change,
+        } => {
+            let before = if *held_before { "held" } else { "failed" };
+            let by = checker_text(by);
+            Some(format!("{before} before the change {by_change}, {by}"))
+        }
+    }
+}
+
+fn part(
+    model: &ParametricModel,
+    plan: &PlannedPart,
+    built: &RebuiltPart,
+) -> Result<GraphPart, InspectError> {
+    let known = model.parameters();
+    let feature_id = |step: &Key| {
+        model
+            .feature_id(&plan.name, step)
+            .map(|own| own.to_string())
+    };
+    let sketch_id = |step: &Key| model.sketch_id(&plan.name, step).map(|own| own.to_string());
+    let state = |name: &str| {
+        let mut all = built.sketches.iter();
+        all.find(|own| own.feature.as_str() == name)
+    };
+    let first = &plan.first;
+    let kind = match first.work {
+        FirstWork::Pad { .. } => FeatureKind::Pad,
+        FirstWork::Imported(_) => FeatureKind::Imported,
+    };
+    let own = state(first.name.as_str());
+    let mut features = vec![GraphFeature {
+        id: feature_id(&first.name),
+        name: first.name.to_string(),
+        kind,
+        origin: first.origin().as_str(),
+        needs: Vec::new(),
+        on: Vec::new(),
+        sizes: sizes(first.sizes(), known),
+        place: own.map(place_of),
+        sketch: own.zip(first.sketch()).map(|(own, plan)| GraphSketch {
+            id: sketch_id(&first.name),
+            ..sketch(plan, own, known, first.origin())
+        }),
+        note: None,
+    }];
+    for own in &plan.then {
+        let mut needs: Vec<String> = features
+            .last()
+            .map(|own| own.name.clone())
+            .into_iter()
+            .collect();
+        for face in own.faces() {
+            let feature = face.feature_name().to_string();
+            // a name that an imported solid brought along belongs to the first step
+            let is_step = features.iter().any(|own| own.name == feature);
+            let feature = if is_step {
+                feature
+            } else {
+                first.name.to_string()
+            };
+            if !needs.contains(&feature) {
+                needs.push(feature);
+            }
+        }
+        let state = state(own.name.as_str());
+        let is_through = matches!(
+            own.work,
+            Work::Pocket {
+                depth: Depth::Through,
+                ..
+            }
+        );
+        features.push(GraphFeature {
+            id: feature_id(&own.name),
+            name: own.name.to_string(),
+            kind: match own.work {
+                Work::Pad { .. } => FeatureKind::Pad,
+                Work::Pocket { .. } => FeatureKind::Pocket,
+                Work::Round { .. } => FeatureKind::Fillet,
+                Work::Chamfer { .. } => FeatureKind::Chamfer,
+            },
+            origin: Origin::from(own.origin).as_str(),
+            needs,
+            on: own.faces().into_iter().map(GraphFaceName::from).collect(),
+            sizes: sizes(own.sizes(), known),
+            place: state.map(place_of),
+            sketch: state.zip(own.sketch()).map(|(state, plan)| GraphSketch {
+                id: sketch_id(&own.name),
+                ..sketch(plan, state, known, own.origin.into())
+            }),
+            note: is_through.then(|| "goes through all of the part".into()),
+        });
+    }
+    let (faces, edges) = described(&built.solid, |topology, face| {
+        let names = topology.names_of(face)?;
+        Ok(names.iter().map(GraphFaceName::from).collect())
+    })?;
+    Ok(GraphPart {
+        id: model.body_id(&plan.name).map(|own| own.to_string()),
+        name: plan.name.to_string(),
+        features,
+        faces,
+        edges,
+    })
+}
+
+fn place_of(own: &SketchState) -> [f64; 12] {
+    Placement::onto(own.plane).numbers()
+}
+
+fn sketch(
+    plan: &PlannedSketch,
+    state: &SketchState,
+    known: &Parameters,
+    origin: Origin,
+) -> GraphSketch {
+    let places: BTreeMap<&str, V2> = state
+        .places
+        .iter()
+        .map(|(name, at)| (name.as_str(), *at))
+        .collect();
+    let pair = |at: V2| [at.x, at.y];
+    let mut elements = Vec::new();
+    for own in [plan.outline()].into_iter().chain(plan.holes()) {
+        match own {
+            PlannedLoop::Polygon(points) => {
+                let next = points.iter().cycle().skip(1);
+                elements.extend(points.iter().zip(next).map(|(a, b)| GraphElement::Line {
+                    name: format!("{a}-{b}"),
+                    from: pair(places[a.as_str()]),
+                    to: pair(places[b.as_str()]),
+                }));
+            }
+            PlannedLoop::Circle { center, radius } => elements.push(GraphElement::Circle {
+                name: format!("around {center}"),
+                center: pair(places[center.as_str()]),
+                radius: amount(known, radius).0,
+            }),
+        }
+    }
+    let rules = plan.rules().iter().map(|own| GraphConstraint {
+        kind: own.kind(),
+        origin: origin.as_str(),
+        of: own.points().into_iter().map(ToString::to_string).collect(),
+        sizes: sizes(own.sizes(), known),
+    });
+    let radii = [plan.outline()]
+        .into_iter()
+        .chain(plan.holes())
+        .filter_map(|own| match own {
+            PlannedLoop::Circle { center, .. } => Some(GraphConstraint {
+                kind: "radius",
+                origin: origin.as_str(),
+                of: vec![format!("around {center}")],
+                sizes: sizes(own.sizes(), known),
+            }),
+            PlannedLoop::Polygon(_) => None,
+        });
+    GraphSketch {
+        id: None,
+        elements,
+        constraints: rules.chain(radii).collect(),
+        freedom: state.freedom,
+    }
+}

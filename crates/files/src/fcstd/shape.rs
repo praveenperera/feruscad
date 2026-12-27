@@ -9,7 +9,8 @@ use feruscad_kernel::{ShapeError, ShapeErrorKind, Solid, V3};
 
 use super::edges::{self, Reach};
 use crate::history::{
-    EdgeTrace, Finish, FixedReason, History, Primitive, Prism, Similarity, Step, Turned, corners_of,
+    CutDepth, EdgeTrace, Finish, FixedReason, History, Primitive, Prism, Similarity, Step, Turned,
+    corners_of,
 };
 
 /// How a solid comes about, with everything where it goes
@@ -23,6 +24,7 @@ pub(super) enum Shape {
         tools: Vec<Self>,
         /// Corners around the base
         room: [V3; 8],
+        depth: CutDepth,
     },
     /// Two or more
     Join(Vec<Self>),
@@ -50,10 +52,16 @@ impl Shape {
             },
             Step::Prism(own) => Self::Prism(own.moved(by)?),
             Step::Turned(own) => Self::Turned(own.moved(by)?),
-            Step::Cut { base, tools, room } => Self::cut(
+            Step::Cut {
+                base,
+                tools,
+                room,
+                depth,
+            } => Self::cut(
                 Self::of(base, by)?,
                 Self::all_of(tools, by)?,
                 corners_of(*room).map(|p| by.map().point(p)),
+                *depth,
             ),
             Step::Join(all) => Self::join(Self::all_of(all, by)?),
             Step::Common(all) => Self::common(Self::all_of(all, by)?),
@@ -64,11 +72,7 @@ impl Shape {
                 finish,
                 made,
             } => {
-                let place = |p: V3| by.map().point(p);
-                let edges: Vec<EdgeTrace> = edges
-                    .iter()
-                    .map(|own| EdgeTrace(own.0.map(place)))
-                    .collect();
+                let edges: Vec<EdgeTrace> = edges.iter().map(|own| own.moved(by)).collect();
                 let finish = match *finish {
                     Finish::Round(radius) => Finish::Round(radius * by.scale()),
                     Finish::Chamfer(size) => Finish::Chamfer(size * by.scale()),
@@ -96,7 +100,7 @@ impl Shape {
     }
 
     /// Each part of a joined tool is a tool of its own, which gives a feature for each hole
-    fn cut(base: Self, tools: Vec<Self>, room: [V3; 8]) -> Self {
+    fn cut(base: Self, tools: Vec<Self>, room: [V3; 8], depth: CutDepth) -> Self {
         let parts = tools.into_iter().flat_map(|tool| match tool {
             Self::Join(all) => all,
             one => vec![one],
@@ -105,6 +109,7 @@ impl Shape {
             base: Box::new(base),
             tools: parts.collect(),
             room,
+            depth,
         }
     }
 
@@ -138,7 +143,12 @@ impl Shape {
                     finish,
                 })
             }
-            Self::Cut { base, tools, room } => {
+            Self::Cut {
+                base,
+                tools,
+                room,
+                depth,
+            } => {
                 let reach = Reach::of(traces, finish, base.first()?)?;
                 tools
                     .iter()
@@ -148,6 +158,7 @@ impl Shape {
                     base: Box::new(base.finished(traces, finish)?),
                     tools,
                     room,
+                    depth,
                 })
             }
             Self::Join(all) => {

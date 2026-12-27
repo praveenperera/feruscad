@@ -1,0 +1,689 @@
+//! Parts and assemblies whose sizes follow from parameters
+//!
+//! A [`History`](super::History) says how a solid was made, with every size as a number. A
+//! [`ParametricModel`] also keeps why the sizes are what they are: named parameters and their
+//! equations, sketches with rules, steps that name the faces they work on, mates, and what the parts
+//! have to do. After a change of one parameter, [`ParametricModel::rebuild`] makes everything anew
+//! that depends on it
+
+mod assembly;
+mod feature;
+mod formula;
+mod intent;
+mod key;
+mod output;
+mod rebuild;
+mod sketch;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use feruscad_kernel::FaceName;
+use thiserror::Error;
+
+use super::ids::Numbered;
+pub use super::ids::{
+    BodyId, FeatureId, ItemId, MateId, OccurrenceId, OutputId, ParamId, RequirementId, SketchId,
+};
+pub use super::origin::{IntentKind, Origin, Outcome, Transfer};
+
+pub use assembly::{Occurrence, OccurrenceFace, PlannedMate, PlannedMateRule};
+pub use feature::{
+    Depth, EdgeName, FirstFeature, FirstWork, PlannedFeature, PlannedPart, StepOrigin, Support,
+    Work,
+};
+pub use formula::{Formula, FormulaError, Parameters};
+pub use intent::{Check, Checker, Limit, PlannedRequirement, Purpose, Status};
+pub use key::{Key, KeyError};
+pub use output::{OutputError, OutputFormat, PlannedOutput, WrittenOutput};
+pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltPart, SketchState};
+pub(crate) use sketch::Sized;
+pub use sketch::{
+    NoDrawing, PlannedLoop, PlannedPoint, PlannedRule, PlannedSketch, SketchPlanError,
+};
+
+/// Why something is no parametric model
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum ModelError {
+    /// Two parts, steps, occurrences, mates or requirements have one name
+    #[error("the name {name} is there twice")]
+    Twice {
+        /// The name
+        name: Key,
+    },
+    /// Something is about a part, a step, an occurrence or a requirement that is not there
+    #[error("{by}: there is no {name}")]
+    Missing {
+        /// What needs it
+        by: String,
+        /// What is missing
+        name: String,
+    },
+    /// A step works on a face that no step before it makes
+    #[error("{feature}: no earlier step has the face {face}")]
+    NotYet {
+        /// The step
+        feature: Key,
+        /// The face
+        face: FaceName,
+    },
+    /// A size without a value, or of another kind than its place needs
+    #[error("{of}: {why}")]
+    Formula {
+        /// What has the size
+        of: String,
+        /// What is wrong with it
+        why: FormulaError,
+    },
+    /// The model has no part
+    #[error("the model has no part")]
+    Empty,
+    /// Nobody outside can judge a requirement that a rebuild measures
+    #[error("{name}: a rebuild measures this requirement, so nobody can answer it from outside")]
+    Measured {
+        /// The requirement
+        name: Key,
+    },
+    /// A note about a thing that is not in the model
+    #[error("there is no {0}")]
+    NoItem(ItemId),
+}
+
+/// What a model consists of, before anybody looked whether it fits together
+#[derive(Clone, Debug, Default)]
+pub struct ModelParts {
+    /// Named sizes with their equations
+    pub parameters: Parameters,
+    /// The parts
+    pub parts: Vec<PlannedPart>,
+    /// Where the parts go. Without any, each part is there once where it was made
+    pub occurrences: Vec<Occurrence>,
+    /// What holds the occurrences together
+    pub mates: Vec<PlannedMate>,
+    /// What the parts have to do
+    pub requirements: Vec<PlannedRequirement>,
+    /// The files that it gives
+    pub outputs: Vec<PlannedOutput>,
+}
+
+/// A model that can be built again with other sizes
+///
+/// Every size has a value of the right kind, every step works on faces of steps before it, and every
+/// mate and requirement is about something that is there. This is the definition that a solid can be
+/// made from again. A [`FeatureGraph`](super::graph::FeatureGraph) only reports about it. Nothing in it can change without all
+/// verdicts about its requirements getting [`Status::Invalidated`]
+#[derive(Clone, Debug)]
+pub struct ParametricModel {
+    name: Key,
+    own: ModelParts,
+    ids: Ids,
+    /// One for each requirement
+    status: Vec<Status>,
+    /// What was known elsewhere and is not in this model
+    noted: Vec<Transfer>,
+}
+
+/// The ids of all that is in a model
+#[derive(Clone, Debug, Default)]
+struct Ids {
+    params: Numbered<Key, ParamId>,
+    bodies: Numbered<Key, BodyId>,
+    /// By part and name
+    features: Numbered<(Key, Key), FeatureId>,
+    /// By part and the step that has it
+    sketches: Numbered<(Key, Key), SketchId>,
+    occurrences: Numbered<Key, OccurrenceId>,
+    mates: Numbered<Key, MateId>,
+    requirements: Numbered<Key, RequirementId>,
+    outputs: Numbered<Key, OutputId>,
+}
+
+/// What a parameter changes
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Affected {
+    /// The parameter itself and those that follow from it
+    pub parameters: BTreeSet<Key>,
+    /// Steps by part and name, which get another size or work on a face of such a step
+    pub features: BTreeSet<(Key, Key)>,
+    /// Mates with another gap or angle, or on a face that may move
+    pub mates: BTreeSet<Key>,
+    /// Requirements with another limit, or about a face that may move
+    pub requirements: BTreeSet<Key>,
+}
+
+fn unique<'a>(names: impl IntoIterator<Item = &'a Key>) -> Result<BTreeSet<&'a Key>, ModelError> {
+    let mut known = BTreeSet::new();
+    for name in names {
+        if !known.insert(name) {
+            return Err(ModelError::Twice { name: name.clone() });
+        }
+    }
+    Ok(known)
+}
+
+impl ModelParts {
+    fn part(&self, name: &Key, by: impl ToString) -> Result<&PlannedPart, ModelError> {
+        let found = self.parts.iter().find(|own| own.name == *name);
+        found.ok_or_else(|| ModelError::Missing {
+            by: by.to_string(),
+            name: format!("part {name}"),
+        })
+    }
+
+    fn occurrence(&self, name: &Key, by: impl ToString) -> Result<&Occurrence, ModelError> {
+        let found = self.occurrences.iter().find(|own| own.name == *name);
+        found.ok_or_else(|| ModelError::Missing {
+            by: by.to_string(),
+            name: format!("occurrence {name}"),
+        })
+    }
+
+    fn check(&self) -> Result<(), ModelError> {
+        if self.parts.is_empty() {
+            return Err(ModelError::Empty);
+        }
+        unique(self.parts.iter().map(|own| &own.name))?;
+        unique(self.occurrences.iter().map(|own| &own.name))?;
+        unique(self.mates.iter().map(|own| &own.name))?;
+        unique(self.requirements.iter().map(|own| &own.name))?;
+        unique(self.outputs.iter().map(|own| &own.name))?;
+        for part in &self.parts {
+            self.check_part(part)?;
+        }
+        for own in &self.occurrences {
+            self.part(&own.part, &own.name)?;
+        }
+        for mate in &self.mates {
+            for side in [&mate.stays, &mate.moves] {
+                let part = &self.occurrence(&side.of, &mate.name)?.part;
+                has_face(self.part(part, &mate.name)?, &side.face, &mate.name)?;
+            }
+            self.check_sizes(&mate.name.to_string(), mate.sizes())?;
+        }
+        for own in &self.requirements {
+            if let Some((part, faces)) = own.check.faces() {
+                let part = self.part(part, &own.name)?;
+                for face in faces {
+                    has_face(part, face, &own.name)?;
+                }
+            }
+            self.check_sizes(&own.name.to_string(), own.check.sizes())?;
+            if let Check::Formula { left, right, .. } = &own.check {
+                let of = own.name.to_string();
+                let quantity = self.parameters.value_of(left);
+                let quantity = quantity.map_err(|why| formula_error(&of, why))?.dimension;
+                let same = self.parameters.as_kind(right, quantity);
+                same.map_err(|why| formula_error(&of, why))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_part(&self, part: &PlannedPart) -> Result<(), ModelError> {
+        let steps = || part.then.iter().map(|own| &own.name);
+        unique([&part.first.name].into_iter().chain(steps()))?;
+        // the solid came with names of its own, which no step may take a second time
+        let brought: BTreeSet<String> = part.imported_names().into_iter().collect();
+        if let Some(name) = [&part.first.name]
+            .into_iter()
+            .chain(steps())
+            .find(|own| brought.contains(own.as_str()))
+        {
+            return Err(ModelError::Twice { name: name.clone() });
+        }
+        let mut known = brought;
+        known.insert(part.first.name.to_string());
+        for own in &part.then {
+            for face in own.faces() {
+                if !known.contains(face.feature_name()) {
+                    return Err(ModelError::NotYet {
+                        feature: own.name.clone(),
+                        face: face.clone(),
+                    });
+                }
+            }
+            known.insert(own.name.to_string());
+        }
+        let first = &part.first;
+        let of = |name: &Key| format!("{} of {}", name, part.name);
+        self.check_sizes(&of(&first.name), first.sizes())?;
+        let sketched = first.sketch().map(PlannedSketch::sizes);
+        self.check_sizes(&of(&first.name), sketched.unwrap_or_default())?;
+        for own in &part.then {
+            self.check_sizes(&of(&own.name), own.sizes())?;
+            let sketched = own.sketch().map(PlannedSketch::sizes);
+            self.check_sizes(&of(&own.name), sketched.unwrap_or_default())?;
+        }
+        Ok(())
+    }
+
+    fn check_sizes(&self, of: &str, sizes: Vec<sketch::Sized<'_>>) -> Result<(), ModelError> {
+        for own in sizes {
+            let value = self.parameters.as_kind(own.formula, own.dimension);
+            value.map_err(|why| formula_error(&format!("{} of {of}", own.label), why))?;
+        }
+        Ok(())
+    }
+}
+
+impl ModelParts {
+    fn formulas_mut(&mut self) -> impl Iterator<Item = &mut Formula> {
+        let parts = self.parts.iter_mut().flat_map(PlannedPart::formulas_mut);
+        let mates = self.mates.iter_mut().filter_map(PlannedMate::formula_mut);
+        let checks = self.requirements.iter_mut();
+        let checks = checks.flat_map(|own| own.check.formulas_mut());
+        parts.chain(mates).chain(checks)
+    }
+}
+
+impl Ids {
+    /// The ids after a change. What was there before keeps its own
+    fn with(&self, own: &ModelParts) -> Self {
+        let steps = own.parts.iter().flat_map(|part| {
+            let then = part.then.iter().map(|own| &own.name);
+            let all = [&part.first.name].into_iter().chain(then);
+            all.map(|name| (part.name.clone(), name.clone()))
+        });
+        let sketched = own.parts.iter().flat_map(|part| {
+            let all = part.sketched();
+            all.map(|name| (part.name.clone(), name.clone()))
+        });
+        let named = own.parameters.formulas().iter();
+        Self {
+            params: self.params.with(named.map(|own| own.0.clone())),
+            bodies: self
+                .bodies
+                .with(own.parts.iter().map(|own| own.name.clone())),
+            features: self.features.with(steps),
+            sketches: self.sketches.with(sketched),
+            occurrences: self
+                .occurrences
+                .with(own.occurrences.iter().map(|own| own.name.clone())),
+            mates: self
+                .mates
+                .with(own.mates.iter().map(|own| own.name.clone())),
+            requirements: self
+                .requirements
+                .with(own.requirements.iter().map(|own| own.name.clone())),
+            outputs: self
+                .outputs
+                .with(own.outputs.iter().map(|own| own.name.clone())),
+        }
+    }
+
+    fn has(&self, item: ItemId) -> bool {
+        match item {
+            ItemId::Model => true,
+            ItemId::Param(own) => self.params.has(own),
+            ItemId::Sketch(own) => self.sketches.has(own),
+            ItemId::Feature(own) => self.features.has(own),
+            ItemId::Body(own) => self.bodies.has(own),
+            ItemId::Occurrence(own) => self.occurrences.has(own),
+            ItemId::Mate(own) => self.mates.has(own),
+            ItemId::Requirement(own) => self.requirements.has(own),
+            ItemId::Output(own) => self.outputs.has(own),
+        }
+    }
+}
+
+fn formula_error(of: &str, why: FormulaError) -> ModelError {
+    ModelError::Formula { of: of.into(), why }
+}
+
+fn has_face(part: &PlannedPart, face: &FaceName, by: &Key) -> Result<(), ModelError> {
+    if part.face_owners().contains(face.feature_name()) {
+        Ok(())
+    } else {
+        Err(ModelError::Missing {
+            by: by.to_string(),
+            name: format!("face {face} on part {}", part.name),
+        })
+    }
+}
+
+impl ParametricModel {
+    /// Checks that all of it fits together. Nobody has looked at its requirements yet
+    pub fn new(name: Key, own: ModelParts) -> Result<Self, ModelError> {
+        own.check()?;
+        let status = vec![Status::Unchecked; own.requirements.len()];
+        Ok(Self {
+            name,
+            ids: Ids::default().with(&own),
+            own,
+            status,
+            noted: Vec::new(),
+        })
+    }
+
+    /// The name of the model
+    pub fn name(&self) -> &Key {
+        &self.name
+    }
+
+    /// Its parameters with their equations and values
+    pub fn parameters(&self) -> &Parameters {
+        &self.own.parameters
+    }
+
+    /// Its parts
+    pub fn parts(&self) -> &[PlannedPart] {
+        &self.own.parts
+    }
+
+    /// The parts at their places
+    pub fn occurrences(&self) -> &[Occurrence] {
+        &self.own.occurrences
+    }
+
+    /// What holds the occurrences together
+    pub fn mates(&self) -> &[PlannedMate] {
+        &self.own.mates
+    }
+
+    /// The files that it gives
+    pub fn outputs(&self) -> &[PlannedOutput] {
+        &self.own.outputs
+    }
+
+    /// The id of a parameter
+    pub fn param_id(&self, name: &Key) -> Option<ParamId> {
+        self.ids.params.get(name)
+    }
+
+    /// The id of a part
+    pub fn body_id(&self, part: &Key) -> Option<BodyId> {
+        self.ids.bodies.get(part)
+    }
+
+    /// The id of a step of a part
+    pub fn feature_id(&self, part: &Key, step: &Key) -> Option<FeatureId> {
+        self.ids.features.get(&(part.clone(), step.clone()))
+    }
+
+    /// The id of the sketch that a step of a part has
+    pub fn sketch_id(&self, part: &Key, step: &Key) -> Option<SketchId> {
+        self.ids.sketches.get(&(part.clone(), step.clone()))
+    }
+
+    /// The id of an occurrence
+    pub fn occurrence_id(&self, name: &Key) -> Option<OccurrenceId> {
+        self.ids.occurrences.get(name)
+    }
+
+    /// The id of a mate
+    pub fn mate_id(&self, name: &Key) -> Option<MateId> {
+        self.ids.mates.get(name)
+    }
+
+    /// The id of a requirement
+    pub fn requirement_id(&self, name: &Key) -> Option<RequirementId> {
+        self.ids.requirements.get(name)
+    }
+
+    /// The id of an output
+    pub fn output_id(&self, name: &Key) -> Option<OutputId> {
+        self.ids.outputs.get(name)
+    }
+
+    /// What a person calls something in the model, such as `hole of plate`. None for a thing that is
+    /// not there any more
+    pub fn name_of(&self, item: ItemId) -> Option<String> {
+        let ids = &self.ids;
+        let stepped =
+            |own: Option<&(Key, Key)>| own.map(|(part, step)| format!("{step} of {part}"));
+        let named = |own: Option<&Key>| own.map(Key::to_string);
+        match item {
+            ItemId::Model => Some(self.name.to_string()),
+            ItemId::Param(own) => named(ids.params.name_of(own)),
+            ItemId::Sketch(own) => stepped(ids.sketches.name_of(own)),
+            ItemId::Feature(own) => stepped(ids.features.name_of(own)),
+            ItemId::Body(own) => named(ids.bodies.name_of(own)),
+            ItemId::Occurrence(own) => named(ids.occurrences.name_of(own)),
+            ItemId::Mate(own) => named(ids.mates.name_of(own)),
+            ItemId::Requirement(own) => named(ids.requirements.name_of(own)),
+            ItemId::Output(own) => named(ids.outputs.name_of(own)),
+        }
+    }
+
+    /// Its requirements, each with what is known about it for the model as it is now
+    pub fn requirements(&self) -> impl ExactSizeIterator<Item = (&PlannedRequirement, &Status)> {
+        self.own.requirements.iter().zip(&self.status)
+    }
+
+    /// What is known about one requirement
+    pub fn status(&self, requirement: &Key) -> Result<&Status, ModelError> {
+        Ok(&self.status[self.requirement(requirement)?])
+    }
+
+    /// The requirements that no rebuild found to hold for the model as it is now, also those that
+    /// somebody outside only claims
+    ///
+    /// None left does not make a verified design, as a model says nothing about what it leaves out
+    pub fn open_requirements(&self) -> impl Iterator<Item = (&PlannedRequirement, &Status)> {
+        self.requirements().filter(|(_, status)| status.is_open())
+    }
+
+    fn requirement(&self, name: &Key) -> Result<usize, ModelError> {
+        let found = self
+            .own
+            .requirements
+            .iter()
+            .position(|own| own.name == *name);
+        found.ok_or_else(|| ModelError::Missing {
+            by: self.name.to_string(),
+            name: format!("requirement {name}"),
+        })
+    }
+
+    /// The model after a change, which has no verdict of the model before it
+    fn changed(&self, own: ModelParts, change: &str) -> Result<Self, ModelError> {
+        own.check()?;
+        let known: BTreeMap<&Key, &Status> = self
+            .requirements()
+            .map(|(own, status)| (&own.name, status))
+            .collect();
+        let after = |name: &Key| {
+            let before = known.get(name).copied();
+            before.map_or(Status::Unchecked, |own| own.clone().after(change))
+        };
+        let status = own
+            .requirements
+            .iter()
+            .map(|own| after(&own.name))
+            .collect();
+        let ids = self.ids.with(&own);
+        let noted = self.noted.iter().filter(|note| ids.has(note.of));
+        Ok(Self {
+            name: self.name.clone(),
+            status,
+            noted: noted.cloned().collect(),
+            own,
+            ids,
+        })
+    }
+
+    /// The model with another number or equation for a parameter
+    pub fn with_parameter(&self, name: &Key, formula: Formula) -> Result<Self, ModelError> {
+        let change = format!("{name} = {formula}");
+        let parameters = self.own.parameters.with(name, formula);
+        let own = ModelParts {
+            parameters: parameters.map_err(|why| formula_error(name.as_str(), why))?,
+            ..self.own.clone()
+        };
+        self.changed(own, &change)
+    }
+
+    /// The model with another name for a parameter, which all equations and sizes follow. It keeps
+    /// its id
+    pub fn with_parameter_renamed(&self, from: &Key, to: &Key) -> Result<Self, ModelError> {
+        let mut own = self.own.clone();
+        let parameters = own.parameters.renamed(from, to);
+        own.parameters = parameters.map_err(|why| formula_error(from.as_str(), why))?;
+        for formula in own.formulas_mut() {
+            *formula = formula.renamed(from, to);
+        }
+        let known = Self {
+            ids: Ids {
+                params: self.ids.params.clone().renamed(from, to.clone()),
+                ..self.ids.clone()
+            },
+            ..self.clone()
+        };
+        known.changed(own, &format!("{from} renamed to {to}"))
+    }
+
+    /// The model with one more step at the end of a part
+    pub fn with_feature(&self, part: &Key, feature: PlannedFeature) -> Result<Self, ModelError> {
+        self.own.part(part, &feature.name)?;
+        let change = format!("{} added to {part}", feature.name);
+        let mut own = self.own.clone();
+        for known in own.parts.iter_mut().filter(|own| own.name == *part) {
+            known.then.push(feature.clone());
+        }
+        self.changed(own, &change)
+    }
+
+    /// The model without a later step of a part. Fails when something still needs a face of it
+    pub fn without_feature(&self, part: &Key, feature: &Key) -> Result<Self, ModelError> {
+        let known = self.own.part(part, feature)?;
+        if !known.then.iter().any(|own| own.name == *feature) {
+            return Err(ModelError::Missing {
+                by: part.to_string(),
+                name: format!("later step {feature}"),
+            });
+        }
+        let mut own = self.own.clone();
+        for known in own.parts.iter_mut().filter(|own| own.name == *part) {
+            known.then.retain(|own| own.name != *feature);
+        }
+        self.changed(own, &format!("{feature} removed from {part}"))
+    }
+
+    /// The model with the word of somebody outside on a requirement that no rebuild can measure
+    ///
+    /// It is kept as [`Status::Claimed`] with their name, and verifies nothing. It is about this
+    /// version alone. The next change makes it [`Status::Invalidated`]
+    pub fn with_claim(
+        &self,
+        requirement: &Key,
+        by: &str,
+        claim: Result<(), String>,
+    ) -> Result<Self, ModelError> {
+        let row = self.requirement(requirement)?;
+        if self.own.requirements[row].check != Check::Outside {
+            let name = requirement.clone();
+            return Err(ModelError::Measured { name });
+        }
+        let mut next = self.clone();
+        next.status[row] = match claim {
+            Ok(()) => Status::Claimed { by: by.into() },
+            Err(reason) => Status::Failed {
+                by: Checker::Outside(by.into()),
+                reason,
+            },
+        };
+        Ok(next)
+    }
+
+    /// The model with a note about something that did not get into it as it was, such as what a
+    /// reader of a file could not take over
+    pub fn with_note(mut self, note: Transfer) -> Result<Self, ModelError> {
+        if !self.ids.has(note.of) {
+            return Err(ModelError::NoItem(note.of));
+        }
+        self.noted.push(note);
+        Ok(self)
+    }
+
+    /// What did not get into this model as it was: all that an imported solid never had, the
+    /// verdicts that a change took away, and the [notes](Self::with_note)
+    pub fn transfers(&self) -> Vec<Transfer> {
+        let imported = self.own.parts.iter().filter_map(|part| {
+            let is_imported = part.first.origin() == Origin::Imported;
+            let id = self.feature_id(&part.name, &part.first.name)?;
+            is_imported.then_some(ItemId::Feature(id))
+        });
+        let imported = imported.flat_map(|of| {
+            [
+                (IntentKind::Features, Outcome::Fixed),
+                (IntentKind::Sketches, Outcome::Missing),
+                (IntentKind::Equations, Outcome::Missing),
+                (IntentKind::Requirements, Outcome::Missing),
+            ]
+            .map(|(what, outcome)| Transfer {
+                what,
+                of,
+                origin: Origin::Imported,
+                outcome,
+                why: "it came as finished faces".into(),
+            })
+        });
+        let gone = self.requirements().filter_map(|(own, status)| {
+            let Status::Invalidated { by, by_change, .. } = status else {
+                return None;
+            };
+            Some(Transfer {
+                what: IntentKind::Verdicts,
+                of: ItemId::Requirement(self.requirement_id(&own.name)?),
+                origin: by.origin(),
+                outcome: Outcome::Invalidated,
+                why: format!("nobody checked it since the change {by_change}"),
+            })
+        });
+        let all = imported.chain(gone);
+        all.chain(self.noted.iter().cloned()).collect()
+    }
+
+    /// What another number for a parameter changes
+    pub fn affected_by(&self, parameter: &Key) -> Result<Affected, ModelError> {
+        let own = &self.own;
+        let known = own.parameters.value(parameter);
+        known.map_err(|why| formula_error(parameter.as_str(), why))?;
+        let parameters = own.parameters.driven_by(parameter);
+        let mut found = Affected::default();
+        for part in &own.parts {
+            for (name, driving, faces) in part.driven() {
+                let is_moved = |face: &&FaceName| {
+                    found.features.iter().any(|(owner, own)| {
+                        *owner == part.name && own.as_str() == face.feature_name()
+                    })
+                };
+                if !driving.is_disjoint(&parameters) || faces.iter().any(is_moved) {
+                    found.features.insert((part.name.clone(), name.clone()));
+                }
+            }
+        }
+        let is_moved = |part: &Key, face: &FaceName| {
+            let features = &found.features;
+            features
+                .iter()
+                .any(|(owner, own)| owner == part && own.as_str() == face.feature_name())
+        };
+        let is_driven = |formulas: Vec<&Formula>| {
+            let mut all = formulas.into_iter();
+            all.any(|own| !own.parameters().is_disjoint(&parameters))
+        };
+        let part_of = |occurrence: &Key| {
+            let mut all = own.occurrences.iter();
+            all.find(|own| own.name == *occurrence).map(|own| &own.part)
+        };
+        let mates = own.mates.iter().filter(|mate| {
+            is_driven(mate.sizes().iter().map(|own| own.formula).collect())
+                || [&mate.stays, &mate.moves]
+                    .into_iter()
+                    .any(|side| part_of(&side.of).is_some_and(|part| is_moved(part, &side.face)))
+        });
+        let mates = mates.map(|own| own.name.clone()).collect();
+        let requirements = own.requirements.iter().filter(|own| {
+            let faces = own.check.faces();
+            is_driven(own.check.formulas())
+                || faces.is_some_and(|(part, all)| all.iter().any(|face| is_moved(part, face)))
+        });
+        let requirements = requirements.map(|own| own.name.clone()).collect();
+        Ok(Affected {
+            parameters,
+            features: found.features,
+            mates,
+            requirements,
+        })
+    }
+}

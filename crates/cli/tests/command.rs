@@ -1400,6 +1400,45 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn the_steps_of_a_design_go_into_a_file_that_says_who_meant_them() {
+    let bored = r#"//! A plate with two equal holes
+
+/// Along x
+input width: Length = 30mm in 20mm..=300mm
+
+fn build() -> Result<Design> {
+    let plate = rectangle(width, height: 20mm)?.extrude(height: 5mm)?
+    let plate = plate.cut(cylinder(radius: 2mm, height: 9mm, at: (-6mm, 0mm, -2mm))?)?
+    let plate = plate.cut(cylinder(radius: 2mm, height: 9mm, at: (6mm, 0mm, -2mm))?)?
+    design(parts: [part("plate", plate)?], requirements: [])
+}
+"#;
+    let folder = Folder::new("history", &[("bored.fcad", bored)]);
+    let export = ["export", "bored.fcad", "--history", "steps.json"];
+    let (exit, text) = folder.told(&export);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["wrote steps.json: 5 steps of 1 body\n"]);
+    assert!(!text.contains("no known step"), "{text}");
+    let bytes = || fs::read_to_string(folder.0.join("steps.json")).expect("a file");
+    let first = bytes();
+    // somebody wrote both circles, and nobody said that they have to be equal
+    assert_has(&first, &[r#""origin": "authored""#, "plate"]);
+    assert!(!first.contains(r#""is_verified": true"#), "{first}");
+    let (exit, json) = folder.told(&[&export[..], &["width=40mm", "--json"]].concat());
+    assert_eq!(exit, 0, "{json}");
+    assert_has(
+        &json,
+        &[r#""history":{"file":"steps.json","bodies":1,"steps":5,"faces_without_a_step":0}"#],
+    );
+    assert!(bytes() != first, "the width is in it");
+
+    let slip = folder.run(&["export", "bored.fcad", "--history", "steps.txt"]);
+    assert_eq!(slip.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&slip.stderr).into_owned();
+    assert_has(&said, &["a file for this ends in .json"]);
+}
+
+#[test]
 fn a_design_from_a_file_with_a_lost_body_says_that_nothing_from_it_is_whole() {
     let motor = include_str!("../../feruscad/tests/samples/motor.step");
     // the first body has a face that nobody can read
@@ -1479,6 +1518,7 @@ fn a_file_that_has_no_folder_stops_all_of_them() {
     let all = [
         ("--step", "a.step"),
         ("--fcstd", "a.FCStd"),
+        ("--history", "steps.json"),
         ("--glb", "a.glb"),
         ("--dxf", "a.dxf"),
         ("--svg", "a.svg"),
@@ -1517,7 +1557,15 @@ fn a_file_that_has_no_folder_stops_all_of_them() {
     let (exit, text) = export(None);
     assert_eq!(exit, 0, "{text}");
     assert!(folder.0.join("new/report.json").is_file());
-    let starts: [&[u8]; 6] = [b"ISO-10303-21", b"PK", b"glTF", b"999\n", b"<?xml", b"{"];
+    let starts: [&[u8]; 7] = [
+        b"ISO-10303-21",
+        b"PK",
+        b"{",
+        b"glTF",
+        b"999\n",
+        b"<?xml",
+        b"{",
+    ];
     for ((_, path), start) in all.into_iter().zip(starts) {
         let bytes = fs::read(folder.0.join(path)).unwrap();
         assert!(bytes.starts_with(start), "{path}");
@@ -2419,6 +2467,7 @@ fn build() -> Result<Design> {
         for (option, alias) in [
             ("--step", "a.step"),
             ("--glb", "a.glb"),
+            ("--history", "steps.json"),
             ("--dxf", "a.dxf"),
             ("--svg", "a.svg"),
             ("--certificate", "a.json"),
@@ -2481,6 +2530,7 @@ fn build() -> Result<Design> {
             for (option, alias) in [
                 ("--step", "a.step"),
                 ("--glb", "a.glb"),
+                ("--history", "steps.json"),
                 ("--dxf", "a.dxf"),
                 ("--svg", "a.svg"),
                 ("--certificate", "a.json"),

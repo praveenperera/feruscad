@@ -4,8 +4,13 @@
 //! drawing, the sizes and the order of the steps, and the finished surface only where no other
 //! description exists
 
+pub mod graph;
+mod ids;
 mod leaves;
+mod origin;
+pub mod parametric;
 mod similarity;
+pub(crate) mod sketch;
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,6 +19,7 @@ use feruscad_kernel::{Bounds, ChosenEdges, ShapeError, Side, Solid, V3};
 
 pub(crate) use leaves::corners_of;
 pub use leaves::{Primitive, PrimitiveKind, Prism, Turned};
+pub use origin::{IntentKind, Origin, Outcome, Transfer};
 pub use similarity::Similarity;
 
 /// Most steps on top of each other. A model that cuts in a loop would otherwise keep a chain that is
@@ -55,6 +61,8 @@ pub enum Step {
         tools: Vec<History>,
         /// The box around the base, which tells whether a tool goes all the way through
         room: Bounds,
+        /// What is known about how deep the tools go
+        depth: CutDepth,
     },
     /// Everything in any of them. Never empty
     Join(Vec<History>),
@@ -85,6 +93,16 @@ pub enum Step {
         /// Why nothing more is known
         why: FixedReason,
     },
+}
+
+/// What is known about how deep the tools of a cut go
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CutDepth {
+    /// Somebody said that they go all the way through, however thick the part gets
+    Through,
+    /// They are as long as they were drawn. One that comes out on the other side looks like a hole
+    /// through all of the part, and nobody said that it is one
+    AsDrawn,
 }
 
 /// What becomes of a sharp edge
@@ -132,6 +150,26 @@ impl fmt::Display for FixedReason {
 /// The places along one piece of an edge of a solid, both ends of it
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeTrace(pub [V3; 2]);
+
+impl EdgeTrace {
+    /// The same piece after a move
+    pub(crate) fn moved(self, by: Similarity) -> Self {
+        Self(self.0.map(|p| by.map().point(p)))
+    }
+
+    /// How far a place is from it in mm
+    pub(crate) fn distance_to(self, p: V3) -> f64 {
+        let [a, b] = self.0;
+        let way = b - a;
+        let long = way.dot(way);
+        let part = if long > 0.0 {
+            ((p - a).dot(way) / long).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (p - (a + way * part)).len()
+    }
+}
 
 impl History {
     fn of(step: Step) -> Self {
@@ -187,11 +225,32 @@ impl History {
 
     /// `base` without the tools, which made the solid `made`. Without any tool it is the base
     pub fn cut(base: &Self, tools: Vec<Self>, room: Bounds, made: &Arc<Solid>) -> Self {
+        Self::cut_as(base, tools, room, CutDepth::AsDrawn, made)
+    }
+
+    /// The same for tools that go all the way through because somebody said so
+    pub fn cut_through(base: &Self, tools: Vec<Self>, room: Bounds, made: &Arc<Solid>) -> Self {
+        Self::cut_as(base, tools, room, CutDepth::Through, made)
+    }
+
+    fn cut_as(
+        base: &Self,
+        tools: Vec<Self>,
+        room: Bounds,
+        depth: CutDepth,
+        made: &Arc<Solid>,
+    ) -> Self {
         if tools.is_empty() {
             return base.clone();
         }
         let base = base.clone();
-        Self::within(Step::Cut { base, tools, room }, made)
+        let step = Step::Cut {
+            base,
+            tools,
+            room,
+            depth,
+        };
+        Self::within(step, made)
     }
 
     /// Everything in any of some solids, which made the solid `made`

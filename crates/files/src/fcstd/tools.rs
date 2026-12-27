@@ -6,7 +6,7 @@ use feruscad_kernel::{Affine2, Bounds2, Direction, Drawing, Plane, V3, v2, v3};
 
 use super::object::Depth;
 use super::shape::Shape;
-use crate::history::{Prism, Turned};
+use crate::history::{CutDepth, Prism, Turned};
 
 /// How far directions, planes and depths may differ and still be the same
 pub(super) const SAME: f64 = 1e-9;
@@ -142,7 +142,10 @@ fn entering(prism: Prism, room: &[V3; 8]) -> Prism {
 }
 
 /// What some tools take away, where holes of one step with the same depth are in one sketch
-pub(super) fn removals(tools: Vec<Tool>, room: &[V3; 8]) -> Vec<Removal> {
+///
+/// A tool that only comes out on the other side becomes a pocket through all of the part too, as a
+/// person would draw it. It says that nobody asked for that
+pub(super) fn removals(tools: Vec<Tool>, room: &[V3; 8], said: CutDepth) -> Vec<Removal> {
     let mut all: Vec<Removal> = Vec::with_capacity(tools.len());
     for tool in tools {
         let (prism, depth) = match tool {
@@ -150,7 +153,10 @@ pub(super) fn removals(tools: Vec<Tool>, room: &[V3; 8]) -> Vec<Removal> {
                 all.push(Removal::Groove(own));
                 continue;
             }
-            Tool::Prism(own) if own.passes(room) => (through(&own, room), Depth::Through),
+            Tool::Prism(own) if own.passes(room) => {
+                let is_inferred = said == CutDepth::AsDrawn;
+                (through(&own, room), Depth::Through { is_inferred })
+            }
             Tool::Prism(own) => {
                 let own = entering(own, room);
                 let depth = Depth::Blind(own.height);
@@ -171,7 +177,7 @@ impl Removal {
             return false;
         };
         let is_same_depth = match (*depth, by) {
-            (Depth::Through, Depth::Through) => true,
+            (Depth::Through { .. }, Depth::Through { .. }) => true,
             (Depth::Blind(a), Depth::Blind(b)) => (a - b).abs() <= SAME,
             _ => false,
         };

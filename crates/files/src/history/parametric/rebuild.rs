@@ -1,0 +1,745 @@
+//! Builds the solids of a parametric model from its sizes of now
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use feruscad_kernel::{
+    Affine, Assembly, AssemblyError, ChamferSize, ChosenEdges, Direction, Drawing, EdgeError,
+    FaceName, FaceNameError, FaceNameErrorKind, MateError, MateFailure, MateGeometry, MatePair,
+    MateRule, Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
+};
+use feruscad_units::Dimension;
+use thiserror::Error;
+
+use super::feature::{Depth, EdgeName, FirstWork, Support, Work};
+use super::formula::Parameters;
+use super::intent::{Check, Checker, Limit, Status};
+use super::sketch::SolvedPlan;
+use super::{
+    Formula, FormulaError, Key, NoDrawing, Occurrence, ParametricModel, PlannedMate,
+    PlannedMateRule, PlannedPart, PlannedSketch,
+};
+use crate::history::{Finish, FixedReason, History, Prism, corners_of};
+
+/// How far a tool goes out of the part that it cuts through, in mm, so that no skin stays
+const BEYOND: f64 = 1.0;
+
+/// How far x of the part has to lean away from the normal of a face to be the x of its sketches
+const LEANS: f64 = 1e-3;
+
+/// How much a measured size may miss its limit, in mm, which is only rounding
+const MEASURED: f64 = 1e-6;
+
+/// Why a model cannot be built with its sizes of now. Nothing of it is there then
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum RebuildError {
+    /// A size without a value
+    #[error("{of}: {why}")]
+    Formula {
+        /// What has the size
+        of: String,
+        /// What is wrong
+        why: FormulaError,
+    },
+    /// A height, a depth or a radius that is not above zero
+    #[error("{of}: {size} is {amount} mm, and it has to be more than 0")]
+    NoSize {
+        /// The step
+        of: String,
+        /// Which size of it
+        size: &'static str,
+        /// What it is now
+        amount: f64,
+    },
+    /// A sketch without a solution
+    #[error("the sketch of {of}: {why}")]
+    Sketch {
+        /// The step
+        of: String,
+        /// What is wrong
+        why: NoDrawing,
+    },
+    /// A face that a step, a mate or a requirement needs is not there any more
+    #[error("{of} lost its face {why}")]
+    LostFace {
+        /// What needs it
+        of: String,
+        /// The face, and what became of it
+        why: FaceNameError,
+    },
+    /// A sketch on a face that is not flat
+    #[error("{of}: the face {face} is not flat")]
+    NotFlat {
+        /// The step
+        of: String,
+        /// The face
+        face: FaceName,
+    },
+    /// A step that gives no sound solid
+    #[error("{of}: {why}")]
+    Shape {
+        /// The step
+        of: String,
+        /// What is wrong
+        why: ShapeError,
+    },
+    /// A round or a chamfer that does not fit
+    #[error("{of}: {why}")]
+    Edge {
+        /// The step
+        of: String,
+        /// What is wrong
+        why: EdgeError,
+    },
+    /// Two faces that cannot be mated in this way
+    #[error("{of}: {why}")]
+    Mate {
+        /// The mate
+        of: Key,
+        /// What is wrong
+        why: String,
+    },
+    /// No places meet all mates
+    #[error("the mates have no solution: {0}")]
+    Unsolved(String),
+}
+
+/// A sketch as it is with the sizes of now
+#[derive(Clone, Debug, PartialEq)]
+pub struct SketchState {
+    /// The step that has it
+    pub feature: Key,
+    /// Where it lies
+    pub plane: Plane,
+    /// Where its points are
+    pub places: Vec<(Key, V2)>,
+    /// In how many ways its points can still move. Above 0 the first guesses decide, and not only
+    /// the rules
+    pub freedom: usize,
+}
+
+/// A part as it is with the sizes of now
+#[derive(Clone, Debug)]
+pub struct RebuiltPart {
+    /// Its name
+    pub name: Key,
+    /// The solid. Its faces have the names of the steps that made them
+    pub solid: Arc<Solid>,
+    /// The steps with their sizes as numbers, for writers of other programs
+    pub history: History,
+    /// Its sketches in the order of the steps
+    pub sketches: Vec<SketchState>,
+    /// What there was after each step
+    pub(super) steps: Vec<Stage>,
+}
+
+/// A part after one of its steps
+#[derive(Clone, Debug)]
+pub(super) struct Stage {
+    pub(super) solid: Arc<Solid>,
+    pub(super) history: History,
+}
+
+/// A part at its final place
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedPart {
+    /// The name of the occurrence, or of the part in a model without any
+    pub name: Key,
+    /// The part, by its place in [`Rebuilt::parts`]
+    pub part: usize,
+    /// Where it goes
+    pub place: Placement,
+    /// In how many ways it can still move. Without mates it is held where it is
+    pub freedom: usize,
+}
+
+/// A model with the solids for its sizes of now
+#[derive(Clone, Debug)]
+pub struct Rebuilt {
+    model: ParametricModel,
+    parts: Vec<RebuiltPart>,
+    placed: Vec<PlacedPart>,
+}
+
+/// The step that is being built
+struct Step<'a> {
+    part: &'a Key,
+    name: &'a Key,
+}
+
+impl fmt::Display for Step<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} of {}", self.name, self.part)
+    }
+}
+
+impl Step<'_> {
+    fn shape(&self) -> impl Fn(ShapeError) -> RebuildError {
+        let of = self.to_string();
+        move |why| RebuildError::Shape {
+            of: of.clone(),
+            why,
+        }
+    }
+
+    fn lost(&self) -> impl Fn(FaceNameError) -> RebuildError {
+        let of = self.to_string();
+        move |why| RebuildError::LostFace {
+            of: of.clone(),
+            why,
+        }
+    }
+
+    fn edge(&self) -> impl Fn(EdgeError) -> RebuildError {
+        let of = self.to_string();
+        move |why| RebuildError::Edge {
+            of: of.clone(),
+            why,
+        }
+    }
+
+    /// The size, which has to be more than zero
+    fn size(
+        &self,
+        parameters: &Parameters,
+        size: &'static str,
+        formula: &Formula,
+    ) -> Result<f64, RebuildError> {
+        let of = self.to_string();
+        match parameters.as_kind(formula, Dimension::LENGTH) {
+            Ok(amount) if amount > 0.0 => Ok(amount),
+            Ok(amount) => Err(RebuildError::NoSize { of, size, amount }),
+            Err(why) => Err(RebuildError::Formula { of, why }),
+        }
+    }
+
+    fn solved(
+        &self,
+        parameters: &Parameters,
+        sketch: &PlannedSketch,
+    ) -> Result<SolvedPlan, RebuildError> {
+        sketch
+            .solved(parameters)
+            .map_err(|why| RebuildError::Sketch {
+                of: self.to_string(),
+                why,
+            })
+    }
+
+    /// The prism over a drawing with the name of the step on its faces
+    fn prism(
+        &self,
+        drawing: Drawing,
+        plane: Plane,
+        height: f64,
+    ) -> Result<(Solid, History), RebuildError> {
+        let sheet = drawing.clone().on(plane);
+        let made = sheet.extrude(height, Tolerance::STANDARD);
+        let made = made.map_err(self.shape())?;
+        let made = made.named(self.name.as_str()).map_err(self.lost())?;
+        let history = History::prism(Prism {
+            drawing: Arc::new(drawing),
+            plane,
+            height,
+        });
+        Ok((made, history))
+    }
+
+    fn plane_on(&self, solid: &Solid, on: &Support) -> Result<Plane, RebuildError> {
+        match on {
+            Support::Plane(name) => Plane::named(*name, 0.0).map_err(self.shape()),
+            Support::Face(face) => match solid.named_surface(face).map_err(self.lost())? {
+                Surface::Flat { through, outward } => {
+                    plane_of_face(through, outward).map_err(self.shape())
+                }
+                _ => Err(RebuildError::NotFlat {
+                    of: self.to_string(),
+                    face: face.clone(),
+                }),
+            },
+        }
+    }
+
+    fn edges(&self, solid: &Solid, edges: &[EdgeName]) -> Result<ChosenEdges, RebuildError> {
+        let mut sides = Vec::new();
+        for EdgeName([a, b]) in edges {
+            let found = solid.named_edges(a, b).map_err(self.lost())?;
+            sides.extend_from_slice(found.sides_on(solid).map_err(self.shape())?);
+        }
+        solid.choose_edges(&sides).map_err(self.shape())
+    }
+}
+
+/// A plane on a face that depends on nothing but where the face is
+fn plane_of_face(through: V3, outward: Direction) -> Result<Plane, ShapeError> {
+    let up = outward.vector();
+    let along = |axis: V3| axis - up * axis.dot(up);
+    let x = along(Direction::X.vector());
+    let x = if x.len() < LEANS {
+        along(Direction::Y.vector())
+    } else {
+        x
+    };
+    Plane::new(up * through.dot(up), Direction::new(x)?, outward)
+}
+
+/// A part while its steps go on
+struct Growing {
+    solid: Arc<Solid>,
+    history: History,
+    sketches: Vec<SketchState>,
+}
+
+impl Growing {
+    fn stage(&self) -> Stage {
+        Stage {
+            solid: Arc::clone(&self.solid),
+            history: self.history.clone(),
+        }
+    }
+
+    fn sketched(&mut self, name: &Key, plane: Plane, solved: &SolvedPlan) {
+        self.sketches.push(SketchState {
+            feature: name.clone(),
+            plane,
+            places: solved.places.clone(),
+            freedom: solved.freedom,
+        });
+    }
+
+    fn work(
+        &mut self,
+        step: &Step<'_>,
+        work: &Work,
+        parameters: &Parameters,
+    ) -> Result<(), RebuildError> {
+        let before = Arc::clone(&self.solid);
+        match work {
+            Work::Pad { on, sketch, height } => {
+                let plane = step.plane_on(&before, on)?;
+                let height = step.size(parameters, "height", height)?;
+                let solved = step.solved(parameters, sketch)?;
+                self.sketched(step.name, plane, &solved);
+                let (added, history) = step.prism(solved.drawing, plane, height)?;
+                let made = Arc::new(before.union(&added).map_err(step.shape())?);
+                self.history = History::join(vec![self.history.clone(), history], &made);
+                self.solid = made;
+            }
+            Work::Pocket { on, sketch, depth } => {
+                let plane = step.plane_on(&before, on)?;
+                let room = before.bounds();
+                let is_through = *depth == Depth::Through;
+                let depth = match depth {
+                    Depth::Blind(depth) => step.size(parameters, "depth", depth)?,
+                    Depth::Through => {
+                        let up = plane.normal().vector();
+                        let below = |p: V3| (plane.origin() - p).dot(up);
+                        corners_of(room).map(below).into_iter().fold(0.0, f64::max) + BEYOND
+                    }
+                };
+                let solved = step.solved(parameters, sketch)?;
+                self.sketched(step.name, plane, &solved);
+                let (tool, history) = step.prism(solved.drawing, plane, -depth)?;
+                let made = Arc::new(before.cut(&tool).map_err(step.shape())?);
+                self.history = if is_through {
+                    History::cut_through(&self.history, vec![history], room, &made)
+                } else {
+                    History::cut(&self.history, vec![history], room, &made)
+                };
+                self.solid = made;
+            }
+            Work::Round { edges, radius } => {
+                let radius = step.size(parameters, "radius", radius)?;
+                let edges = step.edges(&before, edges)?;
+                let made = before.fillet(&edges, radius, Tolerance::STANDARD);
+                let made = made.map_err(step.edge())?;
+                self.dressed(step, &edges, Finish::Round(radius), &made)?;
+            }
+            Work::Chamfer { edges, size } => {
+                let size = step.size(parameters, "size", size)?;
+                let edges = step.edges(&before, edges)?;
+                let made = before.chamfer(&edges, ChamferSize::Even(size), None);
+                let made = made.map_err(step.edge())?;
+                self.dressed(step, &edges, Finish::Chamfer(size), &made)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn dressed(
+        &mut self,
+        step: &Step<'_>,
+        edges: &ChosenEdges,
+        finish: Finish,
+        made: &Solid,
+    ) -> Result<(), RebuildError> {
+        let before = Arc::clone(&self.solid);
+        let made = made.with_new_faces_named(step.name.as_str(), &before);
+        let made = Arc::new(made.map_err(step.lost())?);
+        let history = self.history.finished(&before, edges, finish, &made);
+        self.history = history.map_err(step.shape())?;
+        self.solid = made;
+        Ok(())
+    }
+}
+
+impl PlannedPart {
+    fn built(&self, parameters: &Parameters) -> Result<RebuiltPart, RebuildError> {
+        let step = Step {
+            part: &self.name,
+            name: &self.first.name,
+        };
+        let mut growing = match &self.first.work {
+            FirstWork::Pad {
+                on, sketch, height, ..
+            } => first_pad(&step, *on, sketch, height, parameters)?,
+            FirstWork::Imported(solid) => {
+                let named = solid.named(step.name.as_str()).map_err(step.lost())?;
+                let solid = Arc::new(named);
+                Growing {
+                    history: History::fixed(Arc::clone(&solid), FixedReason::Imported),
+                    solid,
+                    sketches: Vec::new(),
+                }
+            }
+        };
+        let mut steps = vec![growing.stage()];
+        for own in &self.then {
+            let step = Step {
+                part: &self.name,
+                name: &own.name,
+            };
+            growing.work(&step, &own.work, parameters)?;
+            steps.push(growing.stage());
+        }
+        Ok(RebuiltPart {
+            name: self.name.clone(),
+            solid: growing.solid,
+            history: growing.history,
+            sketches: growing.sketches,
+            steps,
+        })
+    }
+}
+
+fn first_pad(
+    step: &Step<'_>,
+    on: PlaneName,
+    sketch: &PlannedSketch,
+    height: &Formula,
+    parameters: &Parameters,
+) -> Result<Growing, RebuildError> {
+    let plane = Plane::named(on, 0.0).map_err(step.shape())?;
+    let height = step.size(parameters, "height", height)?;
+    let solved = step.solved(parameters, sketch)?;
+    let state = SketchState {
+        feature: step.name.clone(),
+        plane,
+        places: solved.places.clone(),
+        freedom: solved.freedom,
+    };
+    let (solid, history) = step.prism(solved.drawing, plane, height)?;
+    Ok(Growing {
+        solid: Arc::new(solid),
+        history,
+        sketches: vec![state],
+    })
+}
+
+/// The name of a node for the solver of mates, which takes fewer letters than a [`Key`] has
+fn node(row: usize) -> String {
+    format!("n{row}")
+}
+
+impl ParametricModel {
+    /// Builds every part with the sizes of now, puts the parts where the mates want them, and
+    /// measures the requirements
+    ///
+    /// Stops at the first step that does not work any more, with what it needs. It never leaves out
+    /// a step in silence
+    pub fn rebuild(&self) -> Result<Rebuilt, RebuildError> {
+        let parameters = self.parameters();
+        let parts = self
+            .parts()
+            .iter()
+            .map(|own| own.built(parameters))
+            .collect::<Result<Vec<_>, _>>()?;
+        let placed = self.placed(&parts)?;
+        let mut built = Rebuilt {
+            model: self.clone(),
+            parts,
+            placed,
+        };
+        for row in 0..built.model.own.requirements.len() {
+            if let Some(status) = built.verdict(row) {
+                built.model.status[row] = status;
+            }
+        }
+        Ok(built)
+    }
+
+    fn placed(&self, parts: &[RebuiltPart]) -> Result<Vec<PlacedPart>, RebuildError> {
+        let rows: BTreeMap<&Key, usize> = parts
+            .iter()
+            .enumerate()
+            .map(|(row, own)| (&own.name, row))
+            .collect();
+        let occurrences = self.occurrences();
+        if occurrences.is_empty() {
+            let once = |(part, own): (usize, &RebuiltPart)| PlacedPart {
+                name: own.name.clone(),
+                part,
+                place: Placement::STILL,
+                freedom: 0,
+            };
+            return Ok(parts.iter().enumerate().map(once).collect());
+        }
+        let resting = |own: &Occurrence| PlacedPart {
+            name: own.name.clone(),
+            part: rows[&own.part],
+            place: own.place,
+            freedom: 0,
+        };
+        let mut placed: Vec<PlacedPart> = occurrences.iter().map(resting).collect();
+        if self.mates().is_empty() {
+            return Ok(placed);
+        }
+        let tree = |e: AssemblyError| RebuildError::Unsolved(e.to_string());
+        let mut assembly = Assembly::new("assembly").map_err(tree)?;
+        for (row, own) in placed.iter().enumerate() {
+            let child = Assembly::new(&node(row)).map_err(tree)?;
+            assembly = assembly
+                .with_child(child.with_placement(own.place))
+                .map_err(tree)?;
+        }
+        let row_of = |name: &Key| occurrences.iter().position(|own| own.name == *name);
+        let mut mates = assembly.mates();
+        for (row, own) in occurrences.iter().enumerate() {
+            if own.is_held {
+                mates = mates.fix(&node(row)).map_err(|e| unsolved(&e))?;
+            }
+        }
+        for mate in self.mates() {
+            let refused = |why: String| RebuildError::Mate {
+                of: mate.name.clone(),
+                why,
+            };
+            let side = |own: &super::OccurrenceFace| {
+                let row =
+                    row_of(&own.of).ok_or_else(|| refused(format!("there is no {}", own.of)))?;
+                let geometry = geometry(&parts[placed[row].part].solid, &own.face, mate)?;
+                Ok::<_, RebuildError>((node(row), geometry))
+            };
+            let ((stays, first), (moves, second)) = (side(&mate.stays)?, side(&mate.moves)?);
+            let rule = self.mate_rule(mate, first, second)?;
+            mates = mates
+                .mate(&stays, &moves, rule)
+                .map_err(|e| refused(e.to_string()))?;
+        }
+        let told = |e: MateFailure| {
+            // the solver knows its nodes by number
+            let mut text = e.to_string();
+            for (row, own) in occurrences.iter().enumerate().rev() {
+                text = text.replace(&node(row), own.name.as_str());
+            }
+            RebuildError::Unsolved(text)
+        };
+        let solved = mates.solve().map_err(told)?;
+        for (row, own) in placed.iter_mut().enumerate() {
+            own.place = solved.pose(&node(row)).map_err(|e| unsolved(&e))?;
+            own.freedom = solved.freedom_of(&node(row)).map_err(|e| unsolved(&e))?;
+        }
+        Ok(placed)
+    }
+
+    fn mate_rule(
+        &self,
+        mate: &PlannedMate,
+        stays: MateGeometry,
+        moves: MateGeometry,
+    ) -> Result<MateRule, RebuildError> {
+        let refused = |why: &str| RebuildError::Mate {
+            of: mate.name.clone(),
+            why: why.into(),
+        };
+        let amount = |formula: &Formula, dimension: Dimension| {
+            let amount = self.parameters().as_kind(formula, dimension);
+            amount.map_err(|why| RebuildError::Formula {
+                of: mate.name.to_string(),
+                why,
+            })
+        };
+        let pair = MatePair::new(stays, moves);
+        let pair = pair.map_err(|e| refused(&e.to_string()));
+        Ok(match (&mate.rule, stays, moves) {
+            (PlannedMateRule::Coincident, ..) => MateRule::Coincident(pair?),
+            (PlannedMateRule::Distance(gap), ..) => MateRule::Distance {
+                pair: pair?,
+                gap: amount(gap, Dimension::LENGTH)?,
+            },
+            (PlannedMateRule::Concentric, MateGeometry::Line(stays), MateGeometry::Line(moves)) => {
+                MateRule::Concentric { stays, moves }
+            }
+            (PlannedMateRule::Concentric, ..) => return Err(refused("it needs two round faces")),
+            (
+                PlannedMateRule::Angle(angle),
+                MateGeometry::Flat(stays),
+                MateGeometry::Flat(moves),
+            ) => MateRule::Angle {
+                stays,
+                moves,
+                degrees: amount(angle, Dimension::ANGLE)?,
+            },
+            (PlannedMateRule::Angle(_), ..) => return Err(refused("it needs two flat faces")),
+        })
+    }
+}
+
+fn unsolved(e: &MateError) -> RebuildError {
+    RebuildError::Unsolved(e.to_string())
+}
+
+fn geometry(
+    solid: &Solid,
+    face: &FaceName,
+    mate: &PlannedMate,
+) -> Result<MateGeometry, RebuildError> {
+    let faces = solid
+        .choose_named(face)
+        .map_err(|why| RebuildError::LostFace {
+            of: mate.name.to_string(),
+            why,
+        })?;
+    solid.mate_faces(&faces).map_err(|e| RebuildError::Mate {
+        of: mate.name.clone(),
+        why: format!("{face}: {e}"),
+    })
+}
+
+impl Rebuilt {
+    /// The model with the verdicts of this rebuild on its requirements
+    pub fn model(&self) -> &ParametricModel {
+        &self.model
+    }
+
+    /// The parts, each once and where it was made
+    pub fn parts(&self) -> &[RebuiltPart] {
+        &self.parts
+    }
+
+    /// The part with this name
+    pub fn part(&self, name: &Key) -> Option<&RebuiltPart> {
+        self.parts.iter().find(|own| own.name == *name)
+    }
+
+    /// Every part at its final place
+    pub fn placed(&self) -> &[PlacedPart] {
+        &self.placed
+    }
+
+    /// Where an occurrence went
+    pub fn place(&self, occurrence: &Key) -> Option<Placement> {
+        let found = self.placed.iter().find(|own| own.name == *occurrence);
+        found.map(|own| own.place)
+    }
+
+    /// A solid at its final place
+    pub fn solid(&self, occurrence: &Key) -> Option<Result<Solid, ShapeError>> {
+        let own = self.placed.iter().find(|own| own.name == *occurrence)?;
+        let map: Affine = own.place.map();
+        Some(self.parts[own.part].solid.moved(map))
+    }
+
+    /// What this rebuild finds out about a requirement. None for one that only somebody outside can
+    /// judge
+    fn verdict(&self, row: usize) -> Option<Status> {
+        let checked = match &self.model.own.requirements[row].check {
+            Check::Outside => return None,
+            Check::Formula { left, limit, right } => self.compared(left, *limit, right),
+            Check::Diameter {
+                part,
+                face,
+                limit,
+                size,
+            } => self
+                .diameter(part, face)
+                .and_then(|own| self.within(own, *limit, size)),
+            Check::Distance {
+                part,
+                between,
+                limit,
+                size,
+            } => self
+                .distance(part, between)
+                .and_then(|own| self.within(own, *limit, size)),
+        };
+        Some(match checked {
+            Ok(()) => Status::Measured,
+            Err(reason) => Status::Failed {
+                by: Checker::Rebuild,
+                reason,
+            },
+        })
+    }
+
+    fn compared(&self, left: &Formula, limit: Limit, right: &Formula) -> Result<(), String> {
+        let value = |own: &Formula| {
+            let value = self.model.parameters().value_of(own);
+            value.map_err(|e| e.to_string())
+        };
+        let (own, most) = (value(left)?, value(right)?);
+        if is_allowed(own.value, limit, most.value) {
+            Ok(())
+        } else {
+            Err(format!("{left} is {own}, and the limit is {most}"))
+        }
+    }
+
+    fn within(&self, measured: f64, limit: Limit, size: &Formula) -> Result<(), String> {
+        let size = self.model.parameters().as_kind(size, Dimension::LENGTH);
+        let size = size.map_err(|e| e.to_string())?;
+        if is_allowed(measured, limit, size) {
+            Ok(())
+        } else {
+            let sign = limit.as_str();
+            Err(format!(
+                "measured {measured} mm, which is not {sign} {size} mm"
+            ))
+        }
+    }
+
+    fn surface(&self, part: &Key, face: &FaceName) -> Result<Surface, String> {
+        let part = self.part(part).ok_or_else(|| format!("no part {part}"))?;
+        part.solid.named_surface(face).map_err(|e| match e.kind {
+            FaceNameErrorKind::Gone => format!("the face {face} is gone"),
+            _ => e.to_string(),
+        })
+    }
+
+    fn diameter(&self, part: &Key, face: &FaceName) -> Result<f64, String> {
+        match self.surface(part, face)? {
+            Surface::Cylinder { radius, .. } | Surface::Sphere { radius, .. } => Ok(radius * 2.0),
+            _ => Err(format!("the face {face} is not round")),
+        }
+    }
+
+    fn distance(&self, part: &Key, [a, b]: &[FaceName; 2]) -> Result<f64, String> {
+        let flat = |face: &FaceName| match self.surface(part, face)? {
+            Surface::Flat { through, outward } => Ok((through, outward.vector())),
+            _ => Err(format!("the face {face} is not flat")),
+        };
+        let ((from, up), (to, other)) = (flat(a)?, flat(b)?);
+        if up.cross(other).len() > MEASURED {
+            return Err(format!("the faces {a} and {b} are not parallel"));
+        }
+        Ok((to - from).dot(up).abs())
+    }
+}
+
+fn is_allowed(own: f64, limit: Limit, most: f64) -> bool {
+    match limit {
+        Limit::AtLeast => own >= most - MEASURED,
+        Limit::AtMost => own <= most + MEASURED,
+    }
+}

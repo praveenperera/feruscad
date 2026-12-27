@@ -11,7 +11,7 @@ older engine is the reference that results are compared with, and its kept resul
 | `trig` | sines, roots and powers of plain numbers, with the same bits on every machine | nothing here |
 | `units` | quantities, dimensions, the table of units | `trig` |
 | `kernel` | solids, drawings, Booleans, rounds, text outlines, measuring. Plain `f64` in mm and degrees | `trig` |
-| `files` | readers and writers for the files of other programs. Plain `f64` in mm | `kernel` |
+| `files` | readers and writers for the files of other programs, and the history of parts that they share. Plain `f64` in mm, and quantities in equations | `kernel`, `units` |
 | `exchange` | portable file inspection, selection, conversion and readback reports | `kernel`, `files` |
 | `feruscad` (SDK) | typed geometry, sizes, printers and fits, designs, requirements, verification, files, pictures of a design | `units`, `kernel`, `files`, `check`, `view` |
 | `check` | reads finished files and judges them against facts | nothing here, on purpose |
@@ -259,8 +259,22 @@ Inputs (declared sizes with ranges) + Printer
   [Width limits](docs/limits.md#wall-width) describe the exceptions
 - Every answer gives its assumptions. No years of service from a static strength
 
-## STEP files of others
+## Steps, intent and files of others
 
+- `files::history` holds one model of how parts were made, and every writer reads that. `History` is what a `Solid` of the SDK records. `ParametricModel`
+  adds why: parameters with equations, sketches with rules, faces by name, mates, requirements and outputs, and is the only one that parts are
+  built from again
+- `FeatureGraph` is a report about either, as JSON with `"purpose": "report"`. It has no reader and no way back to a model, because it can lack what a
+  step needs. Whoever wants the part again takes the model or the CAD file
+- `Key` is a name that a person reads and may change. `ParamId`, `FeatureId`, `BodyId` and the others are types of their own that stay through a new name
+  and are never given twice. A step has its name in the names of its faces, so it cannot get another one
+- `Origin` says who knows something (authored, imported, inferred, generated), and `Outcome` what became of it (preserved, translated, approximated, fixed,
+  unsupported, missing, invalidated). They are two questions with an answer for each thing, and there is no number for a whole file
+- A rule that is read out of a drawing is `Origin::Inferred`. FreeCAD gets it, as a sketch without it falls apart, under a name that says so
+- Only `Design::verify` of the SDK makes a `Verified`, and it takes no answer from a `ParametricModel` or a file. There a requirement is `Measured` by a
+  rebuild, or `Claimed` by somebody with their name, and a claim leaves it open. The model has no word for a verified whole
+- Every way to change a `ParametricModel` goes through one place that turns each answer into `Status::Invalidated`, with the change that did it. No file
+  carries an answer over
 - `StepModel::whole` is the only way to a `WholeStep`, and that is what a file is written from again. So a body that could not be read stops a complete export by
   type. Points, curves and axes beside the bodies are `StepReference`, and surfaces that enclose nothing are a lost body, as they may be the rest of a solid
 - A body of a STEP file has the id of its definition, and each copy its own. In a `WholeStepFile` the last call wins: a body for all places also replaces one
@@ -273,7 +287,7 @@ Inputs (declared sizes with ranges) + Printer
   chamfers. The language calls the SDK, so it has the same. A step without a description is `Step::Fixed` with its surface and its name.
   `Solid::fixed` is the only way from a kernel solid to one of the SDK, so a new step cannot forget to say what it is
 - The history never decides about geometry. The mesh of the kernel is what gets checked, printed and measured, and the history is
-  only read by `write_fcstd`. The tests compare what FreeCAD builds from it with that mesh and with exact volumes
+  only read by `write_fcstd` and `write_history`. The tests compare what FreeCAD builds from it with that mesh and with exact volumes
 - Moves go down to the sketches and ready-made shapes, because a feature of FreeCAD has no factor and no mirror. A part that starts from a
   drawing becomes a body of `PartDesign`, and any other one a tree of the `Part` workbench
 - FreeCAD gives edges their numbers in the order in which Open CASCADE builds a solid. The numbers are known for a box and for a pad with

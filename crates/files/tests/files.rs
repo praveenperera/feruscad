@@ -6,6 +6,7 @@ mod files {
     mod glb;
     mod glb_write;
     mod obj;
+    mod parametric;
     mod picture;
     mod step_exact;
     mod step_list;

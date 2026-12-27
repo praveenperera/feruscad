@@ -9,7 +9,8 @@ use std::ops::Range;
 use feruscad_kernel::trig::{atan2, cos, sin_cos};
 use feruscad_kernel::{Curve, Drawing, Loop, V2};
 
-pub(super) use rules::{Rule, SketchAxis, Subject};
+use super::Origin;
+pub(crate) use rules::{Rule, Ruled, SketchAxis, Subject};
 
 /// How far two places of a drawing may be apart and still be one, in mm
 const SAME: f64 = 1e-9;
@@ -23,7 +24,7 @@ const MOST_NUMBERS: usize = 1200;
 
 /// A place on an element of a sketch
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Spot {
+pub(crate) enum Spot {
     Start,
     End,
     Middle,
@@ -31,7 +32,7 @@ pub(super) enum Spot {
 
 /// A line, a circle, an arc or a fixed curve of a sketch
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Element {
+pub(crate) enum Element {
     Line {
         from: V2,
         to: V2,
@@ -53,38 +54,38 @@ pub(super) enum Element {
 
 /// A B-spline with weights
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Spline {
-    pub(super) degree: usize,
-    pub(super) poles: Vec<(V2, f64)>,
+pub(crate) struct Spline {
+    pub(crate) degree: usize,
+    pub(crate) poles: Vec<(V2, f64)>,
     /// Each knot with how often it counts
-    pub(super) knots: Vec<(f64, usize)>,
+    pub(crate) knots: Vec<(f64, usize)>,
 }
 
 /// An element with the way that an outline runs through it
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Drawn {
-    pub(super) element: Element,
+pub(crate) struct Drawn {
+    pub(crate) element: Element,
     /// The outline runs from the end to the start, as along an arc that goes clockwise
     is_backward: bool,
 }
 
 /// A drawing as elements and the rules between them
 #[derive(Clone, Debug)]
-pub(super) struct Sketched {
-    pub(super) elements: Vec<Drawn>,
-    pub(super) rules: Vec<Rule>,
+pub(crate) struct Sketched {
+    pub(crate) elements: Vec<Drawn>,
+    pub(crate) rules: Vec<Ruled>,
     /// In how many ways the elements can still move. FreeCAD calls these degrees of freedom
-    pub(super) freedom: usize,
+    pub(crate) freedom: usize,
     /// The elements of each outline, one after the other around it
-    pub(super) loops: Vec<Range<usize>>,
+    pub(crate) loops: Vec<Range<usize>>,
 }
 
 /// A drawing with more elements than FreeCAD can solve in a usable time
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct TooManyElements;
+pub(crate) struct TooManyElements;
 
 impl Element {
-    pub(super) fn place(&self, spot: Spot) -> V2 {
+    pub(crate) fn place(&self, spot: Spot) -> V2 {
         match (self, spot) {
             (Self::Line { from, .. }, Spot::Start) => *from,
             (Self::Line { to, .. }, Spot::End) => *to,
@@ -109,7 +110,7 @@ impl Element {
     }
 
     /// The way that it runs at one of its ends, of length one
-    pub(super) fn heading(&self, spot: Spot) -> V2 {
+    pub(crate) fn heading(&self, spot: Spot) -> V2 {
         let unit = |v: V2| v * (1.0 / v.len());
         match self {
             Self::Line { from, to } => unit(*to - *from),
@@ -127,7 +128,7 @@ impl Element {
     }
 
     /// How many numbers say where it is
-    pub(super) fn numbers(&self) -> usize {
+    pub(crate) fn numbers(&self) -> usize {
         match self {
             Self::Line { .. } => 4,
             Self::Circle { .. } => 3,
@@ -136,12 +137,12 @@ impl Element {
         }
     }
 
-    pub(super) fn is_spline(&self) -> bool {
+    pub(crate) fn is_spline(&self) -> bool {
         matches!(self, Self::Spline(_))
     }
 
     /// Three places along it, for a comparison with an edge of a solid
-    pub(super) fn inner_places(&self) -> Option<[V2; 3]> {
+    pub(crate) fn inner_places(&self) -> Option<[V2; 3]> {
         [0.25, 0.5, 0.75]
             .map(|t| match self {
                 Self::Line { from, to } => Some(*from + (*to - *from) * t),
@@ -156,7 +157,7 @@ impl Element {
     }
 
     /// How long it is. None for a spline
-    pub(super) fn length(&self) -> Option<f64> {
+    pub(crate) fn length(&self) -> Option<f64> {
         match self {
             Self::Line { from, to } => Some(from.distance_to(*to)),
             Self::Arc {
@@ -179,7 +180,7 @@ impl Drawn {
     }
 
     /// Where the outline enters it
-    pub(super) fn corner(&self) -> V2 {
+    pub(crate) fn corner(&self) -> V2 {
         self.element.place(self.ends()[0])
     }
 
@@ -191,7 +192,7 @@ impl Drawn {
 
     /// How far the outline turns from its end to the start of the next element, from 0 for one that
     /// goes on smoothly up to 180 degrees, as the tangent of half the angle
-    pub(super) fn bend(&self, next: &Self) -> f64 {
+    pub(crate) fn bend(&self, next: &Self) -> f64 {
         let (out, on) = (self.heading(self.ends()[1]), next.heading(next.ends()[0]));
         let (cross, dot) = (out.cross(on).abs(), out.dot(on));
         if cross <= SMOOTH && dot > 0.0 {
@@ -382,11 +383,17 @@ fn drawn(outline: &Loop) -> Vec<Drawn> {
 }
 
 impl Sketched {
+    /// How many of its rules are guesses
+    pub(crate) fn inferred_rules(&self) -> usize {
+        let is_guess = |own: &&Ruled| own.origin == Origin::Inferred;
+        self.rules.iter().filter(is_guess).count()
+    }
+
     /// The elements of a drawing with the rules that a person would give them
     ///
     /// The corners come first, then what is level, upright or smooth, and sizes for all that can
     /// still move. No rule repeats what others say already, which FreeCAD would refuse
-    pub(super) fn of(drawing: &Drawing) -> Result<Self, TooManyElements> {
+    pub(crate) fn of(drawing: &Drawing) -> Result<Self, TooManyElements> {
         let profiles = drawing.profiles();
         // all that hold material first, so that the first outline is never a hole
         let outlines = profiles.iter().map(|own| &own.loops()[0]);

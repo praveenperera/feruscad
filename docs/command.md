@@ -19,6 +19,7 @@ feruscad ready models/starter.fcad                                   # everythin
 feruscad export models/starter.fcad --step starter.step               # also a STEP file of the finished object, for a CAD program
 feruscad export models/starter.fcad --step starter.step --step-schema ap242 # the same as AP242, for a program that asks for it
 feruscad export models/starter.fcad --fcstd starter.FCStd             # also a FreeCAD document with sketches and features to change
+feruscad export models/starter.fcad --history starter.json           # also the steps, sketches and faces as JSON, for another program
 feruscad export models/starter.fcad --glb starter.glb                 # also a GLB file of it, for a web page, a phone or a renderer
 feruscad export plate.fcad --dxf plate.dxf --svg plate.svg            # also flat drawings, for a laser cutter or a router
 feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, which feruscad-check proves again
@@ -529,8 +530,8 @@ somebody changed. Such a file has the parts as they lay before, so do not use it
 `--anew` its part numbers do not fit either.
 
 `--viewer-only` checks the model as always and then writes only `viewer.html` and `report.json`, without files for a slicer and without
-pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`, `--glb`, `--dxf`, `--svg` or
-`--certificate`. `is_preview` in `report.json`
+pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`, `--history`, `--glb`, `--dxf`, `--svg`
+or `--certificate`. `is_preview` in `report.json`
 is true then, and `check` calls older files in the folder stale until the next export, or changed where somebody changed them. More is in
 [motion.md](motion.md#a-quick-look).
 
@@ -543,11 +544,14 @@ names and colors. AP242 adds no tolerances or notes to them. `listing`, `measure
 AP242 keeps full edges on parts with enclosed hollows. If the file has such a part and still exceeds 45 MB after the other parts
 compact, the command reports `file_too_large`.
 
-When the design reads a STEP file with a body that nobody can read, `--step` and `--fcstd` warn that no file from it is whole, and
+`--history FILE.json` writes the steps that made each part, with their sizes, sketches and faces, and what nobody knows, such as the steps of
+an imported solid. [history.md](history.md) says what is in it. With `--json`, `export.history` has `bodies`, `steps` and `faces_without_a_step`.
+
+When the design reads a STEP file with a body that nobody can read, `--step`, `--fcstd` and `--history` warn that no file from it is whole, and
 `export.bought` has the names and reasons.
 
 `--glb FILE.glb` writes the finished object as binary glTF 2.0, for a web page, a phone or a renderer, with every part where it goes,
-its name and filament color, and also the [reference parts](reference-parts.md). One export takes `--step`, `--fcstd`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
+its name and filament color, and also the [reference parts](reference-parts.md). One export takes `--step`, `--fcstd`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
 They work on one build, so choose a `--variant` where there are several. The folders for those files must exist. Give each file a
 separate path. The command follows links, and refuses the export if any path leads to another one, to a file that this export or an earlier
 one wrote into the output folder, or to a file that the design is made from: the model, its sizes, its printer or a file that it reads. The

@@ -79,7 +79,7 @@ impl Removal {
     pub(super) fn corners(&self) -> Vec<V3> {
         match self {
             Self::Pocket { prism, depth } => match depth {
-                Depth::Through => prism_corners(prism, &[0.0]),
+                Depth::Through { .. } => prism_corners(prism, &[0.0]),
                 Depth::Blind(height) => prism_corners(prism, &[0.0, *height]),
             },
             Self::Groove(own) => turned_corners(own),

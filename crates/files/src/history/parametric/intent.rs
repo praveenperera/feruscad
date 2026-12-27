@@ -1,0 +1,228 @@
+//! What a model has to do, and what is known about that
+
+use feruscad_kernel::FaceName;
+
+use super::sketch::Sized;
+use super::{Formula, Key};
+use crate::history::Origin;
+
+/// What a requirement is about
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Purpose {
+    /// What the part has to do, such as to let a screw through
+    Functional,
+    /// How it is made, such as the thinnest wall that prints
+    Manufacturing,
+}
+
+impl Purpose {
+    /// Its name in a feature graph
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Functional => "functional",
+            Self::Manufacturing => "manufacturing",
+        }
+    }
+}
+
+/// Which side of a limit is allowed
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Limit {
+    /// The limit or more
+    AtLeast,
+    /// The limit or less
+    AtMost,
+}
+
+impl Limit {
+    /// The sign between a size and its limit
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AtLeast => ">=",
+            Self::AtMost => "<=",
+        }
+    }
+}
+
+/// How somebody finds out whether a requirement holds
+#[derive(Clone, Debug, PartialEq)]
+pub enum Check {
+    /// Compares two formulas
+    Formula {
+        /// What has a limit
+        left: Formula,
+        /// The side that is allowed
+        limit: Limit,
+        /// The limit
+        right: Formula,
+    },
+    /// Measures a round face of the part that was built
+    Diameter {
+        /// The part
+        part: Key,
+        /// The face
+        face: FaceName,
+        /// The side that is allowed
+        limit: Limit,
+        /// The limit
+        size: Formula,
+    },
+    /// Measures between two parallel flat faces of the part that was built, such as a wall
+    Distance {
+        /// The part
+        part: Key,
+        /// The faces
+        between: [FaceName; 2],
+        /// The side that is allowed
+        limit: Limit,
+        /// The limit
+        size: Formula,
+    },
+    /// Nothing here can tell. A test, a simulation or a person has to say it, for each version anew
+    Outside,
+}
+
+impl Check {
+    pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
+        match self {
+            // any kind can be compared with its own kind
+            Self::Formula { .. } | Self::Outside => Vec::new(),
+            Self::Diameter { size, .. } | Self::Distance { size, .. } => {
+                vec![Sized::length("limit", size)]
+            }
+        }
+    }
+
+    pub(super) fn formulas(&self) -> Vec<&Formula> {
+        match self {
+            Self::Formula { left, right, .. } => vec![left, right],
+            Self::Diameter { size, .. } | Self::Distance { size, .. } => vec![size],
+            Self::Outside => Vec::new(),
+        }
+    }
+
+    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        match self {
+            Self::Formula { left, right, .. } => vec![left, right],
+            Self::Diameter { size, .. } | Self::Distance { size, .. } => vec![size],
+            Self::Outside => Vec::new(),
+        }
+    }
+
+    /// The part and the faces that it measures
+    pub(super) fn faces(&self) -> Option<(&Key, Vec<&FaceName>)> {
+        match self {
+            Self::Diameter { part, face, .. } => Some((part, vec![face])),
+            Self::Distance { part, between, .. } => Some((part, between.iter().collect())),
+            Self::Formula { .. } | Self::Outside => None,
+        }
+    }
+}
+
+/// Something that a model has to keep to
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedRequirement {
+    /// Its name
+    pub name: Key,
+    /// What it is about
+    pub purpose: Purpose,
+    /// Why it is there, in the words of a person
+    pub reason: String,
+    /// How to find out
+    pub check: Check,
+}
+
+/// Who answered a requirement
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checker {
+    /// A rebuild that measured it
+    Rebuild,
+    /// Somebody or something outside, by name
+    Outside(String),
+}
+
+impl Checker {
+    /// Where its word comes from
+    pub fn origin(&self) -> Origin {
+        match self {
+            Self::Rebuild => Origin::Generated,
+            Self::Outside(_) => Origin::Authored,
+        }
+    }
+}
+
+/// What is known about a requirement for the model as it is now
+///
+/// Nothing here verifies a design. Only the check of the SDK gives a verified design, from the design
+/// itself, and it takes no answer from here. There is no way to take a verdict along to another model: every change makes all of them
+/// [`Invalidated`](Self::Invalidated)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Nobody looked yet
+    Unchecked,
+    /// The last rebuild measured it, and it holds
+    Measured,
+    /// Somebody outside says that it holds. That is worth as much as their word, and it stays open
+    Claimed {
+        /// Who says so
+        by: String,
+    },
+    /// It does not hold
+    Failed {
+        /// Who found out
+        by: Checker,
+        /// What is wrong
+        reason: String,
+    },
+    /// There was a verdict, and then the model changed. It says nothing about the model of now
+    Invalidated {
+        /// Whether the answer was that it holds
+        held_before: bool,
+        /// Who had said so
+        by: Checker,
+        /// The first change after the verdict
+        by_change: String,
+    },
+}
+
+impl Status {
+    /// Whether nobody measured that it holds for the model as it is now. A claim leaves it open
+    pub fn is_open(&self) -> bool {
+        !matches!(self, Self::Measured)
+    }
+
+    /// Who answered it for the model as it is now
+    pub fn answered_by(&self) -> Option<Checker> {
+        match self {
+            Self::Measured => Some(Checker::Rebuild),
+            Self::Claimed { by } => Some(Checker::Outside(by.clone())),
+            Self::Failed { by, .. } => Some(by.clone()),
+            Self::Unchecked | Self::Invalidated { .. } => None,
+        }
+    }
+
+    pub(super) fn after(self, change: &str) -> Self {
+        let (held_before, by) = match self {
+            Self::Measured => (true, Checker::Rebuild),
+            Self::Claimed { by } => (true, Checker::Outside(by)),
+            Self::Failed { by, .. } => (false, by),
+            Self::Unchecked | Self::Invalidated { .. } => return self,
+        };
+        Self::Invalidated {
+            held_before,
+            by,
+            by_change: change.into(),
+        }
+    }
+
+    /// Its name in a feature graph
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Unchecked => "unchecked",
+            Self::Measured => "measured",
+            Self::Claimed { .. } => "claimed",
+            Self::Failed { .. } => "failed",
+            Self::Invalidated { .. } => "invalidated",
+        }
+    }
+}
