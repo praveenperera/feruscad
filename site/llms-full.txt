@@ -1442,6 +1442,7 @@ feruscad export models/starter.fcad --step starter.step --step-schema ap242 # th
 feruscad export models/starter.fcad --fcstd starter.FCStd             # also a FreeCAD document with sketches and features to change
 feruscad export models/starter.fcad --glb starter.glb                 # also a GLB file of it, for a web page, a phone or a renderer
 feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, which feruscad-check proves again
+feruscad certify-motion request.json > proof.json                   # prove a JSON motion path or contact, as JSON for feruscad-check
 feruscad export models/starter.fcad --viewer-only                    # only viewer.html and report.json, for a quick look
 feruscad look models/starter.fcad --view front --cut y=0            # a picture, for a look between two checks
 feruscad calls Solid                                                # what makes a Solid and what works on one
