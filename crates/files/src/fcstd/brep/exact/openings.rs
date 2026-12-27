@@ -99,7 +99,7 @@ impl Plan {
     }
 }
 
-/// Align the closed spline rims of a bore before either adjacent face is written
+/// Align the closed rims of a bore before either adjacent face is written
 pub(super) fn align(
     edges: &mut Table<EdgeNumber, TrimmedEdge>,
     corners: &mut Table<CornerNumber, V3>,
@@ -107,6 +107,15 @@ pub(super) fn align(
     charts: &Table<FaceNumber, Chart<'_>>,
     degree: &Table<CornerNumber, usize>,
 ) -> Option<()> {
+    // a free circular rim can turn with the bore if its other face is flat
+    let mut flat = Table::<EdgeNumber, bool>::filled(edges.len(), false);
+    for (i, face) in faces.numbered() {
+        if charts[i].flat() {
+            for side in face.outlines.iter().flatten() {
+                flat[side.edge] = true;
+            }
+        }
+    }
     for (i, face) in faces.numbered() {
         let TrimmedSurface::Plain(Surface::Cylinder { .. }) = face.surface else {
             continue;
@@ -117,17 +126,32 @@ pub(super) fn align(
         let ([a], [b]) = (a.as_slice(), b.as_slice()) else {
             continue;
         };
+        if ![a, b]
+            .iter()
+            .any(|u| matches!(edges[u.edge].curve, EdgeCurve::Spline(_)))
+        {
+            continue;
+        }
         let chart = &charts[i];
         for side in [a, b] {
             let edge = &mut edges[side.edge];
             if edge.from != edge.to || degree[edge.from] != 2 {
                 continue;
             }
-            let EdgeCurve::Spline(s) = &mut edge.curve else {
-                continue;
-            };
-            *s = on_meridian(s, chart)?;
-            corners[edge.from] = s.evaluate(0.);
+            match &mut edge.curve {
+                EdgeCurve::Spline(s) => {
+                    *s = on_meridian(s, chart)?;
+                    corners[edge.from] = s.evaluate(0.);
+                }
+                EdgeCurve::Ellipse { center, x, y }
+                    if flat[side.edge]
+                        && (x.len() - y.len()).abs() < 1e-10
+                        && x.cross(*y).unit().cross(chart.z).len() < 1e-10 =>
+                {
+                    corners[edge.from] = *center + chart.x * x.len();
+                }
+                _ => {}
+            }
         }
     }
     Some(())

@@ -104,9 +104,10 @@ For each fixed shape, `feruscad_files::FcstdBodyReport` counts the curved and sp
 
 Use `feruscad_files::read_fcstd(&bytes)` to read a saved document without starting FreeCAD. The result lists objects in file order.
 Each object has its internal name, label, FreeCAD type and placement. The `parent` index identifies its enclosing part or body.
-The `group` index identifies a group without a placement. An assembly joint or a part in a finite element analysis can
-belong to both a group and a placed container. A nonidentity location at the root of the
-saved shape takes precedence over the object's local placement. The solids are already in document coordinates.
+The `groups` list gives the indices of the object's organizational groups. A wall can belong to a level and a Draft
+layer as well as a part. Only the part moves the wall. The reader uses FreeCAD's geometry and origin group extensions
+to identify coordinate frames. It also recognizes built-in containers in documents without extension records.
+A nonidentity location at the root of the saved shape takes precedence over the object's local placement. The solids are already in document coordinates.
 
 | `FcstdCache` | Meaning |
 |---|---|
@@ -136,11 +137,15 @@ The archive and the total extracted data each have a 64 MiB limit. A document ca
 | Output triangles | 500,000 | 2,000,000 |
 | Estimated work units | 32,000,000 | 128,000,000 |
 
-Samples count on each use of an edge. For each wire, the reader multiplies its sample count by the sum of that
-count, the number of wires on the face and the number of surface controls (one for an analytic face).
-It checks the total before surface queries and meshing. This estimate limits work on all targets, including wasm32.
-Native builds also check a 30-second deadline. WebAssembly has no wall-clock timer. Archive errors, invalid document
-structure and exceeded document limits stop the read.
+Each use of an edge counts its samples. For a face with `n` boundary samples, the reader charges
+`n × (1 + floor(log₂(max(n, 1))))` units for boundary processing. For a spline face it also charges
+`(u degree + 1) × (v degree + 1) × (n + 96 × control count)` for boundary projection and interior meshing.
+This check runs before surface queries on all targets. Native builds also limit conversion to 30 seconds.
+WebAssembly has no wall-clock timer.
+
+A cache that exceeds its allowance gets `Fault(Limit)`. If the document runs out of conversion time or work,
+the reader keeps completed objects and reports `Fault(Limit)` on pending caches. Invalid archives, unsafe paths,
+invalid document structure and oversized archives or XML stop the read.
 
 ## Checked with FreeCAD itself
 

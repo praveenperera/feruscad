@@ -65,7 +65,12 @@ impl Edge {
                 };
                 // OCCT normalizes negative conic parameters when cutting.
                 // write the space curve and its traces in that same period
-                let start = angle(a).rem_euclid(TAU);
+                let start = angle(a);
+                let start = if start > -1e-12 {
+                    start.max(0.)
+                } else {
+                    start + TAU
+                };
                 let span = if e.from == e.to {
                     TAU
                 } else {

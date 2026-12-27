@@ -4,8 +4,9 @@ use self::Fault::{Bad, Limit, Unsupported};
 use super::DEPTH;
 use super::geometry::{Geometry, Tokens};
 use feruscad_kernel::{
-    Affine, Budget, CornerNumber, EdgeNumber, EdgeUse, Placement, Solid, Table, Tolerance,
-    TrimmedBody, TrimmedEdge, TrimmedError, TrimmedFace, TrimmedSurface, V3, check_budget, v3,
+    Affine, Budget, CornerNumber, EdgeNumber, EdgeUse, Placement, Solid, SurfaceSpline, Table,
+    Tolerance, TrimmedBody, TrimmedEdge, TrimmedError, TrimmedFace, TrimmedSurface, V3,
+    check_budget, v3,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -30,44 +31,80 @@ pub enum Fault {
 
 pub(super) type Result<T> = std::result::Result<T, Fault>;
 
-/// Accounts for expanded references as well as table sizes
-#[derive(Default)]
-pub(super) struct Room {
-    used: usize,
+/// Remaining allowance for the archive or a single shape
+struct Allowance {
+    uses: usize,
     triangles: usize,
     work: u64,
 }
+
+impl Allowance {
+    const SHAPE: Self = Self {
+        uses: 500_000,
+        triangles: 500_000,
+        work: 32_000_000,
+    };
+    const DOCUMENT: Self = Self {
+        uses: 4_000_000,
+        triangles: 2_000_000,
+        work: 128_000_000,
+    };
+}
+
+/// Debit both limits before expanding references or entering the mesher
+pub(super) struct Room {
+    document: Allowance,
+    shape: Allowance,
+}
+
 impl Room {
-    // estimate work before entering the kernel, including on targets without clocks
-    fn charge(&mut self, count: usize, cost: usize) -> Result<()> {
-        let steps = count as u64 * cost as u64;
-        if steps > 32_000_000 - self.work {
-            return Err(Limit);
+    pub(super) fn new() -> Self {
+        Self {
+            document: Allowance::DOCUMENT,
+            shape: Allowance::SHAPE,
         }
-        self.work += steps;
-        Ok(())
     }
 
-    pub(super) fn include(
-        &mut self,
-        object: Self,
-    ) -> std::result::Result<(), super::FcstdReadError> {
-        self.used += object.used;
-        self.triangles += object.triangles;
-        self.work += object.work;
-        if self.used > 4_000_000 || self.triangles > 2_000_000 || self.work > 128_000_000 {
-            return Err(super::FcstdReadError::Limit);
+    pub(super) fn exhausted(&self) -> bool {
+        self.document.work == 0 || self.document.uses == 0 || self.document.triangles == 0
+    }
+
+    pub(super) fn surface(&mut self, spline: &SurfaceSpline) -> Result<()> {
+        // even a rectangular boundary can enclose a costly control grid.
+        // charge it before the kernel tests whether the surface simplifies
+        let grid = spline.weights().len();
+        self.take(grid)?;
+        self.charge(96 * grid as u64 * active_controls(spline))
+    }
+
+    fn charge(&mut self, steps: u64) -> Result<()> {
+        self.shape.work = self.shape.work.checked_sub(steps).ok_or(Limit)?;
+        if steps > self.document.work {
+            self.document.work = 0;
+            return Err(Limit);
         }
+        self.document.work -= steps;
         Ok(())
     }
 
     pub(super) fn take(&mut self, n: usize) -> Result<()> {
-        if n > 500_000 - self.used {
+        self.shape.uses = self.shape.uses.checked_sub(n).ok_or(Limit)?;
+        if n > self.document.uses {
+            self.document.uses = 0;
             return Err(Limit);
         }
-        self.used += n;
+        self.document.uses -= n;
         Ok(())
     }
+
+    fn triangles(&self) -> usize {
+        self.shape.triangles.min(self.document.triangles)
+    }
+}
+
+// each evaluation touches a tensor product of active basis functions
+fn active_controls(spline: &SurfaceSpline) -> u64 {
+    ((spline.u_degree() + 1) * (spline.v_degree() + 1)) as u64
 }
 
 // a TopLoc_Location is a product of signed powers of elementary datums.
@@ -545,8 +582,7 @@ impl Tables {
                 }
                 let tolerance = Tolerance::STANDARD;
                 let budget = Budget {
-                    triangles: Some(500_000 - room.triangles),
-
+                    triangles: Some(room.triangles()),
                     ..Budget::default()
                 };
                 let solid = budget
@@ -555,10 +591,12 @@ impl Tables {
                         Ok(body.trimmed.to_solid(tolerance)?)
                     })
                     .map_err(|_| Limit)??;
-                room.triangles += solid.triangle_count();
-                if room.triangles > 500_000 {
+                let count = solid.triangle_count();
+                if count > room.triangles() {
                     return Err(Limit);
                 }
+                room.shape.triangles -= count;
+                room.document.triangles -= count;
                 out.push(solid);
             }
             // datums and open geometry supply no solids
@@ -574,54 +612,31 @@ fn check_gaps(body: &TrimmedBody, tolerance: Tolerance, room: &mut Room) -> Resu
     let mut samples = Table::<EdgeNumber, _>::new();
     for edge in &body.edges {
         check_budget().map_err(|_| Limit)?;
-        let points = edge.places(&body.corners, tolerance)?;
-        room.take(points.len())?;
-        samples.push(points);
+        let count = edge.places(&body.corners, tolerance)?.len();
+        room.take(count)?;
+        samples.push(count);
     }
     for face in &body.faces {
-        let cost = match &face.surface {
-            TrimmedSurface::Plain(_) => 1,
-            TrimmedSurface::Spline { spline, .. } => spline.weights().len(),
-        };
-        for wire in &face.outlines {
-            let mut points = 0;
-            for side in wire {
-                let n = samples[side.edge].len();
-                room.take(n)?;
-                points += n;
-            }
-            // account for wire intersections, hole placement and surface queries
-            room.charge(points, points + face.outlines.len() + cost)?;
+        let mut points = 0;
+        for side in face.outlines.iter().flatten() {
+            let n = samples[side.edge];
+            room.take(n)?;
+            points += n;
+        }
+        // sorting and searching the boundary and its holes scales with n log n
+        let n = points as u64;
+        room.charge(n * (1 + n.max(1).ilog2() as u64))?;
+        if let TrimmedSurface::Spline { spline, .. } = &face.surface {
+            room.charge(active_controls(spline) * n)?;
         }
     }
-    for face in &body.faces {
-        check_budget().map_err(|_| Limit)?;
-        let points = face
-            .outlines
-            .iter()
-            .flatten()
-            .flat_map(|side| &samples[side.edge]);
-        let check = |gap: f64| {
-            check_budget().map_err(|_| Limit)?;
-            if (0.0..=crate::MOST_EDGE_GAP).contains(&gap) {
-                Ok(())
-            } else {
-                Err(Bad)
-            }
-        };
-        match &face.surface {
-            TrimmedSurface::Plain(surface) => {
-                for &point in points {
-                    check(surface.round_gap(point).ok_or(Bad)?.off.abs())?;
-                }
-            }
-            TrimmedSurface::Spline { spline, outward } => {
-                let query = spline.query(*outward);
-                for &point in points {
-                    check(query.distance(point))?;
-                }
-            }
-        }
+    check_budget().map_err(|_| Limit)?;
+    // off carries the preceding parameter along the trim. A fresh search can
+    // land on a neighbouring turn of the same helical surface
+    let gap = body.off(tolerance)?;
+    check_budget().map_err(|_| Limit)?;
+    if !(0.0..=crate::MOST_EDGE_GAP).contains(&gap) {
+        return Err(Bad);
     }
     Ok(())
 }
@@ -632,6 +647,7 @@ pub(super) fn read(
     group: Placement,
     room: &mut Room,
 ) -> Result<(Placement, Vec<Solid>)> {
+    room.shape = Allowance::SHAPE;
     let text = std::str::from_utf8(data)
         .map_err(|_| Bad)?
         .trim_ascii_start();

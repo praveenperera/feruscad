@@ -432,7 +432,7 @@ impl Sheet {
                 hollow,
             },
             Self::Spline(ref s) => {
-                room.take(s.weights().len())?;
+                room.surface(s)?;
                 return Ok(s.moved(place.map()).map_err(|_| Bad)?.simplest(!hollow));
             }
         }))

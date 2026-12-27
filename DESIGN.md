@@ -316,9 +316,10 @@ Inputs (declared sizes with ranges) + Printer
   trims cannot close or a closed surface has only hole boundaries without a safe seam, the writer keeps that solid as flat faces.
   A fixed shape stays fixed in either form
 - `feruscad_files::read_fcstd` reads a bounded snapshot. Each object owns its cache result. An absent shape, an absent entry and
-  a non-solid object have separate states. A bad shape or a shape limit affects only its object. Document errors and document limits stop the read.
+  a non-solid object have separate states. A bad shape or a shape limit affects only its object. Archive and XML errors stop the read.
+  When the conversion budget runs out, completed objects survive and remaining caches report a limit.
   Shared edges and corners use reduced location chains for identity. Only geometry uses the multiplied placement matrices.
-  A plain group carries no placement. A saved root location replaces the local object placement before the enclosing part's placement
+  Only one enclosing frame can move an object. Membership in any number of organizational groups adds no transform. A saved root location replaces the local object placement before the enclosing part's placement
   applies. No feature runs and no verification survives
 
 ## Continuous motion certificates

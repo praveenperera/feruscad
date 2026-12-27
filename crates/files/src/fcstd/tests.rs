@@ -563,20 +563,22 @@ fn bad_and_non_solid_caches_leave_other_objects_in_place() {
         objects[5].cache.transfer(),
         Some((Origin::Imported, Outcome::Unsupported))
     );
-    assert_eq!((objects[6].group, objects[6].parent), (Some(0), Some(1)));
+    assert_eq!(
+        (objects[6].groups.as_slice(), objects[6].parent),
+        (&[0][..], Some(1))
+    );
     let low = v3(15., 6., 7.);
     assert_eq!(objects[6].place.map().origin, low);
     assert_eq!(cached(&doc)[0].bounds().low, low);
 }
 
 #[test]
-fn repeated_wire_samples_and_work_are_bounded_per_object() {
+fn repeated_wire_samples_are_bounded_per_object() {
     let xml = br#"<Document><Objects><Object type="Part::Feature" name="A"/></Objects>
     <ObjectData><Object name="A"><Properties><Property name="Shape"><Part file="A.brp"/></Property>
     </Properties></Object></ObjectData></Document>"#;
     // a single large circle has over a thousand samples per use
-    // the smaller input fits the sample cap but exceeds the work cap
-    for (uses, repeats) in [(500, 200), (4, 1)] {
+    for (uses, repeats) in [(500, 200), (200, 1)] {
         let edges = "+5 0 -5 0 ".repeat(uses);
         let wires = "+4 0 ".repeat(repeats);
         let shape = format!(
@@ -704,7 +706,10 @@ fn assembly_joints_and_fem_members_have_separate_group_and_placement_links() {
         let file = zipped([("Document.xml", xml.as_bytes())]).unwrap();
         let doc = read_fcstd(&file).unwrap();
         let member = &doc.objects[2];
-        assert_eq!((member.parent, member.group), (Some(0), Some(1)));
+        assert_eq!(
+            (member.parent, member.groups.as_slice()),
+            (Some(0), &[1][..])
+        );
         assert_eq!(member.place.map().origin, v3(7., 0., 0.));
     }
 }
@@ -833,5 +838,214 @@ fn thread_arcs_and_their_traces_start_in_the_positive_period() {
                 .unwrap();
             assert!(start >= 0., "{row}");
         }
+    }
+}
+
+#[test]
+fn levels_and_layers_do_not_move_their_members() {
+    let mut zip = ZipArchive::new(Cursor::new(include_bytes!("samples/patch.FCStd"))).unwrap();
+    let mut shape = Vec::new();
+    zip.by_name("Box.brp")
+        .unwrap()
+        .read_to_end(&mut shape)
+        .unwrap();
+    let read = |frame: &str, extension: &str, extra: &str| {
+        let xml = format!(
+            r#"<Document><Objects>
+        <Object name="Level" type="App::GeometryPython"/>
+        <Object name="Layer" type="App::FeaturePython"/>
+        <Object name="Group" type="App::DocumentObjectGroup"/>
+        <Object name="Frame" type="{frame}"/>
+        <Object name="Other" type="{extra}"/>
+        <Object name="Wall" type="Part::FeaturePython"/>
+        </Objects><ObjectData>
+        <Object name="Level"><Extensions><Extension type="App::GroupExtensionPython"/></Extensions>
+        <Properties><Property name="Placement"><PropertyPlacement Px="0" Py="0" Pz="3000" Q0="0" Q1="0" Q2="0" Q3="1"/></Property>
+        <Property name="Group"><LinkList><Link value="Wall"/></LinkList></Property></Properties></Object>
+        <Object name="Layer"><Properties><Property name="Group"><LinkList><Link value="Wall"/></LinkList></Property></Properties></Object>
+        <Object name="Group"><Properties><Property name="Group"><LinkList><Link value="Wall"/></LinkList></Property></Properties></Object>
+        <Object name="Frame"><Extensions><Extension type="{extension}"/></Extensions>
+        <Properties><Property name="Group"><LinkList><Link value="Wall"/></LinkList></Property>
+        <Property name="Placement"><PropertyPlacement Px="8" Py="0" Pz="0" Q0="0" Q1="0" Q2="0" Q3="1"/></Property></Properties></Object>
+        <Object name="Other"><Properties><Property name="Group"><LinkList><Link value="Wall"/></LinkList></Property></Properties></Object>
+        <Object name="Wall"><Properties><Property name="Shape"><Part file="Wall.brp"/></Property>
+        <Property name="Placement"><PropertyPlacement Px="0" Py="0" Pz="3000" Q0="0" Q1="0" Q2="0" Q3="1"/></Property></Properties></Object>
+        </ObjectData></Document>"#
+        );
+        read_fcstd(
+            &zipped([
+                ("Document.xml", xml.as_bytes()),
+                ("Wall.brp", shape.as_slice()),
+            ])
+            .unwrap(),
+        )
+    };
+    let group = "App::DocumentObjectGroup";
+    let plain = read("Path::FeaturePython", "App::GroupExtension", group).unwrap();
+    assert_eq!(plain.objects[5].groups, [0, 1, 2, 3, 4]);
+    assert_eq!(cached(&plain)[0].bounds().low, v3(0., 0., 3000.));
+    for (kind, extension) in [
+        ("App::Part", "App::OriginGroupExtension"),
+        ("App::GeometryPython", "App::GeoFeatureGroupExtension"),
+    ] {
+        let doc = read(kind, extension, group).unwrap();
+        let wall = &doc.objects[5];
+        assert_eq!(wall.parent, Some(3));
+        assert_eq!(wall.groups, [0, 1, 2, 4]);
+        assert_eq!(wall.place.map().origin, v3(8., 0., 3000.));
+        assert_eq!(cached(&doc)[0].bounds().low, wall.place.map().origin);
+    }
+    assert!(matches!(
+        read("App::Part", "App::OriginGroupExtension", "App::Part"),
+        Err(FcstdReadError::Document)
+    ));
+}
+
+#[test]
+fn detailed_analytic_and_spline_parts_keep_their_cached_solids() {
+    // synthetic OCP 7.9.3.1 arc flanks, drilled plates, loft and MakePipeShell ridge
+    for (bytes, count, faces, volume) in [
+        (
+            &include_bytes!("samples/gear250.FCStd")[..],
+            1,
+            502,
+            1657797.92231,
+        ),
+        (
+            &include_bytes!("samples/plate24.FCStd")[..],
+            1,
+            582,
+            22219.32789,
+        ),
+        (
+            &include_bytes!("samples/plate20.FCStd")[..],
+            10,
+            406,
+            15430.08882,
+        ),
+        (
+            &include_bytes!("samples/vase120.FCStd")[..],
+            1,
+            3,
+            9620.71000,
+        ),
+        (
+            &include_bytes!("samples/helix10.FCStd")[..],
+            1,
+            6,
+            161.04797,
+        ),
+    ] {
+        let doc = read_fcstd(bytes).unwrap();
+        assert_eq!(doc.objects.len(), count);
+        for object in doc.objects {
+            let FcstdCache::Solids(solids) = object.cache else {
+                panic!("{}: {:?}", object.name, object.cache)
+            };
+            assert_eq!(solids.len(), 1);
+            assert_eq!(solids[0].face_count(), faces);
+            assert!(
+                (solids[0].volume() / volume - 1.).abs() < 0.005,
+                "{}",
+                object.name
+            );
+        }
+    }
+}
+
+#[test]
+fn high_degree_surface_meshing_is_charged_before_projection() {
+    // the same OCP box with one face elevated to degree 25 in both directions
+    let doc = read_fcstd(include_bytes!("samples/patch.FCStd")).unwrap();
+    assert_eq!(doc.objects.len(), 21);
+    assert!((cached(&doc)[0].volume() - 24.).abs() < 1e-8);
+    for patch in &doc.objects[1..] {
+        assert!(matches!(
+            patch.cache,
+            FcstdCache::Fault(FcstdShapeError::Limit)
+        ));
+    }
+}
+
+#[test]
+fn side_openings_share_a_meridian_with_their_circular_ends() {
+    use feruscad_kernel::cylinder;
+    let shaft = cylinder(10., 20., Default::default()).unwrap();
+    let side = |radius| {
+        cylinder(radius, 15., Default::default())
+            .unwrap()
+            .moved(Affine::turn_y(90.).then(Affine::shift(v3(0., 0., 10.))))
+            .unwrap()
+    };
+    let passage = cylinder(7., 30., Default::default())
+        .unwrap()
+        .moved(Affine::shift(v3(0., 0., -5.)))
+        .unwrap();
+    let tee = shaft
+        .union(&side(4.))
+        .unwrap()
+        .cut(&passage)
+        .unwrap()
+        .cut(&side(2.))
+        .unwrap();
+    for (part, curved) in [
+        (shaft.cut(&side(2.)).unwrap(), 2),
+        (shaft.union(&side(2.)).unwrap(), 2),
+        (tee, 4),
+    ] {
+        let solid = Arc::new(part);
+        let history = History::fixed(Arc::clone(&solid), FixedReason::Step("mesh"));
+        let file = document(&solid, &history, Placement::STILL);
+        let report = &file.bodies[0];
+        assert_eq!((report.curved_faces, report.planar_faces), (curved, 3));
+        let doc = read_fcstd(&file.bytes).unwrap();
+        let saved = &cached(&doc)[0];
+        assert_eq!(saved.face_count(), curved + 3);
+        assert!((saved.volume() / solid.volume() - 1.).abs() < 0.005);
+    }
+}
+
+#[test]
+fn a_document_limit_keeps_completed_objects() {
+    let mut zip = ZipArchive::new(Cursor::new(include_bytes!("samples/patch.FCStd"))).unwrap();
+    let mut shape = Vec::new();
+    zip.by_name("Box.brp")
+        .unwrap()
+        .read_to_end(&mut shape)
+        .unwrap();
+    // each truncated table consumes a reservation but stops before conversion
+    let truncated = b"CASCADE Topology V3, (c) Open Cascade
+    Locations 0 Curve2ds 0 Curves 0 Polygon3D 0 PolygonOnTriangulations 0 Surfaces 0
+    Triangulations 0 TShapes 100000";
+    let mut objects = String::new();
+    let mut data = String::new();
+    for i in 0..42 {
+        let file = if i == 0 || i == 41 {
+            "box.brp"
+        } else {
+            "incomplete.brp"
+        };
+        objects.push_str(&format!(r#"<Object name="F{i}" type="Part::Feature"/>"#));
+        data.push_str(&format!(r#"<Object name="F{i}"><Properties><Property name="Shape"><Part file="{file}"/></Property></Properties></Object>"#));
+    }
+    let xml =
+        format!("<Document><Objects>{objects}</Objects><ObjectData>{data}</ObjectData></Document>");
+    let bytes = zipped([
+        ("Document.xml", xml.as_bytes()),
+        ("box.brp", shape.as_slice()),
+        ("incomplete.brp", truncated),
+    ])
+    .unwrap();
+    let doc = read_fcstd(&bytes).unwrap();
+    assert!((cached(&doc)[0].volume() - 24.).abs() < 1e-8);
+    assert!(matches!(
+        doc.objects[1].cache,
+        FcstdCache::Fault(FcstdShapeError::Bad)
+    ));
+    for i in [40, 41] {
+        assert!(matches!(
+            doc.objects[i].cache,
+            FcstdCache::Fault(FcstdShapeError::Limit)
+        ));
     }
 }

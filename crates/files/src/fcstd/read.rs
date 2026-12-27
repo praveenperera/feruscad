@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::time::Duration;
 
-use feruscad_kernel::{Affine, Budget, Placement, Solid, v3};
+use feruscad_kernel::{Affine, Budget, Placement, Solid, check_budget, v3};
 use thiserror::Error;
 use zip::ZipArchive;
 
@@ -41,8 +41,8 @@ pub struct FcstdObject {
     pub kind: String,
     /// Index of the enclosing placed container or body in the same list
     pub parent: Option<usize>,
-    /// Index of the plain document group, independent of the placement chain
-    pub group: Option<usize>,
+    /// Indices of all organizational groups, independent of the placement chain
+    pub groups: Vec<usize>,
     /// Document placement including enclosing parts and bodies
     pub place: Placement,
     /// Cached geometry of this object alone
@@ -126,6 +126,38 @@ impl<'a> Package<'a> {
         })
     }
 
+    fn cache(
+        &mut self,
+        file: String,
+        place: &mut Placement,
+        group: Placement,
+        room: &mut topology::Room,
+    ) -> Result<FcstdCache> {
+        let data = match self.entry(&file, BYTES) {
+            Err(Limit) => return Ok(FcstdCache::Fault(FcstdShapeError::Limit)),
+            Err(error) => return Err(error),
+            Ok(None) => return Ok(FcstdCache::Missing(file)),
+            Ok(Some(data)) => data,
+        };
+        if data.is_empty() {
+            return Ok(FcstdCache::Unrecomputed);
+        }
+        if file.to_ascii_lowercase().ends_with(".bin") {
+            return Ok(FcstdCache::Fault(FcstdShapeError::Unsupported));
+        }
+        Ok(match topology::read(&data, *place, group, room) {
+            Ok((local, solids)) => {
+                *place = local;
+                if solids.is_empty() {
+                    FcstdCache::NotSolid
+                } else {
+                    FcstdCache::Solids(solids)
+                }
+            }
+            Err(error) => FcstdCache::Fault(error),
+        })
+    }
+
     fn entry(&mut self, name: &str, max: usize) -> Result<Option<Vec<u8>>> {
         safe(name)?;
         let file = match self.zip.by_name(name) {
@@ -183,7 +215,7 @@ struct Record {
     object: FcstdObject,
     file: Option<String>,
     loaded: bool,
-    placed: bool,
+    frame: bool,
 }
 
 fn required(e: &Element<'_>, key: &str) -> Result<String> {
@@ -232,7 +264,8 @@ fn records(text: &str) -> Result<Vec<Record>> {
             } else {
                 FcstdCache::NotSolid
             };
-            let placed = matches!(
+            // built-in containers also appear in older documents without Extensions
+            let frame = matches!(
                 kind.as_str(),
                 "App::Part"
                     | "PartDesign::Body"
@@ -240,13 +273,13 @@ fn records(text: &str) -> Result<Vec<Record>> {
                     | "Assembly::Assembly"
             );
             objects.push(Record {
-                placed,
+                frame,
                 object: FcstdObject {
                     label: name.clone(),
                     name,
                     kind,
                     parent: None,
-                    group: None,
+                    groups: Vec::new(),
                     place: Placement::STILL,
                     cache,
                 },
@@ -267,6 +300,17 @@ fn records(text: &str) -> Result<Vec<Record>> {
             property = Some(required(&e, "name")?);
         }
         let record = &mut objects[id];
+        if depth == 5 && xml.is_inside(&["Extensions", "Extension"]) {
+            record.frame |= matches!(
+                e.text("type")?.as_deref(),
+                Some(
+                    "App::GeoFeatureGroupExtension"
+                        | "App::OriginGroupExtension"
+                        | "App::GeoFeatureGroupExtensionPython"
+                        | "App::OriginGroupExtensionPython"
+                )
+            );
+        }
         match (property.as_deref(), depth, e.name()) {
             (Some("Label"), 6, "String") => {
                 if let Some(label) = e.text("value")? {
@@ -274,7 +318,6 @@ fn records(text: &str) -> Result<Vec<Record>> {
                 }
             }
             (Some("Placement"), 6, "PropertyPlacement") => {
-                record.placed = true;
                 record.object.place = placement(&e)?;
             }
             (Some("Shape"), 6, "Part") if !record.object.kind.starts_with("Sketcher::") => {
@@ -295,17 +338,16 @@ fn records(text: &str) -> Result<Vec<Record>> {
     if objects.is_empty() {
         return Err(Document);
     }
-    // Placement can follow Group in the property list
+    // extensions and members can appear in either order
     for (id, child) in members {
-        let placed = objects[id].placed;
+        let frame = objects[id].frame;
         let member = &mut objects[child].object;
-        let owner = if placed {
-            &mut member.parent
+        if frame {
+            if member.parent.replace(id).is_some_and(|other| other != id) {
+                return Err(Document);
+            }
         } else {
-            &mut member.group
-        };
-        if owner.replace(id).is_some() {
-            return Err(Document);
+            member.groups.push(id);
         }
     }
     let mut heights = vec![0; objects.len()];
@@ -315,7 +357,7 @@ fn records(text: &str) -> Result<Vec<Record>> {
     Ok(objects)
 }
 
-// both links belong to the containment graph, but only one carries placement
+// only a coordinate frame carries placement through the containment graph
 fn height(records: &[Record], heights: &mut [usize], id: usize, depth: usize) -> Result<usize> {
     if depth > DEPTH {
         return Err(Document);
@@ -323,7 +365,11 @@ fn height(records: &[Record], heights: &mut [usize], id: usize, depth: usize) ->
     if heights[id] == 0 {
         let object = &records[id].object;
         let mut h = 1;
-        for owner in [object.parent, object.group].into_iter().flatten() {
+        for owner in object
+            .parent
+            .into_iter()
+            .chain(object.groups.iter().copied())
+        {
             h = h.max(1 + height(records, heights, owner, depth + 1)?);
         }
         heights[id] = h;
@@ -340,20 +386,10 @@ fn height(records: &[Record], heights: &mut [usize], id: usize, depth: usize) ->
 /// its own, including intermediate features. A body and its tip may describe the same
 /// material. No editable steps, materials or verification results transfer
 pub fn read_fcstd(bytes: &[u8]) -> Result<FcstdRead> {
-    Budget {
-        time: Some(Duration::from_secs(30)),
-        ..Budget::default()
-    }
-    .run(|| snapshot(bytes))
-    .map_err(|_| Limit)?
-}
-
-fn snapshot(bytes: &[u8]) -> Result<FcstdRead> {
     let mut zip = Package::open(bytes)?;
     let xml = zip.entry("Document.xml", XML)?.ok_or(Document)?;
-    let records = records(std::str::from_utf8(&xml).map_err(|_| Document)?)?;
-    let mut objects = Vec::with_capacity(records.len());
-    let mut total = topology::Room::default();
+    let mut records = records(std::str::from_utf8(&xml).map_err(|_| Document)?)?;
+    let mut parents = Vec::with_capacity(records.len());
     for record in &records {
         let mut parent = record.object.parent;
         let mut group = Placement::STILL;
@@ -361,41 +397,39 @@ fn snapshot(bytes: &[u8]) -> Result<FcstdRead> {
             group = group.then(records[i].object.place);
             parent = records[i].object.parent;
         }
-        objects.push(group);
+        parents.push(group);
     }
-    let objects = records
-        .into_iter()
-        .zip(objects)
-        .map(|(record, group)| {
-            let mut object = record.object;
-            if let Some(file) = record.file {
-                object.cache = match zip.entry(&file, BYTES)? {
-                    None => FcstdCache::Missing(file),
-                    Some(data) if data.is_empty() => FcstdCache::Unrecomputed,
-                    Some(_) if file.to_ascii_lowercase().ends_with(".bin") => {
-                        FcstdCache::Fault(FcstdShapeError::Unsupported)
-                    }
-                    Some(data) => {
-                        let mut room = topology::Room::default();
-                        let result = topology::read(&data, object.place, group, &mut room);
-                        total.include(room)?;
-                        match result {
-                            Ok((place, solids)) => {
-                                object.place = place;
-                                if solids.is_empty() {
-                                    FcstdCache::NotSolid
-                                } else {
-                                    FcstdCache::Solids(solids)
-                                }
-                            }
-                            Err(error) => FcstdCache::Fault(error),
-                        }
-                    }
-                };
+    let mut room = topology::Room::new();
+    // keep the snapshot outside the timed run. An expired budget cancels
+    // further conversions without erasing objects that already completed
+    let budget = Budget {
+        time: Some(Duration::from_secs(30)),
+        ..Budget::default()
+    };
+    let result = budget.run(|| -> Result<()> {
+        for (record, &group) in records.iter_mut().zip(&parents) {
+            if check_budget().is_err() || room.exhausted() {
+                break;
             }
-            object.place = Placement::new(object.place.then(group).map()).map_err(|_| Document)?;
-            Ok(object)
-        })
-        .collect::<Result<_>>()?;
+            if let Some(file) = record.file.take() {
+                record.object.cache =
+                    zip.cache(file, &mut record.object.place, group, &mut room)?;
+            }
+        }
+        Ok(())
+    });
+    if let Ok(done) = result {
+        done?;
+    }
+    let mut objects = Vec::with_capacity(records.len());
+    for (record, group) in records.into_iter().zip(parents) {
+        let mut object = record.object;
+        // unconsumed references never entered the decoder
+        if record.file.is_some() {
+            object.cache = FcstdCache::Fault(FcstdShapeError::Limit);
+        }
+        object.place = Placement::new(object.place.then(group).map()).map_err(|_| Document)?;
+        objects.push(object);
+    }
     Ok(FcstdRead { objects })
 }
