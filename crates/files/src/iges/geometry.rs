@@ -11,6 +11,11 @@ use super::{
 };
 use crate::step::flat::axes;
 
+pub(super) fn is_circle(x: V3, y: V3) -> bool {
+    let (a, b) = (x.len(), y.len());
+    (a - b).abs() <= a.max(b) * 1e-11
+}
+
 impl File {
     pub(super) fn matrix(&mut self, origin: V3, x: V3, y: V3, z: V3) -> De {
         let mut e = Entity::new(124, 0);
@@ -55,7 +60,10 @@ impl File {
             EdgeCurve::Parabola { tip, x, y } => (tip, x, y, 3),
         };
         let (rx, ry) = (x.len(), y.len());
-        let circle = form == 1 && (rx - ry).abs() <= rx * 1e-11;
+        let circle = form == 1 && is_circle(x, y);
+        if !circle && a == b {
+            return Err(IgesWriteError::Boundary);
+        }
         let mut e = if circle {
             Entity::new(100, 0)
         } else {

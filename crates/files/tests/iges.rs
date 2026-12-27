@@ -2,9 +2,9 @@
 
 use feruscad_files::{IgesAssembly, IgesFile, IgesWriteError, PartName, write_iges};
 use feruscad_kernel::{
-    Affine, BoxPosition, LoftCourse, LoftOptions, Loop, ORIGIN, Painted, Placement, Profile,
-    RectanglePosition, RingOptions, RoundOptions, Section, Solid, Tolerance, V3, block, cone,
-    cylinder, extrude, loft_shaped, sphere, torus, v3,
+    Affine, BoxPosition, Direction, LoftCourse, LoftOptions, Loop, ORIGIN, Painted, Placement,
+    Profile, RectanglePosition, RingOptions, RoundOptions, Section, Solid, Tolerance, V3, block,
+    cone, cylinder, extrude, loft_shaped, sphere, torus, v3,
 };
 
 fn brick(x: f64, y: f64, z: f64, at: V3) -> Solid {
@@ -101,6 +101,8 @@ fn validate(file: &IgesFile) {
     assert_eq!(d.len() % 2, 0);
     let mut next = 0;
     let mut lists = std::collections::HashMap::new();
+    let mut endpoints = std::collections::HashMap::new();
+    let mut conics = std::collections::HashMap::new();
     for (i, pair) in d.as_chunks::<2>().0.iter().enumerate() {
         let kind = number(&pair[0][..8]);
         assert_eq!(number(&pair[1][..8]), kind);
@@ -124,7 +126,15 @@ fn validate(file: &IgesFile) {
             assert_eq!(target(rgb), 314);
         }
         match kind {
-            100 | 104 => assert_eq!(target(&pair[0][48..56]), 124),
+            100 | 104 => {
+                assert_eq!(target(&pair[0][48..56]), 124);
+                if kind == 104 {
+                    let point = |i: usize| {
+                        [i, i + 1].map(|j| data[j].replace('D', "E").parse::<f64>().unwrap())
+                    };
+                    assert_ne!(point(8), point(10));
+                }
+            }
             186 => {
                 assert_eq!(target(data[1]), 514);
                 for j in 0..number(data[3]) {
@@ -146,6 +156,7 @@ fn validate(file: &IgesFile) {
             }
             508 => {
                 let mut at = 2;
+                let mut walk = Vec::new();
                 for _ in 0..number(data[1]) {
                     let list = number(data[at + 1]);
                     let index = number(data[at + 2]);
@@ -158,7 +169,18 @@ fn validate(file: &IgesFile) {
                         }
                     );
                     assert!((1..=lists[&list]).contains(&index));
+                    if let Some(uses) = conics.get_mut(&(list, index)) {
+                        *uses += 1;
+                    }
                     assert!(matches!(data[at + 3], "0" | "1"));
+                    let mut ends = match data[at] {
+                        "0" => endpoints[&(list, index)],
+                        _ => [(list, index); 2],
+                    };
+                    if data[at + 3] == "0" {
+                        ends.reverse();
+                    }
+                    walk.push(ends);
                     let curves = number(data[at + 4]);
                     at += 5;
                     for _ in 0..curves {
@@ -167,6 +189,10 @@ fn validate(file: &IgesFile) {
                     }
                 }
                 assert_eq!(at, data.len());
+                assert!(!walk.is_empty());
+                for (i, ends) in walk.iter().enumerate() {
+                    assert_eq!(ends[1], walk[(i + 1) % walk.len()][0]);
+                }
             }
             502 => {
                 lists.insert(2 * i + 1, number(data[1]));
@@ -175,10 +201,18 @@ fn validate(file: &IgesFile) {
             504 => {
                 lists.insert(2 * i + 1, number(data[1]));
                 assert_eq!(data.len(), 2 + 5 * number(data[1]));
-                for edge in data[2..].as_chunks::<5>().0 {
+                for (j, edge) in data[2..].as_chunks::<5>().0.iter().enumerate() {
                     assert!(matches!(target(edge[0]), 100 | 104 | 110 | 126));
+                    if target(edge[0]) == 104 {
+                        assert_ne!(edge[1..3], edge[3..5]);
+                        conics.insert((2 * i + 1, j + 1), 0);
+                    }
                     assert_eq!(target(edge[1]), 502);
                     assert_eq!(target(edge[3]), 502);
+                    endpoints.insert(
+                        (2 * i + 1, j + 1),
+                        [1, 3].map(|k| (number(edge[k]), number(edge[k + 1]))),
+                    );
                 }
             }
             406 => assert_eq!(number(&pair[1][32..40]), 15),
@@ -187,6 +221,8 @@ fn validate(file: &IgesFile) {
         next = end;
     }
     assert_eq!(next, p.len());
+    assert_eq!(conics.len(), count(file, 104));
+    assert!(conics.values().all(|&uses| uses == 2));
     assert_eq!(count(file, 186), file.report.solids);
     assert_eq!(count(file, 510), file.report.faces);
 }
@@ -232,6 +268,10 @@ fn primitives() {
         let file = example(name, &shape.painted());
         assert_eq!(file.report.faces, n);
         assert!(count(&file, kind) > 0);
+        // only the 3D seam on a cone needs a line. Both torus seams are circles
+        if matches!(kind, 194 | 198) {
+            assert_eq!(count(&file, 110), usize::from(kind == 194));
+        }
     }
 }
 
@@ -274,22 +314,7 @@ fn ellipse() {
         .unwrap();
     let slanted = rod(5., 40., ORIGIN).cut(&cutter).unwrap();
     let file = example("ellipse", &slanted.painted());
-    assert_eq!(count(&file, 104), 1);
-    // a full ellipse starts at its positive major axis, on the cylinder seam
-    let arc = file
-        .text()
-        .lines()
-        .filter(|l| l.as_bytes()[72] == b'P')
-        .map(|l| l[..64].trim_end())
-        .collect::<String>();
-    let fields: Vec<_> = arc
-        .split(';')
-        .find(|p| p.starts_with("104,"))
-        .unwrap()
-        .split(',')
-        .collect();
-    assert!(fields[8].parse::<f64>().unwrap() > 5.5);
-    assert!(fields[9].replace('D', "E").parse::<f64>().unwrap().abs() < 1e-9);
+    assert_eq!(count(&file, 104), 2);
 }
 
 #[test]
@@ -441,4 +466,87 @@ fn rational_sweep() {
             .lines()
             .any(|row| row.starts_with("128,") && row.split(',').nth(7) == Some("0"))
     );
+}
+
+fn oblique_shapes() -> [(&'static str, Solid, usize); 7] {
+    let plane = |z: f64, degrees: f64, side: f64| {
+        block(v3(60., 60., 60.), BoxPosition::Center(ORIGIN))
+            .unwrap()
+            .moved(
+                Affine::shift(v3(0., 0., 30. * side))
+                    .then(Affine::turn_x(degrees))
+                    .then(Affine::shift(v3(0., 0., z))),
+            )
+            .unwrap()
+    };
+    let ends = rod(5., 40., v3(0., 0., -20.))
+        .cut(&plane(8., 25., 1.))
+        .unwrap()
+        .intersect(&plane(-8., -20., 1.))
+        .unwrap();
+    let mitre = rod(3., 20., v3(0., 0., -10.))
+        .cut(&plane(6., 22.5, 1.))
+        .unwrap()
+        .cut(&plane(-6., -22.5, -1.))
+        .unwrap();
+    let taper = cone(10., 0., 20., RoundOptions::default()).unwrap();
+    let slice = plane(6., 15., 1.);
+    let bore = cylinder(
+        1.,
+        20.,
+        RoundOptions {
+            at: v3(-10., 0., -20.),
+            axis: Direction::X,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cross = rod(5., 40., v3(0., 0., -30.))
+        .cut(&plane(0., 25., 1.))
+        .unwrap()
+        .cut(&bore)
+        .unwrap();
+    let plate = brick(30., 30., 10., v3(-15., -15., -10.))
+        .moved(Affine::turn_x(15.))
+        .unwrap();
+    let drill = |r: f64| {
+        cone(
+            0.,
+            r,
+            r,
+            RoundOptions {
+                at: v3(0., 0., -r / 2.),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let through = plate
+        .cut(&rod(2., 60., v3(0., 0., -30.)))
+        .unwrap()
+        .cut(&drill(10.))
+        .unwrap();
+    [
+        ("slant_both", ends, 4),
+        ("mid_coplanar", mitre, 4),
+        ("cone_oblique_base", taper.cut(&slice).unwrap(), 2),
+        ("slant_sidehole", cross, 2),
+        // the drill also crosses the sloping underside
+        ("countersink_slope", through, 4),
+        ("cone_oblique_tip", taper.intersect(&slice).unwrap(), 2),
+        ("drill_tip_slope", plate.cut(&drill(8.)).unwrap(), 2),
+    ]
+}
+
+#[test]
+fn oblique_rims_share_two_arcs_in_any_position() {
+    let tilt = Affine::turn_x(33.)
+        .then(Affine::turn_z(21.))
+        .then(Affine::shift(v3(3., 5., 7.)));
+    for (name, solid, arcs) in oblique_shapes() {
+        for shape in [solid.clone(), solid.moved(tilt).unwrap()] {
+            let file = example(name, &shape.painted());
+            assert_eq!(count(&file, 104), arcs, "{name}");
+        }
+    }
 }

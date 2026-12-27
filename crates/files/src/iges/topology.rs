@@ -1,12 +1,13 @@
 //! Shared edge and vertex lists and oriented uses of them
 
 use feruscad_kernel::{
-    Axis, CornerNumber, Direction, EdgeCurve, EdgeUse, FaceNumber, Id, Surface, Table, TrimmedBody,
-    TrimmedEdge, TrimmedSurface, V3, v3,
+    Axis, CornerNumber, Direction, EdgeCurve, EdgeNumber, EdgeUse, FaceNumber, Id, Surface, Table,
+    TrimmedBody, TrimmedEdge, TrimmedSurface, V3, v3,
 };
 
 use super::{
     Body, Frame, IgesReport, IgesWriteError,
+    geometry::is_circle,
     records::{De, Entity, File},
 };
 use crate::step::flat::axes;
@@ -42,10 +43,9 @@ fn rectangle(
     right: Member,
     top: Member,
     left: Member,
-    low: f64,
-    high: f64,
+    limits: Option<[f64; 2]>,
 ) -> Vec<Side> {
-    let corners = [[0.0, low], [360.0, low], [360.0, high], [0.0, high]];
+    let corners = limits.map(|[low, high]| [[0.0, low], [360.0, low], [360.0, high], [0.0, high]]);
     [bottom, right, top, left]
         .into_iter()
         .enumerate()
@@ -56,7 +56,7 @@ fn rectangle(
             };
             Side {
                 member,
-                uv: Some((corners[i], corners[(i + 1) % 4])),
+                uv: corners.map(|c| (c[i], c[(i + 1) % 4])),
             }
         })
         .collect()
@@ -89,19 +89,7 @@ fn band(
     let [lower, upper] = b.faces[face].outlines.as_slice() else {
         return None;
     };
-    // Open CASCADE starts a full 104 at its positive major axis even when
-    // another start point is supplied. Put the seam at that axis
-    let x = [lower, upper]
-        .into_iter()
-        .flatten()
-        .find_map(|u| {
-            let EdgeCurve::Ellipse { x, y, .. } = b.edges[u.edge].curve else {
-                return None;
-            };
-            let major = if x.len() >= y.len() { x } else { y };
-            ((x.len() - y.len()).abs() > 1e-11 * x.len()).then(|| z.cross(major).cross(z).unit())
-        })
-        .unwrap_or_else(|| axes(z).0);
+    let x = axes(z).0;
     let rim = |wire: &[EdgeUse]| {
         let [u] = wire else { return None };
         let e = &b.edges[u.edge];
@@ -124,7 +112,7 @@ fn band(
             (foot + z * h, h)
         } else if level {
             let p = center + x * a.len();
-            (p, p.distance_to(axis.through) - 1.0)
+            (p, (p - axis.through).dot(z))
         } else {
             return None;
         };
@@ -153,7 +141,13 @@ fn band(
     b.corners[low.corner] = low.point;
     b.corners[high.corner] = high.point;
     let seam = edge(b, low.corner, high.corner, EdgeCurve::Line);
-    let mut wire = rectangle(low.member, seam, high.member, seam, low.height, high.height);
+    let mut wire = rectangle(
+        low.member,
+        seam,
+        high.member,
+        seam,
+        radius.map(|_| [low.height, high.height]),
+    );
     // the projection of an oblique ellipse is a sinusoid, not a line
     if !low.level {
         wire[0].uv = None;
@@ -199,7 +193,13 @@ impl Body {
                         y: z * radius,
                     },
                 );
-                rectangle(Member::Pole(a), seam, Member::Pole(c), seam, -90.0, 90.0)
+                rectangle(
+                    Member::Pole(a),
+                    seam,
+                    Member::Pole(c),
+                    seam,
+                    Some([-90.0, 90.0]),
+                )
             }
             TrimmedSurface::Plain(Surface::Torus {
                 axis,
@@ -232,7 +232,7 @@ impl Body {
                         y: z * tube_radius,
                     },
                 );
-                rectangle(ring, tube, ring, tube, 0.0, 360.0)
+                rectangle(ring, tube, ring, tube, None)
             }
             TrimmedSurface::Plain(Surface::Cone { axis, .. })
                 if let [rim] = f.outlines.as_slice()
@@ -247,9 +247,6 @@ impl Body {
                 let EdgeCurve::Ellipse { x: ex, y: ey, .. } = b.edges[u.edge].curve else {
                     return Err(IgesWriteError::Boundary);
                 };
-                if ex.cross(ey).unit().cross(z).len() > 1e-8 {
-                    return Err(IgesWriteError::Boundary);
-                }
                 self.frames.insert(face, Frame { x, z });
                 let rim = Member::Edge(EdgeUse {
                     edge: u.edge,
@@ -257,7 +254,7 @@ impl Body {
                 });
                 let pole = b.corners.push(tip);
                 let up = edge(b, pole, a, EdgeCurve::Line);
-                rectangle(Member::Pole(pole), up, rim, up, -1.0, radial.len() - 1.0)
+                rectangle(Member::Pole(pole), up, rim, up, None)
             }
             _ if f.outlines.is_empty() => return Err(IgesWriteError::Boundary),
             _ => return Ok(Boundary::Outlines),
@@ -269,10 +266,50 @@ impl Body {
 struct Lists {
     vertices: De,
     edges: De,
+    second: Table<EdgeNumber, Option<EdgeNumber>>,
+}
+
+// IGES 104 requires distinct endpoints. Split after choosing seam corners so
+// the two faces share both half-arcs and the same antipodal vertex
+fn split_ellipses(b: &mut TrimmedBody) -> Table<EdgeNumber, Option<EdgeNumber>> {
+    let mut second = Table::filled(b.edges.len(), None);
+    for id in b.edges.ids() {
+        let e = &mut b.edges[id];
+        if e.from == e.to
+            && let EdgeCurve::Ellipse { center, x, y } = e.curve
+            && !is_circle(x, y)
+        {
+            let opposite = b.corners.push(center + (center - b.corners[e.from]));
+            let mut other = e.clone();
+            e.to = opposite;
+            other.from = opposite;
+            second[id] = Some(b.edges.push(other));
+        }
+    }
+    second
+}
+
+impl Lists {
+    fn expand(&self, side: Side) -> impl Iterator<Item = Side> + Clone {
+        let mut pair = [Some(side), None];
+        if let Member::Edge(u) = side.member
+            && let Some(edge) = self.second[u.edge]
+        {
+            pair[1] = Some(Side {
+                member: Member::Edge(EdgeUse { edge, ..u }),
+                uv: None,
+            });
+            if !u.forward {
+                pair.reverse();
+            }
+        }
+        pair.into_iter().flatten()
+    }
 }
 
 impl File {
-    fn lists(&mut self, b: &TrimmedBody) -> Result<Lists, IgesWriteError> {
+    fn lists(&mut self, b: &mut TrimmedBody) -> Result<Lists, IgesWriteError> {
+        let second = split_ellipses(b);
         let mut v = Entity::new(502, 1);
         v.add(b.corners.len());
         for &p in &b.corners {
@@ -292,12 +329,14 @@ impl File {
         Ok(Lists {
             vertices,
             edges: self.put(e),
+            second,
         })
     }
 
-    fn wire(&mut self, lists: &Lists, sides: impl ExactSizeIterator<Item = Side>) -> De {
+    fn wire(&mut self, lists: &Lists, sides: impl Iterator<Item = Side> + Clone) -> De {
         let mut e = Entity::new(508, 1);
-        e.add(sides.len());
+        let sides = sides.flat_map(|s| lists.expand(s));
+        e.add(sides.clone().count());
         for side in sides {
             match side.member {
                 Member::Pole(p) => {
@@ -333,7 +372,7 @@ impl File {
             .ids()
             .map(|f| body.boundary(f))
             .collect::<Result<_, _>>()?;
-        let lists = self.lists(&body.shape)?;
+        let lists = self.lists(&mut body.shape)?;
         let mut msbo = Entity::new(186, 0);
         for (index, faces) in body.shells.iter().enumerate() {
             let mut shell = Entity::new(514, 1);

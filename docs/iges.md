@@ -59,12 +59,16 @@ do not close. A mesh with known planar faces can still be a valid
 polyhedron. The writer cannot recover an original curved surface from
 those planes.
 
-A whole sphere or ring needs a seam. Each side of the seam uses the same
-edge in space and a different line on the surface. A cone tip or sphere
-pole uses a vertex in the loop. For other edges a reader can need to
-project the curve onto the surface. This can affect measurements. In the
-test of a cylinder with a slanted end, Open CASCADE measured a relative
-volume error of 0.000000406.
+Each closed ellipse uses two conic arcs (104). The adjacent faces share
+both arcs and both vertices. This keeps the ends of each arc distinct,
+including where a slanted plane cuts a cone or cylinder. A full circle
+can use one circular arc (100).
+
+The two sides of a seam share an edge in space. A cone tip or sphere
+pole uses a vertex in the loop. For cones and tori the writer omits the
+optional 2D curves. The reader projects the edges onto the surface.
+This avoids differences in how readers measure distance along a cone
+and order the two angles on a torus.
 
 The file uses printable ASCII, 80 columns per line, LF line endings and
 a fixed date. It supports up to 9,999,999 records in each section.
