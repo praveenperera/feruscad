@@ -393,8 +393,16 @@ fn a_change_takes_every_verdict_away_until_somebody_looks_again() {
 
 /// What a rebuild says about one comparison
 fn judged(left: Formula, limit: Limit, right: Formula) -> Status {
+    judged_with(Vec::new(), left, limit, right)
+}
+
+/// The same with more parameters
+fn judged_with(more: Vec<(Key, Formula)>, left: Formula, limit: Limit, right: Formula) -> Status {
     let name = key("limit");
+    let mut all = parameters().formulas().to_vec();
+    all.extend(more);
     let own = ModelParts {
+        parameters: Parameters::new(all).unwrap(),
         requirements: vec![PlannedRequirement {
             name: name.clone(),
             purpose: Purpose::Functional,
@@ -452,6 +460,48 @@ fn a_limit_allows_for_rounding_in_the_size_of_its_own_unit() {
     };
     assert_eq!(by, Checker::Rebuild);
     assert!(reason.contains("0g") && reason.contains("0.5g"), "{reason}");
+}
+
+#[test]
+fn terms_that_cancel_out_leave_zero_whatever_they_measure() {
+    use Limit::{AtLeast, AtMost};
+    let unit = |unit: &str| Formula::fixed(Quantity::of(1.0, Unit::find(unit).unwrap()));
+    let number = || Formula::number(1.0);
+    // a plain number, and products and shares of units that have no name
+    let kinds = [
+        ("number", number()),
+        ("g mm", unit("g") * unit("mm")),
+        ("t m", unit("t") * unit("m")),
+        ("g/mm", unit("g") / unit("mm")),
+        ("deg/s", unit("deg") / unit("s")),
+        ("1/m2", number() / unit("m2")),
+        ("g", unit("g")),
+    ];
+    for (name, one) in kinds {
+        let own = |amount: f64| one.clone() * amount;
+        // -2.8e-17 of it
+        let rest = || own(0.3) - own(0.1) - own(0.2);
+        let holds = |a: Formula, limit, b: Formula| judged(a, limit, b) == Status::Measured;
+        assert!(holds(rest(), AtLeast, own(0.0)), "{name}");
+        assert!(holds(own(0.0), AtMost, rest()), "{name}");
+        assert!(holds(own(0.5), AtLeast, own(0.5)), "{name}");
+        // nothing that somebody could mean passes as rounding, also beside the same terms
+        assert!(!holds(own(0.0), AtLeast, own(0.5)), "{name}");
+        assert!(!holds(own(0.0), AtLeast, own(1e-6)), "{name}");
+        assert!(!holds(rest(), AtLeast, own(1e-9)), "{name}");
+        assert!(!holds(rest() - own(1e-9), AtLeast, own(0.0)), "{name}");
+        // the terms can stand in a parameter, where only their rest is to be seen
+        let judge = |right: Formula| {
+            let more = vec![(key("rest"), rest())];
+            judged_with(more, of("rest"), AtLeast, right)
+        };
+        assert_eq!(judge(own(0.0)), Status::Measured, "{name}");
+        assert_ne!(judge(own(1e-9)), Status::Measured, "{name}");
+    }
+    // a division by nothing but rounding gives a huge number that no slack may excuse
+    let nothing = || Formula::number(0.3) - Formula::number(0.1) - Formula::number(0.2);
+    let huge = judged(number() / nothing(), AtLeast, number());
+    assert_ne!(huge, Status::Measured);
 }
 
 #[test]

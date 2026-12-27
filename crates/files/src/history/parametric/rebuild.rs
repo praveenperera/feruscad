@@ -9,11 +9,11 @@ use feruscad_kernel::{
     FaceName, FaceNameError, FaceNameErrorKind, MateError, MateFailure, MateGeometry, MatePair,
     MateRule, Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
 };
-use feruscad_units::{Dimension, Quantity, Unit};
+use feruscad_units::Dimension;
 use thiserror::Error;
 
 use super::feature::{Depth, EdgeName, FirstWork, Support, Work};
-use super::formula::Parameters;
+use super::formula::{Parameters, Worked};
 use super::intent::{Check, Checker, Limit, Status};
 use super::sketch::SolvedPlan;
 use super::{
@@ -31,8 +31,8 @@ const LEANS: f64 = 1e-3;
 /// How much a length in mm or an angle in degrees may miss its limit, which is only rounding
 const MEASURED: f64 = 1e-6;
 
-/// The share of itself that any other quantity may miss its limit by, which is only rounding
-const ROUNDED: f64 = 1e-9;
+/// The share of its largest term that any formula may miss its limit by, which is only rounding
+const ROUNDED: f64 = 1e-12;
 
 /// Why a model cannot be built with its sizes of now. Nothing of it is there then
 #[derive(Clone, Debug, PartialEq, Error)]
@@ -688,11 +688,13 @@ impl Rebuilt {
 
     fn compared(&self, left: &Formula, limit: Limit, right: &Formula) -> Result<(), String> {
         let value = |own: &Formula| {
-            let value = self.model.parameters().value_of(own);
+            let value = self.model.parameters().worked(own);
             value.map_err(|e| e.to_string())
         };
         let (own, most) = (value(left)?, value(right)?);
-        if is_allowed(own.value, limit, most.value, slack_of(own, most)) {
+        let slack = slack_of(own, most);
+        let (own, most) = (own.value, most.value);
+        if is_allowed(own.value, limit, most.value, slack) {
             Ok(())
         } else {
             Err(format!("{left} is {own}, and the limit is {most}"))
@@ -740,19 +742,17 @@ impl Rebuilt {
     }
 }
 
-/// How far apart two quantities of one kind can be when only rounding makes them differ
+/// How far apart two values of one kind can be when only rounding makes them differ
 ///
-/// Quantities are stored in units of very different size, such as tonnes for a mass. So all but
-/// lengths and angles are compared by the share that they differ. Where terms cancel out, nothing is
-/// left to take a share of, and a billionth of the smallest unit counts as zero
-fn slack_of(own: Quantity, most: Quantity) -> f64 {
-    let dimension = own.dimension;
-    if dimension == Dimension::LENGTH || dimension == Dimension::ANGLE {
-        return MEASURED;
-    }
-    let units = Unit::of(dimension).map(|unit| unit.store(ROUNDED));
-    let zero = units.reduce(f64::min).unwrap_or_default();
-    zero.max(ROUNDED * own.value.abs().max(most.value.abs()))
+/// Quantities are stored in units of very different size, such as tonnes for a mass, so no fixed
+/// amount fits all of them. It is a share of the largest term behind both, which also holds where
+/// terms cancel out and for products that have no unit of their own
+fn slack_of(own: Worked, most: Worked) -> f64 {
+    let measured = match own.value.dimension {
+        Dimension::LENGTH | Dimension::ANGLE => MEASURED,
+        _ => 0.0,
+    };
+    measured.max(ROUNDED * own.largest.max(most.largest))
 }
 
 fn is_allowed(own: f64, limit: Limit, most: f64, slack: f64) -> bool {

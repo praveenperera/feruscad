@@ -1,6 +1,7 @@
 //! What the written history of a solid says about who made its faces, and about files
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use feruscad::{
     Color, FileUnit, MeshFile, Point3, Repair, Sampling, Solid, ThinParts, WrittenHistory, mm,
@@ -51,6 +52,48 @@ fn a_face_names_every_step_that_has_a_part_of_it() {
         .map(|i| Solid::cylinder(mm(6.0), mm(2.0), at(0.0, 0.0, 2.0 * f64::from(i))).unwrap())
         .collect();
     assert_eq!(owners(&Solid::join_all(&disks).unwrap()), [50, 1, 1]);
+}
+
+/// A block from x = 0 to 10 whose four long faces are strips, `count` on each
+fn striped(width: f64, height: f64, count: u32) -> Solid {
+    let step = |i: u32| f64::from(i) / f64::from(count);
+    let sides: [&dyn Fn(f64) -> [f64; 2]; 4] = [
+        &|t| [width * t, 0.0],
+        &|t| [width, height * t],
+        &|t| [width * (1.0 - t), height],
+        &|t| [0.0, height * (1.0 - t)],
+    ];
+    let ring: Vec<[f64; 2]> = sides
+        .iter()
+        .flat_map(|side| (0..count).map(move |i| side(step(i))))
+        .collect();
+    let mut out = String::from("o block\n");
+    for x in [0.0, 10.0] {
+        for [y, z] in &ring {
+            writeln!(out, "v {x} {y} {z}").unwrap();
+        }
+        writeln!(out, "v {x} {} {}", width / 2.0, height / 2.0).unwrap();
+    }
+    let n = ring.len();
+    let (near, far) = (n + 1, 2 * n + 2);
+    for i in 0..n {
+        let (a, b) = (i + 1, (i + 1) % n + 1);
+        let (c, d) = (a + near, b + near);
+        writeln!(out, "f {near} {b} {a}\nf {far} {c} {d}").unwrap();
+        writeln!(out, "f {a} {b} {d}\nf {a} {d} {c}").unwrap();
+    }
+    let file = MeshFile::obj(out.as_bytes(), FileUnit::Millimeter).unwrap();
+    file.solid().unwrap()
+}
+
+#[test]
+fn a_face_keeps_its_step_in_any_number_of_strips() {
+    for [width, height] in [[0.15, 4.0], [0.15, 0.15]] {
+        for count in [1, 1000] {
+            let block = striped(width, height, count);
+            assert_eq!(owners(&block), [1; 6], "{width} x {height} in {count}");
+        }
+    }
 }
 
 #[test]

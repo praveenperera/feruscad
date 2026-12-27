@@ -6,7 +6,7 @@ use feruscad_kernel::{Face, Solid, V3};
 /// facets in another size, and both follow it within 0.01 mm
 pub(super) const OFF: f64 = 0.02;
 
-/// Faces that share a strip this narrow only touch, in mm
+/// Faces that share no more than a strip this narrow only touch, in mm
 const THIN: f64 = 1e-4;
 
 /// A triangle of a face with the box around it
@@ -48,9 +48,9 @@ impl Facet {
         is_near([self.low, self.high], [other.low, other.high])
     }
 
-    /// Whether both lie on each other over more than a line. The smaller one is cut to the outline
-    /// of the larger one, whose direction is the surer one
-    fn covers(&self, other: &Self) -> bool {
+    /// The outline of what both cover, and its area. The smaller one is cut to the outline of the
+    /// larger one, whose direction is the surer one. None where they are not on one surface
+    fn common(&self, other: &Self) -> Option<(Vec<V3>, f64)> {
         let (wide, small) = if self.normal().len() < other.normal().len() {
             (other, self)
         } else {
@@ -62,20 +62,35 @@ impl Facet {
             let (from, to) = (wide.corners[i], wide.corners[(i + 1) % 3]);
             left = cut(&left, from, up.cross(to - from));
         }
-        let Some((&first, rest)) = left.split_first() else {
-            return false;
-        };
+        let (&first, rest) = left.split_first()?;
         let ways = rest.windows(2);
         let twice: f64 = ways
             .map(|own| (own[0] - first).cross(own[1] - first).dot(up))
             .sum();
-        let ends = left.iter().zip(left.iter().cycle().skip(1));
-        let around: f64 = ends.map(|(a, b)| a.distance_to(*b)).sum();
-        // a strip has half its outline as length, so this compares its width
-        twice.abs() > THIN * around
-            && left
-                .iter()
-                .all(|&p| (p - wide.corners[0]).dot(up).abs() <= OFF)
+        let is_on = |&p: &V3| (p - wide.corners[0]).dot(up).abs() <= OFF;
+        left.iter().all(is_on).then_some((left, twice.abs() / 2.0))
+    }
+}
+
+/// What two faces have in common so far
+#[derive(Default)]
+struct Common {
+    area: f64,
+    /// The box around it
+    room: Option<[V3; 2]>,
+}
+
+impl Common {
+    /// Whether it is wider than a line after one more piece. Pieces of any shape add up to the same,
+    /// so it does not matter into how many facets a face is divided
+    fn is_wide_with(&mut self, (outline, area): (Vec<V3>, f64)) -> bool {
+        self.area += area;
+        for p in outline {
+            let [low, high] = self.room.unwrap_or([p, p]);
+            self.room = Some([low.low(p), high.high(p)]);
+        }
+        let long = self.room.map_or(0.0, |[low, high]| low.distance_to(high));
+        self.area > THIN * long
     }
 }
 
@@ -106,8 +121,8 @@ fn cut(outline: &[V3], from: V3, inward: V3) -> Vec<V3> {
     out
 }
 
-/// Whether some facet of one face lies on one of the other. Every pair that could is looked at, so
-/// a small part of a large face counts too
+/// Whether two faces have more in common than a line. Every pair of facets that could meet is looked
+/// at, so a small part of a large face counts too
 ///
 /// Goes along the longest side of the face and only compares what is at the same place there, as an
 /// imported face can have a million facets
@@ -137,13 +152,80 @@ pub(super) fn is_shared(one: &[Facet], other: &[Facet]) -> bool {
         .collect();
     all.sort_by(|(_, a), (_, b)| along(a.low).total_cmp(&along(b.low)));
     let mut open: [Vec<&Facet>; 2] = [Vec::new(), Vec::new()];
+    let mut common = Common::default();
     for (side, own) in all {
         let facing = &mut open[1 - side];
         facing.retain(|own_open| along(own_open.high) + OFF >= along(own.low));
-        if facing.iter().any(|b| own.is_near(b) && own.covers(b)) {
+        let mut pieces = facing.iter().filter(|b| own.is_near(b));
+        if pieces.any(|b| {
+            own.common(b)
+                .is_some_and(|piece| common.is_wide_with(piece))
+        }) {
             return true;
         }
         open[side].push(own);
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use feruscad_kernel::v3;
+
+    use super::*;
+
+    /// A flat rectangle in so many strips along x, each as two triangles
+    fn strips(low: [f64; 2], high: [f64; 2], count: usize) -> Vec<Facet> {
+        let at = |i: usize| low[1] + (high[1] - low[1]) * i as f64 / count as f64;
+        let strip = |i: usize| {
+            let [a, b, c, d] = [
+                v3(low[0], at(i), 2.0),
+                v3(high[0], at(i), 2.0),
+                v3(high[0], at(i + 1), 2.0),
+                v3(low[0], at(i + 1), 2.0),
+            ];
+            [Facet::new([a, b, c]), Facet::new([a, c, d])]
+        };
+        (0..count).flat_map(strip).collect()
+    }
+
+    #[test]
+    fn a_face_is_the_same_in_any_number_of_strips() {
+        for count in [1, 7, 1000] {
+            let own = strips([0.0, 0.0], [10.0, 0.15], count);
+            for other in [1, 7, 1000] {
+                let same = strips([0.0, 0.0], [10.0, 0.15], other);
+                assert!(is_shared(&own, &same), "{count} on {other}");
+                // half of it, and a small corner of a much larger one
+                let half = strips([5.0, 0.0], [15.0, 0.15], other);
+                assert!(is_shared(&own, &half), "{count} on {other}");
+                let large = strips([9.9, 0.1], [900.0, 700.0], other);
+                assert!(is_shared(&own, &large), "{count} on {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn faces_side_by_side_only_touch_in_any_number_of_strips() {
+        for count in [1, 7, 1000] {
+            let own = strips([0.0, 0.0], [10.0, 0.15], count);
+            for other in [1, 7, 1000] {
+                // one kernel step rounds places by less than a millionth of a millimeter
+                for off in [0.0, 1e-6, -1e-6] {
+                    let beside = strips([0.0, 0.15 + off], [10.0, 0.3], other);
+                    assert!(!is_shared(&own, &beside), "{count} beside {other}");
+                    let behind = strips([10.0 + off, 0.0], [20.0, 0.15], other);
+                    assert!(!is_shared(&own, &behind), "{count} behind {other}");
+                }
+            }
+        }
+        // the same place one step higher is another surface
+        let own = strips([0.0, 0.0], [10.0, 0.15], 7);
+        let raise = |p: V3| p + v3(0.0, 0.0, 2.0 * OFF);
+        let above: Vec<Facet> = own
+            .iter()
+            .map(|f| Facet::new(f.corners.map(raise)))
+            .collect();
+        assert!(!is_shared(&own, &above));
+    }
 }

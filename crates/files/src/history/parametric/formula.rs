@@ -32,6 +32,28 @@ enum Term {
     Both(Box<Term>, Sign, Box<Term>),
 }
 
+/// The value of a formula and how exact it can be
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Worked {
+    pub(super) value: Quantity,
+    /// The largest amount that went into it, in the stored unit of the value. Terms that cancel out
+    /// leave a rest of rounding that belongs to their size, and not to that of the value
+    pub(super) largest: f64,
+}
+
+impl Worked {
+    fn new(value: Quantity, largest: f64) -> Self {
+        let own = value.value.abs();
+        // a product of the largest terms can be too large for a number where the value is not
+        let largest = if largest.is_finite() {
+            largest.max(own)
+        } else {
+            own
+        };
+        Self { value, largest }
+    }
+}
+
 /// Why a formula has no value
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum FormulaError {
@@ -149,31 +171,32 @@ impl Term {
         }
     }
 
-    fn value(&self, known: &BTreeMap<Key, Quantity>) -> Result<Quantity, FormulaError> {
+    fn worked(&self, known: &BTreeMap<Key, Worked>) -> Result<Worked, FormulaError> {
         let refused = |why: QuantityError| FormulaError::Math {
             formula: self.to_string(),
             why,
         };
         match self {
-            Self::Value(own) if own.value.is_finite() => Ok(*own),
+            Self::Value(own) if own.value.is_finite() => Ok(Worked::new(*own, 0.0)),
             Self::Value(_) => Err(refused(QuantityError::NotFinite)),
             Self::Parameter(name) => {
                 let found = known.get(name).copied();
                 found.ok_or_else(|| FormulaError::Unknown { name: name.clone() })
             }
             Self::Negative(of) => {
-                let of = of.value(known)?;
-                Ok(Quantity::new(-of.value, of.dimension))
+                let Worked { value: of, largest } = of.worked(known)?;
+                Ok(Worked::new(Quantity::new(-of.value, of.dimension), largest))
             }
             Self::Both(a, sign, b) => {
-                let (a, b) = (a.value(known)?, b.value(known)?);
-                let own = match sign {
-                    Sign::Plus => a.plus(b),
-                    Sign::Minus => a.minus(b),
-                    Sign::Times => a.times(b),
-                    Sign::Over => a.over(b),
+                let (a, b) = (a.worked(known)?, b.worked(known)?);
+                let (own, largest) = match sign {
+                    Sign::Plus => (a.value.plus(b.value), a.largest.max(b.largest)),
+                    Sign::Minus => (a.value.minus(b.value), a.largest.max(b.largest)),
+                    Sign::Times => (a.value.times(b.value), a.largest * b.largest),
+                    // a divisor out of nothing but rounding makes a value that no slack should help
+                    Sign::Over => (a.value.over(b.value), a.largest / b.value.value.abs()),
                 };
-                own.map_err(refused)
+                Ok(Worked::new(own.map_err(refused)?, largest))
             }
         }
     }
@@ -296,7 +319,7 @@ impl Neg for Formula {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parameters {
     formulas: Vec<(Key, Formula)>,
-    values: BTreeMap<Key, Quantity>,
+    values: BTreeMap<Key, Worked>,
 }
 
 impl Parameters {
@@ -337,13 +360,18 @@ impl Parameters {
 
     /// The value of a parameter
     pub fn value(&self, name: &Key) -> Result<Quantity, FormulaError> {
-        let found = self.values.get(name).copied();
+        let found = self.values.get(name).map(|own| own.value);
         found.ok_or_else(|| FormulaError::Unknown { name: name.clone() })
     }
 
     /// The value of a formula of these parameters
     pub fn value_of(&self, formula: &Formula) -> Result<Quantity, FormulaError> {
-        formula.0.value(&self.values)
+        self.worked(formula).map(|own| own.value)
+    }
+
+    /// The same with how exact it can be
+    pub(super) fn worked(&self, formula: &Formula) -> Result<Worked, FormulaError> {
+        formula.0.worked(&self.values)
     }
 
     /// The number of a formula that has to give this kind
@@ -386,7 +414,7 @@ impl Parameters {
 fn solve(
     name: &Key,
     known: &BTreeMap<&Key, &Formula>,
-    values: &mut BTreeMap<Key, Quantity>,
+    values: &mut BTreeMap<Key, Worked>,
     above: &mut Vec<Key>,
 ) -> Result<(), FormulaError> {
     if values.contains_key(name) {
@@ -404,7 +432,7 @@ fn solve(
         solve(&needed, known, values, above)?;
     }
     above.pop();
-    let value = formula.0.value(values)?;
+    let value = formula.0.worked(values)?;
     values.insert(name.clone(), value);
     Ok(())
 }
