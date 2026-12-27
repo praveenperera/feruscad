@@ -1,10 +1,10 @@
 # FerusCAD
 
-> FerusCAD is parametric CAD for 3D printing, made for coding agents and people alike: a Rust geometry engine, the small typed language `.fcad`, and one command, `feruscad`, that builds a model, checks printability and fits, and only then writes 3MF, STL and optional STEP files for a slicer.
+> Define a part in a `.fcad` file. Use `feruscad check` to check printability and fit, then `feruscad export` to write 3MF and STL files. Add `--step part.step` for STEP.
 
-FerusCAD is early software under Apache-2.0. For most parts, read `llms-full.txt` once and look up the rest with `feruscad guide`, `feruscad calls` and `feruscad explain`. Never guess a call.
+Start with [the modeling guide](https://feruscad.com/llms-full.txt). Look up calls with `feruscad guide`, `feruscad calls` and `feruscad explain`.
 
-**Install a release.** Releases appear at https://github.com/praveenperera/feruscad/releases.
+**[Install a release](https://github.com/praveenperera/feruscad/releases)**
 
 ```sh
 curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash   # Linux and macOS
@@ -72,7 +72,7 @@ fn build() -> Result<Design> {
 - Shapes that become one body have to reach into each other, and a cutter has to stick out of the surface, by 1 mm or so
 - `printer.hole(4.3mm)` is the size to model for a hole that is 4.3 mm wide after printing, and `printer.gap(.Sliding)` the room between two parts
 - Model each part where it goes in the finished object, and turn it for the bed with `print:`
-- No check knows whether a part is strong, or whether a hole is where it was wanted. Look at `pictures/overview.png`
+- Check the hole positions in `pictures/overview.png` before printing
 
 ## Docs
 
@@ -83,7 +83,7 @@ fn build() -> Result<Design> {
 - [Installation](https://github.com/praveenperera/feruscad/blob/master/docs/install.md): systems, folders, updating and removing
 - [Command line](https://github.com/praveenperera/feruscad/blob/master/docs/command.md): every command, its JSON and its exit codes
 - [Language](https://github.com/praveenperera/feruscad/blob/master/docs/language.md): the whole of `.fcad`
-- [Limits](https://github.com/praveenperera/feruscad/blob/master/docs/limits.md): what a printer can do, and what no check tells you
+- [Limits](https://github.com/praveenperera/feruscad/blob/master/docs/limits.md): printer settings and check coverage
 
 ## Examples
 
@@ -95,4 +95,4 @@ fn build() -> Result<Design> {
 ## Optional
 
 - [Repository](https://github.com/praveenperera/feruscad): source, issues and releases
-- [Proofs](https://github.com/praveenperera/feruscad/tree/master/proofs): what Kani, Verus, Lean and WarpSpec prove, and what stays open
+- [Proofs](https://github.com/praveenperera/feruscad/tree/master/proofs): verification with Kani, Verus, Lean and WarpSpec

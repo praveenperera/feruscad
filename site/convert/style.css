@@ -17,10 +17,10 @@ button.primary:disabled { background: var(--ground); border-color: var(--line); 
 #drop:has(button:disabled) h2 { color: var(--soft); }
 button:enabled:hover { border-color: var(--mark); }
 .primary {
-  padding: .65rem 1.4rem; color: var(--on-mark); background: var(--mark);
-  border-color: var(--mark); text-decoration: none;
+  padding: .65rem 1.4rem; color: #17191b; background: var(--orange);
+  border-color: transparent; text-decoration: none;
 }
-a.primary:hover, button.primary:enabled:hover { color: var(--on-mark); filter: brightness(1.1); }
+a.primary:hover, button.primary:enabled:hover { color: #17191b; background: #ff824d; border-color: transparent; }
 button.link { font-size: .98rem; border: 0; padding: .4rem 0; background: none; }
 button.link:hover { color: var(--mark); }
 #drop, #view {
@@ -29,7 +29,7 @@ button.link:hover { color: var(--mark); }
 }
 #drop {
   display: grid; grid-template-columns: 1.1fr 1fr; align-items: center;
-  border: 1.5px dashed var(--line); padding: 2rem 8%; gap: 1rem;
+  border: 1.5px dashed var(--bar); padding: 2rem 8%; gap: 1rem;
 }
 #drop.over { border-color: var(--mark); }
 #drop h2 { font-size: clamp(1.65rem, 3vw, 2.25rem); font-stretch: 110%; }
@@ -46,11 +46,12 @@ button.link:hover { color: var(--mark); }
 #terminal h3 { margin-bottom: .6rem; }
 #command { white-space: pre; overflow-x: auto; }
 #copy { border: 0; border-left: 1px solid var(--line); border-radius: 0 5px 5px 0; }
-#copy:hover { background: var(--mark); }
+#copy:hover { background: var(--mark); color: var(--on-mark); }
 #scale, #summary { font-size: .98rem; color: var(--soft); }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-table { min-width: 0; font-size: clamp(.78rem, 1.4vw, .94rem); margin: 1rem 0; }
-td, th { padding: .45rem .18rem; }
+legend { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+table { width: 100%; border-collapse: collapse; text-align: right; font-size: clamp(.78rem, 1.4vw, .94rem); margin: 1rem 0; }
+td, th { border-bottom: 1px solid var(--line); padding: .45rem .18rem; }
 tr > :first-child { text-align: left; }
 #items, #transfers { max-height: 19rem; overflow-y: auto; }
 #items label, #repairs { display: flex; gap: .5rem; align-items: baseline; padding: .3rem 0; cursor: pointer; }
@@ -75,7 +76,7 @@ select { display: block; width: 100%; margin-top: .25rem; padding: .5rem; }
   #work, .pairs, #drop { grid-template-columns: minmax(0, 1fr); }
   #drop { text-align: center; padding-inline: 5%; }
   #drop .primary { display: block; width: min(100%, 16rem); margin: 1rem auto .3rem; }
-  .plate { grid-row: 1; max-height: 11rem; }
+  .plate { grid-row: 1; max-height: 9rem; }
   .panel { padding: .9rem; }
   .local { font-size: .85rem; }
   .pairs { gap: 1.4rem; }

@@ -6,6 +6,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 | --- | --- |
 | `index.html`, `style.css`, `app.js`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `llms-full.txt` | `build.sh` |
+| `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
 | `convert/feruscad_wasm.wasm` | `build-convert.sh` (generated locally, excluded from Git) |
 | `fonts/` | Archivo and IBM Plex Mono, under the SIL Open Font License in `fonts/LICENSE.txt` |
 
@@ -25,43 +26,39 @@ then run `node crates/wasm/tests/parity.mjs` with Node 22.7 or newer.
 For the browser checks, run `node crates/wasm/tests/browser.mjs` with `playwright-core` and Chromium installed.
 Set `CHROMIUM` to the browser executable if it is outside the Playwright cache.
 
-## Look at it
+## Preview the site
 
-```sh
-python3 -m http.server -d site
-```
+Run `npx http-server site -c-1` from the repository root. Open the network URL printed by the server.
+The model tabs fetch their source and check results over HTTP.
 
-Then open <http://localhost:8000>. Opening `index.html` as a file shows the page and the viewers, but a browser loads no source and no check
-answers that way.
+Use **View in 3D** to open the gear assembly. Try **Explode**, **Cross-section** and the build plate.
+On a touch screen, tap the viewer to enable rotation. Scroll it out of view to restore page scrolling over the model.
+Switch between models with the arrow keys. For each model, compare **Source** and **Check results** with the files in its demo folder.
+Download the model and run the export command below it from the download folder.
 
 ## Rebuild the demos and the docs
 
 ```sh
-site/build.sh                                               # builds feruscad first, which takes some minutes
-FERUSCAD_BIN=target/release/feruscad site/build.sh     # with a program that is built already
+site/build.sh
+# to use an existing build
+FERUSCAD_BIN=target/release/feruscad site/build.sh
 ```
 
-It stops when a demo is not formatted, or fails or warns in `feruscad check --ends`. The viewers, pictures and `llms-full.txt` come out the same each
-time. `check.txt` differs in its last line, which says how long the check took.
+The script checks formatting, runs `feruscad check --ends` and rejects warnings. It rebuilds the viewers,
+drawings, check results and agent guide. Timings in the check results vary between runs.
+The guide includes the public command options and links back to the repository for related pages.
 
-Rebuild whenever a demo, the documentation, or the CLI options change. For a new demo, make `demos/<slug>/model.fcad`, run the
-script, and add a tab in `index.html` and its text in `app.js`.
+After a geometry change, refresh the corresponding WebP image from the exported mesh.
+The gear annotations in `index.html` use the same camera angle and 25:18 frame as the image.
+For a new example, add a model tab in `index.html` and its description and example parameter to `PARTS` in `app.js`.
 
 ## Deploy
 
-Run `site/build-convert.sh` before deployment. A Git subtree push alone omits the generated module.
-For GitHub Pages, publish the built folder as a Pages artifact instead of a subtree if you need the converter.
+Production uses Cloudflare Workers static assets on `feruscad.com` and `www.feruscad.com`.
+Build the converter from the same revision as the site. Stage the committed HTML, CSS, JavaScript,
+icon, fonts with their license, agent guides and demos together with the generated WASM module.
+Keep the directory layout and leave out build scripts, dotfiles and this README.
 
-```sh
-npx wrangler pages deploy site --project-name feruscad      # Cloudflare Pages
-```
-
-- **Cloudflare Pages:** `npx wrangler login` once. Then add `feruscad.com` under the custom domains of the project
-- **GitHub Pages:** choose GitHub Actions under Pages. For the domain,
-  include a file `site/CNAME` with the line `feruscad.com` in the deployment.
-
-## When something is ready
-
-- When FerusCAD 0.1.0 ships, verify each install command before removing the pre-release notes in `index.html`, `llms.txt`, and
-  `docs/install.md`. Rebuild `llms-full.txt` after updating the installation guide.
-- **The demo video:** replace the `iframe` at `HERO SLOT` in `index.html`. The comment there has the tag
+Run `wrangler deploy` with the existing worker configuration pointing at the staged directory.
+Compare the responses on both domains with the staged files. Try the sample drawing at `/convert/`
+and check that it downloads as SVG.

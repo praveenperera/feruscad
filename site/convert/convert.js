@@ -93,7 +93,7 @@ function restart(reason, replacement) {
           state("recovered", "The browser converter stopped unexpectedly or ran out of memory. " + advice);
         } else {
           state("idle", reason === "cancel" ? "Cancelled. Choose another file."
-            : "Inspect the parts and see what will change before you convert.");
+            : "Choose your parts or layers and preview the result.");
         }
         break;
       case "open":
@@ -243,6 +243,7 @@ function showReport({ report, message, artifact, preview: svg, preview_error }) 
   clearResults();
   byId("plan").hidden = false;
   byId("report").href = localUrl(JSON.stringify(report, null, 2), "application/json");
+  byId("report").download = "report.json";
   const { status, selection, transfers } = report;
   const refused = status === "refused";
   const written = status === "written";

@@ -5,7 +5,9 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; worker-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Convert CAD files locally · FerusCAD</title>
+<title>CAD converter · FerusCAD</title>
+<meta name="description" content="Convert STEP to GLB or STL and switch between DXF and SVG. Preview the result in your browser. Your files stay on your device.">
+<link rel="canonical" href="https://feruscad.com/convert/">
 <link rel="icon" href="../icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="style.css">
@@ -19,7 +21,7 @@
 <main class="wrap">
   <div class="bar heading">
     <h1>Convert CAD files</h1>
-    <button id="cancel" hidden>Cancel</button>
+    <button type="button" id="cancel" hidden>Cancel</button>
   </div>
   <input type="file" id="file" accept=".step,.stp,.dxf,.svg" hidden>
   <p id="status" role="status">Loading the local converter…</p>
@@ -27,10 +29,10 @@
   <section id="start">
     <div id="drop" class="stage">
       <div>
-        <h2>Drop a file here</h2>
+        <h2>Drop a CAD file here</h2>
         <p>STEP, STP, DXF or SVG · Up to 25 MiB</p>
-        <button class="primary" id="choose" disabled>Choose file</button>
-        <button class="link" id="sample" disabled>Try a sample drawing</button>
+        <button type="button" class="primary" id="choose" disabled>Choose file</button>
+        <button type="button" class="link" id="sample" disabled>Try a sample drawing</button>
       </div>
       <svg class="plate" viewBox="0 0 380 280" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
         <g stroke="var(--bar)" stroke-dasharray="7 5" stroke-width="1">
@@ -53,15 +55,16 @@
       </svg>
     </div>
     <div class="pairs">
-      <article><h3>STEP → GLB or STL</h3><p>Keep placed parts in GLB or combine them in one binary STL mesh.</p></article>
-      <article><h3>DXF ↔ SVG</h3><p>Choose layers and units. Make an SVG for cutting or for display.</p></article>
+      <article><h3>STEP → GLB or STL</h3><p>Keep each part in position in a GLB file or combine the parts into one STL mesh.</p></article>
+      <article><h3>DXF ↔ SVG</h3><p>Choose the layers and units. Export an SVG for a laser cutter or a drawing for the screen.</p></article>
     </div>
   </section>
   <div id="work" hidden>
     <section class="panel">
-      <div class="bar"><h2 id="name"></h2><button class="link" id="change">Change file</button></div>
+      <div class="bar"><h2 id="name">Selected file</h2><button type="button" class="link" id="change">Change file</button></div>
       <p id="scale"></p>
       <fieldset id="options" disabled>
+        <legend>Conversion settings</legend>
         <label id="units" hidden>Drawing unit
           <select id="unit"><option value="">From file</option><option>um</option><option>mm</option><option>cm</option><option>m</option><option>in</option><option>ft</option></select>
         </label>
@@ -70,9 +73,9 @@
             <thead><tr><th>Item</th><th>Known</th><th>Incomplete</th><th>Unknown</th></tr></thead>
             <tbody id="counts"></tbody>
           </table>
-          <div class="bar"><h3 id="items-heading">Parts</h3><button class="link" id="whole">Use whole file</button></div>
+          <div class="bar"><h3 id="items-heading">Parts</h3><button type="button" class="link" id="whole">Use whole file</button></div>
           <div id="items"></div>
-          <button class="link" id="available" hidden>Use all available items</button>
+          <button type="button" class="link" id="available" hidden>Use all available items</button>
           <label id="repairs" hidden><input id="repair" type="checkbox"> Accept listed STEP repairs</label>
         </div>
         <div class="settings">
@@ -80,33 +83,33 @@
           <label id="looks" hidden>SVG style<select id="look"><option value="cut">Cut</option><option value="picture">Picture</option></select></label>
         </div>
       </fieldset>
-      <button class="primary" id="convert" disabled>Convert</button>
+      <button type="button" class="primary" id="convert" disabled>Convert</button>
     </section>
     <div class="results">
       <section id="result" class="panel" hidden>
         <div class="bar"><h2>Preview</h2>
           <div id="tools">
-            <button id="out" aria-label="Zoom out">−</button>
-            <button id="in" aria-label="Zoom in">+</button>
-            <button id="fit">Fit</button>
+            <button type="button" id="out" aria-label="Zoom out">−</button>
+            <button type="button" id="in" aria-label="Zoom in">+</button>
+            <button type="button" id="fit">Fit</button>
           </div>
         </div>
         <div class="stage" id="view"></div>
         <p id="hint" class="note"></p>
-        <a id="download" class="primary" download>Download</a>
+        <a id="download" class="primary">Download</a>
       </section>
       <section id="plan" class="panel" hidden>
-        <div class="bar"><h2 id="title">Conversion plan</h2><a download="report.json" id="report">Download report.json</a></div>
+        <div class="bar"><h2 id="title">Conversion plan</h2><a id="report">Download report.json</a></div>
         <p id="summary"></p>
         <div id="transfers"></div>
       </section>
     </div>
   </div>
   <section id="terminal" hidden>
-    <h3>Run on your computer</h3>
-    <div class="cmd"><code id="command"></code><button class="copy" id="copy">Copy</button></div>
+    <h3>Run in a terminal</h3>
+    <div class="cmd"><code id="command"></code><button type="button" class="copy" id="copy">Copy</button></div>
   </section>
-  <p class="privacy">Your file, its name and the preview stay in this browser. No uploads or analytics.</p>
+  <p class="privacy">Your files and previews stay in this browser.</p>
 </main>
 </body>
 </html>

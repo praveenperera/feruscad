@@ -13,6 +13,7 @@ holds body-width:bracket: (should be at least 0.5mm) no wall or stroke is narrow
 holds bed:bracket: 0mm (should be at most 0mm) over the edge. The part is 44 x 65 x 55 mm on plate 1, and the bed 256 x 256 mm, 256 mm high [evidence: bounded]
 holds plates: the parts take 1 plate [evidence: exhaustive]
 note nobody has measured these values of the printer, so they are defaults: bed_mm.width, bed_mm.depth, bed_mm.height, fits_mm.press, fits_mm.snug, fits_mm.sliding, fits_mm.loose, hole_allowance_mm, first_layer.relief_mm, first_layer.height_mm [evidence: none]
+note bracket: The printer hole allowance covers upright holes only. Check the diameter of holes that print at an angle or horizontally. [evidence: none]
 digest f337fb1750f34d0298c950324b2ff749268d53cba8507dbd81d1530e8a645be0
 11 hold
-ok, checked in 1.1 ms, built in 6.4 ms, verified in 5.7 ms
+ok, checked in 6.0 ms, built in 11 ms, verified in 48 ms

@@ -1,11 +1,22 @@
 "use strict";
 
-// what stands above the viewer for each part. The rest comes from demos/<slug>/
 const PARTS = {
-  "wall-bracket": "An L-bracket with a gusset and four countersunk holes for M4 screws. It prints with its back on the bed and needs no supports.",
-  "sensor-enclosure": "A base with four posts for a circuit board and a USB-C opening, and a lid whose two arms click into windows. The check measures the gap between them.",
-  "barrel-hinge": "Two leaves that leave the printer as one piece and turn on hidden cones. Cut it open with Cross-section to see them.",
-  "spur-gears": "An 18-tooth pinion and a 36-tooth wheel on the pins of a frame. Building the model already proves that both turn freely.",
+  "wall-bracket": {
+    about: "Each M4 screw hole stays 10 mm from the side as you change the bracket width.",
+    parameter: "width=60mm",
+  },
+  "sensor-enclosure": {
+    about: "Use Explode to lift the lid and see how the hooks fit into the side windows. The lid has 0.3 mm of clearance.",
+    parameter: "board_x=65mm",
+  },
+  "barrel-hinge": {
+    about: "This hinge prints in one piece. Use Cross-section along X to see the cones that hold the leaves together.",
+    parameter: "reach=40mm",
+  },
+  "spur-gears": {
+    about: "The distance between the pins depends on the tooth count. Use Explode to see the frame underneath.",
+    parameter: "teeth=48",
+  },
 };
 
 /* ---- tabs, with the arrow keys as well */
@@ -40,7 +51,7 @@ for (const button of document.querySelectorAll("[data-open]")) {
   button.addEventListener("click", () => {
     const tab = document.getElementById(button.dataset.open);
     select(tab);
-    tab.focus();
+    tab.focus({ preventScroll: true });
   });
 }
 
@@ -111,6 +122,7 @@ let shown = "";
 
 async function fill(node, slug, file, paint) {
   try {
+    node.textContent = "Loading…";
     const answer = await fetch(`demos/${slug}/${file}`);
     if (!answer.ok) throw new Error(String(answer.status));
     const text = await answer.text();
@@ -122,7 +134,7 @@ async function fill(node, slug, file, paint) {
     link.textContent = file;
     node.replaceChildren("This did not load. Open ", link, " by itself.");
   }
-  node.parentElement.scrollTop = 0;
+  if (shown === slug) node.parentElement.scrollTo(0, 0);
 }
 
 function show(tab) {
@@ -132,7 +144,9 @@ function show(tab) {
   shown = slug;
   const folder = `demos/${slug}`;
   byId("demo").setAttribute("aria-labelledby", tab.id);
-  byId("demo-about").textContent = PARTS[slug];
+  const part = PARTS[slug];
+  byId("demo-about").textContent = part.about;
+  byId("demo-export").textContent = `feruscad export ${slug}.fcad ${part.parameter}`;
   byId("demo-open").href = `${folder}/viewer.html`;
   byId("demo-get").href = `${folder}/model.fcad`;
   byId("demo-get").download = `${slug}.fcad`;
@@ -142,9 +156,9 @@ function show(tab) {
   fill(byId("demo-check"), slug, "check.txt", answered);
   if (first) return;
   const view = byId("demo-view");
-  view.title = `Interactive 3D view: ${tab.textContent}`;
+  view.title = `Interactive 3D view: ${tab.textContent.trim()}`;
   view.closest(".stage").querySelector(".shield")?.removeAttribute("hidden");
-  // Replace the frame without adding a browser history entry when its location is accessible.
+  // keep tab changes out of the browser history
   try {
     view.contentWindow.location.replace(new URL(`${folder}/viewer.html`, location.href));
   } catch {
