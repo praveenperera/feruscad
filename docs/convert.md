@@ -32,6 +32,8 @@ Conversion runs in a local worker. The converter sends no file contents, names, 
 It does not fetch external parts. The report can include file and part names. The command you copy includes the file name.
 
 The browser accepts up to 25 MiB and 500,000 triangles across the selected placements.
+For an STL or OBJ file above 25 MiB and up to 64 MiB, choose **Source unit**
+to show the local command with the correct scale.
 A complex file can exhaust browser memory before either limit. During a job, **Cancel** stops the worker and clears the job.
 If the worker stops unexpectedly, you can still copy the local command.
 The local CLI accepts files up to 64 MiB. For larger files, export a smaller selection from the source application first.

@@ -11,7 +11,7 @@ use crate::error::{ImportError, ImportErrorKind};
 use crate::mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
 use crate::part_name::PartName;
 use crate::stl::{in_file, push_numbers};
-use crate::text::{Words, check_length, lines, name, without_mark};
+use crate::text::{Words, check_length, lines, name, number, without_mark};
 use crate::unit::FileUnit;
 
 /// Most corners of one face
@@ -20,8 +20,8 @@ const MOST_CORNERS: usize = 10_000;
 const MOST_POINTS: usize = 3 * MOST_TRIANGLES;
 
 /// Lines that say nothing about where the surface is
-const IGNORED: [&[u8]; 10] = [
-    b"vn", b"vt", b"vp", b"g", b"s", b"l", b"p", b"lod", b"bevel", b"mg",
+const IGNORED: [&[u8]; 9] = [
+    b"vn", b"vt", b"vp", b"s", b"l", b"p", b"lod", b"bevel", b"mg",
 ];
 /// Lines that belong to curved surfaces
 const CURVED: [&[u8]; 12] = [
@@ -104,6 +104,10 @@ pub struct Obj {
     pub collapsed: usize,
     /// Material references without a companion library
     pub materials: bool,
+    /// Vertex records with extra RGB or RGBA components
+    pub vertex_colors: bool,
+    /// Named groups that are not separate OBJ objects
+    pub groups: bool,
     /// Objects with faces but no usable triangles
     pub skipped: usize,
 }
@@ -170,6 +174,8 @@ impl Reader {
                     return Err(line.fault(ImportErrorKind::TooMany { most: MOST_POINTS }));
                 }
                 self.points.push(line.point(self.scale)?);
+                // a single extra coordinate is a homogeneous weight
+                self.out.vertex_colors |= (0..3).all(|_| number(line.next()).is_some());
             }
             b"f" => {
                 self.had_faces = true;
@@ -184,6 +190,10 @@ impl Reader {
             b"o" => {
                 self.finish_part()?;
                 self.name = name(line.rest());
+            }
+            b"g" => {
+                let group = line.next();
+                self.out.groups |= !group.is_empty() && !group.starts_with(b"#");
             }
             b"mtllib" | b"usemtl" => self.out.materials = true,
             word if word.is_empty() || word.starts_with(b"#") || IGNORED.contains(&word) => {}

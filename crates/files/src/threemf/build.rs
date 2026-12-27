@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
-use feruscad_kernel::{Affine, Color, Place, ShapeError, ShapeErrorKind::OutOfReach};
+use feruscad_kernel::{Affine, Color, ORIGIN, Place, ShapeError, ShapeErrorKind::OutOfReach};
 
 use crate::MeshInstance;
 use crate::colored::{ColoredMesh, ColoredTriangles};
@@ -35,8 +35,41 @@ enum Output {
     Placed(Vec<ThreeMfPart>),
     Local {
         parts: Vec<MeshInstance>,
-        ids: HashMap<*const Object, usize>,
+        bases: HashMap<*const Object, Basis>,
     },
+}
+
+/// One local unit for all copies, so kernel tolerances apply at the first copy's size
+struct Basis {
+    definition: usize,
+    scale: f64,
+}
+
+impl Basis {
+    fn new(definition: usize, at: Affine) -> Self {
+        // check_place excludes singular maps. Fold only a common scale, leaving
+        // stretches, reflections and rotations in the individual transforms
+        let max = at.x.len().max(at.y.len()).max(at.z.len());
+        let min = at.x.len().min(at.y.len()).min(at.z.len());
+        let scale = if min > 1. {
+            min
+        } else if max < 1. {
+            max
+        } else {
+            1.
+        };
+        Self { definition, scale }
+    }
+
+    fn residual(&self, at: Affine) -> Affine {
+        let inverse = self.scale.recip();
+        Affine {
+            x: at.x * inverse,
+            y: at.y * inverse,
+            z: at.z * inverse,
+            origin: at.origin,
+        }
+    }
 }
 
 /// What the objects around a mesh say about it
@@ -88,7 +121,7 @@ impl<'a> Build<'a> {
     ) -> Result<(Vec<MeshInstance>, usize), ImportError> {
         self.out = Output::Local {
             parts: Vec::new(),
-            ids: HashMap::new(),
+            bases: HashMap::new(),
         };
         self.walk(start)?;
         let Output::Local { parts, .. } = self.out else {
@@ -219,42 +252,48 @@ impl<'a> Build<'a> {
             let most = MOST_TRIANGLES;
             return Err(ImportErrorKind::TooMany { most }.into());
         }
-        let map = match self.out {
-            Output::Placed(_) => at.place,
-            Output::Local { .. } => Affine::IDENTITY,
-        };
-        let Some((mesh, paint)) = placed(model, surface, map)? else {
-            self.skipped += 1;
-            return Ok(());
-        };
         let name = first_name([
             &object.name,
             role.map_or("", |r| &r.label.name),
             whole.map_or("", |l| &l.name),
             at.name,
         ]);
-        let material = paint.map(|p| p.name.as_str()).filter(|n| !n.is_empty());
         match &mut self.out {
-            Output::Local { parts, ids } => {
-                let next = ids.len();
-                let definition = *ids.entry(std::ptr::from_ref(object)).or_insert(next);
+            Output::Local { parts, bases } => {
+                let next = bases.len();
+                let basis = bases
+                    .entry(std::ptr::from_ref(object))
+                    .or_insert_with(|| Basis::new(next, at.place));
+                let k = basis.scale;
+                let map = Affine::scale(k, k, k, ORIGIN);
+                let Some((mesh, _)) = placed(model, surface, map, at.place)? else {
+                    self.skipped += 1;
+                    return Ok(());
+                };
                 parts.push(MeshInstance {
-                    definition,
+                    definition: basis.definition,
                     name: name.into(),
                     appearance: model.appearance(surface),
                     collapsed: surface.triangles.len() - mesh.mesh().triangles().len(),
                     mesh,
-                    place: at.place,
+                    place: basis.residual(at.place),
                 });
             }
-            Output::Placed(parts) => parts.push(ThreeMfPart {
-                name: name.into(),
-                object: at.object,
-                color: paint.map(|p| p.color),
-                material: material.map(str::to_owned),
-                slot,
-                mesh,
-            }),
+            Output::Placed(parts) => {
+                let Some((mesh, paint)) = placed(model, surface, at.place, at.place)? else {
+                    self.skipped += 1;
+                    return Ok(());
+                };
+                let material = paint.map(|p| p.name.as_str()).filter(|n| !n.is_empty());
+                parts.push(ThreeMfPart {
+                    name: name.into(),
+                    object: at.object,
+                    color: paint.map(|p| p.color),
+                    material: material.map(str::to_owned),
+                    slot,
+                    mesh,
+                });
+            }
         }
         Ok(())
     }
@@ -266,6 +305,7 @@ fn placed<'a>(
     model: &'a Model,
     surface: &Surface,
     at: Affine,
+    world: Affine,
 ) -> Result<Option<(ColoredMesh, Option<&'a Paint>)>, ImportError> {
     let paints: Vec<_> = surface.paints.iter().map(|&p| model.paint(p)).collect();
     let mut areas = vec![0.0; paints.len()];
@@ -273,10 +313,11 @@ fn placed<'a>(
     let mut out = ColoredTriangles::default();
     for t in &surface.triangles {
         // only triangles are limited over all placements, so a point without one must cost nothing
-        let [a, b, c] = t.points.map(|i| at.point(surface.points[i as usize]));
+        let corners = t.points.map(|i| surface.points[i as usize]);
+        let positions = corners.map(|p| world.point(p));
         // asked before a triangle without area is left out, as numbers that are too large become the
         // same one
-        if let Some(&far) = [a, b, c].iter().find(|p| !p.is_in_reach()) {
+        if let Some(&far) = positions.iter().find(|p| !p.is_in_reach()) {
             let place = Some(Place::Space(far));
             return Err(ShapeError {
                 kind: OutOfReach,
@@ -284,6 +325,11 @@ fn placed<'a>(
             }
             .into());
         }
+        let [a, b, c] = if at == world {
+            positions
+        } else {
+            corners.map(|p| at.point(p))
+        };
         let turned = if is_mirrored { [a, c, b] } else { [a, b, c] };
         let row = t.paint.map(|p| p.row());
         let color = row.and_then(|r| paints[r]).map(|p| p.color);

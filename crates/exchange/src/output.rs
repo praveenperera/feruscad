@@ -54,16 +54,17 @@ impl<'a> MeshJob<'a> {
             if part.repair != StepRepair::None && policy != Policy::AllowRepairs {
                 return Err(Refusal::RepairRequired);
             }
-            let count = part
-                .shape
-                .solid()
-                .triangle_count()
-                .saturating_mul(part.places.len());
-            remaining = remaining.checked_sub(count).ok_or(Refusal::LimitExceeded)?;
-            if part.places.is_empty() {
+            for shape in part.shapes {
+                let count = shape
+                    .solid()
+                    .triangle_count()
+                    .saturating_mul(part.places.len());
+                remaining = remaining.checked_sub(count).ok_or(Refusal::LimitExceeded)?;
+            }
+            if part.shapes.is_empty() || part.places.is_empty() {
                 return Err(Refusal::UnavailableItem { id: part.id.into() });
             }
-            if source == Format::Threemf && writer == Writer::Glb {
+            if matches!(source, Format::Threemf | Format::Glb) && writer == Writer::Glb {
                 let mut rounded = false;
                 for copy in &mut part.places {
                     if let Some(rotation) = rounded_rotation(copy.at) {
@@ -79,7 +80,10 @@ impl<'a> MeshJob<'a> {
                             Outcome::Approximated,
                             "rounded_rotation_normalized",
                         )
-                        .detail("Rounded 3MF axes were restored to a rigid rotation"),
+                        .detail(format!(
+                            "Rounded {} axes were restored to a rigid rotation",
+                            source.name().to_ascii_uppercase()
+                        )),
                     );
                 }
             }
@@ -118,10 +122,12 @@ impl<'a> MeshJob<'a> {
         Ok(Self { writer, parts })
     }
 
-    fn occurrences(&self) -> impl Iterator<Item = (&Part<'a>, Occurrence<&'a str>)> {
-        self.parts
-            .iter()
-            .flat_map(|p| p.places.iter().map(move |&place| (p, place)))
+    fn occurrences(&self) -> impl Iterator<Item = (&Part<'a>, &'a Painted, Occurrence<&'a str>)> {
+        self.parts.iter().flat_map(|part| {
+            part.shapes
+                .iter()
+                .flat_map(move |shape| part.places.iter().map(move |&place| (part, shape, place)))
+        })
     }
 
     pub(super) fn encode(&self, limit: usize) -> Result<Encoded, Refusal> {
@@ -129,7 +135,7 @@ impl<'a> MeshJob<'a> {
             bytes,
             counts: self
                 .occurrences()
-                .map(|(p, _)| p.shape.solid().triangle_count())
+                .map(|(_, shape, _)| shape.solid().triangle_count())
                 .collect(),
         };
         match self.writer {
@@ -139,15 +145,17 @@ impl<'a> MeshJob<'a> {
                     .iter()
                     .map(|p| {
                         let places: Vec<_> = p.places.iter().map(|place| place.at).collect();
-                        (threemf_name(p.places[0].name), p.shape, places)
+                        (threemf_name(p.places[0].name), p.shapes, places)
                     })
                     .collect();
                 let objects: Vec<_> = definitions
                     .iter()
-                    .map(|(name, shape, places)| ThreeMfObject {
-                        name,
-                        shape,
-                        places,
+                    .flat_map(|(name, shapes, places)| {
+                        shapes.iter().map(move |shape| ThreeMfObject {
+                            name,
+                            shape,
+                            places,
+                        })
                     })
                     .collect();
                 write_threemf(&objects).map(exact).map_err(encoding)
@@ -157,8 +165,8 @@ impl<'a> MeshJob<'a> {
                 let mut size = 84;
                 let mut meshes = Vec::new();
                 let mut counts = Vec::new();
-                for (part, place) in self.occurrences() {
-                    let solid = placed(part.shape.solid(), place.at)?;
+                for (_, shape, place) in self.occurrences() {
+                    let solid = placed(shape.solid(), place.at)?;
                     let mesh = FileMesh::new([solid.as_ref()]).map_err(encoding)?;
                     let count = mesh.triangles().len();
                     size += 50 * count;
@@ -173,10 +181,10 @@ impl<'a> MeshJob<'a> {
             }
             Writer::Obj => {
                 let mut solids = Vec::new();
-                for (part, place) in self.occurrences() {
+                for (part, shape, place) in self.occurrences() {
                     solids.push((
                         label(part.id, place.name),
-                        placed(part.shape.solid(), place.at)?.into_owned(),
+                        placed(shape.solid(), place.at)?.into_owned(),
                     ));
                 }
                 let (text, counts) = write_obj_with_counts(&solids).map_err(encoding)?;
@@ -191,11 +199,11 @@ impl<'a> MeshJob<'a> {
     fn glb(&self) -> Result<Vec<u8>, Refusal> {
         // only rigid maps fit a GLB placement in the solid writer
         let mut nodes = Vec::new();
-        for (part, node) in self.occurrences() {
+        for (part, shape, node) in self.occurrences() {
             let (shape, place): (Cow<'_, Painted>, _) = match Placement::new(node.at) {
-                Ok(place) => (Cow::Borrowed(part.shape), place),
+                Ok(place) => (Cow::Borrowed(shape), place),
                 Err(_) => (
-                    Cow::Owned(part.shape.moved(node.at).map_err(encoding)?),
+                    Cow::Owned(shape.moved(node.at).map_err(encoding)?),
                     Placement::STILL,
                 ),
             };
@@ -251,9 +259,9 @@ impl<'a> MeshJob<'a> {
                 }
                 // STL has no object records. Check each consecutive run against its source
                 let mut triangles = file.places();
-                for ((part, place), &count) in self.occurrences().zip(counts) {
+                for ((_, shape, place), &count) in self.occurrences().zip(counts) {
                     check_bounds(
-                        part.shape.solid(),
+                        shape.solid(),
                         place.at,
                         self.writer,
                         triangles.by_ref().take(count).flatten(),
@@ -263,9 +271,29 @@ impl<'a> MeshJob<'a> {
             }
         }?;
         let mut changes = Vec::new();
-        for ((part, _), &count) in self.occurrences().zip(counts) {
-            let before = part.shape.solid().triangle_count();
-            if count < before {
+        let mut emitted = counts.iter();
+        for part in &self.parts {
+            let mut reduced = 0;
+            let mut before = 0;
+            let mut after = 0;
+            for shape in part.shapes {
+                let original = shape.solid().triangle_count();
+                for &count in emitted.by_ref().take(part.places.len()) {
+                    if count < original {
+                        reduced += 1;
+                        before += original;
+                        after += count;
+                    }
+                }
+            }
+            if reduced > 0 {
+                let detail = if reduced == 1 {
+                    format!("Rounding reduced one copy from {before} triangles to {after}")
+                } else {
+                    format!(
+                        "Rounding reduced {reduced} placed solids from {before} triangles to {after} in total"
+                    )
+                };
                 changes.push(
                     Transfer::imported(
                         part.id,
@@ -273,9 +301,7 @@ impl<'a> MeshJob<'a> {
                         Outcome::Approximated,
                         "float32_triangles_collapsed",
                     )
-                    .detail(format!(
-                        "Rounding reduced one copy from {before} triangles to {count}"
-                    )),
+                    .detail(detail),
                 );
             }
         }
@@ -291,11 +317,11 @@ impl<'a> MeshJob<'a> {
         if skipped != 0 {
             return Err(readback("skipped output mesh"));
         }
-        for ((part, place), &count) in self.occurrences().zip(counts) {
+        for ((part, shape, place), &count) in self.occurrences().zip(counts) {
             let (name, mesh) = parts
                 .next()
                 .ok_or_else(|| readback("missing output occurrence"))?;
-            let solid = part.shape.solid();
+            let solid = shape.solid();
             if mesh.triangles().len() != count {
                 return Err(readback("triangle count changed"));
             }
@@ -408,8 +434,15 @@ impl Writer {
                 _ => add("instances", Preserved, "shared_meshes_and_placements"),
             }
         }
-        let colors = part.shape.triangle_colors();
-        let painted = colors.iter().any(Option::is_some);
+        let mut painted = false;
+        let mut gray = false;
+        for shape in part.shapes {
+            let colors = shape.triangle_colors();
+            let has_color = colors.iter().any(Option::is_some);
+            painted |= has_color;
+            gray |= (self == Self::Glb || (self == Self::Threemf && has_color))
+                && colors.iter().any(Option::is_none);
+        }
         if painted {
             match self {
                 Self::Stl => add("color", Unsupported, "stl_has_no_metadata"),
@@ -418,9 +451,7 @@ impl Writer {
                 _ => add("color", Preserved, "triangle_colors"),
             }
         }
-        if (self == Self::Glb || (self == Self::Threemf && painted))
-            && colors.iter().any(Option::is_none)
-        {
+        if gray {
             add("appearance", Translated, "unpainted_faces_light_gray");
         }
         let named = part.places.iter().any(|p| !p.name.is_empty());
@@ -488,7 +519,7 @@ mod tests {
             parts: vec![Part {
                 id: "mesh-1",
                 color_approximated: false,
-                shape: &paint,
+                shapes: std::slice::from_ref(&paint),
                 repair: StepRepair::None,
                 places: vec![Occurrence {
                     name: "box",

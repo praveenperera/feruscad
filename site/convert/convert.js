@@ -139,22 +139,27 @@ function opened(data) {
     return state("refused", "This file exceeds both the 25 MiB browser limit and the 64 MiB local CLI limit. Export a smaller file first.");
   }
   const pair = sourcePair(current.file, inventory?.format);
-  const needsUnit = data.report?.code === "unspecified_units";
+  const format = pair?.source;
+  const unitless = format === "stl" || format === "obj";
+  const needsUnit = data.report?.code === "unspecified_units" ||
+    (data.tooLarge === "browser" && unitless && !current.unit);
   byId("options").hidden = !pair && !needsUnit;
   byId("convert").hidden = !pair;
-  const format = pair?.source;
   byId("target").replaceChildren(...(pair?.targets ?? []).map(t =>
     new Option(t === "stl" ? "Binary STL" : t.toUpperCase(), t)));
   if (pair?.targets.includes(current.previous)) byId("target").value = current.previous;
-  const unitless = needsUnit || format === "stl" || format === "obj";
-  byId("units").hidden = !unitless && !["dxf", "svg"].includes(format);
-  byId("unit").options[0].textContent = unitless ? "Choose unit" : "From file";
+  byId("units").hidden = !needsUnit && !unitless && !["dxf", "svg"].includes(format);
+  byId("unit").options[0].textContent = unitless || needsUnit ? "Choose unit" : "From file";
   byId("looks").hidden = byId("target").value !== "svg";
   if (!inventory) {
     current.needsUnit = needsUnit;
-    current.refusal = data.tooLarge === "browser"
-      ? "This file exceeds 25 MiB. " + (pair ? "Use the local command below." : "Choose a smaller file.")
-      : needsUnit ? "Choose the source unit for this mesh." : data.message;
+    if (data.tooLarge === "browser") {
+      const advice = needsUnit ? "Choose the source unit to get the local command."
+        : pair ? "Use the local command below." : "Choose a smaller file.";
+      current.refusal = "This file exceeds 25 MiB. " + advice;
+    } else {
+      current.refusal = needsUnit ? "Choose the source unit for this mesh." : data.message;
+    }
     if (data.report) showReport(data);
     update();
     return;

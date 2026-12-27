@@ -520,3 +520,241 @@ fn a_long_label_is_reported_once_for_five_hundred_placements() {
         );
     }
 }
+
+// mesh-1 has two touching cubes in one object, mesh-2 has a fine ridge and
+// two placement scales, mesh-3 overrides its transparent default on every face
+const BODIES: &[u8] = include_bytes!("../fixtures/bodies.3mf");
+
+fn only(id: &str) -> Selection {
+    Selection::Subset(vec![id.to_owned()])
+}
+
+fn output_meshes(data: &[u8], target: Target) -> Vec<feruscad_files::ColoredMesh> {
+    match target {
+        Target::Threemf => read_threemf(data)
+            .unwrap()
+            .parts
+            .into_iter()
+            .map(|part| part.mesh)
+            .collect(),
+        Target::Glb => read_glb(data, FileUnit::Meter)
+            .unwrap()
+            .parts
+            .into_iter()
+            .map(|part| part.mesh)
+            .collect(),
+        Target::Obj => read_obj(data, FileUnit::Millimeter)
+            .unwrap()
+            .into_iter()
+            .map(|part| part.mesh.into())
+            .collect(),
+        Target::StlBinary => vec![read_stl(data, FileUnit::Millimeter).unwrap().into()],
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn touching_cubes_in_one_mesh_keep_both_shells_and_their_face_colors() {
+    let core = open(BODIES);
+    assert_eq!(core.inspect().items[0].missing, None);
+    let (obj, _) = convert(&core, only("mesh-1"), Target::Obj);
+    let one = format!(
+        "o both\n{}",
+        String::from_utf8(obj).unwrap().replace("o joined\n", "")
+    );
+    let obj = mesh_session(one.as_bytes(), Target::Obj, FileUnit::Millimeter);
+    assert_eq!(obj.inspect().definitions.known, 1);
+
+    // combine the two primitive lists into one GLB mesh at the same origin
+    let (glb, _) = convert(&core, only("mesh-1"), Target::Glb);
+    let mut scene = glb_json(&glb);
+    let second = scene["meshes"].as_array_mut().unwrap().pop().unwrap();
+    scene["meshes"][0]["primitives"]
+        .as_array_mut()
+        .unwrap()
+        .extend(second["primitives"].as_array().unwrap().iter().cloned());
+    scene["nodes"][2].as_object_mut().unwrap().remove("mesh");
+    let glb = open(&with_scene(&glb, &scene));
+    assert_eq!(glb.inspect().definitions.known, 1);
+    for (session, painted) in [(&core, true), (&obj, false), (&glb, true)] {
+        for target in super::MESH_TARGETS {
+            let (data, _) = convert(session, only("mesh-1"), target);
+            let bodies = output_meshes(&data, target);
+            assert_eq!(
+                bodies.len(),
+                if matches!(target, Target::StlBinary) {
+                    1
+                } else {
+                    2
+                }
+            );
+            let volume: f64 = bodies.iter().map(|p| p.mesh().volume()).sum();
+            assert!((volume - 2.).abs() < 0.00001);
+            let colors: Vec<_> = bodies
+                .iter()
+                .flat_map(|p| p.colors().iter().copied())
+                .collect();
+            assert_eq!(colors.len(), 24);
+            if painted && matches!(target, Target::Glb | Target::Threemf) {
+                for (rgb, count) in [("#00FF00", 6), ("#0000FF", 18)] {
+                    let tint = Some(rgb.parse().unwrap());
+                    assert_eq!(colors.iter().filter(|&&c| c == tint).count(), count);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn three_mf_uses_one_physical_basis_for_scaled_ridge_copies() {
+    let session = open(BODIES);
+    let (core, _) = convert(&session, only("mesh-2"), Target::Threemf);
+    let copies = read_threemf_scene(&core).unwrap().instances;
+    assert_eq!(copies.len(), 2);
+    assert_eq!(copies[0].definition, copies[1].definition);
+    assert_eq!(copies[0].place, Affine::IDENTITY);
+    assert_eq!(copies[1].place.x, v3(2., 0., 0.));
+    assert_eq!(copies[1].place.origin, v3(20., 0., 0.));
+    for target in super::MESH_TARGETS {
+        let (data, _) = convert(&session, only("mesh-2.1"), target);
+        let meshes = output_meshes(&data, target);
+        let mesh = meshes[0].mesh();
+        assert_eq!(mesh.triangles().len(), 28);
+        assert!((mesh.volume() - 120.0032).abs() < 0.0001);
+        assert!((mesh.bounds().unwrap().high - v3(10., 3.04, 4.)).len() < 0.00001);
+    }
+}
+
+#[test]
+fn three_mf_out_of_reach_copy_fails_during_inspection() {
+    use feruscad_exchange::{Exchange, Inputs, Limits};
+    let bytes = include_bytes!("../fixtures/far-copy.3mf");
+    assert!(read_threemf(bytes).is_err());
+    assert!(read_threemf_scene(bytes).is_err());
+    let error = Exchange::open(Inputs::new("far.3mf", bytes), Limits::default()).unwrap_err();
+    assert!(error.to_string().contains("1 km"), "{error}");
+}
+
+#[test]
+fn unused_three_mf_object_paint_does_not_change_the_report() {
+    let session = open(BODIES);
+    let (bytes, report) = convert(&session, only("mesh-3"), Target::Threemf);
+    assert!(reported(&report, "mesh-3", "color", "preserved"));
+    assert!(!reported(&report, "mesh-3", "color", "approximated"));
+    for property in ["opacity", "material_name"] {
+        assert!(!reported(&report, "mesh-3", property, "unsupported"));
+    }
+    let green = Some("#00FF00".parse().unwrap());
+    assert_eq!(
+        read_threemf(&bytes).unwrap().parts[0].mesh.colors(),
+        &[green; 12]
+    );
+}
+
+#[test]
+fn obj_reports_vertex_colors_and_named_groups_but_not_weights() {
+    let (bytes, _) = convert(
+        &open(step::boxes(1).as_bytes()),
+        Selection::Whole,
+        Target::Obj,
+    );
+    let text = String::from_utf8(bytes).unwrap();
+    for (extra, group, lost) in [
+        ("1 0 0", "left_bracket", true),
+        ("1 0 0 0.2", "left_bracket", true),
+        ("1", "# comment", false),
+    ] {
+        let mut input = format!("g {group}\n");
+        for line in text.lines() {
+            input.push_str(line);
+            if line.starts_with("v ") {
+                input.push(' ');
+                input.push_str(extra);
+            }
+            input.push('\n');
+        }
+        let session = mesh_session(input.as_bytes(), Target::Obj, FileUnit::Millimeter);
+        assert_eq!(session.inspect().definitions.known, 1);
+        for reason in ["obj_vertex_colors_omitted", "obj_groups_omitted"] {
+            assert_eq!(
+                session
+                    .inspect()
+                    .transfers
+                    .iter()
+                    .any(|t| t.reason == reason && t.outcome == Outcome::Unsupported),
+                lost
+            );
+        }
+    }
+}
+
+#[test]
+fn seven_digit_glb_matrix_keeps_three_nodes_on_one_mesh() {
+    let (data, _) = convert(
+        &open(step::boxes(3).as_bytes()),
+        Selection::Whole,
+        Target::Glb,
+    );
+    let mut scene = glb_json(&data);
+    let cosine = std::f64::consts::FRAC_1_SQRT_2;
+    let c = format!("{cosine:.7}").parse::<f64>().unwrap();
+    scene["nodes"][2] =
+        json!({"name":"turned","mesh":0,"matrix":[c,0.,-c,0.,0.,1.,0.,0.,c,0.,c,0.,0.01,0.,0.,1.]});
+    let (bytes, report) = convert(
+        &open(&with_scene(&data, &scene)),
+        Selection::Whole,
+        Target::Glb,
+    );
+    assert_eq!(glb_json(&bytes)["meshes"].as_array().unwrap().len(), 1);
+    let placed = read_glb(&bytes, FileUnit::Meter).unwrap().parts;
+    assert_eq!(placed.len(), 3);
+    assert!(
+        (placed[1].mesh.mesh().bounds().unwrap().high - v3(10. + c, 3. * c, 3.)).len() < 0.00001
+    );
+    assert!(reported(&report, "mesh-1", "instances", "preserved"));
+    assert!(
+        report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "rounded_rotation_normalized"
+                && t["consequence"].as_str().unwrap().contains("GLB"))
+    );
+}
+
+#[test]
+fn a_single_stl_item_reports_its_facts_once_for_five_hundred_bodies() {
+    let (data, _) = convert(
+        &open(step::boxes(500).as_bytes()),
+        Selection::Whole,
+        Target::StlBinary,
+    );
+    let session = mesh_session(&data, Target::StlBinary, FileUnit::Millimeter);
+    assert_eq!(session.inspect().definitions.known, 1);
+    for target in [Target::Threemf, Target::Glb] {
+        let (bytes, report) = convert(&session, Selection::Whole, target);
+        let facts: Vec<_> = report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["item"] == "mesh-1")
+            .collect();
+        assert_eq!(
+            facts
+                .iter()
+                .filter(|t| t["property"] == "surface_geometry")
+                .count(),
+            1
+        );
+        assert_eq!(
+            facts
+                .iter()
+                .filter(|t| t["reason"] == "separate_closed_bodies")
+                .count(),
+            1
+        );
+        let mut unique = std::collections::HashSet::new();
+        assert!(facts.iter().all(|t| unique.insert(t.to_string())));
+        assert_eq!(output_meshes(&bytes, target).len(), 500);
+    }
+}

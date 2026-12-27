@@ -150,6 +150,28 @@ pub(super) fn open(
         Format::Obj => {
             let unit = required()?;
             let file = read_obj_details(bytes, unit)?;
+            if file.vertex_colors {
+                inv.transfers.push(
+                    Transfer::imported(
+                        "document",
+                        "color",
+                        Outcome::Unsupported,
+                        "obj_vertex_colors_omitted",
+                    )
+                    .detail("OBJ vertex colors do not transfer"),
+                );
+            }
+            if file.groups {
+                inv.transfers.push(
+                    Transfer::imported(
+                        "document",
+                        "group_name",
+                        Outcome::Unsupported,
+                        "obj_groups_omitted",
+                    )
+                    .detail("OBJ group names do not transfer. Object records define the parts"),
+                );
+            }
             if file.materials {
                 inv.transfers.push(Transfer::imported(
                     "document",
@@ -259,7 +281,7 @@ pub(super) fn open(
                 .detail("Each gradient triangle uses its first corner color"),
             );
         }
-        let geometry = solids(&instance.mesh, format, &id, &mut inv.transfers);
+        let geometry = solids(&instance.mesh, &id, &mut inv.transfers);
         let missing = match &geometry {
             Ok(solids) => {
                 inv.definitions.known += 1;
@@ -319,7 +341,6 @@ fn collapsed(inv: &mut Inventory, id: &str, count: usize) {
 
 fn solids(
     mesh: &ColoredMesh,
-    format: Format,
     id: &str,
     transfers: &mut Vec<Transfer>,
 ) -> Result<Vec<Painted>, ImportError> {
@@ -334,15 +355,16 @@ fn solids(
             ),
         );
     }
-    if format == Format::Stl && faults.crowded_edges > 0 {
-        return touching_bodies(mesh.mesh());
+    if faults.crowded_edges > 0 {
+        return touching_bodies(mesh);
     }
     mesh.to_painted()
 }
 
 // give each closed run its own vertex indices so touching shells stay separate.
 // the kernel assigns inward shells to their smallest enclosing outer shell
-fn touching_bodies(mesh: &Mesh) -> Result<Vec<Painted>, ImportError> {
+fn touching_bodies(source: &ColoredMesh) -> Result<Vec<Painted>, ImportError> {
+    let mesh = source.mesh();
     let mut edges = HashSet::new();
     let mut indices = HashMap::new();
     let mut points = Vec::with_capacity(mesh.points().len());
@@ -366,9 +388,6 @@ fn touching_bodies(mesh: &Mesh) -> Result<Vec<Painted>, ImportError> {
     if !edges.is_empty() {
         return Err(ShapeError::from(ShapeErrorKind::Open).into());
     }
-    Ok(Mesh::new(points, triangles)?
-        .to_solids()?
-        .iter()
-        .map(|s| s.painted())
-        .collect())
+    // reindexing leaves the triangle order intact, including colors on cavity faces
+    Ok(Mesh::new(points, triangles)?.to_painted(source.colors())?)
 }

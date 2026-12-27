@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
+import { assertMatchesCli } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
 const motor = readFileSync("crates/feruscad/tests/samples/motor.step", "utf8");
@@ -136,7 +137,7 @@ try {
     const args = ["convert", name, "--to", target, "-o", output];
     if (unit) args.push("--unit", unit);
     execFileSync(cli, args, { cwd: dir });
-    assert.deepEqual(result, readFileSync(join(dir, output)));
+    assertMatchesCli(result, join(dir, output));
     console.log(name, "to", target, "preview visible and download matches CLI");
     return result;
   }
@@ -172,8 +173,7 @@ try {
       const bytes = readFileSync(await (await download).path());
       const output = look + ".svg";
       execFileSync(cli, ["convert", name, "--to", "svg", "--svg-look", look, "-o", output], { cwd: dir });
-      const expected = readFileSync(join(dir, output));
-      assert.ok(bytes.equals(expected), `${name} (${look}): download mismatch (${bytes.length} vs ${expected.length} bytes)`);
+      assertMatchesCli(bytes, join(dir, output));
     }
   }
   await upload("none.step", none);
@@ -181,6 +181,17 @@ try {
   assert.doesNotMatch(await page.innerText("body"), /select (available|complete)/i);
   assert.equal(await page.locator("#items input:disabled").count(), 2);
   assert.ok(await page.isDisabled("#convert"));
+  for (const ext of ["stl", "obj"]) {
+    const name = "scan." + ext;
+    await drop(name, null, 26 * 1024 * 1024);
+    await status("Choose the source unit to get the local command");
+    assert.ok(await page.isHidden("#terminal"));
+    assert.ok(await page.isDisabled("#convert"));
+    await page.selectOption("#unit", "in");
+    await status("Use the local command");
+    assert.ok(await page.isVisible("#terminal"));
+    assert.equal(await page.innerText("#command"), "feruscad convert " + name + " --to glb -o scan.glb --unit in");
+  }
   await drop("limit.step", null, 64 * 1024 * 1024);
   await status("Use the local command");
   assert.equal(await page.innerText("#command"), "feruscad convert limit.step --to glb -o limit.glb");

@@ -83,6 +83,8 @@ become triangles. 3MF and GLB retain shared definitions in a flat assembly.
 OBJ and STL apply each placement to the triangle coordinates. GLB does
 the same for non-rigid transforms. Only plain display colors transfer.
 The converter omits slicer settings, textures and OBJ material libraries.
+OBJ object records define parts. The report lists omitted group names
+and vertex colors.
 For a 3MF color gradient, it uses the first corner color of each triangle.
 The report identifies gradients, transparency and material names that
 cannot transfer. A transparent surface becomes opaque.
@@ -103,8 +105,10 @@ limits it to 1,000 UTF-8 bytes and replaces control characters and invalid
 XML characters with underscores. The report shows changed names, including
 a body ID used in place of an empty GLB or OBJ label.
 A text STL can supply a solid name. Binary STL stores no names.
-Each placed part is checked separately.
-The STL keeps both faces where two parts touch and does no Boolean union.
+The report lists changes once per selected item. Each placed solid is
+checked separately. When touching solids share a mesh, each set of
+triangles must form a closed shell in file order. Conversion keeps both
+faces at the contact and does no Boolean union.
 
 ### DXF and SVG drawings
 

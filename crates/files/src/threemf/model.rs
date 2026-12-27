@@ -152,7 +152,8 @@ impl Model {
     /// can carry texture coordinates, so unequal indices alone do not imply a gradient
     pub(super) fn appearance(&self, surface: &Surface) -> MeshAppearance {
         let mut changes = MeshAppearance::default();
-        for place in surface.paints.iter().copied().chain(surface.default_paint) {
+        // add_triangle already resolves an inherited default and records all referenced corners
+        for &place in &surface.paints {
             if let Some(paint) = self.paint(place) {
                 changes.transparent |= paint.transparent;
                 changes.named_material |=

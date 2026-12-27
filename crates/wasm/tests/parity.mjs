@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 import { load, destination } from "../../../site/convert/wasm-loader.js";
 import { triangles } from "../../../site/convert/preview.js";
+import { assertMatchesCli } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
 const wasm = readFileSync("site/convert/feruscad_wasm.wasm");
@@ -81,9 +82,7 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
   } else {
     assert.equal(done.report.status, "written");
     assert.equal(done.report.checks.output_readback, "passed");
-    const actual = Buffer.from(done.artifact);
-    const expected = readFileSync(path);
-    assert.ok(actual.equals(expected), `${name} -> ${format}: artifact mismatch (${actual.length} vs ${expected.length} bytes)`);
+    assertMatchesCli(done.artifact, path);
     if (format === "dxf") assert.match(new TextDecoder().decode(done.preview), /<svg/);
     if (["glb", "stl", "3mf", "obj"].includes(format)) {
       assert.equal(done.preview_error, undefined);

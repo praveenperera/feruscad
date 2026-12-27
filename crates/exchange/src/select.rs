@@ -38,7 +38,8 @@ pub(crate) enum Geometry<'a> {
 pub(crate) struct Part<'a> {
     pub id: &'a str,
     pub color_approximated: bool,
-    pub shape: &'a Painted,
+    // a single selectable item can contain several independently closed solids
+    pub shapes: &'a [Painted],
     pub repair: StepRepair,
     pub places: Vec<Occurrence<&'a str>>,
 }
@@ -48,7 +49,7 @@ impl<'a> Part<'a> {
         Self {
             id: &item.id,
             color_approximated: false,
-            shape: &shape.painted,
+            shapes: std::slice::from_ref(&shape.painted),
             repair: shape.repair,
             places: places
                 .into_iter()
@@ -120,24 +121,22 @@ impl Session {
                             id: item.id.clone(),
                         })?;
                     occurrences += positions.len();
-                    for solid in &mesh.solids {
-                        parts.push(Part {
-                            id: &item.id,
-                            color_approximated: mesh.color_approximated,
-                            shape: solid,
-                            repair: StepRepair::None,
-                            places: positions
-                                .iter()
-                                .map(|&i| {
-                                    let p = &mesh.places[i];
-                                    Occurrence {
-                                        name: p.name.as_str(),
-                                        at: p.at,
-                                    }
-                                })
-                                .collect(),
-                        });
-                    }
+                    parts.push(Part {
+                        id: &item.id,
+                        color_approximated: mesh.color_approximated,
+                        shapes: &mesh.solids,
+                        repair: StepRepair::None,
+                        places: positions
+                            .iter()
+                            .map(|&i| {
+                                let p = &mesh.places[i];
+                                Occurrence {
+                                    name: p.name.as_str(),
+                                    at: p.at,
+                                }
+                            })
+                            .collect(),
+                    });
                 }
                 Model::Drawing(drawing) => layers.push(&drawing[index]),
             }
