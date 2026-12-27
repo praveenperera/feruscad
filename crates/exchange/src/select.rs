@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use feruscad_files::StepShape;
-use feruscad_kernel::{Chain, Placement};
+use feruscad_kernel::Placement;
 use serde::Serialize;
 
 use crate::report::Chosen;
@@ -30,7 +30,7 @@ pub struct Selected<'a> {
 #[derive(Debug)]
 pub(crate) enum Geometry<'a> {
     Assembly(Vec<Part<'a>>),
-    Drawing(Vec<(&'a str, &'a [Chain])>),
+    Drawing(Vec<&'a crate::drawing::SourceLayer>),
 }
 
 #[derive(Debug)]
@@ -96,9 +96,7 @@ impl Session {
                         places,
                     });
                 }
-                Model::Drawing(chains) => {
-                    layers.push((item.name.as_str(), chains[index].as_slice()))
-                }
+                Model::Drawing(drawing) => layers.push(&drawing[index]),
             }
         }
         if let Some(id) = asked.and_then(|set| set.into_iter().next()) {

@@ -381,7 +381,7 @@ fn dxf_discloses_short_strokes_that_outline_import_would_skip() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|t| t["reason"] == "dxf_short_entity" && t["item"] == "marks"),
+                .any(|t| t["reason"] == "dxf_short_entity" && t["item"] == "layer-1"),
             short
         );
     }
@@ -513,4 +513,249 @@ fn hole_suffix_is_normalized_on_dxf_input() {
     );
     let file = read_svg(&bytes, SvgScale::FromFile).unwrap();
     assert_eq!(file.shapes[0].layer.as_deref(), Some("PART--holes"));
+}
+
+#[test]
+fn stl_keeps_all_facets_at_shared_faces_edges_and_corners() {
+    for offset in [v3(1., 0., 0.), v3(1., 2., 0.), v3(1., 2., 3.)] {
+        let input = step::boxes_at([v3(0., 0., 0.), offset]);
+        let session = open(input.as_bytes());
+        let (bytes, report) = convert(&session, Selection::Whole, Target::StlBinary);
+        assert_eq!(report["selection"]["occurrences"], 2);
+        assert_eq!(bytes.len(), 84 + 24 * 50);
+        let mesh = read_stl(&bytes, FileUnit::Millimeter).unwrap();
+        assert_eq!(mesh.triangles().len(), 24);
+        assert_eq!(mesh.volume(), 12.);
+        assert_eq!(mesh.bounds().unwrap().high, offset + v3(1., 2., 3.));
+        assert_eq!(
+            bytes,
+            convert(&session, Selection::Whole, Target::StlBinary).0
+        );
+    }
+}
+
+#[test]
+fn stl_limit_counts_one_header_and_all_placements() {
+    let file = step::boxes_at([v3(0., 0., 0.), v3(1., 0., 0.)]);
+    for output_bytes in [1283, 1284] {
+        let session = Exchange::open(
+            Inputs::new("boxes.step", file.as_bytes()),
+            Limits {
+                output_bytes,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let plan = session
+            .plan(
+                session.select(Selection::Whole).unwrap(),
+                Target::StlBinary,
+                Policy::Standard,
+            )
+            .unwrap();
+        let mut bytes = vec![42];
+        let result = plan.execute(&mut bytes, |_| {});
+        if output_bytes == 1283 {
+            assert!(matches!(
+                result,
+                Err(feruscad_exchange::ExchangeError::Refused(
+                    Refusal::LimitExceeded
+                ))
+            ));
+            assert_eq!(bytes, [42]);
+        } else {
+            result.unwrap();
+            assert_eq!(bytes.len(), 1284);
+        }
+    }
+}
+
+fn dxf(tables: &str, entities: &str) -> String {
+    let file = format!(
+        "0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC
+        0 SECTION 2 TABLES {tables} 0 ENDSEC 0 SECTION 2 ENTITIES {entities} 0 ENDSEC 0 EOF"
+    );
+    file.split_whitespace().collect::<Vec<_>>().join("\n") + "\n"
+}
+
+#[test]
+fn touching_triangles_and_branches_keep_every_svg_stroke() {
+    let triangle =
+        "0 LINE 10 0 20 0 11 3 21 0 0 LINE 10 3 20 0 11 0 21 4 0 LINE 10 0 20 4 11 0 21 0";
+    for (other, length) in [
+        ("0 LINE 10 0 20 0 11 -2 21 0", 14.),
+        (
+            "0 LINE 10 0 20 0 11 -3 21 0 0 LINE 10 -3 20 0 11 0 21 -4 0 LINE 10 0 20 -4 11 0 21 0",
+            24.,
+        ),
+    ] {
+        let session = open(dxf("", &format!("{triangle} {other}")).as_bytes());
+        for look in [SvgLook::Cut, SvgLook::Picture] {
+            let (bytes, _) = convert(&session, Selection::Whole, Target::Svg(look));
+            let svg = read_svg(&bytes, SvgScale::FromFile).unwrap();
+            let chains = svg.shapes.iter().flat_map(|s| &s.chains);
+            assert_eq!(chains.clone().count(), 2);
+            assert_eq!(
+                chains
+                    .flat_map(|c| c.curves())
+                    .map(|c| c.length())
+                    .sum::<f64>(),
+                length
+            );
+        }
+    }
+}
+
+#[test]
+fn picture_paints_the_plate_under_the_etch() {
+    let session = open(
+        dxf(
+            "",
+            "0 CIRCLE 8 etch 10 20 20 20 40 2
+        0 LWPOLYLINE 8 plate 90 4 70 1 10 0 20 0 10 40 20 0 10 40 20 40 10 0 20 40",
+        )
+        .as_bytes(),
+    );
+    let (bytes, _) = convert(&session, Selection::Whole, Target::Svg(SvgLook::Picture));
+    let svg = read_svg(&bytes, SvgScale::FromFile).unwrap();
+    let order: Vec<_> = svg
+        .shapes
+        .iter()
+        .map(|s| s.layer.as_deref().unwrap())
+        .collect();
+    assert_eq!(order, ["plate", "etch"]);
+    assert!(svg.shapes[0].drawing().unwrap().profiles()[0].area() > 1599.);
+}
+
+#[test]
+fn dxf_reports_style_overrides_and_hidden_layers() {
+    let tables = "0 TABLE 2 LAYER 70 2 0 LAYER 2 off 70 0 62 -3 6 DASHED 370 35
+        0 LAYER 2 ice 70 1 62 7 420 255 0 ENDTAB";
+    let entities = "0 LINE 8 off 62 1 6 CENTER 370 50 10 0 20 0 11 5 21 0
+        0 LINE 8 ice 420 65280 10 0 20 5 11 5 21 5";
+    let session = open(dxf(tables, entities).as_bytes());
+    let (bytes, report) = convert(&session, Selection::Whole, Target::Svg(SvgLook::Cut));
+    assert_eq!(
+        read_svg(&bytes, SvgScale::FromFile).unwrap().shapes.len(),
+        2
+    );
+    for (reason, count) in [
+        ("dxf_color", 4),
+        ("dxf_linetype", 2),
+        ("dxf_lineweight", 2),
+        ("dxf_layer_off", 1),
+        ("dxf_layer_frozen", 1),
+    ] {
+        let transfer = report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["reason"] == reason)
+            .unwrap();
+        assert_eq!(transfer["outcome"], "unsupported");
+        assert!(
+            transfer["consequence"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{count} "))
+        );
+    }
+    let plain = open(
+        dxf(
+            "0 LAYER 2 test 62 7 70 0 6 Continuous 370 -3",
+            "0 LINE 8 test 62 256 6 BYLAYER 370 -1 10 1 20 0 11 3 21 0",
+        )
+        .as_bytes(),
+    );
+    assert!(
+        !plain
+            .inspect()
+            .transfers
+            .iter()
+            .any(|t| t.outcome == Outcome::Unsupported)
+    );
+}
+
+#[test]
+fn dxf_allows_roundoff_but_refuses_separate_planes() {
+    let two = |z: &str| {
+        dxf(
+            "",
+            &format!("0 CIRCLE 10 0 20 0 40 3 0 CIRCLE 10 10 20 0 30 {z} 40 2"),
+        )
+    };
+    let session = open(two("1e-10").as_bytes());
+    let (bytes, _) = convert(&session, Selection::Whole, Target::Svg(SvgLook::Cut));
+    assert_eq!(
+        read_svg(&bytes, SvgScale::FromFile).unwrap().shapes.len(),
+        2
+    );
+    assert!(matches!(
+        Exchange::open(
+            Inputs::new("plate.dxf", two("5").as_bytes()),
+            Limits::default()
+        ),
+        Err(feruscad_exchange::ExchangeError::Refused(
+            Refusal::MultipleHeights
+        ))
+    ));
+}
+
+#[test]
+fn case_collisions_preserve_both_layers_and_stable_ids() {
+    let source = open(
+        dxf(
+            "",
+            "0 CIRCLE 8 Plate 10 0 20 0 40 3 0 CIRCLE 8 PLATE 10 10 20 0 40 2",
+        )
+        .as_bytes(),
+    );
+    assert_eq!(source.inspect().definitions.known, 2);
+    let (svg, report) = convert(&source, Selection::Whole, Target::Svg(SvgLook::Cut));
+    let layers = read_svg(&svg, SvgScale::FromFile).unwrap().shapes;
+    assert_eq!(layers.len(), 2);
+    assert_ne!(
+        layers[0].layer.as_deref().unwrap().to_lowercase(),
+        layers[1].layer.as_deref().unwrap().to_lowercase()
+    );
+    let id = source
+        .inspect()
+        .items
+        .iter()
+        .find(|i| i.name == "Plate")
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["item"] == id && t["reason"] == "layer_name_disambiguated")
+    );
+    let (subset, _) = convert(
+        &source,
+        Selection::Subset(vec![id]),
+        Target::Svg(SvgLook::Cut),
+    );
+    assert_eq!(
+        read_svg(&subset, SvgScale::FromFile).unwrap().shapes[0].layer,
+        layers[1].layer
+    );
+}
+
+#[test]
+fn transfers_use_inventory_ids_even_for_reserved_looking_names() {
+    let source = svg_layer("document", r#"<line x2="0.0005"/>"#);
+    let (_, report) = convert(&source, Selection::Whole, Target::Dxf);
+    for reason in ["vector_paths", "dxf_short_entity"] {
+        let t = report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["reason"] == reason)
+            .unwrap();
+        assert_eq!(t["item"], source.inspect().items[0].id);
+        assert!(t["consequence"].as_str().unwrap().contains("document"));
+    }
 }

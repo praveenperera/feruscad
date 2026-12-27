@@ -313,7 +313,7 @@ impl Shape {
         }
     }
 
-    fn bounds(&self) -> Bounds2 {
+    pub(crate) fn bounds(&self) -> Bounds2 {
         match self {
             Self::Circle { center, radius } => {
                 let r = v2(*radius, *radius);

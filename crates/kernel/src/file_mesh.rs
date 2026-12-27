@@ -174,21 +174,42 @@ impl FileMesh {
     /// The file cannot tell the solids apart. They may overlap, and only a check of the fit says
     /// whether they do
     pub fn to_stl(&self) -> Vec<u8> {
+        Self::to_stl_many(std::slice::from_ref(self)).expect("one validated file mesh fits in STL")
+    }
+
+    /// Binary STL for independently checked meshes, retaining shared faces between parts
+    ///
+    /// Refuses an empty list and counts that do not fit the binary header or address space
+    pub fn to_stl_many(meshes: &[Self]) -> Result<Vec<u8>, FileError> {
         const TITLE: &[u8] = b"FerusCAD, millimeters";
-        let count = u32::try_from(self.triangles.len()).expect("`new` counted the triangles");
-        let mut out = Vec::with_capacity(84 + 50 * self.triangles.len());
+        let count = meshes
+            .iter()
+            .try_fold(0usize, |n, mesh| n.checked_add(mesh.triangles.len()))
+            .ok_or(FileError::TooLarge)?;
+        if count == 0 {
+            return Err(FileError::Empty);
+        }
+        let size = count
+            .checked_mul(50)
+            .and_then(|n| n.checked_add(84))
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or(FileError::TooLarge)?;
+        let count = u32::try_from(count).map_err(|_| FileError::TooLarge)?;
+        let mut out = Vec::with_capacity(size);
         out.extend_from_slice(TITLE);
         out.resize(80, 0);
         out.extend_from_slice(&count.to_le_bytes());
-        for (t, n) in self.triangles.iter().zip(&self.normals) {
-            let normal = [round32(n.x), round32(n.y), round32(n.z)];
-            let corners = t.iter().flat_map(|&p| self.points[p as usize]);
-            for x in normal.into_iter().chain(corners) {
-                out.extend_from_slice(&x.to_le_bytes());
+        for mesh in meshes {
+            for (t, n) in mesh.triangles.iter().zip(&mesh.normals) {
+                let normal = [round32(n.x), round32(n.y), round32(n.z)];
+                let corners = t.iter().flat_map(|&p| mesh.points[p as usize]);
+                for x in normal.into_iter().chain(corners) {
+                    out.extend_from_slice(&x.to_le_bytes());
+                }
+                out.extend_from_slice(&[0, 0]);
             }
-            out.extend_from_slice(&[0, 0]);
         }
-        out
+        Ok(out)
     }
 }
 

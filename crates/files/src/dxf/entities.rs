@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use super::DxfPresentation;
+
 use crate::error::{ImportError, ImportErrorKind};
 use crate::text::{lines, number};
 use crate::unit::{Scale, ScaleSource};
@@ -30,6 +32,35 @@ impl Group<'_> {
 
     fn count(self) -> Result<u32, ImportError> {
         code(self.value).ok_or(self.fault(ImportErrorKind::BadNumber))
+    }
+}
+
+impl DxfPresentation {
+    pub(super) fn entity_group(&mut self, g: Group<'_>) -> Result<(), ImportError> {
+        match g.code {
+            62 if g.number()? != 256.0 => self.colors += 1,
+            420 => self.colors += 1,
+            6 if !g.value.eq_ignore_ascii_case(b"BYLAYER") => self.linetypes += 1,
+            370 if g.number()? != -1.0 => self.lineweights += 1,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn layer_group(&mut self, g: Group<'_>) -> Result<(), ImportError> {
+        match g.code {
+            62 => {
+                let color = g.number()?;
+                self.off += usize::from(color < 0.);
+                self.colors += usize::from(color.abs() != 7.);
+            }
+            420 => self.colors += 1,
+            6 if !g.value.eq_ignore_ascii_case(b"CONTINUOUS") => self.linetypes += 1,
+            370 if g.number()? != -3.0 => self.lineweights += 1,
+            70 if g.count()? & 1 != 0 => self.frozen += 1,
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -82,6 +113,8 @@ enum Section {
     /// Before the name of a section
     Starting,
     Header,
+    Tables,
+    Layer,
     Entities,
     /// One that says nothing about outlines, such as the blocks
     Other,
@@ -98,6 +131,7 @@ struct Head<'a> {
 /// All entities of a file in order, and its unit
 #[derive(Debug)]
 pub(super) struct Entities<'a> {
+    pub(super) presentation: DxfPresentation,
     heads: Vec<Head<'a>>,
     groups: Vec<Group<'a>>,
     /// The code of the unit
@@ -107,6 +141,7 @@ pub(super) struct Entities<'a> {
 impl<'a> Entities<'a> {
     pub(super) fn read(data: &'a [u8]) -> Result<Self, ImportError> {
         let mut out = Self {
+            presentation: DxfPresentation::default(),
             heads: Vec::new(),
             groups: Vec::new(),
             unit: None,
@@ -133,6 +168,13 @@ impl<'a> Entities<'a> {
                     b"EOF" => return Ok(out),
                     b"SECTION" => section = Section::Starting,
                     b"ENDSEC" if section != Section::Starting => section = Section::None,
+                    _ if matches!(section, Section::Tables | Section::Layer) => {
+                        section = if value == b"LAYER" {
+                            Section::Layer
+                        } else {
+                            Section::Tables
+                        };
+                    }
                     _ if section == Section::Entities => {
                         if out.heads.len() == MOST_GROUPS {
                             return Err(g.fault(ImportErrorKind::TooMany { most: MOST_GROUPS }));
@@ -148,6 +190,7 @@ impl<'a> Entities<'a> {
                 (2, Section::Starting) => {
                     section = match value {
                         b"HEADER" => Section::Header,
+                        b"TABLES" => Section::Tables,
                         b"ENTITIES" => Section::Entities,
                         _ => Section::Other,
                     }
@@ -171,7 +214,8 @@ impl<'a> Entities<'a> {
                     let last = out.heads.len() - 1;
                     out.heads[last].groups.end = out.groups.len();
                 }
-                (_, Section::None | Section::Header | Section::Other) => {}
+                (_, Section::Layer) => out.presentation.layer_group(g)?,
+                (_, Section::None | Section::Header | Section::Tables | Section::Other) => {}
             }
         }
         // a whole file ends with EOF

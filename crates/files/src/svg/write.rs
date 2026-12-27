@@ -2,7 +2,7 @@
 
 use std::fmt::{Arguments, Write};
 
-use feruscad_kernel::{Curve, v2};
+use feruscad_kernel::{Bounds2, Curve, V2, v2};
 
 use crate::blueprint::{Area, Blueprint, LinePurpose, Purpose, Shape};
 
@@ -34,18 +34,33 @@ pub enum SvgLook {
     Picture,
 }
 
+impl SvgLook {
+    fn margin(self) -> f64 {
+        match self {
+            Self::Cut => 0.0,
+            Self::Picture => ROOM,
+        }
+    }
+
+    /// Upper left corner of the exported page in the coordinates of the drawing
+    pub fn page_origin(self, bounds: Bounds2) -> V2 {
+        v2(
+            number(bounds.low().x - self.margin()),
+            number(bounds.high().y + self.margin()),
+        )
+    }
+}
+
 /// Writes a drawing as an SVG file in real millimeters
 ///
 /// Circles, ellipses, arcs and Beziers stay exact, and every layer is a group with its name as the
 /// `id`. The coordinates are those of the drawing with y turned, as SVG counts downward, rounded to
 /// six decimals. The same drawing always gives the same text
 pub fn write_svg(print: &Blueprint, look: SvgLook) -> String {
-    let room = match look {
-        SvgLook::Cut => 0.0,
-        SvgLook::Picture => ROOM,
-    };
+    let room = look.margin();
     let page = print.bounds();
-    let [left, top] = [page.low().x - room, -page.high().y - room].map(number);
+    let origin = look.page_origin(page);
+    let [left, top] = [origin.x, -origin.y + 0.0];
     let [width, height] =
         [page.width(), page.height()].map(|size| number((size + 2.0 * room).max(LEAST_PAGE)));
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -99,28 +114,43 @@ fn cut(out: &mut String, print: &Blueprint) {
 }
 
 fn picture(out: &mut String, print: &Blueprint) {
-    for layer in print.layers() {
-        if let Some((areas, marks)) = layer.material() {
-            put(
-                out,
-                format_args!(
-                    "<g id=\"{}\" fill=\"#d9e2ec\" fill-rule=\"evenodd\" stroke=\"#000000\" \
+    // an enclosing fill must not cover a smaller feature on an earlier layer
+    let mut fills: Vec<_> = print
+        .layers()
+        .iter()
+        .filter_map(|layer| {
+            let (areas, marks) = layer.material()?;
+            let size = areas
+                .iter()
+                .map(|area| {
+                    let bounds = area.outline.bounds();
+                    bounds.width() * bounds.height()
+                })
+                .fold(0.0, f64::max);
+            Some((size, layer.name(), areas, marks))
+        })
+        .collect();
+    fills.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, name, areas, marks) in fills {
+        put(
+            out,
+            format_args!(
+                "<g id=\"{}\" fill=\"#d9e2ec\" fill-rule=\"evenodd\" stroke=\"#000000\" \
                      stroke-width=\"{DRAWN}\">\n",
-                    layer.name()
-                ),
-            );
-            for area in areas {
-                fill(out, area);
-            }
-            if !marks.is_empty() {
-                out.push_str("<g fill=\"none\" stroke-width=\"0.13\">\n");
-                for shape in marks {
-                    draw(out, shape);
-                }
-                out.push_str("</g>\n");
+                name
+            ),
+        );
+        for area in areas {
+            fill(out, area);
+        }
+        if !marks.is_empty() {
+            out.push_str("<g fill=\"none\" stroke-width=\"0.13\">\n");
+            for shape in marks {
+                draw(out, shape);
             }
             out.push_str("</g>\n");
         }
+        out.push_str("</g>\n");
     }
     // lines stay visible on top of the areas
     for part in print.strokes() {

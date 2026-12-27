@@ -8,6 +8,10 @@ pub fn incomplete() -> String {
 }
 
 pub fn boxes(copies: usize) -> String {
+    boxes_at((0..copies).map(|i| v3(i as f64 * 10., 0., 0.)))
+}
+
+pub fn boxes_at(offsets: impl IntoIterator<Item = feruscad_kernel::V3>) -> String {
     let part = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN))
         .unwrap()
         .painted()
@@ -16,8 +20,9 @@ pub fn boxes(copies: usize) -> String {
             green: 0,
             blue: 0,
         });
-    let places = (0..copies)
-        .map(|i| Placement::shift(v3(i as f64 * 10., 0., 0.)).unwrap())
+    let places = offsets
+        .into_iter()
+        .map(|offset| Placement::shift(offset).unwrap())
         .collect();
     let group = StepGroup {
         name: "assembly".parse().unwrap(),

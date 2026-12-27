@@ -28,7 +28,9 @@ mod xml;
 
 pub use blueprint::{Blueprint, BlueprintError, Layer, LayerName, LayerNameError, LinePurpose};
 pub use colored::ColoredMesh;
-pub use dxf::{Dxf, DxfOptions, DxfOutline, read_dxf, read_dxf_entities, write_dxf};
+pub use dxf::{
+    Dxf, DxfOptions, DxfOutline, DxfPresentation, read_dxf, read_dxf_entities, write_dxf,
+};
 pub use error::{FilePlace, GlbList, ImportError, ImportErrorKind};
 pub use fcstd::{
     FcstdBody, FcstdBodyReport, FcstdFile, FcstdForm, FcstdModel, FcstdPaint, FcstdPart,

@@ -47,6 +47,23 @@ pub struct Dxf {
     pub joined: usize,
     /// Entities omitted for having no length at the reader's tolerance
     pub degenerate: usize,
+    /// Display properties outside the outline model
+    pub presentation: DxfPresentation,
+}
+
+/// Counts of display settings on entities and in the layer table
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DxfPresentation {
+    /// Explicit indexed and true color settings
+    pub colors: usize,
+    /// Line patterns other than the default for the record
+    pub linetypes: usize,
+    /// Line weights other than the default for the record
+    pub lineweights: usize,
+    /// Layers switched off by a negative color number
+    pub off: usize,
+    /// Layers frozen by the layer flags
+    pub frozen: usize,
 }
 
 /// Curves of a DXF file that hang together
@@ -68,6 +85,15 @@ impl DxfOutline {
 }
 
 impl Dxf {
+    /// The drawing plane if all outlines agree within the DXF joining tolerance
+    pub fn plane_height(&self) -> Option<f64> {
+        let first = self.outlines.first()?.height;
+        let (low, high) = self.outlines.iter().fold((first, first), |(low, high), o| {
+            (low.min(o.height), high.max(o.height))
+        });
+        (high - low <= JOIN).then_some(first)
+    }
+
     /// Every outline and its holes, whatever their layer and height
     ///
     /// Fails with `OpenOutline` when the ends of a chain are apart
@@ -117,6 +143,7 @@ fn decode(data: &[u8], options: &DxfOptions, reading: Reading) -> Result<Dxf, Im
         None => file.scale()?,
     };
     let mut skipped = Skipped::default();
+    let mut presentation = file.presentation;
     // with the number of the first entity of each, to give them back in the order of the file
     let mut outlines: Vec<(usize, DxfOutline)> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
@@ -139,6 +166,9 @@ fn decode(data: &[u8], options: &DxfOptions, reading: Reading) -> Result<Dxf, Im
             .map_or_else(|| "0".into(), |g| spelled_out(&name(g.value)));
         if options.layer.as_ref().is_some_and(|l| *l != layer) {
             continue;
+        }
+        for &group in e.groups {
+            presentation.entity_group(group)?;
         }
         // group 67 marks what belongs to a sheet of paper and not to the model, and 60 what is not
         // visible
@@ -199,6 +229,7 @@ fn decode(data: &[u8], options: &DxfOptions, reading: Reading) -> Result<Dxf, Im
         scale,
         joined,
         degenerate,
+        presentation,
     })
 }
 

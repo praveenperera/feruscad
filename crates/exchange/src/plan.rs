@@ -294,25 +294,30 @@ impl<'a> Plan<'a> {
                     Ok(file.into_bytes())
                 }
                 Job::Stl(parts) => {
-                    let mut placed = Vec::new();
+                    // shared edges are valid between parts, but not in one part's surface
+                    let mut meshes = Vec::new();
+                    let mut count = 0;
                     for part in parts {
-                        for place in &part.places {
-                            let solid = part.shape.painted.solid();
-                            placed.push(if *place == Placement::STILL {
-                                solid.clone()
+                        let solid = part.shape.painted.solid();
+                        for place in part.places {
+                            check_budget().map_err(encoding)?;
+                            let moved;
+                            let placed = if place == Placement::STILL {
+                                solid
                             } else {
-                                solid.moved(place.map()).map_err(encoding)?
-                            });
+                                moved = solid.moved(place.map()).map_err(encoding)?;
+                                &moved
+                            };
+                            let mesh = FileMesh::new([placed]).map_err(encoding)?;
+                            count += mesh.triangles().len();
+                            if 84 + 50 * count > self.limits.output_bytes {
+                                return Err(Refusal::LimitExceeded);
+                            }
+                            meshes.push(mesh);
                         }
                     }
-                    let mesh = FileMesh::new(&placed).map_err(encoding)?;
-                    let count = mesh.triangles().len();
-                    if 84 + 50 * count > self.limits.output_bytes {
-                        return Err(Refusal::LimitExceeded);
-                    }
-                    let bytes = mesh.to_stl();
-                    drop(mesh);
-                    drop(placed);
+                    let bytes = FileMesh::to_stl_many(&meshes).map_err(encoding)?;
+                    drop(meshes);
                     ready(&bytes)?;
                     let reread = read_stl(&bytes, FileUnit::Millimeter).map_err(readback)?;
                     if reread.triangles().len() != count {

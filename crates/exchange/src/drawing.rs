@@ -1,6 +1,6 @@
 //! Keep independent chains together on their source layer
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::plan::readback;
 use feruscad_files::{
@@ -8,11 +8,19 @@ use feruscad_files::{
     ScaleSource, SvgLook, SvgScale, drawing_of, read_dxf, read_dxf_entities, read_svg, write_dxf,
     write_svg,
 };
-use feruscad_kernel::{Bounds2, Chain, FillRule, ShapeErrorKind, limit_now};
+use feruscad_kernel::{Bounds2, Chain, FillRule, ShapeErrorKind, V2, limit_now, v2};
 
 use crate::{ExchangeError, Format, Inventory, Item, Model, Origin, Outcome, Refusal, Transfer};
 
 type Layers = BTreeMap<String, Vec<Chain>>;
+
+/// The output name is assigned before selection so a subset keeps the same labels
+#[derive(Debug)]
+pub(crate) struct SourceLayer {
+    id: String,
+    name: String,
+    chains: Vec<Chain>,
+}
 
 pub(super) fn svg(
     name: &str,
@@ -53,7 +61,47 @@ pub(super) fn dxf(
 ) -> Result<(Inventory, Model), ExchangeError> {
     let file = read_dxf(bytes, &DxfOptions { layer: None, unit })?;
     let mut inv = Inventory::new(name, Format::Dxf, Some(file.scale.millimeters));
-    let height = file.outlines[0].height;
+    let height = file.plane_height().ok_or(Refusal::MultipleHeights)?;
+    let style = file.presentation;
+    for (count, property, reason, effect) in [
+        (
+            style.colors,
+            "appearance",
+            "dxf_color",
+            "color settings use the destination colors",
+        ),
+        (
+            style.linetypes,
+            "appearance",
+            "dxf_linetype",
+            "linetype settings use the destination line pattern",
+        ),
+        (
+            style.lineweights,
+            "appearance",
+            "dxf_lineweight",
+            "lineweight settings use the destination stroke width",
+        ),
+        (
+            style.off,
+            "visibility",
+            "dxf_layer_off",
+            "off layers can become visible",
+        ),
+        (
+            style.frozen,
+            "visibility",
+            "dxf_layer_frozen",
+            "frozen layers can become visible",
+        ),
+    ] {
+        if count > 0 {
+            inv.transfers.push(
+                Transfer::imported("document", property, Outcome::Unsupported, reason)
+                    .detail(format!("{count} {effect}")),
+            );
+        }
+    }
     if file.joined > 0 {
         inv.transfers.push(
             Transfer::imported("document", "endpoints", Outcome::Fixed, "endpoints_joined")
@@ -82,9 +130,6 @@ pub(super) fn dxf(
     }
     let mut layers = Layers::new();
     for outline in file.outlines {
-        if outline.height != height {
-            return Err(Refusal::MultipleHeights.into());
-        }
         layers.entry(outline.layer).or_default().push(outline.chain);
     }
     Ok(finish(inv, layers, file.scale.source, file.skipped))
@@ -126,15 +171,38 @@ fn finish(
     }
     inv.definitions.known = layers.len();
     let mut drawing = Vec::with_capacity(layers.len());
+    // reserve all source names, including names that look like generated IDs
+    let mut reserved: BTreeSet<_> = layers.keys().map(|s| s.to_lowercase()).collect();
+    let mut seen = BTreeSet::new();
     for (name, chains) in layers {
         let id = format!("layer-{}", drawing.len() + 1);
         inv.items.push(Item {
-            id,
-            name,
+            id: id.clone(),
+            name: name.clone(),
             occurrences: Vec::new(),
             missing: None,
         });
-        drawing.push(chains);
+        let mut output = name;
+        if !seen.insert(output.to_lowercase()) {
+            let mut alias = id.clone();
+            let mut suffix = 1;
+            while !reserved.insert(alias.clone()) {
+                alias = format!("{id}-{suffix}");
+                suffix += 1;
+            }
+            inv.transfers.push(
+                Transfer::imported(&id, "name", Outcome::Translated, "layer_name_disambiguated")
+                    .detail(format!(
+                        "Layer {output} is written as {alias} to avoid a case conflict"
+                    )),
+            );
+            output = alias;
+        }
+        drawing.push(SourceLayer {
+            id,
+            name: output,
+            chains,
+        });
     }
     (inv, Model::Drawing(drawing))
 }
@@ -168,30 +236,19 @@ fn layer(name: &str, chains: &[Chain]) -> Result<Layer, Refusal> {
     })
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Paths {
-    open: usize,
-    closed: usize,
-}
-
-impl Paths {
-    fn add(&mut self, chain: &Chain) {
-        match chain {
-            Chain::Open(_) => self.open += 1,
-            Chain::Closed(_) => self.closed += 1,
-        }
-    }
-}
-
-/// Measure the written strokes before DXF outline reconstruction can move endpoints
+/// Geometry independent of whether the reader closes a path at a shared corner
 #[derive(Debug, Default)]
 struct Strokes {
+    paths: usize,
+    curves: usize,
     bounds: Option<Bounds2>,
     length: f64,
 }
 
 impl Strokes {
     fn add(&mut self, chain: &Chain) -> Result<(), Refusal> {
+        self.paths += 1;
+        self.curves += chain.curves().len();
         for curve in chain.curves() {
             if let Some(limit) = limit_now() {
                 return Err(limit.into());
@@ -203,163 +260,144 @@ impl Strokes {
         Ok(())
     }
 
-    fn agrees(&self, other: &Self) -> bool {
-        // allow for rounded DXF coordinates and numerical integration of split arcs
+    fn agrees(&self, other: &Self, origin: V2, svg: bool) -> bool {
+        // SVG rounds each coordinate to six decimals and DXF can split arcs
         const POSITION: f64 = 1e-5;
         let Some((a, b)) = self.bounds.zip(other.bounds) else {
             return false;
         };
-        (a.low() - b.low()).len() <= POSITION
-            && (a.high() - b.high()).len() <= POSITION
-            && (self.length - other.length).abs() <= POSITION + (1e-9 * self.length).min(1e-4)
+        let rounding = if svg { 1.5e-6 * self.curves as f64 } else { 0. };
+        (!svg || self.paths == other.paths)
+            && (a.low() - origin - b.low()).len() <= POSITION
+            && (a.high() - origin - b.high()).len() <= POSITION
+            && (self.length - other.length).abs()
+                <= POSITION + rounding + (1e-9 * self.length).min(1e-4)
     }
 }
 
 #[derive(Debug)]
-enum Output {
-    Svg {
-        look: SvgLook,
-        paths: BTreeMap<String, Paths>,
-    },
-    Dxf {
-        strokes: BTreeMap<String, Strokes>,
-    },
+struct Expected {
+    id: String,
+    strokes: Strokes,
 }
 
 /// The writer and its layer checks share the names chosen for the output
 #[derive(Debug)]
 pub(super) struct Drawing {
     print: Blueprint,
-    output: Output,
+    svg: Option<SvgLook>,
+    expected: BTreeMap<String, Expected>,
 }
 
 impl Drawing {
     pub(super) fn new(
-        layers: Vec<(&str, &[Chain])>,
+        layers: Vec<&SourceLayer>,
         svg: Option<SvgLook>,
         transfers: &mut Vec<Transfer>,
     ) -> Result<Self, Refusal> {
-        let mut output = match svg {
-            Some(look) => Output::Svg {
-                look,
-                paths: BTreeMap::new(),
-            },
-            None => Output::Dxf {
-                strokes: BTreeMap::new(),
-            },
-        };
+        let mut expected = BTreeMap::new();
         let mut print = Vec::with_capacity(layers.len());
-        for (name, chains) in layers {
+        for SourceLayer { id, name, chains } in layers {
             let layer = layer(name, chains)?;
             let emitted = layer.name().as_str();
             if emitted != name {
                 transfers.push(
-                    Transfer::imported(name, "name", Outcome::Translated, "layer_name_normalized")
-                        .detail(format!("Output layer is {emitted}")),
+                    Transfer::imported(id, "name", Outcome::Translated, "layer_name_normalized")
+                        .detail(format!("Layer {name} is written as {emitted}")),
                 );
             }
-            transfers.push(Transfer::imported(
-                name,
-                "curves",
-                Outcome::Translated,
-                "vector_paths",
-            ));
-            match &mut output {
-                Output::Svg { paths, .. } => {
-                    let counts = paths.entry(emitted.to_owned()).or_default();
-                    for chain in chains {
-                        counts.add(chain);
-                    }
-                }
-                Output::Dxf { strokes } => {
-                    let measures = strokes.entry(emitted.to_owned()).or_default();
-                    for chain in chains {
-                        measures.add(chain)?;
-                    }
-                }
+            transfers.push(
+                Transfer::imported(id, "curves", Outcome::Translated, "vector_paths")
+                    .detail(format!("Output layer is {emitted}")),
+            );
+            let mut strokes = Strokes::default();
+            for chain in chains {
+                strokes.add(chain)?;
             }
+            expected.insert(
+                emitted.to_owned(),
+                Expected {
+                    id: id.clone(),
+                    strokes,
+                },
+            );
             print.push(layer);
         }
         let print =
             Blueprint::new(PartName::default(), print).map_err(|e| Refusal::InvalidInput {
                 message: e.to_string(),
             })?;
-        Ok(Self { print, output })
+        Ok(Self {
+            print,
+            svg,
+            expected,
+        })
     }
 
     pub(super) fn encode(&self) -> Vec<u8> {
-        match self.output {
-            Output::Svg { look, .. } => write_svg(&self.print, look),
-            Output::Dxf { .. } => write_dxf(&self.print),
+        match self.svg {
+            Some(look) => write_svg(&self.print, look),
+            None => write_dxf(&self.print),
         }
         .into_bytes()
     }
 
     pub(super) fn check(&self, bytes: &[u8]) -> Result<Vec<Transfer>, Refusal> {
-        match &self.output {
-            Output::Svg { paths, .. } => {
-                let file = read_svg(bytes, SvgScale::FromFile).map_err(readback)?;
-                let mut found = BTreeMap::<&str, Paths>::new();
-                for shape in &file.shapes {
-                    let name = shape
-                        .layer
-                        .as_deref()
-                        .ok_or_else(|| readback("missing SVG layer"))?;
-                    for chain in &shape.chains {
-                        found.entry(name).or_default().add(chain);
-                    }
-                }
-                if file.source != ScaleSource::File
-                    || !file.skipped.is_empty()
-                    || paths.len() != found.len()
-                    || paths
-                        .iter()
-                        .any(|(name, p)| found.get(name.as_str()) != Some(p))
-                {
-                    return Err(readback("SVG scale, layers or paths changed"));
-                }
-                Ok(Vec::new())
+        if let Some(look) = self.svg {
+            let file = read_svg(bytes, SvgScale::FromFile).map_err(readback)?;
+            if file.source != ScaleSource::File || !file.skipped.is_empty() {
+                return Err(readback("SVG scale changed or elements were lost"));
             }
-            Output::Dxf { strokes } => check_dxf(bytes, strokes),
+            let mut found = BTreeMap::<&str, Strokes>::new();
+            for shape in &file.shapes {
+                let name = shape
+                    .layer
+                    .as_deref()
+                    .ok_or_else(|| readback("missing SVG layer"))?;
+                for chain in &shape.chains {
+                    found.entry(name).or_default().add(chain)?;
+                }
+            }
+            self.check_strokes(&found, look.page_origin(self.print.bounds()))?;
+            return Ok(Vec::new());
         }
-    }
-}
-
-fn check_dxf(bytes: &[u8], expected: &BTreeMap<String, Strokes>) -> Result<Vec<Transfer>, Refusal> {
-    let file = read_dxf_entities(bytes, &DxfOptions::default()).map_err(readback)?;
-    if file.scale.source != ScaleSource::File
-        || file.scale.millimeters != 1.0
-        || !file.skipped.is_empty()
-        || file.degenerate != 0
-    {
-        return Err(readback("DXF scale changed or entities were lost"));
-    }
-    let mut found = BTreeMap::<&str, Strokes>::new();
-    let mut short = BTreeMap::<&str, usize>::new();
-    for entity in &file.outlines {
-        found.entry(&entity.layer).or_default().add(&entity.chain)?;
-        if entity.below_join_tolerance() {
-            *short.entry(&entity.layer).or_default() += 1;
+        let file = read_dxf_entities(bytes, &DxfOptions::default()).map_err(readback)?;
+        if file.scale.source != ScaleSource::File
+            || file.scale.millimeters != 1.0
+            || !file.skipped.is_empty()
+            || file.degenerate != 0
+        {
+            return Err(readback("DXF scale changed or entities were lost"));
         }
-    }
-    if expected.len() != found.len()
-        || expected.iter().any(|(name, strokes)| {
-            found
-                .get(name.as_str())
-                .is_none_or(|actual| !strokes.agrees(actual))
-        })
-    {
-        return Err(readback("DXF layer, bounds or stroke length changed"));
-    }
-    Ok(short
-        .into_iter()
-        .map(|(name, count)| {
-            Transfer::imported(name, "curves", Outcome::Preserved, "dxf_short_entity")
+        let mut found = BTreeMap::<&str, Strokes>::new();
+        let mut short = BTreeMap::<&str, usize>::new();
+        for entity in &file.outlines {
+            found.entry(&entity.layer).or_default().add(&entity.chain)?;
+            if entity.below_join_tolerance() {
+                *short.entry(&entity.layer).or_default() += 1;
+            }
+        }
+        self.check_strokes(&found, v2(0., 0.))?;
+        Ok(short.into_iter().map(|(name, count)| {
+            Transfer::imported(&self.expected[name].id, "curves", Outcome::Preserved, "dxf_short_entity")
                 .detail(format!(
-                    "Joining DXF outlines within 0.001 mm omits {count} short entities in this layer"
+                    "Joining DXF outlines within 0.001 mm omits {count} short entities on layer {name}"
                 ))
-        })
-        .collect())
+        }).collect())
+    }
+
+    fn check_strokes(&self, found: &BTreeMap<&str, Strokes>, origin: V2) -> Result<(), Refusal> {
+        if self.expected.len() != found.len()
+            || self.expected.iter().any(|(name, expected)| {
+                found.get(name.as_str()).is_none_or(|actual| {
+                    !expected.strokes.agrees(actual, origin, self.svg.is_some())
+                })
+            })
+        {
+            return Err(readback("Drawing layer, bounds or stroke length changed"));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -367,35 +405,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dxf_readback_rejects_lost_layers_strokes_and_changed_geometry() {
+    fn drawing_readback_rejects_lost_layers_strokes_and_changed_geometry() {
         let svg = |paths: &str| {
             let text = format!(r#"<svg width="20mm" viewBox="0 0 20 20">{paths}</svg>"#);
             read_svg(text.as_bytes(), SvgScale::FromFile).unwrap()
         };
         let original = svg(r#"<path d="M0 0H10 M0 5H10 M0 10H10"/><line x2="3"/>"#);
-        let make = |first: &[Chain], second: bool| {
-            let mut layers = vec![("plate", first)];
-            if second {
-                layers.push(("marks", original.shapes[1].chains.as_slice()));
+        for target in [None, Some(SvgLook::Picture), Some(SvgLook::Cut)] {
+            let make = |first: &[Chain], second: bool| {
+                let plate = SourceLayer {
+                    id: "layer-1".into(),
+                    name: "plate".into(),
+                    chains: first.to_vec(),
+                };
+                let marks = SourceLayer {
+                    id: "layer-2".into(),
+                    name: "marks".into(),
+                    chains: original.shapes[1].chains.clone(),
+                };
+                let mut layers = vec![&plate];
+                if second {
+                    layers.push(&marks);
+                }
+                Drawing::new(layers, target, &mut Vec::new()).unwrap()
+            };
+            let strokes = &original.shapes[0].chains;
+            let expected = make(strokes, true);
+            assert_eq!(expected.check(&expected.encode()).unwrap().len(), 0);
+            assert!(expected.check(&make(strokes, false).encode()).is_err());
+            let missing = [strokes[0].clone(), strokes[2].clone()];
+            assert!(expected.check(&make(&missing, true).encode()).is_err());
+            for paths in [
+                r#"<path d="M0 0H10 M0 5H7 M0 10H10"/>"#,
+                r#"<path d="M0 0H10 M0 5H10 M0 12H10"/>"#,
+            ] {
+                let changed = svg(paths);
+                assert!(
+                    expected
+                        .check(&make(&changed.shapes[0].chains, true).encode())
+                        .is_err()
+                );
             }
-            Drawing::new(layers, None, &mut Vec::new()).unwrap()
-        };
-        let strokes = &original.shapes[0].chains;
-        let expected = make(strokes, true);
-        assert_eq!(expected.check(&expected.encode()).unwrap().len(), 0);
-        assert!(expected.check(&make(strokes, false).encode()).is_err());
-        let missing = [strokes[0].clone(), strokes[2].clone()];
-        assert!(expected.check(&make(&missing, true).encode()).is_err());
-        for paths in [
-            r#"<path d="M0 0H10 M0 5H7 M0 10H10"/>"#,
-            r#"<path d="M0 0H10 M0 5H10 M0 12H10"/>"#,
-        ] {
-            let changed = svg(paths);
-            assert!(
-                expected
-                    .check(&make(&changed.shapes[0].chains, true).encode())
-                    .is_err()
-            );
         }
     }
 }

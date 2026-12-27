@@ -73,16 +73,22 @@ sewn by the reader or outlines it had to reverse.
 Selection uses the original STEP names and IDs. GLB labels fit on one line
 of up to 60 bytes. The report shows the output label if the writer shortens
 a name, replaces a control character, removes a trailing backslash or uses
-the body ID. STL accepts the same bodies and stores no names.
+the body ID. STL stores no names. Each placed part is checked separately.
+The STL keeps both faces where two parts touch and does no Boolean union.
 
 Drawings keep open paths and closed contours, including holes, arcs, circles
 and ellipses. Open marks can share a layer with filled areas. Layers use
 letters, digits, dashes, underscores and dots. A hole layer suffix such as
-`--HOLES` becomes `--holes`. The reader joins DXF endpoints on the same layer
+`--HOLES` becomes `--holes`. Layers that differ only in case keep separate
+IDs. The report gives the output name for each layer. In picture SVGs,
+layers with larger fills are painted first so smaller details stay visible.
+The reader joins DXF endpoints on the same layer
 within 0.001 mm. The report identifies short strokes that are in the DXF
 file but can disappear when the reader joins outlines.
-Multiple drawing heights are refused. Check the report for skipped text,
-styles, clipping, hidden shapes and unsupported entities before using the paths.
+DXF heights must agree within 0.001 mm. The report lists changes to colors,
+line patterns and widths. Geometry on off or frozen layers can become visible.
+Check the report for skipped text, styles, clipping, hidden shapes and
+unsupported entities before using the paths.
 For a drawing without physical scale, give `--unit um|mm|cm|m|in|ft` to
 `inspect` or `convert`. This overrides any scale in a drawing. STEP uses
 the units in the file.
@@ -90,9 +96,10 @@ the units in the file.
 Use `--dry-run` to check a plan without writing geometry. Use `--report FILE`
 to save the plan or the successful conversion report as JSON. The
 `feruscad.exchange` version 1 report gives each property's origin, outcome
-and reason. The reader checks the output before publication. For SVG it
-checks open and closed path counts per layer. For DXF it checks the layer
-names, bounds and total stroke length before joining endpoints. Conversion
+and reason. The reader checks layer names, bounds and total stroke length
+before publication. It measures DXF strokes before joining endpoints.
+It also checks the SVG path count per layer. An open path that returns to
+a shared corner can become a closed path in SVG. Conversion
 does no design verification, print compensation, splitting or bed layout.
 
 The command protects the input and stages both files before replacing either.

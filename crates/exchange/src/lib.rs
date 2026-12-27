@@ -9,7 +9,7 @@ mod report;
 mod select;
 
 use feruscad_files::{MOST_BYTES, MOST_TRIANGLES, StepBody, StepRepair, read_step};
-use feruscad_kernel::{Budget, Chain, Tolerance};
+use feruscad_kernel::{Budget, Tolerance};
 use serde::Serialize;
 
 pub use feruscad_files::{FileUnit, SvgLook};
@@ -218,7 +218,7 @@ pub struct Session {
 #[derive(Debug)]
 enum Model {
     Assembly(Vec<StepBody>),
-    Drawing(Vec<Vec<Chain>>),
+    Drawing(Vec<drawing::SourceLayer>),
 }
 
 impl Exchange {

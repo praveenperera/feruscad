@@ -17,6 +17,7 @@ feruscad slice cable-box.fcad --printer-profile machine.json \
 Use `feruscad formats` to list file conversions and `feruscad inspect motor.step`
 to see the available parts. `feruscad convert motor.step --to glb` makes a
 scene for viewing. Add `--report motor.json` to see any changes to part names.
+For drawings, the report lists layer names and display settings that change.
 Conversion checks the output file and leaves design requirements unchecked.
 
 For [slicing](https://github.com/praveenperera/feruscad/blob/master/docs/command.md#slice-a-verified-design),
