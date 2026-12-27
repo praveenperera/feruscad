@@ -121,7 +121,8 @@ try {
       const bytes = readFileSync(await (await download).path());
       const output = look + ".svg";
       execFileSync(cli, ["convert", name, "--to", "svg", "--svg-look", look, "-o", output], { cwd: dir });
-      assert.deepEqual(bytes, readFileSync(join(dir, output)));
+      const expected = readFileSync(join(dir, output));
+      assert.ok(bytes.equals(expected), `${name} (${look}): download mismatch (${bytes.length} vs ${expected.length} bytes)`);
     }
   }
   await upload("none.step", none);

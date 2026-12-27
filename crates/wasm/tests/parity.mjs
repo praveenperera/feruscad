@@ -81,7 +81,9 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
   } else {
     assert.equal(done.report.status, "written");
     assert.equal(done.report.checks.output_readback, "passed");
-    assert.deepEqual(Buffer.from(done.artifact), readFileSync(path));
+    const actual = Buffer.from(done.artifact);
+    const expected = readFileSync(path);
+    assert.ok(actual.equals(expected), `${name} -> ${format}: artifact mismatch (${actual.length} vs ${expected.length} bytes)`);
     if (format === "dxf") assert.match(new TextDecoder().decode(done.preview), /<svg/);
     if (["glb", "stl"].includes(format)) {
       const vertices = triangles(done.artifact, format);
