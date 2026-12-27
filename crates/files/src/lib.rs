@@ -43,7 +43,11 @@ pub use history::{
     Turned,
 };
 pub use history::{graph, parametric};
-pub use iges::{IgesAssembly, IgesFile, IgesNameChange, IgesReport, IgesWriteError, write_iges};
+pub use iges::{
+    IgesAssembly, IgesBody, IgesFile, IgesIssue, IgesLoss, IgesModel, IgesNameChange,
+    IgesPlacement, IgesReadError, IgesReadReport, IgesReport, IgesWriteError, read_iges,
+    write_iges,
+};
 pub use mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
 pub use obj::{Obj, read_obj, read_obj_details, write_obj, write_obj_with_counts};
 pub use outline::{MOST_CURVES, drawing_of};

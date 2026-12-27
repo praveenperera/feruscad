@@ -1,4 +1,6 @@
-# IGES solid export
+# IGES 5.3 solid import and export
+
+## Writing solids
 
 Use `feruscad_files::write_iges` to make an IGES 5.3 file in millimeters.
 The writer returns the whole file in memory. It needs no clock or file system.
@@ -95,3 +97,79 @@ This can affect imported curves and thread trims.
 The file uses printable ASCII, 80 columns per line, LF line endings and
 a fixed date. Each section has a seven-digit record count. The whole file,
 including line endings, must fit in 512 MiB.
+
+## Reading solids
+
+`feruscad_files::read_iges` takes bytes. It requires no filesystem, native
+library or clock. Check the report even when the call succeeds. A wireframe
+drawing can produce an empty list of bodies.
+
+```rust
+use feruscad_files::{IgesReadError, read_iges};
+
+fn inspect(bytes: &[u8]) -> Result<(), IgesReadError> {
+    let model = read_iges(bytes)?;
+    for body in model.bodies {
+        println!("{} has volume {} mm³", body.name, body.solid.volume());
+    }
+    for loss in model.report.losses {
+        println!("DE {} lost at DE {} (type {}) for {:?}",
+            loss.root, loss.entity, loss.kind, loss.issue);
+    }
+    Ok(())
+}
+```
+
+Each `IgesBody` contains a kernel solid and its trimmed boundary in world
+millimeters. Entries in `face_colors` pair a directory number with an optional
+RGB color, in the order of `boundary.faces`. This preserves the original
+association even when the solid merges coplanar faces. Color comes from the
+face, then its shell or solid, using the standard palette or 314. Names come
+from a 406 form 15 property, directory label and subscript, or subfigure.
+A 308 definition is expanded at each 408 occurrence. The placement includes
+unit conversion, global model scale and enclosing transformations. Do not
+apply it again. Placements baked into coordinates by the writer remain there.
+
+The reader handles the following geometry.
+
+* Closed 186 bodies with outer and void shells (514 form 1), faces (510),
+  loops (508), shared edge and vertex lists (504 and 502), including seams
+  and pole vertices.
+* Trimmed 144/142 and bounded 143/141 faces with model-space curves,
+  including composites (102). Within each assembly group, independent
+  boundaries are sewn at 0.00001 mm and split into edge-connected shells.
+  A natural 144 outer boundary can also use all four sides of a full-domain
+  clamped spline. Parameter-only trims and ambiguous sides can be lost.
+* Lines (110), circles (100), ellipses, hyperbolas and parabolas (104 forms
+  1 through 3), and rational or polynomial B-spline curves (126).
+* Planes, cylinders, cones, spheres and ring tori (190 through 198),
+  rational or polynomial spline surfaces (128), ruled surfaces (118) between
+  compatible lines or splines, revolutions (120) and tabulated cylinders
+  (122) with line, ellipse or spline profiles. The boundary in model space
+  determines the part of a swept surface that is kept.
+* Positive uniform scales, rotations and translations (124), including
+  chained matrices. The unit flag sets the number of millimeters per unit.
+  Coordinates are divided by the global model scale. The report records
+  the unit name, factor, scale and converted file resolution.
+
+The reader requires paired, oppositely directed edge uses and kernel
+conversion to a closed solid. The maximum edge-to-surface gap is 0.05 mm.
+The kernel builds facets at `Tolerance::STANDARD`. A new tessellation of a
+curved surface can change mesh volume and bounds. IGES does not store the
+original triangle choices.
+
+`report.entities` counts directory entries by type before instancing.
+`report.losses` identifies skipped sheets, unsupported surfaces and curves,
+open or non-manifold boundaries, unplaced definitions and non-solid
+entities such as points, wires and annotations. Invalid records, invalid
+references, unknown units, cycles and exhausted limits can fail the file.
+
+Input uses ASCII 80-column records, LF or CRLF, ordered S/G/D/P/T sections,
+single punctuation delimiters and length-prefixed Hollerith strings. The
+reader enforces `MOST_BYTES`, 4,096 start and global records each, 100,000
+directory entries, 800,000 parameter records, two million fields, 4,096
+bytes per string, and 32 levels of matrix, composite or instance nesting.
+Splines have degree 1 through 25 and at most 16,384 controls, with one
+more knot than the control count plus the degree along each axis. Sewing
+accepts up to 20,000 trim edges per group. A shared work budget also limits
+reference expansion, spline evaluation and total output triangles.
