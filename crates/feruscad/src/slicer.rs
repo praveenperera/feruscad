@@ -302,6 +302,8 @@ impl Deadline {
         #[cfg(unix)]
         if let Err(error) = stopped
             && error != rustix::io::Errno::SRCH
+            // macOS returns EPERM when only the unreaped zombie leader remains in the group
+            && !(cfg!(target_os = "macos") && error == rustix::io::Errno::PERM)
         {
             return Err(std::io::Error::from(error).into());
         }

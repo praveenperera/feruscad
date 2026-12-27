@@ -7,7 +7,6 @@ mod folder;
 use folder::{Folder, assert_has};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -723,7 +722,10 @@ fn sigterm_stops_the_model_build() {
     interrupt_build(Signal::TERM, "slice-build-term");
 }
 
+// macOS APFS rejects non-UTF-8 filenames with EILSEQ
+#[cfg(not(target_os = "macos"))]
 fn non_utf8_profile(command: &[&str], slice_path: &str) {
+    use sha2::{Digest, Sha256};
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
@@ -752,11 +754,13 @@ fn non_utf8_profile(command: &[&str], slice_path: &str) {
     assert_eq!(profile["sha256"], format!("{:x}", Sha256::digest(bytes)));
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn slice_displays_non_utf8_profile_paths() {
     non_utf8_profile(&["slice", "block.fcad"], "/slice");
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn optimize_displays_non_utf8_profile_paths() {
     non_utf8_profile(OPTIMIZE, "/evaluations/0/slice");
@@ -805,6 +809,7 @@ fn slicer_reports_failed_cleanup() {
             assert_eq!(result["problems"][0]["code"], "interrupted");
             std::str::from_utf8(&output.stderr).unwrap()
         };
-        assert_has(message, &["cannot remove", text.trim()]);
+        let expected = folder.0.join(dir.file_name().unwrap());
+        assert_has(message, &["cannot remove", expected.to_str().unwrap()]);
     }
 }
