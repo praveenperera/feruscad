@@ -1,13 +1,19 @@
 //! Outlines as the `d` attribute of an SVG `path` element
 
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::fmt;
 
 use super::{Loop, Path};
-use crate::curve::{Curve, is_round};
+use crate::curve::{Curve, is_round, main_axes};
 use crate::drawing::Drawing;
-use crate::trig::{atan2, sin_cos};
+use crate::trig::atan2;
 use crate::vector::V2;
+
+/// Largest part of a turn in one arc
+///
+/// A reader finds the center from the ends and the radii. Near half a turn, ends that are rounded by
+/// a millionth of a mm put it off by some thousandths
+const MOST_TURN: f64 = FRAC_PI_2;
 
 impl Path {
     /// The path as the `d` attribute of an SVG `path` element
@@ -61,9 +67,7 @@ impl fmt::Display for Chained<'_> {
                     let Axes { rx, ry, tilt } = Axes::spanned_by(u, v);
                     // mirroring turns the way around the center
                     let way = u8::from(u.cross(v) * sweep <= 0.0);
-                    // an arc back to its own start would vanish, and half a turn needs no choice of
-                    // side
-                    let count = (sweep.abs() / PI - 1e-9).ceil().max(1.0) as u32;
+                    let count = (sweep.abs() / MOST_TURN - 1e-9).ceil().max(1.0) as u32;
                     for i in 1..=count {
                         let to = Spot(c.at(f64::from(i) / f64::from(count)));
                         let (rx, ry, tilt) = (Number(rx), Number(ry), Number(-tilt));
@@ -93,9 +97,7 @@ impl Axes {
                 tilt: 0.0,
             };
         }
-        let (sin, cos) = sin_cos(0.5 * atan2(2.0 * u.dot(v), u.dot(u) - v.dot(v)));
-        let a = u * cos + v * sin;
-        let b = v * cos - u * sin;
+        let (a, b, _) = main_axes(u, v);
         Self {
             rx: a.len(),
             ry: b.len(),

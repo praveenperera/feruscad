@@ -323,6 +323,33 @@ fn a_command_line_that_says_nothing_clear_ends_with_the_usage() {
         (&["check", model, "--step", "a.step"], "'--step'"),
         (&["check", model, "--fcstd", "a.FCStd"], "'--fcstd'"),
         (&["check", model, "--glb", "a.glb"], "'--glb'"),
+        (&["check", model, "--dxf", "a.dxf"], "'--dxf'"),
+        // options of a flat drawing need one, and only one of them says where to look
+        (
+            &["export", model, "--section", "z=2"],
+            "<--dxf <FILE>|--svg <FILE>>",
+        ),
+        (
+            &["export", model, "--dxf", "a.dxf", "--svg-look", "cut"],
+            "--svg <FILE>",
+        ),
+        (
+            &[
+                "export",
+                model,
+                "--dxf",
+                "a.dxf",
+                "--section",
+                "z=2",
+                "--view",
+                "top",
+            ],
+            "cannot be used with '--view <SIDE>'",
+        ),
+        (
+            &["export", model, "--dxf", "a.dxf", "--viewer-only"],
+            "cannot be used with",
+        ),
         (&["check", model, "--anew"], "'--anew'"),
         (
             &["export", model, "--glb", "a.gltf"],
@@ -1202,6 +1229,75 @@ fn a_step_file_holds_the_finished_object_for_a_cad_program() {
     assert!(before == after, "the file is of the design before");
 }
 
+/// A plate with a hole, and a rod that stands beside it
+const PLATE: &str = r#"//! A plate and a rod
+
+fn build() -> Result<Design> {
+    let plate = rounded_rectangle(width: 40mm, height: 30mm, radius: 4mm)?
+    let plate = plate.with_holes([circle(radius: 3mm, at: (10mm, 5mm))?])?.extrude(3mm)?
+    let rod = cylinder(radius: 5mm, height: 20mm, at: (0mm, 0mm, 0mm))?
+    design(parts: [part("plate", plate)?, part("rod", rod, place: (50mm, 0mm, 0mm))?])
+}
+"#;
+
+#[test]
+fn flat_drawings_go_to_a_laser_cutter_with_true_circles() {
+    let folder = Folder::new("flat", &[("plate.fcad", PLATE), ("a.dxf", "old")]);
+    let read = |file: &str| fs::read_to_string(folder.0.join(file)).expect("a file");
+    let export = ["export", "plate.fcad", "--dxf", "a.dxf", "--svg", "a.svg"];
+    let (exit, text) = folder.told(&export);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &["wrote a.dxf: plate, rod\n", "wrote a.svg: plate, rod\n"],
+    );
+    let dxf = read("a.dxf");
+    // the hole and the rod, and the outline of the plate with four quarters of a circle
+    assert_eq!(dxf.matches("\nCIRCLE\n").count(), 2);
+    assert_eq!(dxf.matches("\nLWPOLYLINE\n").count(), 1);
+    assert_has(&dxf, &["$INSUNITS\n 70\n4\n", "\n  8\nplate--holes\n"]);
+    let svg = read("a.svg");
+    assert_has(
+        &svg,
+        &[
+            " width=\"75mm\" height=\"30mm\" viewBox=\"-20 -15 75 30\">",
+            "<circle cx=\"10\" cy=\"-5\" r=\"3\"/>",
+            "<circle cx=\"50\" cy=\"0\" r=\"5\"/>",
+        ],
+    );
+    let (_, json) = folder.told(&[&export[..], &["--json"]].concat());
+    let told = r#""dxf":{"file":"a.dxf","layers":["plate","rod"],"faceted_curves":0},"svg":{"file":"a.svg","#;
+    assert_has(&json, &[told]);
+
+    // a cut from the front has x to the right and z up
+    let cut = ["export", "plate.fcad", "--svg", "cut.svg"];
+    let (exit, text) = folder.told(&[&cut[..], &["--section", "y=5"]].concat());
+    assert_eq!(exit, 0, "{text}");
+    let svg = read("cut.svg");
+    // the plane touches the rod from outside, so there are the two sides of the plate around the hole
+    assert_has(&svg, &[" width=\"40mm\" height=\"3mm\""]);
+    assert_eq!(svg.matches("<path ").count(), 2);
+    let side = ["--view", "front", "--only", "rod", "--svg-look", "picture"];
+    let (exit, text) = folder.told(&[&cut[..], &side].concat());
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["wrote cut.svg: rod\n"]);
+    // with five millimeters of room on each side
+    assert_has(&read("cut.svg"), &[" width=\"20mm\" height=\"30mm\""]);
+
+    // nothing is written when there is nothing to draw
+    for (more, why) in [
+        (["--section", "z=90"], "the plane cuts none of the parts"),
+        (["--only", "lid"], "take one of: plate, rod"),
+    ] {
+        let new = ["export", "plate.fcad", "--out", "new", "--dxf", "new.dxf"];
+        let (exit, text) = folder.told(&[&new[..], &more].concat());
+        assert_ne!(exit, 0, "{text}");
+        assert_has(&text, &[why]);
+        assert!(!folder.0.join("new.dxf").exists());
+        assert_eq!(fs::read_dir(folder.0.join("new")).unwrap().count(), 0);
+    }
+}
+
 #[test]
 fn a_step_file_comes_in_the_schema_that_the_caller_names() {
     let round = BLOCK.replace(
@@ -1334,6 +1430,59 @@ fn a_missing_export_folder_leaves_the_other_files_alone() {
         assert_eq!(fs::read(folder.0.join("old.glb")).unwrap(), b"old GLB");
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 4);
     }
+}
+
+#[test]
+fn a_file_that_has_no_folder_stops_all_of_them() {
+    let folder = Folder::new("all-or-none", &[("plate.fcad", PLATE)]);
+    let all = [
+        ("--step", "a.step"),
+        ("--fcstd", "a.FCStd"),
+        ("--glb", "a.glb"),
+        ("--dxf", "a.dxf"),
+        ("--svg", "a.svg"),
+        ("--certificate", "a.json"),
+    ];
+    let export = |bad: Option<&str>| {
+        let mut words = vec!["export".to_owned(), "plate.fcad".into(), "--out".into()];
+        words.push("new".into());
+        for (option, path) in all {
+            words.push(option.into());
+            words.push(match bad {
+                Some(own) if own == option => format!("nodir/{path}"),
+                _ => path.into(),
+            });
+        }
+        folder.told(&words.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let left = |at: &str| fs::read_dir(folder.0.join(at)).unwrap().count();
+    let not_written = |option| match option {
+        "--certificate" => "failed: the certificate is not written",
+        _ => "failed: the files are not written",
+    };
+    for (option, path) in all {
+        let (exit, text) = export(Some(option));
+        assert_eq!(exit, 2, "{text}");
+        assert_has(&text, &[&format!("nodir/{path}"), not_written(option)]);
+        // the model and the empty folder for the plates
+        assert_eq!((left("."), left("new")), (2, 0), "{option}");
+    }
+    let one = ["export", "plate.fcad", "--out", "new"];
+    let bad = ["--step", "s.step", "--dxf", "nodir/x.dxf"];
+    let (exit, text) = folder.told(&[&one[..], &bad].concat());
+    assert_eq!(exit, 2, "{text}");
+    assert_eq!((left("."), left("new")), (2, 0), "{text}");
+
+    let (exit, text) = export(None);
+    assert_eq!(exit, 0, "{text}");
+    assert!(folder.0.join("new/report.json").is_file());
+    let starts: [&[u8]; 6] = [b"ISO-10303-21", b"PK", b"glTF", b"999\n", b"<?xml", b"{"];
+    for ((_, path), start) in all.into_iter().zip(starts) {
+        let bytes = fs::read(folder.0.join(path)).unwrap();
+        assert!(bytes.starts_with(start), "{path}");
+        assert_has(&text, &[&format!("wrote {path}: ")]);
+    }
+    assert_eq!(left("."), 2 + all.len());
 }
 
 #[test]
@@ -1977,6 +2126,84 @@ mod sidecar {
     }
 
     #[test]
+    fn a_flat_drawing_cannot_replace_a_plate() {
+        refuses_alias(
+            "dxf-plate",
+            "alias.dxf",
+            "out/block.3mf",
+            &["--dxf", "alias.dxf"],
+        );
+    }
+
+    #[test]
+    fn a_flat_drawing_cannot_replace_step() {
+        refuses_alias(
+            "svg-step",
+            "alias.svg",
+            "old.step",
+            &["--step", "old.step", "--svg", "alias.svg"],
+        );
+    }
+
+    #[test]
+    fn both_flat_drawings_need_a_file_of_their_own() {
+        refuses_alias(
+            "svg-dxf",
+            "alias.svg",
+            "old.step",
+            &[
+                "--dxf",
+                "same.dxf",
+                "--svg",
+                "alias.svg",
+                "--step",
+                "old.step",
+            ],
+        );
+        let folder = Folder::new("one-flat", &[("block.fcad", BLOCK), ("a.dxf", "mine")]);
+        symlink("a.dxf", folder.0.join("a.svg")).unwrap();
+        let export = ["export", "block.fcad", "--dxf", "a.dxf", "--svg", "a.svg"];
+        let (exit, text) = folder.told(&export);
+        assert_eq!(exit, 2, "{text}");
+        assert_has(
+            &text,
+            &["SVG file a.svg", "the export already writes a.dxf"],
+        );
+        assert_eq!(fs::read(folder.0.join("a.dxf")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn a_flat_drawing_cannot_replace_the_one_that_the_model_reads() {
+        let model = r#"//! A sign with a logo
+
+/// The logo
+input logo: File = "logo.svg"
+
+fn build() -> Result<Design> {
+    design(parts: [part("logo", logo.read_svg()?.drawing()?.extrude(4mm)?)?])
+}
+"#;
+        const LOGO: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30mm\" height=\"20mm\" viewBox=\"0 0 30 20\"><rect width=\"30\" height=\"20\"/></svg>\n";
+        let folder = Folder::new("logo", &[("logo.fcad", model), ("logo.svg", LOGO)]);
+        let read = |name: &str| fs::read_to_string(folder.0.join(name)).unwrap();
+        for path in ["logo.svg", "./logo.svg", "out/../logo.svg"] {
+            let (exit, text) = folder.told(&["export", "logo.fcad", "--out", "out", "--svg", path]);
+            assert_eq!(exit, 2, "{text}");
+            assert_has(&text, &[path, "the export reads logo.svg"]);
+            assert_eq!(read("logo.svg"), LOGO);
+            assert_eq!(fs::read_dir(folder.0.join("out")).unwrap().count(), 0);
+        }
+        let export = ["export", "logo.fcad", "--out", "out", "--svg", "out.svg"];
+        let (exit, text) = folder.told(&export);
+        assert_eq!(exit, 0, "{text}");
+        assert_eq!(read("logo.svg"), LOGO);
+        assert_has(&read("out.svg"), &[" width=\"30mm\" height=\"20mm\""]);
+        let (exit, text) = folder.told(&["check", "logo.fcad", "--out", "out"]);
+        assert_eq!(exit, 0, "{text}");
+        assert!(!text.contains("stale"), "{text}");
+    }
+
+    #[test]
     fn a_hard_link_to_an_assembly_is_also_an_alias() {
         let folder = Folder::new("linked-assembly", &[("block.fcad", BLOCK)]);
         let export = ["export", "block.fcad", "--out", "out"];
@@ -2002,14 +2229,26 @@ mod sidecar {
     fn a_missing_folder_cannot_be_skipped_to_replace_a_file() {
         let folder = Folder::new(
             "missing-parent",
-            &[("block.fcad", BLOCK), ("old.glb", "mine")],
+            &[
+                ("block.fcad", BLOCK),
+                ("old.glb", "mine"),
+                ("old.dxf", "mine"),
+                ("old.svg", "mine"),
+            ],
         );
-        for path in ["missing/../old.glb", "block.fcad/../old.glb"] {
-            let (exit, text) =
-                folder.told(&["export", "block.fcad", "--out", "out", "--glb", path]);
+        for (option, path) in [
+            ("--glb", "missing/../old.glb"),
+            ("--glb", "block.fcad/../old.glb"),
+            ("--dxf", "missing/../old.dxf"),
+            ("--dxf", "block.fcad/../old.dxf"),
+            ("--svg", "block.fcad/../old.svg"),
+        ] {
+            let (exit, text) = folder.told(&["export", "block.fcad", "--out", "out", option, path]);
             assert_eq!(exit, 2, "{text}");
             assert_has(&text, &["error[file]", path]);
-            assert_eq!(fs::read(folder.0.join("old.glb")).unwrap(), b"mine");
+            for old in ["old.glb", "old.dxf", "old.svg"] {
+                assert_eq!(fs::read(folder.0.join(old)).unwrap(), b"mine");
+            }
             assert_eq!(fs::read_dir(folder.0.join("out")).unwrap().count(), 0);
         }
     }
@@ -2139,6 +2378,8 @@ fn build() -> Result<Design> {
         for (option, alias) in [
             ("--step", "a.step"),
             ("--glb", "a.glb"),
+            ("--dxf", "a.dxf"),
+            ("--svg", "a.svg"),
             ("--certificate", "a.json"),
         ] {
             symlink(older, folder.0.join(alias)).unwrap();
@@ -2199,6 +2440,8 @@ fn build() -> Result<Design> {
             for (option, alias) in [
                 ("--step", "a.step"),
                 ("--glb", "a.glb"),
+                ("--dxf", "a.dxf"),
+                ("--svg", "a.svg"),
                 ("--certificate", "a.json"),
             ] {
                 let link = folder.0.join(alias);

@@ -78,6 +78,7 @@ fn make(args: &DemoArgs) -> Result<Answer, Answer> {
         }),
         fcstd: None,
         glb: None,
+        flat: None,
     });
     let Some(made) = Made::of(&folder, &file, &all) else {
         // a printer.json in the folder can have a bed that is too small

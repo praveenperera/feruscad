@@ -132,9 +132,9 @@ Mechanisms and joints include spur, helical, herringbone, ring, rack, bevel, and
 
 ## Print
 
-Print checks and inspection test bed contact, first-layer stability, overhangs, thin walls, narrow gaps, split bodies, and clearances, and render six-view annotated PNGs. FerusCAD exports checked 3MF, STL, OBJ, STEP, FreeCAD, and GLB files and imports STL, OBJ, 3MF, GLB, DXF, and SVG.
+Print checks and inspection test bed contact, first-layer stability, overhangs, thin walls, narrow gaps, split bodies, and clearances, and render six-view annotated PNGs. FerusCAD exports checked 3MF, STL, OBJ, STEP, FreeCAD, and GLB files, writes true-scale DXF and SVG drawings for laser cutters and routers, and imports STL, OBJ, 3MF, GLB, DXF, and SVG.
 
-[STEP export](docs/step.md) keeps the corners of edge-to-edge ruled lofts and uses spline surfaces for round spring wire and involute worm flanks. [FreeCAD export](docs/freecad.md) writes sketches with constraints and the features on them, so a person can change the sizes there. [GLB export](docs/files.md#a-glb-file-for-a-page-or-a-phone) checks that each part stays closed and within range after rounding its coordinates to 32 bits.
+[STEP export](docs/step.md) keeps the corners of edge-to-edge ruled lofts and uses spline surfaces for round spring wire and involute worm flanks. [FreeCAD export](docs/freecad.md) writes sketches with constraints and the features on them, so a person can change the sizes there. [GLB export](docs/files.md#a-glb-file-for-a-page-or-a-phone) checks that each part stays closed and within range after rounding its coordinates to 32 bits. [Drawing export](docs/command.md#flat-drawings-for-a-laser-cutter) keeps round holes and corners as true circles and arcs, and reports how many curves remain as short lines.
 
 ## Documentation
 

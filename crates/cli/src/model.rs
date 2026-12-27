@@ -9,9 +9,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use feruscad::{
-    Budget, Design, Exceptions, Export, Fault, FaultCode, FilesIn, LayoutPolicy, Look, LookError,
-    Looked, Name, ReadyExport, Refused, Report, StepSchema, Verified, WrittenFcstd, WrittenGlb,
-    WrittenStep,
+    BlueprintView, Budget, Design, Direction, Exceptions, Export, Fault, FaultCode, FilesIn,
+    LayoutPolicy, Length, Look, LookError, Looked, Name, Plane, ReadyExport, Refused, Report,
+    StepSchema, SvgLook, Verified, WrittenFcstd, WrittenGlb, WrittenStep,
 };
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::nearest::nearest;
@@ -21,7 +21,7 @@ use feruscad_lang::{
     BuildOutcome, Checked, FileName, Job, Limits, Outcome, TestJob, check_sizes, hint_of, run,
 };
 
-use crate::args::{CheckArgs, ExportArgs, ModelArgs};
+use crate::args::{Axis, CheckArgs, CutAt, ExportArgs, FlatLook, ModelArgs, Side};
 use crate::blame::{AtDefault, Blame, Tried, blame, is_blamable};
 use crate::calibrate::PLATE;
 use crate::certificate::Certified;
@@ -294,6 +294,10 @@ pub struct Files {
     pub fcstd: Option<FcstdWritten>,
     /// For a page or a renderer, if the caller wants one
     pub glb: Option<GlbWritten>,
+    /// For a laser cutter or a router, if the caller wants one
+    pub dxf: Option<FlatWritten>,
+    /// The same drawing for a drawing program
+    pub svg: Option<FlatWritten>,
 }
 
 /// An extra file with its name for the caller and its distinct destination on disk
@@ -309,6 +313,17 @@ pub type StepWritten = Sidecar<WrittenStep>;
 pub type FcstdWritten = Sidecar<WrittenFcstd>;
 /// A GLB file with what is in it
 pub type GlbWritten = Sidecar<WrittenGlb>;
+/// A DXF or SVG file with what is in it
+pub type FlatWritten = Sidecar<FlatFile>;
+
+/// The text of a flat drawing, and what a person has to know about it
+pub struct FlatFile {
+    text: String,
+    /// The parts and bodies on it
+    pub layers: Vec<String>,
+    /// How many curves are rows of short lines
+    pub faceted: usize,
+}
 
 /// Which files a caller wants in a folder
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,6 +350,76 @@ pub struct Wanted<'a> {
     pub fcstd: Option<&'a Path>,
     /// The GLB file to write
     pub glb: Option<&'a Path>,
+    /// The flat drawing to write
+    pub flat: Option<FlatWanted<'a>>,
+}
+
+/// A flat drawing that a caller wants, in one or two files
+pub struct FlatWanted<'a> {
+    show: FlatShow,
+    /// Only these parts, or all of them
+    only: Vec<&'a str>,
+    dxf: Option<&'a Path>,
+    svg: Option<(&'a Path, SvgLook)>,
+}
+
+/// What a flat drawing shows of the parts
+#[derive(Clone, Copy)]
+enum FlatShow {
+    /// Their outline from this side
+    Outline(Side),
+    /// What a plane cuts of them
+    Section(CutAt),
+}
+
+impl FlatShow {
+    fn view(self) -> Result<BlueprintView, Fault> {
+        match self {
+            Self::Outline(side) => plane([0.0; 3], side).map(BlueprintView::Outline),
+            Self::Section(CutAt { axis, mm }) => {
+                let (at, side) = match axis {
+                    Axis::X => ([mm, 0.0, 0.0], Side::Right),
+                    Axis::Y => ([0.0, mm, 0.0], Side::Front),
+                    Axis::Z => ([0.0, 0.0, mm], Side::Top),
+                };
+                plane(at, side).map(BlueprintView::Section)
+            }
+        }
+    }
+}
+
+impl<'a> FlatWanted<'a> {
+    /// What the options of an export ask for
+    fn of(args: &'a ExportArgs) -> Option<Self> {
+        let look = match args.svg_look.unwrap_or_default() {
+            FlatLook::Cut => SvgLook::Cut,
+            FlatLook::Picture => SvgLook::Picture,
+        };
+        let (dxf, svg) = (args.dxf.as_deref(), args.svg.as_deref());
+        (dxf.is_some() || svg.is_some()).then(|| Self {
+            show: args.section.map_or_else(
+                || FlatShow::Outline(args.view.unwrap_or_default()),
+                FlatShow::Section,
+            ),
+            only: args.only.iter().map(String::as_str).collect(),
+            dxf,
+            svg: svg.map(|path| (path, look)),
+        })
+    }
+}
+
+/// A plane through a place that faces a side
+fn plane(at: [f64; 3], side: Side) -> Result<Plane, Fault> {
+    let way = match side {
+        Side::Top => Direction::Z,
+        Side::Bottom => -Direction::Z,
+        Side::Front => -Direction::Y,
+        Side::Back => Direction::Y,
+        Side::Left => -Direction::X,
+        Side::Right => Direction::X,
+    };
+    let [x, y, z] = at.map(Length::mm);
+    Plane::facing((x, y, z), way)
 }
 
 /// All files of an export, which their folder takes. Nothing is written yet
@@ -344,6 +429,10 @@ pub struct ReadyFiles {
     step: Option<StepWritten>,
     fcstd: Option<FcstdWritten>,
     glb: Option<GlbWritten>,
+    dxf: Option<FlatWritten>,
+    svg: Option<FlatWritten>,
+    /// The certificate that a caller wants beside the files, which is ready to take its place
+    proofs: Option<(PathBuf, Staged)>,
     /// What a further file of the caller may not replace
     taken: Destinations,
     /// How long it took to make them
@@ -397,12 +486,41 @@ impl ReadyFiles {
             }),
             None => None,
         };
+        let (mut dxf, mut svg) = (None, None);
+        if let Some(flat) = &wanted.flat {
+            // before the drawing, which can take long
+            let mut place = |kind, path: &Path| Ok::<_, Fault>((path.into(), reserve(kind, path)?));
+            let to_dxf = flat.dxf.map(|path| place("DXF file", path)).transpose()?;
+            let to_svg = match flat.svg {
+                Some((path, look)) => Some((place("SVG file", path)?, look)),
+                None => None,
+            };
+            let print = verified.blueprint(flat.show.view()?, &flat.only)?;
+            let file = |(path, target): (PathBuf, Destination), text: String| FlatWritten {
+                path,
+                target,
+                contents: FlatFile {
+                    text,
+                    layers: print.layer_names().map(Into::into).collect(),
+                    faceted: print.faceted_curve_count(),
+                },
+            };
+            if let Some(place) = to_dxf {
+                dxf = Some(file(place, print.dxf()?));
+            }
+            if let Some((place, look)) = to_svg {
+                svg = Some(file(place, print.svg(look)?));
+            }
+        }
         Ok(Self {
             export,
             folder: folder.into(),
             step,
             fcstd,
             glb,
+            dxf,
+            svg,
+            proofs: None,
             taken,
             time: Duration::ZERO,
         })
@@ -419,6 +537,9 @@ impl ReadyFiles {
             step,
             fcstd,
             glb,
+            dxf,
+            svg,
+            proofs,
             ..
         } = self;
         for file in export.files() {
@@ -454,9 +575,25 @@ impl ReadyFiles {
         if let Some(glb) = &glb {
             beside("GLB file", &glb.path, &glb.target, glb.contents.bytes())?;
         }
+        for (kind, flat) in [("DXF file", &dxf), ("SVG file", &svg)] {
+            if let Some(flat) = flat {
+                beside(
+                    kind,
+                    &flat.path,
+                    &flat.target,
+                    flat.contents.text.as_bytes(),
+                )?;
+            }
+        }
         let export = export.write_with(move || {
             for (file, failed) in staged {
                 commit(file).map_err(failed)?;
+            }
+            if let Some((path, file)) = proofs {
+                commit(file).map_err(|error| {
+                    let what = format!("certificate {}", path.display());
+                    Fault::new(FaultCode::File, what, error.to_string())
+                })?;
             }
             Ok(())
         })?;
@@ -465,7 +602,30 @@ impl ReadyFiles {
             step,
             fcstd,
             glb,
+            dxf,
+            svg,
         })
+    }
+
+    /// Searches for proofs, and prepares their file beside the others, so that a failure of either stops all
+    /// files. It does not search for a file that has no path of its own
+    fn certify(&mut self, path: &Path, search: impl FnOnce() -> Certified) -> Certified {
+        let target = match self.taken.reserve(path) {
+            Ok(target) => target,
+            Err(error) => return Certified::refused(path, &error),
+        };
+        let found = search();
+        match found
+            .file_text()
+            .map(|text| target.stage(path, text.as_bytes()))
+        {
+            None => found,
+            Some(Ok(file)) => {
+                self.proofs = Some((path.into(), file));
+                found
+            }
+            Some(Err(error)) => Certified::unwritten(path, &error),
+        }
     }
 }
 
@@ -1198,6 +1358,12 @@ pub fn export_of(
     if args.glb.is_some() {
         session.only_one("--glb", json)?;
     }
+    if args.dxf.is_some() {
+        session.only_one("--dxf", json)?;
+    }
+    if args.svg.is_some() {
+        session.only_one("--svg", json)?;
+    }
     if args.certificate.is_some() {
         session.only_one("--certificate", json)?;
     }
@@ -1213,6 +1379,7 @@ pub fn export_of(
         step,
         fcstd: args.fcstd.as_deref(),
         glb: args.glb.as_deref(),
+        flat: FlatWanted::of(args),
     };
     let (all, end) = session.export_with_certificate(&wanted, args.certificate.as_deref());
     Ok(session.answer(session.results(all), Command::Export, json, end))
@@ -1238,14 +1405,12 @@ impl Session {
         let mut plan = make_all(&runs, wanted, &self.inputs());
         let certificates: Vec<Certified> = runs
             .iter()
-            .map(|(_, build)| match wanted_proofs {
+            .enumerate()
+            .map(|(at, (_, build))| match wanted_proofs {
                 Some(_) if !build.is_good() => Certified::None("the design does not hold"),
                 None => Certified::NotAsked,
                 Some(path) => match &mut plan {
-                    Ok(files) => {
-                        let taken = files.iter_mut().map(|own| &mut own.taken);
-                        Certified::beside(path, taken, || self.certificate(build, Some(path)))
-                    }
+                    Ok(files) => files[at].certify(path, || self.certificate(build, Some(path))),
                     Err(_) => Certified::None("its files are not written"),
                 },
             })
@@ -1266,11 +1431,9 @@ impl Session {
         let done = |((run, build), (written, certificate)): ((_, Build), (Option<Written>, _))| {
             let run: &Run = run;
             let is_written = written.as_ref().is_some_and(|own| own.result.is_ok());
-            // it is about files, so it goes out after them
-            let certificate: Certified = certificate;
             let certificate = match certificate {
                 Certified::Made(_) if !is_written => Certified::None("its files are not written"),
-                other => other.written(),
+                other => other,
             };
             let is_good = is_written && certificate.is_good();
             Done {
@@ -1387,8 +1550,15 @@ mod tests {
             }),
             fcstd: None,
             glb: Some(&glb),
+            flat: None,
         };
         let prepare = || ReadyFiles::of(&verified, &out, &wanted, &[]).unwrap();
+        // a collision stops the search before it starts
+        let taken = prepare().certify(&out.join("parts.json"), || {
+            panic!("started a certificate search for the manifest path")
+        });
+        assert!(matches!(taken, Certified::Failed(e) if e.reason.contains("parts.json")));
+
         // a file that arrives after planning makes the plate writer refuse both staged files
         let ready = prepare();
         let parts = out.join("parts.json");

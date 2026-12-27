@@ -11,6 +11,7 @@ use crate::error::{
     ShapeError,
     ShapeErrorKind::{Degenerate, Nothing, SelfCrossing, Touching, Unclear},
 };
+use crate::nearest::closest_on_segment;
 use crate::path::Loop;
 use crate::trig::{cos, sin};
 use crate::vector::{V2, v2};
@@ -118,6 +119,12 @@ impl Counted {
 }
 
 impl SeenLine {
+    /// How far a point is from the line between its ends
+    pub(crate) fn distance(self, p: V2) -> f64 {
+        let [p, from, to] = [p, self.from, self.to].map(|p| p.at_height(0.0));
+        p.distance_to(closest_on_segment(p, from, to))
+    }
+
     /// The same line between the nearest points of a grid. A grid of 0 changes nothing
     fn on_grid(self, grid: f64) -> Self {
         if grid == 0.0 {

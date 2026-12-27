@@ -20,6 +20,7 @@ feruscad export models/starter.fcad --step starter.step               # also a S
 feruscad export models/starter.fcad --step starter.step --step-schema ap242 # the same as AP242, for a program that asks for it
 feruscad export models/starter.fcad --fcstd starter.FCStd             # also a FreeCAD document with sketches and features to change
 feruscad export models/starter.fcad --glb starter.glb                 # also a GLB file of it, for a web page, a phone or a renderer
+feruscad export plate.fcad --dxf plate.dxf --svg plate.svg            # also flat drawings, for a laser cutter or a router
 feruscad export models/starter.fcad --certificate starter.json        # also proofs of its gaps, which feruscad-check proves again
 feruscad certify-motion request.json > proof.json                   # prove a JSON motion path or contact, as JSON for feruscad-check
 feruscad export models/starter.fcad --viewer-only                    # only viewer.html and report.json, for a quick look
@@ -452,7 +453,8 @@ somebody changed. Such a file has the parts as they lay before, so do not use it
 `--anew` its part numbers do not fit either.
 
 `--viewer-only` checks the model as always and then writes only `viewer.html` and `report.json`, without files for a slicer and without
-pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`, `--glb` or `--certificate`. `is_preview` in `report.json`
+pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`, `--glb`, `--dxf`, `--svg` or
+`--certificate`. `is_preview` in `report.json`
 is true then, and `check` calls older files in the folder stale until the next export, or changed where somebody changed them. More is in
 [motion.md](motion.md#a-quick-look).
 
@@ -466,18 +468,52 @@ AP242 keeps full edges on parts with enclosed hollows. If the file has such a pa
 compact, the command reports `file_too_large`.
 
 `--glb FILE.glb` writes the finished object as binary glTF 2.0, for a web page, a phone or a renderer, with every part where it goes,
-its name and filament color, and also the [reference parts](reference-parts.md). One export takes `--step`, `--fcstd` and `--glb` together.
+its name and filament color, and also the [reference parts](reference-parts.md). One export takes `--step`, `--fcstd`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
 They work on one build, so choose a `--variant` where there are several. The folders for those files must exist. Give each file a
 separate path. The command follows links, and refuses the export if any path leads to another one, to a file that this export or an earlier
 one wrote into the output folder, or to a file that the design is made from: the model, its sizes, its printer or a file that it reads. The
-files of the output folder itself may be links to each other. If the command cannot prepare any of the files, it leaves the old files in
-place. The output folder stays locked until the command finishes writing the sidecar files.
+files of the output folder itself may be links to each other. If the command cannot prepare one of the files, it writes none of them and
+leaves the old ones in place. The output folder stays locked until the command finishes writing the sidecar files.
 
 A GLB file is in meters with y up, as the format wants it, and the front of the model faces the viewer. It is for looking at: the shapes are
 triangles, and [files.md](files.md#a-glb-file-for-a-page-or-a-phone) says what is in it.
 
 In the JSON, `step` in `export` has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
 `AP214` or `AP242`. `glb` in `export` has `file`, `parts`, `shapes`, `triangles` and `colors`, or is `null` without the option.
+
+## Flat drawings for a laser cutter
+
+`export --dxf FILE.dxf` and `--svg FILE.svg` also write a flat drawing of the parts, in real millimeters. Give one or both. By default it is
+the outline of each printed part as seen from above, where the part goes in the finished object.
+
+- `--view front` looks from another side: `top`, `bottom`, `front`, `back`, `left` or `right`
+- `--section z=2` draws what a plane cuts instead. With `z` you see it from above, with `y` from the front and with `x` from the right. Parts
+  that the plane misses are left out. A plane along a flat face shows what lies right behind that face
+- `--only plate` draws only that part. Write it again for each part. The name of a split part stands for all of its pieces
+- `--svg-look picture` fills the areas and draws black edges, to look at. Without it the SVG file has hairlines for a machine
+
+Each part has a layer with its name, and its holes have one of their own, such as `plate` and `plate--holes`. In an SVG file they are groups
+with that `id`. A part with several bodies has a layer for each, such as `sign.board` and `sign.board--holes`. The name of a part or a body has
+no dot and no two dashes in a row, so a part called `plate-holes` still has a layer of its own. Outlines are red and holes are blue, and holes come
+first, so that a machine cuts them while the sheet still holds the part. Reference parts are left out.
+
+A ball or ring cut parallel to the drawing plane shows its widest remaining circle or circles. A sloped cut across a cylinder or cone
+can also give a circular arc. If the projected rim is an ellipse, the outline keeps the short lines and counts the curve in `faceted_curves`.
+
+A straight edge of a round part is where the true surface has it. A section at `y=2.99` through a rod of radius 3 mm is 0.489 mm wide, though the
+facets of the solid are only 0.305 mm wide there. A flat on a shaft and a cut through the tip of a cone end on their true lines in the same way.
+Any other cut along a cone is a curve that stays short lines, and `faceted_curves` counts it.
+
+The drawing has the sizes of the design. The first-layer relief of a part is only for its print, so it is not in the drawing.
+
+Round holes are circles, and round corners are arcs. A DXF file has `CIRCLE` and `ELLIPSE`, one closed `LWPOLYLINE` for an outline of lines and
+arcs, and `LINE`, `ARC`, `ELLIPSE` and `SPLINE` for others, in the format of AutoCAD 2000. An SVG file has a `width`, a `height` and a `viewBox` in
+millimeters. Both have the coordinates of the drawing, but SVG counts y downward. Where a wall follows a drawn curve or the flank of a gear, the
+solid knows no circle, so there the outline is a row of short lines as fine as the solid itself, and the answer says how many such curves there
+are. A drawing in Rust keeps them exact, as [sketches.md](sketches.md#files-for-a-laser-cutter) shows.
+
+`export` in the JSON has `dxf` and `svg`, each `null` or with `file`, `layers` and `faceted_curves`. The outline has no room for the width of
+the cut, so set that in the program of the machine.
 
 ## Proofs beside a check or an export
 

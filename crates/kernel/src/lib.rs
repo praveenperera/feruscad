@@ -232,7 +232,7 @@ pub use repair::{
 };
 pub use resize::Resize;
 pub use roof::SkeletonLine;
-pub use section::Halves;
+pub use section::{ExactSheet, Halves};
 pub use sheet::{PunchOptions, Sheet};
 pub use shells::{GridMade, WallError, WallWay, Walled};
 pub use shown::{FoundSurface, Sureness};

@@ -316,6 +316,7 @@ fn ready_all(args: &ReadyArgs) -> Result<Answer, Answer> {
         step: None,
         fcstd: None,
         glb: None,
+        flat: None,
     };
     // cases have their own inputs, so one run covers all requested variants
     let tests = runs

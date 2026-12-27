@@ -37,6 +37,9 @@ What FerusCAD can do now and what we plan to check next. The order can change.
   - **GLB / glTF 2.0** export and import: web and AR previews with assembly hierarchy, part names,
     PBR colors, exact normals on analytic surfaces, and shared meshes for copies
     (`feruscad export --glb`, `write_glb`, `read_glb`).
+  - **2D DXF and SVG** [export](command.md#flat-drawings-for-a-laser-cutter): outlines, sections and
+    sketches in millimeters with exact lines, arcs, circles, ellipses and splines, and layers for
+    parts, holes, folds and marks.
   - **2D and mesh imports:** DXF (`read_dxf`), SVG (`read_svg`), and OBJ (`read_obj` and
     library `write_obj`).
 - **Size and volume limits.** [`check --all-sizes`](command.md#all-sizes-at-once) proves supported
@@ -87,22 +90,14 @@ and assembly relations remain editable and which are lost. Defer more native wri
 commercial CAD systems until we can open, edit and rebuild the files in the vendor's application.
 
 Current coverage is listed under **Available** above (3MF plates/assemblies/materials, STL, STEP
-AP214 and AP242, FreeCAD, GLB, and DXF/SVG/OBJ readers plus library OBJ writing). Planned export and
-interoperability work is prioritized below:
+AP214 and AP242, FreeCAD, GLB, DXF/SVG export, and DXF/SVG/OBJ readers plus library OBJ writing).
+Planned export and interoperability work is prioritized below:
 
 ### Very high
 
 - **Parasolid XT (`.x_t` text and `.x_b` binary).** Shared B-Rep geometry conversion targeting
   text `.x_t` first and binary `.x_b` second (subject to format, clean-room licensing, and real
   Parasolid kernel import/edit validation).
-- **DXF export.** Accurate 2D profiles, sketches, sections, and projections for laser/CNC cutting
-  with exact lines, arcs, circles, splines, explicit units, and layers (complementing existing
-  `read_dxf`).
-
-### High
-
-- **SVG export.** True-scale millimeter 2D drawings, profiles, sections, and cutting paths
-  (complementing existing `read_svg`).
 
 ### Medium
 

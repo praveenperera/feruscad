@@ -120,6 +120,42 @@ impl Curve {
         }
     }
 
+    /// The same arc with `u` as its longest half axis and `v` a quarter turn to the left of it
+    ///
+    /// The sweep of such an arc is above zero when it runs counterclockwise. Other curves stay as
+    /// they are
+    #[must_use]
+    pub fn on_main_axes(self) -> Self {
+        let Self::Arc {
+            from,
+            to,
+            center,
+            u,
+            v,
+            start,
+            sweep,
+        } = self
+        else {
+            return self;
+        };
+        let (long, short, turn) = if is_round(u, v) {
+            (u, v, 0.0)
+        } else {
+            main_axes(u, v)
+        };
+        // the other way around, the same points have the opposite angles
+        let way = if long.cross(short) < 0.0 { -1.0 } else { 1.0 };
+        Self::Arc {
+            from,
+            to,
+            center,
+            u: long,
+            v: short * way,
+            start: (start - turn) * way,
+            sweep: sweep * way,
+        }
+    }
+
     /// The point at `t` from 0 to 1. Both ends return the stored points
     pub fn at(self, t: f64) -> V2 {
         if t <= 0.0 {
@@ -552,6 +588,14 @@ impl Curve {
 pub(crate) fn is_round(u: V2, v: V2) -> bool {
     let r = u.len();
     (v.len() - r).abs() <= 1e-9 * r && u.dot(v).abs() <= 1e-9 * r * r
+}
+
+/// The longest and the shortest half axis of an ellipse from any two that span it, and the angle of
+/// the longest one between them
+pub(crate) fn main_axes(u: V2, v: V2) -> (V2, V2, f64) {
+    let turn = 0.5 * atan2(2.0 * u.dot(v), u.dot(u) - v.dot(v));
+    let (sin, cos) = sin_cos(turn);
+    (u * cos + v * sin, v * cos - u * sin, turn)
 }
 
 /// The three-way blend of the control points of a Bezier. With three equal numbers it is the point

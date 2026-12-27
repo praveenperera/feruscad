@@ -3,7 +3,7 @@
 use crate::budget::step;
 use crate::drawing::{Drawing, SeenLine};
 use crate::error::ShapeError;
-use crate::ids::{PointId, Table, Triangle};
+use crate::ids::{PointId, Side, Table, Triangle};
 use crate::plane::Plane;
 use crate::sheet::Sheet;
 use crate::solid::Solid;
@@ -12,6 +12,14 @@ use crate::vector::V2;
 /// Triangles whose normal leans less than this from level stand upright, as a part of its length.
 /// Rounding decides on which side they lie, and they are too thin from above to matter
 const UPRIGHT: f64 = 1e-9;
+
+/// An edge of a solid that can be a part of its outline
+pub(crate) struct Cast {
+    /// The edge on the plane, with material on its left
+    pub(crate) line: SeenLine,
+    /// The side of the triangle facing the viewer
+    pub(crate) side: Side,
+}
 
 impl Solid {
     /// The outline of the whole part as seen along the normal of a plane, on that plane
@@ -25,6 +33,12 @@ impl Solid {
     /// shadow touch in a point, a spot of 0.004 mm joins them. Where edges lie almost on each other,
     /// corners may move by up to 0.0014 mm
     pub fn shadow(&self, on: Plane) -> Result<Sheet, ShapeError> {
+        let lines: Vec<SeenLine> = self.cast_on(on)?.iter().map(|c| c.line).collect();
+        Ok(Drawing::around_lines(&lines)?.on(on))
+    }
+
+    /// The edges between what faces up from a plane and what does not
+    pub(crate) fn cast_on(&self, on: Plane) -> Result<Vec<Cast>, ShapeError> {
         let up = on.normal().vector();
         let faces_up: Table<Triangle, bool> = self
             .triangles()
@@ -36,17 +50,21 @@ impl Solid {
         let flat: Table<PointId, V2> = self.points().map(|&p| on.to_local(p));
         // the triangles that face up cover each place of the shadow at least once. The edges between
         // two of them cancel out, and around the others the winding number counts how many there are
-        let mut lines = Vec::new();
+        let mut cast = Vec::new();
         for h in self.corners().ids() {
             step(1)?;
             if !faces_up[h.triangle()] || faces_up[self.pair()[h].triangle()] {
                 continue;
             }
-            let (from, to) = (flat[self.corners()[h]], flat[self.corners()[h.after()]]);
+            let ends = [h, h.after()].map(|h| self.corners()[h]);
+            let [from, to] = ends.map(|p| flat[p]);
             if (from - to).len() > 0.0 {
-                lines.push(SeenLine { from, to });
+                cast.push(Cast {
+                    line: SeenLine { from, to },
+                    side: h,
+                });
             }
         }
-        Ok(Drawing::around_lines(&lines)?.on(on))
+        Ok(cast)
     }
 }

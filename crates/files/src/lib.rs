@@ -4,6 +4,7 @@
 //! it, says the line or the entry of a fault, and never guesses what is missing. All lengths are in
 //! millimeters after reading
 
+mod blueprint;
 mod colored;
 mod dxf;
 mod error;
@@ -25,8 +26,9 @@ mod threemf;
 mod unit;
 mod xml;
 
+pub use blueprint::{Blueprint, BlueprintError, Layer, LayerName, LayerNameError, LinePurpose};
 pub use colored::ColoredMesh;
-pub use dxf::{Dxf, DxfOptions, DxfOutline, read_dxf};
+pub use dxf::{Dxf, DxfOptions, DxfOutline, read_dxf, write_dxf};
 pub use error::{FilePlace, GlbList, ImportError, ImportErrorKind};
 pub use fcstd::{
     FcstdBody, FcstdBodyReport, FcstdFile, FcstdForm, FcstdModel, FcstdPaint, FcstdPart,
@@ -48,7 +50,7 @@ pub use step::{
     StepPart, StepSchema, StepShape, StepWriteError, read_step, write_step,
 };
 pub use stl::{read_stl, read_stl_facets, write_stl_text};
-pub use svg::{Svg, SvgScale, SvgShape, read_svg, read_svg_path};
+pub use svg::{Svg, SvgLook, SvgScale, SvgShape, read_svg, read_svg_path, write_svg};
 pub use text::MOST_BYTES;
 pub use threemf::{
     SlicerObject, SlicerPart, ThreeMf, ThreeMfPart, read_slicer_objects, read_threemf,

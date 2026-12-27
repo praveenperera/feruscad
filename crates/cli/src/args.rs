@@ -32,6 +32,7 @@ pub enum Command {
     /// Run the tests declared beside a model
     Test(TestArgs),
     /// The same, and write files for a slicer if all of it holds
+    #[command(group(clap::ArgGroup::new("flat").args(["dxf", "svg"]).multiple(true)))]
     Export(ExportArgs),
     /// Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
     Ready(ReadyArgs),
@@ -442,13 +443,33 @@ pub struct ExportArgs {
     /// name and color. It replaces a file that is there
     #[arg(long, value_name = "FILE", value_parser = glb_file)]
     pub glb: Option<PathBuf>,
+    /// Also write a flat drawing into this DXF file, for a laser cutter or a router: the outline of each printed part as seen from
+    /// above, where it goes in the finished object, on a layer with its name. Circles and arcs stay exact. It replaces a file that is
+    /// there
+    #[arg(long, value_name = "FILE", value_parser = dxf_file)]
+    pub dxf: Option<PathBuf>,
+    /// The same drawing as an SVG file in its real size
+    #[arg(long, value_name = "FILE", value_parser = svg_file)]
+    pub svg: Option<PathBuf>,
+    /// For --dxf and --svg: draw what a plane cuts instead of the outline, such as z=2 or y=0mm. An x or y cut has z going up
+    #[arg(long, value_name = "AXIS=MM", value_parser = cut, requires = "flat", conflicts_with = "view")]
+    pub section: Option<CutAt>,
+    /// For --dxf and --svg: the side to look from. Without it, `top`
+    #[arg(long, value_enum, value_name = "SIDE", requires = "flat")]
+    pub view: Option<Side>,
+    /// For --dxf and --svg: draw only the part of this name. Write it again for each part
+    #[arg(long, value_name = "PART", requires = "flat")]
+    pub only: Vec<String>,
+    /// What the SVG file is for. Without it, `cut`
+    #[arg(long, value_enum, value_name = "LOOK", requires = "svg")]
+    pub svg_look: Option<FlatLook>,
     /// Also write a certificate into this JSON file: proofs for the gaps, the contacts and that no parts overlap, which
     /// `feruscad-check certificate` proves again from the files of an export. It replaces a file that is there
     #[arg(long, value_name = "FILE", value_parser = json_file)]
     pub certificate: Option<PathBuf>,
     /// Write only `viewer.html` and `report.json`, for a quick look while a design still changes. There are no files for a slicer and
     /// no pictures, and places in the files of an earlier export do not count
-    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "glb", "certificate"])]
+    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "glb", "dxf", "svg", "certificate"])]
     pub viewer_only: bool,
 }
 
@@ -630,7 +651,35 @@ pub enum Seen {
     Sheet,
 }
 
-/// Where a picture cuts the parts open
+/// A side of the finished object
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum Side {
+    /// From +z, with x to the right and y up
+    #[default]
+    Top,
+    /// From -z, with x to the right and y down
+    Bottom,
+    /// From -y, with x to the right and z up
+    Front,
+    /// From +y, with x to the left and z up
+    Back,
+    /// From -x, with y to the left and z up
+    Left,
+    /// From +x, with y to the right and z up
+    Right,
+}
+
+/// What an SVG file of a flat drawing is for
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum FlatLook {
+    /// Hairlines without a fill, with the outlines in red and the holes in blue
+    #[default]
+    Cut,
+    /// Filled areas with black edges, to look at
+    Picture,
+}
+
+/// Where a picture or a flat drawing cuts the parts open
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CutAt {
     pub axis: Axis,
@@ -715,6 +764,25 @@ fn glb_file(text: &str) -> Result<PathBuf, String> {
     } else {
         Err("a GLB file ends in .glb".into())
     }
+}
+
+/// A file for a flat drawing, with the same care
+fn dxf_file(text: &str) -> Result<PathBuf, String> {
+    flat_file(text, "dxf")
+}
+
+fn svg_file(text: &str) -> Result<PathBuf, String> {
+    flat_file(text, "svg")
+}
+
+fn flat_file(text: &str, ending: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(text);
+    let is_right = path
+        .extension()
+        .is_some_and(|own| own.eq_ignore_ascii_case(ending));
+    is_right
+        .then_some(path)
+        .ok_or_else(|| format!("a file for this ends in .{ending}"))
 }
 
 /// A file for a certificate, with the same care

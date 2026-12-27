@@ -24,6 +24,12 @@ pub fn calibrate(args: &CalibrateArgs) -> Answer {
         step: StepArgs::default(),
         fcstd: None,
         glb: None,
+        dxf: None,
+        svg: None,
+        section: None,
+        view: None,
+        only: Vec::new(),
+        svg_look: None,
         certificate: None,
         viewer_only: false,
     };

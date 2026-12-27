@@ -382,3 +382,17 @@ fn entities_have_a_limit_also_when_they_say_nothing() {
         on_line(ImportErrorKind::TooMany { most }, 10 + 2 * (most + 1))
     );
 }
+
+#[test]
+fn letters_of_layer_names_are_spelled_out_and_nothing_else_is() {
+    let layer = |name: &str| {
+        read(&format!("0 CIRCLE 8 {name} 10 0 20 0 40 1")).outlines[0]
+            .layer
+            .clone()
+    };
+    assert_eq!(layer("L\\U+00F6cher\\U+7A74"), "L\u{f6}cher\u{7a74}");
+    // half of a pair, a line break, a sign, and too few digits
+    for name in ["a\\U+D83D", "a\\U+000Ab", "a\\U++0F6", "a\\U+0F"] {
+        assert_eq!(layer(name), name);
+    }
+}

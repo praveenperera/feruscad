@@ -51,6 +51,12 @@ and can bound scalar and geometric conditions over declared input ranges.
 - Measurements (`bounds`, `area`, `volume`, `gap`) return numbers at once, so that later sizes can depend on them.
   A measurement that cannot be decided is an error or an `Unclear`, and never a number
 - Faces keep their identity and exact surface through operations. Names of faces survive changed sizes, or say why not
+- `Solid::section` and `Solid::shadow` follow the facets. `exact_section` and `exact_shadow` give the circles, ellipses and straight
+  lines of the surfaces behind those facets, and count what stays short lines. Only the edge between two flat faces keeps the corners
+  of the facets without a count, as it goes through them. If the true curves of an outline do not close, or enclose another
+  area than the facets, the facets stay
+- `files::Blueprint` is what both the DXF and the SVG writer take. It decides once what is a circle, an ellipse, a closed outline or
+  an open path, so the two files never disagree. The holes of a layer are on one whose name ends in `--holes`, and no other name may end like that
 - Long work looks at a `Budget` (time, triangles, a flag to stop) and fails with `Fault` code `budget`. The caller sets it
   with `Budget::run(|| ..)`, and the language always does
 - Long runs that need nothing from each other go on several threads: the checks of each part and each pair of parts, the pieces of

@@ -2,6 +2,7 @@
 
 mod chain;
 mod corner;
+mod merged;
 mod noisy;
 mod pen;
 mod shapes;
@@ -125,6 +126,11 @@ impl Path {
         })
     }
 
+    /// The smallest box along the sketch axes. A path without a curve is a point
+    pub fn bounds(&self) -> Bounds2 {
+        bounds_of(&self.curves).unwrap_or(Bounds2::around(self.first))
+    }
+
     /// Straight line to `to`
     pub fn line_to(&mut self, to: V2) -> Result<&mut Self, ShapeError> {
         let to = in_reach(to)?;
@@ -225,6 +231,11 @@ pub(crate) fn mirror_at(through: V2, d: V2) -> Affine2 {
         y,
         origin: through - turned,
     }
+}
+
+/// The smallest box around curves, if there is one
+fn bounds_of(curves: &[Curve]) -> Option<Bounds2> {
+    curves.iter().map(|c| c.bounds()).reduce(Bounds2::join)
 }
 
 impl Loop {
@@ -364,9 +375,7 @@ impl Loop {
 
     /// The smallest box along the sketch axes
     pub fn bounds(&self) -> Bounds2 {
-        let mut boxes = self.curves.iter().map(|c| c.bounds());
-        let first = boxes.next().expect("a loop has a curve");
-        boxes.fold(first, Bounds2::join)
+        bounds_of(&self.curves).expect("a loop has a curve")
     }
 
     /// Exact enclosed area, positive for a counterclockwise loop

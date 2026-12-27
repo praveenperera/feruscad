@@ -59,6 +59,7 @@ fn main() -> feruscad::Result<()> {
 - A file may have up to 512 MB and 4,000,000 triangles, or 200,000 curves
 - `write_obj` and `write_stl_text` write solids for other programs. For a printer, export the verified design
 - `write_glb` writes them for a page or a phone, as [below](#a-glb-file-for-a-page-or-a-phone)
+- `Blueprint` writes flat drawings as DXF and SVG files, as [sketches.md](sketches.md#files-for-a-laser-cutter) shows
 - [step.md](step.md) shows how to read a STEP file of a maker, and how to write one for a CAD program
 - [freecad.md](freecad.md) shows how to write a FreeCAD document with sketches and features that a person can change
 

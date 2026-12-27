@@ -1,6 +1,7 @@
 //! Files that go out and come back, and files that are refused
 
 mod files {
+    mod blueprint;
     mod dxf;
     mod glb;
     mod glb_write;

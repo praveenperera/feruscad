@@ -22,6 +22,7 @@
 
 mod answers;
 mod assembly;
+mod blueprint;
 mod bounds;
 mod budget;
 mod certificate;
@@ -102,6 +103,7 @@ mod wire;
 
 pub use answers::Answers;
 pub use assembly::{Assembly, Mate, Mated, Seat};
+pub use blueprint::{Blueprint, FlatView};
 pub use bounds::{Bounds2, Bounds3};
 pub use budget::Budget;
 pub use certificate::{
@@ -126,8 +128,8 @@ pub use drawing::{Drawing, Loop};
 pub use edge::{Across, RadiusAt, RoundRoom};
 pub use estimate::{Plastic, SolidEstimate};
 pub use export::{
-    Change, DesignDelta, Export, FilesIn, LayoutPolicy, PartDelta, ReadyExport, ReportFile,
-    WrittenFcstd, diff_reports, write_fcstd,
+    BlueprintView, Change, DesignDelta, Export, FilesIn, LayoutPolicy, PartDelta, ReadyExport,
+    ReportFile, WrittenFcstd, diff_reports, write_fcstd,
 };
 pub use extrude::{ExtrudeOptions, LoftCourse, LoftOptions, PunchOptions};
 pub use face::{Corner, Edge, EdgeShape, Edges, Face, Faces, Surface};
@@ -136,7 +138,9 @@ pub use feature::{
     Bore, BoreEnd, BoreStep, Feature, FeatureFinder, FeatureKind, HoleEnd, OutlineShape, ShaftFlat,
     features,
 };
-pub use feruscad_files::{DxfOptions, FilePlace, FileUnit, GlbList, PictureChannel, ScaleSource};
+pub use feruscad_files::{
+    DxfOptions, FilePlace, FileUnit, GlbList, LinePurpose, PictureChannel, ScaleSource, SvgLook,
+};
 pub use feruscad_files::{FcstdBodyReport, FcstdForm, FixedReason};
 pub use feruscad_kernel::{ControlOptions, LineEnds, SurfaceOptions, WallSide};
 pub use feruscad_kernel::{FaceName, FrameBodies, LatticeSurface, MeshFaults, PathEnds, ThinParts};

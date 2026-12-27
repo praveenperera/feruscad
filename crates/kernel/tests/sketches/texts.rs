@@ -16,7 +16,7 @@ fn outlines_become_svg_paths_with_y_downward() {
     p.arc_through(v2(5.0, 1.0), v2(4.0, 2.0)).unwrap();
     p.cubic_to(v2(3.0, 3.0), v2(1.0, 3.0), v2(0.0, 2.5))
         .unwrap();
-    let open = "M 0 0 L 4 0 A 1 1 0 0 0 4 -2 C 3 -3 1 -3 0 -2.5";
+    let open = "M 0 0 L 4 0 A 1 1 0 0 0 5 -1 A 1 1 0 0 0 4 -2 C 3 -3 1 -3 0 -2.5";
     assert_eq!(p.svg_path(), open);
     assert!(p.is_counterclockwise());
     assert_eq!(p.close().unwrap().svg_path(), format!("{open} L 0 0 Z"));
@@ -44,8 +44,9 @@ fn loops_meet_where_their_edges_do() {
 }
 
 #[test]
-fn a_whole_turn_takes_two_arcs() {
-    // an arc back to its own start would vanish in SVG
+fn a_whole_turn_takes_four_arcs() {
+    // an arc back to its own start would vanish in SVG, and the center of half a turn moves with
+    // the rounding of its ends
     let round = [Curve::Arc {
         from: v2(3.0, 0.0),
         to: v2(3.0, 0.0),
@@ -57,7 +58,8 @@ fn a_whole_turn_takes_two_arcs() {
     }];
     let l = Loop::from_curves(&round).unwrap();
     assert_near(l.area(), 9.0 * std::f64::consts::PI, 1e-9);
-    assert_eq!(l.svg_path(), "M 3 0 A 3 3 0 0 0 -3 0 A 3 3 0 0 0 3 0 Z");
+    let quarters = "A 3 3 0 0 0 0 -3 A 3 3 0 0 0 -3 0 A 3 3 0 0 0 0 3 A 3 3 0 0 0 3 0";
+    assert_eq!(l.svg_path(), format!("M 3 0 {quarters} Z"));
 }
 
 #[test]

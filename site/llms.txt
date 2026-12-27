@@ -37,6 +37,7 @@ feruscad export part.fcad            # check, then write 3MF, STL, pictures and 
 feruscad export part.fcad --step part.step   # also a STEP file
 feruscad export part.fcad --fcstd part.FCStd # also a FreeCAD document with sketches and features
 feruscad export part.fcad --glb part.glb     # also a GLB file, for a web page or a phone
+feruscad export part.fcad --dxf part.dxf     # also a flat drawing for a laser cutter, or --svg part.svg
 feruscad ready part.fcad             # everything before a print, with OrcaSlicer in Docker
 feruscad guide round edges           # what the docs say about a task
 feruscad calls Solid                 # what makes a Solid, and what works on one

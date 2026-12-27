@@ -23,8 +23,8 @@ use crate::features;
 use crate::growth::{delta_json, mass_field, total_json, total_text};
 use crate::list::shell_word;
 use crate::model::{
-    Build, Compared, Done, EndsTried, FcstdWritten, Files, FilesThere, GlbWritten, Judged,
-    Misnamed, Results, StepWritten, Written,
+    Build, Compared, Done, EndsTried, FcstdWritten, Files, FilesThere, FlatWritten, GlbWritten,
+    Judged, Misnamed, Results, StepWritten, Written,
 };
 use crate::printer::Chosen;
 use crate::values::Values;
@@ -415,6 +415,8 @@ impl Shown<'_> {
                 step,
                 fcstd,
                 glb,
+                dxf,
+                svg,
             }) => Json::Object(vec![
                 ("folder", written.folder.display().to_string().into()),
                 (
@@ -457,6 +459,8 @@ impl Shown<'_> {
                 ("step", step.as_ref().map_or(Json::Null, step_json)),
                 ("fcstd", fcstd.as_ref().map_or(Json::Null, fcstd_json)),
                 ("glb", glb.as_ref().map_or(Json::Null, glb_json)),
+                ("dxf", dxf.as_ref().map_or(Json::Null, flat_json)),
+                ("svg", svg.as_ref().map_or(Json::Null, flat_json)),
                 ("write_ms", in_ms(written.time)),
             ]),
             Err(fault) => Json::Object(vec![("problem", fault_json(fault))]),
@@ -527,6 +531,9 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
     }
     if let Some(glb) = &files.glb {
         glb_text(out, glb);
+    }
+    for flat in [&files.dxf, &files.svg].into_iter().flatten() {
+        flat_text(out, flat);
     }
     if let Some(delta) = &files.export.delta {
         let _ = writeln!(out, "{delta}");
@@ -892,6 +899,34 @@ fn glb_json(glb: &GlbWritten) -> Json {
         ("shapes", own.mesh_count().into()),
         ("triangles", own.triangle_count().into()),
         ("colors", own.color_count().into()),
+    ])
+}
+
+/// The layers that a cutter finds, and the curves that it follows in short lines
+fn flat_text(out: &mut String, flat: &FlatWritten) {
+    let _ = write!(
+        out,
+        "wrote {}: {}",
+        flat.path.display(),
+        flat.contents.layers.join(", ")
+    );
+    if flat.contents.faceted > 0 {
+        let _ = write!(
+            out,
+            ". {} {} short lines, as the solid has no circle or ellipse there",
+            flat.contents.faceted,
+            counted(flat.contents.faceted, "curve is", "curves are"),
+        );
+    }
+    out.push('\n');
+}
+
+fn flat_json(flat: &FlatWritten) -> Json {
+    let layers = flat.contents.layers.iter().map(|own| own.as_str().into());
+    Json::Object(vec![
+        ("file", flat.path.display().to_string().into()),
+        ("layers", Json::List(layers.collect())),
+        ("faceted_curves", flat.contents.faceted.into()),
     ])
 }
 

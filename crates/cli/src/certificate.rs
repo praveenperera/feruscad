@@ -1,6 +1,7 @@
 //! The file with proofs that a caller asks for beside the checks
 
 use std::fmt::Write as _;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,7 @@ use feruscad::{Budget, CertificateOutcome, Certificates, Fault, FaultCode};
 use feruscad_lang::Limits;
 use feruscad_lang::json::Json;
 
-use crate::file::{Destinations, put};
+use crate::file::put;
 use crate::model::Judged;
 use crate::show::{fault_json, in_ms};
 
@@ -56,22 +57,20 @@ impl Certified {
         }
     }
 
-    /// Starts the search only if the certificate has a path of its own
-    pub fn beside<'a>(
-        path: &Path,
-        taken: impl IntoIterator<Item = &'a mut Destinations>,
-        search: impl FnOnce() -> Self,
-    ) -> Self {
-        let mut taken = taken.into_iter();
-        match taken.try_for_each(|own| own.reserve(path).map(drop)) {
-            Ok(()) => search(),
-            Err(error) => {
-                let what = format!("certificate {}", path.display());
-                Self::Failed(
-                    Fault::new(FaultCode::File, what, error.to_string())
-                        .hint("choose a separate JSON file for the certificate"),
-                )
-            }
+    /// No search, as the file may not go where the caller wants it
+    pub fn refused(path: &Path, error: &io::Error) -> Self {
+        let what = format!("certificate {}", path.display());
+        Self::Failed(
+            Fault::new(FaultCode::File, what, error.to_string())
+                .hint("choose a separate JSON file for the certificate"),
+        )
+    }
+
+    /// The text of the file, if there is something to write
+    pub fn file_text(&self) -> Option<&str> {
+        match self {
+            Self::Made(own) => Some(own.certificates.text()),
+            Self::NotAsked | Self::None(_) | Self::Failed(_) => None,
         }
     }
 
@@ -82,12 +81,15 @@ impl Certified {
         };
         match put(&made.path, made.certificates.text().as_bytes()) {
             Ok(()) => Self::Made(made),
-            Err(error) => {
-                let what = format!("certificate {}", made.path.display());
-                let fault = Fault::new(FaultCode::File, what, error.to_string());
-                Self::Failed(fault.hint("name a file in a folder that is there"))
-            }
+            Err(error) => Self::unwritten(&made.path, &error),
         }
+    }
+
+    /// The proofs are there, and their file cannot be written
+    pub fn unwritten(path: &Path, error: &io::Error) -> Self {
+        let what = format!("certificate {}", path.display());
+        let fault = Fault::new(FaultCode::File, what, error.to_string());
+        Self::Failed(fault.hint("name a file in a folder that is there"))
     }
 
     /// Whether nothing went wrong with it. What the claims came to is another matter
@@ -152,23 +154,4 @@ fn claim_json(outcome: &CertificateOutcome) -> Json {
         ("reason", Json::text_or_null(reason)),
         ("text", outcome.to_string().into()),
     ])
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::Certified;
-    use crate::file::{Destinations, Taken};
-
-    #[test]
-    fn a_collision_stops_the_search_before_it_starts() {
-        let path = Path::new("out/parts.json");
-        let mut taken = Destinations::default();
-        taken.protect(Taken::Written, [path.to_owned()]);
-        let result = Certified::beside(path, [&mut taken], || {
-            panic!("started a certificate search for the manifest path")
-        });
-        assert!(matches!(result, Certified::Failed(fault) if fault.reason.contains("parts.json")));
-    }
 }

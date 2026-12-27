@@ -5,6 +5,7 @@ mod length;
 mod path;
 mod scan;
 mod transform;
+mod write;
 
 use feruscad_kernel::{Affine2, Chain, Drawing, FillRule, Loop, ShapeErrorKind::OutOfReach};
 
@@ -18,6 +19,8 @@ use crate::xml::{Element, Step, Walk};
 use length::{Page, look, styled};
 use path::Pen;
 use transform::transform;
+
+pub use write::{SvgLook, write_svg};
 
 /// The size of one unit of an SVG file
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

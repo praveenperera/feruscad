@@ -4,6 +4,7 @@ mod entities;
 mod entity;
 mod join;
 mod spline;
+mod write;
 
 use feruscad_kernel::{Chain, Drawing, FillRule, Loop, Path, REACH, ShapeErrorKind::OutOfReach};
 
@@ -16,6 +17,8 @@ use crate::unit::{FileUnit, Scale};
 use entities::{Entities, Entity};
 use entity::Kind;
 use join::{Piece, join};
+
+pub use write::write_dxf;
 
 /// Ends of different entities closer than this belong together, in mm. Programs round what they
 /// write
@@ -100,7 +103,9 @@ pub fn read_dxf(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
                 return Err(e.fault(ImportErrorKind::Truncated));
             }
         }
-        let layer = e.group(8).map_or_else(|| "0".into(), |g| name(g.value));
+        let layer = e
+            .group(8)
+            .map_or_else(|| "0".into(), |g| spelled_out(&name(g.value)));
         if options.layer.as_ref().is_some_and(|l| *l != layer) {
             continue;
         }
@@ -153,6 +158,33 @@ pub fn read_dxf(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
         skipped: skipped.into_counts(),
         scale,
     })
+}
+
+/// The name of a layer with its real letters. A file before the year 2007 has the ones outside of its
+/// own character set as `\U+` and four hexadecimal digits
+fn spelled_out(name: &str) -> String {
+    let mut parts = name.split("\\U+");
+    let mut out = String::from(parts.next().unwrap_or_default());
+    for part in parts {
+        // a line break or another control character is no letter of a name
+        let letter = part
+            .get(..4)
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+            .and_then(char::from_u32)
+            .filter(|letter| !letter.is_control());
+        match letter {
+            Some(letter) => {
+                out.push(letter);
+                out.push_str(&part[4..]);
+            }
+            None => {
+                out.push_str("\\U+");
+                out.push_str(part);
+            }
+        }
+    }
+    out
 }
 
 /// Whether everything of a path is so close together that its ends could not be told apart. A thin

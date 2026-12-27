@@ -1,5 +1,6 @@
 //! Files for slicers
 
+mod blueprint;
 mod diff;
 mod fcstd;
 mod files_in;
@@ -8,6 +9,7 @@ mod report;
 mod stack;
 mod step;
 
+pub use blueprint::BlueprintView;
 pub use diff::{Change, DesignDelta, PartDelta, ReportFile, diff_reports};
 pub use fcstd::{WrittenFcstd, write_fcstd};
 pub use files_in::FilesIn;

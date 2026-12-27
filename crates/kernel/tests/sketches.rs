@@ -1,6 +1,7 @@
 //! Sketches from rules, points and solids, and what comes out of them again
 
 mod sketches {
+    mod merged;
     mod rules;
     mod scanned;
     mod shadows;
