@@ -1,10 +1,18 @@
 .wrap { max-width: 68rem; }
 .top { border-bottom: 1px solid var(--line); }
-.local { display: flex; align-items: center; gap: .45rem; font-size: .95rem; }
-.local svg { color: var(--mark); }
+.top-meta { display: flex; align-items: center; gap: clamp(.75rem, 2vw, 1.5rem); }
+.top-meta .repo { padding-left: clamp(.75rem, 2vw, 1.5rem); font-size: .95rem; font-weight: 550; }
+.local { display: flex; align-items: center; gap: .45rem; font-size: .95rem; white-space: nowrap; }
+.local svg { color: var(--mark); flex: none; }
 .heading { margin-top: clamp(1.75rem, 5vw, 4rem); }
 h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); }
 h2 { font-size: 1.35rem; line-height: 1.25; }
+.notice {
+  margin: .9rem 0 .25rem; padding: .55rem .85rem;
+  border: 1px solid var(--line); border-left: 3px solid var(--orange); border-radius: 6px;
+  background: var(--sheet); color: var(--soft); font-size: .95rem;
+}
+.notice a { color: var(--ink); font-weight: 600; }
 #status { margin: .85rem 0 1.5rem; color: var(--soft); }
 #status.alert { border-left: 3px solid var(--mark); padding-left: .75rem; }
 #status.alert, .missing, .loss { color: var(--t-bad); }
@@ -39,7 +47,7 @@ button.link:hover { color: var(--mark); }
 .plate text { paint-order: stroke; stroke: var(--sheet); stroke-width: 5; }
 .pairs, #work { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
 .pairs { margin-top: 2.25rem; gap: 2rem 6%; }
-.privacy { margin: 2rem 0; padding-top: 1rem; color: var(--soft); border-top: 1px solid var(--line); font-size: .96rem; }
+.privacy { margin: 2rem 0 1.25rem; padding-top: 1rem; color: var(--soft); border-top: 1px solid var(--line); font-size: .96rem; }
 #work { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); align-items: start; }
 .panel { padding: 1.25rem; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); overflow-wrap: anywhere; }
 .panel:not([hidden]) + .panel, #terminal { margin-top: 1.25rem; }
@@ -79,10 +87,14 @@ select { display: block; width: 100%; margin-top: .25rem; padding: .5rem; }
   .plate { grid-row: 1; max-height: 9rem; }
   .panel { padding: .9rem; }
   .local { font-size: .85rem; }
+  .top-meta { gap: .75rem; }
+  .top-meta .repo { padding-left: 0; border-left: 0; }
   .pairs { gap: 1.4rem; }
 }
 @media (max-width: 24rem) {
   .wrap { width: calc(100% - 1.25rem); }
+  .local { font-size: .78rem; gap: .3rem; }
+  .top-meta { gap: .55rem; }
   table { font-size: .71rem; }
   .panel { padding: .65rem; }
 }

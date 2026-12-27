@@ -16,13 +16,20 @@
 <body>
 <header class="top wrap">
   <a class="brand" href="../"><img src="../icon.svg" width="30" height="30" alt="">FerusCAD</a>
-  <span class="local"><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="8" width="12" height="9" rx="2"/><path d="M4 8V5a4 4 0 0 1 8 0v3M8 11v3"/></svg> Runs on your device</span>
+  <div class="top-meta">
+    <span class="local"><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="8" width="12" height="9" rx="2"/><path d="M4 8V5a4 4 0 0 1 8 0v3M8 11v3"/></svg> Runs on your device</span>
+    <a class="repo" href="https://github.com/praveenperera/feruscad" aria-label="GitHub">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.36-3.91-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.06-.73.08-.71.08-.71 1.16.08 1.78 1.2 1.78 1.2 1.04 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.3 1.2-3.12-.12-.29-.52-1.48.11-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.79.11 3.08a4.5 4.5 0 0 1 1.2 3.12c0 4.46-2.72 5.44-5.3 5.73.42.36.78 1.07.78 2.16v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
+      <span>GitHub</span>
+    </a>
+  </div>
 </header>
 <main class="wrap">
   <div class="bar heading">
     <h1>Convert CAD files</h1>
     <button type="button" id="cancel" hidden>Cancel</button>
   </div>
+  <p class="notice">This converter is experimental. <a href="https://github.com/praveenperera/feruscad/issues/new" target="_blank" rel="noopener">Report an issue on GitHub</a>.</p>
   <input type="file" id="file" accept=".step,.stp,.3mf,.glb,.stl,.obj,.dxf,.svg" hidden>
   <p id="status" role="status">Loading converter…</p>
   <noscript>This tool needs JavaScript and WebAssembly.</noscript>
@@ -111,5 +118,13 @@
   </section>
   <p class="privacy">Your files and previews stay in this browser.</p>
 </main>
+<footer class="wrap">
+  <a class="brand" href="../"><img src="../icon.svg" width="28" height="28" alt="">FerusCAD</a>
+  <nav aria-label="Footer">
+    <a href="https://github.com/praveenperera/feruscad">GitHub</a>
+    <a href="https://github.com/praveenperera/feruscad/issues/new">Report an issue</a>
+    <a href="https://github.com/praveenperera/feruscad/blob/master/LICENSE">Apache-2.0</a>
+  </nav>
+</footer>
 </body>
 </html>
