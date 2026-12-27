@@ -70,6 +70,15 @@ impl ScalarSyntax {
         for (i, at) in places.iter().enumerate() {
             slots[at.expect("resolved argument")] = Some(i + usize::from(receiver));
         }
+        if let Some(calls) = &mut self.capture {
+            calls.insert(
+                span,
+                super::ResolvedCall {
+                    name: host.name,
+                    slots: slots.clone(),
+                },
+            );
+        }
         let op = match (host.name, first) {
             ("box", _) => Op::Block,
             ("cylinder", Some(Type::Quantity(_))) => Op::Cylinder,

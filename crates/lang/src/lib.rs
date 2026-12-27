@@ -2,6 +2,7 @@
 
 mod asks;
 mod calls;
+pub mod capture;
 mod check;
 pub mod diagnostic;
 mod explain;
@@ -14,6 +15,7 @@ mod lexer;
 mod machine;
 mod model_tests;
 pub mod nearest;
+pub mod parametric;
 mod parser;
 mod place;
 pub mod ranges;

@@ -1,6 +1,7 @@
 //! What a model has to do, and what is known about that
 
-use feruscad_kernel::FaceName;
+use feruscad_kernel::{FaceName, Solid};
+use feruscad_units::{Dimension, Quantity};
 
 use super::sketch::Sized;
 use super::{Formula, Key};
@@ -32,15 +33,72 @@ pub enum Limit {
     AtLeast,
     /// The limit or less
     AtMost,
+    /// A strict lower bound
+    Greater,
+    /// A strict upper bound
+    Less,
+    /// Exact equality, as in a scalar guard
+    Equal,
+    /// Excludes a value, such as zero before a division
+    NotEqual,
+    /// An inclusive lower bound without measurement slack
+    GreaterOrEqual,
+    /// An inclusive upper bound without measurement slack
+    LessOrEqual,
 }
 
 impl Limit {
     /// The sign between a size and its limit
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::AtLeast => ">=",
-            Self::AtMost => "<=",
+            Self::AtLeast | Self::GreaterOrEqual => ">=",
+            Self::AtMost | Self::LessOrEqual => "<=",
+            Self::Greater => ">",
+            Self::Less => "<",
+            Self::Equal => "==",
+            Self::NotEqual => "!=",
         }
+    }
+}
+
+/// A property of the finished solid in the part's own coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Measurement {
+    /// Extent along x.
+    SizeX,
+    /// Extent along y.
+    SizeY,
+    /// Extent along z.
+    SizeZ,
+    /// Volume enclosed by the facets.
+    Volume,
+}
+
+impl Measurement {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::SizeX => "size along x",
+            Self::SizeY => "size along y",
+            Self::SizeZ => "size along z",
+            Self::Volume => "volume",
+        }
+    }
+
+    fn dimension(self) -> Dimension {
+        match self {
+            Self::SizeX | Self::SizeY | Self::SizeZ => Dimension::LENGTH,
+            Self::Volume => Dimension::VOLUME,
+        }
+    }
+
+    pub(super) fn of(self, solid: &Solid) -> Quantity {
+        let value = match self {
+            Self::SizeX => solid.bounds().size().x,
+            Self::SizeY => solid.bounds().size().y,
+            Self::SizeZ => solid.bounds().size().z,
+            Self::Volume => solid.volume(),
+        };
+        Quantity::new(value, self.dimension())
     }
 }
 
@@ -55,6 +113,17 @@ pub enum Check {
         limit: Limit,
         /// The limit
         right: Formula,
+    },
+    /// Compares a measurement after all features have been applied.
+    Measured {
+        /// The part to rebuild.
+        part: Key,
+        /// What to measure.
+        measurement: Measurement,
+        /// The allowed side of the limit.
+        limit: Limit,
+        /// A limit in the same dimension, positive for fit and volume requirements
+        size: Formula,
     },
     /// Measures a round face of the part that was built
     Diameter {
@@ -87,6 +156,13 @@ impl Check {
         match self {
             // any kind can be compared with its own kind
             Self::Formula { .. } | Self::Outside => Vec::new(),
+            Self::Measured {
+                measurement, size, ..
+            } => vec![Sized {
+                label: "limit",
+                formula: size,
+                dimension: measurement.dimension(),
+            }],
             Self::Diameter { size, .. } | Self::Distance { size, .. } => {
                 vec![Sized::length("limit", size)]
             }
@@ -96,7 +172,9 @@ impl Check {
     pub(super) fn formulas(&self) -> Vec<&Formula> {
         match self {
             Self::Formula { left, right, .. } => vec![left, right],
-            Self::Diameter { size, .. } | Self::Distance { size, .. } => vec![size],
+            Self::Measured { size, .. }
+            | Self::Diameter { size, .. }
+            | Self::Distance { size, .. } => vec![size],
             Self::Outside => Vec::new(),
         }
     }
@@ -104,16 +182,19 @@ impl Check {
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match self {
             Self::Formula { left, right, .. } => vec![left, right],
-            Self::Diameter { size, .. } | Self::Distance { size, .. } => vec![size],
+            Self::Measured { size, .. }
+            | Self::Diameter { size, .. }
+            | Self::Distance { size, .. } => vec![size],
             Self::Outside => Vec::new(),
         }
     }
 
-    /// The part and the faces that it measures
-    pub(super) fn faces(&self) -> Option<(&Key, Vec<&FaceName>)> {
+    /// An empty face list means the measurement depends on the whole part.
+    pub(super) fn geometry(&self) -> Option<(&Key, &[FaceName])> {
         match self {
-            Self::Diameter { part, face, .. } => Some((part, vec![face])),
-            Self::Distance { part, between, .. } => Some((part, between.iter().collect())),
+            Self::Measured { part, .. } => Some((part, &[])),
+            Self::Diameter { part, face, .. } => Some((part, std::slice::from_ref(face))),
+            Self::Distance { part, between, .. } => Some((part, between)),
             Self::Formula { .. } | Self::Outside => None,
         }
     }

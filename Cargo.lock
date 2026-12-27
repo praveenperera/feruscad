@@ -673,6 +673,8 @@ version = "0.2.0"
 dependencies = [
  "feruscad",
  "feruscad-check",
+ "feruscad-files",
+ "feruscad-kernel",
  "feruscad-language-reference",
  "feruscad-trig",
  "feruscad-units",

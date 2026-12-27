@@ -105,6 +105,15 @@ impl Checker<'_> {
     /// Turns a value into one of a type that it can stand for
     pub(super) fn turned(&mut self, value: &Typed, to: &Type, span: Span) -> Option<Typed> {
         let way = self.way(&value.ty, to)?;
+        if value.ty == Type::Zero
+            && let Some(dimension) = to.dimension()
+            && let Some(ranges) = &mut self.ranges
+            && ranges.capture.is_some()
+        {
+            ranges
+                .zeros
+                .insert(span, feruscad_units::Quantity::new(0., dimension));
+        }
         Some(Typed {
             ty: to.clone(),
             code: self.go(&way, value, to, span),

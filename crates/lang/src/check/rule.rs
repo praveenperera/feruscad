@@ -288,6 +288,11 @@ impl Checker<'_> {
                 self.tell(problem.hint("compare inputs, as in `require diameter > 2 * wall`"))
             );
         }
+        if let Some(ranges) = &mut self.ranges
+            && ranges.capture.is_some()
+        {
+            ranges.rules.push(condition.clone());
+        }
         Ok(ProgramRule {
             text: self.in_one_line(condition.span),
             reason: rule.reason.clone(),

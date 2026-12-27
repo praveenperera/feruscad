@@ -21,6 +21,7 @@ mod inlays;
 mod motion;
 mod paint;
 mod repairs;
+mod sketch;
 mod springs;
 mod surfaces;
 mod sweeps;
@@ -56,6 +57,7 @@ pub use imports::File;
 pub use motion::{
     InsertStep, MotionPart, PlayLimit, SlideMotion, SlideMove, TurnMotion, TurnMove, WayUp,
 };
+pub use sketch::SketchConstraint;
 pub use springs::SpringTip;
 pub use sweeps::Section;
 pub use textures::{CutGrip, LaidTexture, Reach};
@@ -518,6 +520,13 @@ macro_rules! part_call {
             },
         )
     };
+}
+
+/// Additional calls for models using the editable sketch extension.
+pub(crate) fn sketch_registry() -> Registry {
+    let mut all = registry();
+    sketch::register(&mut all);
+    all
 }
 
 /// Every function, value and case that a model can use

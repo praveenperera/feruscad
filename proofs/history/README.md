@@ -24,9 +24,9 @@ opaque definitions and gaps. It permits only propositional extensionality, class
 | --- | --- | --- |
 | Edit and answer | Every previous verdict becomes invalid. No sequence of edits and claims after that can give a measurement. Only an outside check accepts a claim | Match requirements by name. A new or unchecked requirement is unchecked. A rebuild starts a new run |
 | Publication of values | There is a rank that decreases at each reference. No published value can depend on itself, even through other values | A successful solve publishes each name once, after its dependencies. The theorem uses this order as a certificate |
-| Dependencies | A stable scan contains all paths from any marked name. One ordered scan reaches the end of every chain in scan order | Start with the changed name. A pass only adds names, so equal finite set sizes mean stability. Include all formula and face references. Earlier features precede their users, then mates and requirements |
+| Dependencies | A stable scan contains all paths from any marked name. One ordered scan reaches the end of every chain in scan order | Start with the changed name. A pass only adds names, so equal finite set sizes mean stability. Include formula and face references, each step’s dependence on its stock and each whole-part check’s dependence on all steps. Earlier features precede their users, then mates and requirements |
 | Transfers | A report keeps the origin. The list contains every new report and each previous note whose ID is still present | The caller gives the true origin and supplies a report for each loss |
-| Arithmetic | Accepted sums and differences have equal dimensions. Products add the five powers, quotients subtract them and require a nonzero divisor | Integer powers. Rust also rejects powers outside −12 to 12 |
+| Arithmetic | Accepted sums, differences and maxima have equal dimensions. Products add the five powers, quotients subtract them and require a nonzero divisor | Integer powers. Rust also rejects powers outside −12 to 12 |
 | Slack | If an accepted shortfall exceeds the absolute allowance, it is at most one trillionth of the largest term. Zero fails a half-gram minimum for literal masses | Exact arithmetic in integer ticks, with a comparison in trillionths of a tick. One tick in the example is a microgram |
 
 ## 2. What Kani checks on Rust
@@ -38,11 +38,11 @@ the Lean model and Rust agree.
 
 | Decision | Code and inputs |
 | --- | --- |
-| Invalidation and claims | The lookup in `changed`, `Status::after`, `is_open` and `with_claim`. One known requirement or a fresh name, every status kind, all four check kinds, both answers. Empty reasons and names for checkers |
+| Invalidation and claims | The lookup in `changed`, `Status::after`, `is_open` and `with_claim`. One known requirement or a fresh name, every status kind, all five check kinds, both answers. Empty reasons and names for checkers |
 | Cycles and closure | `solve` on a two-name chain with or without a back edge. Evaluation of an available term succeeds. `driven_by` on all eight subsets of three forward edges, with rows in reverse order |
-| Downstream effects | `affected_by` on a chain of three parameters, a feature and a second feature on its face, two occurrences, one mate and one requirement. Their three direct dependencies vary independently. Small tables and bit sets replace trees. Inputs give the lists of dependencies |
+| Downstream effects | `affected_by` on a chain of three parameters, stock and a later step with or without a face reference, two occurrences, one mate and a face or whole-part check. The four sets of direct inputs vary independently. Small tables and bit sets replace trees. The harness uses `driven` to accumulate step inputs and `geometry` to select the affected part or face |
 | Origin and loss | `StepOrigin` conversion and `FirstFeature::origin` for inferred and imported steps. `Told::say` with a present ID, either origin, all five loss outcomes and any byte for the ID and kind. Check the record and `Outcome::is_loss` |
-| Formulas | The binary arm of `Term::worked` with the real units crate, on 6 and 2 of each base dimension or no dimension. Both signed zeros as divisors, and the negative remainder of 0.3 − 0.1 − 0.2. The limit checks use `Worked::new`, `slack_of` and `is_allowed`. Both largest terms can be any finite nonnegative binary64 values for mass and length |
+| Formulas | The binary arm of `FormulaExpr::worked` including `Maximum` in both operand orders with the real units crate, on 6 and 2 of each base dimension or no dimension. Both signed zeros as divisors, and the negative remainder of 0.3 − 0.1 − 0.2. The limit checks use `Worked::new`, `slack_of` and `is_allowed`. Both largest terms can be any finite nonnegative binary64 values for mass and length. The six exact comparisons use any finite binary64 operands |
 | Numbers | `Numbered::renamed` and `with` on one existing key and two new ones, including reuse of the vacated name. Arbitrary existing positive parameter ID below the next number, room for two allocations, distinct keys, a fresh rename target and a linear table |
 | History limits | Initial counts and one iteration of `History::of`, then `within` on any pair of counts. Children have depth at most 200 and 1 to 1000 features. The running depth stays at most 201. The feature sum saturates at the machine maximum. The guard keeps exact fits and replaces larger histories with a leaf of depth 0 and count 1. The harness supplies counts in place of geometry |
 
@@ -56,6 +56,8 @@ the Lean model and Rust agree.
   of what to report and the accuracy of supplied notes remain open.
 - A nonzero rounding remainder can be a divisor. The quotient of 1 by the negative remainder in the table fails
   a lower limit of 1. Reversing the sign makes it pass. There is no general rejection of rounding noise.
+- Scalar size guards compare the finished extent exactly. A fit allows 1e-9 mm of excess on each axis.
+  The proofs of slack cover the general formula comparison, not the geometry or the fit allowance.
 - Slack uses the largest term, even after cancellation. Lengths and angles have an absolute allowance of 1e-6 mm
   or degrees as well. Literal 0 g fails a 0.5 g minimum, but subtracting one million tonnes from itself gets
   enough slack to pass that minimum. The rule cannot distinguish all real violations from rounding.

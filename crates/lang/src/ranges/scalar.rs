@@ -20,9 +20,18 @@ use crate::source::{Source, Span};
 use crate::syntax::{Binary, Binding, Expr, ExprKind, Function, Statement, Target, Unary};
 use crate::types::Type;
 
+pub(crate) struct ResolvedCall {
+    pub name: &'static str,
+    pub slots: Vec<Option<usize>>,
+}
+
 #[derive(Default)]
 pub(crate) struct ScalarSyntax {
     calls: BTreeMap<Span, Call>,
+    // Capture uses the same overload and argument resolution as interval evaluation.
+    pub capture: Option<BTreeMap<Span, ResolvedCall>>,
+    pub rules: Vec<Expr>,
+    pub zeros: BTreeMap<Span, feruscad_units::Quantity>,
     pub build: Option<Rc<Function>>,
     pub globals: Vec<Rc<Binding>>,
     pub real_bindings: BTreeSet<Span>,
@@ -38,6 +47,13 @@ pub(crate) enum Math {
 }
 
 impl ScalarSyntax {
+    pub(crate) fn for_capture() -> Self {
+        Self {
+            capture: Some(Default::default()),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn binding(&mut self, value: &Expr, ty: &Type) {
         if matches!(ty, Type::Quantity(_)) {
             self.real_bindings.insert(value.span);

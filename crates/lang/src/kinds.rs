@@ -444,6 +444,7 @@ kinds! { $
         InsertStep InsertSteps insert_step all_insert_step: shared crate::sdk::InsertStep,
         EdgeChoice EdgeChoices edge_choice all_edge_choice: shared crate::sdk::EdgeChoice,
         FaceChoice FaceChoices face_choice all_face_choice: shared crate::sdk::FaceChoice,
+        SketchConstraint SketchConstraints sketch_constraint all_sketch_constraint: copied crate::sdk::SketchConstraint,
         EdgeRound EdgeRounds edge_round all_edge_round: shared crate::sdk::EdgeRound,
         RadiusAt AllRadiusAt radius_at all_radius_at: copied feruscad::RadiusAt,
         Across AllAcross across all_across: copied feruscad::Across,

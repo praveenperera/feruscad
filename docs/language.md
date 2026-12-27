@@ -34,6 +34,65 @@ in a browser for interactive 3D inspection, and check `pictures/assembled.png`, 
 there and in no number. `note:` in the answer says what a picture found, or why a picture or `viewer.html` was not written. None of it stops
 an export, see [pictures.md](pictures.md).
 
+## Editable sketches and requirements
+
+The Rust capture API adds these sketch calls to the ordinary language. Use
+`feruscad_lang::capture::run` to execute a file with the extension. The standard
+CLI and reference interpreter accept the original call set.
+
+`sketch_polygon(near: points, rules: rules, outline: [0, 1, 2])?` solves a 2D sketch.
+Point numbers start at zero in `near`. The solver starts at these guesses, even for
+pinned points. The guesses can select one of several solutions. Both `polygon` and
+`sketch_polygon` accept clockwise and counterclockwise outlines. A sketch for
+a hole solves independently of the outer sketch unless a shared point or rule
+connects them. Points omitted from the outline can serve as construction points.
+Use `pin_at(0, (0mm, 0mm))`, `horizontal(0, 1)`,
+`vertical(1, 2)`, `coincident(0, 3)`, `sketch_distance(0, 1, width)` or
+`sketch_angle(0, 1, 1, 2, 90deg)`. Two directed segments can have `equal_length`,
+be `parallel` in the same direction or `perpendicular` by a counterclockwise quarter turn.
+`tangent(center, contact, to)` turns the radius by that quarter turn.
+`symmetric(a, b, center)` puts the center halfway between distinct points.
+
+In Rust, `feruscad_lang::parametric::lower(&source, name)` checks the program and captures
+straight-line builds at the default sizes. For a complete export, call
+`into_complete()` on the returned capture.
+
+- `Capture::Complete(model)` means that no transfer lost information.
+  `into_complete()` returns `Ok(model)`.
+- `Capture::Partial(partial)` means that some information is missing or changed.
+  `into_complete()` returns `Err(partial)`. Read `partial.omissions()` for the losses
+  or `partial.transfers()` for the full report. Call `partial.into_partial_model()`
+  only if you accept those losses.
+
+For example, a washer and an unsupported ball give a partial capture. The report
+identifies the ball. The washer can pass all its checks even though the ball is missing.
+If no body can be captured, `lower` returns a model error with the transfers.
+
+Box pockets keep the tool's wall numbers. Walls 0 through 3 are the front, right,
+back and left walls. Capture gives each step a unique key, even when two tools
+share a name. Use distinct names to select faces for a chamfer, fillet or mate.
+Capture reports a loss if the selection refers to a shared name. A tuple binding
+also hides earlier values of its names. Capture reports parts that need those
+unsupported values.
+
+Capture reports a loss when a `let` binding discards a call that can fail.
+For example, a separate `verify()?` can reject a design even if the returned
+design has no requirements. Put the requirements on the design you return
+to keep them in the model.
+
+Quantity inputs, ranges, arithmetic, scalar
+comparisons joined by `&&`, simple bounds, box gaps and rectangular prism volumes
+remain editable. Use `Formula::view()` to read the expression tree without evaluating it.
+Each `FormulaExpr::Both` gives the left operand, the `FormulaOp` and the right operand.
+Each rebuild checks `fits_in` along all three axes with a rounding allowance of
+`1e-9` mm. A direct guard such as `require plate.size().x <= 7.3mm` compares
+the finished solid's measured width exactly, without this allowance. The solid
+must belong to a captured part. The rebuild also compares facet volume with `volume_at_least`
+and `volume_at_most` limits. A change
+invalidates previous verdicts. Inspect `rebuild()?.model()` for fresh ones.
+Dynamic control flow, arbitrary face searches and printer fits can require the full
+interpreter. Unsupported requirements stay open.
+
 ## A whole model
 
 ```fcad

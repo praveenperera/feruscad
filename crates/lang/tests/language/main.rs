@@ -41,6 +41,7 @@ mod repairs;
 mod rules;
 mod runs;
 mod shapes;
+mod sketch;
 mod springs;
 mod sweeps;
 mod threads;

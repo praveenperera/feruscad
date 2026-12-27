@@ -388,6 +388,8 @@ name = "feruscad-lang"
 version = "0.2.0"
 dependencies = [
  "feruscad",
+ "feruscad-files",
+ "feruscad-kernel",
  "feruscad-trig",
  "feruscad-units",
  "memory-stats",

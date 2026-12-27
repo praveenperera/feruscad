@@ -13,8 +13,10 @@ use super::{Formula, FormulaError, Key};
 #[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs, reason = "the variants explain their fields")]
 pub enum PlannedRule {
-    /// The point lies there, counted from the origin of the sketch
+    /// Constrain a point to this position, starting the search at its own guess
     At { point: Key, x: Formula, y: Formula },
+    /// Define a point by its coordinates, which also give its initial position
+    Coordinates { point: Key, x: Formula, y: Formula },
     /// Both points have the same y
     Horizontal { a: Key, b: Key },
     /// Both points have the same x
@@ -42,6 +44,8 @@ pub enum PlannedLoop {
     /// Straight sides from point to point, counterclockwise, and back to the first one. Side 0 of
     /// the feature starts at the first point
     Polygon(Vec<Key>),
+    /// Straight sides in either order, numbered after the profile sets the winding
+    UnorientedPolygon(Vec<Key>),
     /// A circle around a point
     Circle { center: Key, radius: Formula },
 }
@@ -60,6 +64,7 @@ pub struct PlannedPoint {
 /// Every rule and every outline is about points that are there
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedSketch {
+    offset: Option<Formula>,
     points: Vec<PlannedPoint>,
     rules: Vec<PlannedRule>,
     outline: PlannedLoop,
@@ -95,6 +100,12 @@ pub(super) struct SolvedPlan {
     pub(super) freedom: usize,
 }
 
+#[derive(Default)]
+struct Group<'a> {
+    points: Vec<&'a PlannedPoint>,
+    rules: Vec<&'a PlannedRule>,
+}
+
 /// A formula with what it stands for in its place
 pub(crate) struct Sized<'a> {
     pub(crate) label: &'static str,
@@ -124,7 +135,7 @@ impl PlannedRule {
     /// The points that it is about
     pub fn points(&self) -> Vec<&Key> {
         match self {
-            Self::At { point, .. } => vec![point],
+            Self::At { point, .. } | Self::Coordinates { point, .. } => vec![point],
             Self::Horizontal { a, b } | Self::Vertical { a, b } | Self::Distance { a, b, .. } => {
                 vec![a, b]
             }
@@ -137,6 +148,7 @@ impl PlannedRule {
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::At { .. } => "at",
+            Self::Coordinates { .. } => "coordinates",
             Self::Horizontal { .. } => "horizontal",
             Self::Vertical { .. } => "vertical",
             Self::Distance { .. } => "distance",
@@ -148,7 +160,9 @@ impl PlannedRule {
 
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
-            Self::At { x, y, .. } => vec![Sized::length("x", x), Sized::length("y", y)],
+            Self::At { x, y, .. } | Self::Coordinates { x, y, .. } => {
+                vec![Sized::length("x", x), Sized::length("y", y)]
+            }
             Self::Distance { length, .. } => vec![Sized::length("length", length)],
             Self::Angle { angle, .. } => vec![Sized::angle("angle", angle)],
             Self::Horizontal { .. }
@@ -160,7 +174,7 @@ impl PlannedRule {
 
     fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match self {
-            Self::At { x, y, .. } => vec![x, y],
+            Self::At { x, y, .. } | Self::Coordinates { x, y, .. } => vec![x, y],
             Self::Distance { length: own, .. } | Self::Angle { angle: own, .. } => vec![own],
             Self::Horizontal { .. }
             | Self::Vertical { .. }
@@ -177,7 +191,7 @@ impl PlannedRule {
         let length = |own: &Formula| parameters.as_kind(own, Dimension::LENGTH);
         let pin = |name: &Key| pins[name];
         Ok(match self {
-            Self::At { point, x, y } => SketchRule::At {
+            Self::At { point, x, y } | Self::Coordinates { point, x, y } => SketchRule::At {
                 pin: pin(point),
                 place: v2(length(x)?, length(y)?),
             },
@@ -220,14 +234,14 @@ impl PlannedLoop {
     /// The points that it goes through or around
     pub fn points(&self) -> Vec<&Key> {
         match self {
-            Self::Polygon(points) => points.iter().collect(),
+            Self::Polygon(points) | Self::UnorientedPolygon(points) => points.iter().collect(),
             Self::Circle { center, .. } => vec![center],
         }
     }
 
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
-            Self::Polygon(_) => Vec::new(),
+            Self::Polygon(_) | Self::UnorientedPolygon(_) => Vec::new(),
             Self::Circle { radius, .. } => vec![Sized::length("radius", radius)],
         }
     }
@@ -238,13 +252,15 @@ impl PlannedLoop {
         parameters: &Parameters,
     ) -> Result<Loop, NoDrawing> {
         match self {
-            Self::Polygon(points) => {
+            Self::Polygon(points) | Self::UnorientedPolygon(points) => {
                 let corners: Vec<V2> = points.iter().map(|name| places[name]).collect();
-                let next = corners.iter().cycle().skip(1);
-                let doubled: f64 = corners.iter().zip(next).map(|(a, b)| a.cross(*b)).sum();
-                // the other way around, the kernel would turn the outline and number its sides anew
-                if doubled <= 0.0 {
-                    return Err(NoDrawing::TurnedOver);
+                // a fixed winding protects named sides from changing places after an edit
+                if matches!(self, Self::Polygon(_)) {
+                    let next = corners.iter().cycle().skip(1);
+                    let doubled: f64 = corners.iter().zip(next).map(|(a, b)| a.cross(*b)).sum();
+                    if doubled <= 0.0 {
+                        return Err(NoDrawing::TurnedOver);
+                    }
                 }
                 Loop::polygon(&corners).map_err(NoDrawing::shape)
             }
@@ -310,18 +326,32 @@ impl PlannedSketch {
             }
         }
         let is_too_short = |own: &PlannedLoop| match own {
-            PlannedLoop::Polygon(points) => points.len() < 3,
+            PlannedLoop::Polygon(points) | PlannedLoop::UnorientedPolygon(points) => {
+                points.len() < 3
+            }
             PlannedLoop::Circle { .. } => false,
         };
         if loops().any(is_too_short) {
             return Err(SketchPlanError::TooFewPoints);
         }
         Ok(Self {
+            offset: None,
             points,
             rules,
             outline,
             holes,
         })
+    }
+
+    /// Move the sketch by this signed length along the support normal.
+    pub fn with_offset(mut self, offset: Formula) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+
+    /// The distance from the support, if specified.
+    pub fn offset(&self) -> Option<&Formula> {
+        self.offset.as_ref()
     }
 
     /// Its points
@@ -347,34 +377,61 @@ impl PlannedSketch {
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         let loops = [&self.outline].into_iter().chain(&self.holes);
         let rules = self.rules.iter().flat_map(PlannedRule::sizes);
-        rules.chain(loops.flat_map(PlannedLoop::sizes)).collect()
+        let offset = self.offset.iter().map(|f| Sized::length("offset", f));
+        rules
+            .chain(loops.flat_map(PlannedLoop::sizes))
+            .chain(offset)
+            .collect()
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         let radii = [&mut self.outline].into_iter().chain(&mut self.holes);
         let radii = radii.filter_map(|own| match own {
-            PlannedLoop::Polygon(_) => None,
+            PlannedLoop::Polygon(_) | PlannedLoop::UnorientedPolygon(_) => None,
             PlannedLoop::Circle { radius, .. } => Some(radius),
         });
         let rules = self.rules.iter_mut().flat_map(PlannedRule::formulas_mut);
-        rules.chain(radii).collect()
+        rules.chain(radii).chain(&mut self.offset).collect()
+    }
+
+    // each outline has its own solver history unless points or constraints link it to another
+    fn groups(&self) -> Vec<Group<'_>> {
+        let mut links: BTreeMap<&Key, Vec<&Key>> = BTreeMap::new();
+        let loops = [&self.outline].into_iter().chain(&self.holes);
+        for points in loops
+            .map(PlannedLoop::points)
+            .chain(self.rules.iter().map(PlannedRule::points))
+        {
+            for pair in points.windows(2) {
+                links.entry(pair[0]).or_default().push(pair[1]);
+                links.entry(pair[1]).or_default().push(pair[0]);
+            }
+        }
+        let mut membership = BTreeMap::new();
+        let mut groups = Vec::new();
+        for point in &self.points {
+            if !membership.contains_key(&point.name) {
+                let mut pending = vec![&point.name];
+                while let Some(name) = pending.pop() {
+                    membership.insert(name, groups.len());
+                    pending.extend(links.remove(name).unwrap_or_default());
+                }
+                groups.push(Group::default());
+            }
+            // keep the original order of points and equations within each solve
+            groups[membership[&point.name]].points.push(point);
+        }
+        for rule in &self.rules {
+            groups[membership[rule.points()[0]]].rules.push(rule);
+        }
+        groups
     }
 
     pub(super) fn solved(&self, parameters: &Parameters) -> Result<SolvedPlan, NoDrawing> {
-        let mut sketch = Sketch::new();
-        let pins: BTreeMap<&Key, Pin> = self
-            .points
-            .iter()
-            .map(|own| (&own.name, sketch.pin(own.near)))
-            .collect();
-        for rule in &self.rules {
-            sketch.require(rule.solvable(&pins, parameters)?);
-        }
-        let refused = |e: feruscad_kernel::SketchError| NoDrawing::Rules(e.to_string());
-        let solved = sketch.solve().map_err(refused)?;
         let mut places = BTreeMap::new();
-        for (name, pin) in &pins {
-            places.insert(*name, solved.place(*pin).map_err(refused)?);
+        let mut freedom = 0;
+        for group in self.groups() {
+            freedom += group.solve(parameters, &mut places)?;
         }
         let outline = self.outline.drawn(&places, parameters)?;
         let holes = self
@@ -387,7 +444,50 @@ impl PlannedSketch {
         Ok(SolvedPlan {
             drawing: profile.into(),
             places: self.points.iter().map(named).collect(),
-            freedom: solved.freedom(),
+            freedom,
         })
+    }
+}
+
+impl<'a> Group<'a> {
+    fn solve(
+        &self,
+        parameters: &Parameters,
+        places: &mut BTreeMap<&'a Key, V2>,
+    ) -> Result<usize, NoDrawing> {
+        let mut sketch = Sketch::new();
+        // primitive corners must not start collapsed, but a pin constraint
+        // must leave the author's guess intact to select the same solution
+        let mut fixed = BTreeMap::new();
+        for rule in &self.rules {
+            if let PlannedRule::Coordinates { point, x, y } = rule {
+                fixed.insert(
+                    point,
+                    v2(
+                        parameters.as_kind(x, Dimension::LENGTH)?,
+                        parameters.as_kind(y, Dimension::LENGTH)?,
+                    ),
+                );
+            }
+        }
+        let pins: BTreeMap<&Key, Pin> = self
+            .points
+            .iter()
+            .map(|own| {
+                (
+                    &own.name,
+                    sketch.pin(fixed.get(&own.name).copied().unwrap_or(own.near)),
+                )
+            })
+            .collect();
+        for rule in &self.rules {
+            sketch.require(rule.solvable(&pins, parameters)?);
+        }
+        let refused = |e: feruscad_kernel::SketchError| NoDrawing::Rules(e.to_string());
+        let solved = sketch.solve().map_err(refused)?;
+        for (name, pin) in &pins {
+            places.insert(*name, solved.place(*pin).map_err(refused)?);
+        }
+        Ok(solved.freedom())
     }
 }

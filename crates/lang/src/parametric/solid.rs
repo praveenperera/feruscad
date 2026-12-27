@@ -1,0 +1,302 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{Lower, Node, key};
+use crate::source::Span;
+use feruscad_files::parametric::{
+    Check, Depth, EdgeName, FirstFeature, FirstWork, IntentKind, Key, Limit, Measurement,
+    Occurrence, OccurrenceFace, Parameters, PlannedFeature, PlannedMate, PlannedMateRule,
+    PlannedPart, StepOrigin, Support, Work,
+};
+use feruscad_kernel::{FaceName, Placement, PlaneName};
+
+// authored labels have priority over generated keys, even on later steps
+struct FeatureNames {
+    reserved: BTreeSet<Key>,
+    seen: BTreeSet<Key>,
+    next: usize,
+}
+
+impl FeatureNames {
+    fn new(body: &Node) -> Self {
+        Self {
+            reserved: body.feature_names().collect(),
+            seen: BTreeSet::new(),
+            next: 0,
+        }
+    }
+
+    fn identify<'a>(&mut self, node: &'a Node, default: Key) -> Option<(Key, &'a Node)> {
+        let mut shape = node;
+        if node.call() == "named" {
+            let label = node.arg(1)?.key()?;
+            shape = node.arg(0)?;
+            if self.seen.insert(label.clone()) {
+                return Some((label, shape));
+            }
+        }
+        let mut name = default;
+        while !self.reserved.insert(name.clone()) {
+            self.next += 1;
+            name = key(&format!("feature_{}", self.next));
+        }
+        Some((name, shape))
+    }
+}
+
+impl Node {
+    pub(super) fn index(&self) -> Option<usize> {
+        let value = Parameters::default().value_of(&self.scalar()?).ok()?.value;
+        (value >= 0. && value.fract() == 0.).then_some(value as usize)
+    }
+
+    fn face(&self, body: &Node) -> Option<FaceName> {
+        let name = self.arg(0)?.key()?;
+        // a shared label can select faces on multiple tools, never silently pick the first
+        if body.feature_names().filter(|label| *label == name).count() != 1 {
+            return None;
+        }
+        let base = FaceName::feature(name.as_str());
+        Some(match self.call() {
+            "start" => base.start(),
+            "end" => base.end(),
+            "side" => base.side(self.arg(1)?.index()?, self.arg(2)?.index()?),
+            _ => return None,
+        })
+    }
+
+    fn seat(&self) -> Option<OccurrenceFace> {
+        if self.call() != "seat" {
+            return None;
+        }
+        let face = self.arg(0)?;
+        let part = self.arg(1)?;
+        if face.call() != "named_face" || face.arg(0)?.span != part.arg(1)?.span {
+            return None;
+        }
+        Some(OccurrenceFace {
+            of: part.part_name()?,
+            face: face.arg(1)?.face(part.arg(1)?)?,
+        })
+    }
+
+    fn mate(&self, name: Key) -> Option<PlannedMate> {
+        let rule = match self.call() {
+            "distance" => PlannedMateRule::Distance(self.arg(2)?.length()?),
+            "angle" => PlannedMateRule::Angle(self.arg(2)?.scalar()?),
+            "coincident" => PlannedMateRule::Coincident,
+            "concentric" => PlannedMateRule::Concentric,
+            _ => return None,
+        };
+        Some(PlannedMate {
+            name,
+            stays: self.arg(0)?.seat()?,
+            moves: self.arg(1)?.seat()?,
+            rule,
+        })
+    }
+
+    fn steps(&self) -> impl Iterator<Item = &Node> {
+        std::iter::successors(Some(self), |step| match step.call() {
+            "cut" | "join" | "fillet" | "chamfer" => step.arg(0),
+            _ => None,
+        })
+    }
+
+    fn tool(&self) -> Option<&Node> {
+        match self.call() {
+            "cut" | "join" => self.arg(1),
+            _ => Some(self),
+        }
+    }
+
+    fn feature_names(&self) -> impl Iterator<Item = Key> {
+        self.steps()
+            .filter_map(Node::tool)
+            .filter(|tool| tool.call() == "named")
+            .filter_map(|tool| tool.arg(1)?.key())
+    }
+
+    fn body(&self, name: Key) -> Option<PlannedPart> {
+        let mut steps: Vec<_> = self.steps().collect();
+        let mut names = FeatureNames::new(self);
+        let (first, base) = names.identify(steps.pop()?, key("base"))?;
+        let (sketch, height) = base.pad()?;
+        let origin = StepOrigin::Authored;
+        let work = FirstWork::Pad {
+            on: PlaneName::Xy,
+            sketch,
+            height,
+            origin,
+        };
+        let mut part = PlannedPart {
+            name,
+            first: FirstFeature { name: first, work },
+            then: vec![],
+        };
+        for (i, step) in steps.into_iter().rev().enumerate() {
+            let (name, tool) = names.identify(step.tool()?, key(&format!("step_{}", i + 1)))?;
+            let work = match step.call() {
+                "cut" | "join" => {
+                    let (sketch, height) = tool.pad()?;
+                    if step.call() == "cut" {
+                        Work::Pocket {
+                            on: Support::Plane(PlaneName::Xy),
+                            sketch,
+                            depth: Depth::AlongNormal(height),
+                        }
+                    } else {
+                        Work::Pad {
+                            on: Support::Plane(PlaneName::Xy),
+                            sketch,
+                            height,
+                        }
+                    }
+                }
+                "fillet" | "chamfer" if !step.extra(3) => {
+                    let choice = step.arg(1)?;
+                    if choice.call() != "named_edges" || choice.arg(0)?.span != step.arg(0)?.span {
+                        return None;
+                    }
+                    let body = step.arg(0)?;
+                    let edges = vec![EdgeName([
+                        choice.arg(1)?.face(body)?,
+                        choice.arg(2)?.face(body)?,
+                    ])];
+                    let size = step.arg(2)?.length()?;
+                    if step.call() == "fillet" {
+                        Work::Round {
+                            edges,
+                            radius: size,
+                        }
+                    } else {
+                        Work::Chamfer { edges, size }
+                    }
+                }
+                _ => return None,
+            };
+            part.then.push(PlannedFeature { name, work, origin });
+        }
+        Some(part)
+    }
+}
+
+impl Lower<'_> {
+    pub(super) fn design(&mut self, design: &Node) -> BTreeMap<Span, Key> {
+        // Part names alone cannot distinguish an omitted body from a captured
+        // one with the same name. Aliases retain the original call span.
+        let mut captured = BTreeMap::new();
+        if design.call() != "design" || self.assembly(design, &mut captured).is_none() {
+            self.loss(IntentKind::Features, design.span);
+        }
+        for list in [design.arg(1), design.arg(2)].into_iter().flatten() {
+            let Some(items) = list.items() else {
+                self.outside(list);
+                continue;
+            };
+            for item in items {
+                if self.measure(item, &captured).is_none() {
+                    self.outside(item);
+                }
+            }
+        }
+        captured
+    }
+
+    fn measure(&mut self, item: &Node, captured: &BTreeMap<Span, Key>) -> Option<()> {
+        let part = captured.get(&item.arg(0)?.span)?;
+        let bound = item.arg(1)?;
+        let mut record = |measurement, limit, size| {
+            self.require(
+                self.source.slice(item.span).into(),
+                Check::Measured {
+                    part: part.clone(),
+                    measurement,
+                    limit,
+                    size,
+                },
+            );
+        };
+        match item.call() {
+            "fits_in" => {
+                let axes = [Measurement::SizeX, Measurement::SizeY, Measurement::SizeZ];
+                for (axis, size) in axes.into_iter().zip(bound.coords::<3>()?) {
+                    record(axis, Limit::AtMost, size);
+                }
+            }
+            "volume_at_most" => record(Measurement::Volume, Limit::LessOrEqual, bound.scalar()?),
+            "volume_at_least" => {
+                record(Measurement::Volume, Limit::GreaterOrEqual, bound.scalar()?)
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn outside(&mut self, node: &Node) {
+        self.loss(IntentKind::Requirements, node.span);
+        self.require(self.source.slice(node.span).into(), Check::Outside);
+    }
+
+    fn assembly(&mut self, design: &Node, captured: &mut BTreeMap<Span, Key>) -> Option<()> {
+        let mut parts = design.arg(0)?;
+        let mut held = vec![];
+        let mut mates = None;
+        if parts.call() == "parts" {
+            let mut assembly = parts.arg(0)?;
+            if assembly.call() == "mated" {
+                if let Some(list) = assembly.arg(2) {
+                    for item in list.items()? {
+                        held.push(item.part_name().or_else(|| item.key())?);
+                    }
+                }
+                mates = Some(assembly.arg(1)?);
+                assembly = assembly.arg(0)?;
+            }
+            if assembly.call() != "assembly" || assembly.extra(2) {
+                self.loss(IntentKind::Mates, assembly.span);
+                return None;
+            }
+            parts = assembly.arg(1)?;
+        }
+        for item in parts.items()? {
+            let part = item.part_name().and_then(|name| item.arg(1)?.body(name));
+            if let Some(part) = part {
+                if item.extra(2) {
+                    self.loss(IntentKind::Places, item.span);
+                } else {
+                    captured.insert(item.span, part.name.clone());
+                    let mut body = item.arg(1)?;
+                    captured.insert(body.span, part.name.clone());
+                    while body.call() == "named" {
+                        body = body.arg(0)?;
+                        captured.insert(body.span, part.name.clone());
+                    }
+                }
+                self.parts.occurrences.push(Occurrence {
+                    name: part.name.clone(),
+                    part: part.name.clone(),
+                    place: Placement::STILL,
+                    is_held: held.contains(&part.name),
+                });
+                self.parts.parts.push(part);
+            } else {
+                self.loss(IntentKind::Features, item.span);
+                self.loss(IntentKind::Sketches, item.span);
+            }
+        }
+        if let Some(mates) = mates {
+            let Some(all) = mates.items() else {
+                self.loss(IntentKind::Mates, mates.span);
+                return Some(());
+            };
+            for (i, item) in all.iter().enumerate() {
+                if let Some(mate) = item.mate(key(&format!("mate_{}", i + 1))) {
+                    self.parts.mates.push(mate);
+                } else {
+                    self.loss(IntentKind::Mates, item.span);
+                }
+            }
+        }
+        Some(())
+    }
+}

@@ -11,25 +11,40 @@ use super::Key;
 
 /// How two numbers become one
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sign {
+pub enum FormulaOp {
+    /// Add the two operands
     Plus,
+    /// Subtract the right operand from the left
     Minus,
+    /// Multiply the two operands
     Times,
+    /// Divide the left operand by the right
     Over,
+    /// Take the larger operand
+    Maximum,
 }
 
 /// A size that follows from numbers and parameters, such as `width / 2 - wall`
 ///
 /// Built with `+`, `-`, `*` and `/`
 #[derive(Clone, Debug, PartialEq)]
-pub struct Formula(Term);
+pub struct Formula(FormulaExpr);
 
+/// The expression tree borrowed through [`Formula::view`]
 #[derive(Clone, Debug, PartialEq)]
-enum Term {
+pub enum FormulaExpr {
+    /// A constant with its dimension
     Value(Quantity),
+    /// A reference to a named parameter
     Parameter(Key),
-    Negative(Box<Term>),
-    Both(Box<Term>, Sign, Box<Term>),
+    /// The opposite of the operand
+    Negative(Box<FormulaExpr>),
+    /// The magnitude of the operand
+    Absolute(Box<FormulaExpr>),
+    /// The operand multiplied by itself
+    Squared(Box<FormulaExpr>),
+    /// The left operand, operation and right operand in that order
+    Both(Box<FormulaExpr>, FormulaOp, Box<FormulaExpr>),
 }
 
 /// The value of a formula and how exact it can be
@@ -99,6 +114,21 @@ pub(super) fn listed(names: &[Key]) -> String {
 }
 
 impl Formula {
+    /// Borrow the expression without evaluating it or copying any operands
+    pub fn view(&self) -> &FormulaExpr {
+        &self.0
+    }
+
+    /// A constant with its dimension
+    pub fn value(amount: Quantity) -> Self {
+        Self(FormulaExpr::Value(amount))
+    }
+
+    /// A reference to a named parameter
+    pub fn parameter(name: Key) -> Self {
+        Self(FormulaExpr::Parameter(name))
+    }
+
     /// A length that no parameter changes
     pub fn mm(amount: f64) -> Self {
         Self::fixed(Quantity::new(amount, Dimension::LENGTH))
@@ -116,7 +146,7 @@ impl Formula {
 
     /// Any quantity that no parameter changes, such as a [`Length`](feruscad_units::Length)
     pub fn fixed(amount: impl Into<Quantity>) -> Self {
-        Self(Term::Value(amount.into()))
+        Self::value(amount.into())
     }
 
     /// The same with another name for a parameter
@@ -126,7 +156,7 @@ impl Formula {
 
     /// What a parameter has
     pub fn of(parameter: &Key) -> Self {
-        Self(Term::Parameter(parameter.clone()))
+        Self::parameter(parameter.clone())
     }
 
     /// The parameters in it, each once
@@ -141,19 +171,39 @@ impl Formula {
         self.parameters().is_empty()
     }
 
-    fn with(self, sign: Sign, other: Self) -> Self {
-        Self(Term::Both(Box::new(self.0), sign, Box::new(other.0)))
+    /// Magnitude in the original dimension.
+    pub fn abs(self) -> Self {
+        Self(FormulaExpr::Absolute(Box::new(self.0)))
+    }
+
+    /// Multiply by itself, keeping just one copy of the operand.
+    pub fn squared(self) -> Self {
+        Self(FormulaExpr::Squared(Box::new(self.0)))
+    }
+
+    /// The larger of two quantities of the same dimension
+    pub fn max(self, other: Self) -> Self {
+        self.with(FormulaOp::Maximum, other)
+    }
+
+    /// Larger of two like quantities, for example the separating axis of two boxes
+    pub fn maximum(self, other: Self) -> Self {
+        self.max(other)
+    }
+
+    fn with(self, sign: FormulaOp, other: Self) -> Self {
+        Self(FormulaExpr::Both(Box::new(self.0), sign, Box::new(other.0)))
     }
 }
 
-impl Term {
+impl FormulaExpr {
     fn collect(&self, found: &mut BTreeSet<Key>) {
         match self {
             Self::Value(_) => {}
             Self::Parameter(name) => {
                 found.insert(name.clone());
             }
-            Self::Negative(of) => of.collect(found),
+            Self::Negative(of) | Self::Absolute(of) | Self::Squared(of) => of.collect(found),
             Self::Both(a, _, b) => {
                 a.collect(found);
                 b.collect(found);
@@ -167,6 +217,8 @@ impl Term {
             Self::Parameter(name) if name == from => Self::Parameter(to.clone()),
             Self::Value(_) | Self::Parameter(_) => self.clone(),
             Self::Negative(of) => Self::Negative(boxed(of)),
+            Self::Absolute(of) => Self::Absolute(boxed(of)),
+            Self::Squared(of) => Self::Squared(boxed(of)),
             Self::Both(a, sign, b) => Self::Both(boxed(a), *sign, boxed(b)),
         }
     }
@@ -183,6 +235,18 @@ impl Term {
                 let found = known.get(name).copied();
                 found.ok_or_else(|| FormulaError::Unknown { name: name.clone() })
             }
+            Self::Squared(of) => {
+                let value = of.worked(known)?;
+                let square = value.value.times(value.value).map_err(refused)?;
+                Ok(Worked::new(square, value.largest * value.largest))
+            }
+            Self::Absolute(of) => {
+                let Worked { value, largest } = of.worked(known)?;
+                Ok(Worked::new(
+                    Quantity::new(value.value.abs(), value.dimension),
+                    largest,
+                ))
+            }
             Self::Negative(of) => {
                 let Worked { value: of, largest } = of.worked(known)?;
                 Ok(Worked::new(Quantity::new(-of.value, of.dimension), largest))
@@ -190,11 +254,19 @@ impl Term {
             Self::Both(a, sign, b) => {
                 let (a, b) = (a.worked(known)?, b.worked(known)?);
                 let (own, largest) = match sign {
-                    Sign::Plus => (a.value.plus(b.value), a.largest.max(b.largest)),
-                    Sign::Minus => (a.value.minus(b.value), a.largest.max(b.largest)),
-                    Sign::Times => (a.value.times(b.value), a.largest * b.largest),
+                    FormulaOp::Maximum => {
+                        let other = b
+                            .value
+                            .expect(a.value.dimension)
+                            .map_err(|e| refused(e.into()))?;
+                        let value = Quantity::new(a.value.value.max(other), a.value.dimension);
+                        (Ok(value), a.largest.max(b.largest))
+                    }
+                    FormulaOp::Plus => (a.value.plus(b.value), a.largest.max(b.largest)),
+                    FormulaOp::Minus => (a.value.minus(b.value), a.largest.max(b.largest)),
+                    FormulaOp::Times => (a.value.times(b.value), a.largest * b.largest),
                     // a divisor out of nothing but rounding makes a value that no slack should help
-                    Sign::Over => (a.value.over(b.value), a.largest / b.value.value.abs()),
+                    FormulaOp::Over => (a.value.over(b.value), a.largest / b.value.value.abs()),
                 };
                 Ok(Worked::new(own.map_err(refused)?, largest))
             }
@@ -204,16 +276,20 @@ impl Term {
     /// How strongly it holds together, for brackets
     fn rank(&self) -> u8 {
         match self {
-            Self::Both(_, Sign::Plus | Sign::Minus, _) => 0,
-            Self::Both(_, Sign::Times | Sign::Over, _) => 1,
+            Self::Both(_, FormulaOp::Plus | FormulaOp::Minus, _) => 0,
+            Self::Both(_, FormulaOp::Times | FormulaOp::Over, _) => 1,
             Self::Negative(_) => 2,
             Self::Value(own) if own.value < 0.0 => 2,
-            Self::Value(_) | Self::Parameter(_) => 3,
+            Self::Value(_)
+            | Self::Parameter(_)
+            | Self::Absolute(_)
+            | Self::Squared(_)
+            | Self::Both(_, FormulaOp::Maximum, _) => 3,
         }
     }
 }
 
-impl fmt::Display for Term {
+impl fmt::Display for FormulaExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let within = |f: &mut fmt::Formatter<'_>, own: &Self, least: u8| {
             if own.rank() < least {
@@ -225,16 +301,19 @@ impl fmt::Display for Term {
         match self {
             Self::Value(own) => own.fmt(f),
             Self::Parameter(name) => name.fmt(f),
+            Self::Squared(of) => write!(f, "squared({of})"),
+            Self::Absolute(of) => write!(f, "abs({of})"),
             Self::Negative(of) => {
                 f.write_str("-")?;
                 within(f, of, 3)
             }
             Self::Both(a, sign, b) => {
                 let (text, rank) = match sign {
-                    Sign::Plus => ("+", 0),
-                    Sign::Minus => ("-", 0),
-                    Sign::Times => ("*", 1),
-                    Sign::Over => ("/", 1),
+                    FormulaOp::Maximum => return write!(f, "max({a}, {b})"),
+                    FormulaOp::Plus => ("+", 0),
+                    FormulaOp::Minus => ("-", 0),
+                    FormulaOp::Times => ("*", 1),
+                    FormulaOp::Over => ("/", 1),
                 };
                 within(f, a, rank)?;
                 write!(f, " {text} ")?;
@@ -260,7 +339,7 @@ impl Add for Formula {
     type Output = Self;
 
     fn add(self, other: Self) -> Self {
-        self.with(Sign::Plus, other)
+        self.with(FormulaOp::Plus, other)
     }
 }
 
@@ -268,7 +347,7 @@ impl Sub for Formula {
     type Output = Self;
 
     fn sub(self, other: Self) -> Self {
-        self.with(Sign::Minus, other)
+        self.with(FormulaOp::Minus, other)
     }
 }
 
@@ -276,7 +355,7 @@ impl Mul for Formula {
     type Output = Self;
 
     fn mul(self, other: Self) -> Self {
-        self.with(Sign::Times, other)
+        self.with(FormulaOp::Times, other)
     }
 }
 
@@ -284,7 +363,7 @@ impl Div for Formula {
     type Output = Self;
 
     fn div(self, other: Self) -> Self {
-        self.with(Sign::Over, other)
+        self.with(FormulaOp::Over, other)
     }
 }
 
@@ -308,7 +387,7 @@ impl Neg for Formula {
     type Output = Self;
 
     fn neg(self) -> Self {
-        Self(Term::Negative(Box::new(self.0)))
+        Self(FormulaExpr::Negative(Box::new(self.0)))
     }
 }
 

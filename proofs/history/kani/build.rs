@@ -81,13 +81,20 @@ fn main() {
     let solve = &formula[formula.find("fn solve(").unwrap()..];
     let driven = between(&formula, "pub fn driven_by(", "\n}");
     let affected = between(&model, "pub fn affected_by(", "\n}");
+    let steps = between(
+        &feature,
+        "pub(super) fn driven(",
+        "    /// The names that faces",
+    );
+    save("steps.rs", format!("impl Part {{ {steps} }}"));
+    let geometry = between(&intent, "pub(super) fn geometry(", "\n}");
     save(
         "dependencies.rs",
         format!("{solve}\nimpl Parameters {{ {driven} }}"),
     );
     save(
         "assembly.rs",
-        format!("impl ParametricModel {{ {affected} }}"),
+        format!("impl ParametricModel {{ {affected} }}\nimpl Check {{ {geometry} }}"),
     );
 
     let sign = between(
@@ -106,11 +113,12 @@ fn main() {
         "\n            }\n        }",
     );
     let limits = between(&rebuild, "const MEASURED:", "/// Why a model");
-    let judge = &rebuild[rebuild.find("fn slack_of(").unwrap()..];
+    let limit = between(&intent, "/// Which side of a limit", "impl Limit {");
+    let judge = between(&rebuild, "fn slack_of(", "#[cfg(test)]");
     save(
         "math.rs",
         format!(
-            "{sign}\n{worked}\n{limits}\n{judge}\nfn binary(a: Worked, sign: Sign, b: Worked) -> Result<Worked, QuantityError> {{ let refused = |why| why; {binary} }}"
+            "{sign}\n{worked}\n{limits}\n{limit}\n{judge}\nfn binary(a: Worked, sign: FormulaOp, b: Worked) -> Result<Worked, QuantityError> {{ let refused = |why| why; {binary} }}"
         ),
     );
 

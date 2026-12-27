@@ -1,0 +1,143 @@
+//! Checked expressions for consumers that preserve design intent.
+
+use crate::check::{InputKind, check_with_ranges};
+use crate::diagnostic::Diagnostic;
+use crate::ranges::scalar::{Math, ScalarSyntax};
+use crate::source::{Source, Span};
+use feruscad::InputValue;
+use feruscad_units::Quantity;
+
+pub use crate::syntax::{Binary, Binding, Expr, ExprKind, Piece, Statement, Target, Unary};
+
+/// A checked model, borrowed for the duration of lowering.
+pub struct Syntax<'a> {
+    syntax: &'a ScalarSyntax,
+    inputs: &'a [crate::check::ProgramInput],
+    rules: &'a [crate::check::ProgramRule],
+}
+
+/// Run a model with the same sketch constructors that are available to
+/// [with_syntax]. Static errors are returned before any geometry is built.
+pub fn run(job: &crate::Job<'_>) -> Result<crate::Outcome, Vec<Diagnostic>> {
+    crate::run::on_big_stack(|| {
+        let start = std::time::Instant::now();
+        let report = crate::check::check(job.source, &crate::sdk::sketch_registry());
+        let elapsed = start.elapsed();
+        let Some(program) = report.program else {
+            return Err(report.problems);
+        };
+        let checked = crate::run::checked(Some(&program), report.problems);
+        let mut outcome =
+            crate::run::evaluate(&program, job, checked, crate::run::OverrideFiles::Caller);
+        outcome.check_time = elapsed;
+        Ok(outcome)
+    })
+}
+
+/// Resolve names, overloads, dimensions, defaults and ranges with the normal checker.
+pub fn with_syntax<T: Send>(
+    source: &Source,
+    lower: impl FnOnce(Syntax<'_>) -> T + Send,
+) -> Result<T, Vec<Diagnostic>> {
+    crate::run::on_big_stack(|| {
+        let mut syntax = ScalarSyntax::for_capture();
+        let report = check_with_ranges(source, &crate::sdk::sketch_registry(), Some(&mut syntax));
+        let program = report.program.ok_or(report.problems)?;
+        Ok(lower(Syntax {
+            syntax: &syntax,
+            inputs: &program.inputs,
+            rules: &program.rules,
+        }))
+    })
+}
+
+impl Syntax<'_> {
+    /// Input name, declaration, and, for quantities, default and inclusive endpoints.
+    pub fn inputs(&self) -> impl Iterator<Item = (&str, Span, Option<[Quantity; 3]>)> {
+        self.inputs.iter().map(|input| {
+            let values = match (&input.kind, input.parse(&input.default)) {
+                (InputKind::Real(d, lo, hi), Ok((_, InputValue::Quantity(q))))
+                    if input.refinement.is_none() =>
+                {
+                    Some([q, Quantity::new(lo.get(), *d), Quantity::new(hi.get(), *d)])
+                }
+                _ => None,
+            };
+            (&*input.name, input.span, values)
+        })
+    }
+
+    /// Input guards and their optional messages.
+    pub fn rules(&self) -> impl Iterator<Item = (&Expr, Option<&str>)> {
+        self.syntax
+            .rules
+            .iter()
+            .zip(self.rules)
+            .map(|(expr, rule)| (expr, rule.reason.as_deref()))
+    }
+
+    /// Top-level bindings in dependency order.
+    pub fn globals(&self) -> impl Iterator<Item = &Binding> {
+        self.syntax.globals.iter().map(AsRef::as_ref)
+    }
+
+    /// The direct body of build.
+    pub fn build(&self) -> (&[Statement], Option<&Expr>) {
+        let body = &self.syntax.build.as_ref().expect("checked build").body;
+        (&body.statements, body.result.as_deref())
+    }
+
+    /// Whether the checker resolved this binding to a real quantity.
+    pub fn real(&self, value: &Expr) -> bool {
+        self.syntax.real_bindings.contains(&value.span)
+    }
+
+    /// The condition of a resolved ensure call.
+    pub fn guard(&self, span: Span) -> Option<&Expr> {
+        self.syntax.guards.get(&span)
+    }
+
+    /// The dimension assigned to a bare zero by the checker.
+    pub fn zero(&self, span: Span) -> Option<Quantity> {
+        self.syntax.zeros.get(&span).copied()
+    }
+
+    /// The operand of the built-in absolute value operation.
+    pub fn absolute(&self, span: Span) -> Option<&Expr> {
+        match self.syntax.math.get(&span)? {
+            (Math::Abs, of) => Some(of),
+            _ => None,
+        }
+    }
+
+    /// The operand of the built-in square operation.
+    pub fn squared(&self, span: Span) -> Option<&Expr> {
+        match self.syntax.math.get(&span)? {
+            (Math::Squared, of) => Some(of),
+            _ => None,
+        }
+    }
+
+    /// Resolved SDK name and arguments in declaration order, including omitted slots.
+    pub fn call<'a>(&self, expr: &'a Expr) -> Option<(&'static str, Vec<Option<&'a Expr>>)> {
+        let call = self.syntax.capture.as_ref()?.get(&expr.span)?;
+        let (receiver, arguments) = match &expr.kind {
+            ExprKind::Call { arguments, .. } => (None, arguments),
+            ExprKind::Method {
+                target, arguments, ..
+            } => (Some(target.as_ref()), arguments),
+            _ => return None,
+        };
+        let written: Vec<_> = receiver
+            .into_iter()
+            .chain(arguments.iter().map(|arg| &arg.value))
+            .collect();
+        Some((
+            call.name,
+            call.slots
+                .iter()
+                .map(|slot| slot.map(|i| written[i]))
+                .collect(),
+        ))
+    }
+}

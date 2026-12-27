@@ -2,11 +2,6 @@
 use feruscad_units::{Dimension, Quantity, QuantityError};
 include!(concat!(env!("OUT_DIR"), "/math.rs"));
 
-enum Limit {
-    AtLeast,
-    AtMost,
-}
-
 fn literal(value: f64, dimension: Dimension) -> Worked {
     Worked::new(Quantity::new(value, dimension), 0.0)
 }
@@ -25,20 +20,26 @@ fn dimensions() {
     let (x, y) = (unit(), unit());
     let a = literal(6.0, x);
     let b = literal(2.0, y);
-    let sum = binary(a, Sign::Plus, b);
-    let difference = binary(a, Sign::Minus, b);
+    let sum = binary(a, FormulaOp::Plus, b);
+    let difference = binary(a, FormulaOp::Minus, b);
+    let maximum = binary(a, FormulaOp::Maximum, b);
+    let reverse = binary(b, FormulaOp::Maximum, a);
     let right = if x == y {
         sum.map(|w| w.value) == Ok(Quantity::new(8.0, x))
             && difference.map(|w| w.value) == Ok(Quantity::new(4.0, x))
+            && maximum == Ok(a)
+            && reverse == Ok(a)
     } else {
         matches!(sum, Err(QuantityError::Mismatch(_)))
             && matches!(difference, Err(QuantityError::Mismatch(_)))
+            && matches!(maximum, Err(QuantityError::Mismatch(_)))
+            && matches!(reverse, Err(QuantityError::Mismatch(_)))
     };
     assert!(
         right
-            && binary(a, Sign::Times, b).map(|w| w.value)
+            && binary(a, FormulaOp::Times, b).map(|w| w.value)
                 == Ok(Quantity::new(12.0, x.times(y).unwrap()))
-            && binary(a, Sign::Over, b).map(|w| w.value)
+            && binary(a, FormulaOp::Over, b).map(|w| w.value)
                 == Ok(Quantity::new(3.0, x.over(y).unwrap())),
         "wrong formula dimension"
     );
@@ -51,15 +52,17 @@ fn divisors() {
     let zero = plain(if kani::any() { 0.0 } else { -0.0 });
     let one = plain(1.0);
     let rest = binary(
-        binary(plain(0.3), Sign::Minus, plain(0.1)).unwrap(),
-        Sign::Minus,
+        binary(plain(0.3), FormulaOp::Minus, plain(0.1)).unwrap(),
+        FormulaOp::Minus,
         plain(0.2),
     )
     .unwrap();
-    let huge = binary(one, Sign::Over, rest).unwrap();
+    let huge = binary(one, FormulaOp::Over, rest).unwrap();
     assert!(
-        matches!(binary(one, Sign::Over, zero), Err(QuantityError::NotFinite))
-            && huge.value.value < 0.0
+        matches!(
+            binary(one, FormulaOp::Over, zero),
+            Err(QuantityError::NotFinite)
+        ) && huge.value.value < 0.0
             && !is_allowed(huge.value.value, Limit::AtLeast, 1.0, slack_of(huge, one)),
         "bad divisor excused"
     );
@@ -71,8 +74,8 @@ fn cancellation() {
     let mass = |v| literal(v, Dimension::MASS);
     let a = mass(0.3);
     let rest = binary(
-        binary(a, Sign::Minus, mass(0.1)).unwrap(),
-        Sign::Minus,
+        binary(a, FormulaOp::Minus, mass(0.1)).unwrap(),
+        FormulaOp::Minus,
         mass(0.2),
     )
     .unwrap();
@@ -110,4 +113,16 @@ fn relative_slack() {
         bound
     };
     assert!(slack_of(a, b) == expected, "wrong relative bound");
+    let (left, right): (f64, f64) = kani::any();
+    kani::assume(left.is_finite() && right.is_finite());
+    let exact = |limit| is_allowed(left, limit, right, expected);
+    assert!(
+        exact(Limit::Greater) == (left > right)
+            && exact(Limit::Less) == (left < right)
+            && exact(Limit::Equal) == (left == right)
+            && exact(Limit::NotEqual) == (left != right)
+            && exact(Limit::GreaterOrEqual) == (left >= right)
+            && exact(Limit::LessOrEqual) == (left <= right),
+        "exact comparison used slack"
+    );
 }

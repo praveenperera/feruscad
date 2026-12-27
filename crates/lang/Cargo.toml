@@ -12,6 +12,8 @@ publish = true
 
 [dependencies]
 feruscad = { workspace = true }
+feruscad-files = { workspace = true }
+feruscad-kernel = { workspace = true }
 feruscad-trig = { workspace = true }
 feruscad-units = { workspace = true }
 memory-stats = { workspace = true }
@@ -24,6 +26,10 @@ tempfile = "3"
 [[test]]
 name = "language"
 path = "tests/language/main.rs"
+
+[[test]]
+name = "parametric"
+path = "tests/parametric/capture.rs"
 
 [lints]
 workspace = true

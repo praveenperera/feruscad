@@ -24,8 +24,10 @@ pub enum Support {
 /// How far a pocket goes into the material
 #[derive(Clone, Debug, PartialEq)]
 pub enum Depth {
-    /// This far
+    /// This far against the support normal
     Blind(Formula),
+    /// This far along the support normal, preserving the tool's sketch axes
+    AlongNormal(Formula),
     /// Out of the other side, however thick the part gets
     Through,
 }
@@ -87,7 +89,7 @@ pub enum Work {
         /// How far
         height: Formula,
     },
-    /// Takes away a sketch pushed into its support
+    /// Takes away the solid swept by a sketch
     Pocket {
         /// Where it lies
         on: Support,
@@ -174,7 +176,7 @@ impl PlannedFeature {
             Work::Pocket { sketch, depth, .. } => with_sketch(
                 sketch,
                 match depth {
-                    Depth::Blind(own) => Some(own),
+                    Depth::Blind(own) | Depth::AlongNormal(own) => Some(own),
                     Depth::Through => None,
                 },
             ),
@@ -194,7 +196,7 @@ impl PlannedFeature {
         match &self.work {
             Work::Pad { height, .. } => vec![Sized::length("height", height)],
             Work::Pocket {
-                depth: Depth::Blind(depth),
+                depth: Depth::Blind(depth) | Depth::AlongNormal(depth),
                 ..
             } => vec![Sized::length("depth", depth)],
             Work::Pocket {
@@ -263,16 +265,35 @@ impl PlannedPart {
         }
     }
 
-    /// Every step with the parameters in its own sizes
+    /// Sketch equations, with the name and provenance of the step that supplied them.
+    /// A rule read off an inferred step is never an authored dimension.
+    pub fn constraints(&self) -> impl Iterator<Item = (&Key, Origin, &super::PlannedRule)> {
+        let first = (&self.first.name, self.first.origin(), self.first.sketch());
+        let later = self
+            .then
+            .iter()
+            .map(|step| (&step.name, step.origin.into(), step.sketch()));
+        std::iter::once(first)
+            .chain(later)
+            .flat_map(|(name, origin, sketch)| {
+                sketch
+                    .into_iter()
+                    .flat_map(PlannedSketch::rules)
+                    .map(move |rule| (name, origin, rule))
+            })
+    }
+
+    /// Every step with the parameters in its stock and its own sizes
     pub(super) fn driven(&self) -> Vec<(&Key, BTreeSet<Key>, Vec<&FaceName>)> {
         let first = &self.first;
-        let own = driving(first.sizes(), first.sketch());
-        let mut all = vec![(&first.name, own, Vec::new())];
-        all.extend(
-            self.then
-                .iter()
-                .map(|own| (&own.name, driving(own.sizes(), own.sketch()), own.faces())),
-        );
+        // Each operation consumes the preceding solid, even a pocket on a
+        // datum plane that never names a face of the stock.
+        let mut inputs = driving(first.sizes(), first.sketch());
+        let mut all = vec![(&first.name, inputs.clone(), Vec::new())];
+        for step in &self.then {
+            inputs.extend(driving(step.sizes(), step.sketch()));
+            all.push((&step.name, inputs.clone(), step.faces()));
+        }
         all
     }
 

@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use super::feature::{Depth, EdgeName, FirstWork, Support, Work};
 use super::formula::{Parameters, Worked};
-use super::intent::{Check, Checker, Limit, Status};
+use super::intent::{Check, Checker, Limit, Measurement, Status};
 use super::sketch::SolvedPlan;
 use super::{
     Formula, FormulaError, Key, NoDrawing, Occurrence, ParametricModel, PlannedMate,
@@ -249,6 +249,26 @@ impl Step<'_> {
         Ok((made, history))
     }
 
+    fn offset(
+        &self,
+        plane: Plane,
+        sketch: &PlannedSketch,
+        parameters: &Parameters,
+    ) -> Result<Plane, RebuildError> {
+        let Some(offset) = sketch.offset() else {
+            return Ok(plane);
+        };
+        let distance = parameters
+            .as_kind(offset, Dimension::LENGTH)
+            .map_err(|why| RebuildError::Formula {
+                of: self.to_string(),
+                why,
+            })?;
+        plane
+            .at(plane.origin() + plane.normal().vector() * distance)
+            .map_err(self.shape())
+    }
+
     fn plane_on(&self, solid: &Solid, on: &Support) -> Result<Plane, RebuildError> {
         match on {
             Support::Plane(name) => Plane::named(*name, 0.0).map_err(self.shape()),
@@ -320,7 +340,7 @@ impl Growing {
         let before = Arc::clone(&self.solid);
         match work {
             Work::Pad { on, sketch, height } => {
-                let plane = step.plane_on(&before, on)?;
+                let plane = step.offset(step.plane_on(&before, on)?, sketch, parameters)?;
                 let height = step.size(parameters, "height", height)?;
                 let solved = step.solved(parameters, sketch)?;
                 self.sketched(step.name, plane, &solved);
@@ -330,20 +350,21 @@ impl Growing {
                 self.solid = made;
             }
             Work::Pocket { on, sketch, depth } => {
-                let plane = step.plane_on(&before, on)?;
+                let plane = step.offset(step.plane_on(&before, on)?, sketch, parameters)?;
                 let room = before.bounds();
                 let is_through = *depth == Depth::Through;
-                let depth = match depth {
-                    Depth::Blind(depth) => step.size(parameters, "depth", depth)?,
+                let height = match depth {
+                    Depth::Blind(depth) => -step.size(parameters, "depth", depth)?,
+                    Depth::AlongNormal(depth) => step.size(parameters, "depth", depth)?,
                     Depth::Through => {
                         let up = plane.normal().vector();
                         let below = |p: V3| (plane.origin() - p).dot(up);
-                        corners_of(room).map(below).into_iter().fold(0.0, f64::max) + BEYOND
+                        -(corners_of(room).map(below).into_iter().fold(0.0, f64::max) + BEYOND)
                     }
                 };
                 let solved = step.solved(parameters, sketch)?;
                 self.sketched(step.name, plane, &solved);
-                let (tool, history) = step.prism(solved.drawing, plane, -depth)?;
+                let (tool, history) = step.prism(solved.drawing, plane, height)?;
                 let made = Arc::new(before.cut(&tool).map_err(step.shape())?);
                 self.history = if is_through {
                     History::cut_through(&self.history, vec![history], room, &made)
@@ -434,6 +455,7 @@ fn first_pad(
     parameters: &Parameters,
 ) -> Result<Growing, RebuildError> {
     let plane = Plane::named(on, 0.0).map_err(step.shape())?;
+    let plane = step.offset(plane, sketch, parameters)?;
     let height = step.size(parameters, "height", height)?;
     let solved = step.solved(parameters, sketch)?;
     let state = SketchState {
@@ -660,6 +682,12 @@ impl Rebuilt {
         let checked = match &self.model.own.requirements[row].check {
             Check::Outside => return None,
             Check::Formula { left, limit, right } => self.compared(left, *limit, right),
+            Check::Measured {
+                part,
+                measurement,
+                limit,
+                size,
+            } => self.measured(part, *measurement, *limit, size),
             Check::Diameter {
                 part,
                 face,
@@ -684,6 +712,59 @@ impl Rebuilt {
                 reason,
             },
         })
+    }
+
+    fn measured(
+        &self,
+        part: &Key,
+        measurement: Measurement,
+        limit: Limit,
+        size: &Formula,
+    ) -> Result<(), String> {
+        let built = self.part(part).ok_or_else(|| format!("no part {part}"))?;
+        let value = measurement.of(&built.solid);
+        let bound = self
+            .model
+            .parameters()
+            .worked(size)
+            .map_err(|e| e.to_string())?;
+        let allowed = bound.value;
+        let label = measurement.label();
+        // a scalar guard can compare a size to zero, but SDK fit and volume limits must be positive
+        let needs_positive =
+            measurement == Measurement::Volume || matches!(limit, Limit::AtMost | Limit::AtLeast);
+        if needs_positive && allowed.value <= 0. {
+            return Err(format!(
+                "{label} limit for {part} must be positive, got {allowed}"
+            ));
+        }
+        let fits = match measurement {
+            // compare the excess in mm just as the SDK judges the three sides of a fit
+            Measurement::SizeX | Measurement::SizeY | Measurement::SizeZ if needs_positive => {
+                is_allowed(value.value - allowed.value, limit, 0., 1e-9)
+            }
+            Measurement::SizeX | Measurement::SizeY | Measurement::SizeZ => {
+                is_allowed(value.value, limit, allowed.value, 0.)
+            }
+            Measurement::Volume => {
+                let slack = slack_of(
+                    Worked {
+                        value,
+                        largest: value.value.abs(),
+                    },
+                    bound,
+                );
+                is_allowed(value.value, limit, allowed.value, slack)
+            }
+        };
+        if fits {
+            Ok(())
+        } else {
+            let sign = limit.as_str();
+            Err(format!(
+                "{label} of {part} is {value}, expected {sign} {allowed}"
+            ))
+        }
     }
 
     fn compared(&self, left: &Formula, limit: Limit, right: &Formula) -> Result<(), String> {
@@ -759,5 +840,46 @@ fn is_allowed(own: f64, limit: Limit, most: f64, slack: f64) -> bool {
     match limit {
         Limit::AtLeast => own >= most - slack,
         Limit::AtMost => own <= most + slack,
+        Limit::Greater => own > most,
+        Limit::Less => own < most,
+        Limit::Equal => own == most,
+        Limit::NotEqual => own != most,
+        Limit::GreaterOrEqual => own >= most,
+        Limit::LessOrEqual => own <= most,
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::{Formula, Key, Limit, Parameters, is_allowed};
+
+    #[test]
+    fn scalar_guards_do_not_borrow_manufacturing_slack() {
+        assert!(is_allowed(1., Limit::AtLeast, 1.00001, 0.001));
+        assert!(!is_allowed(1., Limit::GreaterOrEqual, 1.00001, 0.001));
+        assert!(!is_allowed(1., Limit::Greater, 1., 0.001));
+        assert!(!is_allowed(1., Limit::Less, 1., 0.001));
+        assert!(is_allowed(1., Limit::Equal, 1., 0.001));
+        assert!(!is_allowed(1., Limit::NotEqual, 1., 0.001));
+    }
+
+    #[test]
+    fn separating_axis_keeps_units_and_dependencies() {
+        let x: Key = "x".parse().unwrap();
+        let y: Key = "y".parse().unwrap();
+        let params = Parameters::new(vec![(x.clone(), Formula::mm(2.))]).unwrap();
+        let gap = Formula::of(&x).maximum(Formula::mm(4.));
+        assert_eq!(params.value_of(&gap).unwrap().value, 4.);
+        assert_eq!(
+            params
+                .with(&x, Formula::mm(5.))
+                .unwrap()
+                .value_of(&gap)
+                .unwrap()
+                .value,
+            5.
+        );
+        assert!(gap.renamed(&x, &y).parameters().contains(&y));
+        assert!(params.value_of(&gap.maximum(Formula::degrees(1.))).is_err());
     }
 }

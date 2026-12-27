@@ -28,8 +28,8 @@ enum FormulaError {
     Unknown { name: Key },
 }
 
-struct Term;
-impl Term {
+struct FormulaExpr;
+impl FormulaExpr {
     fn worked(&self, _: &BTreeMap<Key, Worked>) -> Result<Worked, FormulaError> {
         Ok(())
     }
@@ -43,6 +43,9 @@ impl From<[Key; 1]> for BTreeSet {
     }
 }
 impl BTreeSet {
+    fn extend(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
     fn insert(&mut self, k: Key) {
         self.0 |= 1 << k;
     }
@@ -65,7 +68,7 @@ impl IntoIterator for BTreeSet {
     }
 }
 
-struct Formula(Term, usize);
+struct Formula(FormulaExpr, usize);
 impl Formula {
     fn parameters(&self) -> BTreeSet {
         BTreeSet(self.1)
@@ -85,8 +88,8 @@ impl Parameters {
 #[kani::unwind(4)]
 fn cycles() {
     let back = kani::any();
-    let a = Formula(Term, 2);
-    let b = Formula(Term, if back { 1 } else { 0 });
+    let a = Formula(FormulaExpr, 2);
+    let b = Formula(FormulaExpr, if back { 1 } else { 0 });
     let known = BTreeMap([Some(&a), Some(&b), None], PhantomData);
     let mut values = BTreeMap([None; 3], PhantomData);
     let result = solve(&0, &known, &mut values, &mut Vec::new());
@@ -104,9 +107,12 @@ fn closure() {
     let (ab, ac, bc): (bool, bool, bool) = kani::any();
     let p = Parameters {
         formulas: [
-            (2, Formula(Term, usize::from(ac) | usize::from(bc) << 1)),
-            (1, Formula(Term, usize::from(ab))),
-            (0, Formula(Term, 0)),
+            (
+                2,
+                Formula(FormulaExpr, usize::from(ac) | usize::from(bc) << 1),
+            ),
+            (1, Formula(FormulaExpr, usize::from(ab))),
+            (0, Formula(FormulaExpr, 0)),
         ],
     };
     let wanted = 1 | usize::from(ab) << 1 | usize::from(ac || (ab && bc)) << 2;
@@ -114,7 +120,7 @@ fn closure() {
 }
 
 mod assembly {
-    use super::{BTreeSet, Formula, Key, ModelError, Parameters, Term, formula_error};
+    use super::{BTreeSet, Formula, FormulaExpr, Key, ModelError, Parameters, formula_error};
 
     include!(concat!(env!("OUT_DIR"), "/assembly.rs"));
 
@@ -151,19 +157,32 @@ mod assembly {
             self.0
         }
     }
-    struct Part {
-        name: Key,
-        first: Key,
-        later: Key,
-        face: FaceName,
-        driving: BTreeSet,
-    }
-    impl Part {
-        fn driven(&self) -> [(&Key, BTreeSet, Option<&FaceName>); 2] {
-            [
-                (&self.first, self.driving, None),
-                (&self.later, BTreeSet(0), Some(&self.face)),
-            ]
+    use steps::{Part, Step};
+    mod steps {
+        use super::{BTreeSet, FaceName, Key};
+        include!(concat!(env!("OUT_DIR"), "/steps.rs"));
+
+        pub(super) struct Part {
+            pub(super) name: Key,
+            pub(super) first: Step,
+            pub(super) then: [Step; 1],
+        }
+        pub(super) struct Step {
+            pub(super) name: Key,
+            pub(super) inputs: BTreeSet,
+            pub(super) face: Option<FaceName>,
+        }
+        impl Step {
+            fn sizes(&self) -> BTreeSet {
+                self.inputs
+            }
+            fn sketch(&self) {}
+            fn faces(&self) -> Vec<&FaceName> {
+                self.face.iter().collect()
+            }
+        }
+        fn driving(inputs: BTreeSet, _: ()) -> BTreeSet {
+            inputs
         }
     }
     struct Occurrence {
@@ -188,17 +207,35 @@ mod assembly {
             [Size { formula: &self.gap }]
         }
     }
-    struct Check {
-        part: Key,
-        face: FaceName,
-        limit: Formula,
+    enum Check {
+        Measured {
+            part: Key,
+            limit: Formula,
+        },
+        Diameter {
+            part: Key,
+            face: FaceName,
+            limit: Formula,
+        },
+        Distance {
+            part: Key,
+            between: [FaceName; 2],
+            limit: Formula,
+        },
+        Formula {
+            limit: Formula,
+        },
+        Outside,
     }
     impl Check {
-        fn faces(&self) -> Option<(&Key, [&FaceName; 1])> {
-            Some((&self.part, [&self.face]))
-        }
         fn formulas(&self) -> Vec<&Formula> {
-            Vec(&self.limit)
+            match self {
+                Self::Measured { limit, .. }
+                | Self::Diameter { limit, .. }
+                | Self::Distance { limit, .. }
+                | Self::Formula { limit } => Vec(limit),
+                Self::Outside => unreachable!(),
+            }
         }
     }
     struct Requirement {
@@ -246,21 +283,27 @@ mod assembly {
     #[kani::proof]
     #[kani::unwind(4)]
     fn downstream() {
-        let (size, gap, limit): (bool, bool, bool) = kani::any();
+        let (size, tool, gap, limit): (bool, bool, bool, bool) = kani::any();
         let direct = |b: bool| usize::from(b) << 2;
         let parameters = Parameters {
             formulas: [
-                (2, Formula(Term, 2)),
-                (1, Formula(Term, 1)),
-                (0, Formula(Term, 0)),
+                (2, Formula(FormulaExpr, 2)),
+                (1, Formula(FormulaExpr, 1)),
+                (0, Formula(FormulaExpr, 0)),
             ],
         };
         let part = Part {
             name: 3,
-            first: 4,
-            later: 5,
-            face: FaceName(4),
-            driving: BTreeSet(direct(size)),
+            first: Step {
+                name: 4,
+                inputs: BTreeSet(direct(size)),
+                face: None,
+            },
+            then: [Step {
+                name: 5,
+                inputs: BTreeSet(direct(tool)),
+                face: kani::any::<bool>().then_some(FaceName(4)),
+            }],
         };
         let side = |of| Side {
             of,
@@ -270,12 +313,21 @@ mod assembly {
             name: 8,
             moves: side(6),
             stays: side(7),
-            gap: Formula(Term, direct(gap)),
+            gap: Formula(FormulaExpr, direct(gap)),
         };
-        let check = Check {
-            part: 3,
-            face: FaceName(5),
-            limit: Formula(Term, direct(limit)),
+        let whole: bool = kani::any();
+        let bound = Formula(FormulaExpr, direct(limit));
+        let check = if whole {
+            Check::Measured {
+                part: 3,
+                limit: bound,
+            }
+        } else {
+            Check::Diameter {
+                part: 3,
+                face: FaceName(4),
+                limit: bound,
+            }
         };
         let model = ParametricModel {
             own: Parts {
@@ -292,11 +344,17 @@ mod assembly {
         let found = model.affected_by(&0).unwrap();
         let steps = if size {
             [Some((3, 4)), Some((3, 5))]
+        } else if tool {
+            [Some((3, 5)), None]
         } else {
             [None; 2]
         };
-        let mates = if size || gap { 1 << 8 } else { 0 };
-        let checks = if size || limit { 1 << 9 } else { 0 };
+        let mates = if size || tool || gap { 1 << 8 } else { 0 };
+        let checks = if size || (whole && tool) || limit {
+            1 << 9
+        } else {
+            0
+        };
         assert!(
             found.parameters.0 == 7
                 && found.features.0 == steps

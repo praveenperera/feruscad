@@ -17,6 +17,7 @@ impl<'a> Known<'a> {
 #[derive(Clone, PartialEq)]
 enum Check {
     Formula,
+    Measured,
     Diameter,
     Distance,
     Outside,
@@ -87,6 +88,7 @@ fn external() {
         0 => Check::Formula,
         1 => Check::Diameter,
         2 => Check::Distance,
+        3 => Check::Measured,
         _ => Check::Outside,
     };
     let outside = check == Check::Outside;

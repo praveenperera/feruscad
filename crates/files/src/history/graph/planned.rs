@@ -125,6 +125,16 @@ fn sizes(all: Vec<Sized<'_>>, known: &Parameters) -> Vec<GraphSize> {
 fn check_text(check: &Check) -> String {
     match check {
         Check::Formula { left, limit, right } => format!("{left} {} {right}", limit.as_str()),
+        Check::Measured {
+            part,
+            measurement,
+            limit,
+            size,
+        } => {
+            let label = measurement.label();
+            let sign = limit.as_str();
+            format!("{label} of {part} {sign} {size}")
+        }
         Check::Diameter {
             part,
             face,
@@ -226,13 +236,17 @@ fn part(
             }
         }
         let state = state(own.name.as_str());
-        let is_through = matches!(
-            own.work,
+        let note = match own.work {
             Work::Pocket {
                 depth: Depth::Through,
                 ..
-            }
-        );
+            } => Some("goes through all of the part".into()),
+            Work::Pocket {
+                depth: Depth::AlongNormal(_),
+                ..
+            } => Some("cuts along the support normal".into()),
+            _ => None,
+        };
         features.push(GraphFeature {
             id: feature_id(&own.name),
             name: own.name.to_string(),
@@ -251,7 +265,7 @@ fn part(
                 id: sketch_id(&own.name),
                 ..sketch(plan, state, known, own.origin.into())
             }),
-            note: is_through.then(|| "goes through all of the part".into()),
+            note,
         });
     }
     let (faces, edges) = described(&built.solid, |topology, face| {
@@ -286,7 +300,7 @@ fn sketch(
     let mut elements = Vec::new();
     for own in [plan.outline()].into_iter().chain(plan.holes()) {
         match own {
-            PlannedLoop::Polygon(points) => {
+            PlannedLoop::Polygon(points) | PlannedLoop::UnorientedPolygon(points) => {
                 let next = points.iter().cycle().skip(1);
                 elements.extend(points.iter().zip(next).map(|(a, b)| GraphElement::Line {
                     name: format!("{a}-{b}"),
@@ -317,7 +331,7 @@ fn sketch(
                 of: vec![format!("around {center}")],
                 sizes: sizes(own.sizes(), known),
             }),
-            PlannedLoop::Polygon(_) => None,
+            PlannedLoop::Polygon(_) | PlannedLoop::UnorientedPolygon(_) => None,
         });
     GraphSketch {
         id: None,

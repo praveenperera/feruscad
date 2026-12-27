@@ -2,7 +2,7 @@
 namespace History
 
 inductive Check where
-  | outside | formula | diameter | distance
+  | outside | formula | measured | diameter | distance
 
 inductive Status where
   | unchecked | measured | claimed | failed | invalidated
@@ -178,23 +178,23 @@ theorem losses_kept (live : Nat → Bool) (made notes : List Transfer) (t : Tran
 abbrev Dimension := Fin 5 → Int
 
 inductive Op where
-  | plus | minus | times | over
+  | plus | minus | maximum | times | over
 
 open Classical in
 noncomputable def compose (op : Op) (x y : Dimension) (zero : Bool) : Option Dimension :=
   match op with
-    | .plus | .minus => if x = y then some x else none
+    | .plus | .minus | .maximum => if x = y then some x else none
     | .times => some (fun i => x i + y i)
     | .over => if zero then none else some (fun i => x i - y i)
 
 theorem sound (op : Op) (x y z : Dimension) (zero : Bool) (ok : compose op x y zero = some z) :
     match op with
-    | .plus | .minus => x = y ∧ z = x
+    | .plus | .minus | .maximum => x = y ∧ z = x
     | .times => ∀ i, z i = x i + y i
     | .over => zero = false ∧ ∀ i, z i = x i - y i := by
   unfold compose at ok
   cases op with
-  | plus | minus =>
+  | plus | minus | maximum =>
     by_cases h : x = y
     · simp [h] at ok
       exact ⟨h, ok.symm.trans h.symm⟩

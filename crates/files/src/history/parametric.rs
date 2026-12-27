@@ -31,8 +31,8 @@ pub use feature::{
     Depth, EdgeName, FirstFeature, FirstWork, PlannedFeature, PlannedPart, StepOrigin, Support,
     Work,
 };
-pub use formula::{Formula, FormulaError, Parameters};
-pub use intent::{Check, Checker, Limit, PlannedRequirement, Purpose, Status};
+pub use formula::{Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
+pub use intent::{Check, Checker, Limit, Measurement, PlannedRequirement, Purpose, Status};
 pub use key::{Key, KeyError};
 pub use output::{OutputError, OutputFormat, PlannedOutput, WrittenOutput};
 pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltPart, SketchState};
@@ -200,7 +200,7 @@ impl ModelParts {
             self.check_sizes(&mate.name.to_string(), mate.sizes())?;
         }
         for own in &self.requirements {
-            if let Some((part, faces)) = own.check.faces() {
+            if let Some((part, faces)) = own.check.geometry() {
                 let part = self.part(part, &own.name)?;
                 for face in faces {
                     has_face(part, face, &own.name)?;
@@ -674,9 +674,14 @@ impl ParametricModel {
         });
         let mates = mates.map(|own| own.name.clone()).collect();
         let requirements = own.requirements.iter().filter(|own| {
-            let faces = own.check.faces();
             is_driven(own.check.formulas())
-                || faces.is_some_and(|(part, all)| all.iter().any(|face| is_moved(part, face)))
+                || own.check.geometry().is_some_and(|(part, faces)| {
+                    if faces.is_empty() {
+                        found.features.iter().any(|(owner, _)| owner == part)
+                    } else {
+                        faces.iter().any(|face| is_moved(part, face))
+                    }
+                })
         });
         let requirements = requirements.map(|own| own.name.clone()).collect();
         Ok(Affected {
