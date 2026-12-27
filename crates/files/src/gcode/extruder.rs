@@ -1,5 +1,7 @@
 //! What E means under the rules of each firmware
 
+use super::nozzle::comment;
+
 /// The three answers of firmwares to G90 and G91 next to M82 and M83
 #[derive(Clone, Copy)]
 enum Mode {
@@ -29,9 +31,12 @@ impl Mode {
 
 /// The firmware that the slicer wrote the file for
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Flavor {
+pub enum Flavor {
+    /// The last of G90, G91, M82 and M83 decides whether E is relative
     Marlin2,
+    /// E is relative after G91 or M83, and M82 does not undo G91
     Klipper,
+    /// Only M82 and M83 count
     RepRapFirmware,
     /// None told, or a name such as `marlin` that slicers give to printers with different rules
     #[default]
@@ -40,7 +45,7 @@ pub(super) enum Flavor {
 
 impl Flavor {
     /// Reads the value of `gcode_flavor`
-    pub(super) fn read(name: &str) -> Self {
+    pub fn read(name: &str) -> Self {
         match name.trim().to_ascii_lowercase().as_str() {
             "marlin2" => Self::Marlin2,
             "klipper" => Self::Klipper,
@@ -59,28 +64,60 @@ impl Flavor {
     }
 }
 
-/// Whether a move pushes plastic out
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Extrusion {
-    Deposits,
+/// The `; gcode_flavor =` settings in the lines of a file
+///
+/// Slicers can write them behind the last move, so the whole file goes through this before a [`Nozzle`](super::Nozzle)
+/// follows it
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StatedFlavor(Option<Flavor>);
+
+impl StatedFlavor {
+    /// Reads one line, which can be of any kind
+    pub fn line(&mut self, line: &str) {
+        let Some((key, name)) = comment(line).and_then(|text| text.split_once('=')) else {
+            return;
+        };
+        if key.trim().eq_ignore_ascii_case("gcode_flavor") {
+            let flavor = Flavor::read(name);
+            // two different names tell nothing
+            self.0 = Some(match self.0 {
+                Some(own) if own != flavor => Flavor::Ambiguous,
+                _ => flavor,
+            });
+        }
+    }
+
+    /// The flavor that all settings so far agree on
+    pub fn flavor(self) -> Flavor {
+        self.0.unwrap_or_default()
+    }
+}
+
+/// Whether a move pushes plastic out, from the weakest evidence to the strongest
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Extrusion {
+    /// No firmware that the printer could have pushes plastic out
     Nothing,
     /// The possible firmwares do not agree
     Uncertain,
+    /// Every firmware that the printer could have pushes plastic out
+    Deposits,
 }
 
 /// The E register under one rule
 struct Reading {
     mode: Mode,
-    e: f64,
+    /// Nothing after a line that could not be read
+    e: Option<f64>,
 }
 
 impl Reading {
     fn advance(&mut self, e: f64) -> bool {
         if self.mode.is_relative() {
-            self.e += e;
+            self.e = self.e.map(|own| own + e);
             e > 0.0
         } else {
-            e > std::mem::replace(&mut self.e, e)
+            self.e.replace(e).is_some_and(|own| e > own)
         }
     }
 }
@@ -91,7 +128,7 @@ pub(super) struct Extruder(Vec<Reading>);
 impl Extruder {
     pub(super) fn new(flavor: Flavor) -> Self {
         let modes = flavor.modes().iter();
-        Self(modes.map(|&mode| Reading { mode, e: 0.0 }).collect())
+        Self(modes.map(|&mode| Reading { mode, e: Some(0.0) }).collect())
     }
 
     /// G90 or G91
@@ -118,7 +155,14 @@ impl Extruder {
     /// G92
     pub(super) fn reset(&mut self, e: f64) {
         for reading in &mut self.0 {
-            reading.e = e;
+            reading.e = Some(e);
+        }
+    }
+
+    /// The register can have any value until something sets it
+    pub(super) fn forget(&mut self) {
+        for reading in &mut self.0 {
+            reading.e = None;
         }
     }
 

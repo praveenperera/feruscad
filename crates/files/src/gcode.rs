@@ -4,6 +4,7 @@ mod check;
 mod extruder;
 mod geometry;
 mod heights;
+mod nozzle;
 mod parse;
 mod stack;
 mod support;
@@ -12,6 +13,8 @@ pub use check::{
     BoreSpec, CheckReport, ClearanceSpec, FindingKind, InvalidSpec, Probe, SupportAccessCheck,
     ToolpathExpectations, ToolpathFinding, Uncheckable, WallZoneSpec, ZRange, check,
 };
+pub use extruder::{Extrusion, Flavor, StatedFlavor};
+pub use nozzle::Nozzle;
 pub use parse::{ParseError, ToolpathOptions, parse};
 
 /// Slicer classification at the start of a bead

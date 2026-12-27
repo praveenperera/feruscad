@@ -339,7 +339,11 @@ A temporary directory holds the project, profiles, process streams, outputs and
 the slicer's own temporary folder.
 Arrangement is off. Each plate needs G-code, loose or embedded in a sliced 3MF.
 The reader matches each object number and name to the packed plate and requires
-an extrusion move for every part. Each plate must have positive mass.
+an extrusion move for every part. `gcode::Nozzle` of `feruscad-files`, which the
+toolpath check uses too, decides what extrudes. OrcaSlicer writes `gcode_flavor`
+behind the last move, so the reader goes through each file twice. Without a known
+flavor, a move counts only when every firmware rule makes it extrude. Each plate
+must have positive mass.
 The CLI gives slicing and optimization a shared stop flag for interrupts, including
 terminal hangups on Unix. Signals that the parent ignored stay ignored on Unix.
 The Unix runner observes exit without reaping the

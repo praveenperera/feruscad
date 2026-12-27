@@ -151,6 +151,10 @@ the file, `parse` fails with that line. To get an answer, set the flavor in the
 slicer, or write M82 or M83 behind each G90 that ends relative moves. Such moves in
 start and end G-code do not matter.
 
+`feruscad slice` and `feruscad optimize` use the same rules to see whether each part
+is printed. A part whose moves are all uncertain does not count as printed.
+`StatedFlavor` and `Nozzle` give these rules to other programs, one line at a time.
+
 Nothing here simulates flow, strength, sagging or warping.
 
 ## Limits on size

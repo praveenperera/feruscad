@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use feruscad::slicer::{Error, OrcaSlicer, StructuredWarnings};
+use feruscad::slicer::{Error, Estimate, OrcaSlicer, StructuredWarnings};
 use feruscad::{Budget, Design, Exceptions, FaultCode, Part, Printer, Solid, Verified, mm};
 use tempfile::TempDir;
 
@@ -501,8 +501,8 @@ fn zero_mass_is_not_an_estimate() {
     }
 }
 
-#[test]
-fn a_successful_slice_must_include_both_parts_on_the_plate() {
+/// Slices a block and a lid, with more G-code behind the block
+fn slice_with_lid(extra: &str) -> Result<Estimate, Error> {
     let solid = Solid::block(mm(12.0), mm(8.0), mm(10.0), (mm(0.0), mm(0.0), mm(5.0))).unwrap();
     let first = Part::new("block", &solid).unwrap();
     let second = Part::new("lid", &solid)
@@ -513,25 +513,145 @@ fn a_successful_slice_must_include_both_parts_on_the_plate() {
         .unwrap()
         .verify(&Exceptions::none())
         .unwrap();
-    let slice = |extra: &str| {
-        let folder = setup(&format!("{ONE_PART}echo '{extra}' >> out/plate_1.gcode"));
-        load(folder.path())
-            .unwrap()
-            .slice(&design, Duration::from_secs(5))
-    };
-    let lid = "; printing object lid id:1 copy 0";
+    let folder = setup(&format!("{ONE_PART}echo '{extra}' >> out/plate_1.gcode"));
+    load(folder.path())
+        .unwrap()
+        .slice(&design, Duration::from_secs(5))
+}
+
+fn assert_lid_is_missing(extra: &str) {
+    match slice_with_lid(extra) {
+        Err(Error::Output(why)) if why.contains("extrusion for part lid") => {}
+        other => panic!("{extra}: {other:?}"),
+    }
+}
+
+fn assert_lid_is_printed(extra: &str) {
+    match slice_with_lid(extra) {
+        Ok(both) => {
+            assert_eq!(both.mass_grams, 1.23, "{extra}");
+            assert_eq!(both.structured_warnings, StructuredWarnings::Checked);
+            assert!(both.warnings.is_empty(), "{extra}: {:?}", both.warnings);
+        }
+        Err(error) => panic!("{extra}: {error}"),
+    }
+}
+
+const LID: &str = "; printing object lid id:1 copy 0";
+
+#[test]
+fn a_successful_slice_must_include_both_parts_on_the_plate() {
     for extra in [
         String::new(),
-        format!("{lid}\nG1 X2 E1\nG1 E2"),
-        format!("{lid}\n;TYPE:Support\nG1 X2 E2"),
-        format!("; CONFIG_BLOCK_START\n{lid}\nG1 X2 E2\n; CONFIG_BLOCK_END"),
+        format!("{LID}\nG1 X2 E1\nG1 E2"),
+        format!("{LID}\n;TYPE:Support\nG1 X2 E2"),
+        format!("; CONFIG_BLOCK_START\n{LID}\nG1 X2 E2\n; CONFIG_BLOCK_END"),
     ] {
-        let error = slice(&extra).unwrap_err();
-        assert!(
-            matches!(&error, Error::Output(why) if why.contains("lid")),
-            "{error}"
-        );
+        assert_lid_is_missing(&extra);
     }
-    let both = slice(&format!("{lid}\nM83\nG1 X2 E0.2")).unwrap();
-    assert_eq!(both.mass_grams, 1.23);
+    assert_lid_is_printed(&format!("{LID}\nM83\nG1 X2 E0.2"));
+}
+
+/// The setting where OrcaSlicer writes it, behind the last move
+fn config(flavor: &str) -> String {
+    format!("; CONFIG_BLOCK_START\n; gcode_flavor = {flavor}\n; CONFIG_BLOCK_END")
+}
+
+#[test]
+fn a_part_counts_only_when_its_firmware_extrudes() {
+    let back = "M83\nG91\nG90\nG92 E1";
+    let absolute = "G92 E1\nG91\nM82";
+    for (flavor, modes, e, is_printed) in [
+        // G90 makes E absolute again in Marlin 2, so 0.1 pulls the filament back
+        ("marlin2", back, "0.1", false),
+        ("marlin2", back, "1.5", true),
+        ("klipper", back, "0.1", true),
+        ("reprapfirmware", back, "0.1", true),
+        // M82 does not undo the G91 of Klipper
+        ("marlin2", absolute, "0.1", false),
+        ("klipper", absolute, "0.1", true),
+        ("reprapfirmware", absolute, "0.1", false),
+        ("reprapfirmware", absolute, "1.5", true),
+        // none of these names tells the rule
+        ("marlin", back, "0.1", false),
+        ("marlin", back, "1.5", true),
+        ("klipper\n; gcode_flavor = marlin2", back, "0.1", false),
+        ("klipper\n; gcode_flavor = klipper", back, "0.1", true),
+    ] {
+        let lid = format!("{LID}\n{modes}\nG1 X2 E{e}");
+        for extra in [
+            format!("; gcode_flavor = {flavor}\n{lid}"),
+            format!("{lid}\n{}", config(flavor)),
+        ] {
+            if is_printed {
+                assert_lid_is_printed(&extra);
+            } else {
+                assert_lid_is_missing(&extra);
+            }
+        }
+    }
+    // a file without the setting
+    assert_lid_is_missing(&format!("{LID}\n{back}\nG1 X2 E0.1"));
+    assert_lid_is_printed(&format!("{LID}\n{back}\nG1 X2 E1.5"));
+}
+
+#[test]
+fn an_uncertain_part_names_the_setting_that_decides() {
+    let lid = format!("{LID}\nM83\nG91\nG90\nG92 E1\nG1 X2 E0.1");
+    let why = |extra: &str| slice_with_lid(extra).unwrap_err().to_string();
+    assert!(why(&lid).contains("gcode_flavor"), "{}", why(&lid));
+    let certain = why(&format!("{lid}\n{}", config("marlin2")));
+    assert!(!certain.contains("gcode_flavor"), "{certain}");
+}
+
+#[test]
+fn moves_are_read_as_the_printer_reads_them() {
+    let marlin = config("marlin2");
+    for (missing, printed) in [
+        // lowercase and spaces change the mode and the register too
+        ("m83\ng91\ng90\ng92 e1\ng1 x2 e0.1", "g92 e1\ng1 x2 e1.5"),
+        ("G92 E 5\nG1 X 2 E 2", "G92 E 5\nG1 X 2 E 6"),
+        ("  G92 E5\n\tG1 X2 E2", "  G92 E5\n\tG1 X2 E6"),
+        ("N7 G92 E5*92\nG1X2E2", "N7 G92 E5*92\nG1X2E6"),
+        ("G92 (E0) E5\nG1 X2 E2", "G92 (E9) E1\nG1 X2 E2"),
+        // a number that cannot be read tells nothing about the next one
+        (
+            "G92 E5\nG1 X2 E1e999\nG1 X3 E6",
+            "G92 E5\nG1 X2 E1e999\nG1 X3 E6\nG1 X4 E7",
+        ),
+        ("G92 Enan\nG1 X2 E2", "G92 Enan\nG92 E1\nG1 X2 E2"),
+        ("G1 X2 Einf", "G1 X2 E2"),
+        // no E, no way in XY
+        ("G1 X2\nG2 X3 I0.5\nG0 X4", "G1 X2\nG2 X3 I0.5 E2"),
+        ("G1 Z2 E2\nG92 X5 E9", "G92 X5 E1\nG0 X6 E2"),
+        // a circle ends where it began, and an arc without a center goes nowhere
+        ("G3 E2", "G3 I-1 J0 E2"),
+    ] {
+        assert_lid_is_missing(&format!("{LID}\n{missing}\n{marlin}"));
+        assert_lid_is_printed(&format!("{LID}\n{printed}\n{marlin}"));
+    }
+}
+
+#[test]
+fn archived_gcode_uses_the_flavor_behind_its_moves() {
+    let folder = setup(r#"cp "$base/archive" "$out/sliced.3mf""#);
+    let dir = folder.path();
+    let slice = |flavor: &str| {
+        let mut zip = zip::ZipWriter::new(fs::File::create(dir.join("archive")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("Metadata/plate_1.gcode", options).unwrap();
+        write!(
+            zip,
+            "; printing object block id:0 copy 0\nM83\nG91\nG90\nG92 E1\nG1 X2 E0.1\n\
+             ; total filament used [g] = 8.2\n; total estimated time: 1m\n{}\n",
+            config(flavor)
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        load(dir).unwrap().slice(&block(), Duration::from_secs(5))
+    };
+    assert!(
+        matches!(slice("marlin2"), Err(Error::Output(why)) if why.contains("extrusion for part block"))
+    );
+    assert_eq!(slice("klipper").unwrap().mass_grams, 8.2);
 }

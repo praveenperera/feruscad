@@ -8,6 +8,7 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use super::{Cost, Error, Estimate, Inputs, PackedPlate, StructuredWarnings, Warning};
+use feruscad_files::gcode::{Flavor, StatedFlavor};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
@@ -254,17 +255,28 @@ fn amounts(value: &str) -> Result<f64, Error> {
         .try_fold(0.0, |sum, v| checked(sum + number(v)?))
 }
 
+/// OrcaSlicer writes the setting behind the last move, so this reads the file once before any move counts
+fn flavor(from: impl BufRead, deadline: &super::Deadline) -> Result<Flavor, Error> {
+    let mut stated = StatedFlavor::default();
+    for line in from.lines() {
+        deadline.remaining()?;
+        stated.line(&line?);
+    }
+    Ok(stated.flavor())
+}
+
 impl Plate {
     fn read(
         &mut self,
         from: impl BufRead,
         name: &str,
+        flavor: Flavor,
         packed: &PackedPlate,
         meta: &mut Metadata,
         deadline: &super::Deadline,
     ) -> Result<(), Error> {
         let mut in_config = false;
-        let mut coverage = packed.coverage();
+        let mut coverage = packed.coverage(flavor);
         for line in from.lines() {
             deadline.remaining()?;
             let line = line?;
@@ -358,7 +370,7 @@ fn gcode(
     // archive entries need not be in plate order
     let count = packed.len();
     let mut plates = BTreeMap::new();
-    let mut read = |from: &mut dyn BufRead, name: &str| -> Result<(), Error> {
+    let mut read = |from: &mut dyn BufRead, name: &str, flavor: Flavor| -> Result<(), Error> {
         let number = match Path::new(name)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -372,7 +384,7 @@ fn gcode(
             return Err(invalid(format!("unexpected G-code file {name}")));
         }
         let mut plate = Plate::default();
-        plate.read(from, name, &packed[number - 1], meta, deadline)?;
+        plate.read(from, name, flavor, &packed[number - 1], meta, deadline)?;
         plates.insert(number, plate);
         Ok(())
     };
@@ -382,9 +394,12 @@ fn gcode(
         .filter(|p| p.extension().is_some_and(|e| e == "gcode"))
     {
         loose = true;
+        let open = || fs::File::open(path).map(BufReader::new);
+        let flavor = flavor(open()?, deadline)?;
         read(
-            &mut BufReader::new(fs::File::open(path)?),
+            &mut open()?,
             &path.file_name().unwrap_or_default().to_string_lossy(),
+            flavor,
         )?;
     }
     if !loose {
@@ -397,7 +412,9 @@ fn gcode(
                 let file = zip.by_index(i).map_err(invalid)?;
                 let name = file.name().map_err(invalid)?.into_owned();
                 if name.ends_with(".gcode") {
-                    read(&mut BufReader::new(file), &name)?;
+                    let flavor = flavor(BufReader::new(file), deadline)?;
+                    let file = zip.by_index(i).map_err(invalid)?;
+                    read(&mut BufReader::new(file), &name, flavor)?;
                 }
             }
         }

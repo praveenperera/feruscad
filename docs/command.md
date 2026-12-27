@@ -181,7 +181,11 @@ Keep object labels on in the process preset (`"gcode_label_objects": "1"`).
 FerusCAD rejects a preset that disables labels before it starts OrcaSlicer.
 Each plate must report a positive mass. Its G-code must identify every packed part by name
 and object number and show extrusion for that part. An incomplete slice gives
-no estimate and cannot win an optimization.
+no estimate and cannot win an optimization. Firmwares
+[do not agree on when E is relative](toolpath-check.md#when-e-is-relative), so set
+`gcode_flavor` in the machine profile to `marlin2`, `klipper` or `reprapfirmware`
+if the printer has one of these. With another flavor, only moves that extrude under
+all three rules count.
 
 `slice` verifies one build with the size and printer options of `check`. For a file of
 variants select one with `--variant`. The command runs a local `orca-slicer` from PATH

@@ -1,5 +1,7 @@
 //! Evidence that OrcaSlicer printed each object in the packed order
 
+use feruscad_files::gcode::{Extrusion, Flavor, Nozzle};
+
 use super::Error;
 use crate::print;
 
@@ -14,11 +16,11 @@ impl From<&print::Plate> for PackedPlate {
 
 pub(super) struct Coverage<'a> {
     names: &'a [String],
-    printed: Vec<bool>,
+    /// The best evidence for each part
+    printed: Vec<Extrusion>,
     labels: Labels,
     beside_body: bool,
-    relative: [bool; 3],
-    position: [f64; 3],
+    nozzle: Nozzle,
 }
 
 enum Labels {
@@ -28,14 +30,13 @@ enum Labels {
 }
 
 impl PackedPlate {
-    pub fn coverage(&self) -> Coverage<'_> {
+    pub fn coverage(&self, flavor: Flavor) -> Coverage<'_> {
         Coverage {
             names: &self.0,
-            printed: vec![false; self.0.len()],
+            printed: vec![Extrusion::Nothing; self.0.len()],
             labels: Labels::Unseen { extruded: false },
             beside_body: false,
-            relative: [false; 3],
-            position: [0.0; 3],
+            nozzle: Nozzle::new(flavor),
         }
     }
 }
@@ -77,53 +78,16 @@ impl Coverage<'_> {
     }
 
     pub fn command(&mut self, line: &str) {
-        let mut words = line
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .split_ascii_whitespace();
-        let Some(command) = words.next() else { return };
-        match command {
-            "M82" | "M83" => {
-                self.relative[2] = command == "M83";
-                return;
-            }
-            "G90" | "G91" => {
-                self.relative[..2].fill(command == "G91");
-                return;
-            }
-            "G0" | "G1" | "G2" | "G3" | "G92" => {}
-            _ => return,
-        }
-        let mut next = self.position;
-        for word in words {
-            let axis = match word.as_bytes()[0] {
-                b'X' => 0,
-                b'Y' => 1,
-                b'E' => 2,
-                _ => continue,
-            };
-            let Ok(value) = word[1..].parse::<f64>() else {
-                return;
-            };
-            next[axis] = if self.relative[axis] && command != "G92" {
-                self.position[axis] + value
-            } else {
-                value
-            };
-            if !next[axis].is_finite() {
-                return;
-            }
-        }
         // priming in place and travel moves do not print the part
-        if command != "G92" && next[..2] != self.position[..2] && next[2] > self.position[2] {
-            match &mut self.labels {
-                Labels::Unseen { extruded } => *extruded = true,
-                Labels::Printing(id) if !self.beside_body => self.printed[*id] = true,
-                _ => {}
+        let extrusion = self.nozzle.run(line);
+        match &mut self.labels {
+            Labels::Unseen { extruded } => *extruded |= extrusion == Extrusion::Deposits,
+            Labels::Printing(id) if !self.beside_body => {
+                let best = &mut self.printed[*id];
+                *best = extrusion.max(*best);
             }
+            _ => {}
         }
-        self.position = next;
     }
 
     pub fn finish(self, file: &str) -> Result<(), Error> {
@@ -132,11 +96,16 @@ impl Coverage<'_> {
                 "{file} has extrusion but no object labels. Enable gcode_label_objects in the process preset"
             )));
         }
-        if let Some(id) = self.printed.iter().position(|printed| !printed) {
-            return Err(Error::Output(format!(
-                "{file} has no extrusion for part {}",
-                self.names[id]
-            )));
+        for (name, printed) in self.names.iter().zip(&self.printed) {
+            let why = match printed {
+                Extrusion::Deposits => continue,
+                Extrusion::Nothing => format!("{file} has no extrusion for part {name}"),
+                Extrusion::Uncertain => format!(
+                    "{file} has no certain extrusion for part {name}, since firmwares disagree on when E is relative. \
+                     Set gcode_flavor in the machine profile to marlin2, klipper or reprapfirmware"
+                ),
+            };
+            return Err(Error::Output(why));
         }
         Ok(())
     }

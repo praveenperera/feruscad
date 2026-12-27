@@ -276,6 +276,105 @@ fn incomplete_slices_cannot_win_a_mass_search() {
     }
 }
 
+/// A block and a lid whose first slice is the lightest, with a lid that only some firmwares print
+const TWO_PARTS: &str = r#"
+/// Width of the block
+input width: Length = 12mm in 10mm..=14mm
+
+fn build() -> Result<Design> {
+    let block = part("block", box(width, depth: 10mm, height: 8mm, center: (0mm, 0mm, 4mm))?)?
+    let lid = part("lid", box(width: 6mm, depth: 10mm, height: 8mm, center: (20mm, 0mm, 4mm))?)?
+    design(parts: [block, lid])
+}
+"#;
+
+fn setup_two_parts(name: &str, first_lid: &str, setting: &str) -> Folder {
+    let folder = setup(name);
+    fs::write(folder.0.join("block.fcad"), TWO_PARTS).unwrap();
+    fs::write(
+        folder.0.join("fake orca"),
+        format!(
+            r#"#!/bin/sh
+set -eu
+base=$(dirname "$0")
+if test -e "$base/sliced"
+then lid='G1 X2 E1.5' mass=20
+else lid='{first_lid}' mass=5
+fi
+touch "$base/sliced"
+echo "; printing object block id:0 copy 0
+G1 X1 Y1 E1
+; stop printing object block id:0 copy 0
+; printing object lid id:1 copy 0
+M83
+G91
+G90
+G92 E1
+$lid
+; stop printing object lid id:1 copy 0
+; filament used [g] = $mass
+; estimated printing time (normal mode) = 1m 5s
+; CONFIG_BLOCK_START
+{setting}
+; CONFIG_BLOCK_END" > "${{10}}/plate_1.gcode"
+"#
+        ),
+    )
+    .unwrap();
+    folder
+}
+
+/// What the first lid of a file gets, its flavor setting, and whether that prints the lid
+const FIRST_LIDS: [(&str, &str, bool); 6] = [
+    ("G1 X2 E0.1", "; gcode_flavor = marlin2", false),
+    ("G1 X2 E0.1", "; gcode_flavor = marlin", false),
+    ("G1 X2 E0.1", "", false),
+    ("G0 X2", "; gcode_flavor = klipper", false),
+    ("G1 X2 E1.5", "; gcode_flavor = marlin2", true),
+    ("G1 X2 E0.1", "; gcode_flavor = reprapfirmware", true),
+];
+
+#[test]
+fn slice_refuses_a_part_that_the_firmware_does_not_print() {
+    for (i, (lid, setting, is_printed)) in FIRST_LIDS.into_iter().enumerate() {
+        let folder = setup_two_parts(&format!("local-lid-{i}"), lid, setting);
+        let result = run(
+            &folder,
+            &["slice", "block.fcad"],
+            if is_printed { 0 } else { 2 },
+        );
+        if is_printed {
+            assert_eq!(result["slice"]["mass_grams"], 5.0);
+        } else {
+            assert!(result["slice"].is_null(), "{result}");
+            let message = result["problems"][0]["message"].as_str().unwrap();
+            assert_has(message, &["extrusion for part lid"]);
+        }
+    }
+}
+
+#[test]
+fn a_lighter_candidate_with_an_unprinted_part_cannot_win() {
+    for (i, (lid, setting, is_printed)) in FIRST_LIDS.into_iter().enumerate() {
+        let folder = setup_two_parts(&format!("local-lid-search-{i}"), lid, setting);
+        let search = [&OPTIMIZE[..OPTIMIZE.len() - 1], &["2"]].concat();
+        let result = run(&folder, &search, 0);
+        let attempts = result["evaluations"].as_array().unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[1]["feasible"], true);
+        assert_eq!(attempts[1]["metric"]["value"], 20.0);
+        assert_eq!(attempts[0]["feasible"], is_printed, "{lid} {setting}");
+        if is_printed {
+            assert_eq!(result["best"], 0);
+            assert_eq!(attempts[0]["metric"]["value"], 5.0);
+        } else {
+            assert_eq!(result["best"], 1);
+            assert!(attempts[0]["metric"].is_null());
+            assert_has(&attempts[0].to_string(), &["extrusion for part lid"]);
+        }
+    }
+}
+
 #[test]
 fn invalid_or_partial_inputs_and_failed_slices_never_get_proxy_scores() {
     let folder = setup("local-errors");
