@@ -46,6 +46,54 @@ These stop the export:
 | `tolerance-stack` | A gap, an axis or a step may leave its limits over [the tolerances that you gave](tolerance.md), or nothing proves that it stays |
 | `bed` | The part is larger than the bed. It has to lie along the sides of the bed, so a long bar that would fit from corner to corner is refused too. [Cut it into pieces](recipes.md#longer-than-the-bed) |
 
+## Wall width
+
+`body-width` checks each body in its print position. It measures across the wall at several heights, including
+narrow places between holes or beside grooves. The default widths scale with nozzle diameter. A positive
+`least_width` replaces both limits and stops export if a wall is too narrow. It applies before first-layer
+relief. A value of zero skips the check.
+
+The first cut is normally 0.1 mm above the bed. A lower ledge can move the cut down.
+The check looks for narrow places from that cut up, including necks below 0.1 mm.
+
+A thin foot on the bed or on solid material counts. A gap below a tip keeps it clear of the bed,
+even within the first layer. A blunt raised stroke must reach the width limit before it joins its plate.
+Thin bars with pointed tops also count.
+The check leaves out floor and roof thickness, including webs less than 45 degrees from level.
+It also leaves out these features.
+
+- A tip that widens steadily from air into a wider body, up or down or seen from above. Its end can be sharp,
+  flat or round
+- A sharp bump that tapers to zero in less than 0.4 mm on solid material
+- A tapered rib that projects at most 1 mm from a wide wall, measured from the wall face to the free end
+- A V-shaped transition at most 0.2 mm high that widens steadily by at least 2 mm per mm of height.
+  If it reaches the width limit and is more than 0.01 mm high, it must start at no more than 20% of that
+  limit. A transition that opens sideways has no starting width limit
+- Seams less than 0.005 mm high
+
+A tip has to widen by at least 0.14 mm per mm of length, or about 8 degrees. If more than 4 mm of the tip is
+narrower than the limit, the rate must be at least 0.26 mm per mm, or about 15 degrees. The check measures
+the rate over the full length and over 0.2 mm sections, both upright and seen from above. A fast start cannot
+make up for a long section that opens too slowly. A blade that widens by 0.15 mm per mm passes a limit of
+0.5 mm and fails one of 1 mm.
+
+The tip ends where it first reaches the width limit. A narrow neck behind the wide part still counts.
+A thin bridge between two blocks counts even if it widens steadily from one block to the other.
+Seen from above, the width of a tip is the distance between its two sides. Its own end takes nothing from that, but
+holes, slots and notches behind the end do.
+
+A foot that leans by a fraction of a degree still stands on the bed. It counts where it is wider than 20% of the limit
+within 0.001 mm of its lowest point. A foot narrower than that counts as a sharp edge once it leans.
+
+A ridge with a flat crest that slopes along its length is a long tongue in every layer. A crest of 0.2 mm that slopes by
+5 degrees, on sides that open by 0.8 mm per mm of height, is narrower than 0.5 mm for about 4 mm in each layer. Such a
+tongue counts unless it opens as fast as a tip has to, which takes a slope of about 10 degrees here. The check does not
+warn about a level crest or a sharp one with the same sides.
+
+If the check cannot finish the search, settle a measurement at a place or follow a stroke to both ends, it reports
+`NotClear` unless it has already found a thin wall. A stroke that stays thin for longer than any tip may is a wall, even if
+its ends are not clear. Check the wall and the letters in the slicer.
+
 ## What the evidence covers
 
 Mesh checks and direct face counts can cover all discrete cases in the represented mesh. Size, gaps and continuous slide or turn

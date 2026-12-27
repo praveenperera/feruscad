@@ -232,6 +232,18 @@ Inputs (declared sizes with ranges) + Printer
   a ball that fits, none that fits, or not known. What is not known is refused like an overlap
 - The checks are those of the reference with the same limits, in `checks`. They judge the whole design in one go, so one
   run shows all faults. A plate layout that only an export makes is checked before the first file is written
+- The sampled `body-width` check starts at the first layer, at cuts along broad sloping faces and at narrow places
+  between those cuts. `Solid::thin_starts` finds candidate face pairs, inward corners and slim sections in a fixed order.
+  A candidate can lie in air. The SDK checks the material and follows an inscribed disc up and down while contacts
+  with the boundary hold it. The disc diameters and the way the track ends distinguish a wall on a thin foot from
+  a tip in air. Seen from above, three questions stay apart. How far a place is from the end face, how far the two sides
+  are apart at that depth, and what else takes room between them. Only the last two say how wide a tip is. Whether a
+  foot stands on the bed is decided at the contact plane and not by the shape of the taper above it. A corner that opens
+  into the body excuses a disc only at the heights where that is shown. A known thin wall gives a warning or fails an
+  explicit limit. Without such a wall, an incomplete candidate search, omitted levels, a tracking limit, a start where
+  no disc settles or an unresolved transition gives `NotClear`. All cuts and starts of one piece share the tracking
+  limits, and cuts along the same direction share the tracks that were judged.
+  [Width limits](docs/limits.md#wall-width) describe the exceptions
 - Every answer gives its assumptions. No years of service from a static strength
 
 ## Continuous motion certificates

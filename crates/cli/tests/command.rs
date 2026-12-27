@@ -54,6 +54,23 @@ fn field<'a>(json: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
+fn the_basket_rim_passes_both_width_checks() {
+    let basket = include_str!("../../../models/bassinet.fcad");
+    let explicit = basket.replace("basket()?, place:", "basket()?, least_width: 0.5mm, place:");
+    assert_ne!(explicit, basket);
+    let folder = Folder::new(
+        "basket-rim",
+        &[("default.fcad", basket), ("explicit.fcad", &explicit)],
+    );
+    for file in ["default.fcad", "explicit.fcad"] {
+        let (code, text) = folder.told(&["check", file]);
+        assert_eq!(code, 0, "{text}");
+        assert_has(&text, &["holds body-width:basket:"]);
+        assert!(!text.contains("warns body-width:"), "{text}");
+    }
+}
+
+#[test]
 fn a_size_comes_from_the_caller_in_any_unit() {
     let folder = Folder::new("size", &[("block.fcad", BLOCK)]);
     let check = |size: &str| folder.told(&["check", "block.fcad", size, "--json"]).1;

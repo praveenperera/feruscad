@@ -2,6 +2,7 @@
 
 mod balance;
 mod bodies;
+mod ends;
 mod file;
 mod fits;
 mod foot;
@@ -10,7 +11,10 @@ mod layout;
 mod part;
 mod reach;
 mod relief;
+mod strand;
+mod thin;
 mod tip;
+mod transitions;
 mod width;
 
 use std::sync::Arc;
@@ -63,7 +67,7 @@ fn outline(corners: &[(f64, f64)]) -> Profile {
 }
 
 /// A polygon that rises along z
-fn prism(corners: &[(f64, f64)], height: f64) -> Solid {
+pub(in crate::checks) fn prism(corners: &[(f64, f64)], height: f64) -> Solid {
     extrude(&outline(corners), height, Tolerance::STANDARD).unwrap()
 }
 
