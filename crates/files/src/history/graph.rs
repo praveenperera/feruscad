@@ -11,6 +11,7 @@
 //! wants to build the part again needs the model or its files
 
 mod faces;
+mod overlap;
 mod planned;
 mod recorded;
 

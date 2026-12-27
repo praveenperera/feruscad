@@ -218,7 +218,8 @@ fn main() -> feruscad::Result<()> {
   solid before. `with_copy(name, 2, solid)` changes only the second copy. `with_other_copies(name, solid)` changes all that have no solid of
   their own. The last call wins
 - **Ids stay.** `definition(name)` is what the file calls the part, and `copies(name)` has the id and place of each copy. Both are in the new
-  file. A copy with a solid of its own is a new part there, with the id `part@copy`
+  file. A copy with a solid of its own is a new part there, with the id `part@copy`. An id has at most 250 bytes. A longer one
+  that is put together like this is cut, and a digest at its end keeps it apart from others
 - What the format has beyond bodies is not written again: groups of parts, notes, tolerances, layers and materials. Names are cut after 60 bytes
 - The body of a file has no steps. In a [FreeCAD document](freecad.md) it is a fixed surface of flat facets, and only what you cut or join
   afterwards is a feature with sizes

@@ -15,6 +15,7 @@ use feruscad_files::parametric::{
 };
 use feruscad_files::{StepModel, StepSchema, read_step};
 use feruscad_kernel::{FaceName, PlaneName, Solid, Surface, Tolerance, V3, v2, v3};
+use feruscad_units::{Quantity, Unit};
 
 use super::support::{assert_near, plate, rod};
 
@@ -143,6 +144,10 @@ fn parameters() -> Parameters {
 
 /// A plate with a hole in its middle and a round corner, and a pin that a mate keeps in the hole
 fn bracket() -> ParametricModel {
+    ParametricModel::new(key("bracket"), bracket_parts()).unwrap()
+}
+
+fn bracket_parts() -> ModelParts {
     let base = face("base");
     let corner = EdgeName([base.side(1, 4), base.side(2, 4)]);
     let plate = PlannedPart {
@@ -189,7 +194,7 @@ fn bracket() -> ParametricModel {
         name: key(name),
         format,
     };
-    let own = ModelParts {
+    ModelParts {
         parameters: parameters(),
         parts: vec![plate, pin],
         occurrences: vec![
@@ -237,8 +242,7 @@ fn bracket() -> ParametricModel {
             output("old_cad", OutputFormat::Step(StepSchema::Ap214)),
             output("freecad", OutputFormat::FreeCad),
         ],
-    };
-    ParametricModel::new(key("bracket"), own).unwrap()
+    }
 }
 
 /// Where the round face of a hole is, and how wide
@@ -385,6 +389,69 @@ fn a_change_takes_every_verdict_away_until_somebody_looks_again() {
     // and nobody can answer what a rebuild measures
     let forged = tested.with_claim(&key("strong_wall"), "me", Ok(()));
     assert!(matches!(forged, Err(ModelError::Measured { .. })));
+}
+
+/// What a rebuild says about one comparison
+fn judged(left: Formula, limit: Limit, right: Formula) -> Status {
+    let name = key("limit");
+    let own = ModelParts {
+        requirements: vec![PlannedRequirement {
+            name: name.clone(),
+            purpose: Purpose::Functional,
+            reason: "a limit".into(),
+            check: Check::Formula { left, limit, right },
+        }],
+        ..bracket_parts()
+    };
+    let model = ParametricModel::new(key("bracket"), own).unwrap();
+    model
+        .rebuild()
+        .unwrap()
+        .model()
+        .status(&name)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_limit_allows_for_rounding_in_the_size_of_its_own_unit() {
+    use Limit::{AtLeast, AtMost};
+    let of_unit =
+        |amount: f64, unit: &str| Formula::fixed(Quantity::of(amount, Unit::find(unit).unwrap()));
+    // the unit, a value, and a limit just out of its reach
+    for (unit, value, beyond) in [
+        ("g", 0.0, 0.5),
+        ("g", 0.5, 0.500_001),
+        ("kg", 0.0, 0.000_5),
+        ("g/cm3", 1.24, 1.25),
+        ("mm", 8.0, 8.000_01),
+        ("deg", 30.0, 30.000_01),
+        ("s", 1.0, 1.000_01),
+        ("mm2", 0.0, 0.000_001),
+    ] {
+        let own = |amount: f64| of_unit(amount, unit);
+        let holds = |a: f64, limit, b: f64| judged(own(a), limit, own(b)) == Status::Measured;
+        assert!(holds(value, AtLeast, value), "{value} {unit}");
+        assert!(holds(value, AtMost, value), "{value} {unit}");
+        assert!(holds(beyond, AtLeast, value), "{beyond} {unit}");
+        assert!(holds(value, AtMost, beyond), "{beyond} {unit}");
+        assert!(!holds(value, AtLeast, beyond), "{beyond} {unit}");
+        assert!(!holds(beyond, AtMost, value), "{beyond} {unit}");
+    }
+    // 0.1 + 0.2 is a little more than 0.3 in every unit, and all of it taken away is not quite zero
+    for unit in ["mm", "deg", "g", "s", "mm2"] {
+        let own = |amount: f64| of_unit(amount, unit);
+        let sum = || own(0.1) + own(0.2);
+        assert_eq!(judged(sum(), AtMost, own(0.3)), Status::Measured, "{unit}");
+        let rest = own(0.3) - own(0.1) - own(0.2);
+        assert_eq!(judged(rest, AtLeast, own(0.0)), Status::Measured, "{unit}");
+    }
+    let Status::Failed { by, reason } = judged(of_unit(0.0, "g"), AtLeast, of_unit(0.5, "g"))
+    else {
+        panic!("nothing weighs half a gram");
+    };
+    assert_eq!(by, Checker::Rebuild);
+    assert!(reason.contains("0g") && reason.contains("0.5g"), "{reason}");
 }
 
 #[test]

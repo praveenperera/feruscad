@@ -58,7 +58,8 @@ struct List {
 /// What the file says about a placed part besides its place
 struct Use {
     name: String,
-    id: String,
+    /// None where the file says nothing that can tell it from others
+    id: Option<String>,
     part: Id,
 }
 
@@ -186,8 +187,8 @@ impl Maker<'_> {
         // what a well known writer puts there when nobody named the part
         let is_made_up = name.starts_with("Open CASCADE STEP translator");
         let name = if is_made_up { String::new() } else { name };
-        let id = product.name(0);
-        Ok((name, said(&id).unwrap_or_default().to_owned()))
+        let id = said(product.text(0)).unwrap_or_default().to_owned();
+        Ok((name, id))
     }
 
     /// The uses of parts, by the link that places them
@@ -200,7 +201,8 @@ impl Maker<'_> {
                 continue;
             }
             let used = self.book.record(used)?;
-            let (id, name, part) = (used.name(0), used.name(1), used.id(4)?);
+            let id = said(used.text(0)).map(str::to_owned);
+            let (name, part) = (used.name(1), used.id(4)?);
             out.insert(r.id(0)?, Use { name, id, part });
         }
         Ok(out)
@@ -251,10 +253,10 @@ impl Maker<'_> {
             }
             let below = Below {
                 group: inner,
-                id: match about.as_ref().and_then(|own| said(&own.id)) {
-                    Some(id) => id.to_owned(),
-                    None => format!("#{}", link.id.number()),
-                },
+                id: about
+                    .as_ref()
+                    .and_then(|own| own.id.clone())
+                    .unwrap_or_else(|| format!("#{}", link.id.number())),
                 name: about.map_or_else(String::new, |u| u.name),
                 place,
             };

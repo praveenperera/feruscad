@@ -364,10 +364,12 @@ name = "feruscad-files"
 version = "0.2.0"
 dependencies = [
  "feruscad-kernel",
+ "feruscad-units",
  "png",
  "quick-xml",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "zip",
 ]

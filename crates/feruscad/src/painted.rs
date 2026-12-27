@@ -21,7 +21,7 @@ pub struct Painted(Arc<kernel::Painted>, History);
 
 impl From<kernel::Painted> for Painted {
     fn from(painted: kernel::Painted) -> Self {
-        let solid = Solid::fixed(painted.solid().clone(), "a file with colors");
+        let solid = Solid::fixed(painted.solid().clone(), "a step of the kernel");
         Self::shown(painted, &solid)
     }
 }

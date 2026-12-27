@@ -200,7 +200,7 @@ impl ScannedPart {
     pub fn solids(&self) -> Result<Vec<Solid>> {
         let solids = self.mesh.mesh().clone().to_solids();
         let solids = solids.map_err(|e| self.damaged(e))?;
-        Ok(solids.into_iter().map(Solid::from).collect())
+        Ok(solids.into_iter().map(Solid::imported).collect())
     }
 
     /// What keeps the triangles from being a solid. Bodies that face inward or cross each other are
@@ -223,14 +223,14 @@ impl ScannedPart {
     /// off. It closes a hole of any width without a word, so look at [`ScannedPart::faults`] first
     pub fn voxel_repaired(&self, sampling: Sampling, thin: ThinParts) -> Result<Solid> {
         let made = self.mesh.mesh().voxel_repair(sampling.0, thin);
-        made.on_grid(&self.subject()).map(Solid::from)
+        made.on_grid(&self.subject()).map(Solid::imported)
     }
 
     /// The same bodies with the colors of their faces
     pub fn painted(&self) -> Result<Vec<Painted>> {
         let painted = self.mesh.to_painted();
         let painted = painted.map_err(|e| refused(self.format, e).about(self.subject()))?;
-        Ok(painted.into_iter().map(Painted::from).collect())
+        Ok(painted.into_iter().map(Painted::imported).collect())
     }
 
     fn subject(&self) -> String {

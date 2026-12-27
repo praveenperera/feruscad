@@ -15,7 +15,7 @@ use crate::error::{
     ImportError,
     ImportErrorKind::{Cycle, TooDeep, TooMany},
 };
-use crate::step::identity::{StepId, StepIds};
+use crate::step::identity::{StepId, StepIds, fitted};
 
 /// Most groups inside each other
 const MOST_DEEP: usize = 64;
@@ -115,8 +115,8 @@ impl Told {
     /// `row` counts the bodies of a part that has several, from 1
     fn of(part: &str, way: &[String], row: Option<usize>) -> Self {
         let with_row = |text: String, sign: char| match row {
-            Some(row) if !text.is_empty() => format!("{text}{sign}{row}"),
-            _ => text,
+            Some(row) if !text.is_empty() => fitted(format!("{text}{sign}{row}")),
+            _ => fitted(text),
         };
         Self {
             definition: with_row(part.to_owned(), '/'),

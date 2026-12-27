@@ -2,20 +2,11 @@
 
 use std::f64::consts::PI;
 
-use feruscad_kernel::{
-    EdgeKind, Face, FaceName, Id, InspectError, Solid, Surface, Topology, Triangle, V3,
-};
+use feruscad_kernel::{EdgeKind, Face, FaceName, Id, InspectError, Solid, Surface, Topology, V3};
 
+use super::overlap::{Facet, OFF, is_near, is_shared};
 use super::{GraphEdge, GraphFace, GraphFaceName};
 use crate::history::{EdgeTrace, Finish};
-
-/// How far a facet may lie from the face that it came from, in mm. The same circle can have other
-/// facets in another size, and both follow it within 0.01 mm
-const OFF: f64 = 0.02;
-
-/// Most places of a face that are looked at. Flush faces of two steps are one face, so one place is
-/// not enough
-const PLACES: usize = 24;
 
 /// How far a round goes along the faces beside its edge at most, for its radius
 const WIDEST: f64 = 4.0;
@@ -121,7 +112,9 @@ impl<'a> Finder<'a> {
         solid: &Solid,
         face: &Face,
     ) -> Result<Vec<GraphFaceName>, InspectError> {
-        let places = places_of(solid, face);
+        let facets = Facet::all_of(solid, face);
+        let box_of = |own: &Face| [own.bounds().low, own.bounds().high];
+        let room = box_of(face);
         let mut found = Vec::new();
         for (leaf, topology) in &self.leaves {
             for own in topology.faces() {
@@ -130,12 +123,16 @@ impl<'a> Finder<'a> {
                 } else {
                     own.surface()
                 };
-                if is_same(surface, face.surface()) && is_on(topology, own, &places)? {
+                if is_same(surface, face.surface())
+                    && is_near(room, box_of(own))
+                    && is_shared(&facets, &Facet::all_of(&leaf.solid, own))
+                {
                     found.push(leaf.name_of(topology, own)?);
                 }
             }
         }
         if found.is_empty() {
+            let places: Vec<V3> = facets.iter().map(Facet::middle).collect();
             let near = self.dressings.iter().filter(|own| own.made(face, &places));
             found.extend(near.map(|own| GraphFaceName {
                 feature: own.name.clone(),
@@ -158,32 +155,6 @@ impl Leaf {
             part: format!("face {}", face.id().row()),
         })
     }
-}
-
-/// The middles of some facets, spread over all of the face
-fn places_of(solid: &Solid, face: &Face) -> Vec<V3> {
-    let all = face.triangles();
-    let step = 1 + all.len() / PLACES;
-    let middle = |&t: &Triangle| {
-        let [a, b, c] = solid.triangle(t);
-        (a + b + c) * (1.0 / 3.0)
-    };
-    all.iter().step_by(step).map(middle).collect()
-}
-
-/// Whether a face of a step covers one of the places
-fn is_on(topology: &Topology<'_>, face: &Face, places: &[V3]) -> Result<bool, InspectError> {
-    let room = face.bounds();
-    for &p in places {
-        let is_inside = |low: f64, at: f64, high: f64| low - OFF <= at && at <= high + OFF;
-        let is_near = is_inside(room.low.x, p.x, room.high.x)
-            && is_inside(room.low.y, p.y, room.high.y)
-            && is_inside(room.low.z, p.z, room.high.z);
-        if is_near && topology.nearest_on(face, p)?.distance_to(p) <= OFF {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Whether both can be one surface. Two free ones can, and then only the place tells

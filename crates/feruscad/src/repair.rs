@@ -78,7 +78,7 @@ impl Repair {
     pub(crate) fn of(self, mesh: &kernel::Mesh, step: &str) -> Result<Repaired> {
         let made = mesh.repair(&self.0).map_err(|e| of_repair(step, e))?;
         Ok(Repaired {
-            solid: made.solid.into(),
+            solid: Solid::imported(made.solid),
             report: RepairReport::from(&made.report),
         })
     }

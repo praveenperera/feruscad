@@ -33,7 +33,7 @@ fn main() -> feruscad::Result<()> {
 |---|---|
 | `parts` | the parts, each with its `features` in order, and its `faces` and `edges` |
 | `features` of a part | what the step does, its `sizes`, its `sketch`, the earlier steps that it `needs` and the faces that it lies `on` |
-| `faces` of a part | the surface, radius, area and middle, and `names`: the step that made it and which face of that step it is |
+| `faces` of a part | the surface, radius, area and middle, and `names`: every step that made a part of it, and which face of that step it is |
 | `occurrences`, `mates` | where the parts go, and what holds them there |
 | `parameters`, `requirements`, `outputs` | the equations, requirements and files of a parametric model. Empty for a design, whose equations stay in the model |
 | `transfers` | what became of all that is not simply there, one entry for each thing |
@@ -46,7 +46,7 @@ is told by the two faces beside it.
 Every step and every rule of a sketch has an `origin`:
 
 - `authored`: the model says it
-- `imported`: it comes from a file. Only its faces are known, and no steps are made up for them
+- `imported`: it comes from a file, such as STEP, STL, OBJ, 3MF or GLB. Only its faces are known, and no steps are made up for them
 - `inferred`: it was read out of the shape. Two circles have the same radius, or a pocket ends at the far side. Nobody said that it has to be so
 - `generated`: the program chose it, such as which of several equal sizes a sketch shows
 

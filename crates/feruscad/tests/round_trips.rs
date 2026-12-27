@@ -420,3 +420,50 @@ fn turned_copies_with_colors_come_back_where_they_were() {
         assert!((found[1].in_mm() - high).abs() < 0.02, "{reach:?}");
     }
 }
+
+#[test]
+fn long_ids_stay_whole_and_a_changed_copy_gets_one_that_fits() {
+    let (_, schema, text) = CONTROLS[1];
+    let once = |text: &str, from: &str, to: &str| {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text.replace(from, to)
+    };
+    for size in [200, 201, 250] {
+        let part = format!("P{}", "0".repeat(size - 1));
+        let copies = ["A", "B"].map(|sign| format!("{sign}{}", "1".repeat(size - 1)));
+        let text = once(text, "PRODUCT('flange',", &format!("PRODUCT('{part}',"));
+        let text = once(
+            &text,
+            "('4','flange-1'",
+            &format!("('{}','flange-1'", copies[0]),
+        );
+        let text = once(
+            &text,
+            "('5','flange-2'",
+            &format!("('{}','flange-2'", copies[1]),
+        );
+        let ids = |own: &WholeStepFile| {
+            let copies = own.copies("flange").unwrap().iter();
+            let copies: Vec<String> = copies.map(|copy| copy.id().to_string()).collect();
+            (own.definition("flange").unwrap().to_string(), copies)
+        };
+        let source = whole(&text);
+        let all = (part.clone(), copies.to_vec());
+        assert_eq!(ids(&source), all, "{size}");
+        let file = format!("ids-{size}.step");
+        let back = written(&source, schema, &file).whole().unwrap();
+        assert_eq!(ids(&back), all, "{size}");
+
+        // the part of one changed copy needs an id out of both, which is too long as it is
+        let changed = source.clone().with_copy("flange", 2, &wider(&source, 7.0));
+        let changed = changed.unwrap();
+        let apart = source.definition("flange").unwrap();
+        let apart = apart.changed_at(source.copies("flange").unwrap()[1].id());
+        assert_eq!(apart.as_str().len(), 250);
+        let file = format!("ids-{size}-copy.step");
+        let found = bores(&written(&changed, schema, &file));
+        let own =
+            |id: &str, copy: usize, radius| (id.to_owned(), copies[copy].clone(), vec![radius]);
+        assert_eq!(found, [own(&part, 0, 6.0), own(apart.as_str(), 1, 7.0)]);
+    }
+}

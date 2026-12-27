@@ -112,6 +112,52 @@ fn an_assembly_puts_its_copies_in_their_places_whichever_way_it_is_written() {
 }
 
 #[test]
+fn a_long_id_is_read_whole_and_one_beyond_the_limit_counts_as_none() {
+    for size in [201, 250, 251] {
+        let long = |sign: &str| sign.repeat(size);
+        let text = changed(
+            &two_bars(false).text(),
+            "PRODUCT('Bar'",
+            &format!("PRODUCT('{}'", long("p")),
+        );
+        let text = changed(&text, "('1','bar 0'", &format!("('{}','bar 0'", long("c")));
+        let m = read(&text).unwrap();
+        let body = &m.bodies[0];
+        let told = [body.definition.as_str(), body.copies[0].id.as_str()];
+        if size <= 250 {
+            assert_eq!(told, [long("p"), long("c")], "{size}");
+        } else {
+            assert!(told.iter().all(|own| own.starts_with('#')), "{told:?}");
+        }
+    }
+}
+
+#[test]
+fn bodies_of_a_part_with_a_long_id_get_ids_that_fit() {
+    let mut s = Sample::default();
+    let bars = [s.bar("one", 1.0, 2.0), s.bar("two", 3.0, 4.0)];
+    let c = s.context();
+    s.part("Both", &bars, c);
+    let long = "p".repeat(250);
+    let text = changed(&s.text(), "PRODUCT('Both'", &format!("PRODUCT('{long}'"));
+    let ids = || {
+        let bodies = read(&text).unwrap().bodies;
+        let ids: Vec<String> = bodies
+            .iter()
+            .map(|own| own.definition.to_string())
+            .collect();
+        ids
+    };
+    let [one, two] = <[String; 2]>::try_from(ids()).unwrap();
+    assert_ne!(one, two);
+    for own in [&one, &two] {
+        assert_eq!(own.len(), 250);
+        assert!(own.starts_with(&"p".repeat(200)), "{own}");
+    }
+    assert_eq!(ids(), [one, two]);
+}
+
+#[test]
 fn a_part_without_a_name_of_its_own_has_the_name_of_its_place() {
     // Open CASCADE calls every body SOLID that is in a named group
     let text = changed(&two_bars(false).text(), "SOLID_BREP('bar'", "SOLID_BREP(''");

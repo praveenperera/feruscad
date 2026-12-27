@@ -9,7 +9,7 @@ use feruscad_kernel::{
     FaceName, FaceNameError, FaceNameErrorKind, MateError, MateFailure, MateGeometry, MatePair,
     MateRule, Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
 };
-use feruscad_units::Dimension;
+use feruscad_units::{Dimension, Quantity, Unit};
 use thiserror::Error;
 
 use super::feature::{Depth, EdgeName, FirstWork, Support, Work};
@@ -28,8 +28,11 @@ const BEYOND: f64 = 1.0;
 /// How far x of the part has to lean away from the normal of a face to be the x of its sketches
 const LEANS: f64 = 1e-3;
 
-/// How much a measured size may miss its limit, in mm, which is only rounding
+/// How much a length in mm or an angle in degrees may miss its limit, which is only rounding
 const MEASURED: f64 = 1e-6;
+
+/// The share of itself that any other quantity may miss its limit by, which is only rounding
+const ROUNDED: f64 = 1e-9;
 
 /// Why a model cannot be built with its sizes of now. Nothing of it is there then
 #[derive(Clone, Debug, PartialEq, Error)]
@@ -689,7 +692,7 @@ impl Rebuilt {
             value.map_err(|e| e.to_string())
         };
         let (own, most) = (value(left)?, value(right)?);
-        if is_allowed(own.value, limit, most.value) {
+        if is_allowed(own.value, limit, most.value, slack_of(own, most)) {
             Ok(())
         } else {
             Err(format!("{left} is {own}, and the limit is {most}"))
@@ -699,7 +702,7 @@ impl Rebuilt {
     fn within(&self, measured: f64, limit: Limit, size: &Formula) -> Result<(), String> {
         let size = self.model.parameters().as_kind(size, Dimension::LENGTH);
         let size = size.map_err(|e| e.to_string())?;
-        if is_allowed(measured, limit, size) {
+        if is_allowed(measured, limit, size, MEASURED) {
             Ok(())
         } else {
             let sign = limit.as_str();
@@ -737,9 +740,24 @@ impl Rebuilt {
     }
 }
 
-fn is_allowed(own: f64, limit: Limit, most: f64) -> bool {
+/// How far apart two quantities of one kind can be when only rounding makes them differ
+///
+/// Quantities are stored in units of very different size, such as tonnes for a mass. So all but
+/// lengths and angles are compared by the share that they differ. Where terms cancel out, nothing is
+/// left to take a share of, and a billionth of the smallest unit counts as zero
+fn slack_of(own: Quantity, most: Quantity) -> f64 {
+    let dimension = own.dimension;
+    if dimension == Dimension::LENGTH || dimension == Dimension::ANGLE {
+        return MEASURED;
+    }
+    let units = Unit::of(dimension).map(|unit| unit.store(ROUNDED));
+    let zero = units.reduce(f64::min).unwrap_or_default();
+    zero.max(ROUNDED * own.value.abs().max(most.value.abs()))
+}
+
+fn is_allowed(own: f64, limit: Limit, most: f64, slack: f64) -> bool {
     match limit {
-        Limit::AtLeast => own >= most - MEASURED,
-        Limit::AtMost => own <= most + MEASURED,
+        Limit::AtLeast => own >= most - slack,
+        Limit::AtMost => own <= most + slack,
     }
 }
