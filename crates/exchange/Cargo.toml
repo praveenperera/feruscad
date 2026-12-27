@@ -1,11 +1,15 @@
 [package]
 name = "feruscad-exchange"
 description = "Portable inspection and conversion of CAD files"
+keywords = ["cad", "step", "stl", "dxf", "svg"]
+categories = ["encoding", "graphics"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+publish = true
+# the integration tests share the SDK's STEP samples in the workspace
+include = ["/src/**", "/LICENSE"]
 
 [dependencies]
 feruscad-kernel.workspace = true

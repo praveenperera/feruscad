@@ -45,7 +45,7 @@ pub struct Dxf {
     pub scale: Scale,
     /// Number of endpoint pairs joined within 0.001 mm
     pub joined: usize,
-    /// Entities with no length at the joining tolerance
+    /// Entities omitted for having no length at the reader's tolerance
     pub degenerate: usize,
 }
 
@@ -58,6 +58,13 @@ pub struct DxfOutline {
     pub height: f64,
     /// Its curves, seen from above
     pub chain: Chain,
+}
+
+impl DxfOutline {
+    /// Whether joining outlines would discard this entity as a dot
+    pub fn below_join_tolerance(&self) -> bool {
+        matches!(&self.chain, Chain::Open(path) if is_dot(path))
+    }
 }
 
 impl Dxf {
@@ -81,6 +88,25 @@ impl Dxf {
 /// ends meet, the chains stop. An entity that leaves the horizontal plane is refused. Blocks, texts,
 /// hatches and other kinds are counted in [`Dxf::skipped`]. Fails when nothing is left
 pub fn read_dxf(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
+    decode(data, options, Reading::Outlines)
+}
+
+/// Read individual DXF entities before joining their endpoints
+///
+/// Keeps short paths that [`read_dxf`] would omit so an output check can measure
+/// the strokes actually written. Paths collapsed by the kernel are still counted
+/// in [`Dxf::degenerate`]
+pub fn read_dxf_entities(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
+    decode(data, options, Reading::Entities)
+}
+
+#[derive(Clone, Copy)]
+enum Reading {
+    Outlines,
+    Entities,
+}
+
+fn decode(data: &[u8], options: &DxfOptions, reading: Reading) -> Result<Dxf, ImportError> {
     check_length(data)?;
     if data.starts_with(b"AutoCAD Binary DXF") {
         return Err(ImportErrorKind::Unsupported.on_line(1));
@@ -132,25 +158,27 @@ pub fn read_dxf(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
         }
         count += pen.curve_count();
         check_curves(count).map_err(|kind| e.fault(kind))?;
-        match pen.finish(false).map_err(|s| e.fault(s.into()))? {
-            Some(chain @ Chain::Closed(_)) => {
-                let outline = DxfOutline {
-                    layer,
-                    height,
-                    chain,
-                };
-                outlines.push((order, outline));
-            }
-            // the neighbors of a piece this short meet without it, and its own ends would meet each
-            // other
-            Some(Chain::Open(path)) if !is_dot(&path) => pieces.push(Piece {
+        let Some(chain) = pen.finish(false).map_err(|s| e.fault(s.into()))? else {
+            degenerate += 1;
+            continue;
+        };
+        match (reading, chain) {
+            // the ends of a dot would join each other
+            (Reading::Outlines, Chain::Open(path)) if is_dot(&path) => degenerate += 1,
+            (Reading::Outlines, Chain::Open(path)) => pieces.push(Piece {
                 order,
                 layer,
                 height,
                 path,
             }),
-            // an entity without length draws nothing
-            Some(Chain::Open(_)) | None => degenerate += 1,
+            (_, chain) => outlines.push((
+                order,
+                DxfOutline {
+                    layer,
+                    height,
+                    chain,
+                },
+            )),
         }
     }
     let chains = join(&pieces)?;

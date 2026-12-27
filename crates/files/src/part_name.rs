@@ -14,6 +14,19 @@ const MOST_BYTES: usize = 60;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PartName(String);
 
+impl PartName {
+    /// Fit an imported label to a single line without splitting a Unicode character
+    ///
+    /// Returns a name error if the label has no usable text
+    pub fn from_label(label: &str) -> Result<Self, NameError> {
+        let label = label.trim();
+        let prefix = &label[..label.floor_char_boundary(MOST_BYTES)];
+        let text = prefix.replace(|c: char| c.is_ascii_control(), "_");
+        text.trim_end_matches(|c: char| c == '\\' || c.is_whitespace())
+            .parse()
+    }
+}
+
 /// Why a text is no name for a part
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum NameError {

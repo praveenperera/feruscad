@@ -1,6 +1,7 @@
 //! Versioned evidence for inspection, planning, execution and refusal
 
 use feruscad_files::SvgLook;
+use feruscad_kernel::Limit;
 use serde::{Serialize, Serializer};
 use serde_json::json;
 use thiserror::Error;
@@ -157,6 +158,15 @@ pub enum Refusal {
     },
 }
 
+impl From<Limit> for Refusal {
+    fn from(limit: Limit) -> Self {
+        match limit {
+            Limit::Stopped => Self::Stopped,
+            Limit::Time | Limit::Triangles => Self::LimitExceeded,
+        }
+    }
+}
+
 /// A complete denominator for a refused whole assembly
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Coverage {
@@ -174,7 +184,7 @@ pub enum ExchangeError {
     Refused(#[from] Refusal),
     /// The host stopped the work
     #[error(transparent)]
-    Budget(#[from] feruscad_kernel::Limit),
+    Budget(#[from] Limit),
 }
 
 impl From<feruscad_files::ImportError> for ExchangeError {
@@ -298,8 +308,7 @@ impl<'a> Report<'a> {
     ) -> Self {
         let refusal = match error {
             ExchangeError::Refused(reason) => reason,
-            ExchangeError::Budget(feruscad_kernel::Limit::Stopped) => Refusal::Stopped,
-            ExchangeError::Budget(_) => Refusal::LimitExceeded,
+            ExchangeError::Budget(limit) => limit.into(),
         };
         let output_readback = if matches!(refusal, Refusal::ReadbackFailed { .. }) {
             "failed"
@@ -330,6 +339,10 @@ impl<'a> Report<'a> {
             Some(Scope::Resolved(scope)) => &scope.excluded,
             _ => &[],
         }
+    }
+
+    pub(crate) fn record(&mut self, transfers: Vec<Transfer>) {
+        self.transfers.extend(transfers);
     }
 
     /// Properties and losses in input order

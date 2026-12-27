@@ -7,7 +7,8 @@ use feruscad_exchange::{
     Exchange, Inputs, Limits, Outcome, Policy, Progress, Refusal, Selection, Session, Target,
 };
 use feruscad_files::{
-    DxfOptions, FileUnit, SvgLook, SvgScale, read_dxf, read_glb, read_step, read_stl, read_svg,
+    DxfOptions, FileUnit, SvgLook, SvgScale, read_dxf, read_dxf_entities, read_glb, read_step,
+    read_stl, read_svg,
 };
 use feruscad_kernel::{Bounds, Chain, Color, CurveKind, Tolerance, v3};
 use serde_json::{Value, json};
@@ -321,4 +322,195 @@ fn cancellation_at_readback_keeps_the_previous_bytes() {
         .unwrap_err();
     assert!(matches!(error, ExchangeError::Budget(Limit::Stopped)));
     assert_eq!(output, [1, 2, 3]);
+}
+
+fn svg_layer(layer: &str, elements: &str) -> Session {
+    open(format!(r#"<svg width="20mm" height="20mm" viewBox="0 0 20 20"><g id="{layer}">{elements}</g></svg>"#).as_bytes())
+}
+
+fn dxf_strokes(elements: &str) -> (Vec<u8>, Value) {
+    convert(&svg_layer("marks", elements), Selection::Whole, Target::Dxf)
+}
+
+#[test]
+fn dxf_joins_an_svg_corner_but_keeps_both_strokes() {
+    let (bytes, _) = dxf_strokes(r#"<line x2="10"/><line x1="10" x2="10" y2="5"/>"#);
+    let file = read_dxf(&bytes, &DxfOptions::default()).unwrap();
+    assert_eq!(file.outlines.len(), 1);
+    assert_eq!(file.joined, 1);
+    assert_eq!(file.outlines[0].chain.curves().len(), 2);
+}
+
+#[test]
+fn four_svg_lines_can_form_one_dxf_rectangle() {
+    let (bytes, _) = dxf_strokes(
+        r#"<line x2="10"/><line x1="10" x2="10" y2="5"/>
+        <line x1="10" y1="5" y2="5"/><line y1="5"/>"#,
+    );
+    let file = read_dxf(&bytes, &DxfOptions::default()).unwrap();
+    assert_eq!(file.joined, 4);
+    assert_eq!(file.drawing().unwrap().profiles()[0].area(), 50.);
+}
+
+#[test]
+fn an_almost_closed_svg_stroke_can_close_in_dxf() {
+    let (bytes, _) = dxf_strokes(r#"<path d="M 0 0 H 10 V 5 H 0 V 0.0005"/>"#);
+    let file = read_dxf(&bytes, &DxfOptions::default()).unwrap();
+    assert_eq!(file.joined, 1);
+    assert_eq!(file.drawing().unwrap().profiles()[0].area(), 50.);
+}
+
+#[test]
+fn svg_strokes_outside_join_tolerance_stay_separate() {
+    let (bytes, _) = dxf_strokes(r#"<line x2="10"/><line x1="10.0011" x2="15"/>"#);
+    let file = read_dxf(&bytes, &DxfOptions::default()).unwrap();
+    assert_eq!(file.outlines.len(), 2);
+    assert_eq!(file.joined, 0);
+}
+
+#[test]
+fn dxf_discloses_short_strokes_that_outline_import_would_skip() {
+    for (length, short) in [("0.0005", true), ("0.001", true), ("0.0011", false)] {
+        let (bytes, report) = dxf_strokes(&format!(
+            r#"<line x2="{length}"/><line y1="5" x2="10" y2="5"/>"#
+        ));
+        let file = read_dxf(&bytes, &DxfOptions::default()).unwrap();
+        assert_eq!(file.degenerate, usize::from(short));
+        assert_eq!(
+            report["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["reason"] == "dxf_short_entity" && t["item"] == "marks"),
+            short
+        );
+    }
+}
+
+#[test]
+fn isolated_short_stroke_is_in_the_dxf_and_disclosed() {
+    let (bytes, report) = dxf_strokes(r#"<line x2="0.0005"/>"#);
+    let raw = read_dxf_entities(&bytes, &DxfOptions::default()).unwrap();
+    assert_eq!(raw.outlines.len(), 1);
+    assert!(raw.outlines[0].below_join_tolerance());
+    assert_eq!(raw.outlines[0].chain.curves()[0].length(), 0.0005);
+    assert!(
+        report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "dxf_short_entity")
+    );
+}
+
+fn check_step_label(encoded: &str, decoded: &str, expected: &str) {
+    let file = step::boxes(1).replace("'block'", &format!("'{encoded}'"));
+    let session = open(file.as_bytes());
+    assert_eq!(session.inspect().items[0].name, decoded);
+    let (stl, _) = convert(&session, Selection::Whole, Target::StlBinary);
+    assert_eq!(read_stl(&stl, FileUnit::Millimeter).unwrap().volume(), 6.);
+    let (bytes, report) = convert(&session, Selection::Whole, Target::Glb);
+    let part = &read_glb(&bytes, FileUnit::Meter).unwrap().parts[0];
+    let transfer = report["transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["property"] == "name")
+        .unwrap();
+    assert_eq!(transfer["item"], "body-1");
+    assert_eq!(part.name, expected);
+    if expected != decoded {
+        assert_eq!(transfer["outcome"], "translated");
+        assert_eq!(transfer["reason"], "part_name_sanitized");
+        assert_eq!(convert(&session, Selection::Whole, Target::Glb).0, bytes);
+    } else {
+        assert_eq!(transfer["outcome"], "preserved");
+    }
+}
+
+#[test]
+fn valid_step_label_at_the_file_limit_stays_intact() {
+    let label = "a".repeat(60);
+    check_step_label(&label, &label, &label);
+}
+
+#[test]
+fn long_step_label_is_shortened_only_for_glb() {
+    let label = format!("{}é", "a".repeat(59));
+    check_step_label(&label, &label, &"a".repeat(59));
+}
+
+#[test]
+fn trailing_step_backslash_is_translated_only_for_glb() {
+    check_step_label(r"plate\\", r"plate\", "plate");
+    check_step_label(r"\\", r"\", "body-1");
+}
+
+#[test]
+fn step_control_character_is_translated_only_for_glb() {
+    check_step_label(r"plate\X\09top", "plate\ttop", "plate_top");
+}
+
+#[test]
+fn a_stopped_drawing_cannot_be_planned() {
+    use feruscad_kernel::Budget;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = Arc::new(AtomicBool::new(false));
+    let limits = Limits {
+        budget: Budget {
+            stop: Some(stop.clone()),
+            ..Budget::default()
+        },
+        ..Limits::default()
+    };
+    let session = Exchange::open(
+        Inputs::new(
+            "plate.svg",
+            br#"<svg width="10mm" viewBox="0 0 10 10"><circle cx="5" cy="5" r="3"/></svg>"#,
+        ),
+        limits,
+    )
+    .unwrap();
+    let plan = || {
+        session.plan(
+            session.select(Selection::Whole).unwrap(),
+            Target::Dxf,
+            Policy::Standard,
+        )
+    };
+    let report = serde_json::to_value(plan().unwrap().report()).unwrap();
+    assert_eq!(report["status"], "planned");
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(plan().unwrap_err(), Refusal::Stopped);
+}
+
+#[test]
+fn hole_suffix_is_normalized_on_svg_input() {
+    for layer in ["PART--holes", "PART--HOLES", "PART--HoLeS"] {
+        let input = svg_layer(layer, r#"<circle r="2"/>"#);
+        let (bytes, report) = convert(&input, Selection::Whole, Target::Dxf);
+        let file = read_dxf(&bytes, &DxfOptions::default()).unwrap();
+        assert_eq!(file.outlines[0].layer, "PART--holes");
+        assert_eq!(
+            report["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["reason"] == "layer_name_normalized"),
+            layer != "PART--holes"
+        );
+    }
+}
+
+#[test]
+fn hole_suffix_is_normalized_on_dxf_input() {
+    let data = "0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES 0 CIRCLE 8 PART--HOLES 10 0 20 0 40 2 0 ENDSEC 0 EOF".replace(' ',"\n") + "\n";
+    let (bytes, _) = convert(
+        &open(data.as_bytes()),
+        Selection::Whole,
+        Target::Svg(SvgLook::Cut),
+    );
+    let file = read_svg(&bytes, SvgScale::FromFile).unwrap();
+    assert_eq!(file.shapes[0].layer.as_deref(), Some("PART--holes"));
 }

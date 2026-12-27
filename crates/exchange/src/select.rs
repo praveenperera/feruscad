@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use feruscad_files::{StepPart, StepRepair};
-use feruscad_kernel::Chain;
+use feruscad_files::StepShape;
+use feruscad_kernel::{Chain, Placement};
 use serde::Serialize;
 
 use crate::report::Chosen;
@@ -36,8 +36,9 @@ pub(crate) enum Geometry<'a> {
 #[derive(Debug)]
 pub(crate) struct Part<'a> {
     pub id: &'a str,
-    pub body: StepPart<'a>,
-    pub repair: StepRepair,
+    pub name: &'a str,
+    pub shape: &'a StepShape,
+    pub places: Vec<Placement>,
 }
 
 impl Session {
@@ -88,17 +89,11 @@ impl Session {
                     })?;
                     let places = positions.iter().map(|&i| body.places[i]).collect();
                     occurrences += positions.len();
-                    let name = item.name.parse().map_err(|_| Refusal::InvalidInput {
-                        message: format!("unsupported part name {}", item.name),
-                    })?;
                     parts.push(Part {
                         id: &item.id,
-                        body: StepPart {
-                            name,
-                            shape: &shape.painted,
-                            places,
-                        },
-                        repair: shape.repair,
+                        name: &item.name,
+                        shape,
+                        places,
                     });
                 }
                 Model::Drawing(chains) => {

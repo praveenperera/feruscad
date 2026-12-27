@@ -70,10 +70,17 @@ requires an explicit selection. Every selected item must be available. The
 report lists all excluded items. Use `--allow-repairs` to accept STEP edges
 sewn by the reader or outlines it had to reverse.
 
+Selection uses the original STEP names and IDs. GLB labels fit on one line
+of up to 60 bytes. The report shows the output label if the writer shortens
+a name, replaces a control character, removes a trailing backslash or uses
+the body ID. STL accepts the same bodies and stores no names.
+
 Drawings keep open paths and closed contours, including holes, arcs, circles
 and ellipses. Open marks can share a layer with filled areas. Layers use
-letters, digits, dashes, underscores and dots. The reader joins DXF endpoints
-on the same layer within 0.001 mm.
+letters, digits, dashes, underscores and dots. A hole layer suffix such as
+`--HOLES` becomes `--holes`. The reader joins DXF endpoints on the same layer
+within 0.001 mm. The report identifies short strokes that are in the DXF
+file but can disappear when the reader joins outlines.
 Multiple drawing heights are refused. Check the report for skipped text,
 styles, clipping, hidden shapes and unsupported entities before using the paths.
 For a drawing without physical scale, give `--unit um|mm|cm|m|in|ft` to
@@ -83,8 +90,9 @@ the units in the file.
 Use `--dry-run` to check a plan without writing geometry. Use `--report FILE`
 to save the plan or the successful conversion report as JSON. The
 `feruscad.exchange` version 1 report gives each property's origin, outcome
-and reason. The reader checks the output before publication. For a drawing,
-the counts of open and closed paths must match on each layer. Conversion
+and reason. The reader checks the output before publication. For SVG it
+checks open and closed path counts per layer. For DXF it checks the layer
+names, bounds and total stroke length before joining endpoints. Conversion
 does no design verification, print compensation, splitting or bed layout.
 
 The command protects the input and stages both files before replacing either.
