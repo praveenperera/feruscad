@@ -1,0 +1,55 @@
+//! The words of the archive for lists of choices in other crates
+//!
+//! Each list is written out again here, so a new choice there stops the build instead of getting
+//! into a file under a name that nobody decided about
+
+use feruscad_files::StepSchema;
+use feruscad_files::parametric::{IntentKind, Limit, Origin, Outcome, Purpose, StepOrigin};
+use feruscad_kernel::PlaneName;
+use serde::{Deserialize, Serialize};
+
+macro_rules! words {
+    ($($(#[$doc:meta])* $own:ident for $other:ident { $($word:ident),* $(,)? })*) => {
+        $(
+            $(#[$doc])*
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+            #[serde(rename_all = "snake_case")]
+            pub(crate) enum $own { $($word),* }
+
+            impl From<$other> for $own {
+                fn from(own: $other) -> Self {
+                    match own { $($other::$word => Self::$word),* }
+                }
+            }
+
+            impl From<$own> for $other {
+                fn from(own: $own) -> Self {
+                    match own { $($own::$word => Self::$word),* }
+                }
+            }
+        )*
+    };
+}
+
+words! {
+    /// Where the knowledge about something comes from
+    OriginWord for Origin { Authored, Imported, Inferred, Generated }
+    /// Who came up with a step
+    StepOriginWord for StepOrigin { Authored, Inferred, Generated }
+    /// What became of something
+    OutcomeWord for Outcome {
+        Preserved, Translated, Approximated, Fixed, Unsupported, Missing, Invalidated,
+    }
+    /// A kind of knowledge
+    IntentWord for IntentKind {
+        Geometry, Places, Features, Sketches, Equations, Mates, Requirements, Verdicts,
+    }
+    /// What a requirement is about
+    PurposeWord for Purpose { Functional, Manufacturing }
+    /// Which side of a limit is allowed
+    LimitWord for Limit { AtLeast, AtMost }
+    /// A plane through the origin
+    PlaneWord for PlaneName { Xy, Yz, Zx, Xz, Yx, Zy }
+    /// The words of a STEP file
+    SchemaWord for StepSchema { Ap214, Ap242 }
+}

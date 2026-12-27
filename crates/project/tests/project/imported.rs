@@ -1,0 +1,189 @@
+//! Parts that start from a finished solid of another program
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use feruscad_files::parametric::{
+    Depth, FirstFeature, FirstWork, Formula, IntentKind, Key, ModelParts, Outcome, Parameters,
+    ParametricModel, PlannedFeature, PlannedPart, StepOrigin, Support, Work,
+};
+use feruscad_files::{
+    RoundFaces, StepChild, StepGroup, StepPart, StepSchema, read_step, write_step,
+};
+use feruscad_kernel::{
+    BoxPosition, FaceName, ORIGIN, Placement, PlaneName, RoundOptions, Solid, Tolerance, block,
+    cylinder, v3,
+};
+use feruscad_project::{
+    Facets, ImportedFile, NotPortable, OpenError, Project, ProjectError, ProjectParts,
+    open_project_bytes, save_project_bytes, with_portable_solids,
+};
+
+use crate::bracket::{SOURCE, circle, file, key, of, sources};
+use crate::zipped::{unzipped, zipped};
+
+/// A plate with a hole. Its faces have names, and the hole has an exact round face
+fn drilled() -> Solid {
+    let plate = block(v3(40.0, 30.0, 8.0), BoxPosition::Corner(ORIGIN)).unwrap();
+    let options = RoundOptions {
+        at: v3(8.0, 8.0, -1.0),
+        ..RoundOptions::default()
+    };
+    let rod = cylinder(3.0, 10.0, options).unwrap();
+    let plate = plate.named("stock").unwrap();
+    plate.cut(&rod.named("bolt").unwrap()).unwrap()
+}
+
+/// A bought part with one more hole, whose place a parameter gives
+fn changed(solid: Solid, on: Support) -> ParametricModel {
+    let pocket = Work::Pocket {
+        on,
+        sketch: circle(Formula::mm(15.0), of("x"), Formula::mm(2.5)),
+        depth: Depth::Through,
+    };
+    let part = PlannedPart {
+        name: key("plate"),
+        first: FirstFeature {
+            name: key("bought"),
+            work: FirstWork::Imported(Arc::new(solid)),
+        },
+        then: vec![PlannedFeature {
+            name: key("hole"),
+            work: pocket,
+            origin: StepOrigin::Authored,
+        }],
+    };
+    let own = ModelParts {
+        parameters: Parameters::new(vec![(key("x"), Formula::mm(25.0))]).unwrap(),
+        parts: vec![part],
+        ..ModelParts::default()
+    };
+    ParametricModel::new(key("changed"), own).unwrap()
+}
+
+fn project(
+    model: ParametricModel,
+    imports: BTreeMap<Key, ImportedFile>,
+) -> Result<Project, ProjectError> {
+    Project::new(ProjectParts {
+        sources: sources(SOURCE),
+        model,
+        imports,
+        metadata: BTreeMap::new(),
+    })
+}
+
+fn first_solid(model: &ParametricModel) -> &Solid {
+    match &model.parts()[0].first.work {
+        FirstWork::Imported(solid) => solid,
+        FirstWork::Pad { .. } => panic!("a sketch"),
+    }
+}
+
+fn step_of(solid: &Solid) -> Vec<u8> {
+    let painted = solid.painted();
+    let part = StepPart {
+        name: "plate".parse().unwrap(),
+        shape: &painted,
+        places: vec![Placement::STILL],
+    };
+    let group = StepGroup {
+        name: "plate".parse().unwrap(),
+        children: vec![StepChild::Part(part)],
+    };
+    let made = write_step(&group, RoundFaces::default(), StepSchema::Ap242);
+    made.unwrap().text().into()
+}
+
+#[test]
+fn a_solid_from_a_step_file_comes_back_exactly_from_that_file() {
+    let bytes = step_of(&drilled());
+    let facets = Facets::Custom {
+        chord: 0.05,
+        degrees: 12.0,
+    };
+    let tolerance = Tolerance::new(0.05, 12.0).unwrap();
+    let read = read_step(&bytes, tolerance).unwrap();
+    let solid = read.bodies[0].shape.as_ref().unwrap().painted.solid();
+    let model = changed(solid.clone(), Support::Plane(PlaneName::Yx));
+    // its triangles alone would lose the exact round face of the hole
+    let lost = project(model.clone(), BTreeMap::new()).unwrap_err();
+    let part = key("plate");
+    let wanted = NotPortable::Solid { part: part.clone() };
+    assert_eq!(lost, ProjectError::NotPortable(wanted));
+
+    let import = |facets| ImportedFile {
+        name: file("bought.step"),
+        contents: bytes.clone().into(),
+        body: 0,
+        facets,
+    };
+    let other = BTreeMap::from([(part.clone(), import(Facets::Standard))]);
+    let other = project(model.clone(), other).unwrap_err().to_string();
+    assert!(
+        other.contains("does not give the imported solid"),
+        "{other}"
+    );
+
+    let imports = BTreeMap::from([(part.clone(), import(facets))]);
+    let own = project(model.clone(), imports).unwrap();
+    let saved = save_project_bytes(&own).unwrap();
+    let back = open_project_bytes(&saved.bytes).unwrap();
+    assert!(back.report.is_clean());
+    let found = first_solid(back.project.model());
+    assert_eq!(format!("{found:?}"), format!("{solid:?}"));
+    assert_eq!(back.project.model().transfers(), model.transfers());
+    assert!(save_project_bytes(&back.project).unwrap().bytes == saved.bytes);
+
+    // the file stays with the part while other things change
+    let moved = back.project.model();
+    let moved = moved.with_parameter(&key("x"), Formula::mm(27.0)).unwrap();
+    let moved = back.project.with_model(moved, BTreeMap::new()).unwrap();
+    assert!(moved.imports().contains_key(&part));
+}
+
+#[test]
+fn a_solid_without_a_file_keeps_its_triangles_and_names_and_tells_what_it_lost() {
+    let on = Support::Face(FaceName::feature("bolt"));
+    let model = changed(drilled(), on);
+    let (plain, lost) = with_portable_solids(&model).unwrap();
+    assert_eq!(lost, [key("plate")]);
+    let (same, lost) = with_portable_solids(&plain).unwrap();
+    assert_eq!((lost.len(), same.transfers().len()), (0, 5));
+
+    let saved = save_project_bytes(&project(plain, BTreeMap::new()).unwrap()).unwrap();
+    let back = open_project_bytes(&saved.bytes).unwrap();
+    let solid = first_solid(back.project.model());
+    assert_eq!(
+        solid.places().collect::<Vec<_>>(),
+        drilled().places().collect::<Vec<_>>()
+    );
+    let names: Vec<_> = solid.face_names().iter().map(ToString::to_string).collect();
+    assert_eq!(names, ["bolt", "stock"]);
+    let told = back.project.model().transfers();
+    let geometry = told.iter().find(|own| own.what == IntentKind::Geometry);
+    assert_eq!(geometry.unwrap().outcome, Outcome::Approximated);
+    assert!(save_project_bytes(&back.project).unwrap().bytes == saved.bytes);
+}
+
+#[test]
+fn a_changed_solid_gives_no_design() {
+    let plain = drilled().to_mesh().to_solid().unwrap();
+    let model = changed(plain, Support::Plane(PlaneName::Yx));
+    let own = project(model, BTreeMap::new()).unwrap();
+    let mut files = unzipped(&save_project_bytes(&own).unwrap().bytes);
+    let name = files.keys().find(|own| own.starts_with("solids/"));
+    let name = name.unwrap().clone();
+    let last = files.get_mut(&name).unwrap().last_mut().unwrap();
+    *last ^= 1;
+    let altered = open_project_bytes(&zipped(&files)).unwrap_err();
+    assert!(
+        altered
+            .to_string()
+            .contains("not the one that the model was made with"),
+        "{altered}"
+    );
+    files.remove(&name);
+    let missing = open_project_bytes(&zipped(&files));
+    assert!(matches!(missing, Err(OpenError::Missing(own)) if own == name));
+}

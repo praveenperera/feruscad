@@ -1,0 +1,279 @@
+//! Archives that are made to do harm, or that are none
+
+use std::io::{Cursor, Write};
+
+use feruscad_project::{
+    ArchiveError, FileName, Limits, OpenError, open_project_bytes, open_project_bytes_within,
+    save_project_bytes, save_project_bytes_within,
+};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use crate::bracket::whole;
+use crate::zipped::{Files, swap, unzipped, zipped};
+
+fn saved() -> Vec<u8> {
+    save_project_bytes(&whole()).unwrap().bytes
+}
+
+#[track_caller]
+fn refused(bytes: &[u8], limits: &Limits) -> ArchiveError {
+    match open_project_bytes_within(bytes, limits) {
+        Err(OpenError::Archive(why)) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The saved archive with one more entry, whatever its name
+fn with_entry(name: &str, contents: &[u8]) -> Vec<u8> {
+    let mut files = unzipped(&saved());
+    files.insert(name.into(), contents.to_vec());
+    zipped(&files)
+}
+
+#[test]
+fn names_that_leave_the_folder_or_break_on_some_system_are_refused() {
+    let long = "a".repeat(300);
+    for name in [
+        "../evil.fcad",
+        "source/../../evil.fcad",
+        "source/./a.fcad",
+        "/etc/passwd",
+        "source//a.fcad",
+        "source\\..\\a.fcad",
+        "C:/a.fcad",
+        "source/nul.fcad",
+        "source/COM1",
+        "source/a.",
+        "source/a\nb",
+        &long,
+    ] {
+        let why = refused(&with_entry(name, b"x"), &Limits::STANDARD);
+        assert!(matches!(why, ArchiveError::Name(_)), "{name}: {why}");
+        assert!(name.parse::<FileName>().is_err(), "{name}");
+    }
+    let name = "deckel/größe 2.fcad";
+    assert_eq!(name.parse::<FileName>().unwrap().as_str(), name);
+}
+
+#[test]
+fn two_entries_with_one_name_are_refused() {
+    let bytes = saved();
+    // a second entry whose name gets the same length, so that only its letters have to change
+    let own = with_entry("source/main.fcaX", b"other");
+    let text = b"source/main.fcaX";
+    let mut twice = own.clone();
+    for at in 0..=own.len() - text.len() {
+        if own[at..].starts_with(text) {
+            twice[at + text.len() - 1] = b'd';
+        }
+    }
+    let why = refused(&twice, &Limits::STANDARD);
+    assert!(matches!(why, ArchiveError::Twice { .. }), "{why}");
+    // and so are two that are one on a system without capital letters
+    let why = refused(&with_entry("source/Main.fcad", b"x"), &Limits::STANDARD);
+    assert!(matches!(why, ArchiveError::Twice { .. }), "{why}");
+    assert!(open_project_bytes(&bytes).is_ok());
+}
+
+#[test]
+fn an_archive_that_swells_is_refused_before_it_is_unpacked() {
+    // 20 MiB of zeros take 20 kB
+    let bomb = with_entry("artifacts/zeros.stl", &vec![0; 20 << 20]);
+    assert!(bomb.len() < 1 << 20);
+    let why = refused(&bomb, &Limits::STANDARD);
+    let name = "artifacts/zeros.stl".to_owned();
+    assert_eq!(why, ArchiveError::Swells { name, most: 200 });
+    // many small ones together are no better
+    let mut files = unzipped(&saved());
+    for row in 0..60 {
+        files.insert(format!("artifacts/{row}.stl"), vec![0; 1 << 20]);
+    }
+    let packed = zipped(&files);
+    let most = (60 << 20) / packed.len() as u64 - 1;
+    let limits = Limits {
+        growth: most,
+        ..Limits::STANDARD
+    };
+    let name = "the archive".to_owned();
+    let why = refused(&packed, &limits);
+    assert_eq!(why, ArchiveError::Swells { name, most });
+}
+
+#[test]
+fn an_entry_that_lies_about_its_length_is_refused() {
+    let mut files = Files::new();
+    files.insert("manifest.json".into(), vec![b' '; 5000]);
+    let mut bytes = zipped(&files);
+    let mark = 5000_u32.to_le_bytes();
+    let places: Vec<usize> = (0..bytes.len() - 4)
+        .filter(|&at| bytes[at..].starts_with(&mark))
+        .collect();
+    assert!(!places.is_empty());
+    for at in places {
+        bytes[at..at + 4].copy_from_slice(&10_u32.to_le_bytes());
+    }
+    let why = refused(&bytes, &Limits::STANDARD);
+    assert!(matches!(why, ArchiveError::Damaged(_)), "{why}");
+}
+
+#[test]
+fn every_limit_holds_for_opening_and_for_saving() {
+    let bytes = saved();
+    let standard = Limits::STANDARD;
+    let largest = unzipped(&bytes).values().map(Vec::len).max().unwrap() as u64;
+    let limits = [
+        Limits {
+            archive_bytes: bytes.len() as u64 - 1,
+            ..standard
+        },
+        Limits {
+            unpacked_bytes: largest,
+            ..standard
+        },
+        Limits {
+            entry_bytes: largest - 1,
+            ..standard
+        },
+        Limits {
+            json_bytes: 1000,
+            ..standard
+        },
+        Limits {
+            entries: 9,
+            ..standard
+        },
+    ];
+    let project = whole();
+    for limits in limits {
+        let read = refused(&bytes, &limits).to_string();
+        let written = save_project_bytes_within(&project, &limits).unwrap_err();
+        assert_eq!(written.to_string(), read);
+    }
+}
+
+#[test]
+fn a_link_is_no_file() {
+    let options = SimpleFileOptions::default();
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    archive
+        .add_symlink("source/main.fcad", "/etc/passwd", options)
+        .unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+    let why = refused(&bytes, &Limits::STANDARD);
+    assert!(matches!(why, ArchiveError::NoPlainFile { .. }), "{why}");
+}
+
+#[test]
+fn no_cut_and_no_flipped_byte_gives_the_saved_project_with_other_bytes() {
+    let bytes = saved();
+    for length in [0, 1, 100, bytes.len() / 2, bytes.len() - 1] {
+        let why = refused(&bytes[..length], &Limits::STANDARD);
+        assert!(matches!(why, ArchiveError::Damaged(_)), "{length}: {why}");
+    }
+    let whole = unzipped(&bytes);
+    // stored entries have their bytes in the archive as they are
+    for (name, own) in &whole {
+        let places = bytes.windows(own.len());
+        let start = places
+            .enumerate()
+            .find(|(_, found)| *found == own.as_slice())
+            .unwrap_or_else(|| panic!("{name}"))
+            .0;
+        let mut flipped = bytes.clone();
+        flipped[start + own.len() / 2] ^= 1;
+        match open_project_bytes(&flipped) {
+            Err(OpenError::Archive(ArchiveError::Damaged(_))) => {
+                assert!(!name.starts_with("artifacts/"), "{name}");
+            }
+            // a finished file can be made again, so the design opens without it
+            Ok(own) => {
+                assert!(name.starts_with("artifacts/"), "{name}");
+                assert!(!own.report.is_clean());
+                assert_eq!(own.project.artifacts().len(), 1);
+            }
+            Err(other) => panic!("{name}: {other}"),
+        }
+    }
+}
+
+#[test]
+fn other_archives_and_other_versions_say_what_they_are() {
+    let mut files = Files::new();
+    files.insert("3D/3dmodel.model".into(), b"<model/>".to_vec());
+    let own = open_project_bytes(&zipped(&files));
+    assert!(matches!(own, Err(OpenError::NoProject)));
+
+    let mut files = unzipped(&saved());
+    swap(
+        &mut files,
+        "manifest.json",
+        "\"version\": 1",
+        "\"version\": 2, \"new\": 0",
+    );
+    let own = open_project_bytes(&zipped(&files));
+    assert!(matches!(own, Err(OpenError::Version { found: 2 })));
+
+    let mut files = unzipped(&saved());
+    swap(
+        &mut files,
+        "manifest.json",
+        "\"version\": 1",
+        "\"version\": 1, \"new\": 0",
+    );
+    let why = open_project_bytes(&zipped(&files)).unwrap_err().to_string();
+    assert!(why.contains("unknown field `new`"), "{why}");
+}
+
+#[test]
+fn a_file_in_the_wrong_folder_or_a_number_beyond_all_is_refused() {
+    let mut files = unzipped(&saved());
+    swap(
+        &mut files,
+        "manifest.json",
+        "\"path\": \"model.json\"",
+        "\"path\": \"source/main.fcad\"",
+    );
+    let why = open_project_bytes(&zipped(&files)).unwrap_err().to_string();
+    assert!(why.contains("source/main.fcad is no place"), "{why}");
+
+    let mut files = unzipped(&saved());
+    swap(
+        &mut files,
+        "model.json",
+        "\"amount\": 60.0",
+        "\"amount\": 1e999",
+    );
+    let own = open_project_bytes(&zipped(&files));
+    assert!(matches!(own, Err(OpenError::Model(_))), "{own:?}");
+}
+
+#[test]
+fn a_very_long_row_of_parameters_is_refused_before_anybody_follows_it() {
+    let mut files = unzipped(&saved());
+    let mut model: serde_json::Value = serde_json::from_slice(&files["model.json"]).unwrap();
+    let parameters = model["parameters"].as_array_mut().unwrap();
+    let count = 100_000;
+    for row in 0..count {
+        let formula = if row + 1 == count {
+            serde_json::json!([{"value": {"amount": 1.0}}])
+        } else {
+            serde_json::json!([{"parameter": format!("p{}", row + 1)}])
+        };
+        let name = format!("p{row}");
+        parameters.push(serde_json::json!({"name": name, "formula": formula}));
+    }
+    let text = serde_json::to_vec(&model).unwrap();
+    files.insert("model.json".into(), text);
+    let mut own = Cursor::new(Vec::new());
+    let mut archive = ZipWriter::new(&mut own);
+    // stored, as this much of the same would count as an archive that swells
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (name, contents) in &files {
+        archive.start_file(name.as_str(), options).unwrap();
+        archive.write_all(contents).unwrap();
+    }
+    archive.finish().unwrap();
+    let why = open_project_bytes(&own.into_inner()).unwrap_err();
+    assert!(why.to_string().contains("in a row"), "{why}");
+}
