@@ -385,13 +385,14 @@ pub const MODELED: &[Item] = &[
     func(
         "edge",
         "crates/strength/src/bend/worst.rs",
-        "pub(crate) fn judge(stage: &Stage,",
+        "pub(crate) fn judge(",
     ),
     func("edge", "crates/strength/src/bend/worst.rs", "fn lines_of("),
     // nets
     constant("net", "crates/strength/src/bend/stage.rs", "const HOLD:"),
+    func("net", "crates/strength/src/bend/stage.rs", "fn hold_of("),
     func("net", "crates/strength/src/bend/stage.rs", "fn held_share("),
-    func("net", "crates/strength/src/bend/stage.rs", "fn add_held("),
+    func("net", "crates/strength/src/bend/stage.rs", "fn add_grip("),
     func("net", "crates/strength/src/bend/stage.rs", "fn each_hold("),
     constant("net", "crates/strength/src/bend/narrow.rs", "const SMOOTH:"),
     constant("net", "crates/strength/src/bend/narrow.rs", "const HELD:"),
@@ -399,18 +400,14 @@ pub const MODELED: &[Item] = &[
     func(
         "net",
         "crates/strength/src/bend/narrow.rs",
-        "pub(crate) fn hull(",
+        "pub(crate) fn hull(&self, other: &Self) -> Self {\n        let peak = ",
     ),
     func(
         "net",
         "crates/strength/src/bend/narrow.rs",
         "fn after(&self, before:",
     ),
-    func(
-        "net",
-        "crates/strength/src/bend/narrow.rs",
-        "fn bent(stage:",
-    ),
+    func("net", "crates/strength/src/bend/narrow.rs", "fn bent("),
     func("net", "crates/strength/src/bend/narrow.rs", "fn least_of("),
     func(
         "net",
@@ -425,6 +422,76 @@ pub const MODELED: &[Item] = &[
         "pub(crate) fn answer_with(",
     ),
     func("net", "crates/strength/src/solve.rs", "fn bent("),
+    // the shapes that a part bends into
+    func(
+        "bent",
+        "crates/strength/src/bend/bow.rs",
+        "fn new(bit: &Bit,",
+    ),
+    func("bent", "crates/strength/src/bend/bow.rs", "fn force("),
+    func("bent", "crates/strength/src/bend/bow.rs", "fn resistance("),
+    func(
+        "bent",
+        "crates/strength/src/bend/stage.rs",
+        "fn at(&self, bit: usize",
+    ),
+    constant("bent", "crates/strength/src/bend/follow.rs", "const FOUND:"),
+    constant("bent", "crates/strength/src/bend/follow.rs", "const STRAY:"),
+    constant("bent", "crates/strength/src/bend/follow.rs", "const QUICK:"),
+    constant(
+        "bent",
+        "crates/strength/src/bend/follow.rs",
+        "const ROUNDS:",
+    ),
+    constant(
+        "bent",
+        "crates/strength/src/bend/follow.rs",
+        "const SHORTEST:",
+    ),
+    func(
+        "bent",
+        "crates/strength/src/bend/follow.rs",
+        "pub(crate) fn to(",
+    ),
+    func("bent", "crates/strength/src/bend/follow.rs", "fn step("),
+    func("bent", "crates/strength/src/bend/follow.rs", "fn pushing("),
+    func("bent", "crates/strength/src/bend/follow.rs", "fn slope_at("),
+    func("bent", "crates/strength/src/bend/worst.rs", "fn look("),
+    func(
+        "bent",
+        "crates/strength/src/bend/worst.rs",
+        "pub(crate) fn most_asked(",
+    ),
+    func(
+        "bent",
+        "crates/strength/src/bend/narrow.rs",
+        "fn hull(&self, other: &Self) -> Self {\n        match (self, other)",
+    ),
+    func(
+        "bent",
+        "crates/strength/src/bend/narrow.rs",
+        "pub(crate) fn hull(&self, other: &Self) -> Self {\n        let peaks = ",
+    ),
+    constant("bent", "crates/strength/src/solve.rs", "const ADDS:"),
+    constant("bent", "crates/strength/src/solve.rs", "const ROOM:"),
+    constant("bent", "crates/strength/src/solve.rs", "const WIDEST:"),
+    constant("bent", "crates/strength/src/solve.rs", "const STAYS:"),
+    func("bent", "crates/strength/src/solve.rs", "fn is_below("),
+    func(
+        "bent",
+        "crates/strength/src/solve.rs",
+        "fn takes(&self, q: &Question",
+    ),
+    func("bent", "crates/strength/src/solve.rs", "fn look("),
+    func("bent", "crates/strength/src/solve.rs", "fn shift_to("),
+    func("bent", "crates/strength/src/solve.rs", "fn drive("),
+    func("bent", "crates/strength/src/solve.rs", "fn stops("),
+    func("bent", "crates/strength/src/solve.rs", "fn shift("),
+    func(
+        "bent",
+        "crates/strength/src/solve.rs",
+        "fn takes(&self, mut from: Course",
+    ),
 ];
 
 /// Path of the committed stamp list relative to the repository root
@@ -701,7 +768,7 @@ mod tests {
     fn modeled_item_counts_match_documented_breakdown() {
         let fns = MODELED.iter().filter(|i| i.kind == Kind::Fn).count();
         let consts = MODELED.iter().filter(|i| i.kind == Kind::Const).count();
-        assert_eq!((fns, consts, MODELED.len()), (73, 28, 101));
+        assert_eq!((fns, consts, MODELED.len()), (94, 37, 131));
     }
 
     #[test]

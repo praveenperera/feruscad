@@ -232,11 +232,19 @@ theorem lowest_condition_counts :
 
 /-- **Dry bars carry nothing for a damp part, and still count against it**. So do those of which nobody says how damp they were -/
 theorem dry_bars_for_a_damp_part :
-    let nylon : Question := { asks with damp := countsAsDamp true false }
+    let nylon : Question := { asks with water := asksWater true .unsaid }
     let damp : Record := .pulled ⟨{ somebody with water := .said .damp }, .bars [45, 45, 45]⟩
     let dry : Record := .pulled ⟨{ somebody with water := .said .dry }, .bars [30, 30, 30]⟩
     lowestEnd [dry] nylon none = none ∧ lowestEnd [upright45] nylon none = none ∧ lowestEnd [damp] nylon none = some 30
       ∧ lowestEnd [damp, dry] nylon none = some 20 := by decide +kernel
+
+/-- **Dry bars of any plastic carry nothing for a part of which nobody says that it stays dry**, and still count against it -/
+theorem dry_bars_for_any_part :
+    let unknown : Question := { asks with water := asksWater false .unsaid }
+    let stays : Question := { asks with water := asksWater true (.said .dry) }
+    let dry : Record := .pulled ⟨{ somebody with water := .said .dry }, .bars [30, 30, 30]⟩
+    lowestEnd [dry] unknown none = none ∧ lowestEnd [upright45, dry] unknown none = some 20
+      ∧ lowestEnd [dry] stays none = some 20 := by decide +kernel
 
 /-- **Bars of which nobody says whether they were annealed carry nothing**, neither for a part that is not treated nor for one that is, and
 still count against both -/

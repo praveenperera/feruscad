@@ -108,21 +108,37 @@ impl fmt::Display for Lacks {
     }
 }
 
+/// The state that a part is in: what was done to it after the print, and how damp it gets
+#[derive(Clone, Copy)]
+struct State<'a> {
+    treated: &'a Treated,
+    water: &'a Known<Water>,
+}
+
+impl State<'_> {
+    /// What a part is in when nobody says anything about it
+    const PLAIN: Self = State {
+        treated: &Treated::No,
+        water: &Known::NotSaid,
+    };
+}
+
 impl Question {
-    fn service(self, treated: &Treated) -> Service {
+    fn service(self, state: State) -> Service {
         let lasts = match self {
             Self::Along | Self::Across | Self::Bends => Lasts::Moment,
             Self::AlongForAnHour | Self::AcrossForAnHour => Lasts::For(hour()),
         };
         Service {
-            treated: treated.clone(),
+            treated: state.treated.clone(),
+            water: state.water.clone(),
             ..Service::new(lasts, Temperature::ROOM)
         }
     }
 
     /// Whether the solver has a limit that a part may hold by
-    fn is_answered(self, profile: &Profile, treated: &Treated) -> bool {
-        let service = self.service(treated);
+    fn is_answered(self, profile: &Profile, state: State) -> bool {
+        let service = self.service(state);
         match self {
             Self::Along | Self::AlongForAnHour => {
                 let limit = profile.strength_in_layers(Lines::Crossed, &service);
@@ -140,7 +156,7 @@ impl Question {
     }
 
     /// Whether the solver refuses an answer because published bars leave no sure strength
-    fn has_nothing_sure(self, profile: &Profile, treated: &Treated) -> bool {
+    fn has_nothing_sure(self, profile: &Profile, state: State) -> bool {
         let has_it = |gaps: &[Gap]| {
             gaps.iter().any(|gap| match gap {
                 Gap::Evidence { unfit, .. } => unfit
@@ -150,7 +166,7 @@ impl Question {
                 Gap::Model(_) | Gap::WorkLimit => false,
             })
         };
-        let service = self.service(treated);
+        let service = self.service(state);
         match self {
             Self::Along | Self::AlongForAnHour => {
                 match profile.strength_in_layers(Lines::Crossed, &service) {
@@ -294,13 +310,12 @@ impl Filament {
     /// never tell something else than an answer does
     pub fn lacks(&self, question: Question) -> Lacks {
         let own = self.profile();
-        let untreated = &Treated::No;
         let is_enough = |all: Vec<Measurement>| {
             self.asked_again(all)
-                .is_some_and(|profile| question.is_answered(&profile, untreated))
+                .is_some_and(|profile| question.is_answered(&profile, State::PLAIN))
         };
         let with = |tests: Vec<Measurement>| is_enough([own.measurements(), &tests].concat());
-        if question.is_answered(own, untreated) {
+        if question.is_answered(own, State::PLAIN) {
             return Lacks::Nothing;
         }
         let said = own.measurements().iter().cloned().map(|m| match m.treated {
@@ -314,7 +329,7 @@ impl Filament {
             return Lacks::AWordOnTreatment;
         }
         let mut spools = self.spools().into_iter();
-        if spools.any(|profile| question.is_answered(&profile, untreated)) {
+        if spools.any(|profile| question.is_answered(&profile, State::PLAIN)) {
             return Lacks::AWordOnTheEdition;
         }
 
@@ -334,9 +349,10 @@ impl Filament {
                     continue;
                 };
                 printed_ways.push(way.clone());
-                let water = if takes_water {
-                    Known::Is(Water::Damp)
-                } else if matches!(m.property, Property::Endured(..)) {
+                // dry bars carry nothing until somebody says that the part stays dry
+                let is_like_the_part =
+                    matches!(m.property, Property::Endured(..)) && m.water != Known::Is(Water::Dry);
+                let water = if is_like_the_part && !takes_water {
                     m.water.clone()
                 } else {
                     Known::Is(Water::Damp)
@@ -376,9 +392,12 @@ impl Filament {
                 return lacks_stay;
             }
         } else {
-            let states = own.measurements().iter().filter_map(|m| m.treated.said());
-            let mut others = states.filter(|state| *state != untreated);
-            if others.any(|state| question.is_answered(own, state)) {
+            // some were dried as well, and hold for a part that is kept as they were
+            let mut states = own.measurements().iter().filter_map(|m| {
+                let (treated, water) = (m.treated.said()?, &m.water);
+                (*treated != Treated::No).then_some(State { treated, water })
+            });
+            if states.any(|state| question.is_answered(own, state)) {
                 return Lacks::UntreatedBars;
             }
         }
@@ -400,7 +419,7 @@ impl Filament {
         // only blame the spread when the solver itself reports bars that may have carried nothing
         if self
             .asked_again(combined)
-            .is_some_and(|profile| question.has_nothing_sure(&profile, untreated))
+            .is_some_and(|profile| question.has_nothing_sure(&profile, State::PLAIN))
         {
             return Lacks::AWordOnTheSpread;
         }

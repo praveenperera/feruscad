@@ -247,10 +247,12 @@ impl<'a> Weighed<'a> {
         {
             all.push(Unfit::OtherLines(lines.clone()));
         }
-        let (asked, tested) = (service.water.said().copied(), self.of.water.said().copied());
-        if let (Some(asked @ Water::Dry), Some(Water::Damp)) = (asked, tested) {
-            let tested = self.of.water.clone();
-            all.push(Unfit::OtherWater { asked, tested });
+        let (asked, tested) = (&service.water, &self.of.water);
+        if let (Known::Is(Water::Dry), Known::Is(Water::Damp)) = (asked, tested) {
+            all.push(Unfit::OtherWater {
+                asked: asked.clone(),
+                tested: tested.clone(),
+            });
         }
         if let Known::Is(Specimen::Printed(settings)) = &self.of.specimen
             && let Known::Is(filled @ ..100) = settings.filled_percent
@@ -712,24 +714,31 @@ impl Profile {
             w.is(Worth::UNKNOWN, reason);
         }
         // a plastic that takes water is damp in a part, unless somebody says that it stays dry
-        let asked = (service.water.said().copied()).or(self.takes_water().map(|_| Water::Damp));
-        if let Some(asked) = asked {
-            let tested = w.of.water.clone();
-            let worth = match (asked, tested.said()) {
-                (Water::Damp, Some(Water::Damp)) | (Water::Dry, Some(Water::Dry)) => Worth::SAME,
-                (Water::Damp, Some(Water::Dry)) => Worth::BETTER,
-                (Water::Damp, None) => Worth::UNKNOWN,
-                // water only makes a print weaker and softer
-                (Water::Dry, Some(Water::Damp) | None) => Worth::NOT_BETTER,
-            };
-            w.is(
-                worth,
-                (!worth.is_floor).then_some(Unfit::OtherWater { asked, tested }),
-            );
-        } else if w.of.water == Known::Is(Water::Damp) {
-            // nobody has shown that water makes this plastic any weaker
-            w.is(Worth::NOT_BETTER, None);
+        let asked = match (&service.water, self.takes_water()) {
+            (Known::Is(water), _) => Known::Is(*water),
+            (Known::NotSaid, Some(_)) => Known::Is(Water::Damp),
+            (Known::NotSaid, None) => Known::NotSaid,
+        };
+        let tested = w.of.water.clone();
+        let worth = match (&asked, &tested) {
+            (Known::Is(Water::Damp), Known::Is(Water::Damp))
+            | (Known::Is(Water::Dry), Known::Is(Water::Dry))
+            | (Known::NotSaid, Known::NotSaid) => Worth::SAME,
+            // dry bars tell nothing sure of a part that may be damp. A name proves no plastic to be
+            // one that minds water, or not, so only a word on the part itself lets them carry
+            (Known::Is(Water::Damp) | Known::NotSaid, Known::Is(Water::Dry)) => Worth::BETTER,
+            (Known::Is(Water::Damp), Known::NotSaid) => Worth::UNKNOWN,
+            // water only makes a print weaker and softer
+            (Known::Is(Water::Dry), Known::Is(Water::Damp) | Known::NotSaid)
+            | (Known::NotSaid, Known::Is(Water::Damp)) => Worth::NOT_BETTER,
+        };
+        if (&asked, &tested) == (&Known::NotSaid, &Known::NotSaid) {
+            w.assumptions.push(Assumption::WaterNotSaid);
         }
+        w.is(
+            worth,
+            (!worth.is_floor).then_some(Unfit::OtherWater { asked, tested }),
+        );
     }
 
     /// Whether the bars were as warm as the part gets

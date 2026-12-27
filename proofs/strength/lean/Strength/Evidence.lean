@@ -169,8 +169,17 @@ inductive Water where
   | dry | damp
 deriving DecidableEq, Repr
 
-/-- Whether a part counts as damp: when its plastic gets weaker with water, as nylon does, unless the user says that it stays dry -/
-def countsAsDamp (weakerWhenDamp staysDry : Bool) : Bool := weakerWhenDamp && !staysDry
+/-- How damp a part counts as: as its user says, and else as damp when its plastic is known to get weaker with water, as nylon does -/
+def asksWater (weakerWhenDamp : Bool) : Said Water → Said Water
+  | .said w => .said w
+  | .unsaid => if weakerWhenDamp then .said .damp else .unsaid
+
+/-- Whether bars speak for a part that counts as so damp. Dry bars speak only for a part that is said to stay dry, whatever its plastic is
+called. Bars of which nobody says it speak for no part that counts as damp -/
+def watersFit : (part bars : Said Water) → Bool
+  | .said .dry, _ => true
+  | .said .damp, bars => bars = .said .damp
+  | .unsaid, bars => bars ≠ .said .dry
 
 inductive Specimen where
   /-- With the share of plastic inside, in percent -/
@@ -236,7 +245,7 @@ structure Question where
   direction : Direction
   warmest : Rat
   treatment : Option String
-  damp : Bool
+  water : Said Water
   range : Range
   safety : Safety
 
@@ -252,7 +261,7 @@ def Bars.gaps (m : Bars) (q : Question) : List Gap :=
   ++ (match m.specimen with | .printed _ => [] | _ => [.specimen])
   ++ (match m.warmth.celsius with | some t => if q.warmest ≤ t then [] else [.warmth] | none => [.warmth])
   ++ (if m.treatment = .said q.treatment then [] else [.treatment])
-  ++ (if q.damp = true ∧ m.water ≠ .said .damp then [.water] else [])
+  ++ (if watersFit q.water m.water then [] else [.water])
   ++ (if m.confirmed then [] else [.unconfirmed])
 
 /-- Everything that has to be known of a measurement before it carries an answer -/
@@ -263,8 +272,14 @@ structure Bars.Carries (m : Bars) (q : Question) : Prop where
   printed : ∃ f, m.specimen = .printed f
   warmth : ∃ t, m.warmth.celsius = some t ∧ q.warmest ≤ t
   treatment : m.treatment = .said q.treatment
-  water : q.damp = true → m.water = .said .damp
+  water : watersFit q.water m.water = true
   confirmed : m.confirmed = true
+
+/-- **Dry bars carry an answer only for a part that is said to stay dry** -/
+theorem dry_bars_need_a_dry_part (weaker : Bool) (service : Said Water) (h : watersFit (asksWater weaker service) (.said .dry) = true) :
+    service = .said .dry := by
+  revert h
+  rcases service with (_ | _) | _ <;> cases weaker <;> decide
 
 theorem Bars.carries_of_no_gap (m : Bars) (q : Question) (h : m.gaps q = []) : m.Carries q := by
   simp only [Bars.gaps, List.append_eq_nil_iff] at h

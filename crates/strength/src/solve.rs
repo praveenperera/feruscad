@@ -7,8 +7,9 @@ use feruscad_units::Length;
 
 use crate::answer::{Answer, Numbers, Weakest, Weakness};
 use crate::bend::{
-    Asks, Bent, Effort, Elastic, HOLLOW, Mistakes, Patch, Rises, Setup, Shell, ShellBudget,
-    ShellSamples, Skin, Surface, Trouble, Turn, bend, thinnest,
+    Asks, Bent, Bows, Course, Drive, Effort, Elastic, Factor, HOLLOW, Jumps, Mistakes, Most, Near,
+    Patch, Rises, Settled, Setup, Shares, Shell, ShellBudget, ShellSamples, Shift, Skin, Stage,
+    Surface, Trouble, Turn, bend, most_asked, thinnest,
 };
 use crate::decide::{Coverage, Finding, Findings, LimitRange, Range, Safety, Standing};
 use crate::gap::{Beyond, Gap, Need};
@@ -26,8 +27,16 @@ const OFF: f64 = 0.05;
 /// cosine is 0.97
 const TURNS: f64 = 0.25;
 
-/// At a fifth of the linear strain, stretching alone stores 4% as much energy
-const STRETCH: f64 = 0.2;
+/// So much stress may the bent shape add to the linear one, as a share. The cells are made as fine as the
+/// linear stress asks, so of more than that twice as much has to fit
+const ADDS: f64 = 0.2;
+
+/// A part that holds still stands under so many times its load with the safety. Walls that came out a little
+/// thinner, or an arch a little flatter, jump sooner
+const ROOM: f64 = 1.5;
+
+/// Cells that tell a stress badly tell what is added to it as badly, but no worse than so many times
+const WIDEST: f64 = 3.0;
 
 /// Under this share of the load at which it would jump aside, a part stays
 const STAYS: f64 = 1.0 / 3.0;
@@ -85,7 +94,8 @@ struct Judged {
     /// Where layers are pulled apart the most, if that is on a sharp inner edge
     edge_across: Option<V3>,
     far: Option<Range>,
-    takes: Option<f64>,
+    /// How many times its load the part takes with the safety, if it stands so long
+    may_take: Option<f64>,
     beyond: Vec<Beyond>,
     /// It bends too far even as stiff as coarse cells make it, so finer ones do not change that
     stays_outside: bool,
@@ -125,6 +135,7 @@ impl Known<'_> {
             _ => None,
         };
         let mut out = Judged {
+            // nothing is within the model before the part was seen to stand in its bent shape
             coverage: Coverage::Unclear,
             lines: unknown(limits[0]),
             bonds: unknown(limits[1]),
@@ -136,7 +147,7 @@ impl Known<'_> {
             weakest: None,
             edge_across: None,
             far: None,
-            takes: None,
+            may_take: None,
             beyond: Vec::new(),
             stays_outside: false,
             is_clear: false,
@@ -169,34 +180,32 @@ impl Known<'_> {
             Ask::Opens { .. } => (1.0, 1.0),
         };
         let linear = times(bent.moves, scale.soft);
+        let shift = match &bent.bows {
+            Bows::Stands(shift) => Some(shift),
+            Bows::NotFollowed | Bows::Jumps(_) => None,
+        };
+        let movement = movement.max(shift.map_or(1.0, |s| s.moves));
         out.far = linear.and_then(|r| Range::new(r.low(), r.high() * movement));
         let turn = bent.turns.high() * scale.soft.high();
         let turned = turn * more * rotation;
-        out.coverage = Coverage::Within;
         let stays_turned = bent.turns.low() * scale.soft.high() * more > TURNS;
         let stays_buckling = bent.stays_at.low() * scale.soft.high() * more > STAYS;
         out.stays_outside = stays_turned || stays_buckling;
-        // coarse cells can constrain the motion that relieves stretching, so keep refining
-        // until the other checks are clear too
-        if bent.stretch.high() > STRETCH {
-            out.coverage = Coverage::Outside;
-            out.beyond.push(Beyond::Stretching {
-                share: bent.stretch.high(),
-                most: STRETCH,
-            });
-        }
         if turned > TURNS {
-            out.coverage = Coverage::Outside;
             out.beyond.push(Beyond::LargeBend {
                 turns: turned.to_degrees(),
                 most: TURNS.to_degrees(),
             });
         }
         if aside > STAYS {
-            out.coverage = Coverage::Outside;
             let times = more / aside;
             out.beyond.push(Beyond::Buckling { times });
         }
+        if let Bows::Jumps(at) = bent.bows {
+            out.beyond.push(Beyond::Jumping { times: at * more });
+        }
+        // the largest share that the bent shape adds to a stress for which that matters
+        let mut stretching: Option<f64> = None;
         let mut breaks = false;
         // a limit that may be nothing is used without end, so no other place is the weakest one
         let mut is_endless = false;
@@ -204,7 +213,7 @@ impl Known<'_> {
         // limit at x = 1 / (linear / limit + ratio)
         let mut used = (turn / TURNS + aside / more).max(aside / STAYS / more);
         let mut found = [None; 2];
-        for peak in &bent.peaks {
+        for (n, peak) in bent.peaks.iter().enumerate() {
             let k = usize::from(peak.what != Weakness::Plastic);
             let Some(limit) = limits[k] else {
                 used = f64::INFINITY;
@@ -213,8 +222,14 @@ impl Known<'_> {
             if peak.what == Weakness::Layers && peak.is_edge {
                 out.edge_across = Some(peak.at);
             }
-            let stress = times(peak.range, scale.force)
-                .and_then(|r| Range::new(r.low(), r.high() * more_bent));
+            // the least that the bent shape leaves of a stress, and the most that it adds
+            let bows = shift.map_or(Shares::NONE, |s| s.peaks[n]);
+            let linear = times(peak.range, scale.force);
+            let bowed = |r: Range| r.high() + bows.adds * scale.force.high();
+            let stress = linear.and_then(|r| {
+                let most = (r.high() * more_bent).max(bowed(r));
+                Range::new(r.low() * bows.leaves, most)
+            });
             let finding = stress.map_or(Finding::NoRange, |stress| {
                 Finding::Stands(Standing::of(stress, q.safety(), limit))
             });
@@ -223,8 +238,15 @@ impl Known<'_> {
             let Some(stress) = stress else { continue };
             let share = safety / limit.careful();
             // more load also brings the part nearer to jumping aside
-            let plain = stress.high() / more_bent;
-            used = used.max(plain / limit.careful() + aside / more);
+            let plain = linear.map_or(0.0, Range::high);
+            used = used
+                .max(plain / limit.careful() + aside / more)
+                .max(linear.map_or(0.0, bowed) / limit.careful());
+            let adds = stress.high() / (plain * more_bent).max(f64::MIN_POSITIVE) - 1.0;
+            let twice = 2.0 * stress.high() - plain * more_bent;
+            if adds > ADDS && twice * safety > limit.careful() {
+                stretching = Some(stretching.map_or(adds, |most| most.max(adds)));
+            }
             let uses = Range::new(stress.low() * share, stress.high() * share);
             is_endless |= uses.is_none() || limit.is_nothing();
             // what breaks for sure tells more than what may be asked more
@@ -243,13 +265,23 @@ impl Known<'_> {
                 });
             }
         }
+        if let Some(share) = stretching {
+            out.beyond.push(Beyond::Stretching { share, most: ADDS });
+        }
+        out.coverage = match &bent.bows {
+            _ if !out.beyond.is_empty() => Coverage::Outside,
+            Bows::Stands(_) => Coverage::Within,
+            Bows::NotFollowed | Bows::Jumps(_) => Coverage::Unclear,
+        };
         out.weakest = out.weakest.filter(|_| breaks || !is_endless);
         out.lines = found[0].unwrap_or(out.lines);
         out.bonds = found[1].unwrap_or(out.bonds);
         if let (Some(most), Some(far), None) = (q.most_move(), out.far, missing_stiffness) {
             let most = most.get().in_mm();
-            let plain = far.high() / movement;
-            used = used.max((plain / most + aside / more) / safety);
+            let plain = linear.map_or(0.0, Range::high);
+            used = used
+                .max((plain / most + aside / more) / safety)
+                .max(plain * shift.map_or(1.0, |s| s.moves) / most / safety);
             out.moves = LimitRange::new(most, most)
                 .zip(Safety::new(1.0))
                 .map(|(limit, once)| Finding::Stands(Standing::of(far, once, limit)));
@@ -261,7 +293,6 @@ impl Known<'_> {
             && is(out.bonds)
             && out.moves.is_none_or(is)
             && is_bend_clear
-            && (bent.stretch.high() <= STRETCH || bent.stretch.low() > STRETCH)
             && is_stay_clear;
         // numbers of bars that carry nothing still tell what breaks
         let carries = |l: Option<&Limit>| l.is_none_or(Limit::carries);
@@ -272,14 +303,192 @@ impl Known<'_> {
             out.moves = out.moves.map(Finding::at_best_not_clear);
             return out;
         }
-        if missing_stiffness.is_none()
-            && let Ask::Carries(loads) = q.ask()
-            && let [load] = &loads[..]
-        {
-            let takes = load.force.get().in_newtons() / (used * safety);
-            out.takes = (takes.is_finite() && takes > 0.0).then_some(takes);
+        if missing_stiffness.is_none() && out.beyond.is_empty() {
+            let times = 1.0 / (used * safety);
+            out.may_take = (times.is_finite() && times > 0.0).then_some(times);
         }
         out
+    }
+}
+
+impl Judged {
+    /// Whether everything stands below its limit, as far as the numbers go
+    fn is_below(&self) -> bool {
+        let below = Finding::Stands(Standing::Below);
+        self.beyond.is_empty()
+            && self.lines == below
+            && self.bonds == below
+            && self.moves.is_none_or(|m| m == below)
+    }
+
+    /// Whether something breaks, as far as the numbers go
+    fn is_above(&self) -> bool {
+        let above = Finding::Stands(Standing::Above);
+        let all = [Some(self.lines), Some(self.bonds), self.moves];
+        self.beyond.is_empty() && all.contains(&Some(above))
+    }
+
+    /// The load that the part was seen to take in its bent shape, in N. Nothing for a part that the model
+    /// does not cover, or that nobody followed so far
+    fn takes(&self, q: &Question, bent: Option<&Bent>) -> Option<f64> {
+        let Ask::Carries(loads) = q.ask() else {
+            return None;
+        };
+        let [load] = &loads[..] else { return None };
+        let times = self.may_take?.min(bent?.takes?);
+        Some(load.force.get().in_newtons() * times)
+    }
+}
+
+/// One lattice in which a part is followed into its bent shape
+struct Followed<'a> {
+    question: &'a Question,
+    known: &'a Known<'a>,
+    stage: &'a Stage,
+    bent: &'a Bent,
+    /// The most that each measure asks in this lattice, by the linear answer
+    most: &'a [Most],
+    near: &'a Near<'a>,
+    setup: &'a Setup,
+    measures: &'a [Asks],
+}
+
+impl<'a> Followed<'a> {
+    /// What becomes of the part, and how many times its load it takes, where the linear numbers leave
+    /// that to its shape
+    fn look(&self, linear: Factor) -> (Bows, Option<f64>) {
+        let q = self.question;
+        let judged = self.known.judge(q, Some(self.bent));
+        let stiffness = self.known.stiffness;
+        let scale = stiffness.and_then(|s| Scale::of(q, s, self.bent));
+        let Some(scale) = scale.filter(|_| judged.beyond.is_empty()) else {
+            return (Bows::NotFollowed, None);
+        };
+        let mut course = Course::new(self.stage, self.setup, self.drive(scale), linear);
+        let is_below = judged.is_below();
+        if !is_below && !judged.is_above() {
+            return (Bows::NotFollowed, self.takes(course, judged.may_take));
+        }
+        // what breaks does so under the load itself, whatever the part would do under more
+        let share = match q.ask() {
+            Ask::Carries(_) if !is_below => 1.0 / q.safety().times(),
+            _ => 1.0,
+        };
+        let stops: Vec<f64> = self.stops(scale).iter().map(|at| at * share).collect();
+        let shift = match self.shift_to(&mut course, &stops) {
+            Ok(shift) => shift,
+            Err(Jumps { at }) => return (Bows::Jumps(at), None),
+        };
+        course.rest();
+        let judged = self.known.judge(q, Some(&self.with(shift.clone())));
+        let from = match judged.may_take {
+            Some(times) if times >= 1.0 => course.branch(),
+            _ => course.again(),
+        };
+        let takes = self.takes(from, judged.may_take);
+        // what takes this load or more was seen to stand with that room already
+        let is_open = is_below && takes.is_none_or(|times| times < 1.0);
+        if is_open
+            && matches!(q.ask(), Ask::Carries(_))
+            && let Err(Jumps { at }) = course.to(ROOM)
+        {
+            return (Bows::Jumps(at), None);
+        }
+        (Bows::Stands(shift), takes)
+    }
+
+    /// The widest of how the numbers differ from the linear ones, over these places of the way
+    fn shift_to(&self, course: &mut Course, stops: &[f64]) -> Result<Shift, Jumps> {
+        let mut all = Shift {
+            peaks: vec![Shares::NONE; self.measures.len()],
+            moves: 1.0,
+        };
+        for &at in stops {
+            course.to(at)?;
+            all = self.shift(course)?.hull(&all);
+        }
+        Ok(all)
+    }
+
+    /// The way that the softest plastic goes, with the safety. A part in cells is a little stiffer than it is,
+    /// which counts as if its plastic were softer
+    fn drive(&self, scale: Scale) -> Drive {
+        let q = self.question;
+        match q.ask() {
+            Ask::Carries(_) => {
+                let moves = self.bent.moves;
+                let slack = moves.high() / moves.low().max(f64::MIN_POSITIVE);
+                Drive::Loads(scale.soft.high() * q.safety().times() * slack)
+            }
+            Ask::Opens { by, .. } => Drive::Travel(by.get().in_mm()),
+        }
+    }
+
+    /// Where on the way the stress is looked at. A stiffer plastic bends as a softer one does under less load,
+    /// so these stand for the stiffnesses that count. Under an opening they all bend alike
+    fn stops(&self, scale: Scale) -> Vec<f64> {
+        match self.question.ask() {
+            Ask::Opens { .. } => vec![1.0],
+            Ask::Carries(_) => {
+                let stiffest = scale.soft.low() / scale.soft.high();
+                vec![0.5 * (1.0 + stiffest), 1.0]
+            }
+        }
+    }
+
+    /// How the numbers of the shape that a course is at differ from the linear ones
+    fn shift(&self, course: &mut Course) -> Result<Shift, Jumps> {
+        let moves = course.farthest() / self.stage.farthest().max(f64::MIN_POSITIVE);
+        let strained = course.strained()?;
+        let bent = most_asked(self.stage, strained, self.near, self.setup, self.measures);
+        let peaks = bent.iter().zip(self.most).zip(&self.bent.peaks);
+        let peaks = peaks.map(|((bent, linear), peak)| {
+            let wide = peak.range.high() / linear.peak.max(f64::MIN_POSITIVE);
+            Shares {
+                leaves: (bent.line / linear.line.max(f64::MIN_POSITIVE)).min(1.0),
+                adds: (bent.peak - linear.peak).max(0.0) * wide.min(WIDEST),
+            }
+        });
+        Ok(Shift {
+            peaks: peaks.collect(),
+            moves,
+        })
+    }
+
+    fn with(&self, shift: Shift) -> Bent {
+        Bent {
+            bows: Bows::Stands(shift),
+            ..self.bent.clone()
+        }
+    }
+
+    /// How many times its load the part takes, at most this. It has to stand there with the same room as
+    /// one that holds, and the stress in that shape has to fit
+    fn takes(&self, mut from: Course, times: Option<f64>) -> Option<f64> {
+        let (mut times, loads) = (times?, self.question.ask());
+        if !matches!(loads, Ask::Carries(loads) if loads.len() == 1) {
+            return None;
+        }
+        from.rest();
+        for _ in 0..3 {
+            let mut course = from.branch();
+            let shift = match self.shift_to(&mut course, &[times]) {
+                Ok(shift) => shift,
+                Err(Jumps { at }) => {
+                    times = at / ROOM;
+                    continue;
+                }
+            };
+            let shifted = self.with(shift);
+            // what fits at this shape fits under less load, where the shape is nearer to that of the drawing
+            let fits = self.known.judge(self.question, Some(&shifted)).may_take?;
+            times = times.min(fits);
+            match course.to(ROOM * times) {
+                Ok(()) => return Some(times),
+                Err(Jumps { at }) => times = at / ROOM,
+            }
+        }
+        None
     }
 }
 
@@ -332,6 +541,7 @@ impl Question {
             }
         };
         let judged = known.judge(self, bent.as_ref());
+        numbers.takes = judged.takes(self, bent.as_ref());
         let is_outside = numbers.gaps.iter().any(|g| matches!(g, Gap::Model(_)));
         numbers
             .gaps
@@ -367,7 +577,6 @@ impl Question {
         numbers.weakest = judged.weakest;
         numbers.edge_across = judged.edge_across;
         numbers.moves = judged.far;
-        numbers.takes = judged.takes;
         let findings = Findings {
             coverage: if is_outside {
                 Coverage::Outside
@@ -401,11 +610,7 @@ impl Question {
         };
         let holds = |b: &Bent| {
             let judged = known.judge(self, Some(b));
-            let below = Finding::Stands(Standing::Below);
-            judged.coverage == Coverage::Within
-                && judged.lines == below
-                && judged.bonds == below
-                && judged.moves.is_none_or(|m| m == below)
+            judged.coverage == Coverage::Within && judged.is_below()
         };
         // surface bends depend only on the part geometry, not on lattice turn or filling, and are
         // computed only after thin-wall rejection on the first turn
@@ -437,7 +642,30 @@ impl Question {
                     filling,
                     is_clear,
                 ) {
-                    Ok(Some(bent)) => Some(bent),
+                    Ok(Some(settled)) => {
+                        let Settled {
+                            bent,
+                            stage,
+                            slope,
+                            most,
+                        } = settled;
+                        let followed = Followed {
+                            question: self,
+                            known,
+                            stage: &stage,
+                            bent: &bent,
+                            most: &most,
+                            near: &near,
+                            setup: &setup,
+                            measures: &measures,
+                        };
+                        let (bows, takes) = followed.look(slope);
+                        Some(Bent {
+                            bows,
+                            takes,
+                            ..bent
+                        })
+                    }
                     Err(Trouble::WorkLimit) => return Err(Stop::WorkLimit),
                     Ok(None) | Err(Trouble::Unsettled) => return Err(Stop::NoRange),
                     Err(Trouble::TooClose) => None,
@@ -501,19 +729,18 @@ impl Question {
         };
         let patches = |places: &[Place]| places.iter().map(patch).collect::<Result<Vec<_>, _>>();
         let mut loads = Vec::new();
-        let opening = match self.ask() {
+        match self.ask() {
             Ask::Carries(all) => {
                 for load in all {
                     let force = load.toward.vector() * load.force.get().in_newtons();
                     loads.push((turn.there(force), patches(&load.on)?));
                 }
-                None
             }
             Ask::Opens {
-                by,
                 toward,
                 at,
                 against,
+                ..
             } => {
                 // a force of 1 N, which is scaled to the way that it bends the part
                 let way = turn.there(toward.vector());
@@ -521,9 +748,8 @@ impl Question {
                 if let Some(against) = against {
                     loads.push((-way, vec![patch(against)?]));
                 }
-                Some(*by)
             }
-        };
+        }
         let print = self.print();
         let shell = (print.filled < 1.0).then(|| Shell {
             up: match print.stacked {
@@ -539,7 +765,6 @@ impl Question {
             held: patches(&self.supports().held)?,
             against: patches(&self.supports().against)?,
             loads,
-            opening,
             elastic: Elastic::new(THINNER),
             shell,
             piece: thinnest * thinnest * thinnest,
@@ -812,7 +1037,6 @@ mod tests {
             held: vec![patch(held)],
             against: Vec::new(),
             loads: vec![(skin.turn.there(toward), vec![patch(on)])],
-            opening: None,
             elastic: Elastic::new(THINNER),
             shell: None,
             piece: 1.0,
@@ -872,7 +1096,6 @@ mod tests {
                 held: vec![held],
                 against: Vec::new(),
                 loads: vec![(skin.turn.there(v3(0.0, 0.0, 1.0)), vec![load])],
-                opening: None,
                 elastic: Elastic::new(THINNER),
                 shell: None,
                 piece: 1.0,
@@ -888,9 +1111,8 @@ mod tests {
         assert!(of(true) > 0.005, "{}", of(true));
     }
 
-    #[test]
-    fn buckling_straddling_the_limit_asks_for_finer_cells_and_outside_does_not_hold() {
-        let p = plastic();
+    /// A block that is pushed along its length with 1 N
+    fn pushed(p: &Arc<Profile>) -> Question {
         let part = boxed(v3(0.0, 0.0, 0.0), v3(20.0, 6.0, 4.0));
         let load = Load {
             force: Positive::new(Force::newtons(1.0)).unwrap(),
@@ -914,16 +1136,78 @@ mod tests {
             against: Vec::new(),
         };
         let service = Service::new(Lasts::Moment, Temperature::ROOM);
-        let q = Question::new(
+        Question::new(
             &Arc::new(part),
             Ask::Carries(vec![load]),
             supports,
             service,
             print,
-            &p,
+            p,
         )
         .unwrap()
-        .with_safety(Safety::new(1.0).unwrap());
+        .with_safety(Safety::new(1.0).unwrap())
+    }
+
+    /// Numbers of a part that stands far below every limit
+    fn safe() -> Bent {
+        let peak = |what| crate::bend::Peak {
+            most: 1.0,
+            range: Range::new(0.5, 1.0).unwrap(),
+            at: V3::default(),
+            carries: V3::default(),
+            what,
+            is_edge: false,
+        };
+        Bent {
+            peaks: vec![peak(Weakness::Plastic), peak(Weakness::Layers)],
+            is_told: true,
+            moves: Range::new(0.01, 0.02).unwrap(),
+            work: Range::new(0.01, 0.02).unwrap(),
+            turns: Range::new(0.01, 0.02).unwrap(),
+            stays_at: Range::new(0.01, 0.02).unwrap(),
+            bows: Bows::Stands(Shift {
+                peaks: vec![Shares::NONE; 2],
+                moves: 1.0,
+            }),
+            takes: Some(8.0),
+        }
+    }
+
+    /// What the linear numbers say is no answer before the bent shape was seen to stand
+    #[test]
+    fn a_part_that_nobody_followed_is_not_covered() {
+        let p = plastic();
+        let q = pushed(&p);
+        let lines = p.strength_in_layers(Lines::Crossed, q.service()).unwrap();
+        let bonds = p.strength_across_layers(q.service()).unwrap();
+        let stiffness = p.stiffness(Lines::Crossed, q.service()).unwrap();
+        let known = Known {
+            lines: Some(&lines),
+            bonds: Some(&bonds),
+            stiffness: Some(&stiffness),
+        };
+        let answer = |bent: &Bent| {
+            let j = known.judge(&q, Some(bent));
+            (j.coverage, j.takes(&q, Some(bent)))
+        };
+        assert_eq!(answer(&safe()), (Coverage::Within, Some(8.0)));
+        let unseen = Bent {
+            bows: Bows::NotFollowed,
+            takes: None,
+            ..safe()
+        };
+        assert_eq!(answer(&unseen), (Coverage::Unclear, None));
+        let jumps = Bent {
+            bows: Bows::Jumps(0.9),
+            ..safe()
+        };
+        assert_eq!(answer(&jumps), (Coverage::Outside, None));
+    }
+
+    #[test]
+    fn buckling_straddling_the_limit_asks_for_finer_cells_and_outside_does_not_hold() {
+        let p = plastic();
+        let q = pushed(&p);
         let lines = p.strength_in_layers(Lines::Crossed, q.service()).unwrap();
         let bonds = p.strength_across_layers(q.service()).unwrap();
         let stiffness = p.stiffness(Lines::Crossed, q.service()).unwrap();
@@ -933,22 +1217,9 @@ mod tests {
             stiffness: Some(&stiffness),
         };
         // stiffness.least() is 2000 MPa, so STAYS = 1/3 sits at stays_at = 666.7 MPa
-        let safe_peak = |what| crate::bend::Peak {
-            most: 1.0,
-            range: Range::new(0.5, 1.0).unwrap(),
-            at: V3::default(),
-            carries: V3::default(),
-            what,
-            is_edge: false,
-        };
         let straddling = Bent {
-            peaks: vec![safe_peak(Weakness::Plastic), safe_peak(Weakness::Layers)],
-            is_told: true,
-            moves: Range::new(0.01, 0.02).unwrap(),
-            work: Range::new(0.01, 0.02).unwrap(),
-            turns: Range::new(0.01, 0.02).unwrap(),
-            stretch: Range::new(0.0, 0.0).unwrap(),
             stays_at: Range::new(500.0, 800.0).unwrap(),
+            ..safe()
         };
         let j = known.judge(&q, Some(&straddling));
         assert_eq!(j.coverage, Coverage::Outside);
@@ -980,7 +1251,7 @@ mod tests {
         let j = known.judge(&q, Some(&compressed));
         assert!((j.far.unwrap().high() - 1.0).abs() < 1e-12);
         // 0.9 x / (1 - 0.1 x) = 0.75 at x = 1 / 1.3
-        assert!((j.takes.unwrap() - 1.0 / 1.3).abs() < 1e-12);
+        assert!((j.may_take.unwrap() - 1.0 / 1.3).abs() < 1e-12);
         let turning = Bent {
             turns: Range::new(200.0, 220.0).unwrap(),
             ..compressed
@@ -990,6 +1261,7 @@ mod tests {
             matches!(j.beyond.as_slice(), [Beyond::LargeBend { turns, .. }]
             if (turns.to_radians() - 0.275).abs() < 1e-12)
         );
-        assert!((j.takes.unwrap() - 1.0 / 1.3).abs() < 1e-12);
+        // how far it goes under less load is not told by a shape that the model does not cover
+        assert!(j.may_take.is_none());
     }
 }

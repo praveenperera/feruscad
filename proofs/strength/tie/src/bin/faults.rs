@@ -44,6 +44,7 @@ const SOLVE: &str = "crates/strength/src/solve.rs";
 const NARROW: &str = "crates/strength/src/bend/narrow.rs";
 const BALANCE: &str = "crates/strength/src/bend/balance.rs";
 const STAGE: &str = "crates/strength/src/bend/stage.rs";
+const FOLLOW: &str = "crates/strength/src/bend/follow.rs";
 const RISE: &str = "crates/strength/src/bend/rise.rs";
 const WORST: &str = "crates/strength/src/bend/worst.rs";
 const SECTION_RS: &str = "crates/strength/src/bend/section.rs";
@@ -65,6 +66,46 @@ const LISTS: &str = "proofs/strength/verus/lists.rs";
 
 const FAULTS: &[Fault] = &[
     Fault {
+        mistake: "dry bars carry a part that nobody calls dry",
+        file: LIMIT,
+        old: "(Known::Is(Water::Damp) | Known::NotSaid, Known::Is(Water::Dry)) => Worth::BETTER,",
+        new: "(Known::Is(Water::Damp), Known::Is(Water::Dry)) => Worth::BETTER,\n            (Known::NotSaid, Known::Is(Water::Dry)) => Worth::SAME,",
+        finder: Finder::Crate,
+        check: "dry_bars_support_only_a_part_that_stays_dry",
+    },
+    Fault {
+        mistake: "a part that jumps through counts as one that stands",
+        file: FOLLOW,
+        old: "None => return Err(Jumps { at: self.now.at }),",
+        new: "None => self.now.at = at,",
+        finder: Finder::Crate,
+        check: "a_shallow_arch_that_jumps_through_does_not_hold",
+    },
+    Fault {
+        mistake: "the stress that the bent shape adds is left out",
+        file: SOLVE,
+        old: "let most = (r.high() * more_bent).max(bowed(r));",
+        new: "let most = r.high() * more_bent;",
+        finder: Finder::Crate,
+        check: "a_stiff_beam_does_not_hide_a_strip_that_it_stretches",
+    },
+    Fault {
+        mistake: "a part that nobody followed counts as covered",
+        file: SOLVE,
+        old: "Bows::NotFollowed | Bows::Jumps(_) => Coverage::Unclear,",
+        new: "Bows::NotFollowed | Bows::Jumps(_) => Coverage::Within,",
+        finder: Finder::Crate,
+        check: "a_part_that_nobody_followed_is_not_covered",
+    },
+    Fault {
+        mistake: "a load is told that nobody saw the part take",
+        file: SOLVE,
+        old: "self.may_take?.min(bent?.takes?)",
+        new: "self.may_take?.min(bent?.takes.unwrap_or(f64::INFINITY))",
+        finder: Finder::Crate,
+        check: "a_part_that_nobody_followed_is_not_covered",
+    },
+    Fault {
         mistake: "softer upright bars do not lower the stiffness",
         file: LIMIT,
         old: "return Some((Worth::UNKNOWN, Some(Unfit::AcrossLayers)));",
@@ -84,7 +125,7 @@ const FAULTS: &[Fault] = &[
         mistake: "compression does not amplify sideways movement",
         file: SOLVE,
         old: "amplification(aside / safety)",
-        new: "1.0",
+        new: "1.0_f64",
         finder: Finder::Crate,
         check: "compression_increases_sideways_movement",
     },
@@ -427,10 +468,18 @@ const FAULTS: &[Fault] = &[
     Fault {
         mistake: "bars that nobody calls damp stand for a damp part",
         file: EVIDENCE,
-        old: "(if q.damp = true ∧ m.water ≠ .said .damp then",
-        new: "(if q.damp = true ∧ m.water = .said .dry then",
+        old: "  | .said .damp, bars => bars = .said .damp",
+        new: "  | .said .damp, bars => bars ≠ .said .dry",
         finder: Finder::Lean,
-        check: "Bars.carries_of_no_gap",
+        check: "dry_bars_for_a_damp_part",
+    },
+    Fault {
+        mistake: "dry bars carry an answer for a part that may be damp",
+        file: EVIDENCE,
+        old: "  | .unsaid, bars => bars ≠ .said .dry",
+        new: "  | .unsaid, _ => true",
+        finder: Finder::Lean,
+        check: "dry_bars_need_a_dry_part",
     },
     Fault {
         mistake: "a value that nobody could confirm carries an answer",
@@ -1011,8 +1060,8 @@ const FAULTS: &[Fault] = &[
     Fault {
         mistake: "held faces are always held only on average",
         file: STAGE,
-        old: "setup.mistakes.holds_on_average,\n                );",
-        new: "true,\n                );",
+        old: "    if on_average {",
+        new: "    if on_average || true {",
         finder: Finder::Crate,
         check: "a_held_face_is_held_at_every_spot",
     },
@@ -1027,15 +1076,15 @@ const FAULTS: &[Fault] = &[
     Fault {
         mistake: "a uniform weak hold lets a pulled face shift rigidly, caught by production held_share",
         file: STAGE,
-        old: "let hold = |f: &Frame| HOLD / size_of(f.volume);",
-        new: "let hold = |_: &Frame| 0.005;",
+        old: "    HOLD / size\n",
+        new: "    0.005 + 0.0 * size\n",
         finder: Finder::Ties,
         check: "a_uniformly_pulled_bar_is_held_against_rigid_shift",
     },
     Fault {
         mistake: "Bent::hull keeps only the first range (dropping stiffer filled bound)",
         file: NARROW,
-        old: "        Self {\n            peaks: self.peaks.iter().zip(&other.peaks).map(peak).collect(),\n            is_told: self.is_told && other.is_told,\n            moves: self.moves.hull(other.moves),\n            work: self.work.hull(other.work),\n            turns: self.turns.hull(other.turns),\n            stretch: self.stretch.hull(other.stretch),\n            stays_at: self.stays_at.hull(other.stays_at),\n        }",
+        old: "        Self {\n            peaks: self.peaks.iter().zip(&other.peaks).map(peak).collect(),\n            is_told: self.is_told && other.is_told,\n            moves: self.moves.hull(other.moves),\n            work: self.work.hull(other.work),\n            turns: self.turns.hull(other.turns),\n            stays_at: self.stays_at.hull(other.stays_at),\n            bows: self.bows.hull(&other.bows),\n            takes: self.takes.zip(other.takes).map(|(a, b)| a.min(b)),\n        }",
         new: "        let _ = peak;\n        self.clone()",
         finder: Finder::Ties,
         check: "a_partially_filled_bar_hulls_hollow_and_filled_ranges",
@@ -1043,7 +1092,7 @@ const FAULTS: &[Fault] = &[
     Fault {
         mistake: "Bent::hull keeps only the second range (dropping higher hollow bound)",
         file: NARROW,
-        old: "        Self {\n            peaks: self.peaks.iter().zip(&other.peaks).map(peak).collect(),\n            is_told: self.is_told && other.is_told,\n            moves: self.moves.hull(other.moves),\n            work: self.work.hull(other.work),\n            turns: self.turns.hull(other.turns),\n            stretch: self.stretch.hull(other.stretch),\n            stays_at: self.stays_at.hull(other.stays_at),\n        }",
+        old: "        Self {\n            peaks: self.peaks.iter().zip(&other.peaks).map(peak).collect(),\n            is_told: self.is_told && other.is_told,\n            moves: self.moves.hull(other.moves),\n            work: self.work.hull(other.work),\n            turns: self.turns.hull(other.turns),\n            stays_at: self.stays_at.hull(other.stays_at),\n            bows: self.bows.hull(&other.bows),\n            takes: self.takes.zip(other.takes).map(|(a, b)| a.min(b)),\n        }",
         new: "        let _ = peak;\n        other.clone()",
         finder: Finder::Ties,
         check: "a_partially_filled_bar_hulls_hollow_and_filled_ranges",
@@ -1123,8 +1172,8 @@ const CONTRASTS: &[NetContrast] = &[
     NetContrast {
         mistake: "held_share measuring only within-face spread (max - min) misses a rigid shift",
         file: STAGE,
-        setup_old: "let hold = |f: &Frame| HOLD / size_of(f.volume);",
-        setup_new: "let hold = |_: &Frame| 0.005;",
+        setup_old: "    HOLD / size\n",
+        setup_new: "    0.005 + 0.0 * size\n",
         old: "        let most = dots.map(|d| self.move_at(d.bit, d.shares).len());\n        most.fold(0.0, f64::max) / self.farthest().max(f64::MIN_POSITIVE)",
         new: "        let (low, high) = dots\n            .map(|d| self.move_at(d.bit, d.shares).len())\n            .fold((f64::INFINITY, 0.0_f64), |(lo, hi), m| (lo.min(m), hi.max(m)));\n        (high - low).max(0.0) / self.farthest().max(f64::MIN_POSITIVE)",
         finder: Finder::Ties,
@@ -1216,6 +1265,10 @@ fn run(root: &Path, finder: Finder, check: Option<&str>) -> std::io::Result<Outc
                 "--lib",
                 "--test",
                 "stiffness",
+                "--test",
+                "evidence",
+                "--test",
+                "bowed",
             ]);
             c.args(check).args(["--", "--test-threads=2"]);
             c

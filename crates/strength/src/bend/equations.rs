@@ -11,7 +11,7 @@ use faer::{Conj, MatMut, Par, Side};
 
 use feruscad_kernel::{V3, in_parallel};
 
-use crate::bend::space::Space;
+use crate::bend::space::{Space, Tie};
 use crate::bend::stiff::Table;
 
 /// The lower half of a symmetric table with a block of 3 by 3 for each pair of nodes, column after
@@ -23,8 +23,13 @@ pub(crate) struct Lower {
 }
 
 impl Lower {
-    /// Adds up what all bits do
-    pub(crate) fn new(s: &Space, bits: usize, table: impl Fn(usize) -> Table + Sync) -> Self {
+    /// Adds up what all bits and ties do
+    pub(crate) fn new(
+        s: &Space,
+        ties: &[Tie],
+        bits: usize,
+        table: impl Fn(usize) -> Table + Sync,
+    ) -> Self {
         let count = s.places.len();
         let free: Vec<Vec<u32>> = (0..bits)
             .map(|b| {
@@ -36,7 +41,13 @@ impl Lower {
             })
             .collect();
         let mut near: Vec<Vec<u32>> = vec![Vec::new(); count];
-        for nodes in &free {
+        let tied = ties.iter().map(|tie| {
+            let mut nodes: Vec<u32> = tie.terms.iter().map(|&(node, _)| node).collect();
+            nodes.sort_unstable();
+            nodes.dedup();
+            nodes
+        });
+        for nodes in free.into_iter().chain(tied) {
             for (i, &p) in nodes.iter().enumerate() {
                 near[p as usize].extend(&nodes[i..]);
             }
@@ -87,6 +98,17 @@ impl Lower {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+        for tie in ties {
+            for &(row, x) in &tie.terms {
+                for &(column, y) in tie.terms.iter().filter(|&&(column, _)| column <= row) {
+                    let (row, column) = (row as usize, column as usize);
+                    let block = near[column].partition_point(|&q| (q as usize) < row);
+                    for q in 0..3 {
+                        values[start[3 * column + q] + 3 * block] += tie.hard * x * y;
                     }
                 }
             }

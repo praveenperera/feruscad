@@ -571,9 +571,13 @@ fn short(reason: &Unfit) -> &'static str {
             ..
         } => "treatment not said",
         Unfit::OtherWater {
+            asked: Known::Is(_),
             tested: Known::Is(_),
-            ..
         } => "dry bars of a plastic that takes water",
+        Unfit::OtherWater {
+            asked: Known::NotSaid,
+            tested: Known::Is(_),
+        } => "dry bars, and nobody says that the part stays dry",
         Unfit::OtherWater {
             tested: Known::NotSaid,
             ..

@@ -6,6 +6,7 @@ use crate::answer::Weakness;
 use crate::bend::aside::stiffness_to_stay;
 use crate::bend::balance::{Force, least_stress};
 use crate::bend::cut::Bits;
+use crate::bend::equations::Factor;
 use crate::bend::filling::ShellSamples;
 use crate::bend::inner::ask_at_inner_corners;
 use crate::bend::lattice::Lattice;
@@ -13,7 +14,7 @@ use crate::bend::space::place;
 use crate::bend::stage::{Setup, Stage, Trouble};
 use crate::bend::stress::Near;
 use crate::bend::touch::{Dot, Patch};
-use crate::bend::worst::{Asks, Worst, judge};
+use crate::bend::worst::{Asks, Most, Worst, judge};
 use crate::decide::Range;
 
 /// The first cells are cubes this wide at most, as a share of the longest side
@@ -73,10 +74,90 @@ pub(crate) struct Bent {
     pub(crate) work: Range,
     /// The most that any small piece turns
     pub(crate) turns: Range,
-    /// How much the prescribed opening adds to the linear strain, as a share
-    pub(crate) stretch: Range,
     /// At what stiffness the part is about to jump aside
     pub(crate) stays_at: Range,
+    /// What became of the part on its way into its bent shape
+    pub(crate) bows: Bows,
+    /// How many times the loads the part was seen to take, with the safety and with room to a jump
+    pub(crate) takes: Option<f64>,
+}
+
+/// What became of a part that was followed through the shapes that it bends into
+///
+/// Only one that stands may hold or fail. An answer that nobody followed is none
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Bows {
+    /// Nobody looked, as the linear answer decides nothing, or not yet
+    NotFollowed,
+    /// It stands under the loads with the safety, and with room to a jump where it may hold
+    Stands(Shift),
+    /// It finds no rest at this many times the loads with the safety
+    Jumps(f64),
+}
+
+/// How the numbers of a bent shape compare with the linear ones, over all stiffnesses that count
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shift {
+    /// For each measure, in the same order
+    pub(crate) peaks: Vec<Shares>,
+    /// How far the farthest place moves at most, as a share of the linear way
+    pub(crate) moves: f64,
+}
+
+/// What the bent shape makes of one stress
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shares {
+    /// The least that the pull and the bending of a line come to, as a share of the linear ones. At most 1
+    pub(crate) leaves: f64,
+    /// The most that comes on top of the peak, in MPa for the loads as they are
+    pub(crate) adds: f64,
+}
+
+impl Shares {
+    /// The linear stress as it is
+    pub(crate) const NONE: Self = Self {
+        leaves: 1.0,
+        adds: 0.0,
+    };
+
+    fn hull(self, other: Self) -> Self {
+        Self {
+            leaves: self.leaves.min(other.leaves),
+            adds: self.adds.max(other.adds),
+        }
+    }
+}
+
+impl Shift {
+    /// The widest of both
+    pub(crate) fn hull(&self, other: &Self) -> Self {
+        let peaks = self.peaks.iter().zip(&other.peaks);
+        Self {
+            peaks: peaks.map(|(a, b)| a.hull(*b)).collect(),
+            moves: self.moves.max(other.moves),
+        }
+    }
+}
+
+impl Bows {
+    fn hull(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Jumps(a), Self::Jumps(b)) => Self::Jumps(a.min(*b)),
+            (Self::Jumps(at), _) | (_, Self::Jumps(at)) => Self::Jumps(*at),
+            (Self::NotFollowed, _) | (_, Self::NotFollowed) => Self::NotFollowed,
+            (Self::Stands(a), Self::Stands(b)) => Self::Stands(a.hull(b)),
+        }
+    }
+}
+
+/// The last lattice of a part, and what came out of it
+pub(crate) struct Settled {
+    pub(crate) bent: Bent,
+    pub(crate) stage: Stage,
+    /// What tells the movements under any load there
+    pub(crate) slope: Factor,
+    /// The most that each measure asks in this lattice alone
+    pub(crate) most: Vec<Most>,
 }
 
 impl Bent {
@@ -102,8 +183,9 @@ impl Bent {
             moves: self.moves.hull(other.moves),
             work: self.work.hull(other.work),
             turns: self.turns.hull(other.turns),
-            stretch: self.stretch.hull(other.stretch),
             stays_at: self.stays_at.hull(other.stays_at),
+            bows: self.bows.hull(&other.bows),
+            takes: self.takes.zip(other.takes).map(|(a, b)| a.min(b)),
         }
     }
 }
@@ -134,16 +216,29 @@ impl Bent {
             moves: widen(self.moves, before.moves)?,
             work: widen(self.work, before.work)?,
             turns: widen(self.turns, before.turns)?,
-            stretch: widen(self.stretch, before.stretch)?,
             stays_at: widen(self.stays_at, before.stays_at)?,
             ..out
         })
     }
 }
 
+/// What one lattice says
+struct Found {
+    bent: Bent,
+    most: Vec<Most>,
+    /// How much a finer cell would help, for each bit
+    helps: Vec<f64>,
+}
+
 /// What a lattice says, if that is a range
-fn bent(stage: &Stage, near: &Near, setup: &Setup, measures: &[Asks]) -> Option<(Bent, Vec<f64>)> {
-    let judged = judge(stage, near, setup, measures);
+fn bent(
+    stage: &Stage,
+    slope: &Factor,
+    near: &Near,
+    setup: &Setup,
+    measures: &[Asks],
+) -> Option<Found> {
+    let judged = judge(stage, slope, near, setup, measures);
     // what the part lacks in energy hides in what pushes at the holds, twice as below for the movements
     let least = |w: &Worst| w.least.much * (1.0 - 2.0 * judged.lacks).max(0.0);
     let peaks = judged.worst.iter().map(|w| {
@@ -168,24 +263,29 @@ fn bent(stage: &Stage, near: &Near, setup: &Setup, measures: &[Asks]) -> Option<
     }
     let (far, work) = (stage.farthest(), stage.work(&stage.moves));
     let turns = stage.most_turn(setup.piece);
-    // quadratic strain divided by linear strain scales once with the movement
-    let stretch = setup.opening.map_or(0.0, |by| {
-        stage.stretch(setup.elastic, work) * (by.get().in_mm() / work)
-    });
     // the rise at a corner is in a piece that is too small to jump aside
     let line = judged.worst[0].line;
     let most = (line.much + line.off) * (1.0 + judged.lacks) * SMOOTH;
-    let stays = stiffness_to_stay(stage, setup.elastic, most);
+    let stays = stiffness_to_stay(stage, slope, setup.elastic, most);
     let bent = Bent {
         peaks,
         is_told: most >= TOLD * least(&judged.worst[0]),
         moves: Range::new(far, far * slack)?,
         work: Range::new(work, work * slack)?,
         turns: Range::new(turns, turns * slack)?,
-        stretch: Range::new(stretch, stretch * slack)?,
         stays_at: Range::new(stays, stays * slack)?,
+        bows: Bows::NotFollowed,
+        takes: None,
     };
-    Some((bent, judged.helps))
+    let most = |w: &Worst| Most {
+        peak: w.most,
+        line: w.line.much,
+    };
+    Some(Found {
+        bent,
+        most: judged.worst.iter().map(most).collect(),
+        helps: judged.helps,
+    })
 }
 
 /// The least that the balance of forces asks of the part
@@ -231,7 +331,7 @@ pub(crate) fn bend(
     mut samples: Option<&mut ShellSamples>,
     filling: f64,
     is_clear: impl Fn(&Bent) -> bool,
-) -> Result<Option<Bent>, Trouble> {
+) -> Result<Option<Settled>, Trouble> {
     let skin = &setup.skin;
     let bounds = skin.bounds();
     let long = bounds.high - bounds.low;
@@ -256,13 +356,18 @@ pub(crate) fn bend(
         if let Some(samples) = &mut samples {
             samples.thin_out(&lattice, &mut bits, filling)?;
         }
-        let stage = Stage::new(setup, lattice, bits, &presses)?;
+        let (stage, slope) = Stage::new(setup, lattice, bits, &presses)?;
         presses.clone_from(&stage.presses);
         // two nets that do not hang on how well the cells tell the stress
         let least = *least.get_or_insert_with(|| least_of(setup, &stage));
         let is_held = setup.mistakes.trusts_held_faces || stage.held_share(setup) <= HELD;
         let nodes = stage.space.places.len();
-        let Some((found, helps)) = bent(&stage, near, setup, measures) else {
+        let Some(Found {
+            bent: found,
+            most,
+            helps,
+        }) = bent(&stage, &slope, near, setup, measures)
+        else {
             // too coarse to tell where it matters
             if nodes > effort.nodes || level + 1 == LEVELS {
                 return Ok(None);
@@ -287,7 +392,13 @@ pub(crate) fn bend(
             nodes > effort.nodes && last.is_some() && !needs_confirmation || level + 1 == LEVELS;
         was_clear = is_now;
         if is_done || is_spent {
-            return Ok(told.filter(is_enough));
+            let bent = told.filter(is_enough);
+            return Ok(bent.map(|bent| Settled {
+                bent,
+                stage,
+                slope,
+                most,
+            }));
         }
         last = Some(found);
         let mut of_cell = vec![0.0; stage.lattice.cells.len()];
@@ -308,7 +419,7 @@ pub(crate) fn bend(
         }
         lattice.refine(skin);
     }
-    Ok(last)
+    Ok(None)
 }
 
 /// How far the spots of a held place move in one coarse lattice, as a share of the farthest
@@ -317,7 +428,7 @@ pub(crate) fn bend(
 pub(crate) fn held_moves(setup: &Setup) -> f64 {
     let lattice = Lattice::new(&setup.skin, 4.0).unwrap();
     let bits = Bits::new(&setup.skin, &lattice, false).unwrap();
-    let stage = Stage::new(setup, lattice, bits, &[]).unwrap();
+    let (stage, _) = Stage::new(setup, lattice, bits, &[]).unwrap();
     let pushes = stage.pushes(setup);
     let force = pushes.iter().fold(V3::default(), |s, p| s + p.force);
     let moment = pushes
@@ -344,7 +455,7 @@ pub(crate) fn turns_in_finer_cells<const N: usize>(
         if bits.all.len() > most_bits {
             return found;
         }
-        let stage = Stage::new(setup, lattice, bits, &[]).unwrap();
+        let (stage, _) = Stage::new(setup, lattice, bits, &[]).unwrap();
         found.push(pieces.map(|piece| stage.most_turn(piece)));
         let turns: Vec<f64> = (0..stage.bits.all.len())
             .map(|b| stage.turned(b).turn.len())
@@ -379,8 +490,9 @@ mod tests {
             moves: Range::new(moves, moves * 1.02).unwrap(),
             work: Range::new(work, work * 1.02).unwrap(),
             turns: Range::new(turns, turns * 1.02).unwrap(),
-            stretch: Range::new(2.0 * turns, 2.04 * turns).unwrap(),
             stays_at: Range::new(stays, stays * 1.02).unwrap(),
+            bows: Bows::NotFollowed,
+            takes: None,
         };
         let coarse = make(100.0, 1.0, 2.0, 0.05, 100.0);
         let fine = make(150.0, 1.2, 2.4, 0.07, 130.0);
@@ -393,8 +505,6 @@ mod tests {
         assert!((widened.work.high() - 2.8).abs() < 1e-12);
         assert!((widened.turns.low() - 0.05).abs() < 1e-12);
         assert!((widened.turns.high() - 0.09).abs() < 1e-12);
-        assert!((widened.stretch.low() - 0.10).abs() < 1e-12);
-        assert!((widened.stretch.high() - 0.18).abs() < 1e-12);
         assert!((widened.stays_at.low() - 100.0).abs() < 1e-12);
         assert!((widened.stays_at.high() - 160.0).abs() < 1e-12);
         // the old peak moves and drops. Its uncertainty still belongs to the comparison

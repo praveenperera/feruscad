@@ -855,8 +855,12 @@ fn nylon_counts_as_damp() {
     };
     let is = Known::Is::<Water>;
     assert!(named("PLA Test", Known::NotSaid, Known::NotSaid));
-    for line in ["PLA Pastel", "PLA Opaque", "PAcfake", "PA6GF25extra"] {
-        assert!(named(line, is(Water::Dry), Known::NotSaid), "{line}");
+    // no name of a plastic lets dry bars carry a part that nobody calls dry
+    for line in ["PLA Test", "PLA Opaque", "PAcfake", "PA6GF25extra", "Zytel"] {
+        assert!(!named(line, is(Water::Dry), Known::NotSaid), "{line}");
+        assert!(!named(line, is(Water::Dry), is(Water::Damp)), "{line}");
+        assert!(named(line, is(Water::Dry), is(Water::Dry)), "{line}");
+        assert!(named(line, is(Water::Damp), Known::NotSaid), "{line}");
     }
     for line in [
         "PA6-CF",
@@ -894,16 +898,51 @@ fn nylon_counts_as_damp() {
     assert_eq!(rounded(limit.unwrap().range().careful()), 20.0);
 }
 
+/// A low dry value may be right for a part that is dry, and a damp one takes no more
 #[test]
-fn dry_bars_cannot_support_a_damp_arm() {
-    let answer = |product: Product| {
+fn dry_bars_still_count_against_a_part_of_unknown_water() {
+    let bars = |stress, water: Known<Water>| {
+        let mut m = measured(Property::Strength(CROSSED, average(stress)));
+        m.water = water;
+        m
+    };
+    let asked = |all| profile(all).strength_in_layers(Lines::Crossed, &room(Lasts::Moment));
+    let of = |all| asked(all).unwrap();
+    let is_open = |limit: &Limit| limit.assumptions().contains(&Assumption::WaterNotSaid);
+    let plain = of(vec![bars(45.0, Known::NotSaid)]);
+    assert!(plain.carries() && is_open(&plain));
+    assert_eq!(rounded(plain.range().careful()), 30.0);
+    let lower = of(vec![
+        bars(45.0, Known::NotSaid),
+        bars(36.0, Known::Is(Water::Dry)),
+    ]);
+    assert_eq!(rounded(lower.range().careful()), 24.0);
+    let higher = of(vec![
+        bars(45.0, Known::NotSaid),
+        bars(90.0, Known::Is(Water::Dry)),
+    ]);
+    assert_eq!(rounded(higher.range().careful()), 30.0);
+    let damp = of(vec![bars(45.0, Known::Is(Water::Damp))]);
+    assert!(damp.carries() && !is_open(&damp));
+    let alone = asked(vec![bars(45.0, Known::Is(Water::Dry))]).unwrap_err();
+    let water = Unfit::OtherWater {
+        asked: Known::NotSaid,
+        tested: Known::Is(Water::Dry),
+    };
+    assert_eq!(reasons(alone), [water]);
+}
+
+/// Dry nylon takes far more than damp nylon, and most names of it do not say that it is one
+#[test]
+fn dry_bars_support_only_a_part_that_stays_dry() {
+    let answer = |product: Product, tested: Water, asked: Known<Water>| {
         let bars = [
             Property::Strength(CROSSED, average(98.0)),
             Property::Strength(Pulled::AcrossLayers, average(98.0)),
-            Property::Stiffness(CROSSED, average(2000.0)),
+            Property::Stiffness(CROSSED, average(5000.0)),
         ]
         .map(|property| Measurement {
-            water: Known::Is(Water::Dry),
+            water: Known::Is(tested),
             of: WhoseData::ThisLine {
                 grade: product.grade.clone(),
                 variant: product.variant.clone(),
@@ -912,38 +951,47 @@ fn dry_bars_cannot_support_a_damp_arm() {
             ..measured(property)
         });
         let p = Profile::new("test", ProfileKind::Users(product), bars.into()).unwrap();
-        let arm = common::boxed(v3(0.0, 0.0, 0.0), v3(40.0, 12.0, 8.0));
-        common::loaded(
-            arm,
-            vec![common::face(0.0, 6.0, 4.0)],
-            common::face(40.0, 6.0, 4.0),
-            Direction::Z,
-            56.0,
-            &Arc::new(p),
-        )
-        .with_safety(Safety::new(2.0).unwrap())
-        .answer()
+        let load = Load {
+            force: Positive::new(Force::newtons(20.0)).unwrap(),
+            toward: Direction::Z,
+            on: vec![common::face(40.0, 6.0, 4.0)],
+        };
+        let supports = Supports {
+            held: vec![common::face(0.0, 6.0, 4.0)],
+            against: Vec::new(),
+        };
+        let service = Service {
+            water: asked,
+            ..room(Lasts::Moment)
+        };
+        let arm = Arc::new(common::boxed(v3(0.0, 0.0, 0.0), v3(40.0, 12.0, 8.0)));
+        let ask = Ask::Carries(vec![load]);
+        Question::new(&arm, ask, supports, service, common::full(), &Arc::new(p))
+            .unwrap()
+            .with_safety(Safety::new(2.0).unwrap())
+            .answer()
     };
     let named = |line: &str| Product {
         line: line.into(),
         ..product(Known::Is("black".into()))
     };
-    for line in ["PLA Pastel", "PLA Opaque", "PAcfake"] {
-        assert_eq!(answer(named(line)).verdict(), Verdict::Holds, "{line}");
-    }
-    let lines = [
-        "PA6-GF25",
-        "PA6GF25",
-        "ePA-CF",
-        "PAHTCF",
-        "PPACF",
-        "PPAGF30",
-        "PEBA95A",
-        "Polyamide12",
-        "CoPA6",
-        "PA6GB30",
-        "PA6ESD",
+    let unlisted = [
+        "PA6T-CF",
+        "PA9T GF30",
+        "PA6I/6T",
+        "PAMXD6",
+        "PA6GF30FR",
+        "PA6LF30",
+        "PA66GF25V0",
+        "PA6CF15HT",
+        "Alloy 910",
+        "Bridge",
+        "Grilamid",
+        "Zytel",
+        "Durethan",
+        "PLA Pastel",
     ];
+    let known = ["PA6-GF25", "PAHTCF", "PEBA95A", "Polyamide12"];
     let grade = Product {
         grade: Known::Is("PA6-GF25".into()),
         ..named("Fiberon")
@@ -952,18 +1000,28 @@ fn dry_bars_cannot_support_a_damp_arm() {
         variant: Known::Is("PA6-GF25".into()),
         ..named("Fiberon")
     };
-    for product in lines.into_iter().map(named).chain([grade, variant]) {
-        let a = answer(product.clone());
+    let known = known.into_iter().map(named).chain([grade, variant]);
+    let all = (unlisted
+        .into_iter()
+        .map(|line| (named(line), Known::NotSaid)))
+    .chain(known.map(|product| (product, Known::Is(Water::Damp))));
+    for (product, asked) in all {
+        let a = answer(product.clone(), Water::Dry, Known::NotSaid);
         assert_eq!(a.verdict(), Verdict::NotSupported, "{product}");
-        assert!(a.takes().is_none());
+        assert!(a.takes().is_none(), "{product}");
         let water = Unfit::OtherWater {
-            asked: Water::Damp,
+            asked,
             tested: Known::Is(Water::Dry),
         };
         assert!(a.gaps().iter().any(|gap| matches!(gap,
             Gap::Evidence { unfit, .. } if unfit.iter().any(|bar| bar.reasons.contains(&water))
         )));
+        let dry = answer(product.clone(), Water::Dry, Known::Is(Water::Dry));
+        assert_eq!(dry.verdict(), Verdict::Holds, "{product}");
+        assert!(dry.takes().is_some_and(|f| f.in_newtons() >= 20.0));
     }
+    let damp = answer(named("Zytel"), Water::Damp, Known::NotSaid);
+    assert_eq!(damp.verdict(), Verdict::Holds);
 }
 
 /// A bar under a load that stayed, printed at this speed

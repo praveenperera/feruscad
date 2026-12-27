@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use feruscad_kernel::{V3, in_parallel};
 
 use crate::answer::Weakness;
+use crate::bend::equations::Factor;
 use crate::bend::miss::{Glued, Miss, glued, misses};
 use crate::bend::rise::{EVENS, EVENS_ACROSS, Reach};
 use crate::bend::section::Sections;
@@ -126,19 +127,55 @@ pub(crate) struct Judged {
     pub(crate) lacks: f64,
 }
 
-/// Finds the worst places for each measure
-pub(crate) fn judge(stage: &Stage, near: &Near, setup: &Setup, measures: &[Asks]) -> Judged {
+/// A stress field, and what a little more load would do to it
+pub(crate) struct Strained<'a> {
+    /// At the corners of the cell of each bit, for the loads as they are
+    pub(crate) corners: Vec<[Stress; 4]>,
+    pub(crate) slope: &'a Factor,
+}
+
+/// The most that one measure asks anywhere in a shape
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Most {
+    /// With the rise of the surface, and with how far off it may be
+    pub(crate) peak: f64,
+    /// The pull and the bending along a line
+    pub(crate) line: f64,
+}
+
+/// What came of looking at one measure
+struct Looked {
+    checked: Vec<Checked>,
+    most: f64,
+    /// The most pull and bending along any line, whether it was checked or not
+    along: f64,
+}
+
+impl Looked {
+    fn line(&self) -> f64 {
+        let whole = self.checked.iter().filter(|c| c.is_whole);
+        whole.map(|c| c.asked.much).fold(self.along, f64::max)
+    }
+}
+
+/// Looks for the worst places in a field, one measure after the other
+fn look(
+    stage: &Stage,
+    strained: Strained,
+    near: &Near,
+    setup: &Setup,
+    measures: &[Asks],
+) -> (Miss, Vec<Looked>) {
     let e = setup.elastic;
-    let corners = stage.stress(&stage.moves, e);
     let glued = glued(stage, setup);
-    let miss = misses(stage, &glued, e, &corners, true);
+    let miss = misses(stage, &glued, e, &strained.corners, true);
     let field = Field {
         lattice: &stage.lattice,
         bits: &stage.bits,
         near,
         held: &setup.held,
         shell: setup.shell,
-        corners,
+        corners: strained.corners,
     };
     let spots = field.spots();
     let chunks: Vec<&[Spot]> = spots.chunks(128).collect();
@@ -151,23 +188,65 @@ pub(crate) fn judge(stage: &Stage, near: &Near, setup: &Setup, measures: &[Asks]
     .into_iter()
     .flatten()
     .collect();
-    let sections = Sections::new(setup, stage);
-    let mut helps = vec![0.0; miss.sizes.len()];
-    let mut worst = Vec::new();
-    for &asks in measures {
+    let of = |&asks: &Asks| {
         let (found, along) = candidates(&field, &spots, &has_line, &miss.sizes, e, asks);
         let checks = Checks {
             stage,
+            slope: strained.slope,
             miss: &miss,
             glued: &glued,
             e,
             asks,
         };
         let (checked, most) = checks.of(&found);
+        Looked {
+            checked,
+            most,
+            along,
+        }
+    };
+    let each = measures.iter().map(of).collect();
+    (miss, each)
+}
+
+/// The most that each measure asks in a field that is not the linear one
+pub(crate) fn most_asked(
+    stage: &Stage,
+    strained: Strained,
+    near: &Near,
+    setup: &Setup,
+    measures: &[Asks],
+) -> Vec<Most> {
+    let (_, each) = look(stage, strained, near, setup, measures);
+    let most = |l: &Looked| Most {
+        peak: l.most,
+        line: l.line(),
+    };
+    each.iter().map(most).collect()
+}
+
+/// Finds the worst places for each measure
+pub(crate) fn judge(
+    stage: &Stage,
+    slope: &Factor,
+    near: &Near,
+    setup: &Setup,
+    measures: &[Asks],
+) -> Judged {
+    let strained = Strained {
+        corners: stage.stress(&stage.moves, setup.elastic),
+        slope,
+    };
+    let (miss, each) = look(stage, strained, near, setup, measures);
+    let sections = Sections::new(setup, stage);
+    let mut helps = vec![0.0; miss.sizes.len()];
+    let mut worst = Vec::new();
+    for (&asks, looked) in measures.iter().zip(&each) {
+        let (checked, most) = (&looked.checked, looked.most);
         // a cell helps as far as it narrows the places that may be the worst
         let weigh = |c: &Checked| feruscad_trig::pow(c.top() / most.max(f64::MIN_POSITIVE), 4.0);
         let sum: f64 = checked.iter().map(weigh).sum();
-        for c in &checked {
+        for c in checked {
             let all: f64 = c.each.iter().sum();
             let much = weigh(c) / (sum * all + f64::MIN_POSITIVE);
             for (to, x) in helps.iter_mut().zip(&c.each) {
@@ -196,12 +275,12 @@ pub(crate) fn judge(stage: &Stage, near: &Near, setup: &Setup, measures: &[Asks]
         };
         worst.push(Worst {
             line: Asked {
-                much: line.map_or(along, |c| c.asked.much.max(along)),
+                much: looked.line(),
                 ..line.map_or(none, |c| c.asked)
             },
             least: Asked { much, at, ..none },
             peak: peak.map_or(none, |c| c.asked),
-            is_edge: peak.is_some_and(|c| field.near.rises.is_edge(c.spot.rise, asks.evens())),
+            is_edge: peak.is_some_and(|c| near.rises.is_edge(c.spot.rise, asks.evens())),
             most,
         });
     }
@@ -241,6 +320,7 @@ impl Checked {
 
 struct Checks<'a> {
     stage: &'a Stage,
+    slope: &'a Factor,
     miss: &'a Miss,
     glued: &'a [Glued],
     e: Elastic,
@@ -307,7 +387,7 @@ impl Checks<'_> {
             let way = slope(|s| self.asks.of(s, f.spot.way), f.evened.stress);
             duals.extend(stage.pull_of(e, &f.evened.weights, way));
         }
-        stage.factor.solve(&mut duals, places.len());
+        self.slope.solve(&mut duals, places.len());
         let moves: Vec<(&[f64], &&Candidate)> =
             duals.chunks(stage.load.len()).zip(places).collect();
         in_parallel(&moves, |(moves, f)| {

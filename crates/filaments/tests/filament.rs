@@ -649,13 +649,13 @@ fn the_totals_are_those_of_the_guide() {
             totals.in_layers.enough.len(),
             totals.across_layers.enough.len()
         ),
-        (12, 12)
+        (11, 11)
     );
     // 42 have a value across the layers, 30 others a strength without a direction, and 19 only bars pulled in the
     // layers, which are no weaker and so lower what is left across them
     assert_eq!(
         totals.across_layers.short_of.values().sum::<usize>(),
-        42 - 12 + 30 + 19
+        42 - 11 + 30 + 19
     );
     assert_eq!(totals.conflicts.len(), 37);
     let yields = catalog().products().iter().flat_map(|p| &p.mechanical);
@@ -1084,24 +1084,24 @@ fn the_guide_says_which_single_test_helps() {
     };
     let word = (Lacks::AWordOnTreatment, 2);
     let edition = (Lacks::AWordOnTheEdition, 7);
-    let treated = (Lacks::UntreatedBars, 11);
+    let treated = (Lacks::UntreatedBars, 13);
     let spread = |count| (Lacks::AWordOnTheSpread, count);
-    let along = vec![word, edition, treated, (Lacks::PullAlong, 2291), spread(1)];
-    assert_eq!(of(Question::Along), (12, along));
+    let along = vec![word, edition, treated, (Lacks::PullAlong, 2290), spread(1)];
+    assert_eq!(of(Question::Along), (11, along));
     // of the sheets of Overture only those of PETG have a stiffness across the layers, and none says how the lines ran
     let petg = (Lacks::AWordOnTheEdition, 2);
-    let treated_bends = (Lacks::UntreatedBars, 10);
+    let treated_bends = (Lacks::UntreatedBars, 13);
     let bends = vec![
         word,
         petg,
         treated_bends,
-        (Lacks::PullAlong, 2299),
+        (Lacks::PullAlong, 2296),
         spread(2),
     ];
     assert_eq!(of(Question::Bends), (9, bends));
-    let across = vec![word, edition, treated, (Lacks::PullAcross, 2288), spread(4)];
-    assert_eq!(of(Question::Across), (12, across));
-    let stays = |test, count| vec![(test, 10), (Lacks::TwoTests, 2314 - count), spread(count)];
+    let across = vec![word, edition, treated, (Lacks::PullAcross, 2287), spread(4)];
+    assert_eq!(of(Question::Across), (11, across));
+    let stays = |test, count| vec![(test, 9), (Lacks::TwoTests, 2315 - count), spread(count)];
     let along = (0, stays(Lacks::StayAlong, 1));
     assert_eq!(of(Question::AlongForAnHour), along);
     let across = (0, stays(Lacks::StayAcross, 4));
@@ -1224,14 +1224,7 @@ fn a_question_is_answered_for_the_products_of_the_guide_and_no_others() {
     let only_strong: Vec<_> = (today.strong_both_ways.iter())
         .filter(|path| !is_answered(path))
         .collect();
-    assert_eq!(
-        only_strong,
-        [
-            "overture/ASA/asa",
-            "overture/PLA/easy",
-            "overture/PLA/pla_rock",
-        ]
-    );
+    assert_eq!(only_strong, ["overture/PLA/easy", "overture/PLA/pla_rock",]);
 
     let verdict = |path: &str| pulled_peg(&filament(path, None), 1.0);
     // the solver works for seconds on what it cannot support, so some are asked side by side
@@ -1577,7 +1570,12 @@ fn the_guide_counts_what_the_data_hold() {
                 && f.confirmed.is_found()
                 && f.stress.as_ref().is_some_and(spread)
                 && f.measurement.as_ref().is_some_and(has_heat)
-                && (filament.takes_water().is_none() || f.water == Known::Is(Water::Damp))
+                && match f.water {
+                    Known::Is(Water::Damp) => true,
+                    // enough for a part that is treated and kept dry as they were
+                    Known::Is(Water::Dry) => matches!(f.treated, Known::Is(Treated::Was(_))),
+                    Known::NotSaid => filament.takes_water().is_none(),
+                }
         };
         let is_treated = |f: &&Fact| matches!(f.treated, Known::Is(Treated::Was(_)));
         let enough: Vec<&&Fact> = own.iter().filter(is_enough).collect();
@@ -1606,11 +1604,11 @@ fn the_guide_counts_what_the_data_hold() {
         *counts.entry(name).or_insert(0) += 1;
     }
     let expected = [
-        ("enough", 12),
+        ("enough", 11),
         ("treatment not said", 2),
         ("edition not said", 7),
-        ("for treated parts", 11),
-        ("too little", 10),
+        ("for treated parts", 13),
+        ("too little", 9),
     ];
     assert_eq!(counts, BTreeMap::from(expected));
 }

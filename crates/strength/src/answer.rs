@@ -110,6 +110,9 @@ pub enum Assumption {
     },
     /// The bars had hollows, or nobody says that they had none. Without any they take no less
     BarsNotSolid(Known<u8>),
+    /// Neither the source nor the question says how much water the plastic holds. Nothing known about the
+    /// filament says that water makes it weaker, so both are taken to hold the same
+    WaterNotSaid,
     /// The source names no temperature, and this standard sets the one of the laboratory
     HeatByStandard(String),
     /// The lines of the bars ran along the pull or in an unknown way, so the strength across the layers
@@ -210,6 +213,9 @@ impl fmt::Display for Assumption {
                 }
                 f.write_str(". The worse of both counts")
             }
+            Self::WaterNotSaid => f.write_str(
+                "nobody says how damp the bars were or how damp the part gets, so both are taken to be alike. A nylon that is not known as one from its name would be weaker once it is damp",
+            ),
             Self::BarsNotSolid(filled) => match filled {
                 Known::Is(filled) => write!(
                     f,

@@ -250,7 +250,13 @@ impl Row {
         if !self.is_treated_like(need) {
             return Some(Gap::Treated);
         }
-        if need.water == Some(Water::Damp) && self.water != Some(Water::Damp) {
+        // dry bars take more than a part that may be damp
+        let is_drier = match need.water {
+            Some(Water::Damp) => self.water != Some(Water::Damp),
+            Some(Water::Dry) => false,
+            None => self.water == Some(Water::Dry),
+        };
+        if is_drier {
             return Some(Gap::Drier);
         }
         if self.warmth().is_none_or(|own| own < need.celsius) {

@@ -300,7 +300,7 @@ def asks : Question where
   direction := .acrossLayers
   warmest := 23
   treatment := none
-  damp := false
+  water := .unsaid
   range := ⟨1, 1, by decide, by decide⟩
   safety := ⟨2, by decide⟩
 

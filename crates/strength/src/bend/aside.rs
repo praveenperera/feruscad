@@ -3,6 +3,7 @@
 use feruscad_kernel::V3;
 
 use crate::bend::cut::{PAIRS, volume_of};
+use crate::bend::equations::Factor;
 use crate::bend::stage::Stage;
 use crate::bend::stiff::{Elastic, Stress, slopes};
 use crate::bend::stress::{mix, together};
@@ -15,7 +16,7 @@ const STEPS: usize = 14;
 /// The stress makes some movements easier and others harder (geometric stiffness). The largest
 /// share of its stiffness that it takes away for any movement is found by the method of Lanczos.
 /// `most` is the stress that the worst place is asked
-pub(crate) fn stiffness_to_stay(stage: &Stage, e: Elastic, most: f64) -> f64 {
+pub(crate) fn stiffness_to_stay(stage: &Stage, slope: &Factor, e: Elastic, most: f64) -> f64 {
     let corners = stage.stress(&stage.moves, e);
     // the second variation of Green strain contracts the stress with the full gradient
     // of each displacement component, including shear even when the curl vanishes
@@ -82,7 +83,7 @@ pub(crate) fn stiffness_to_stay(stage: &Stage, e: Elastic, most: f64) -> f64 {
         })
         .collect();
     let mut moves = force.clone();
-    stage.factor.solve(&mut moves, 1);
+    slope.solve(&mut moves, 1);
     // movements that share no work, with the forces that make them
     let mut known: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
     let (mut middle, mut beside) = (Vec::new(), Vec::new());
@@ -95,7 +96,7 @@ pub(crate) fn stiffness_to_stay(stage: &Stage, e: Elastic, most: f64) -> f64 {
         moves.iter_mut().chain(&mut force).for_each(|x| *x *= one);
         let mut next_force = given_back(&moves);
         let mut next = next_force.clone();
-        stage.factor.solve(&mut next, 1);
+        slope.solve(&mut next, 1);
         middle.push(dot(&next, &force));
         known.push((moves, force));
         for _ in 0..2 {

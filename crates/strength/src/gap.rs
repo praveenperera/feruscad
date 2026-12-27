@@ -121,10 +121,10 @@ pub enum Unfit {
         /// What was done to the bars
         tested: Known<Treated>,
     },
-    /// The bars were dry and the part is not, or the source does not say it
+    /// The bars were dry and the part is not, or one of both is not said
     OtherWater {
-        /// The part
-        asked: Water,
+        /// The part. A plastic that takes water counts as damp unless somebody says that it stays dry
+        asked: Known<Water>,
         /// The bars
         tested: Known<Water>,
     },
@@ -183,6 +183,13 @@ impl fmt::Display for Unfit {
                     "after the print, the bars were: {tested}. The part: {asked}"
                 )
             }
+            Self::OtherWater {
+                asked: Known::NotSaid,
+                tested,
+            } => write!(
+                f,
+                "water in the bars: {tested}. Nobody says whether the part stays dry"
+            ),
             Self::OtherWater { asked, tested } => {
                 write!(f, "water in the bars: {tested}. In the part: {asked}")
             }
@@ -267,12 +274,18 @@ pub enum Beyond {
         /// Up to where the model holds
         most: f64,
     },
-    /// Opening the part stretches it too much for the linear model
+    /// In its bent shape the part is stressed much more than in the one that was drawn, as a strip is that
+    /// has to get longer when its middle is pushed out
     Stretching {
-        /// Estimated extra strain as a share of the linear strain
+        /// How much the bent shape adds to the stress, as a share of the linear one
         share: f64,
         /// The largest share the model accepts
         most: f64,
+    },
+    /// The part gives way more and more as it bends, as a shallow arch does until it jumps through
+    Jumping {
+        /// Up to how many times the load, or the opening, it was seen to stand
+        times: f64,
     },
     /// The part may jump aside under a push
     Buckling {
@@ -302,9 +315,13 @@ impl fmt::Display for Beyond {
             ),
             Self::Stretching { share, most } => write!(
                 f,
-                "opening the part adds an estimated {:.1}% to the linear strain, above the {:.0}% limit",
+                "the bent shape adds an estimated {:.1}% to the stress of the shape as drawn, above the {:.0}% limit",
                 share * 100.0,
                 most * 100.0
+            ),
+            Self::Jumping { times } => write!(
+                f,
+                "the part gets softer as it bends and was only seen to stand up to {times:.1} times this load, so it may jump into another shape, as a shallow arch does"
             ),
             Self::Buckling { times } => write!(
                 f,

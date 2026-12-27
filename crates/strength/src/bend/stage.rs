@@ -3,22 +3,27 @@
 use std::collections::BTreeSet;
 
 use feruscad_kernel::{V3, v3};
-use feruscad_units::{Length, Positive};
 
-use crate::bend::cut::{Bits, Groups, PAIRS, TooClose, volume_of};
+use crate::bend::cut::{Bits, Groups, PAIRS, Piece, TooClose, volume_of};
 use crate::bend::equations::{Factor, Lower, Order};
 use crate::bend::filling::Shell;
 use crate::bend::lattice::{Frame, Lattice};
 use crate::bend::section::Push;
 use crate::bend::skin::Skin;
-use crate::bend::space::{Space, counts, node_shares, place};
-use crate::bend::stiff::{Elastic, Stress, resistance, slopes, stress_at_corners};
+use crate::bend::space::{Space, counts, place};
+use crate::bend::stiff::{Elastic, Stress, Table, resistance, slopes, stress_at_corners};
 use crate::bend::support::{Pressed, Support};
 use crate::bend::touch::{Dot, Patch};
 
 /// How hard a held place is held at every spot, as if a layer of the plastic itself lay between it
 /// and something that never moves, thinner than a cell by this factor
 const HOLD: f64 = 1000.0;
+
+/// How hard a held place or a support pushes back for each area, against a bit in a cell of this size and of
+/// a plastic of stiffness 1
+fn hold_of(size: f64) -> f64 {
+    HOLD / size
+}
 
 /// A search for the piece that turns the most ends when no other one can turn more than this many times as much
 const NEARLY: f64 = 1.01;
@@ -47,8 +52,6 @@ pub(crate) struct Setup {
     pub(crate) against: Vec<Patch>,
     /// A force and where it is spread out evenly
     pub(crate) loads: Vec<(V3, Vec<Patch>)>,
-    /// A prescribed travel along the loads, which then stand for a unit pull
-    pub(crate) opening: Option<Positive<Length>>,
     pub(crate) elastic: Elastic,
     /// Where the part is full, if it has hollows
     pub(crate) shell: Option<Shell>,
@@ -78,13 +81,61 @@ impl From<TooClose> for Trouble {
     }
 }
 
+/// What keeps a part in its place, bit by bit
+pub(crate) struct Grips {
+    held: Vec<Vec<Dot>>,
+    is_held_on_average: bool,
+    /// The spots of all supports, and which of them lie in each bit
+    pub(crate) stops: Vec<Dot>,
+    stops_of: Vec<Vec<usize>>,
+    /// What keeps a free part from drifting off, and how hard
+    pub(crate) pins: Option<([(usize, V3); 6], f64)>,
+}
+
+/// A spring between a bit and something that never moves
+pub(crate) struct Grip {
+    /// How much each of the ten nodes counts
+    pub(crate) counts: [f64; 10],
+    pub(crate) hard: f64,
+    /// The only way in which it pushes, and never pulls. Nothing for a held place
+    pub(crate) only: Option<V3>,
+}
+
+impl Grips {
+    /// The springs at one bit, with the number of the spot for those of supports
+    pub(crate) fn at(&self, bit: usize, size: f64) -> impl Iterator<Item = (Option<usize>, Grip)> {
+        let hold = hold_of(size);
+        let mut out = Vec::new();
+        each_hold(&self.held[bit], self.is_held_on_average, |counts, group| {
+            out.push((
+                None,
+                Grip {
+                    counts,
+                    hard: hold * group.iter().map(|d| d.area).sum::<f64>(),
+                    only: None,
+                },
+            ));
+        });
+        out.extend(self.stops_of[bit].iter().map(|&n| {
+            let d = &self.stops[n];
+            let grip = Grip {
+                counts: counts(d.shares),
+                hard: hold * d.area,
+                only: Some(d.out),
+            };
+            (Some(n), grip)
+        }));
+        out.into_iter()
+    }
+}
+
 /// How a part bends, for a plastic of stiffness 1
 pub(crate) struct Stage {
     reactions: Vec<Push>,
+    pub(crate) grips: Grips,
     pub(crate) lattice: Lattice,
     pub(crate) bits: Bits,
     pub(crate) space: Space,
-    pub(crate) factor: Factor,
     pub(crate) load: Vec<f64>,
     pub(crate) moves: Vec<f64>,
     /// Where the part presses on its supports
@@ -117,7 +168,7 @@ impl Stage {
         lattice: Lattice,
         bits: Bits,
         before: &[Pressed],
-    ) -> Result<Self, Trouble> {
+    ) -> Result<(Self, Factor), Trouble> {
         let s = &setup.skin;
         if !s.is_one_piece() {
             return Err(Trouble::Loose);
@@ -164,44 +215,41 @@ impl Stage {
                 return Err(Trouble::Loose);
             }
             if setup.against.is_empty() {
-                Some(free_pins(&space, &load, force_sum)?)
+                Some(free_pins(&space, &lattice, &bits, &load, force_sum)?)
             } else {
                 None
             }
         } else {
             None
         };
+        let mut grips = Grips {
+            held,
+            is_held_on_average: setup.mistakes.holds_on_average,
+            stops,
+            stops_of,
+            pins: None,
+        };
         let frame =
             |bit: usize| Frame::new(lattice.places(&lattice.cells[bits.all[bit].cell as usize]));
-        let hold = |f: &Frame| HOLD / size_of(f.volume);
+        let hold = |f: &Frame| hold_of(size_of(f.volume));
         let mut known = None;
+        let mut pins_hold = 0.0;
         let solved = |presses: &[bool]| {
             let table = |b: usize| {
                 let f = frame(b);
                 let mut out = resistance(&bits.all[b], &f, setup.elastic);
-                add_held(
-                    &mut out,
-                    &held[b],
-                    hold(&f),
-                    setup.mistakes.holds_on_average,
-                );
-                for &n in stops_of[b].iter().filter(|&&n| presses[n]) {
-                    let d = &stops[n];
-                    let (c, way) = (counts(d.shares), [d.out.x, d.out.y, d.out.z]);
-                    for i in 0..30 {
-                        for j in 0..30 {
-                            out[i][j] +=
-                                hold(&f) * d.area * c[i / 3] * way[i % 3] * c[j / 3] * way[j % 3];
-                        }
+                for (stop, grip) in grips.at(b, size_of(f.volume)) {
+                    if stop.is_none_or(|n| presses[n]) {
+                        add_grip(&mut out, &grip);
                     }
                 }
                 out
             };
-            let mut lower = Lower::new(&space, bits.all.len(), table);
+            let mut lower = Lower::new(&space, &[], bits.all.len(), table);
             if let Some(pins) = pins {
-                let hard = HOLD * lower.max_diagonal().max(1.0);
+                pins_hold = HOLD * lower.max_diagonal().max(1.0);
                 for (node, axis) in pins {
-                    lower.pin(node, axis, hard);
+                    lower.pin(node, axis, pins_hold);
                 }
             }
             // which numbers are not zero stays the same, whatever presses
@@ -211,7 +259,8 @@ impl Stage {
             let order = known.clone().ok_or(Trouble::Loose)?;
             Factor::new(&lower, order).ok_or(Trouble::Loose)
         };
-        let places: Vec<V3> = stops
+        let places: Vec<V3> = grips
+            .stops
             .iter()
             .map(|d| {
                 let corners =
@@ -228,8 +277,9 @@ impl Stage {
         };
         let support = Support {
             space: &space,
-            dots: &stops,
-            hard: stops
+            dots: &grips.stops,
+            hard: grips
+                .stops
                 .iter()
                 .map(|d| hold(&frame(d.bit as usize)) * d.area)
                 .collect(),
@@ -238,13 +288,15 @@ impl Stage {
         };
         let presses = places.iter().map(guess).collect();
         let (mut moves, factor, presses) = support.settle(presses, solved)?;
+        grips.pins = pins.map(|pins| (pins, pins_hold));
         if pins.is_some() {
             remove_rigid_motion(&space, &lattice, &bits, &mut moves);
         }
         // the derivative of the penalty energy uses the same displacement as the stiffness
         // matrix, even when one spring represents a whole patch
         let mut reactions = Vec::new();
-        for (b, dots) in held.iter().enumerate().filter(|(_, dots)| !dots.is_empty()) {
+        let held = grips.held.iter().enumerate();
+        for (b, dots) in held.filter(|(_, dots)| !dots.is_empty()) {
             let own = space.moves_of(b, &moves);
             let cell = &lattice.cells[bits.all[b].cell as usize];
             let corners = lattice.places(cell);
@@ -262,16 +314,17 @@ impl Stage {
                 }));
             });
         }
-        Ok(Self {
+        let stage = Self {
             reactions,
+            grips,
             presses: places.into_iter().zip(presses).collect(),
             lattice,
             bits,
             space,
-            factor,
             load,
             moves,
-        })
+        };
+        Ok((stage, factor))
     }
 
     /// The work of the loads on some movements
@@ -337,7 +390,7 @@ impl Stage {
             }
         };
         let hold = |d: &Dot| {
-            let hard = HOLD / size_of(self.frame(d.bit as usize).volume);
+            let hard = hold_of(size_of(self.frame(d.bit as usize).volume));
             self.move_at(d.bit, d.shares) * (-hard * d.area)
         };
         let mut out = Vec::new();
@@ -376,7 +429,11 @@ impl Stage {
 
     /// How far a place of a bit moves
     pub(crate) fn move_at(&self, bit: u32, shares: [f64; 4]) -> V3 {
-        let moves = self.space.moves_of(bit as usize, &self.moves);
+        self.move_of(&self.moves, bit, shares)
+    }
+
+    fn move_of(&self, moves: &[f64], bit: u32, shares: [f64; 4]) -> V3 {
+        let moves = self.space.moves_of(bit as usize, moves);
         let at = counts(shares).into_iter().zip(moves);
         at.fold(V3::default(), |sum, (c, m)| sum + m * c)
     }
@@ -391,58 +448,29 @@ impl Stage {
 
     /// The farthest that any place of the surface moves
     pub(crate) fn farthest(&self) -> f64 {
-        let each = self.bits.pieces.iter();
-        let each = each.flat_map(|p| p.outline.iter().map(|&s| self.move_at(p.bit, s).len()));
-        each.fold(0.0, f64::max)
+        self.farthest_of(&self.moves)
     }
 
-    /// Extra strain that cannot relax at a fixed opening, relative to linear strain in the elastic energy norm
-    pub(crate) fn stretch(&self, e: Elastic, work: f64) -> f64 {
-        let mut load = vec![0.0; self.load.len()];
-        let mut energy = 0.0;
-        for (b, bit) in self.bits.all.iter().enumerate() {
-            // sample the gradient at the centroid of the material, including the weight of the filling
-            let volume = volume_of(&bit.moments);
-            let shares =
-                PAIRS.map(|row| row.iter().map(|&at| bit.moments[at]).sum::<f64>() / volume);
-            let corners = self.lattice.places(&self.lattice.cells[bit.cell as usize]);
-            let frame = Frame::new(corners);
-            let moves = self.space.moves_of(b, &self.moves);
-            let mean =
-                slopes(&frame).map(|s| (0..4).fold(V3::default(), |sum, k| sum + s[k] * shares[k]));
-            let mut g = [V3::default(); 3];
-            for (s, m) in mean.iter().zip(moves) {
-                for (column, slope) in g.iter_mut().zip([s.x, s.y, s.z]) {
-                    *column = *column + m * slope;
-                }
-            }
-            // the linear strain of Gᵀ(u - Gx/2) is the first-order expansion of
-            // (∇u)ᵀ∇u/2 about G. Keeping its variation lets a free arm bend without locking
-            let mut extra = [0.0; 30];
-            for (i, m) in moves.iter().enumerate() {
-                let x = place(&corners, node_shares(i)) - corners[0];
-                let affine = g[0] * x.x + g[1] * x.y + g[2] * x.z;
-                let u = *m - moves[0] - affine * 0.5;
-                for (axis, column) in g.iter().enumerate() {
-                    extra[3 * i + axis] = column.dot(u);
-                }
-            }
-            for (i, row) in resistance(bit, &frame, e).iter().enumerate() {
-                let force = row.iter().zip(&extra).map(|(k, u)| k * u).sum::<f64>();
-                energy += extra[i] * force;
-                for &(node, x) in self.space.terms(b, i / 3) {
-                    load[3 * node as usize + i % 3] += x * force;
-                }
-            }
+    fn farthest_of(&self, moves: &[f64]) -> f64 {
+        let far = |p: &Piece| {
+            let each = p
+                .outline
+                .iter()
+                .map(|&s| self.move_of(moves, p.bit, s).len());
+            each.fold(0.0, f64::max)
+        };
+        self.bits.pieces.iter().map(far).fold(0.0, f64::max)
+    }
+
+    /// The same for a bent shape. That of a free part drifts and turns as it bends, which counts for
+    /// nothing
+    pub(crate) fn farthest_bent(&self, moves: &[f64]) -> f64 {
+        if self.grips.pins.is_none() {
+            return self.farthest_of(moves);
         }
-        // a free tip can draw in as it turns. Subtract the energy released by that motion,
-        // projecting out any change of the prescribed opening along the original load
-        let mut relax = load.clone();
-        self.factor.solve(&mut relax, 1);
-        let released = load.iter().zip(&relax).map(|(f, u)| f * u).sum::<f64>();
-        let change = self.work(&relax);
-        let left = energy - released + change * change / work;
-        (left / work).sqrt()
+        let mut moves = moves.to_vec();
+        remove_rigid_motion(&self.space, &self.lattice, &self.bits, &mut moves);
+        self.farthest_of(&moves)
     }
 
     /// The most that any piece of the material turns on average, if it is as large as this
@@ -530,17 +558,25 @@ pub(crate) struct Turned {
     volume: f64,
 }
 
-fn add_held(out: &mut crate::bend::stiff::Table, dots: &[Dot], hold: f64, on_average: bool) {
-    each_hold(dots, on_average, |c, group| {
-        let much = hold * group.iter().map(|d| d.area).sum::<f64>();
-        for i in 0..10 {
-            for j in 0..10 {
-                for axis in 0..3 {
-                    out[3 * i + axis][3 * j + axis] += much * c[i] * c[j];
+/// Adds what a spring takes to a table of forces
+pub(crate) fn add_grip(out: &mut Table, grip: &Grip) {
+    let c = &grip.counts;
+    for i in 0..10 {
+        for j in 0..10 {
+            let much = grip.hard * c[i] * c[j];
+            match grip.only {
+                None => (0..3).for_each(|axis| out[3 * i + axis][3 * j + axis] += much),
+                Some(way) => {
+                    let way = [way.x, way.y, way.z];
+                    for p in 0..3 {
+                        for q in 0..3 {
+                            out[3 * i + p][3 * j + q] += much * way[p] * way[q];
+                        }
+                    }
                 }
             }
         }
-    });
+    }
 }
 
 /// Each spring acts on a weighted displacement and distributes its force over the same area
@@ -586,14 +622,35 @@ fn is_connected(space: &Space, bits: usize) -> bool {
     (1..count).all(|n| groups.first_of(n) == root)
 }
 
+/// Pins sit in cells that are filled at least this much, as a share of the fullest one
+const FIRM: f64 = 0.5;
+
 /// Six statically determinate 3-2-1 pin constraints on three well-separated non-collinear free nodes,
 /// after verifying that the loads on a free body have no net force or net torque
-fn free_pins(space: &Space, load: &[f64], force_sum: f64) -> Result<[(usize, V3); 6], Trouble> {
+fn free_pins(
+    space: &Space,
+    lattice: &Lattice,
+    bits: &Bits,
+    load: &[f64],
+    force_sum: f64,
+) -> Result<[(usize, V3); 6], Trouble> {
     let places = &space.places;
+    // the outermost nodes have next to no material around them, and a pin there would let the part drift
+    let shares: Vec<f64> = (0..bits.all.len())
+        .map(|b| bits.share(lattice, b))
+        .collect();
+    let fullest = shares.iter().copied().fold(0.0, f64::max);
+    let mut firm: Vec<usize> = (0..shares.len())
+        .filter(|&b| shares[b] >= FIRM * fullest)
+        .flat_map(|b| (0..10).flat_map(move |n| space.terms(b, n)))
+        .map(|&(node, _)| node as usize)
+        .collect();
+    firm.sort_unstable();
+    firm.dedup();
     let center =
         places.iter().copied().fold(V3::default(), |a, b| a + b) * (1.0 / places.len() as f64);
     let farthest = |from: V3| {
-        (0..places.len())
+        (firm.iter().copied())
             .max_by(|&a, &b| {
                 places[a]
                     .distance_to(from)
@@ -612,7 +669,7 @@ fn free_pins(space: &Space, load: &[f64], force_sum: f64) -> Result<[(usize, V3)
         return Err(Trouble::Loose);
     }
     let area_of = |i: usize| (places[i] - p0).cross(span_vec).len();
-    let n2 = (0..places.len())
+    let n2 = (firm.iter().copied())
         .max_by(|&a, &b| area_of(a).total_cmp(&area_of(b)).then(b.cmp(&a)))
         .ok_or(Trouble::Loose)?;
     let p2 = places[n2];
