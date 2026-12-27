@@ -137,6 +137,8 @@ instance (430). Only occurrences appear in the result. The placement includes
 unit conversion, global model scale and enclosing transformations. Do not
 apply it again. Placements baked into coordinates by the writer remain there.
 
+### Supported geometry
+
 The reader handles the following geometry.
 
 * Closed 186 bodies with outer and void shells (514 form 1), faces (510),
@@ -172,6 +174,8 @@ The reader handles the following geometry.
   model scale means 1. Omitted trailing matrix entries and 408 translation
   coordinates default to zero. The default instance scale is 1.
 
+### Groups, voids, and tolerances
+
 Named groups and groups with their own placement keep separate solids,
 even when one fits entirely inside another. Open CASCADE can put the
 outer wall and the cavities of one part in separate unnamed subordinate
@@ -200,6 +204,8 @@ edge-to-surface gap is 0.05 mm.
 The kernel builds facets at `Tolerance::STANDARD`. A new tessellation of a
 curved surface can change mesh volume and bounds. IGES does not store the
 original triangle choices.
+
+### Reports and limits
 
 `IgesEntity` identifies a directory entry and `IgesKind` identifies a
 type. Call `number()` on either for the numeric code. For example,
