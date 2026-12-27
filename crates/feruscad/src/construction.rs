@@ -182,8 +182,8 @@ pub enum ConstructionNode {
     Base,
     /// Stock read from a CAD or mesh file
     Imported,
-    /// Stock evaluated from source parameters
-    SourceRequired(OperationKind),
+    /// Stock evaluated from source, with the parameter digest when recorded
+    SourceRequired(OperationKind, Option<Digest>),
     /// One or more evaluated inputs, without their meshes
     Operation(Arc<OpaqueOperation>),
     /// Earlier steps compacted at the opaque edit limit, identified by their definition
@@ -202,7 +202,7 @@ impl ConstructionNode {
         match self {
             Self::Base
             | Self::Imported
-            | Self::SourceRequired(_)
+            | Self::SourceRequired(..)
             | Self::Block(_)
             | Self::Checkpoint(_) => None,
             Self::Replayable(record) => Some(&record.parent),
@@ -214,7 +214,7 @@ impl ConstructionNode {
     /// How this step carries its drill reference forward
     pub fn reference(&self) -> Option<ReferenceChange> {
         match self {
-            Self::Base | Self::Imported | Self::SourceRequired(_) | Self::Block(_) => None,
+            Self::Base | Self::Imported | Self::SourceRequired(..) | Self::Block(_) => None,
             Self::Replayable(record) => Some(ReferenceChange::Preserved(record.id)),
             Self::Operation(op) => Some(match op.operation {
                 OperationKind::Split | OperationKind::Lap | OperationKind::Inlay => {
@@ -788,13 +788,15 @@ impl Solid {
     pub fn definition_id(&self) -> DefinitionId {
         *self.ids().definition.get_or_init(|| {
             let mut d = Digester::default();
-            d.text("feruscad solid definition 3");
+            d.text("feruscad solid definition 4");
             self.mesh_digest().digest_into(&mut d);
             self.construction().digest_into(&mut d);
             let names = self.kernel().named_triangles();
             d.count(names.len());
             for (name, triangles) in names {
-                d.text(&name);
+                // the feature alone can contain words such as "end" or "side"
+                d.text(name.feature_name());
+                d.text(&name.to_string());
                 d.count(triangles.len());
                 for t in triangles {
                     d.count(t.row());
@@ -814,9 +816,10 @@ impl Digested for ConstructionNode {
                     d.text("import");
                     break;
                 }
-                Self::SourceRequired(kind) => {
+                Self::SourceRequired(kind, parameters) => {
                     d.text("source");
                     d.text(kind.name());
+                    parameters.digest_into(d);
                     break;
                 }
                 Self::Operation(op) => {
@@ -912,7 +915,7 @@ impl Design {
     /// The legacy design inputs and each modeled body's recorded construction
     pub fn definition_id(&self) -> DefinitionId {
         let mut d = Digester::default();
-        d.text("feruscad design definition 3");
+        d.text("feruscad design definition 4");
         d.text(&self.digest().to_string());
         for input in self.inputs() {
             d.text(input.value().kind());

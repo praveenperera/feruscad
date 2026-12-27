@@ -104,7 +104,7 @@ impl Design {
 
     fn check_inputs(&self, exceptions: &[String]) -> CheckInputsId {
         let mut d = Digester::default();
-        d.text("feruscad check inputs 2");
+        d.text("feruscad check inputs 3");
         self.printer().digest_into(&mut d);
         d.count(self.parts().len());
         for part in self.parts() {
@@ -126,7 +126,7 @@ impl Design {
     /// Nominal and placed surfaces in part and body order, without names or print settings
     pub fn geometry_id(&self) -> GeometryId {
         let mut d = Digester::default();
-        d.text("feruscad design geometry 2");
+        d.text("feruscad design geometry 3");
         d.count(self.parts().len());
         for part in self.parts() {
             let bodies = part.bodies();
@@ -160,16 +160,34 @@ fn vertex(p: V3) -> Vertex {
     [p.x, p.y, p.z].map(|x| (x + 0.0).to_bits())
 }
 
-// rotations round independently at each vertex. Test only the angle between
-// directions that already share an edge or point. Never round vertex positions
-fn parallel(a: V3, b: V3) -> bool {
-    let cross = a.cross(b);
-    const ROUNDING: f64 = 64.0 * f64::EPSILON;
-    cross.dot(cross) <= ROUNDING * ROUNDING * a.dot(a) * b.dot(b)
+// the error in a rotated vertex scales with its distance from the origin,
+// even when a seam or a cap edge is very short. Compare the height above a
+// plane or line with that error, without rounding any retained coordinates
+fn roundoff_squared<const N: usize>(points: [V3; N]) -> f64 {
+    const RELATIVE: f64 = 16.0 * f64::EPSILON;
+    let scale = points.into_iter().map(|p| p.dot(p)).fold(0., f64::max);
+    RELATIVE * RELATIVE * scale
+}
+
+fn flat(a: V3, b: V3, c: V3, d: V3) -> bool {
+    let edge = b - a;
+    let left = edge.cross(c - a);
+    let right = edge.cross(d - a);
+    // measure from the better conditioned of the two adjacent triangles
+    let volume = left.dot(d - a);
+    left.dot(right) < 0.0
+        && volume * volume <= roundoff_squared([a, b, c, d]) * left.dot(left).max(right.dot(right))
+}
+
+fn straight(a: V3, b: V3, c: V3) -> bool {
+    let span = c - a;
+    let area = span.cross(b - a);
+    (b - a).dot(c - b) > 0.0 && area.dot(area) <= roundoff_squared([a, b, c]) * span.dot(span)
 }
 
 #[derive(Default)]
 struct Region {
+    material: usize,
     rings: Vec<Vec<V3>>,
     adjacent: Vec<usize>,
 }
@@ -182,7 +200,13 @@ impl Region {
             .map(|ring| {
                 let mut vertices: Vec<_> = ring.iter().map(|&p| vertex(by.point(p))).collect();
                 // retain winding, including the opposite winding of holes
-                if let Some((least, _)) = vertices.iter().enumerate().min_by_key(|(_, v)| *v) {
+                // a ring can visit the same corner more than once at a point contact
+                let cycle = |i| vertices[i..].iter().chain(&vertices[..i]);
+                if let Some(least) = (0..vertices.len()).min_by(|&i, &j| {
+                    vertices[i]
+                        .cmp(&vertices[j])
+                        .then_with(|| cycle(i).cmp(cycle(j)))
+                }) {
                     vertices.rotate_left(least);
                 }
                 vertices
@@ -205,7 +229,7 @@ impl Region {
 
 // flood only through flat edges. Two faces in contact have coincident
 // coordinates but no paired sides, and must keep separate outlines
-fn regions(solid: &Solid) -> Vec<Region> {
+fn regions(solid: &Solid, material: impl Fn(usize) -> usize) -> Vec<Region> {
     let mesh = solid.kernel();
     let corner = |side: Side| mesh.points()[mesh.corners()[side]];
     let mut owner = vec![None; mesh.triangle_count()];
@@ -216,21 +240,26 @@ fn regions(solid: &Solid) -> Vec<Region> {
             continue;
         }
         let id = faces.len();
-        faces.push(Region::default());
+        let group = material(seed.row());
+        faces.push(Region {
+            material: group,
+            ..Region::default()
+        });
         pending.push(seed);
         owner[seed.row()] = Some(id);
         while let Some(t) = pending.pop() {
             for side in t.sides() {
                 let opposite = mesh.pair()[side];
                 let next = opposite.triangle();
-                if owner[next.row()].is_some() {
+                if owner[next.row()].is_some() || material(next.row()) != group {
                     continue;
                 }
-                let a = corner(side);
-                let edge = corner(opposite) - a;
-                let normal = edge.cross(corner(side.before()) - a);
-                let across = edge.cross(corner(opposite.before()) - a);
-                if normal.dot(across) < 0.0 && parallel(normal, across) {
+                if flat(
+                    corner(side),
+                    corner(opposite),
+                    corner(side.before()),
+                    corner(opposite.before()),
+                ) {
                     owner[next.row()] = Some(id);
                     pending.push(next);
                 }
@@ -266,7 +295,7 @@ fn regions(solid: &Solid) -> Vec<Region> {
                 let a = points[(i + n - 1) % n];
                 let b = points[i];
                 let c = points[(i + 1) % n];
-                (!parallel(b - a, c - b) || (b - a).dot(c - b) <= 0.0).then_some(b)
+                (!straight(a, b, c)).then_some(b)
             })
             .collect();
         face.rings.push(ring);
@@ -311,12 +340,21 @@ fn geometry(faces: &[Region], by: Affine) -> GeometryId {
     }
     shells.sort_unstable();
     let mut d = Digester::default();
-    d.text("feruscad body geometry 2");
+    d.text("feruscad body geometry 3");
     shells.digest_into(&mut d);
     GeometryId(d.end())
 }
 
 impl Solid {
+    pub(crate) fn digest_paint(&self, of: &[usize], d: &mut Digester) {
+        let mut patches: Vec<_> = regions(self, |t| of[t])
+            .into_iter()
+            .map(|patch| (patch.material, patch.surface(Affine::IDENTITY)))
+            .collect();
+        patches.sort_unstable();
+        patches.digest_into(d);
+    }
+
     /// The evaluated surface in model coordinates
     pub fn geometry_id(&self) -> GeometryId {
         self.evaluated(Affine::IDENTITY).0.id
@@ -329,7 +367,7 @@ impl Solid {
         {
             return (nominal, nominal);
         }
-        let surface = regions(self);
+        let surface = regions(self, |_| 0);
         let mesh = self.kernel();
         let bounds = |by: Affine| {
             mesh.points().iter().fold(Bounds::NONE, |bounds, &p| {

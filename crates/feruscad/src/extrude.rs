@@ -142,7 +142,13 @@ impl Drawing {
         let sheet = (*self.0).clone().on(plane.0);
         sheet
             .extrude_to(&solid.0, into.in_mm(), Tolerance::STANDARD)
-            .map(|s| Transform::ExtrudeTo.on(solid, []).with(&into).finish(s))
+            .map(|s| {
+                Transform::ExtrudeTo
+                    .on(solid, [])
+                    .with(self)
+                    .with(&(plane, into))
+                    .finish(s)
+            })
             .map_err(|e| Fault::of_sweep("extrude up to a solid", e, None))
     }
 }
@@ -167,6 +173,7 @@ impl Solid {
         if options.draft != 0.0 {
             return Ok(Transform::Punch
                 .on(self, [])
+                .with(drawing)
                 .with(&arguments)
                 .named(made, "punch with a draft"));
         }
@@ -184,7 +191,7 @@ impl Solid {
         Ok(self.less(
             made,
             vec![History::prism(prism)],
-            Transform::Punch.on(self, []).with(&arguments),
+            Transform::Punch.on(self, []).with(drawing).with(&arguments),
         ))
     }
 

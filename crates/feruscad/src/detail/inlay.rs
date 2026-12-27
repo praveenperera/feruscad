@@ -3,8 +3,9 @@
 use feruscad_kernel::{self as kernel, Tolerance};
 use feruscad_units::Length;
 
-use super::fault::{Made, SIZE_STEP, Step, steps_above, steps_below};
+use super::fault::{SIZE_STEP, Step, steps_above, steps_below};
 use super::{Projection, Skin};
+use crate::digest::{Digested, Digester};
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::operation::Transform;
@@ -41,6 +42,29 @@ pub struct Inlay {
     pub fit: InlayFit,
 }
 
+enum Placement<'a> {
+    On(&'a Skin),
+    Along(Projection),
+}
+
+impl Digested for Inlay {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self { depth, fit } = self;
+        depth.digest_into(d);
+        match fit {
+            InlayFit::Bonded => d.text("bonded"),
+            InlayFit::Gap(gap) => {
+                d.text("gap");
+                gap.digest_into(d);
+            }
+            InlayFit::Lip(InlayLip { width, below }) => {
+                d.text("lip");
+                d.all(&[width, below]);
+            }
+        }
+    }
+}
+
 impl Inlay {
     /// One with straight sides and no gap
     pub fn new(depth: Length) -> Self {
@@ -68,15 +92,20 @@ impl Inlay {
         }
     }
 
-    /// Makes the body and the piece, with `make` for a drawing down to a depth in mm
-    fn made(
-        &self,
-        parent: &Solid,
-        step: Step,
-        drawing: &Drawing,
-        make: impl Fn(&kernel::Drawing, f64, Option<kernel::InlayLip>) -> Made<kernel::Inlay>,
-    ) -> Result<Inlaid> {
+    fn made(&self, parent: &Solid, drawing: &Drawing, placement: Placement<'_>) -> Result<Inlaid> {
         self.check_depth()?;
+        let step = match placement {
+            Placement::On(_) => Step::Inlay,
+            Placement::Along(_) => Step::InlayAlong,
+        };
+        let make = |d: &kernel::Drawing, mm, lip| match &placement {
+            Placement::On(on) => parent.0.inlaid(d, &on.0, mm, lip, Tolerance::STANDARD),
+            Placement::Along(by) => {
+                parent
+                    .0
+                    .inlaid_along(d, by.plane.0, mm, lip, by.most_stretch, Tolerance::STANDARD)
+            }
+        };
         let made = match self.fit {
             InlayFit::Bonded => step.at_depth(self.depth, |mm| make(&drawing.0, mm, None))?,
             InlayFit::Lip(lip) => {
@@ -100,15 +129,15 @@ impl Inlay {
                 })?
             }
         };
+        let inputs = Transform::Inlay.on(parent, []).with(drawing).with(self);
+        let split = match placement {
+            Placement::On(on) => inputs.with(&false).with(on),
+            Placement::Along(by) => inputs.with(&true).with(&by),
+        }
+        .shared();
         Ok(Inlaid {
-            body: Transform::Inlay
-                .on(parent, [])
-                .with(&self.depth)
-                .finish(made.body),
-            inlay: Transform::Inlay
-                .on(parent, [])
-                .with(&self.depth)
-                .finish(made.inlay),
+            body: split.piece(made.body),
+            inlay: split.piece(made.inlay),
         })
     }
 
@@ -233,9 +262,7 @@ impl Solid {
     /// an overlap or a gap, for parts that a printer makes in one go. Give both pieces to one part as
     /// two bodies. With [`InlayFit::Gap`] there is room between them instead
     pub fn inlaid(&self, drawing: &Drawing, on: &Skin, inlay: Inlay) -> Result<Inlaid> {
-        inlay.made(self, Step::Inlay, drawing, |d, mm, lip| {
-            self.0.inlaid(d, &on.0, mm, lip, Tolerance::STANDARD)
-        })
+        inlay.made(self, drawing, Placement::On(on))
     }
 
     /// Lays a drawing into a part of any shape, such as a handle. The drawing falls onto it as in
@@ -249,14 +276,6 @@ impl Solid {
         by: impl Into<Projection>,
         inlay: Inlay,
     ) -> Result<Inlaid> {
-        let Projection {
-            plane,
-            most_stretch,
-        } = by.into();
-        inlay.made(self, Step::InlayAlong, drawing, |d, mm, lip| {
-            let usual = Tolerance::STANDARD;
-            self.0
-                .inlaid_along(d, plane.0, mm, lip, most_stretch, usual)
-        })
+        inlay.made(self, drawing, Placement::Along(by.into()))
     }
 }

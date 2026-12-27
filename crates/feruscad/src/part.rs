@@ -736,7 +736,11 @@ impl Part {
         let bodies = self.bodies();
         d.count(bodies.len());
         for body in bodies {
-            d.all(&[&body.name, &body.filament, &body.paint]);
+            d.all(&[&body.name, &body.filament]);
+            body.paint.is_some().digest_into(d);
+            if let Some(paint) = &body.paint {
+                paint.digest_checks(&body.solid, d);
+            }
         }
     }
 

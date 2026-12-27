@@ -84,21 +84,20 @@ impl Solid {
             tolerance: Tolerance::STANDARD,
         });
         let kernel::LapPieces { back, front } = made.map_err(Fault::of_lap)?;
-        let piece = |solid| {
-            Transform::Lap
-                .on(self, [])
-                .with(&[lap.at, lap.end])
-                .with(&[
-                    lap.thickness,
-                    lap.gaps.clearance,
-                    lap.gaps.cut,
-                    lap.gaps.tip,
-                ])
-                .finish(solid)
-        };
+        let split = Transform::Lap
+            .on(self, [])
+            .faces(self, &lap.faces)
+            .with(&[lap.at, lap.end])
+            .with(&[
+                lap.thickness,
+                lap.gaps.clearance,
+                lap.gaps.cut,
+                lap.gaps.tip,
+            ])
+            .shared();
         Ok(Lapped {
-            back: piece(back),
-            front: piece(front),
+            back: split.piece(back),
+            front: split.piece(front),
         })
     }
 }

@@ -9,7 +9,7 @@ use crate::digest::Digested;
 use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result};
 use crate::field::InGridStep;
-use crate::operation::Transform;
+use crate::operation::{Dependencies, Transform};
 use crate::place::Plane;
 use crate::solid::Solid;
 
@@ -49,10 +49,11 @@ impl Solid {
     ///
     /// The `open` faces get no wall, so the hollow opens there
     pub fn shell(&self, open: impl Into<Faces>, thickness: Length) -> Result<Self> {
+        let open = open.into();
         let made = self
             .0
-            .shell(&open.into().0, thickness.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::Shell, thickness)
+            .shell(&open.0, thickness.in_mm(), Tolerance::STANDARD);
+        made.on_faces(self, Transform::Shell, Some(&open), thickness)
     }
 
     /// Hollows it out and leaves the space inside closed
@@ -60,17 +61,18 @@ impl Solid {
     /// A printer needs a way out for powder or resin, or walls that carry the top of the hollow
     pub fn hollow(&self, thickness: Length) -> Result<Self> {
         let made = self.0.hollow(thickness.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::Hollow, thickness)
+        made.on_faces(self, Transform::Hollow, None, thickness)
     }
 
     /// Puts a wall around the outside of it and takes the part itself away, as for a case or a mold
     ///
     /// The `open` faces get no wall, and the wall ends in line with them
     pub fn shell_around(&self, open: impl Into<Faces>, thickness: Length) -> Result<Self> {
+        let open = open.into();
         let made = self
             .0
-            .shell_around(&open.into().0, thickness.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::ShellAround, thickness)
+            .shell_around(&open.0, thickness.in_mm(), Tolerance::STANDARD);
+        made.on_faces(self, Transform::ShellAround, Some(&open), thickness)
     }
 
     /// Moves the whole surface outward, or inward for a distance below zero
@@ -79,17 +81,18 @@ impl Solid {
     /// that goes into another one
     pub fn offset(&self, distance: Length) -> Result<Self> {
         let made = self.0.offset(distance.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::Offset, distance)
+        made.on_faces(self, Transform::Offset, None, distance)
     }
 
     /// Makes a plate out of faces, on their outside or for a thickness below zero inside of the part
     ///
     /// The plate is a part of its own
     pub fn thicken(&self, faces: impl Into<Faces>, thickness: Length) -> Result<Self> {
+        let faces = faces.into();
         let made = self
             .0
-            .thicken(&faces.into().0, thickness.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::Thicken, thickness)
+            .thicken(&faces.0, thickness.in_mm(), Tolerance::STANDARD);
+        made.on_faces(self, Transform::Thicken, Some(&faces), thickness)
     }
 
     /// Moves faces outward, or inward for a distance below zero
@@ -108,10 +111,11 @@ impl Solid {
         distance: Length,
         others: Length,
     ) -> Result<Self> {
+        let faces = faces.into();
         let made = self
             .0
-            .move_faces(&faces.into().0, distance.in_mm(), others.in_mm());
-        made.on_faces(self, Transform::MoveFaces, (distance, others))
+            .move_faces(&faces.0, distance.in_mm(), others.in_mm());
+        made.on_faces(self, Transform::MoveFaces, Some(&faces), (distance, others))
     }
 
     /// Tilts faces for a mold, around the line where each of them meets the neutral plane
@@ -120,8 +124,9 @@ impl Solid {
     /// narrower in that direction. Round faces turn into cones, and the faces keep their names.
     /// Faces square to the direction cannot tilt and are refused
     pub fn draft(&self, faces: impl Into<Faces>, neutral: Plane, angle: Angle) -> Result<Self> {
-        let made = self.0.draft(&faces.into().0, neutral.0, angle.in_degrees());
-        made.on_faces(self, Transform::Draft, (neutral, angle))
+        let faces = faces.into();
+        let made = self.0.draft(&faces.0, neutral.0, angle.in_degrees());
+        made.on_faces(self, Transform::Draft, Some(&faces), (neutral, angle))
     }
 
     /// Hollows any part out, also where [`shell`](Self::shell) refuses
@@ -136,17 +141,16 @@ impl Solid {
         cell: Option<Length>,
     ) -> Result<Walled> {
         let (wall, grid) = (thickness.in_mm(), cell.map(Length::in_mm));
-        let made = self
-            .0
-            .any_shell(&open.into().0, wall, Tolerance::STANDARD, grid);
-        made.on_any_way(self, Transform::AnyShell, (thickness, cell))
+        let open = open.into();
+        let made = self.0.any_shell(&open.0, wall, Tolerance::STANDARD, grid);
+        made.on_any_way(self, Transform::AnyShell, Some(&open), (thickness, cell))
     }
 
     /// Hollows any part out and leaves the space inside closed, like [`any_shell`](Self::any_shell)
     pub fn any_hollow(&self, thickness: Length, cell: Option<Length>) -> Result<Walled> {
         let (wall, grid) = (thickness.in_mm(), cell.map(Length::in_mm));
         let made = self.0.any_hollow(wall, Tolerance::STANDARD, grid);
-        made.on_any_way(self, Transform::AnyHollow, (thickness, cell))
+        made.on_any_way(self, Transform::AnyHollow, None, (thickness, cell))
     }
 
     /// Puts a wall around any part and takes the part away, like [`any_shell`](Self::any_shell)
@@ -159,10 +163,16 @@ impl Solid {
         cell: Option<Length>,
     ) -> Result<Walled> {
         let (wall, grid) = (thickness.in_mm(), cell.map(Length::in_mm));
+        let open = open.into();
         let made = self
             .0
-            .any_shell_around(&open.into().0, wall, Tolerance::STANDARD, grid);
-        made.on_any_way(self, Transform::AnyShellAround, (thickness, cell))
+            .any_shell_around(&open.0, wall, Tolerance::STANDARD, grid);
+        made.on_any_way(
+            self,
+            Transform::AnyShellAround,
+            Some(&open),
+            (thickness, cell),
+        )
     }
 
     /// Moves the whole surface of any part, like [`any_shell`](Self::any_shell)
@@ -171,25 +181,55 @@ impl Solid {
     pub fn any_offset(&self, distance: Length, cell: Option<Length>) -> Result<Walled> {
         let (by, grid) = (distance.in_mm(), cell.map(Length::in_mm));
         let made = self.0.any_offset(by, Tolerance::STANDARD, grid);
-        made.on_any_way(self, Transform::AnyOffset, (distance, cell))
+        made.on_any_way(self, Transform::AnyOffset, None, (distance, cell))
+    }
+}
+
+// resolve a selection only after the kernel has accepted it for this parent
+fn wall_inputs(parent: &Solid, op: Transform, selected: Option<&Faces>) -> Dependencies {
+    let inputs = op.on(parent, []);
+    match selected {
+        Some(faces) => inputs.faces(parent, faces),
+        None => inputs,
     }
 }
 
 trait OnFaces {
-    fn on_faces(self, parent: &Solid, op: Transform, parameters: impl Digested) -> Result<Solid>;
+    fn on_faces(
+        self,
+        parent: &Solid,
+        op: Transform,
+        selected: Option<&Faces>,
+        parameters: impl Digested,
+    ) -> Result<Solid>;
 }
 
 impl OnFaces for std::result::Result<kernel::Solid, OffsetError> {
-    fn on_faces(self, parent: &Solid, op: Transform, parameters: impl Digested) -> Result<Solid> {
+    fn on_faces(
+        self,
+        parent: &Solid,
+        op: Transform,
+        selected: Option<&Faces>,
+        parameters: impl Digested,
+    ) -> Result<Solid> {
         let step = op.kind().name();
-        self.map(|s| op.on(parent, []).with(&parameters).named(s, "shell"))
-            .map_err(|e| Fault::of_offset(step, e))
+        self.map(|s| {
+            wall_inputs(parent, op, selected)
+                .with(&parameters)
+                .named(s, "shell")
+        })
+        .map_err(|e| Fault::of_offset(step, e))
     }
 }
 
 trait OnAnyWay {
-    fn on_any_way(self, parent: &Solid, op: Transform, parameters: impl Digested)
-    -> Result<Walled>;
+    fn on_any_way(
+        self,
+        parent: &Solid,
+        op: Transform,
+        selected: Option<&Faces>,
+        parameters: impl Digested,
+    ) -> Result<Walled>;
 }
 
 impl OnAnyWay for std::result::Result<kernel::Walled, WallError> {
@@ -197,6 +237,7 @@ impl OnAnyWay for std::result::Result<kernel::Walled, WallError> {
         self,
         parent: &Solid,
         op: Transform,
+        selected: Option<&Faces>,
         parameters: impl Digested,
     ) -> Result<Walled> {
         let step = op.kind().name();
@@ -214,8 +255,7 @@ impl OnAnyWay for std::result::Result<kernel::Walled, WallError> {
             },
         };
         Ok(Walled {
-            solid: op
-                .on(parent, [])
+            solid: wall_inputs(parent, op, selected)
                 .with(&parameters)
                 .named(made.solid, "shell"),
             way,

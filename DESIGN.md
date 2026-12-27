@@ -297,8 +297,9 @@ Each SDK geometry result passes through a private `OperationResult`. The `Operat
 sources from transformations, which require at least one input. Blocks and drills have replayable instructions.
 Imported stock has `Origin::Imported`. Source-required stock needs another evaluation of its parameters.
 An opaque transformation retains its input constructions, exact mesh digests, operation and reason.
-Its parameter digest distinguishes instructions that give the same result, such as two resizing axes
-or different cell settings. Pieces of one split share a record. Clones of a solid share the cached
+The digest in `OpaqueOperation::parameters()` includes selections and settings. For example, two
+face moves can change every face by the same distance, yet select different faces. Frames keep the
+bar list and joint settings even without a trim solid. Pieces of one split share a record. Clones share the cached
 mesh digest, definition and nominal geometry. A change to the mesh or its face names starts a fresh cache.
 Each input has its own depth limit. A checkpoint keeps the full definition identity beyond 200 opaque steps.
 Only a live drill run needs its starting stock for replay. The dependency records contain no intermediate meshes.
@@ -307,16 +308,21 @@ CAD writers can still describe a step such as a Boolean even when the SDK cannot
 The SDK has four separately versioned identities.
 
 - `DefinitionId` covers the design, typed inputs, face names and the construction of every body.
-  A change from through to blind can change this ID even when the two cuts remove the same material.
+  Face names include the start, end and numbered sides of a feature when present. Giving all faces
+  the same label by hand does not create these parts. A change from through to blind can change this
+  ID even when the two cuts remove the same material.
 - `GeometryId` covers the evaluated faceted surface. It groups oriented outlines and holes by connected
   planar region, records its neighbors and groups regions by shell. A peg that touches a plate still
-  has its own bottom face. A fused peg shares the edge of a hole on the plate. An angular allowance for
-  floating-point roundoff removes flat seams and straight subdivisions after rotation. Vertex coordinates
-  stay exact. The design ID
-  for geometry includes both placements of each body in part and body order.
+  has its own bottom face. A fused peg shares the edge of a hole on the plate. Tests for flat seams and
+  straight edges allow for rotation roundoff at the scale of the coordinates. The retained vertices
+  stay exact. When an outline visits a corner twice, the full sequence determines its starting point.
+  The design ID for geometry includes both placements of each body in part and body order.
 - `CheckInputsId` covers printer settings and their sources, filament assignments, part settings, fits,
   requirements, rigid groups and the set of requested exception IDs. Repeated IDs and their order have
-  no effect. The policy for unknown IDs affects admission.
+  no effect. The policy for unknown IDs affects admission. Paint follows the outlines of connected
+  flat regions of the same filament. Extra triangles inside such a region have no effect. A different
+  tessellation of a curved surface can change the actual facets and therefore both the paint and
+  geometry IDs.
 - `ArtifactId` covers the exact bytes of one file. `Verified::bind_artifact` pairs it with the definition,
   geometry and check inputs in `Verified::identity()`. A binding can compare a file with a verification.
   It cannot grant permission to export.

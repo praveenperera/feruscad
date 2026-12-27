@@ -415,7 +415,7 @@ impl Solid {
         Ok(FewerTriangles {
             solid: Transform::FewerTriangles
                 .on(self, [])
-                .with(&how.within)
+                .with(&(how.within, Angle::degrees(how.options.sharp)))
                 .named(made.solid, "a step of the kernel"),
             removed: made.removed,
             farthest: Length::mm(made.farthest),

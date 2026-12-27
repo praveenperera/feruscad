@@ -28,6 +28,13 @@ pub(super) struct Paint {
 }
 
 impl Paint {
+    // legacy file digests keep their triangle sequence
+    pub(super) fn digest_checks(&self, solid: &crate::Solid, d: &mut Digester) {
+        self.filaments.as_ref().digest_into(d);
+        d.count(self.main);
+        solid.digest_paint(&self.of, d);
+    }
+
     /// The same filaments on what an edit left of the shape, or None if only the main one is left
     fn on(&self, shape: kernel::Painted) -> Option<Self> {
         let place_of = |color: kernel::Color| {

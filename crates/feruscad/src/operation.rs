@@ -248,6 +248,11 @@ pub struct OpaqueOperation {
 }
 
 impl OpaqueOperation {
+    /// Digest of the instruction settings and selections, excluding the parent identities
+    pub fn parameters(&self) -> Digest {
+        self.arguments
+    }
+
     /// All input bodies in argument order
     pub fn parents(&self) -> &[OperationParent] {
         &self.parents
@@ -264,7 +269,7 @@ impl ConstructionNode {
             Self::Opaque(edit) => edit.edit.kind(),
             Self::Operation(op) => op.operation,
             Self::Imported => OperationKind::Import,
-            Self::SourceRequired(kind) => *kind,
+            Self::SourceRequired(kind, _) => *kind,
         })
     }
 
@@ -273,7 +278,7 @@ impl ConstructionNode {
         match self {
             Self::Imported => Origin::Imported,
             Self::Replayable(drill) => drill.origin,
-            Self::Base | Self::Checkpoint(_) | Self::SourceRequired(OperationKind::Kernel) => {
+            Self::Base | Self::Checkpoint(_) | Self::SourceRequired(OperationKind::Kernel, _) => {
                 Origin::Generated
             }
             _ => Origin::Authored,
@@ -285,7 +290,7 @@ impl ConstructionNode {
         match self {
             Self::Block(_) | Self::Replayable(_) => ConstructionClass::Replayable,
             Self::Imported => ConstructionClass::Imported,
-            Self::SourceRequired(_) => ConstructionClass::SourceRequired,
+            Self::SourceRequired(..) => ConstructionClass::SourceRequired,
             Self::Opaque(_) | Self::Operation(_) | Self::Checkpoint(_) | Self::Base => {
                 ConstructionClass::Opaque
             }
@@ -340,7 +345,7 @@ enum Opaque {
 enum OperationConstruction {
     Replayable(Replay),
     Imported,
-    SourceRequired(Source),
+    SourceRequired(Source, Option<Digest>),
     Opaque(Opaque),
 }
 
@@ -359,7 +364,10 @@ impl OperationResult {
                 (ConstructionNode::Replayable(drill), Some(stock))
             }
             C::Imported => (ConstructionNode::Imported, None),
-            C::SourceRequired(source) => (ConstructionNode::SourceRequired(source.kind()), None),
+            C::SourceRequired(source, parameters) => (
+                ConstructionNode::SourceRequired(source.kind(), parameters),
+                None,
+            ),
             C::Opaque(Opaque::Operation(op)) => (ConstructionNode::Operation(op), None),
             C::Opaque(Opaque::Direct(edit)) => (ConstructionNode::Opaque(Arc::new(edit)), None),
         };
@@ -518,12 +526,21 @@ impl Source {
     }
 
     pub(crate) fn named(self, output: impl Into<Arc<kernel::Solid>>, step: &'static str) -> Solid {
+        self.evaluated(output, step, None)
+    }
+
+    pub(crate) fn evaluated(
+        self,
+        output: impl Into<Arc<kernel::Solid>>,
+        step: &'static str,
+        parameters: Option<Digest>,
+    ) -> Solid {
         let output = output.into();
         let history = History::fixed(output.clone(), FixedReason::Step(step));
         OperationResult {
             output,
             history,
-            construction: OperationConstruction::SourceRequired(self),
+            construction: OperationConstruction::SourceRequired(self, parameters),
         }
         .finish()
     }

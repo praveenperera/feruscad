@@ -5,12 +5,13 @@ use std::fs;
 use std::path::Path;
 
 use feruscad::{
-    Across, ArtifactId, Blend, Clearance, Color, ConstructionClass, ConstructionNode, Design,
-    Direction, Drill, EdgeFinish, Exceptions, FaceName, Filament, FileUnit, HeightMap, History,
-    Implicit, Input, InputValue, LatticeSurface, Loop, MeshFile, Move, OperationKind, Origin, Part,
-    PartFit, Plane, Point3, Printer, RadiusAt, ReferenceChange, Requirement, Resize, RigidGroup,
-    Sampling, Solid, Texture, TextureSpan, Volume, degrees, edges, faces, features, mm,
-    write_stl_text,
+    Across, ArtifactId, Bar, Blend, Body, Clearance, Color, ConstructionClass, ConstructionNode,
+    Design, Direction, Drawing, Drill, EdgeFinish, Exceptions, FaceName, Fewer, Filament, FileUnit,
+    FrameBodies, FrameOptions, Grip, GripEnd, GripPattern, HeightMap, History, Implicit, Inlay,
+    Input, InputValue, Lap, LapGaps, LatticeSurface, Loop, MeshFile, Move, OperationKind, Origin,
+    Part, PartFit, Plane, Point2, Point3, Printer, Projection, PunchOptions, RadiusAt,
+    ReferenceChange, Requirement, Resize, RigidGroup, Sampling, Solid, Texture, TextureSpan,
+    Volume, degrees, edges, faces, features, mm, write_stl_text,
 };
 
 fn at(x: f64, y: f64, z: f64) -> Point3 {
@@ -446,9 +447,9 @@ fn named_triangles_match_individual_selections_and_edits_invalidate_the_cache() 
     assert_eq!(original, stock.definition_id());
     let mesh = a.kernel();
     let names = mesh.named_triangles();
-    assert_eq!(names.len(), 2);
+    assert_eq!(names.len(), 8);
     for (name, triangles) in names {
-        let selected = mesh.choose_named(&FaceName::feature(&name)).unwrap();
+        let selected = mesh.choose_named(&name).unwrap();
         assert_eq!(triangles, selected.triangles_on(mesh).unwrap());
     }
 }
@@ -609,5 +610,230 @@ fn face_details_keep_their_producer_and_source() {
         &Solid::sphere(mm(2.), Point3::ORIGIN).unwrap(),
         Op::Sphere,
         &[],
+    );
+}
+
+#[test]
+fn placement_and_baked_rotations_agree_even_on_narrow_seams() {
+    let block = |width, x| Solid::block(mm(width), mm(20.), mm(10.), at(x, 0., 0.)).unwrap();
+    let whole = block(20., 10.);
+    let split = [0.01, 0.1].map(|w| {
+        // start both constructions at zero so their outer corners agree exactly
+        let seam = 20. - w;
+        let left = block(seam, seam / 2.);
+        let joined = left.join(&block(w, seam + w / 2.)).unwrap();
+        assert_eq!(whole.bounds(), joined.bounds());
+        joined
+    });
+    let cylinder = Solid::cylinder(mm(3.), mm(10.), Point3::ORIGIN).unwrap();
+    for axis in [Direction::X, Direction::Y, Direction::Z] {
+        for angle in [
+            0., 0.01, 1., 13.37, 15., 30., 45., 57.41, 71.7, 90., 123.456, 270.,
+        ] {
+            let by = Move::turn(degrees(angle), axis);
+            let placed = |solid: &Solid| {
+                let part = Part::new("part", solid).unwrap().with_place(by).unwrap();
+                let design =
+                    Design::new(&Printer::unmeasured(), vec![part], vec![], vec![]).unwrap();
+                let id = design.document().geometry()[0].placed.id;
+                assert_eq!(
+                    id,
+                    solid.moved(by).unwrap().geometry_id(),
+                    "{axis:?} {angle}"
+                );
+                id
+            };
+            placed(&cylinder);
+            let expected = placed(&whole);
+            for halves in &split {
+                assert_eq!(expected, placed(halves), "{axis:?} {angle}");
+            }
+        }
+    }
+}
+
+#[test]
+fn touching_holes_have_one_outline_regardless_of_cut_order() {
+    let hole = |corners: [(f64, f64); 3]| {
+        let points = corners.map(|(x, y)| Point2::new(mm(x), mm(y)));
+        Loop::polygon(&points)
+            .unwrap()
+            .extrude(mm(20.))
+            .unwrap()
+            .moved(at(0., 0., -10.))
+            .unwrap()
+    };
+    let a = hole([(1., 1.), (5., 2.), (2., 5.)]);
+    let b = hole([(1., 1.), (2., -3.), (5., -1.)]);
+    let cut = |one, two| plate().cut(one).unwrap().cut(two).unwrap();
+    let ab = cut(&a, &b);
+    let ba = cut(&b, &a);
+    assert_ne!(ab.definition_id(), ba.definition_id());
+    assert_eq!(ab.geometry_id(), ba.geometry_id());
+}
+
+#[test]
+fn paint_checks_follow_colored_regions_instead_of_triangle_order() {
+    let inks = [
+        Filament::new(1, "PLA", Color::rgb(255, 0, 0)).unwrap(),
+        Filament::new(2, "PLA", Color::rgb(0, 0, 255)).unwrap(),
+    ];
+    let painted = |solid: &Solid, side| {
+        let selected = solid.find_faces(&faces().facing(side)).unwrap();
+        let shape = solid
+            .painted()
+            .with_color(inks[0].color())
+            .with_face_color(&selected, inks[1].color())
+            .unwrap();
+        let body = Body::painted("plate", &shape, &inks).unwrap();
+        let part = Part::of_bodies("plate", vec![body]).unwrap();
+        Design::new(&Printer::unmeasured(), vec![part], vec![], vec![]).unwrap()
+    };
+    let half = |x| Solid::block(mm(30.), mm(40.), mm(10.), at(x, 0., 0.)).unwrap();
+    let joined = half(-15.).join(&half(15.)).unwrap();
+    assert_ne!(plate().triangle_count(), joined.triangle_count());
+    let a = painted(&plate(), Direction::Z);
+    let b = painted(&joined, Direction::Z);
+    let c = painted(&joined, -Direction::Z);
+    let checks = Exceptions::none();
+    assert_eq!(a.geometry_id(), b.geometry_id());
+    assert_eq!(a.check_inputs_id(&checks), b.check_inputs_id(&checks));
+    assert_ne!(b.check_inputs_id(&checks), c.check_inputs_id(&checks));
+    assert_ne!(a.digest(), b.digest());
+}
+
+#[test]
+fn naming_a_primitive_keeps_its_part_labels() {
+    let s = plate();
+    let all = s.find_faces(&faces()).unwrap();
+    let primitive = s.named("x").unwrap();
+    let selected = s.with_faces_named("x", &all).unwrap();
+    let end = FaceName::feature("x").end();
+    assert!(primitive.named_faces(&end).is_ok());
+    assert!(selected.named_faces(&end).is_err());
+    assert_eq!(primitive.geometry_id(), selected.geometry_id());
+    assert_ne!(primitive.definition_id(), selected.definition_id());
+}
+
+#[track_caller]
+fn different_settings(a: &Solid, b: &Solid) {
+    let settings = |solid: &Solid| match solid.construction() {
+        ConstructionNode::Operation(record) => record.parameters(),
+        _ => panic!("missing operation"),
+    };
+    assert_eq!(a.construction().operation(), b.construction().operation());
+    assert_ne!(settings(a), settings(b));
+    assert_ne!(a.definition_id(), b.definition_id());
+}
+
+#[test]
+fn face_selections_and_simplification_settings_are_instructions() {
+    let stock = plate();
+    let [top, bottom, right, left] = [Direction::Z, -Direction::Z, Direction::X, -Direction::X]
+        .map(|axis| stock.find_faces(&faces().facing(axis)).unwrap());
+    let [a, b] = [&top, &bottom].map(|side| stock.move_all_faces(side, mm(1.), mm(1.)).unwrap());
+    assert_eq!(a.geometry_id(), b.geometry_id());
+    different_settings(&a, &b);
+    let [a, b] = [30., 60.].map(|angle| {
+        stock
+            .with_fewer_triangles(Fewer::within(mm(0.1)).keep_edges(degrees(angle)))
+            .unwrap()
+            .solid
+    });
+    assert_eq!(a.geometry_id(), b.geometry_id());
+    different_settings(&a, &b);
+    let walls = |side: &feruscad::Faces| {
+        [
+            stock.shell(side, mm(1.)).unwrap(),
+            stock.shell_around(side, mm(1.)).unwrap(),
+            stock.thicken(side, mm(1.)).unwrap(),
+            stock.any_shell(side, mm(1.), None).unwrap().solid,
+            stock.any_shell_around(side, mm(1.), None).unwrap().solid,
+            stock
+                .split_lap(&Lap {
+                    at: Plane::facing(Point3::ORIGIN, Direction::X).unwrap(),
+                    end: Plane::facing(at(8., 0., 0.), Direction::X).unwrap(),
+                    faces: side.clone(),
+                    thickness: mm(2.),
+                    gaps: LapGaps::default(),
+                })
+                .unwrap()
+                .back,
+        ]
+    };
+    for (a, b) in walls(&top).iter().zip(walls(&bottom)) {
+        different_settings(a, &b);
+    }
+    let [a, b] =
+        [&right, &left].map(|side| stock.draft(side, Plane::ground(), degrees(3.)).unwrap());
+    different_settings(&a, &b);
+}
+
+#[test]
+fn frame_and_drawing_instructions_keep_their_inputs() {
+    let stock = plate();
+    let bars = [Bar::new(Point3::ORIGIN, at(0., 0., 9.), mm(1.))];
+    let frame = |trim, bodies| {
+        Solid::frame(
+            &bars,
+            &FrameOptions {
+                trim,
+                bodies,
+                ball: None,
+            },
+        )
+        .unwrap()
+    };
+    let [a, b] =
+        [FrameBodies::One, FrameBodies::Several].map(|bodies| frame(Some(stock.clone()), bodies));
+    assert_eq!(a.geometry_id(), b.geometry_id());
+    different_settings(&a, &b);
+    assert_ne!(
+        frame(None, FrameBodies::One).definition_id(),
+        frame(None, FrameBodies::Several).definition_id()
+    );
+    let level = |z| Plane::facing(at(0., 0., z), Direction::Z).unwrap();
+    let drawing = |w| Loop::rectangle(mm(w), mm(4.)).unwrap().drawing();
+    let [a, b] = [drawing(5.), drawing(6.)];
+    let punch = |shape: &Drawing| {
+        stock
+            .punch(shape, level(5.), &PunchOptions::default())
+            .unwrap()
+    };
+    different_settings(&punch(&a), &punch(&b));
+    let post = |shape: &Drawing, z| shape.extrude_to(level(z), &stock, mm(0.2)).unwrap();
+    different_settings(&post(&a, -10.), &post(&b, -10.));
+    different_settings(&post(&a, -10.), &post(&a, -11.));
+    let on = stock.skin_at(at(0., 0., 5.), Direction::Y).unwrap();
+    let fit = Inlay::new(mm(1.));
+    let bonded = stock.inlaid(&a, &on, fit).unwrap();
+    let gap = stock.inlaid(&a, &on, fit.with_gap(mm(0.2))).unwrap();
+    assert_eq!(bonded.body.geometry_id(), gap.body.geometry_id());
+    different_settings(&bonded.body, &gap.body);
+    different_settings(&bonded.inlay, &stock.inlaid(&b, &on, fit).unwrap().inlay);
+    let along = |stretch| {
+        let by = Projection::from(level(8.)).with_stretch(stretch).unwrap();
+        stock.inlaid_along(&a, by, fit).unwrap().body
+    };
+    different_settings(&along(1.25), &along(1.5));
+}
+
+#[test]
+fn grips_record_the_pattern_ends_and_location() {
+    let knob = Solid::cylinder(mm(15.), mm(20.), Point3::ORIGIN).unwrap();
+    let base = Grip {
+        pattern: GripPattern::Straight,
+        ..Grip::new(mm(16.))
+    };
+    let cut = |z, grip| {
+        let on = knob.skin_at(at(0., -15., z), Direction::Z).unwrap();
+        knob.gripped(&on, grip).unwrap().solid
+    };
+    let straight = cut(10., base);
+    different_settings(&straight, &cut(10., Grip::new(mm(16.))));
+    different_settings(&straight, &cut(11., base));
+    different_settings(
+        &straight,
+        &cut(10., base.ending(GripEnd::RunOut(mm(2.)), base.high)),
     );
 }

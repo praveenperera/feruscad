@@ -7,6 +7,7 @@ use feruscad_kernel::{
 };
 use feruscad_units::{Angle, Length};
 
+use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::operation::{Source, Transform};
 use crate::point::Point3;
@@ -33,6 +34,13 @@ pub struct FrameOptions {
     pub trim: Option<Solid>,
     /// Whether it may fall into several bodies, for example posts that a plate joins later
     pub bodies: FrameBodies,
+}
+
+impl Digested for Bar {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self { from, to, radius } = self;
+        d.all(&[from, to, radius]);
+    }
 }
 
 impl Bar {
@@ -94,9 +102,22 @@ impl Solid {
             tolerance: Tolerance::STANDARD,
         };
         kernel::frame(&points, &pairs, BarRadius::Each(&radii), &options)
-            .map(|s| match &how.trim {
-                Some(trim) => Transform::TrimFrame.on(trim, []).named(s, "wire frame"),
-                None => Source::Frame.make(s),
+            .map(|s| {
+                let mut d = Digester::default();
+                bars.digest_into(&mut d);
+                how.ball.digest_into(&mut d);
+                d.text(match how.bodies {
+                    FrameBodies::One => "one",
+                    FrameBodies::Several => "several",
+                });
+                let parameters = d.end();
+                match &how.trim {
+                    Some(trim) => Transform::TrimFrame
+                        .on(trim, [])
+                        .with(&parameters)
+                        .named(s, "wire frame"),
+                    None => Source::Frame.evaluated(s, "wire frame", Some(parameters)),
+                }
             })
             .map_err(|e| of_frame(e, how))
     }

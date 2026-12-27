@@ -434,35 +434,45 @@ impl Solid {
         sorted_names(self.faces().names.iter())
     }
 
-    /// Triangles of each named feature, in name order and then triangle order
+    /// Triangles of every named feature and each of its named parts
     ///
-    /// Each list matches [`Self::choose_named`] for the whole feature. A name
-    /// that is gone or cannot be separated from a neighbor has an empty list
-    pub fn named_triangles(&self) -> Vec<(Arc<str>, Vec<Triangle>)> {
-        let mut groups: Vec<_> = self
-            .face_names()
-            .into_iter()
-            .map(|name| (name, Vec::new()))
-            .collect();
-        if groups.is_empty() {
-            return groups;
+    /// Entries are in feature order, with the whole feature first, followed by
+    /// its start, end and numbered sides. Each list is in triangle order and
+    /// matches [`Self::choose_named`]. A name that is gone or cannot be
+    /// separated from a neighbor has an empty list
+    pub fn named_triangles(&self) -> Vec<(FaceName, Vec<Triangle>)> {
+        let rows = &self.faces().names;
+        if rows.is_empty() {
+            return Vec::new();
         }
-        // a face may occur both as a part and as a whole under one name
+        let mut groups = Vec::new();
+        let mut indices = HashMap::new();
         let mut by_face = Table::filled(self.face_count(), Vec::new());
         let mut partial = Vec::new();
-        for row in &self.faces().names {
-            let Some(placed) = PlacedRow::of(row.place) else {
-                continue;
+        for row in rows {
+            let mut add = |part| {
+                let name = FaceName {
+                    feature: row.feature.clone(),
+                    part,
+                };
+                let i = *indices.entry(name.clone()).or_insert_with(|| {
+                    groups.push((name, Vec::new()));
+                    groups.len() - 1
+                });
+                if let Some(placed) = PlacedRow::of(row.place) {
+                    if placed.covers == Covers::Whole {
+                        by_face[placed.face].push(i);
+                    } else {
+                        partial.push((placed.face, i));
+                    }
+                }
             };
-            let i = groups
-                .binary_search_by(|(name, _)| name.cmp(&row.feature))
-                .expect("known name");
-            if placed.covers == Covers::Whole {
-                by_face[placed.face].push(i);
-            } else {
-                partial.push((placed.face, i));
+            add(FacePart::All);
+            if row.part != FacePart::All {
+                add(row.part);
             }
         }
+        // a face may occur both as a part and as a whole under one name
         for names in by_face.iter_mut() {
             names.sort_unstable();
             names.dedup();
@@ -480,6 +490,17 @@ impl Solid {
                 }
             }
         }
+        let order = |part| match part {
+            FacePart::All => (0, 0, 0),
+            FacePart::Start => (1, 0, 0),
+            FacePart::End => (2, 0, 0),
+            FacePart::Side { n, of } => (3, n, of),
+        };
+        groups.sort_unstable_by(|(a, _), (b, _)| {
+            a.feature
+                .cmp(&b.feature)
+                .then_with(|| order(a.part).cmp(&order(b.part)))
+        });
         groups
     }
 
