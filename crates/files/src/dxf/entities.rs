@@ -36,31 +36,43 @@ impl Group<'_> {
 }
 
 impl DxfPresentation {
-    pub(super) fn entity_group(&mut self, g: Group<'_>) -> Result<(), ImportError> {
-        match g.code {
-            62 if g.number()? != 256.0 => self.colors += 1,
-            420 => self.colors += 1,
-            6 if !g.value.eq_ignore_ascii_case(b"BYLAYER") => self.linetypes += 1,
-            370 if g.number()? != -1.0 => self.lineweights += 1,
-            _ => {}
-        }
-        Ok(())
+    // presentation is optional evidence, so its parse errors never invalidate geometry
+    fn setting<T: std::str::FromStr>(&mut self, g: Group<'_>) -> Option<T> {
+        let parsed = std::str::from_utf8(g.value)
+            .ok()
+            .and_then(|s| s.parse().ok());
+        self.unreadable += usize::from(parsed.is_none());
+        parsed
     }
 
-    fn layer_group(&mut self, g: Group<'_>) -> Result<(), ImportError> {
+    pub(super) fn hidden(&mut self, e: Entity<'_>) -> bool {
+        e.group(60).and_then(|g| self.setting::<u16>(g)) == Some(1)
+    }
+
+    pub(super) fn entity_group(&mut self, g: Group<'_>) {
         match g.code {
-            62 => {
-                let color = g.number()?;
-                self.off += usize::from(color < 0.);
-                self.colors += usize::from(color.abs() != 7.);
-            }
-            420 => self.colors += 1,
-            6 if !g.value.eq_ignore_ascii_case(b"CONTINUOUS") => self.linetypes += 1,
-            370 if g.number()? != -3.0 => self.lineweights += 1,
-            70 if g.count()? & 1 != 0 => self.frozen += 1,
+            62 if self.setting::<i16>(g).is_some_and(|v| v != 256) => self.colors += 1,
+            420 if self.setting::<u32>(g).is_some() => self.colors += 1,
+            6 if !g.value.eq_ignore_ascii_case(b"BYLAYER") => self.linetypes += 1,
+            370 if self.setting::<i16>(g).is_some_and(|v| v != -1) => self.lineweights += 1,
             _ => {}
         }
-        Ok(())
+    }
+
+    fn layer_group(&mut self, g: Group<'_>) {
+        match g.code {
+            62 => {
+                if let Some(color) = self.setting::<i16>(g) {
+                    self.off += usize::from(color < 0);
+                    self.colors += usize::from(color.unsigned_abs() != 7);
+                }
+            }
+            420 if self.setting::<u32>(g).is_some() => self.colors += 1,
+            6 if !g.value.eq_ignore_ascii_case(b"CONTINUOUS") => self.linetypes += 1,
+            370 if self.setting::<i16>(g).is_some_and(|v| v != -3) => self.lineweights += 1,
+            70 if self.setting::<u16>(g).is_some_and(|flags| flags & 1 != 0) => self.frozen += 1,
+            _ => {}
+        }
     }
 }
 
@@ -214,7 +226,7 @@ impl<'a> Entities<'a> {
                     let last = out.heads.len() - 1;
                     out.heads[last].groups.end = out.groups.len();
                 }
-                (_, Section::Layer) => out.presentation.layer_group(g)?,
+                (_, Section::Layer) => out.presentation.layer_group(g),
                 (_, Section::None | Section::Header | Section::Tables | Section::Other) => {}
             }
         }

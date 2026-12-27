@@ -268,7 +268,14 @@ fn drawings(all: &mut Registry) {
         "a DXF file in text form, or one layer of it. `unit` goes before what the file says",
         ["file", "!layer", "!unit"],
         |file: File, layer: Option<String>, unit: Option<FileUnit>| {
-            DrawingFile::dxf(&file.0, &DxfOptions { layer, unit })
+            DrawingFile::dxf(
+                &file.0,
+                &DxfOptions {
+                    layer,
+                    unit,
+                    ..DxfOptions::default()
+                },
+            )
         },
     );
     all.function(

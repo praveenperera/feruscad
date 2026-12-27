@@ -8,7 +8,7 @@ use feruscad_files::{
     ScaleSource, SvgLook, SvgScale, drawing_of, read_dxf, read_dxf_entities, read_svg, write_dxf,
     write_svg,
 };
-use feruscad_kernel::{Bounds2, Chain, FillRule, ShapeErrorKind, V2, limit_now, v2};
+use feruscad_kernel::{Bounds2, Chain, Curve, FillRule, ShapeErrorKind, V2, limit_now, v2};
 
 use crate::{ExchangeError, Format, Inventory, Item, Model, Origin, Outcome, Refusal, Transfer};
 
@@ -18,7 +18,7 @@ type Layers = BTreeMap<String, Vec<Chain>>;
 #[derive(Debug)]
 pub(crate) struct SourceLayer {
     id: String,
-    name: String,
+    name: LayerName,
     chains: Vec<Chain>,
 }
 
@@ -59,11 +59,24 @@ pub(super) fn dxf(
     bytes: &[u8],
     unit: Option<FileUnit>,
 ) -> Result<(Inventory, Model), ExchangeError> {
-    let file = read_dxf(bytes, &DxfOptions { layer: None, unit })?;
+    let file = read_dxf(
+        bytes,
+        &DxfOptions {
+            layer: None,
+            unit,
+            keep_layers: true,
+        },
+    )?;
     let mut inv = Inventory::new(name, Format::Dxf, Some(file.scale.millimeters));
     let height = file.plane_height().ok_or(Refusal::MultipleHeights)?;
     let style = file.presentation;
     for (count, property, reason, effect) in [
+        (
+            style.unreadable,
+            "appearance",
+            "dxf_unreadable_presentation",
+            "unreadable display attributes were ignored",
+        ),
         (
             style.colors,
             "appearance",
@@ -182,21 +195,32 @@ fn finish(
             occurrences: Vec::new(),
             missing: None,
         });
-        let mut output = name;
-        if !seen.insert(output.to_lowercase()) {
+        let (candidate, reason) = match LayerName::from_file(&name) {
+            Ok(label) if seen.insert(label.as_str().to_lowercase()) => {
+                (Some(label), "layer_name_normalized")
+            }
+            Ok(_) => (None, "layer_name_disambiguated"),
+            Err(_) => {
+                let sanitized = LayerName::from_label(&name)
+                    .ok()
+                    .filter(|label| reserved.insert(label.as_str().to_lowercase()));
+                (sanitized, "layer_renamed")
+            }
+        };
+        let output = candidate.unwrap_or_else(|| {
             let mut alias = id.clone();
             let mut suffix = 1;
             while !reserved.insert(alias.clone()) {
                 alias = format!("{id}-{suffix}");
                 suffix += 1;
             }
+            alias.parse().expect("a generated layer ID is a valid name")
+        });
+        if output.as_str() != name {
             inv.transfers.push(
-                Transfer::imported(&id, "name", Outcome::Translated, "layer_name_disambiguated")
-                    .detail(format!(
-                        "Layer {output} is written as {alias} to avoid a case conflict"
-                    )),
+                Transfer::imported(&id, "name", Outcome::Translated, reason)
+                    .detail(format!("Layer {name} is written as {output}")),
             );
-            output = alias;
         }
         drawing.push(SourceLayer {
             id,
@@ -207,10 +231,7 @@ fn finish(
     (inv, Model::Drawing(drawing))
 }
 
-fn layer(name: &str, chains: &[Chain]) -> Result<Layer, Refusal> {
-    let name = LayerName::from_file(name).map_err(|_| Refusal::InvalidInput {
-        message: format!("unsupported layer name {name}"),
-    })?;
+fn layer(name: LayerName, chains: &[Chain]) -> Result<Layer, Refusal> {
     let mut loops = Vec::new();
     let mut marks = Vec::new();
     for chain in chains {
@@ -240,7 +261,7 @@ fn layer(name: &str, chains: &[Chain]) -> Result<Layer, Refusal> {
 #[derive(Debug, Default)]
 struct Strokes {
     paths: usize,
-    curves: usize,
+    svg_rounding: f64,
     bounds: Option<Bounds2>,
     length: f64,
 }
@@ -248,7 +269,6 @@ struct Strokes {
 impl Strokes {
     fn add(&mut self, chain: &Chain) -> Result<(), Refusal> {
         self.paths += 1;
-        self.curves += chain.curves().len();
         for curve in chain.curves() {
             if let Some(limit) = limit_now() {
                 return Err(limit.into());
@@ -256,6 +276,16 @@ impl Strokes {
             let bounds = curve.bounds();
             self.bounds = Some(self.bounds.map_or(bounds, |previous| previous.join(bounds)));
             self.length += curve.length();
+            // a radius rounded by half a millionth changes length in proportion to sweep
+            // straight segments and the three legs of a cubic also round both endpoints
+            self.svg_rounding += match curve {
+                Curve::Arc { sweep, .. } => {
+                    let ends = if curve.is_whole_turn() { 0.0 } else { 2e-6 };
+                    sweep.abs() * 5e-7 + ends
+                }
+                Curve::Line { .. } => 2e-6,
+                Curve::Bezier { .. } => 6e-6,
+            };
         }
         Ok(())
     }
@@ -266,7 +296,7 @@ impl Strokes {
         let Some((a, b)) = self.bounds.zip(other.bounds) else {
             return false;
         };
-        let rounding = if svg { 1.5e-6 * self.curves as f64 } else { 0. };
+        let rounding = if svg { self.svg_rounding } else { 0. };
         (!svg || self.paths == other.paths)
             && (a.low() - origin - b.low()).len() <= POSITION
             && (a.high() - origin - b.high()).len() <= POSITION
@@ -298,14 +328,8 @@ impl Drawing {
         let mut expected = BTreeMap::new();
         let mut print = Vec::with_capacity(layers.len());
         for SourceLayer { id, name, chains } in layers {
-            let layer = layer(name, chains)?;
+            let layer = layer(name.clone(), chains)?;
             let emitted = layer.name().as_str();
-            if emitted != name {
-                transfers.push(
-                    Transfer::imported(id, "name", Outcome::Translated, "layer_name_normalized")
-                        .detail(format!("Layer {name} is written as {emitted}")),
-                );
-            }
             transfers.push(
                 Transfer::imported(id, "curves", Outcome::Translated, "vector_paths")
                     .detail(format!("Output layer is {emitted}")),
@@ -405,6 +429,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn svg_rounding_does_not_hide_an_enlarged_inner_hole() {
+        let input = br#"<svg width="30mm" viewBox="0 0 30 30">
+            <circle cx="15" cy="15" r="10"/>
+            <circle cx="15" cy="15" r="1.7859375"/></svg>"#;
+        let file = read_svg(input, SvgScale::FromFile).unwrap();
+        let plate = SourceLayer {
+            id: "layer-1".into(),
+            name: "plate".parse().unwrap(),
+            chains: file
+                .shapes
+                .into_iter()
+                .flat_map(|shape| shape.chains)
+                .collect(),
+        };
+        let drawing = Drawing::new(vec![&plate], Some(SvgLook::Cut), &mut Vec::new()).unwrap();
+        let bytes = drawing.encode();
+        drawing.check(&bytes).unwrap();
+        let changed = String::from_utf8(bytes)
+            .unwrap()
+            .replace(r#"r="1.785938""#, r#"r="1.795938""#);
+        assert!(changed.contains(r#"r="1.795938""#));
+        assert!(matches!(
+            drawing.check(changed.as_bytes()),
+            Err(Refusal::ReadbackFailed { .. })
+        ));
+    }
+
+    #[test]
     fn drawing_readback_rejects_lost_layers_strokes_and_changed_geometry() {
         let svg = |paths: &str| {
             let text = format!(r#"<svg width="20mm" viewBox="0 0 20 20">{paths}</svg>"#);
@@ -415,12 +467,12 @@ mod tests {
             let make = |first: &[Chain], second: bool| {
                 let plate = SourceLayer {
                     id: "layer-1".into(),
-                    name: "plate".into(),
+                    name: "plate".parse().unwrap(),
                     chains: first.to_vec(),
                 };
                 let marks = SourceLayer {
                     id: "layer-2".into(),
-                    name: "marks".into(),
+                    name: "marks".parse().unwrap(),
                     chains: original.shapes[1].chains.clone(),
                 };
                 let mut layers = vec![&plate];

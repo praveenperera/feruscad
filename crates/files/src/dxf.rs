@@ -32,6 +32,8 @@ pub struct DxfOptions {
     /// The unit of the numbers, whatever the file says. Without it, the file decides, and a file
     /// that names no unit is in millimeters, which [`Dxf::scale`] says
     pub unit: Option<FileUnit>,
+    /// Join only within a layer. By default an outline can span layers
+    pub keep_layers: bool,
 }
 
 /// The outlines of a DXF file, in millimeters
@@ -64,6 +66,8 @@ pub struct DxfPresentation {
     pub off: usize,
     /// Layers frozen by the layer flags
     pub frozen: usize,
+    /// Display attributes whose values could not be read
+    pub unreadable: usize,
 }
 
 /// Curves of a DXF file that hang together
@@ -110,7 +114,8 @@ impl Dxf {
 /// Reads the outlines of a text DXF file: LINE, CIRCLE, ARC, ELLIPSE, LWPOLYLINE, POLYLINE and
 /// SPLINE
 ///
-/// Curves on the same layer whose ends meet become one chain, whatever their order and direction. Where more than two
+/// Curves whose ends meet become one chain, whatever their order and direction. Set
+/// [`DxfOptions::keep_layers`] to keep chains on separate layers apart. Where more than two
 /// ends meet, the chains stop. An entity that leaves the horizontal plane is refused. Blocks, texts,
 /// hatches and other kinds are counted in [`Dxf::skipped`]. Fails when nothing is left
 pub fn read_dxf(data: &[u8], options: &DxfOptions) -> Result<Dxf, ImportError> {
@@ -168,11 +173,11 @@ fn decode(data: &[u8], options: &DxfOptions, reading: Reading) -> Result<Dxf, Im
             continue;
         }
         for &group in e.groups {
-            presentation.entity_group(group)?;
+            presentation.entity_group(group);
         }
         // group 67 marks what belongs to a sheet of paper and not to the model, and 60 what is not
         // visible
-        let is_away = e.count(67)? == Some(1) || e.count(60)? == Some(1);
+        let is_away = e.count(67)? == Some(1) || presentation.hidden(e);
         let drawn = if is_away {
             None
         } else {
@@ -211,7 +216,7 @@ fn decode(data: &[u8], options: &DxfOptions, reading: Reading) -> Result<Dxf, Im
             )),
         }
     }
-    let chains = join(&pieces)?;
+    let chains = join(&pieces, options.keep_layers)?;
     // a closed chain also joins its last endpoint to its first
     let joined = pieces.len()
         - chains

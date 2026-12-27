@@ -159,11 +159,23 @@ fn a_drawing_file_gives_drawings_open_paths_and_what_it_left_out() {
     let options = DxfOptions {
         layer: Some("fold".into()),
         unit: Some(FileUnit::Inch),
+        ..DxfOptions::default()
     };
     let fold = DrawingFile::dxf(dxf.as_bytes(), &options).unwrap();
     assert_eq!(fold.scale_source(), ScaleSource::Caller);
     let path = &fold.outlines()[0].open_paths()[0];
     assert!(fold.outlines().len() == 1 && near(path.end().y, 228.6));
+
+    // a drawing for extrusion can have edges on different layers
+    let triangle = "0 SECTION 2 ENTITIES 0 LINE 8 a 10 0 20 0 11 3 21 0
+        0 LINE 8 a 10 3 20 0 11 0 21 4 0 LINE 8 b 10 0 20 4 11 0 21 0 0 ENDSEC 0 EOF"
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let file = DrawingFile::dxf(triangle.as_bytes(), &DxfOptions::default()).unwrap();
+    assert_eq!(file.outlines().len(), 1);
+    assert_eq!(area(file.drawing().unwrap()), 6.0);
 
     // a web icon, whose holes come from the direction of its outlines
     let icon = DrawingFile::svg_path("M0 0h24v24h-24zM8 8v8h8v-8z", mm(0.5)).unwrap();

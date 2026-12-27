@@ -37,6 +37,11 @@ pub enum LayerNameError {
     Reserved,
 }
 
+// DXF writes letters outside of ASCII as four hexadecimal digits
+fn allowed(c: char) -> bool {
+    (c.is_alphanumeric() && c <= '\u{ffff}') || "-_.".contains(c)
+}
+
 impl FromStr for LayerName {
     type Err = LayerNameError;
 
@@ -44,9 +49,7 @@ impl FromStr for LayerName {
         if name.is_empty() || name.len() > MOST_BYTES {
             return Err(LayerNameError::BadLength);
         }
-        // DXF writes letters outside of ASCII as four hexadecimal digits, and rare scripts have more
-        let is_fine = |c: char| (c.is_alphanumeric() && c <= '\u{ffff}') || "-_.".contains(c);
-        if !name.chars().all(is_fine) {
+        if !name.chars().all(allowed) {
             return Err(LayerNameError::BadCharacter);
         }
         let own = Self(name.into());
@@ -66,6 +69,14 @@ impl LayerName {
             return Ok(base.parse::<Self>()?.for_holes());
         }
         name.parse()
+    }
+
+    /// Replace unsupported characters with underscores and fit a label to the byte limit
+    ///
+    /// An empty label or ambiguous hole suffix still needs a name from the caller
+    pub fn from_label(label: &str) -> Result<Self, LayerNameError> {
+        let cleaned = label.replace(|c| !allowed(c), "_");
+        Self::from_file(&cleaned[..cleaned.floor_char_boundary(MOST_BYTES)])
     }
 
     /// The text of the name

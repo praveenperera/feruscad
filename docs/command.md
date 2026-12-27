@@ -77,8 +77,10 @@ the body ID. STL stores no names. Each placed part is checked separately.
 The STL keeps both faces where two parts touch and does no Boolean union.
 
 Drawings keep open paths and closed contours, including holes, arcs, circles
-and ellipses. Open marks can share a layer with filled areas. Layers use
-letters, digits, dashes, underscores and dots. A hole layer suffix such as
+and ellipses. Open marks can share a layer with filled areas. Inspection shows
+the original layer names. Conversion replaces spaces and unsupported characters
+with underscores and shortens long names. If the result is already in use,
+the writer assigns a unique name based on the layer ID. A hole layer suffix such as
 `--HOLES` becomes `--holes`. Layers that differ only in case keep separate
 IDs. The report gives the output name for each layer. In picture SVGs,
 layers with larger fills are painted first so smaller details stay visible.
@@ -87,6 +89,9 @@ within 0.001 mm. The report identifies short strokes that are in the DXF
 file but can disappear when the reader joins outlines.
 DXF heights must agree within 0.001 mm. The report lists changes to colors,
 line patterns and widths. Geometry on off or frozen layers can become visible.
+Unreadable DXF display settings appear in the report and do not stop conversion.
+SVG dashes and opacity settings do not carry over to DXF. A transparent
+stroke can become visible.
 Check the report for skipped text, styles, clipping, hidden shapes and
 unsupported entities before using the paths.
 For a drawing without physical scale, give `--unit um|mm|cm|m|in|ft` to

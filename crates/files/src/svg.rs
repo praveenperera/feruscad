@@ -128,6 +128,35 @@ const UNKNOWN: [&str; 6] = [
 const SHAPES: [&str; 7] = [
     "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
 ];
+/// Presentation settings that do not carry over to a geometric drawing
+const PRESENTATION: &[&str] = &[
+    "style",
+    "class",
+    "color",
+    "fill",
+    "fill-opacity",
+    "stroke",
+    "stroke-width",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-opacity",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "opacity",
+    "filter",
+    "paint-order",
+    "vector-effect",
+    "visibility",
+    "display",
+    "marker",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "shape-rendering",
+    "mix-blend-mode",
+];
+
 /// Properties that cut something off an element
 const CUTS: [&str; 2] = ["clip-path", "mask"];
 
@@ -267,6 +296,9 @@ impl Reader {
             }
             Inside::Defined => return Ok(Inside::Defined),
         };
+        if e.has_any(PRESENTATION) {
+            self.styled += 1;
+        }
         if let Some(rule) = look(e, "fill-rule")? {
             state.rule = if rule == "evenodd" {
                 FillRule::EvenOdd
@@ -299,17 +331,6 @@ impl Reader {
             && let Some(id) = e.text("id")?.filter(|s| !s.is_empty())
         {
             state.layer = Some(read_name(id.as_bytes()).into());
-        }
-        if e.has_any(&[
-            "style",
-            "class",
-            "fill",
-            "stroke",
-            "stroke-width",
-            "opacity",
-            "filter",
-        ]) {
-            self.styled += 1;
         }
         if is_root {
             return Ok(Inside::Drawn(state));

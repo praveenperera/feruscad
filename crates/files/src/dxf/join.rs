@@ -47,13 +47,13 @@ impl End {
 }
 
 /// The end that each end meets, for ends that have each other and nothing else
-fn mates(pieces: &[Piece]) -> Vec<Option<End>> {
+fn mates(pieces: &[Piece], keep_layers: bool) -> Vec<Option<End>> {
     let count = 2 * pieces.len();
     let mut near: Vec<Vec<End>> = vec![Vec::new(); count];
-    let mut cells: HashMap<(&str, [i64; 3]), Vec<End>> = HashMap::new();
+    let mut cells: HashMap<(Option<&str>, [i64; 3]), Vec<End>> = HashMap::new();
     for h in (0..count).map(End) {
         let at = h.at(pieces);
-        let layer = pieces[h.piece()].layer.as_str();
+        let layer = keep_layers.then(|| pieces[h.piece()].layer.as_str());
         // everything in one cell is close enough to meet
         let cell = [2.0 * at.x, 2.0 * at.y, at.z].map(|x| (x / JOIN).floor() as i64);
         let around = |i: usize, reach: i64| cell[i] - reach..=cell[i] + reach;
@@ -87,8 +87,11 @@ fn mates(pieces: &[Piece]) -> Vec<Option<End>> {
 
 /// Puts pieces together where exactly two of their ends meet at one height. Each outline has the
 /// number of its first entity
-pub(super) fn join(pieces: &[Piece]) -> Result<Vec<(usize, DxfOutline)>, ShapeError> {
-    let mates = mates(pieces);
+pub(super) fn join(
+    pieces: &[Piece],
+    keep_layers: bool,
+) -> Result<Vec<(usize, DxfOutline)>, ShapeError> {
+    let mates = mates(pieces, keep_layers);
     let mut is_used = vec![false; pieces.len()];
     let mut out = Vec::new();
     // chains with loose ends begin at one, and what is left afterwards runs in circles

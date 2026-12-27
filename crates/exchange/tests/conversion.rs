@@ -261,7 +261,7 @@ fn open_and_closed_curves_keep_layers_and_physical_dimensions() {
             &bytes,
             &DxfOptions {
                 layer: Some("plate".into()),
-                unit: None,
+                ..DxfOptions::default()
             },
         )
         .unwrap()
@@ -758,4 +758,174 @@ fn transfers_use_inventory_ids_even_for_reserved_looking_names() {
         assert_eq!(t["item"], source.inspect().items[0].id);
         assert!(t["consequence"].as_str().unwrap().contains("document"));
     }
+}
+
+#[test]
+fn a_hundred_nine_sixty_fourths_inch_holes_keep_their_size() {
+    use std::fmt::Write;
+    let mut holes = String::new();
+    for i in 0..100 {
+        writeln!(
+            holes,
+            "0 CIRCLE 8 drill 10 {} 20 {} 40 0.0703125",
+            i % 10,
+            i / 10
+        )
+        .unwrap();
+    }
+    let inch = dxf("", &holes).replace("$INSUNITS\n70\n4\n", "$INSUNITS\n70\n1\n");
+    let source = open(inch.as_bytes());
+    assert_eq!(source.inspect().millimeters_per_unit, Some(25.4));
+    for look in [SvgLook::Cut, SvgLook::Picture] {
+        let (bytes, _) = convert(&source, Selection::Whole, Target::Svg(look));
+        let svg = read_svg(&bytes, SvgScale::FromFile).unwrap();
+        assert_eq!(svg.shapes.len(), 100);
+        for shape in svg.shapes {
+            assert_eq!(shape.layer.as_deref(), Some("drill"));
+            let length: f64 = shape.chains[0].curves().iter().map(|c| c.length()).sum();
+            assert!((length - std::f64::consts::PI * 25.4 * 9. / 64.).abs() < 3.2e-6);
+        }
+    }
+}
+
+#[test]
+fn dxf_joins_across_layers_by_default_but_exchange_keeps_both() {
+    let input = dxf(
+        "",
+        "0 LINE 8 a 10 0 20 0 11 3 21 0
+        0 LINE 8 a 10 3 20 0 11 0 21 4 0 LINE 8 b 10 0 20 4 11 0 21 0",
+    );
+    let joined = read_dxf(input.as_bytes(), &DxfOptions::default()).unwrap();
+    assert_eq!(joined.joined, 3);
+    assert_eq!(joined.drawing().unwrap().profiles()[0].area(), 6.);
+    let session = open(input.as_bytes());
+    assert_eq!(session.inspect().definitions.known, 2);
+    let (bytes, _) = convert(&session, Selection::Whole, Target::Svg(SvgLook::Cut));
+    let shapes = read_svg(&bytes, SvgScale::FromFile).unwrap().shapes;
+    assert_eq!(shapes.len(), 2);
+    for (shape, name, edges) in [(&shapes[0], "a", 2), (&shapes[1], "b", 1)] {
+        assert_eq!(shape.layer.as_deref(), Some(name));
+        assert!(matches!(&shape.chains[..], [Chain::Open(path)] if path.curves().len()==edges));
+    }
+}
+
+#[test]
+fn unreadable_dxf_display_values_leave_geometry_intact() {
+    let input = dxf(
+        "0 TABLE 2 LAYER 70 1 0 LAYER 2 plate 70 -1 62 red 370 heavy 0 ENDTAB",
+        "0 LINE 8 plate 62 red 370 wide 420 blue 60 unknown 10 0 20 0 11 3 21 4",
+    );
+    let file = read_dxf(input.as_bytes(), &DxfOptions::default()).unwrap();
+    assert_eq!(file.presentation.unreadable, 7);
+    assert_eq!(file.outlines[0].chain.curves()[0].length(), 5.);
+    let source = open(input.as_bytes());
+    let (bytes, report) = convert(&source, Selection::Whole, Target::Svg(SvgLook::Cut));
+    let svg = read_svg(&bytes, SvgScale::FromFile).unwrap();
+    assert_eq!(svg.shapes[0].chains[0].curves()[0].length(), 5.);
+    let warning = report["transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["reason"] == "dxf_unreadable_presentation")
+        .unwrap();
+    assert_eq!(warning["outcome"], "unsupported");
+    assert!(warning["consequence"].as_str().unwrap().starts_with("7 "));
+    let bad = input.replace("\n11\n3\n", "\n11\nbad\n");
+    assert!(read_dxf(bad.as_bytes(), &DxfOptions::default()).is_err());
+}
+
+#[test]
+fn spaces_in_drawing_names_change_only_the_exported_label() {
+    let cut = dxf("", "0 LINE 8 Cut_Lines 10 0 20 0 11 5 21 0").replace("Cut_Lines", "Cut Lines");
+    for (session, name, expected, target) in [
+        (
+            open(cut.as_bytes()),
+            "Cut Lines",
+            "Cut_Lines",
+            Target::Svg(SvgLook::Cut),
+        ),
+        (
+            svg_layer("Frame 1", r#"<line x2="5"/>"#),
+            "Frame 1",
+            "Frame_1",
+            Target::Dxf,
+        ),
+    ] {
+        let item = &session.inspect().items[0];
+        assert_eq!(item.name, name);
+        let (bytes, report) = convert(&session, Selection::Whole, target);
+        let rename = report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["reason"] == "layer_renamed")
+            .unwrap();
+        assert_eq!(rename["item"], item.id);
+        assert_eq!(rename["outcome"], "translated");
+        let detail = rename["consequence"].as_str().unwrap();
+        assert!(detail.contains(name) && detail.contains(expected));
+        assert_eq!(open(&bytes).inspect().items[0].name, expected);
+    }
+}
+
+#[test]
+fn sanitized_names_do_not_take_a_real_layer_name() {
+    let source = open(
+        br#"<svg width="20mm" viewBox="0 0 20 20">
+        <g id="Cut Lines"><line x2="4"/></g>
+        <g id="Cut_Lines"><line x2="6"/></g>
+        <g id="layer-1"><line x2="8"/></g></svg>"#,
+    );
+    let (bytes, _) = convert(&source, Selection::Whole, Target::Dxf);
+    let file = read_dxf_entities(&bytes, &DxfOptions::default()).unwrap();
+    let mut lengths: Vec<_> = file
+        .outlines
+        .iter()
+        .map(|o| (o.layer.as_str(), o.chain.curves()[0].length()))
+        .collect();
+    lengths.sort_by_key(|(name, _)| *name);
+    assert_eq!(
+        lengths,
+        [("Cut_Lines", 6.), ("layer-1", 8.), ("layer-1-1", 4.)]
+    );
+}
+
+#[test]
+fn svg_reports_dashes_transparency_and_other_presentation_settings() {
+    for attribute in [
+        r#"stroke-dasharray="2 1""#,
+        r#"stroke-opacity="0""#,
+        r#"fill-opacity="0.2""#,
+        r#"stroke-linejoin="round""#,
+        r#"paint-order="stroke""#,
+        r#"vector-effect="non-scaling-stroke""#,
+        r#"display="inline""#,
+        r#"visibility="visible""#,
+    ] {
+        let session = svg_layer("fold", &format!(r#"<line x2="5" {attribute}/>"#));
+        let (bytes, report) = convert(&session, Selection::Whole, Target::Dxf);
+        assert_eq!(
+            read_dxf(&bytes, &DxfOptions::default())
+                .unwrap()
+                .outlines
+                .len(),
+            1
+        );
+        assert!(
+            report["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["reason"] == "svg_presentation" && t["outcome"] == "unsupported"),
+            "{attribute}"
+        );
+    }
+    let plain = svg_layer("fold", r#"<line x2="5"/>"#);
+    assert!(
+        !plain
+            .inspect()
+            .transfers
+            .iter()
+            .any(|t| t.reason == "svg_presentation")
+    );
 }

@@ -54,6 +54,7 @@ fn main() -> feruscad::Result<()> {
 - `outlines()` of a drawing file have the layer or the `id` as their name. Take them one by one when some are open or cross each
   other. `open_paths()` gives the ones that are open, and `close()` joins the ends of one
 - `DxfOptions { layer, .. }` reads one layer. All others are ignored then, with everything in them that the reader does not know
+- By default DXF import joins matching endpoints across layers. Set `keep_layers: true` in `DxfOptions` to keep the paths on each layer separate. File conversion uses this setting
 - `skipped()` counts what is left out: texts, blocks, hatches and hidden shapes of drawings, `clip-path` and `mask`, whose
   shapes stay whole, and supports, hidden meshes and lines of meshes. What would change a shape, such as a pose or packed triangles, is a fault instead
 - A file may have up to 512 MB and 4,000,000 triangles, or 200,000 curves
