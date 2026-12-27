@@ -1,30 +1,54 @@
 //! Meridians from a cone tip to its rim, clear of any side openings
 
+use std::collections::HashSet;
+
 use feruscad_kernel::{
-    CornerNumber, EdgeCurve, Surface, Tolerance, TrimmedBody, TrimmedFace, TrimmedSurface, V3,
-    trig::sin_cos_degrees,
+    CornerNumber, EdgeCurve, FaceNumber, Surface, Tolerance, Triangle, TrimmedBody, TrimmedSurface,
+    V3, trig::sin_cos_degrees,
 };
 
-use super::EXACT;
+use super::{EXACT, FlatMesh};
 
 const CHORD: f64 = 0.0001;
+
+/// A frustum has no apex in its triangles. A sector has one on its boundary
+pub(super) fn interior_tip(
+    body: &TrimmedBody,
+    f: FaceNumber,
+    mesh: &FlatMesh,
+    triangles: &[Triangle],
+) -> bool {
+    let face = &body.faces[f];
+    let TrimmedSurface::Plain(Surface::Cone { axis, .. }) = face.surface else {
+        return false;
+    };
+    let apex = |p: V3| p.distance_to(axis.through) <= EXACT;
+    triangles
+        .iter()
+        .any(|&t| mesh.triangle(t).into_iter().any(apex))
+        && !face.outlines.iter().flatten().any(|u| {
+            let e = &body.edges[u.edge];
+            apex(body.corners[e.from]) || apex(body.corners[e.to])
+        })
+}
 
 pub(in crate::step) struct ConeTip {
     pub(in crate::step) rim: usize,
     pub(in crate::step) corner: CornerNumber,
-    pub(in crate::step) point: V3,
 }
 
 impl ConeTip {
     /// A single round rim and holes that leave a clear path to the apex.
     /// A second winding rim blocks every meridian, as it must on a frustum
-    pub(in crate::step) fn fit(body: &TrimmedBody, face: &TrimmedFace) -> Option<Self> {
+    pub(super) fn fit(
+        body: &mut TrimmedBody,
+        f: FaceNumber,
+        fixed: &mut HashSet<CornerNumber>,
+    ) -> Option<Self> {
+        let face = &body.faces[f];
         let TrimmedSurface::Plain(Surface::Cone { axis, hollow, .. }) = face.surface else {
             return None;
         };
-        if face.outlines.len() < 2 {
-            return None;
-        }
         let z = axis.direction.vector();
         let tip = axis.through;
         let (rim, id, center, a, b) = face.outlines.iter().enumerate().find_map(|(i, wire)| {
@@ -61,23 +85,24 @@ impl ConeTip {
             })
         };
         let corner = body.edges[id].from;
-        let mut point = body.corners[corner];
-        if !clear(point) {
+        if !clear(body.corners[corner]) {
             // only an isolated circle can choose a different start without moving a neighbor
-            if body
-                .edges
-                .numbered()
-                .any(|(other, e)| other != id && [e.from, e.to].contains(&corner))
+            if fixed.contains(&corner)
+                || body
+                    .edges
+                    .numbered()
+                    .any(|(other, e)| other != id && [e.from, e.to].contains(&corner))
             {
                 return None;
             }
-            point = (0..36)
+            body.corners[corner] = (0..36)
                 .map(|i| {
                     let (sin, cos) = sin_cos_degrees(f64::from(i) * 10.);
                     center + a * cos + b * sin
                 })
                 .find(|&p| clear(p))?;
         }
-        Some(Self { rim, corner, point })
+        fixed.insert(corner);
+        Some(Self { rim, corner })
     }
 }

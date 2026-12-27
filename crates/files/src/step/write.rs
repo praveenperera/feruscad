@@ -8,7 +8,7 @@ use feruscad_kernel::{
 };
 use thiserror::Error;
 
-use super::exact::{ExactBody, Rounds};
+use super::exact::{ConeSeams, ExactBody, Rounds};
 use super::flat::{FlatBody, FlatFace};
 use super::identity::StepId;
 use super::lines::Lines;
@@ -535,7 +535,7 @@ impl Body {
     ) -> Result<Self, StepWriteError> {
         // the flat faces also tell a wall that is too thin, which no form of the file can have
         let flat = FlatBody::of(solid, colors)?;
-        let rounds = Rounds::of(solid, colors, round)?;
+        let rounds = Rounds::recover(solid, colors, round, ConeSeams::Step)?;
         Ok(Self { flat, rounds })
     }
 

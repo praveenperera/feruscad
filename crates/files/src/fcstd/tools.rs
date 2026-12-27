@@ -118,6 +118,14 @@ fn through(prism: &Prism, room: &[V3; 8]) -> Prism {
 /// An explicit through cut follows the stock. Infer that intent only for a tool that
 /// extends beyond both faces, where neither end identifies a face of entry
 fn pocket(prism: Prism, room: &[V3; 8], said: CutDepth) -> (Prism, Depth) {
+    if said == CutDepth::Through {
+        if prism.passes(room) {
+            return (through(&prism, room), Depth::Through { is_inferred: false });
+        }
+        // an inner face can have material behind it that the cutter must leave alone
+        let reversed = prism.height > 0.;
+        return (prism, Depth::OneSided { reversed });
+    }
     let own = prism.plane;
     let up = own.normal().vector();
     let heights = room.iter().map(|&p| (p - own.origin()).dot(up));
@@ -125,9 +133,8 @@ fn pocket(prism: Prism, room: &[V3; 8], said: CutDepth) -> (Prism, Depth) {
         [low.min(at), high.max(at)]
     });
     let [from, to] = prism.span();
-    if said == CutDepth::Through || (from < low - SAME && to > high + SAME) {
-        let is_inferred = said == CutDepth::AsDrawn;
-        return (through(&prism, room), Depth::Through { is_inferred });
+    if from < low - SAME && to > high + SAME {
+        return (through(&prism, room), Depth::Through { is_inferred: true });
     }
     // a drill can start in air and end exactly on the far face. Remove the
     // approach distance, keeping a cutter drawn from a stock face at full length
@@ -191,9 +198,8 @@ impl Removal {
             return false;
         };
         let is_same_depth = match (*depth, by) {
-            (Depth::Through { .. }, Depth::Through { .. }) => true,
             (Depth::Blind(a), Depth::Blind(b)) => (a - b).abs() <= SAME,
-            _ => false,
+            _ => *depth == by,
         };
         if !is_same_depth || !are_same(prism.plane, other.plane) {
             return false;

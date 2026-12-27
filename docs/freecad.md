@@ -34,9 +34,12 @@ depth share a sketch. Curves such as an ellipse keep their shape: they have no s
 
 A drawing says where its lines are and not why. That two circles are equally wide, two lines are tangent or a shape lies around its middle is a
 **guess** from the shape. FreeCAD needs such rules to keep a sketch together when a size changes, so they are in the document, and their names
-start with `inferred_`, such as `inferred_equal_7`. Delete one there if the two sizes only happen to be the same. A hole that was cut to a depth and
-reaches the far side becomes a pocket through all, which is a guess too. The answer counts both, as in the last
-line of the example above
+start with `inferred_`, such as `inferred_equal_7`. Delete one there if the two sizes only happen to be the same.
+
+A pocket cut from a face keeps its fixed depth even if it reaches or passes the far face. A through pocket cuts in the
+specified direction. It cuts both ways only if the tool spans the whole part. If a cutter extends beyond both faces
+without a specified through direction, the exporter infers a through pocket. The result counts inferred pockets and
+sketch rules separately.
 
 Pockets, bosses and holes in the end of the first pad go along when the pad gets longer. A formula in the place of their sketch does that,
 which FreeCAD shows under `Placement`. This needs a pad that runs along x, y or z.

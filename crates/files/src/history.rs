@@ -100,8 +100,8 @@ pub enum Step {
 pub enum CutDepth {
     /// Somebody said that they go all the way through, however thick the part gets
     Through,
-    /// They are as long as they were drawn. One that comes out on the other side looks like a hole
-    /// through all of the part, and nobody said that it is one
+    /// Keep the drawn depth even when it reaches the far face. FreeCAD export infers a through
+    /// pocket only when the cutter extends beyond both faces of the stock
     AsDrawn,
 }
 

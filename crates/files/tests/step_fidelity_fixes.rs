@@ -196,3 +196,261 @@ fn unreadable_face_color_is_reported_without_losing_the_shape() {
         assert!((shape.painted.solid().volume() - 480.).abs() < 1e-6);
     }
 }
+
+#[test]
+fn curve_style_does_not_erase_the_body_color() {
+    let red = "#fa4080".parse().unwrap();
+    let solid = block(v3(10., 8., 6.), BoxPosition::Corner(ORIGIN)).unwrap();
+    for schema in SCHEMAS {
+        let mut text = export("styled", &solid.painted().with_color(red), schema);
+        let item = text.lines().find(|l| l.contains("=STYLED_ITEM(")).unwrap();
+        let body = item.rsplit_once(',').unwrap().1.trim_end_matches(");");
+        let extra = format!(
+            "#90001=CURVE_STYLE('',$,$,$);\n#90002=PRESENTATION_STYLE_ASSIGNMENT((#90001));\n#90003=STYLED_ITEM('',(#90002),{body});\n"
+        );
+        text.insert_str(text.rfind("ENDSEC;").unwrap(), &extra);
+        let model = read_step(text.as_bytes(), Tolerance::STANDARD).unwrap();
+        assert_eq!(model.bodies[0].painted().unwrap().color(), Some(red));
+    }
+}
+
+#[test]
+fn a_uniform_color_on_individual_faces_can_be_changed() {
+    let red = "#fa4080".parse().unwrap();
+    let blue = "#0000ff".parse().unwrap();
+    let solid = block(v3(10., 8., 6.), BoxPosition::Corner(ORIGIN)).unwrap();
+    let shape = solid.painted().with_color(red);
+    for schema in SCHEMAS {
+        let text = export("paint", &shape, schema);
+        // some writers repeat the same assignment on each face instead of styling the body
+        let item = text.lines().find(|l| l.contains("=STYLED_ITEM(")).unwrap();
+        let assignment = item.split_once(",(").unwrap().1.split_once(')').unwrap().0;
+        let mut styles = String::new();
+        for (i, line) in text
+            .lines()
+            .filter(|l| l.contains("=ADVANCED_FACE("))
+            .enumerate()
+        {
+            use std::fmt::Write;
+            let face = line.split_once('=').unwrap().0;
+            writeln!(
+                styles,
+                "#{}=STYLED_ITEM('',({assignment}),{face});",
+                91000 + i
+            )
+            .unwrap();
+        }
+        assert_eq!(styles.lines().count(), 6);
+        let text = text.replace(item, &styles);
+        let model = read_step(text.as_bytes(), Tolerance::STANDARD).unwrap();
+        let paint = model.bodies[0].painted().unwrap();
+        assert_eq!(paint.color(), Some(red));
+        let changed = paint.with_color(blue).triangle_colors();
+        assert_eq!(changed.len(), 12);
+        assert!(changed.iter().all(|&c| c == Some(blue)));
+    }
+}
+
+fn side_bore(radius: f64, height: f64, turn: f64) -> feruscad_kernel::Solid {
+    cylinder(radius, 20., RoundOptions::default())
+        .unwrap()
+        .moved(
+            Affine::turn_x(-90.)
+                .then(Affine::shift(v3(0., 0., height)))
+                .then(Affine::turn_z(turn)),
+        )
+        .unwrap()
+}
+
+fn pointed_cone() -> feruscad_kernel::Solid {
+    cone(5., 0., 10., RoundOptions::default()).unwrap()
+}
+
+fn check_cones(name: &str, part: &feruscad_kernel::Solid, seams: usize) {
+    for (orientation, map) in orientations() {
+        let shape = part.moved(map).unwrap().painted();
+        let group = StepGroup {
+            name: "assembly".parse().unwrap(),
+            children: vec![StepChild::Part(StepPart {
+                name: name.parse().unwrap(),
+                shape: &shape,
+                places: vec![Placement::STILL],
+            })],
+        };
+        for schema in SCHEMAS {
+            let file = write_step(&group, RoundFaces::Exact, schema).unwrap();
+            let facets = file.curved.facets;
+            let text = file.into_text();
+            if seams == 0 {
+                assert!(facets > 0, "{name} {orientation}");
+                assert!(!text.contains("CONICAL_SURFACE("));
+            } else {
+                assert_eq!(facets, 0);
+                assert_eq!(
+                    text.matches("=SEAM_CURVE(").count(),
+                    seams,
+                    "{name} {orientation}"
+                );
+            }
+            let model = read_step(text.as_bytes(), Tolerance::STANDARD).unwrap();
+            let volume = model.bodies[0].solid().unwrap().volume();
+            assert!((volume / part.volume() - 1.).abs() < 0.005);
+        }
+    }
+}
+
+#[test]
+fn both_tips_on_a_shared_rim_have_a_seam() {
+    let cone = pointed_cone();
+    let below = cone.moved(Affine::turn_x(180.)).unwrap();
+    let both = cone
+        .union(&below)
+        .unwrap()
+        .cut(&side_bore(0.8, 3., 45.))
+        .unwrap()
+        .cut(&side_bore(0.8, -3., 45.))
+        .unwrap();
+    check_cones("shared", &both, 2);
+}
+
+#[test]
+fn slot_across_a_cone_rim_is_reported_as_faceted() {
+    let slot = block(v3(10., 1., 2.), BoxPosition::Corner(v3(3., -0.5, -1.))).unwrap();
+    let part = pointed_cone().cut(&slot).unwrap();
+    check_cones("slot", &part, 0);
+    check_cones(
+        "slotted-drilled",
+        &part.cut(&side_bore(0.8, 4., 90.)).unwrap(),
+        0,
+    );
+}
+
+#[test]
+fn holes_blocking_all_meridians_are_reported_as_faceted() {
+    let mut part = pointed_cone();
+    for (radius, height, offset) in [(1.2, 2.5, 0.), (0.6, 5.5, 30.)] {
+        for i in 0..6 {
+            part = part
+                .cut(&side_bore(radius, height, f64::from(i) * 60. + offset))
+                .unwrap();
+        }
+    }
+    check_cones("blocked", &part, 0);
+}
+
+#[test]
+fn through_pocket_on_the_inside_of_a_clevis_cuts_only_one_flange() {
+    use feruscad_files::parametric::{
+        Depth, FirstFeature, FirstWork, Formula, Key, ModelParts, OutputFormat, ParametricModel,
+        PlannedFeature, PlannedLoop, PlannedOutput, PlannedPart, PlannedPoint, PlannedRule,
+        PlannedSketch, StepOrigin, Support, Work,
+    };
+    use feruscad_kernel::{FaceName, PlaneName, v2};
+    use std::io::{Cursor, Read};
+    use zip::ZipArchive;
+
+    let key = |n: &str| n.parse::<Key>().unwrap();
+    let at = |p, x, y| PlannedRule::At {
+        point: key(p),
+        x: Formula::mm(x),
+        y: Formula::mm(y),
+    };
+    let pts = [
+        ("a", 0., 0.),
+        ("b", 40., 0.),
+        ("c", 40., 8.),
+        ("d", 8., 8.),
+        ("e", 8., 22.),
+        ("f", 40., 22.),
+        ("g", 40., 30.),
+        ("h", 0., 30.),
+    ];
+    let sk = PlannedSketch::new(
+        pts.map(|(n, x, y)| PlannedPoint {
+            name: key(n),
+            near: v2(x, y),
+        })
+        .to_vec(),
+        pts.map(|(n, x, y)| at(n, x, y)).to_vec(),
+        PlannedLoop::Polygon(pts.map(|p| key(p.0)).to_vec()),
+        vec![],
+    )
+    .unwrap();
+    let hole = PlannedSketch::new(
+        vec![PlannedPoint {
+            name: key("m"),
+            near: v2(25., -10.),
+        }],
+        vec![at("m", 25., -10.)],
+        PlannedLoop::Circle {
+            center: key("m"),
+            radius: Formula::mm(3.),
+        },
+        vec![],
+    )
+    .unwrap();
+    let own = ModelParts {
+        parts: vec![PlannedPart {
+            name: key("clevis"),
+            first: FirstFeature {
+                name: key("base"),
+                work: FirstWork::Pad {
+                    on: PlaneName::Xz,
+                    sketch: sk,
+                    height: Formula::mm(20.),
+                    origin: StepOrigin::Authored,
+                },
+            },
+            then: vec![PlannedFeature {
+                name: key("hole"),
+                origin: StepOrigin::Authored,
+                work: Work::Pocket {
+                    on: Support::Face(FaceName::feature("base").side(2, 8)),
+                    sketch: hole,
+                    depth: Depth::Through,
+                },
+            }],
+        }],
+        outputs: vec![PlannedOutput {
+            name: key("freecad"),
+            format: OutputFormat::FreeCad,
+        }],
+        ..ModelParts::default()
+    };
+    let built = ParametricModel::new(key("model"), own)
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let volume = built.part(&key("clevis")).unwrap().solid.volume();
+    let removed = (40. * 30. - 32. * 14.) * 20. - volume;
+    assert!((removed - std::f64::consts::PI * 72.).abs() < 1.);
+    let file = built.write(&key("freecad")).unwrap();
+    let mut archive = ZipArchive::new(Cursor::new(file.bytes)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("Document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let object = |name| {
+        xml.split_once(&format!("<Object name=\"{name}\""))
+            .unwrap()
+            .1
+            .split_once("</Object>")
+            .unwrap()
+            .0
+    };
+    let pocket = object("Pocket");
+    assert!(
+        pocket.contains("name=\"Type\" type=\"App::PropertyEnumeration\">\n<Integer value=\"1\"/>")
+    );
+    for flag in ["Midplane", "Reversed"] {
+        assert!(
+            pocket.contains(&format!(
+                "name=\"{flag}\" type=\"App::PropertyBool\">\n<Bool value=\"false\"/>"
+            )),
+            "{flag}"
+        );
+    }
+    assert!(object("Sketch001").contains("Pz=\"8\""));
+}

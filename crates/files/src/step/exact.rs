@@ -23,7 +23,7 @@ use feruscad_kernel::{
     TrimmedBody, TrimmedEdge, TrimmedFace, TrimmedSurface, V3, check_budget, closest_on_triangle,
 };
 
-pub(super) use self::cone::ConeTip;
+use self::cone::ConeTip;
 use self::curves::gap_from;
 pub(super) use self::meridian::SphereTrim;
 use self::net::{Net, NetId, NetUse, Sheet, SheetSurface, Traced};
@@ -72,6 +72,7 @@ const MOST_ATTEMPTS: usize = 40;
 pub(super) struct ExactBody {
     pub(super) body: TrimmedBody,
     pub(super) spheres: HashMap<FaceNumber, SphereTrim>,
+    pub(super) tips: HashMap<FaceNumber, ConeTip>,
     /// The color of each face
     pub(super) colors: Table<FaceNumber, Option<Color>>,
     /// The faces around the outside, and then those around each hollow
@@ -93,8 +94,16 @@ pub(super) enum Rounds {
     },
 }
 
+/// IGES builds its own seams after recovery and can split a noncircular rim
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConeSeams {
+    Deferred,
+    Step,
+}
+
 /// The pieces of one curved surface and one color that hang together
 struct Patches {
+    seams: ConeSeams,
     of: Table<Triangle, Option<Patch>>,
     surfaces: Table<Patch, SheetSurface>,
     /// How deep the facets of each piece lie under its surface at most, in mm
@@ -179,8 +188,9 @@ fn joined_cylinders(solid: &Solid, mesh: &mut FlatMesh) -> Table<Triangle, FaceN
 }
 
 impl Patches {
-    fn of(solid: &Solid, mesh: &mut FlatMesh) -> Result<Self, InspectError> {
+    fn of(solid: &Solid, mesh: &mut FlatMesh, seams: ConeSeams) -> Result<Self, InspectError> {
         let mut all = Self {
+            seams,
             of: Table::filled(mesh.count(), None),
             surfaces: Table::new(),
             deep: Table::new(),
@@ -327,7 +337,7 @@ fn depth(surface: &SheetSurface, [a, b, c]: [V3; 3]) -> f64 {
 
 /// What an attempt found
 enum Attempt {
-    Done(ExactBody),
+    Done(Box<ExactBody>),
     /// These faces have to come apart, or cannot be exact
     Again(Vec<Group>),
     /// These faces are nothing but the gap between the facets of two round ones, and go to one of them
@@ -342,8 +352,17 @@ impl Rounds {
         colors: &Table<FaceNumber, Option<Color>>,
         wanted: RoundFaces,
     ) -> Result<Self, InspectError> {
+        Self::recover(solid, colors, wanted, ConeSeams::Deferred)
+    }
+
+    pub(super) fn recover(
+        solid: &Solid,
+        colors: &Table<FaceNumber, Option<Color>>,
+        wanted: RoundFaces,
+        seams: ConeSeams,
+    ) -> Result<Self, InspectError> {
         let mut mesh = FlatMesh::of(solid, colors);
-        let patches = Patches::of(solid, &mut mesh)?;
+        let patches = Patches::of(solid, &mut mesh, seams)?;
         let found = match wanted {
             RoundFaces::Exact => patches.exact(solid, &mesh),
             RoundFaces::Facets => None,
@@ -352,7 +371,7 @@ impl Rounds {
         // any face that can be exact
         check_budget()?;
         Ok(match found {
-            Some(body) => Self::Exact(Box::new(body)),
+            Some(body) => Self::Exact(body),
             None => {
                 let reason = match wanted {
                     RoundFaces::Facets => FacetReason::RequestedFacets,
@@ -392,7 +411,7 @@ impl Patches {
         own.sum()
     }
 
-    fn exact(&self, solid: &Solid, mesh: &FlatMesh) -> Option<ExactBody> {
+    fn exact(&self, solid: &Solid, mesh: &FlatMesh) -> Option<Box<ExactBody>> {
         let mut join: Table<Triangle, Join> =
             self.of.map(|patch| patch.map_or(Join::Face, Join::Round));
         for _ in 0..MOST_ATTEMPTS {
@@ -663,17 +682,29 @@ impl Patches {
         };
         let shrunk = self.shrunk(mesh);
         let mut divide = true;
-        let (colors, spheres, shells, off) = loop {
+        let (colors, spheres, tips, shells, off) = loop {
             // a section changes the face count, but keeps the shell, color and original patch
             let mut colors: Table<FaceNumber, _> = groups.all().map(|g| groups.color(g)).collect();
             let mut spheres = HashMap::new();
+            let mut tips = HashMap::new();
             let mut fixed = HashSet::new();
             let mut shells = Vec::with_capacity(grouped.len());
             for shell in &grouped {
                 let mut members = Vec::with_capacity(shell.len());
                 for g in shell {
                     let f = FaceNumber::new(g.row());
-                    if let Some(trim) = SphereTrim::fit(&mut body, f, &mut fixed) {
+                    if self.seams == ConeSeams::Step
+                        && cone::interior_tip(&body, f, mesh, groups.members(*g))
+                    {
+                        // an interior apex needs a complete rim and a clear meridian. A plain
+                        // circle alone already bounds the cone without an explicit seam
+                        let Some(tip) = ConeTip::fit(&mut body, f, &mut fixed) else {
+                            return Attempt::Again(vec![*g]);
+                        };
+                        if body.faces[f].outlines.len() > 1 {
+                            tips.insert(f, tip);
+                        }
+                    } else if let Some(trim) = SphereTrim::fit(&mut body, f, &mut fixed) {
                         spheres.insert(f, trim);
                     } else if let TrimmedSurface::Plain(Surface::Sphere {
                         center,
@@ -700,7 +731,7 @@ impl Patches {
                 shells.push(members);
             }
             match proven(solid, &body, shrunk) {
-                Ok(off) => break (colors, spheres, shells, off),
+                Ok(off) => break (colors, spheres, tips, shells, off),
                 // a failed optional section says nothing about the original round faces
                 Err(_) if body.faces.len() > groups.len() => {
                     body = trimmed(&moved, &net, &faces);
@@ -738,8 +769,9 @@ impl Patches {
             dropped,
         ));
         outcomes.extend(self.pre_faceted.iter().copied());
-        Attempt::Done(ExactBody {
+        Attempt::Done(Box::new(ExactBody {
             spheres,
+            tips,
             body,
             colors,
             shells,
@@ -749,7 +781,7 @@ impl Patches {
             },
             outcomes,
             off,
-        })
+        }))
     }
 }
 

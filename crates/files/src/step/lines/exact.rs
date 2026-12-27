@@ -1,6 +1,5 @@
 //! The lines for a body with exact round faces
 
-use std::collections::HashMap;
 use std::f64::consts::TAU;
 
 use feruscad_kernel::trig::sin_cos_degrees;
@@ -10,7 +9,7 @@ use feruscad_kernel::{
 };
 
 use super::{BodyLine, CornerLines, Facing, Line, Lines, List};
-use crate::step::exact::{ConeTip, ExactBody, SphereTrim};
+use crate::step::exact::{ExactBody, SphereTrim};
 use crate::step::flat::{axes, decimals_for};
 use crate::step::text::{Number, PLACE_DECIMALS, Quoted, TURN_DECIMALS};
 
@@ -83,37 +82,6 @@ impl Lines {
             corners: Table::filled(body.body.corners.len(), None),
             edges: Table::filled(body.body.edges.len(), None),
         };
-        // write the shared rim vertex before a neighboring cylinder can fix it
-        let mut tips = HashMap::new();
-        for (f, face) in body.body.faces.numbered() {
-            if let TrimmedSurface::Plain(surface @ Surface::Cone { axis, .. }) = face.surface
-                && let Some(tip) = ConeTip::fit(&body.body, face)
-                && b.corners[tip.corner].is_none()
-            {
-                let place = self.point(tip.point);
-                let corner = line!(self, "VERTEX_POINT('',{place})");
-                b.corners[tip.corner] = Some(CornerLines { place, corner });
-                let way = tip.point - axis.through;
-                let z = axis.direction.vector();
-                let x = z.cross(way).cross(z).unit();
-                let surface = self.round_surface(surface, Some(tip.point), Some(x));
-                let apex = self.point(axis.through);
-                let pole = line!(self, "VERTEX_POINT('',{apex})");
-                let along = self.direction(way.unit(), decimals_for(way.len()));
-                let vector = self.vector(along);
-                let generator = line!(self, "LINE('',{apex},{vector})");
-                let curve = self.seam_curve(surface.0, generator);
-                let seam = line!(self, "EDGE_CURVE('',{pole},{corner},{curve},.T.)");
-                tips.insert(
-                    f,
-                    TipLines {
-                        surface,
-                        rim: tip.rim,
-                        seam,
-                    },
-                );
-            }
-        }
         let mut looks = Vec::new();
         let mut shells = Vec::with_capacity(body.shells.len());
         for (i, faces) in body.shells.iter().enumerate() {
@@ -124,7 +92,7 @@ impl Lines {
             };
             let mut ids = Vec::with_capacity(faces.len());
             for &f in faces {
-                let id = self.exact_face(&mut b, f, facing, tips.get(&f));
+                let id = self.exact_face(&mut b, f, facing);
                 let color = body.colors[f];
                 if color != whole {
                     looks.extend(color.map(|c| (id, c)));
@@ -149,16 +117,35 @@ impl Lines {
         BodyLine { id, looks }
     }
 
-    fn exact_face(
-        &mut self,
-        b: &mut ExactLines,
-        f: FaceNumber,
-        facing: Facing,
-        tip: Option<&TipLines>,
-    ) -> Line {
+    fn exact_face(&mut self, b: &mut ExactLines, f: FaceNumber, facing: Facing) -> Line {
         let body = b.body;
         let face = &body.body.faces[f];
         // a seam names its surface, so write that surface before the outline
+        let tip = if let TrimmedSurface::Plain(surface @ Surface::Cone { axis, .. }) = face.surface
+            && let Some(tip) = body.tips.get(&f)
+        {
+            // two cones can share a rim vertex but have separate meridians
+            let corner = self.exact_corner(b, tip.corner).corner;
+            let point = body.body.corners[tip.corner];
+            let way = point - axis.through;
+            let z = axis.direction.vector();
+            let x = z.cross(way).cross(z).unit();
+            let surface = self.round_surface(surface, Some(point), Some(x));
+            let apex = self.point(axis.through);
+            let pole = line!(self, "VERTEX_POINT('',{apex})");
+            let along = self.direction(way.unit(), decimals_for(way.len()));
+            let vector = self.vector(along);
+            let generator = line!(self, "LINE('',{apex},{vector})");
+            let curve = self.seam_curve(surface.0, generator);
+            let seam = line!(self, "EDGE_CURVE('',{pole},{corner},{curve},.T.)");
+            Some(TipLines {
+                surface,
+                rim: tip.rim,
+                seam,
+            })
+        } else {
+            None
+        };
         let trim = body.spheres.get(&f);
         let sphere = if let TrimmedSurface::Plain(Surface::Sphere {
             center,
@@ -190,7 +177,7 @@ impl Lines {
         let is_flat = matches!(face.surface, TrimmedSurface::Plain(Surface::Flat { .. }));
         let mut bounds = Vec::with_capacity(face.outlines.len().max(1));
         for (i, outline) in face.outlines.iter().enumerate() {
-            let seam = tip.filter(|t| t.rim == i).map(|t| t.seam);
+            let seam = tip.as_ref().filter(|t| t.rim == i).map(|t| t.seam);
             let around = self.exact_loop(b, outline, facing, seam);
             // a tube has no outer one among its two rims
             let kind = if seam.is_some()

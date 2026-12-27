@@ -39,11 +39,11 @@ impl Colors {
 
     pub(super) fn face(&self, id: Id, face: FaceNumber, paint: &mut FacePaint) {
         match self.styled.get(&id) {
-            Some(&Some(color)) => {
+            Some(&Some(color)) if Some(color) != paint.base => {
                 paint.overrides.insert(face, color);
             }
             Some(None) => paint.unreadable += 1,
-            None => {}
+            _ => {}
         }
     }
 }
@@ -80,7 +80,9 @@ impl Book<'_> {
             .flat_map(|word| self.all(word))
         {
             if let Ok((item, color)) = self.styled(id, &mut known) {
-                styled.insert(item, color);
+                // a curve style can accompany a surface style on the same item
+                let previous = styled.entry(item).or_insert(None);
+                *previous = color.or(*previous);
             }
         }
         let mut out = HashMap::new();

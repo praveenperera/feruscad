@@ -171,6 +171,7 @@ impl Kind {
             Self::Pocket { sketch, on, depth } => {
                 let (choice, length, is_reversed) = match depth {
                     Depth::Through { .. } => (1, 5.0, false),
+                    Depth::OneSided { reversed } => (1, 5.0, *reversed),
                     // a pocket goes against the normal of its sketch by itself
                     Depth::Blind(length) => (0, length.abs(), *length > 0.0),
                 };

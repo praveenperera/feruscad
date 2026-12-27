@@ -408,7 +408,17 @@ fn check_bounds(
 
 impl Writer {
     fn describe(self, part: &Part<'_>, source: Format, transfers: &mut Vec<Transfer>) {
+        use crate::select::Colors;
         use Outcome::{Approximated, Preserved, Translated, Unsupported};
+        if let Colors::MissingFaces(count) = part.colors {
+            let faces = if count.get() == 1 { "face" } else { "faces" };
+            transfers.push(
+                Transfer::imported(part.id, "color", Outcome::Missing, "step_face_color_lost")
+                    .detail(format!(
+                        "Could not apply the assigned color to {count} STEP {faces}"
+                    )),
+            );
+        }
         let mut add = |property, outcome, reason| {
             transfers.push(Transfer::imported(part.id, property, outcome, reason));
         };
@@ -447,7 +457,7 @@ impl Writer {
             match self {
                 Self::Stl => add("color", Unsupported, "stl_has_no_metadata"),
                 Self::Obj => add("color", Unsupported, "obj_without_mtl"),
-                _ if part.color_approximated => {}
+                _ if !matches!(part.colors, Colors::Exact) => {}
                 _ => add("color", Preserved, "triangle_colors"),
             }
         }
@@ -506,7 +516,7 @@ fn renamed(id: &str, name: &str, transfers: &mut Vec<Transfer>) {
 mod tests {
     use super::{Encoded, MeshJob, Occurrence, Writer};
     use crate::Refusal;
-    use crate::select::Part;
+    use crate::select::{Colors, Part};
     use feruscad_files::{StepRepair, write_obj};
     use feruscad_kernel::{Affine, BoxPosition, ORIGIN, block, v3};
 
@@ -518,7 +528,7 @@ mod tests {
             writer: Writer::Obj,
             parts: vec![Part {
                 id: "mesh-1",
-                color_approximated: false,
+                colors: Colors::Exact,
                 shapes: std::slice::from_ref(&paint),
                 repair: StepRepair::None,
                 places: vec![Occurrence {

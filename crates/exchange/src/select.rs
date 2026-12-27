@@ -1,6 +1,7 @@
 //! Membership is resolved before a writer can see any geometry
 
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 
 use feruscad_files::{StepRepair, StepShape};
 use feruscad_kernel::{Painted, Placement};
@@ -35,9 +36,16 @@ pub(crate) enum Geometry<'a> {
 }
 
 #[derive(Debug)]
+pub(crate) enum Colors {
+    Exact,
+    Approximated,
+    MissingFaces(NonZeroUsize),
+}
+
+#[derive(Debug)]
 pub(crate) struct Part<'a> {
     pub id: &'a str,
-    pub color_approximated: bool,
+    pub colors: Colors,
     // a single selectable item can contain several independently closed solids
     pub shapes: &'a [Painted],
     pub repair: StepRepair,
@@ -48,7 +56,8 @@ impl<'a> Part<'a> {
     fn step(item: &'a Item, shape: &'a StepShape, places: Vec<Placement>) -> Self {
         Self {
             id: &item.id,
-            color_approximated: false,
+            colors: NonZeroUsize::new(shape.lost_face_colors)
+                .map_or(Colors::Exact, Colors::MissingFaces),
             shapes: std::slice::from_ref(&shape.painted),
             repair: shape.repair,
             places: places
@@ -123,7 +132,11 @@ impl Session {
                     occurrences += positions.len();
                     parts.push(Part {
                         id: &item.id,
-                        color_approximated: mesh.color_approximated,
+                        colors: if mesh.color_approximated {
+                            Colors::Approximated
+                        } else {
+                            Colors::Exact
+                        },
                         shapes: &mesh.solids,
                         repair: StepRepair::None,
                         places: positions

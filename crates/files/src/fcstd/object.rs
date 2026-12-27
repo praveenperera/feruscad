@@ -33,9 +33,11 @@ pub(super) struct Object {
 pub(super) enum Depth {
     /// Through everything on both sides of the sketch
     Through {
-        /// Nobody said so. The tool only comes out on the other side
+        /// The cutter extends beyond both faces without an explicit through instruction
         is_inferred: bool,
     },
+    /// Through everything on the cutting side of the sketch only
+    OneSided { reversed: bool },
     /// So far along the normal of the sketch, or against it below zero
     Blind(f64),
 }
@@ -286,7 +288,7 @@ impl Objects {
             .count()
     }
 
-    /// Pockets that go through all of the part because their tool came out on the other side
+    /// Pockets inferred from cutters extending past both faces of the part
     pub(super) fn inferred_pockets_from(&self, first: usize) -> usize {
         let is_inferred = |own: &&Object| {
             let through = Depth::Through { is_inferred: true };

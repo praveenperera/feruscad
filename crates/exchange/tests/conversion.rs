@@ -1257,3 +1257,73 @@ fn with_scene(glb: &[u8], scene: &Value) -> Vec<u8> {
 
 #[path = "shared/mesh_cases.rs"]
 mod mesh_cases;
+
+#[test]
+fn step_face_colors_in_the_glb_and_loss_report() {
+    use feruscad_files::{RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step};
+    use feruscad_kernel::{BoxPosition, ORIGIN, Placement, block};
+
+    let solid = block(v3(10., 8., 6.), BoxPosition::Corner(ORIGIN)).unwrap();
+    let top: Vec<_> = solid
+        .triangles()
+        .filter(|&t| solid.triangle(t).iter().all(|p| p.z == 6.))
+        .collect();
+    let base = "#123456".parse().unwrap();
+    let accent = "#00ff00".parse().unwrap();
+    let shape = solid
+        .painted()
+        .with_color(base)
+        .with_face_color(&solid.choose_faces(&top).unwrap(), accent)
+        .unwrap();
+    let group = StepGroup {
+        name: "assembly".parse().unwrap(),
+        children: vec![StepChild::Part(StepPart {
+            name: "bracket".parse().unwrap(),
+            shape: &shape,
+            places: vec![Placement::STILL],
+        })],
+    };
+    let color = |report: &Value| {
+        let transfers: Vec<_> = report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["property"] == "color")
+            .collect();
+        assert_eq!(transfers.len(), 1);
+        transfers[0].clone()
+    };
+    for schema in [StepSchema::Ap214, StepSchema::Ap242] {
+        let text = write_step(&group, RoundFaces::Exact, schema)
+            .unwrap()
+            .into_text();
+        let (bytes, report) = convert(&open(text.as_bytes()), Selection::Whole, Target::Glb);
+        assert_eq!(color(&report)["outcome"], "preserved");
+        let glb = read_glb(&bytes, FileUnit::Meter).unwrap();
+        assert_eq!(glb.parts.len(), 1);
+        let parts = glb.parts[0].mesh.to_painted().unwrap();
+        assert_eq!(parts.len(), 1);
+        let mut areas = [0.; 2];
+        for (t, &c) in parts[0].triangle_colors().numbered() {
+            let [a, b, d] = parts[0].solid().triangle(t);
+            let top = [a, b, d].iter().all(|p| (p.z - 6.).abs() < 1e-5);
+            assert_eq!(c, Some(if top { accent } else { base }));
+            areas[usize::from(top)] += (b - a).cross(d - a).len() / 2.;
+        }
+        assert!((areas[0] - 296.).abs() < 1e-4 && (areas[1] - 80.).abs() < 1e-4);
+
+        let damaged = text.replace("COLOUR_RGB('',0.,1.,0.)", "UNKNOWN_COLOUR('',0.,1.,0.)");
+        assert_ne!(damaged, text);
+        let session = open(damaged.as_bytes());
+        for target in [Target::Glb, Target::Threemf] {
+            let (_, report) = convert(&session, Selection::Whole, target);
+            let loss = color(&report);
+            assert_eq!(loss["outcome"], "missing");
+            assert_eq!(loss["reason"], "step_face_color_lost");
+            assert_eq!(
+                loss["consequence"],
+                "Could not apply the assigned color to 1 STEP face"
+            );
+        }
+    }
+}
