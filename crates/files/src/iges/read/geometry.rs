@@ -20,6 +20,10 @@ impl IgesPlacement {
             origin,
         }
     }
+    pub(super) fn mirrored(self) -> bool {
+        let [x, y, z] = self.axes;
+        x.cross(y).dot(z) < 0.
+    }
     fn vector(self, p: V3) -> V3 {
         self.axes[0] * p.x + self.axes[1] * p.y + self.axes[2] * p.z
     }
@@ -34,16 +38,16 @@ impl IgesPlacement {
     }
 }
 fn checked(p: V3) -> Result<V3> {
-    if p.is_in_reach() { Ok(p) } else { Err(Syntax) }
+    if p.is_in_reach() { Ok(p) } else { Err(SYNTAX) }
 }
 fn direction(p: V3) -> Result<Direction> {
-    Direction::new(p).map_err(|_| Syntax)
+    Direction::new(p).map_err(|_| SYNTAX)
 }
 fn size(r: f64) -> Result<f64> {
     if r > 0. && r <= REACH {
         Ok(r)
     } else {
-        Err(Syntax)
+        Err(SYNTAX)
     }
 }
 
@@ -58,7 +62,7 @@ impl Entry {
             return Err(Limit);
         }
         if n <= d {
-            return Err(Syntax);
+            return Err(SYNTAX);
         }
         Ok((n, d))
     }
@@ -66,7 +70,14 @@ impl Entry {
 
 impl File {
     pub(super) fn place(&self, e: &Entry, parent: IgesPlacement) -> Result<IgesPlacement> {
-        let mut id = e.matrix;
+        self.matrix(e.id, e.matrix, parent)
+    }
+    pub(super) fn matrix(
+        &self,
+        owner: usize,
+        mut id: usize,
+        parent: IgesPlacement,
+    ) -> Result<IgesPlacement> {
         if id == 0 {
             return Ok(parent);
         }
@@ -94,10 +105,10 @@ impl File {
         if !(1e-12..=1e12).contains(&r)
             || (y.len() / r - 1.).abs() > 1e-8
             || (z.len() / r - 1.).abs() > 1e-8
-            || (x.cross(y) * (1. / r)).distance_to(z) > 1e-8 * r
+            || (x.cross(y) * (1. / r)).distance_to(if m.mirrored() { -z } else { z }) > 1e-8 * r
             || x.dot(y).abs() > 1e-8 * r * r
         {
-            return Err(Rejected(e.id, IgesIssue::Transform));
+            return Err(Rejected(owner, IgesIssue::Transform));
         }
         Ok(parent.then(m))
     }
@@ -117,9 +128,12 @@ impl File {
                 let curve = if i == 1 {
                     let center = xy(2)?;
                     let r = size(ends[0].distance_to(center))?;
-                    if (ends[1].distance_to(center) - r).abs() > 1e-5 {
+                    let other = size(ends[1].distance_to(center))?;
+                    if (other - r).abs() > self.arc_tolerance {
                         return Err(bad());
                     }
+                    // the same arc written in reverse must give the same radius
+                    let r = (r + other) * 0.5;
                     EdgeCurve::Ellipse {
                         center,
                         x: x.unit() * r,
@@ -128,7 +142,7 @@ impl File {
                 } else {
                     // Diagonalize the quadratic part, then complete the squares.
                     let [a, b, c, d, f, g]: [f64; 6] =
-                        e.row(1, 6)?.try_into().map_err(|_| Syntax)?;
+                        e.row(1, 6)?.try_into().map_err(|_| SYNTAX)?;
                     let t = if b == 0. { 0. } else { atan2(b, a - c) * 0.5 };
                     let (s, h) = (sin(t), cos(t));
                     let (u, v) = (x * h + y * s, y * h - x * s);
@@ -199,14 +213,17 @@ impl File {
                     .map(|i| m.point(e.xyz(k + n + 3 * i)?))
                     .collect::<Result<_>>()?;
                 let s = EdgeSpline::weighted(d, points, &knots, &weights).map_err(|_| bad())?;
-                let eval = |i| {
+                let parameter = |i| {
                     let t = (e.real(i)? - knots[d]) / (knots[n] - knots[d]);
                     if !(-1e-8..=1.00000001).contains(&t) {
                         return Err(bad());
                     }
-                    checked(s.evaluate(t.clamp(0., 1.)))
+                    Ok(t.clamp(0., 1.))
                 };
-                let ends = [eval(k + 4 * n)?, eval(k + 4 * n + 1)?];
+                let a = parameter(k + 4 * n)?;
+                let b = parameter(k + 4 * n + 1)?;
+                let s = trimmed(s, a, b).ok_or_else(bad)?;
+                let ends = [checked(s.evaluate(0.))?, checked(s.evaluate(1.))?];
                 Ok((EdgeCurve::Spline(s), ends))
             }
             _ => Err(bad()),
@@ -250,10 +267,21 @@ impl File {
         let e = self.get(id)?;
         let m = self.place(e, parent)?;
         let bad = || Rejected(id, IgesIssue::Surface);
+        // reflection reverses the cross product of transformed tangents
+        let parametric = outward != m.mirrored();
         let hollow = !outward;
+        if e.kind == 108 {
+            let n = e.xyz(1)?;
+            let normal = direction(m.vector(n)).map_err(|_| bad())?;
+            let through = m.point(n * (e.real(4)? / n.dot(n)))?;
+            return Ok(TrimmedSurface::Plain(Surface::Flat {
+                through,
+                outward: if outward { normal } else { normal.reversed() },
+            }));
+        }
         let r = |i| size(e.real(i)? * m.axes[0].len());
         if e.kind == 128 {
-            return Ok(self.spline(e, m)?.simplest(outward));
+            return Ok(self.spline(e, m)?.simplest(parametric));
         }
         if matches!(e.kind, 118 | 120 | 122) {
             let (profile, [a, b]) = self.curve(e.n(if e.kind == 120 { 2 } else { 1 })?, m)?;
@@ -272,29 +300,7 @@ impl File {
                     if e.flag(3)? {
                         last = last.reversed()
                     }
-                    if first.knot_row() != last.knot_row() || first.degree() != last.degree() {
-                        return Err(bad());
-                    }
-                    let rows = first
-                        .controls()
-                        .iter()
-                        .zip(last.controls())
-                        .map(|(&a, &b)| vec![a, b])
-                        .collect::<Vec<_>>();
-                    let weights = first
-                        .weights()
-                        .iter()
-                        .zip(last.weights())
-                        .flat_map(|(&a, &b)| [a, b])
-                        .collect::<Vec<_>>();
-                    SurfaceSpline::weighted(
-                        [first.degree(), 1],
-                        &rows,
-                        first.knot_row(),
-                        &[0., 0., 1., 1.],
-                        &weights,
-                    )
-                    .map_err(|_| bad())?
+                    ruled(first, last, e.form).ok_or_else(bad)?
                 }
                 122 => {
                     let way = direction(m.point(e.xyz(2)?)? - a)?;
@@ -302,7 +308,7 @@ impl File {
                         let z = direction((b - a).cross(way.vector()))?;
                         return Ok(TrimmedSurface::Plain(Surface::Flat {
                             through: a,
-                            outward: if outward { z } else { z.reversed() },
+                            outward: if parametric { z } else { z.reversed() },
                         }));
                     }
                     SurfaceSpline::pulled(&profile, way, reach).map_err(|_| bad())?
@@ -314,7 +320,7 @@ impl File {
                     }
                     let axis = Axis {
                         through: p,
-                        direction: direction(q - p)?,
+                        direction: direction(if m.mirrored() { p - q } else { q - p })?,
                     };
                     let profile = if matches!(profile, EdgeCurve::Line) {
                         EdgeCurve::Spline(
@@ -328,7 +334,8 @@ impl File {
                         .spline
                 }
             };
-            return Ok(spline.simplest(outward));
+            // IGES 120 runs along the profile first, turned runs around the axis first
+            return Ok(spline.simplest(parametric != (e.kind == 120)));
         }
         if !matches!(e.kind, 190 | 192 | 194 | 196 | 198) {
             return Err(bad());
@@ -391,4 +398,133 @@ impl File {
             }
         }))
     }
+}
+
+// insert both end knots in homogeneous coordinates so a swept profile
+// and an edge use exactly the same subcurve
+fn trimmed(s: EdgeSpline, a: f64, b: f64) -> Option<EdgeSpline> {
+    if a >= b {
+        return None;
+    }
+    if a == 0. && b == 1. {
+        return Some(s);
+    }
+    let d = s.degree();
+    let mut knots = s.knot_row().to_vec();
+    let mut poles: Vec<_> = s
+        .controls()
+        .iter()
+        .zip(s.weights())
+        .map(|(&p, &w)| (p * w, w))
+        .collect();
+    for t in [a, b] {
+        if t == 0. || t == 1. {
+            continue;
+        }
+        let start = knots.partition_point(|&k| k < t);
+        let end = knots.partition_point(|&k| k <= t);
+        for after in end..=start + d {
+            let i = after - d;
+            poles.insert(start, poles[start - 1]);
+            for j in (i..start).rev() {
+                let f = (t - knots[j]) / (knots[j + d] - knots[j]);
+                let (p, w) = poles[j - 1];
+                let (q, v) = poles[j];
+                poles[j] = (p * (1. - f) + q * f, w * (1. - f) + v * f);
+            }
+            knots.insert(after, t);
+        }
+    }
+    let lo = if a == 0. {
+        0
+    } else {
+        knots.partition_point(|&k| k < a)
+    };
+    let hi = if b == 1. {
+        poles.len()
+    } else {
+        knots.partition_point(|&k| k < b)
+    };
+    let (controls, weights): (Vec<_>, Vec<_>) = poles
+        .get(lo..hi)?
+        .iter()
+        .map(|&(p, w)| (p * (1. / w), w))
+        .unzip();
+    EdgeSpline::weighted(d, controls, &knots[lo..=hi + d], &weights).ok()
+}
+
+fn ruled(a: EdgeSpline, b: EdgeSpline, form: usize) -> Option<SurfaceSpline> {
+    let (a, b) = match form {
+        0 if a.degree() == 1 && b.degree() == 1 => by_length(a, b)?,
+        0 if a.controls().len() == b.controls().len()
+            && a.controls()
+                .iter()
+                .zip(b.controls())
+                .all(|(&x, &y)| (x - y).distance_to(a.controls()[0] - b.controls()[0]) < 1e-9) =>
+        {
+            (a, b)
+        }
+        1 => (a, b),
+        _ => return None,
+    };
+    if a.knot_row() != b.knot_row() || a.degree() != b.degree() || a.weights() != b.weights() {
+        return None;
+    }
+    let rows = a
+        .controls()
+        .iter()
+        .zip(b.controls())
+        .map(|(&p, &q)| vec![p, q])
+        .collect::<Vec<_>>();
+    let weights = a.weights().iter().flat_map(|&w| [w, w]).collect::<Vec<_>>();
+    SurfaceSpline::weighted(
+        [a.degree(), 1],
+        &rows,
+        a.knot_row(),
+        &[0., 0., 1., 1.],
+        &weights,
+    )
+    .ok()
+}
+
+// at each bend include its partner the same fraction along the other polyline
+fn by_length(a: EdgeSpline, b: EdgeSpline) -> Option<(EdgeSpline, EdgeSpline)> {
+    let distances = |s: &EdgeSpline| {
+        let mut lengths = vec![0.];
+        let mut sum = 0.;
+        for w in s.controls().windows(2) {
+            sum += w[0].distance_to(w[1]);
+            lengths.push(sum);
+        }
+        if sum == 0. {
+            return None;
+        }
+        for x in &mut lengths {
+            *x /= sum
+        }
+        Some(lengths)
+    };
+    let (u, v) = (distances(&a)?, distances(&b)?);
+    let mut stops = u.clone();
+    stops.extend_from_slice(&v);
+    stops.sort_by(f64::total_cmp);
+    stops.dedup();
+    let mut knots = vec![0.];
+    knots.extend_from_slice(&stops);
+    knots.push(1.);
+    let along = |s: EdgeSpline, t: &[f64]| {
+        let points = stops
+            .iter()
+            .map(|&x| {
+                if x == 1. {
+                    return s.evaluate(1.);
+                }
+                let j = t.partition_point(|&k| k <= x);
+                let p = s.controls()[j - 1];
+                p + (s.controls()[j] - p) * ((x - t[j - 1]) / (t[j] - t[j - 1]))
+            })
+            .collect();
+        EdgeSpline::new(1, points, &knots).ok()
+    };
+    Some((along(a, &u)?, along(b, &v)?))
 }

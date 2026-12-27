@@ -1,6 +1,14 @@
 //! Shared topology for manifold solids and independent model-space trims.
+use super::assembly::Context;
 use super::*;
+mod shells;
 use feruscad_kernel::{FaceNumber, Id};
+pub(super) use shells::Shells;
+
+enum Boundary {
+    UnorientedShell,
+    Solid { voids: usize },
+}
 
 #[derive(Default)]
 struct Drawing {
@@ -34,7 +42,7 @@ impl Drawing {
         }
         let e = file.expect(id, 502)?;
         if index == 0 || index > e.count(1)? {
-            return Err(Syntax);
+            return Err(e.syntax());
         }
         let c = self
             .body
@@ -58,7 +66,7 @@ impl Drawing {
         }
         let e = file.expect(id, 504)?;
         if index == 0 || index > e.count(1)? {
-            return Err(Syntax);
+            return Err(e.syntax());
         }
         let m = file.place(e, map)?;
         let i = 2 + 5 * (index - 1);
@@ -133,7 +141,7 @@ impl Drawing {
             outlines,
             is_open_side,
         });
-        self.colors.push((e.id, file.color(e)?.or(color)));
+        self.colors.push((e.id, e.color.or(color)));
         Ok(())
     }
     fn finish(
@@ -142,8 +150,11 @@ impl Drawing {
         id: usize,
         name: String,
         placement: IgesPlacement,
+        groups: Vec<usize>,
+        boundary: Boundary,
     ) -> Result<IgesBody> {
-        let body = self.body;
+        let mut body = self.body;
+        file.current.set(id);
         file.spend(100 + body.edges.len() * 2)?;
         let mut counts = HashMap::new();
         for u in body.faces.iter().flat_map(|f| f.outlines.iter().flatten()) {
@@ -164,7 +175,22 @@ impl Drawing {
         if body.off(tol).map_err(|_| shell(id))? > 0.05 {
             return Err(shell(id));
         }
-        let solid = body.to_solid(tol).map_err(|_| shell(id))?;
+        let solid = match body.to_solid(tol) {
+            // an inner shell may arrive with its outlines directed into the cavity
+            Err(_) if matches!(boundary, Boundary::UnorientedShell) => {
+                shells::invert(&mut body);
+                body.to_solid(tol).map_err(|_| shell(id))?
+            }
+            result => result.map_err(|_| shell(id))?,
+        };
+        let voids = match boundary {
+            Boundary::UnorientedShell => 0,
+            Boundary::Solid { voids } => voids,
+        };
+        let surfaces = solid.closed_surfaces();
+        if surfaces.len() != 1 + voids || surfaces.iter().filter(|s| s.volume > 0.).count() != 1 {
+            return Err(shell(id));
+        }
         if solid.volume() <= 0. || !solid.volume().is_finite() {
             return Err(shell(id));
         }
@@ -173,6 +199,7 @@ impl Drawing {
             entity: id,
             name,
             placement,
+            groups,
             solid,
             boundary: body,
             face_colors: self.colors,
@@ -180,11 +207,16 @@ impl Drawing {
     }
 }
 impl File {
-    pub(super) fn msbo(&self, e: &Entry, parent: IgesPlacement, name: &str) -> Result<IgesBody> {
+    pub(super) fn msbo(
+        &self,
+        e: &Entry,
+        parent: IgesPlacement,
+        context: &Context,
+    ) -> Result<IgesBody> {
         let map = self.place(e, parent)?;
         let mut drawing = Drawing::default();
         let voids = e.count(3)?;
-        let color = self.color(e)?;
+        let color = e.color.or(context.color);
         for i in 0..=voids {
             let at = if i == 0 { 1 } else { 2 + 2 * i };
             let s = self.expect(e.n(at)?, 514)?;
@@ -200,7 +232,7 @@ impl File {
                 let mut outlines = Vec::new();
                 for k in 0..f.count(2)? {
                     let mut row = drawing.wire(self, f.n(4 + k)?, fm)?;
-                    if !outward {
+                    if outward == fm.mirrored() {
                         reverse(&mut row)
                     }
                     outlines.push(row);
@@ -208,25 +240,22 @@ impl File {
                 if outlines.is_empty() {
                     return Err(shell(f.id));
                 }
-                drawing.add_face(self, f, fm, outward, outlines, self.color(s)?.or(color))?;
+                drawing.add_face(self, f, fm, outward, outlines, s.color.or(color))?;
             }
         }
         let label = self.name(e, 4 + voids * 2)?;
-        let result = drawing.finish(
+        drawing.finish(
             self,
             e.id,
             if label.is_empty() {
-                name.to_owned()
+                context.name.clone()
             } else {
                 label
             },
             map,
-        )?;
-        let shells = result.solid.closed_surfaces();
-        if shells.len() != 1 + voids || shells.iter().filter(|s| s.volume > 0.).count() != 1 {
-            return Err(shell(e.id));
-        }
-        Ok(result)
+            context.groups.clone(),
+            Boundary::Solid { voids },
+        )
     }
 
     fn segment(
@@ -251,6 +280,13 @@ impl File {
                 return Err(Limit);
             }
             let (curve, [a, b]) = self.curve(id, map)?;
+            // a straight spline has no interior samples for the kernel to pair
+            let curve = match curve {
+                EdgeCurve::Spline(s) if s.degree() == 1 && s.controls().len() == 2 => {
+                    EdgeCurve::Line
+                }
+                other => other,
+            };
             let from = body.corners.push(a);
             let to = body.corners.push(b);
             let edge = body.edges.push(TrimmedEdge {
@@ -315,8 +351,8 @@ impl File {
         }
         Ok(row)
     }
-    fn patch(&self, d: &mut Drawing, e: &Entry, parent: IgesPlacement) -> Result<()> {
-        let m = self.place(e, parent)?;
+    fn patch(&self, d: &mut Drawing, e: &Entry, context: &Context) -> Result<()> {
+        let m = self.place(e, context.map)?;
         let mut outlines = Vec::new();
         let count = if e.kind == 144 {
             if !e.flag(2)? {
@@ -334,6 +370,9 @@ impl File {
                 if b.n(2)? != e.n(1)? || b.n(4)? == 0 {
                     return Err(Rejected(b.id, IgesIssue::Trim));
                 }
+                if b.n(3)? != 0 {
+                    self.parameter_curve(b.n(3)?, 0)?;
+                }
                 self.segment(&mut d.body, b.n(4)?, bm, &mut row, 0)?;
             } else {
                 if b.n(3)? != e.n(2)? {
@@ -346,7 +385,10 @@ impl File {
                     match b.n(j + 1)? {
                         1 => (),
                         2 => reverse(&mut row[start..]),
-                        _ => return Err(Syntax),
+                        _ => return Err(SYNTAX),
+                    }
+                    for k in 0..b.count(j + 2)? {
+                        self.parameter_curve(b.n(j + 3 + k)?, 0)?;
                     }
                     j += 3 + b.count(j + 2)?;
                 }
@@ -359,26 +401,35 @@ impl File {
         if outlines.is_empty() {
             return Err(shell(e.id));
         }
-        d.add_face(self, e, m, true, outlines, None)
+        d.add_face(self, e, m, true, outlines, context.color)
+    }
+    fn parameter_curve(&self, id: usize, depth: usize) -> Result<()> {
+        if depth >= 32 {
+            return Err(Limit);
+        }
+        let e = self.get(id)?;
+        if e.kind == 102 {
+            for i in 0..e.count(1)? {
+                self.parameter_curve(e.n(i + 2)?, depth + 1)?;
+            }
+        }
+        Ok(())
     }
     pub(super) fn patches(
         &self,
         ids: &[usize],
-        parent: IgesPlacement,
-        name: &str,
-        model: &mut IgesModel,
+        context: &Context,
+        shells: &mut Shells,
     ) -> Result<()> {
         if ids.is_empty() {
             return Ok(());
         }
         let mut d = Drawing::default();
         for &id in ids {
-            match self.patch(&mut d, self.get(id)?, parent) {
-                Err(Rejected(bad, issue)) => model.loss(self, id, bad, issue)?,
-                result => result?,
-            }
+            self.patch(&mut d, self.get(id)?, context)?;
         }
-        d.body = d.body.sewn(1e-5).with_outlines_agreeing();
+        self.current.set(ids[0]);
+        d.sew(self)?;
         // Split by shared edges so one open sheet cannot hide a closed neighbor.
         let mut users: HashMap<EdgeNumber, Vec<FaceNumber>> = HashMap::new();
         for (f, face) in d.body.faces.numbered() {
@@ -418,12 +469,20 @@ impl File {
             let e = self.get(id)?;
             let at = 4 + e.count(3)? + usize::from(e.kind == 144);
             let property = self.name(e, at)?;
-            let label = if property.is_empty() { name } else { &property };
-            match part.finish(self, id, label.to_owned(), parent) {
-                Ok(body) => model.bodies.push(body),
-                Err(Rejected(bad, issue)) => model.loss(self, id, bad, issue)?,
-                Err(err) => return Err(err),
-            }
+            let label = if property.is_empty() {
+                context.name.clone()
+            } else {
+                property
+            };
+            part.orient(self, id)?;
+            shells.push(part.finish(
+                self,
+                id,
+                label,
+                context.map,
+                context.groups.clone(),
+                Boundary::UnorientedShell,
+            )?);
         }
         Ok(())
     }

@@ -124,9 +124,14 @@ Each `IgesBody` contains a kernel solid and its trimmed boundary in world
 millimeters. Entries in `face_colors` pair a directory number with an optional
 RGB color, in the order of `boundary.faces`. This preserves the original
 association even when the solid merges coplanar faces. Color comes from the
-face, then its shell or solid, using the standard palette or 314. Names come
-from a 406 form 15 property, directory label and subscript, or subfigure.
-A 308 definition is expanded at each 408 occurrence. The placement includes
+face, then its shell, solid, or enclosing occurrence, using the standard
+palette or 314. Names come from 406 form 15 properties, directory labels
+and subscripts, instances or groups. Each body's `groups` lists its enclosing
+groups and assemblies. Look up their names in `report.group_names`.
+
+The reader expands a 308 definition at each 408 occurrence. It applies the
+member matrices of a solid assembly (184) and the placement of each solid
+instance (430). Only occurrences appear in the result. The placement includes
 unit conversion, global model scale and enclosing transformations. Do not
 apply it again. Placements baked into coordinates by the writer remain there.
 
@@ -136,24 +141,41 @@ The reader handles the following geometry.
   loops (508), shared edge and vertex lists (504 and 502), including seams
   and pole vertices.
 * Trimmed 144/142 and bounded 143/141 faces with model-space curves,
-  including composites (102). Within each assembly group, independent
-  boundaries are sewn at 0.00001 mm and split into edge-connected shells.
-  A natural 144 outer boundary can also use all four sides of a full-domain
-  clamped spline. Parameter-only trims and ambiguous sides can be lost.
+  including composites (102). The reader sews the members of each 402
+  group separately, so adjacent parts can share a face. It splits the result
+  into shells connected by edges. Within one occurrence it checks the shells
+  for containment, including shells in sibling groups. A closed shell inside
+  another becomes a void. The reader rejects intersecting shells, more than
+  one level of containment, and sets with an unresolved shell that could be
+  a void. A natural 144 outer boundary can use all four sides of a full-domain
+  clamped spline. Trims with only parameter-space curves are unsupported.
+  Consistent outlines give the face directions. Seams can resolve remaining
+  sides. The kernel can try up to four unresolved sides in one body.
 * Lines (110), circles (100), ellipses, hyperbolas and parabolas (104 forms
-  1 through 3), and rational or polynomial B-spline curves (126).
-* Planes, cylinders, cones, spheres and ring tori (190 through 198),
-  rational or polynomial spline surfaces (128), ruled surfaces (118) between
-  compatible lines or splines, revolutions (120) and tabulated cylinders
-  (122) with line, ellipse or spline profiles. The boundary in model space
-  determines the part of a swept surface that is kept.
-* Positive uniform scales, rotations and translations (124), including
+  1 through 3), and rational or polynomial B-spline curves (126), including
+  their specified parameter ranges.
+* Planes (108 and 190), cylinders, cones, spheres and ring tori (192 through
+  198), and rational or polynomial spline surfaces (128).
+* Ruled surfaces (118) use equal fractions of arc length for form 0 and
+  equal parameters for form 1. Form 0 supports lines, polylines and matching
+  translated spline profiles. Form 1 requires matching degrees, normalized
+  knots and weights. Other pairs give a surface loss.
+* Revolutions (120) and tabulated cylinders (122) with line, ellipse or
+  spline profiles. The boundary in model space determines the part of a
+  swept surface that is kept.
+* Uniform scales, rotations, reflections and translations (124), including
   chained matrices. The unit flag sets the number of millimeters per unit.
   Coordinates are divided by the global model scale. The report records
-  the unit name, factor, scale and converted file resolution.
+  the unit name, factor, scale and converted file resolution. An empty unit
+  flag means inches. An empty model scale means 1.
 
-The reader requires paired, oppositely directed edge uses and kernel
-conversion to a closed solid. The maximum edge-to-surface gap is 0.05 mm.
+Sewing uses 0.00001 mm. The two radii calculated from circular arc
+endpoints can differ by the file resolution, with a minimum allowance
+of 0.0002 mm and a maximum of 0.05 mm. When they show rounding, conic
+endpoints can join within 0.0002 mm. Intermediate edge samples must
+still agree within 0.00001 mm. The reader requires paired, oppositely
+directed edge uses and kernel conversion to a closed solid. The maximum
+edge-to-surface gap is 0.05 mm.
 The kernel builds facets at `Tolerance::STANDARD`. A new tessellation of a
 curved surface can change mesh volume and bounds. IGES does not store the
 original triangle choices.
@@ -161,15 +183,26 @@ original triangle choices.
 `report.entities` counts directory entries by type before instancing.
 `report.losses` identifies skipped sheets, unsupported surfaces and curves,
 open or non-manifold boundaries, unplaced definitions and non-solid
-entities such as points, wires and annotations. Invalid records, invalid
-references, unknown units, cycles and exhausted limits can fail the file.
+entities such as points, wires and annotations. A blanked occurrence gives
+a `Blanked` loss. An invalid color gives a `Color` loss and the part can
+still import. A named group with no returned member gives a `GroupName`
+loss. Invalid records, invalid references, unknown units, cycles and hard
+size or nesting limits can fail the file. A `Syntax` error gives the
+physical line or the first line of the affected section or entity and
+the directory number when known.
 
 Input uses ASCII 80-column records, LF or CRLF, ordered S/G/D/P/T sections,
 single punctuation delimiters and length-prefixed Hollerith strings. The
 reader enforces `MOST_BYTES`, 4,096 start and global records each, 100,000
 directory entries, 800,000 parameter records, two million fields, 4,096
-bytes per string, and 32 levels of matrix, composite or instance nesting.
+bytes per string, 32 levels of matrix or composite nesting, and 64 levels
+of assembly references (a 408 and its 308 count as two).
 Splines have degree 1 through 25 and at most 16,384 controls, with one
 more knot than the control count plus the degree along each axis. Sewing
-accepts up to 20,000 trim edges per group. A shared work budget also limits
-reference expansion, spline evaluation and total output triangles.
+accepts up to 20,000 trim edges per group. More than 64 edges between
+one pair of corners stops the import with a `WorkLimit` loss. The same
+loss applies when the shared budget of three million work units runs out.
+It covers reference expansion, spline evaluation, corner and curve
+comparisons, shell checks and output triangles. The reader keeps completed
+bodies. It discards unresolved shells and stops before later occurrences.
+The last loss identifies where work stopped.

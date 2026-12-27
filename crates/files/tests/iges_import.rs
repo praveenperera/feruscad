@@ -373,3 +373,372 @@ fn repeated_face_is_non_manifold() {
     assert!(m.bodies.is_empty());
     assert_eq!(m.report.losses[0].issue, IgesIssue::Shell);
 }
+
+const REVOLUTION: &str = include_str!("files/iges/revspline.brep.igs");
+
+fn check_cut(s: &Solid) {
+    let bounds = s.bounds();
+    let low = bounds.low - v3(1., 1., 1.);
+    let mut size = bounds.high - low + v3(1., 1., 1.);
+    size.x *= 0.47;
+    let tool = block(size, BoxPosition::Corner(low)).unwrap();
+    let left = s.cut(&tool).unwrap();
+    let right = s.intersect(&tool).unwrap();
+    assert!(left.volume() > 0. && right.volume() > 0.);
+    assert!(((left.volume() + right.volume()) / s.volume() - 1.).abs() < 1e-6);
+}
+
+#[test]
+fn open_cascade_solids_survive_cuts() {
+    // Open CASCADE 7.9.3.1 volumes before export, in cubic millimeters
+    for (file, volume, shells) in [
+        (include_str!("files/iges/hollowbox.trim.igs"), 936., 2),
+        (
+            include_str!("files/iges/hollowsphere.trim.igs"),
+            1614.902664,
+            2,
+        ),
+        (include_str!("files/iges/ballvoid.trim.igs"), 7476.401224, 2),
+        (include_str!("files/iges/hex5.trim.igs"), 2335.849773, 1),
+        (include_str!("files/iges/loft.trim.igs"), 823.097277, 1),
+        (include_str!("files/iges/drilled.trim.igs"), 1858.628331, 1),
+        (
+            include_str!("files/iges/partialtorus4.trim.igs"),
+            175.459634,
+            1,
+        ),
+        (REVOLUTION, 1330.368017, 1),
+    ] {
+        let m = read_iges(file.as_bytes()).unwrap();
+        assert!(
+            m.report.losses.is_empty(),
+            "{volume}: {:?}",
+            m.report.losses
+        );
+        assert_eq!(m.bodies.len(), 1);
+        let b = &m.bodies[0];
+        assert_eq!(b.solid.shell_count(), shells);
+        assert!((b.solid.volume() / volume - 1.).abs() < 0.004);
+        assert_eq!(b.face_colors.len(), b.boundary.faces.len());
+        if shells == 2 {
+            assert!(!b.solid.contains(b.solid.bounds().center()));
+        }
+        check_cut(&b.solid);
+    }
+}
+
+fn list(ids: &[usize]) -> String {
+    ids.iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+impl Fixture {
+    fn placed_cube(&mut self, scale: usize, x: usize, y: usize, z: usize, n: usize) -> Vec<usize> {
+        let matrix = self.add(format!("124,{scale},,,{x},,{scale},,{y},,,{scale},{z}"));
+        let faces = self.cube(false, n);
+        for id in &faces {
+            self.0[id / 2].1 = matrix;
+        }
+        faces
+    }
+}
+
+#[test]
+fn closed_inner_shell_is_a_void_either_way() {
+    for reverse in [false, true] {
+        let mut f = Fixture::default();
+        f.placed_cube(10, 0, 0, 0, 6);
+        let start = f.0.len();
+        f.placed_cube(4, 3, 3, 3, 6);
+        if reverse {
+            for (data, _) in &mut f.0[start..] {
+                if let Some(normal) = data.strip_prefix("123,") {
+                    *data = format!(
+                        "123,{}",
+                        normal
+                            .split(',')
+                            .map(|x| (-x.parse::<i32>().unwrap()).to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    );
+                }
+            }
+        }
+        let m = read_iges(f.text().as_bytes()).unwrap();
+        assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+        assert_eq!(m.bodies.len(), 1);
+        let s = &m.bodies[0].solid;
+        assert_eq!(s.volume(), 936.);
+        assert!(!s.contains(v3(5., 5., 5.)));
+        assert_eq!(s.shell_count(), 2);
+    }
+}
+
+#[test]
+fn incomplete_or_crossing_shell_cannot_leave_a_filled_box() {
+    for (x, n) in [(3, 5), (8, 6)] {
+        let mut f = Fixture::default();
+        let a = f.placed_cube(10, 0, 0, 0, 6);
+        let b = f.placed_cube(4, x, 3, 3, n);
+        let outer = f.add(format!("402,6,{}", list(&a)));
+        let inner = f.add(format!("402,{n},{}", list(&b)));
+        f.add(format!("402,2,{outer},{inner}"));
+        let m = read_iges(f.text().as_bytes()).unwrap();
+        assert!(m.bodies.is_empty());
+        assert!(
+            m.report
+                .losses
+                .iter()
+                .any(|l| l.root == a[0] && l.issue == IgesIssue::Shell)
+        );
+    }
+}
+
+fn directory(text: &mut String, id: usize, offset: usize, value: &str) {
+    let start = text
+        .lines()
+        .position(|line| line.as_bytes()[72] == b'D')
+        .unwrap();
+    let i = (start + id - 1) * 81 + offset;
+    text.replace_range(i..i + 8, &format!("{value:>8}"));
+}
+
+#[test]
+fn touching_groups_keep_their_names_and_placements() {
+    for y in [0, 5] {
+        let mut f = Fixture::default();
+        let mut props = Vec::new();
+        for (x, y, name) in [(0, 0, "Left"), (5, y, "Right")] {
+            let faces = f.placed_cube(5, x, y, 0, 6);
+            let prop = f.add(format!("406,1,{}H{name}", name.len()));
+            props.push(prop);
+            f.add(format!("402,6,{},0,1,{prop}", list(&faces)));
+        }
+        let mut text = f.text();
+        for id in props {
+            directory(&mut text, id + 1, 32, "15")
+        }
+        let m = read_iges(text.as_bytes()).unwrap();
+        assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+        assert_eq!(m.bodies.len(), 2);
+        assert_eq!(m.bodies[0].name, "Left");
+        assert_eq!(m.bodies[1].name, "Right");
+        assert_eq!(m.bodies[1].solid.volume(), 125.);
+        assert_eq!(m.bodies[1].solid.bounds().low, v3(5., y as f64, 0.));
+        assert_eq!(m.report.group_names[&m.bodies[1].groups[0]], "Right");
+    }
+}
+
+#[test]
+fn instance_properties_defaults_and_color_losses() {
+    let mut f = Fixture::default();
+    let a = f.cube(false, 6);
+    let def = f.add(format!("308,0,4Hpart,6,{}", list(&a)));
+    let prop = f.add("406,1,13HLong instance".into());
+    let instance = f.add(format!("408,{def},,,,,0,1,{prop}"));
+    let mut text = f.text();
+    directory(&mut text, prop + 1, 32, "15");
+    directory(&mut text, instance, 64, " 0 0 0 0");
+    directory(&mut text, instance + 1, 16, "2");
+    directory(&mut text, a[0] + 1, 16, "9");
+    text = text.replace("1.0,2,2HMM", "   , ,2HIN");
+    text.push_str(" \n\n");
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert_eq!(m.report.losses.len(), 1);
+    assert_eq!(m.report.losses[0].issue, IgesIssue::Color);
+    assert_eq!(m.bodies[0].name, "Long instance");
+    assert_eq!(m.bodies[0].solid.bounds().high, v3(25.4, 25.4, 25.4));
+    assert!(
+        m.bodies[0]
+            .face_colors
+            .iter()
+            .all(|(_, c)| *c == Some("#ff0000".parse().unwrap()))
+    );
+    directory(&mut text, instance, 64, "01000000");
+    let hidden = read_iges(text.as_bytes()).unwrap();
+    assert!(hidden.bodies.is_empty());
+    assert!(
+        hidden
+            .report
+            .losses
+            .iter()
+            .any(|l| l.issue == IgesIssue::Blanked && l.entity == instance)
+    );
+}
+
+#[test]
+fn entity_syntax_identifies_the_parameter_record() {
+    let mut f = Fixture::default();
+    f.add("144,1,bad,0,1".into());
+    assert!(matches!(
+        read_iges(f.text().as_bytes()),
+        Err(IgesReadError::Syntax {
+            line: 5,
+            entity: Some(1)
+        })
+    ));
+    assert!(matches!(
+        read_iges(b"bad record"),
+        Err(IgesReadError::Syntax {
+            line: 1,
+            entity: None
+        })
+    ));
+}
+
+// append an assembly to the Open CASCADE revolution without renumbering its geometry
+fn placed_revolution(owner: &str) -> String {
+    use std::fmt::Write;
+    let (head, params) = REVOLUTION.split_at(63 * 81);
+    let mut file = head.to_owned();
+    let mut data = params[..34 * 81].to_owned();
+    for (i, row) in ["124,1,,,100,,1,,,,,1,", "124,-1,,,200,,1,,,,,1,", owner]
+        .iter()
+        .enumerate()
+    {
+        let id = 59 + 2 * i;
+        let p = 35 + i;
+        let kind = &row[..3];
+        writeln!(file, "{kind:>8}{p:8}{:48}00000000D{id:07}", "").unwrap();
+        writeln!(file, "{kind:>8}{:16}{:8}{:40}D{:07}", "", 1, "", id + 1).unwrap();
+        writeln!(data, "{:<64}{id:8}P{p:07}", format!("{row};")).unwrap();
+    }
+    file.push_str(&data);
+    writeln!(file, "S      1G      4D     64P     37{:40}T0000001", "").unwrap();
+    file
+}
+
+#[test]
+fn assembly_and_instance_own_the_solid() {
+    let text = placed_revolution("184,2,1,1,59,61,0");
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert!(m.report.losses.is_empty(), "{:?}", m.report.losses);
+    assert_eq!(m.bodies.len(), 2);
+    for (body, x) in m.bodies.iter().zip([100., 200.]) {
+        assert_eq!(body.placement.origin, v3(x, 0., 0.));
+        assert!((body.solid.bounds().center().x - x).abs() < 0.02);
+        assert!((body.solid.volume() - 1330.).abs() < 3.);
+    }
+    let mut text = placed_revolution("430,1,0");
+    directory(&mut text, 63, 48, "59");
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert_eq!(m.bodies.len(), 1);
+    assert_eq!(m.bodies[0].placement.origin, v3(100., 0., 0.));
+    directory(&mut text, 63, 64, "01000000");
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert!(m.bodies.is_empty());
+    assert!(
+        m.report
+            .losses
+            .iter()
+            .any(|l| l.issue == IgesIssue::Blanked)
+    );
+}
+
+#[test]
+fn a_failed_body_has_one_cause() {
+    let mut file = REVOLUTION.to_owned();
+    directory(&mut file, 4, 32, "0");
+    let m = read_iges(file.as_bytes()).unwrap();
+    assert!(m.bodies.is_empty());
+    assert_eq!(m.report.losses.len(), 1, "{:?}", m.report.losses);
+    assert_eq!(m.report.losses[0].entity, 3);
+    assert_eq!(m.report.losses[0].root, 1);
+}
+
+#[test]
+fn sewing_limit_keeps_completed_occurrences() {
+    let mut f = Fixture::default();
+    let faces = f.cube(false, 6);
+    let def = f.add(format!("308,0,4Hpart,6,{}", list(&faces)));
+    f.add(format!("408,{def},0,0,0,1"));
+    let s = f.add("108,0,0,1,0".into());
+    let arc = f.add("100,0,0,0,1,0,-1,0".into());
+    let row = f.add(format!("102,9,{}", list(&[arc; 9])));
+    let curves = f.add(format!("102,8,{}", list(&[row; 8])));
+    let trim = f.add(format!("142,0,{s},0,{curves},2"));
+    let face = f.add(format!("144,{s},1,0,{trim}"));
+    let m = read_iges(f.text().as_bytes()).unwrap();
+    assert_eq!(m.bodies.len(), 1);
+    assert_eq!(m.bodies[0].solid.volume(), 1.);
+    assert_eq!(m.report.losses.len(), 1);
+    assert_eq!(m.report.losses[0].issue, IgesIssue::WorkLimit);
+    assert_eq!(m.report.losses[0].root, face);
+}
+
+#[test]
+fn ruled_profiles_use_the_given_range_and_form() {
+    for form in ["0", "1"] {
+        let mut f = Fixture::default();
+        f.cube(false, 6);
+        // only the second span belongs to the face
+        let profile = f.add("126,2,1,1,0,1,0,0,0,1,2,2,1,1,1,0,0,2,0,0,0,0,1,0,1,2".into());
+        let other = f.add("110,1,0,0,1,1,0".into());
+        f.0[2].0 = format!("118,{profile},{other},0,1");
+        let mut text = f.text();
+        directory(&mut text, 6, 32, form);
+        let m = read_iges(text.as_bytes()).unwrap();
+        assert_eq!(m.bodies.len(), 1, "{form}: {:?}", m.report.losses);
+        assert_eq!(m.bodies[0].solid.volume(), 1.);
+    }
+}
+
+#[test]
+fn transformed_plane_and_parameter_curves() {
+    let mut f = Fixture::default();
+    f.cube(false, 6);
+    let matrix = f.add("124,-1,,,1,,1,,,,,1,-2".into());
+    f.0[2] = ("108,0,0,2,4,0".into(), matrix);
+    let uv = f.add("110,0,0,0,1,0,0".into());
+    let composite = f.add(format!("102,1,{uv}"));
+    f.0[8].0 = format!("142,0,5,{composite},15,3");
+    let m = read_iges(f.text().as_bytes()).unwrap();
+    assert_eq!(m.bodies[0].solid.volume(), 1.);
+    assert!(
+        m.report
+            .losses
+            .iter()
+            .all(|l| l.entity == 1 || l.entity == 3)
+    );
+}
+
+#[test]
+fn arc_length_matching_allows_different_bend_parameters() {
+    let mut f = Fixture::default();
+    f.cube(false, 6);
+    let polyline = f.add("126,2,1,1,0,1,0,0,0,.7,1,1,1,1,1,0,0,0,0,.4,0,0,1,0,0,1".into());
+    let other = f.add("110,1,0,0,1,1,0".into());
+    f.0[2].0 = format!("118,{polyline},{other},0,1");
+    let mut text = f.text();
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert_eq!(m.bodies[0].solid.volume(), 1.);
+    directory(&mut text, 6, 32, "1");
+    let m = read_iges(text.as_bytes()).unwrap();
+    assert!(m.bodies.is_empty());
+    assert!(
+        m.report
+            .losses
+            .iter()
+            .any(|l| l.entity == 5 && l.issue == IgesIssue::Surface)
+    );
+}
+
+#[test]
+fn work_exhaustion_identifies_the_instance() {
+    let mut f = Fixture::default();
+    let faces = f.cube(false, 6);
+    let mut curve = f.add("110,0,0,0,1,0,0".into());
+    for _ in 0..7 {
+        curve = f.add(format!("102,9,{}", list(&[curve; 9])));
+    }
+    f.0[8].0 = format!("142,0,5,{curve},15,3");
+    let def = f.add(format!("308,0,4Hpart,6,{}", list(&faces)));
+    let instance = f.add(format!("408,{def},0,0,0,1"));
+    let m = read_iges(f.text().as_bytes()).unwrap();
+    assert!(m.bodies.is_empty());
+    assert_eq!(m.report.losses.len(), 1);
+    assert_eq!(m.report.losses[0].issue, IgesIssue::WorkLimit);
+    assert_eq!(m.report.losses[0].root, instance);
+}
