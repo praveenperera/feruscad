@@ -1,6 +1,7 @@
 # Convert CAD files in your browser
 
-Open [the converter](https://feruscad.com/convert/) and choose one file, or drop it on the page.
+Open [the converter](https://feruscad.com/convert/) and choose one file, or drop it anywhere on the page.
+Dropping another file replaces the current job and its downloads.
 You can also try the sample drawing without a file.
 
 | Input | Output | What changes |
@@ -18,7 +19,7 @@ You can also try the sample drawing without a file.
 4. Read the plan. It lists where each property came from, what will change, and any available remedy. Select **Convert** to write and check the result.
 5. Drag to turn a mesh or move a drawing. Use the wheel or the zoom buttons to change the view. Download the file and **report.json** separately.
 
-The report uses `feruscad.exchange` version 1. A plan has no output. A written report includes the result of reading the output back. This check does not verify design requirements or printability. The mesh preview uses neutral shading. For DXF the preview is an SVG made from the output.
+The report uses `feruscad.exchange` version 1. A plan has no output. A written report includes the result of reading the output back. This check does not verify design requirements or printability. The mesh preview uses neutral shading. For DXF the preview is an SVG made from the output. The drawing preview darkens the lines for visibility. The downloaded SVG keeps the original stroke widths and colors.
 
 ## Privacy and limits
 
@@ -27,7 +28,9 @@ Conversion runs in a local worker. The converter sends no file contents, names, 
 It does not fetch external parts. The report can include file and part names. The command you copy includes the file name.
 
 The browser accepts up to 25 MiB and 500,000 triangles across the selected placements.
-A complex file can exhaust browser memory before either limit. **Cancel** stops the worker and clears the job.
+A complex file can exhaust browser memory before either limit. During a job, **Cancel** stops the worker and clears the job.
+If the worker stops unexpectedly, you can still copy the local command.
+The local CLI accepts files up to 64 MiB. For larger files, export a smaller selection from the source application first.
 There is no server fallback.
 
 ## Use the local command

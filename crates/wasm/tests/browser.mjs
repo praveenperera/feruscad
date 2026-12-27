@@ -1,0 +1,178 @@
+// run after building the site module and CLI, with playwright-core available
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+const cli = resolve(process.argv[2] || "target/debug/feruscad");
+const motor = readFileSync("crates/feruscad/tests/samples/motor.step", "utf8");
+const none = motor.replaceAll("CYLINDRICAL_SURFACE", "OFFSET_SURFACE").replaceAll(" = PLANE(", " = OFFSET_SURFACE(");
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
+  ".wasm": "application/wasm", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
+const requests = [], errors = [];
+const server = createServer((req, res) => {
+  requests.push(req.method + " " + req.url);
+  const file = req.url === "/convert/" ? "/convert/index.html" : req.url;
+  if (!/^\/(convert\/[\w.-]+|fonts\/[\w.-]+|style\.css|icon\.svg)$/.test(file) || !types[extname(file)]) {
+    res.writeHead(404).end();
+    return;
+  }
+  res.setHeader("Content-Type", types[extname(file)]);
+  res.end(readFileSync("site" + file));
+});
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ["--disable-gpu"] });
+const dir = mkdtempSync(join(tmpdir(), "feruscad-browser-"));
+
+try {
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  context.on("request", req => {
+    if (!req.url().startsWith(origin + "/") && !req.url().startsWith("blob:" + origin + "/")) errors.push(req.url());
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+  page.on("pageerror", error => errors.push(error.message));
+  const ready = () => page.waitForSelector("#convert:enabled");
+  const status = value => page.waitForFunction(s => document.querySelector("#status").textContent.includes(s), value);
+  const upload = (name, bytes) => page.setInputFiles("#file", { name, mimeType: "application/octet-stream", buffer: Buffer.from(bytes) });
+  async function drop(name, data, size) {
+    const prevented = await page.evaluate(({ name, data, size }) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([size ? new Uint8Array(size) : data], name));
+      return ["dragover", "drop"].map(type => {
+        const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer });
+        document.body.dispatchEvent(event);
+        return event.defaultPrevented;
+      });
+    }, { name, data, size });
+    assert.deepEqual(prevented, [true, true]);
+    await page.waitForFunction(n => document.querySelector("#name").textContent === n, name);
+  }
+  async function darkPixels() {
+    // measure a screenshot of the rendered image, excluding the frame
+    const png = await page.locator("#view").screenshot();
+    return page.evaluate(async encoded => {
+      const blob = new Blob([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))]);
+      const image = await createImageBitmap(blob);
+      const { width, height } = image;
+      const canvas = new OffscreenCanvas(width, height).getContext("2d");
+      canvas.drawImage(image, 0, 0);
+      const { data } = canvas.getImageData(4, 4, width - 8, height - 8);
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (Math.max(data[i], data[i + 1], data[i + 2]) < 100) count++;
+      }
+      return count;
+    }, png.toString("base64"));
+  }
+
+  await page.goto(origin + "/convert/");
+  await page.waitForSelector("#choose:enabled");
+  await upload("motor.step", motor);
+  await ready();
+  assert.ok(await page.isHidden("#cancel"));
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert.ok(await page.locator("#command").evaluate(el =>
+    getComputedStyle(el).whiteSpace === "pre" && el.scrollWidth > el.clientWidth &&
+    el.scrollHeight === el.clientHeight && document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  // replace a running conversion before its reply can reach the page
+  const running = await page.evaluate(source => {
+    document.querySelector("#convert").click();
+    const visible = !document.querySelector("#cancel").hidden;
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([source], "replacement.step"));
+    window.dispatchEvent(new DragEvent("drop", { cancelable: true, dataTransfer }));
+    return visible;
+  }, motor);
+  assert.ok(running);
+  await ready();
+  assert.equal(await page.innerText("#name"), "replacement.step");
+  assert.ok(await page.isHidden("#download"));
+  assert.ok(await page.isHidden("#cancel"));
+
+  for (const diameter of [60, 1000]) {
+    const name = "disc-" + diameter + ".dxf";
+    const dxf = ("0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES " +
+      `0 CIRCLE 8 disc 10 0 20 0 40 ${diameter / 2} 0 ENDSEC 0 EOF`).replaceAll(" ", "\n") + "\n";
+    writeFileSync(join(dir, name), dxf);
+    await drop(name, dxf);
+    await ready();
+    for (const look of ["cut", "picture"]) {
+      if (look === "picture") await page.selectOption("#look", look);
+      await ready();
+      await page.click("#convert");
+      await page.locator("#view img").evaluate(img => img.decode());
+      assert.ok(await page.isHidden("#cancel"));
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        const count = await darkPixels();
+        console.log(diameter, look, colorScheme, count, "dark pixels");
+        assert.ok(count > 300);
+      }
+      const download = page.waitForEvent("download");
+      await page.click("#download");
+      const bytes = readFileSync(await (await download).path());
+      const output = look + ".svg";
+      execFileSync(cli, ["convert", name, "--to", "svg", "--svg-look", look, "-o", output], { cwd: dir });
+      assert.deepEqual(bytes, readFileSync(join(dir, output)));
+    }
+  }
+  await upload("none.step", none);
+  await status("None of the items");
+  assert.doesNotMatch(await page.innerText("body"), /select (available|complete)/i);
+  assert.equal(await page.locator("#items input:disabled").count(), 2);
+  assert.ok(await page.isDisabled("#convert"));
+  await drop("limit.step", null, 64 * 1024 * 1024);
+  await status("Use the local command");
+  assert.equal(await page.innerText("#command"), "feruscad convert limit.step --to glb -o limit.glb");
+  await drop("over.step", null, 64 * 1024 * 1024 + 1);
+  await status("64 MiB local CLI limit");
+  assert.match(await page.innerText("#status"), /25 MiB/);
+  assert.ok(await page.isHidden("#terminal"));
+
+  // inject a WASM trap at the worker boundary only in this test
+  await context.route("**/convert/wasm-loader.js", async route => {
+    const source = readFileSync("site/convert/wasm-loader.js", "utf8");
+    const body = source.replace("dispatch_v1(json.length);", `
+      if ((request.op === "convert" && request.target.format === "stl") || request.name === "trap.step")
+        throw new WebAssembly.RuntimeError("unreachable");
+      dispatch_v1(json.length);`);
+    await route.fulfill({ contentType: "text/javascript", body });
+  });
+  await page.reload();
+  await page.waitForSelector("#choose:enabled");
+  await upload("motor.step", motor);
+  await ready();
+  await page.selectOption("#target", "stl");
+  await ready();
+  await page.uncheck("input[value='body-1']");
+  await ready();
+  await page.click("#convert");
+  await status("ran out of memory");
+  assert.ok(await page.isVisible("#status.alert"));
+  assert.ok(await page.isVisible("#terminal"));
+  assert.equal(await page.innerText("#command"), "feruscad convert motor.step --to stl -o motor.stl --select body-2");
+  assert.doesNotMatch(await page.innerText("body"), /unreachable/);
+  await upload("trap.step", motor);
+  await status("ran out of memory");
+  await page.waitForFunction(() => document.querySelector("#command").textContent.includes("trap.step"));
+  assert.equal(await page.innerText("#command"), "feruscad convert trap.step --to glb -o trap.glb");
+  await page.click("#sample");
+  await ready();
+  await page.click("#convert");
+  await page.waitForSelector("#download");
+  assert.deepEqual(errors, []);
+  assert.ok(requests.every(r => /^GET \/(convert\/(|[a-z-]+\.js|style\.css|feruscad_wasm\.wasm)|style\.css|icon\.svg|fonts\/[a-z-]+\.woff2)$/.test(r)));
+  console.log(browser.version(), requests.length, "local GETs, no external requests or errors");
+} finally {
+  await browser.close();
+  server.close();
+  rmSync(dir, { recursive: true, force: true });
+}

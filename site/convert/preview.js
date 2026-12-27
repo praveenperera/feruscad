@@ -115,6 +115,17 @@ function raster(face, { width, height, data }, depth) {
   }
 }
 
+// the writer uses physical widths for machining. Only the image copy uses screen pixels
+function drawingImage(bytes) {
+  const svg = new DOMParser().parseFromString(new TextDecoder().decode(bytes), "image/svg+xml");
+  for (const shape of svg.querySelectorAll("path, circle, line")) {
+    shape.setAttribute("vector-effect", "non-scaling-stroke");
+    shape.setAttribute("stroke-width", "2");
+    shape.setAttribute("stroke", "#1c1f26");
+  }
+  return new XMLSerializer().serializeToString(svg);
+}
+
 export function preview(view, format, bytes, localUrl) {
   const drawing = format === "svg" || format === "dxf";
   view.classList.toggle("drawing", drawing);
@@ -125,7 +136,7 @@ export function preview(view, format, bytes, localUrl) {
   if (drawing) {
     surface.alt = "Converted drawing";
     surface.draggable = false;
-    surface.src = localUrl(bytes, "image/svg+xml");
+    surface.src = localUrl(drawingImage(bytes), "image/svg+xml");
     render = (x, y, zoom) => { surface.style.transform = `translate(${x}px,${y}px) scale(${zoom * .9})`; };
   } else {
     render = orbit(surface, triangles(bytes, format));

@@ -10,17 +10,20 @@ let formats;
 let current;
 let phase;
 
+function busy() {
+  return ["opening", "planning", "converting"].includes(phase);
+}
+
 function state(next, message) {
   phase = next;
   text("status", message);
-  byId("status").classList.toggle("alert", next === "refused");
-  const busy = ["opening", "planning", "converting"].includes(next);
-  byId("options").disabled = busy;
-  byId("change").disabled = busy;
-  byId("cancel").hidden = !current;
+  byId("status").classList.toggle("alert", next === "refused" || next === "recovered");
+  const running = busy();
+  byId("options").disabled = byId("change").disabled = running;
+  byId("cancel").hidden = !running;
   byId("convert").disabled = next !== "planned";
   text("convert", next === "written" ? "Converted" : "Convert");
-  byId("choose").disabled = byId("sample").disabled = next !== "idle";
+  byId("choose").disabled = byId("sample").disabled = next !== "idle" && next !== "recovered";
 }
 
 function clearResults() {
@@ -41,30 +44,57 @@ function send(op, data = {}) {
   worker.postMessage({ protocol, op, ...data });
 }
 
-function restart(message) {
+function showCommand(command) {
+  byId("terminal").hidden = !command;
+  text("command", command || "");
+  text("copy", "Copy");
+}
+
+function sourcePair(file, detected) {
+  const extension = file.name.split(".").pop().toLowerCase();
+  const format = detected ?? (extension === "stp" ? "step" : extension);
+  return formats.find(pair => pair.source === format);
+}
+
+function restart(reason, replacement) {
+  const command = reason === "crash" && current?.command;
   worker?.terminate();
   clearResults();
   current = null;
-  byId("work").hidden = byId("terminal").hidden = true;
-  for (const id of ["name", "items", "transfers", "command", "download"]) byId(id).replaceChildren();
+  formats = null;
+  byId("work").hidden = true;
+  showCommand(command);
+  for (const id of ["name", "items", "transfers", "download"]) byId(id).replaceChildren();
   byId("download").download = "";
   byId("start").hidden = false;
   state("loading", "Loading the local converter…");
   const next = worker = new Worker("./worker.js", { type: "module" });
-  function failed(reason) {
+  function failed() {
     if (next !== worker) return;
-    if (phase === "loading") state("refused", reason);
-    else restart(reason);
+    if (phase === "loading") state("refused", "The converter could not load. Reload the page to try again.");
+    else restart("crash");
   }
-  next.onerror = () => failed("The converter stopped. Try the local command for large files.");
+  next.onerror = event => {
+    event.preventDefault();
+    failed();
+  };
+  next.onmessageerror = failed;
   next.onmessage = ({ data }) => {
     if (next !== worker) return;
-    if (data.protocol !== protocol) return failed("Reload to update the converter.");
-    if (data.error) return failed(data.error);
+    if (data.protocol !== protocol || data.error) return failed();
     switch (data.op) {
       case "init":
         formats = data.formats;
-        state("idle", message || "Inspect the parts and see what will change before you convert.");
+        if (replacement) {
+          open(replacement);
+          replacement = null;
+        } else if (reason === "crash") {
+          const advice = command ? "Try the local command below for large files." : "Try a smaller file.";
+          state("recovered", "The browser converter stopped unexpectedly or ran out of memory. " + advice);
+        } else {
+          state("idle", reason === "cancel" ? "Cancelled. Choose another file."
+            : "Inspect the parts and see what will change before you convert.");
+        }
         break;
       case "open":
         opened(data);
@@ -83,12 +113,17 @@ function open(file, unit = null) {
   if (current?.handle) send("close", { handle: current.handle });
   clearResults();
   current = { file, unit };
+  // inspection itself can fail before a target is available from the inventory
+  const format = sourcePair(file)?.targets[0];
+  if (format) current.command = destination(file.name, { target: { format } }, unit).command;
   byId("file").value = "";
   byId("unit").value = unit || "";
   byId("look").value = "cut";
   byId("repair").checked = false;
-  byId("start").hidden = byId("inventory").hidden = byId("terminal").hidden = true;
+  showCommand(null);
+  byId("start").hidden = byId("inventory").hidden = true;
   byId("work").hidden = false;
+  byId("options").hidden = byId("convert").hidden = true;
   text("name", file.name);
   text("scale", "");
   state("opening", "Reading the file on this device…");
@@ -97,16 +132,20 @@ function open(file, unit = null) {
 
 function opened(data) {
   const { inventory, handle } = data;
-  const extension = current.file.name.split(".").pop().toLowerCase();
-  const format = inventory?.format ?? (extension === "stp" ? "step" : extension);
-  const pair = formats.find(pair => pair.source === format);
+  if (data.tooLarge === "both") {
+    current.command = null;
+    return state("refused", "This file exceeds both the 25 MiB browser limit and the 64 MiB local CLI limit. Export a smaller file first.");
+  }
+  const pair = sourcePair(current.file, inventory?.format);
+  byId("options").hidden = byId("convert").hidden = !pair;
+  const format = pair?.source;
   byId("target").replaceChildren(...(pair?.targets ?? []).map(t =>
     new Option(t === "stl" ? "Binary STL" : t.toUpperCase(), t)));
   byId("units").hidden = !pair || format === "step";
   byId("looks").hidden = byId("target").value !== "svg";
   if (!inventory) {
-    current.refusal = data.tooLarge
-      ? "This file exceeds 25 MiB. Use the local command below."
+    current.refusal = data.tooLarge === "browser"
+      ? "This file exceeds 25 MiB. " + (pair ? "Use the local command below." : "Choose a smaller file.")
       : data.message;
     if (data.report) showReport(data);
     update();
@@ -130,6 +169,7 @@ function opened(data) {
   if (solid) row("Placements", occurrences);
   byId("items").replaceChildren();
   current.groups = items.map(checklist);
+  byId("whole").disabled = !definitions.known;
   byId("available").hidden = !items.some(item => item.missing) || !definitions.known;
   whole();
 }
@@ -191,9 +231,8 @@ function update() {
   current.job = { handle, selection, target, allow_repairs: byId("repair").checked };
   const { output, command } = destination(file.name, current.job, unit);
   current.output = output;
-  byId("terminal").hidden = !command || !format;
-  text("command", command);
-  text("copy", "Copy");
+  current.command = format && command;
+  showCommand(current.command);
   if (!handle) return state("refused", current.refusal);
   clearResults();
   state("planning", "Checking the selection…");
@@ -208,7 +247,7 @@ function showReport({ report, message, artifact, preview: svg, preview_error }) 
   const refused = status === "refused";
   const written = status === "written";
   text("title", written ? "Conversion report" : "Conversion plan");
-  text("summary", refused ? message :
+  if (!refused) text("summary",
     `${selection.kind === "whole" ? "Whole file" : "Selection"} · ${selection.definitions} selected · ${transfers.length} transfers`);
   const list = byId("transfers");
   list.replaceChildren();
@@ -224,11 +263,14 @@ function showReport({ report, message, artifact, preview: svg, preview_error }) 
   }
   if (refused) {
     const reasons = {
-      incomplete_assembly: "Some parts are missing. Select complete items to export a subset.",
+      incomplete_assembly: report.definitions?.available === 0
+        ? "None of the items in this file can be converted."
+        : "Some parts are missing. Select complete items to export a subset.",
       limit_exceeded: "The browser limit is 25 MiB or 500,000 triangles. Select fewer parts or use the local command.",
       unit_required: "Select the unit of one drawing coordinate.",
       repair_required: "Review the repairs below. Accept them to continue.",
     };
+    text("summary", "No output was written.");
     return state("refused", reasons[report.code] || message);
   }
   if (!written) return state("planned", "Review the plan, then convert the file.");
@@ -256,7 +298,7 @@ byId("convert").onclick = () => {
   state("converting", "Converting and checking the output…");
   send("convert", current.job);
 };
-byId("cancel").onclick = () => restart("Cancelled. Choose another file.");
+byId("cancel").onclick = () => restart("cancel");
 byId("whole").onclick = whole;
 byId("available").onclick = () => { checkAvailable(); subset(); };
 byId("unit").onchange = e => open(current.file, e.target.value || null);
@@ -273,12 +315,18 @@ byId("copy").onclick = async () => {
 byId("change").onclick = byId("choose").onclick = () => byId("file").click();
 byId("file").onchange = e => open(e.target.files[0]);
 const drop = byId("drop");
-drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
-drop.ondragleave = () => drop.classList.remove("over");
-drop.ondrop = e => {
+window.ondragover = e => {
+  e.preventDefault();
+  drop.classList.toggle("over", e.composedPath().includes(drop));
+};
+window.ondragleave = () => drop.classList.remove("over");
+window.ondrop = e => {
   e.preventDefault();
   drop.classList.remove("over");
-  if (phase === "idle") open(e.dataTransfer.files[0]);
+  const file = e.dataTransfer.files[0];
+  if (!file) return;
+  if (busy() || !formats) restart("replace", file);
+  else open(file);
 };
 byId("sample").onclick = () => {
   const ring = "0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES " +

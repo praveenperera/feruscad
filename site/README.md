@@ -22,6 +22,8 @@ The script prints raw and gzip sizes. Serve the resulting folder over HTTP and o
 Keep the worker, module, fonts and scripts on the same origin. No JavaScript build or WASM tools are needed.
 To check [conversion](../docs/convert.md) against the CLI, build it with `cargo build -p feruscad-cli`,
 then run `node crates/wasm/tests/parity.mjs` with Node 22.7 or newer.
+For the browser checks, run `node crates/wasm/tests/browser.mjs` with `playwright-core` and Chromium installed.
+Set `CHROMIUM` to the browser executable if it is outside the Playwright cache.
 
 ## Look at it
 
