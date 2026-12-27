@@ -36,7 +36,7 @@ const EDGE: usize = 8;
 /// within [`REACH`](crate::REACH): each edge has exactly two triangles. A solid may have several
 /// separate surfaces, but no operation joins solids without checking them. Each triangle remembers
 /// which face of the model it came from
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Solid {
     points: Table<PointId, V3>,
     /// The point at the start of each side

@@ -21,6 +21,8 @@ thiserror = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+feruscad = { workspace = true }
+feruscad-lang = { workspace = true }
 tempfile = "3"
 
 [lints]

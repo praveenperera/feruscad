@@ -9,12 +9,12 @@ use feruscad_files::parametric::{
     PlannedMateRule, PlannedOutput, PlannedPart, PlannedPoint, PlannedRequirement, PlannedRule,
     PlannedSketch, Support, Work,
 };
-use feruscad_kernel::{Affine, FaceName, Placement, Solid, v2, v3};
+use feruscad_kernel::{Affine, FaceName, FacePart, Placement, Solid, v2, v3};
 use serde::{Deserialize, Serialize};
 
 use super::formula::FormulaText;
 use super::solid::SolidText;
-use super::words::{LimitWord, PlaneWord, PurposeWord, SchemaWord, StepOriginWord};
+use super::words::{LimitWord, MeasurementWord, PlaneWord, PurposeWord, SchemaWord, StepOriginWord};
 use super::{ModelReadError, NotPortable};
 use crate::json::{Name, Number};
 
@@ -110,6 +110,7 @@ enum SupportText {
 #[serde(rename_all = "snake_case")]
 enum DepthText {
     Blind(FormulaText),
+    AlongNormal(FormulaText),
     Through,
 }
 
@@ -132,6 +133,8 @@ enum FacePartText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SketchText {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset: Option<FormulaText>,
     points: Vec<PointText>,
     rules: Vec<RuleText>,
     outline: LoopText,
@@ -153,6 +156,7 @@ enum RuleText {
         x: FormulaText,
         y: FormulaText,
     },
+    Coordinates {point: Name, x: FormulaText, y: FormulaText},
     Horizontal {
         a: Name,
         b: Name,
@@ -190,6 +194,7 @@ enum RuleText {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum LoopText {
     Polygon(Vec<Name>),
+    UnorientedPolygon(Vec<Name>),
     Circle { center: Name, radius: FormulaText },
 }
 
@@ -241,6 +246,7 @@ pub(super) struct RequirementText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum CheckText {
+    Measured { part: Name, measurement: MeasurementWord, limit: LimitWord, size: FormulaText },
     Formula {
         left: FormulaText,
         limit: LimitWord,
@@ -461,6 +467,7 @@ impl StepText {
                 sketch: SketchText::of(sketch)?,
                 depth: match depth {
                     Depth::Blind(own) => DepthText::Blind(FormulaText::of(own)?),
+                    Depth::AlongNormal(own) => DepthText::AlongNormal(FormulaText::of(own)?),
                     Depth::Through => DepthText::Through,
                 },
             },
@@ -496,6 +503,7 @@ impl StepText {
                 sketch: sketch.sketch()?,
                 depth: match depth {
                     DepthText::Blind(own) => Depth::Blind(own.formula()?),
+                    DepthText::AlongNormal(own) => Depth::AlongNormal(own.formula()?),
                     DepthText::Through => Depth::Through,
                 },
             },
@@ -533,26 +541,15 @@ impl SupportText {
 }
 
 impl FaceText {
-    /// A name has no way to ask for its part, but its text is the feature and then the part
     fn of(own: &FaceName) -> Written<Self> {
-        let shown = own.to_string();
-        let feature = own.feature_name();
-        let part = shown.strip_prefix(feature).and_then(|part| match part {
-            "" => Some(FacePartText::All),
-            " start" => Some(FacePartText::Start),
-            " end" => Some(FacePartText::End),
-            _ => {
-                let (n, of) = part.strip_prefix(" side ")?.split_once(" of ")?;
-                Some(FacePartText::Side {
-                    n: n.parse().ok()?,
-                    of: of.parse().ok()?,
-                })
-            }
-        });
-        let unknown = || NotPortable::Face { face: own.clone() };
         Ok(Self {
-            feature: feature.into(),
-            part: part.ok_or_else(unknown)?,
+            feature: own.feature_name().into(),
+            part: match own.selection() {
+                FacePart::All => FacePartText::All,
+                FacePart::Start => FacePartText::Start,
+                FacePart::End => FacePartText::End,
+                FacePart::Side {n, of} => FacePartText::Side {n, of},
+            }
         })
     }
 
@@ -574,6 +571,7 @@ impl SketchText {
             near: [Number(own.near.x), Number(own.near.y)],
         };
         Ok(Self {
+            offset: own.offset().map(FormulaText::of).transpose()?,
             points: own.points().iter().map(point).collect(),
             rules: each(own.rules(), RuleText::of)?,
             outline: LoopText::of(own.outline())?,
@@ -586,12 +584,16 @@ impl SketchText {
             name: own.name.0,
             near: v2(own.near[0].0, own.near[1].0),
         };
-        Ok(PlannedSketch::new(
+        let sketch = PlannedSketch::new(
             self.points.into_iter().map(point).collect(),
             each(self.rules, RuleText::rule)?,
             self.outline.outline()?,
             each(self.holes, LoopText::outline)?,
-        )?)
+        )?;
+        Ok(match self.offset {
+            Some(offset) => sketch.with_offset(offset.formula()?),
+            None => sketch,
+        })
     }
 }
 
@@ -599,6 +601,11 @@ impl RuleText {
     fn of(own: &PlannedRule) -> Written<Self> {
         Ok(match own {
             PlannedRule::At { point, x, y } => Self::At {
+                point: point.into(),
+                x: FormulaText::of(x)?,
+                y: FormulaText::of(y)?,
+            },
+            PlannedRule::Coordinates { point, x, y } => Self::Coordinates {
                 point: point.into(),
                 x: FormulaText::of(x)?,
                 y: FormulaText::of(y)?,
@@ -644,6 +651,11 @@ impl RuleText {
                 x: x.formula()?,
                 y: y.formula()?,
             },
+            Self::Coordinates { point, x, y } => PlannedRule::Coordinates {
+                point: point.0,
+                x: x.formula()?,
+                y: y.formula()?,
+            },
             Self::Horizontal { a, b } => PlannedRule::Horizontal { a: a.0, b: b.0 },
             Self::Vertical { a, b } => PlannedRule::Vertical { a: a.0, b: b.0 },
             Self::Distance { a, b, length } => PlannedRule::Distance {
@@ -676,6 +688,7 @@ impl RuleText {
 impl LoopText {
     fn of(own: &PlannedLoop) -> Written<Self> {
         Ok(match own {
+            PlannedLoop::UnorientedPolygon(points) => Self::UnorientedPolygon(points.iter().map(Name::from).collect()),
             PlannedLoop::Polygon(points) => Self::Polygon(points.iter().map(Name::from).collect()),
             PlannedLoop::Circle { center, radius } => Self::Circle {
                 center: center.into(),
@@ -686,6 +699,7 @@ impl LoopText {
 
     fn outline(self) -> Read<PlannedLoop> {
         Ok(match self {
+            Self::UnorientedPolygon(points) => PlannedLoop::UnorientedPolygon(points.into_iter().map(|own| own.0).collect()),
             Self::Polygon(points) => {
                 PlannedLoop::Polygon(points.into_iter().map(|own| own.0).collect())
             }
@@ -776,6 +790,7 @@ impl RequirementText {
                 limit: (*limit).into(),
                 right: FormulaText::of(right)?,
             },
+            Check::Measured {part, measurement, limit, size} => CheckText::Measured { part: part.into(), measurement: (*measurement).into(), limit: (*limit).into(), size: FormulaText::of(size)? },
             Check::Diameter {
                 part,
                 face,
@@ -815,6 +830,7 @@ impl RequirementText {
                 limit: limit.into(),
                 right: right.formula()?,
             },
+            CheckText::Measured {part, measurement, limit, size} => Check::Measured {part: part.0, measurement: measurement.into(), limit: limit.into(), size: size.formula()?},
             CheckText::Diameter {
                 part,
                 face,

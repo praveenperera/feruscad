@@ -703,8 +703,10 @@ dependencies = [
 name = "feruscad-project"
 version = "0.2.0"
 dependencies = [
+ "feruscad",
  "feruscad-files",
  "feruscad-kernel",
+ "feruscad-lang",
  "feruscad-units",
  "serde",
  "serde_json",

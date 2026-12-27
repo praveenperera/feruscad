@@ -59,7 +59,7 @@ impl From<StepOrigin> for Origin {
 }
 
 /// The first step of a part
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FirstWork {
     /// A sketch on a plane through the origin, pushed along the normal of it
     Pad {
@@ -115,7 +115,7 @@ pub enum Work {
 }
 
 /// The first step of a part with its name
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FirstFeature {
     /// The name that later steps use
     pub name: Key,
@@ -135,7 +135,7 @@ pub struct PlannedFeature {
 }
 
 /// The steps of a part in their order
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlannedPart {
     /// The name of the part
     pub name: Key,

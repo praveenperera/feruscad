@@ -90,7 +90,7 @@ packed entries as well, so an archive can be unpacked, changed and packed again 
 
 A role has to fit its folder. The other roles are `ledger`, `verifications`, `import`, `mesh` and `{"metadata": "printer"}`.
 
-### The model
+## The model
 
 `model.json` has all of a `ParametricModel` but its verdicts: `parameters`, `parts` with their steps, `occurrences`, `mates`,
 `requirements` and `outputs`. A formula is a list in postfix order, so `width / 2` is
@@ -100,7 +100,8 @@ A role has to fit its folder. The other roles are `ledger`, `verifications`, `im
 ```
 
 A value has its amount in the stored unit, which is mm, degrees, tonnes, seconds and kelvin, with the exponents of its unit such as
-`"length": 1`. The signs are `plus`, `minus`, `times`, `over` and `negative`.
+`"length": 1`. The signs are `plus`, `minus`, `times`, `over`, `maximum`, `negative`, `absolute` and `squared`.
+Sketches keep their plane offset, point definitions, constraints and loop orientation. Pockets keep the direction of a finite cut or an explicit through cut. Requirements can also measure the final size or volume.
 
 A model is written, read back and compared with the first one before a project takes it. One that would come back in any other way is
 refused with `NotPortable`, and never saved with something missing.
@@ -108,7 +109,7 @@ refused with `NotPortable`, and never saved with something missing.
 The number in an id such as `param-2` belongs to one model in memory. A model that is opened counts anew, so the archive names everything by
 its name.
 
-### Imported solids
+## Imported solids
 
 A part that starts from a finished solid needs something from which the very same solid comes back:
 
@@ -153,6 +154,8 @@ differs, the verdict is `Invalidated`, with every reason:
 | a finished file, or one that is gone | those about this file are invalidated |
 | `verifications.json` | all are revoked, as nobody can tell which one was changed. They stay so after the project is saved again |
 | the model, after the answer and before it got into a project | that answer is revoked, with the change that did it |
+
+### After an edit
 
 An invalidated verdict stays in the project, so a person sees what was known and has to be checked again. `Project::rechecked` looks anew at
 all that a rebuild can measure. When the exact bytes come back that were checked, a verdict that was not revoked counts again.

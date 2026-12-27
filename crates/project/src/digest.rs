@@ -129,22 +129,3 @@ impl Fields {
         Digest(self.0.finalize().into())
     }
 }
-
-/// The digest of what a value looks like for a programmer, without the text in memory
-///
-/// It has every field, also the private ones, and every bit of a number. It only compares two values
-/// of one run of the program and never gets into a file, as the look can change
-pub(crate) fn look_of(value: &impl fmt::Debug) -> Digest {
-    struct Sink(Sha256);
-
-    impl fmt::Write for Sink {
-        fn write_str(&mut self, text: &str) -> fmt::Result {
-            self.0.update(text);
-            Ok(())
-        }
-    }
-
-    let mut sink = Sink(Sha256::new());
-    fmt::write(&mut sink, format_args!("{value:?}")).expect("a digest takes every text");
-    Digest(sink.0.finalize().into())
-}

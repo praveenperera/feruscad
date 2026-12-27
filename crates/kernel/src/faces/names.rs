@@ -12,14 +12,18 @@ use crate::vector::V3;
 
 /// Which faces of a feature a name stands for
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum FacePart {
+pub enum FacePart {
     /// Every face, or in a row a face that has no part
     All,
+    /// The start of a sweep
     Start,
+    /// The end of a sweep
     End,
     /// Wall `n` of an outline with `of` sides
     Side {
+        /// Zero-based index
         n: usize,
+        /// Number of walls
         of: usize,
     },
 }

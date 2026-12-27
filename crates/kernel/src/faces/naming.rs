@@ -35,6 +35,9 @@ impl FaceName {
         }
     }
 
+    /// The part of the feature selected by this name
+    pub fn selection(&self) -> FacePart { self.part }
+
     fn part(&self, part: FacePart) -> Self {
         Self {
             feature: self.feature.clone(),

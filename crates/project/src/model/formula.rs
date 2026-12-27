@@ -1,8 +1,7 @@
 //! Formulas as a flat list, which gives the very same formula back
 
-use std::fmt;
 
-use feruscad_files::parametric::Formula;
+use feruscad_files::parametric::{Formula, FormulaExpr, FormulaOp};
 use feruscad_units::{Dimension, Quantity};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -24,9 +23,6 @@ pub enum FormulaTextError {
     /// An exponent that no dimension has
     #[error("a formula has a unit with an exponent out of range")]
     Powers,
-    /// `feruscad-files` shows its formulas in another way than this version reads
-    #[error("this version cannot take a formula apart: {0}")]
-    Unknown(String),
 }
 
 /// One step of a formula in postfix order: `width / 2` is `width`, `2`, `over`
@@ -39,6 +35,9 @@ enum Token {
     Parameter(Name),
     /// Turns the sign of what comes before it
     Negative,
+    Absolute,
+    Squared,
+    Maximum,
     Plus,
     Minus,
     Times,
@@ -90,17 +89,36 @@ pub(super) struct FormulaText(Vec<Token>);
 
 impl FormulaText {
     pub(super) fn of(formula: &Formula) -> Result<Self, FormulaTextError> {
-        let shown = format!("{formula:?}");
-        let mut look = Look(&shown);
-        let mut tokens = Vec::new();
-        look.take("Formula(")?;
-        look.term(&mut tokens, 0)?;
-        look.take(")")?;
-        if look.0.is_empty() {
-            Ok(Self(tokens))
-        } else {
-            Err(look.unknown())
+        fn push(expr: &FormulaExpr, depth: usize, out: &mut Vec<Token>) -> Result<(), FormulaTextError> {
+            if depth >= MOST_DEEP { return Err(FormulaTextError::TooDeep); }
+            let mut child = |e| push(e, depth + 1, out);
+            let token = match expr {
+                FormulaExpr::Value(q) => {
+                    let [length, mass, time, temperature, angle] = q.dimension.exponents();
+                    Token::Value(Amount { amount: Number(q.value), length, mass, time, temperature, angle })
+                }
+                FormulaExpr::Parameter(key) => Token::Parameter(key.into()),
+                FormulaExpr::Negative(a) => {child(a)?; Token::Negative}
+                FormulaExpr::Absolute(a) => {child(a)?; Token::Absolute}
+                FormulaExpr::Squared(a) => {child(a)?; Token::Squared}
+                FormulaExpr::Both(a, op, b) => {
+                    child(a)?;
+                    child(b)?;
+                    match op {
+                        FormulaOp::Plus => Token::Plus,
+                        FormulaOp::Minus => Token::Minus,
+                        FormulaOp::Times => Token::Times,
+                        FormulaOp::Over => Token::Over,
+                        FormulaOp::Maximum => Token::Maximum,
+                    }
+                }
+            };
+            out.push(token);
+            Ok(())
         }
+        let mut tokens = Vec::new();
+        push(formula.view(), 0, &mut tokens)?;
+        Ok(Self(tokens))
     }
 
     pub(super) fn formula(&self) -> Result<Formula, FormulaTextError> {
@@ -110,17 +128,18 @@ impl FormulaText {
             let made = match token {
                 Token::Value(own) => (Formula::fixed(own.quantity()?), 1),
                 Token::Parameter(own) => (Formula::of(&own.0), 1),
-                Token::Negative => {
+                Token::Negative | Token::Absolute | Token::Squared => {
                     let (own, deep) = known.pop().ok_or(FormulaTextError::Loose)?;
-                    (-own, deep + 1)
+                    (match token { Token::Absolute => own.abs(), Token::Squared => own.squared(), _ => -own }, deep + 1)
                 }
-                Token::Plus | Token::Minus | Token::Times | Token::Over => {
+                Token::Plus | Token::Minus | Token::Times | Token::Over | Token::Maximum => {
                     let (b, below) = known.pop().ok_or(FormulaTextError::Loose)?;
                     let (a, above) = known.pop().ok_or(FormulaTextError::Loose)?;
                     let made = match token {
                         Token::Plus => a + b,
                         Token::Minus => a - b,
                         Token::Times => a * b,
+                        Token::Maximum => a.maximum(b),
                         _ => a / b,
                     };
                     (made, above.max(below) + 1)
@@ -135,86 +154,6 @@ impl FormulaText {
             (Some((own, _)), None) => Ok(own),
             _ => Err(FormulaTextError::Loose),
         }
-    }
-}
-
-/// What is left of the look of a formula for a programmer
-///
-/// A [`Formula`] shows its steps nowhere else, and its text for people writes `-5mm` for a number
-/// below zero and for the turned sign of `5mm`. A wrong guess here cannot get into a file, as every
-/// model is read back and compared before anybody can save it
-struct Look<'a>(&'a str);
-
-impl<'a> Look<'a> {
-    fn unknown(&self) -> FormulaTextError {
-        FormulaTextError::Unknown(self.0.chars().take(40).collect())
-    }
-
-    fn skips(&mut self, text: &str) -> bool {
-        let rest = self.0.strip_prefix(text);
-        self.0 = rest.unwrap_or(self.0);
-        rest.is_some()
-    }
-
-    fn take(&mut self, text: &str) -> Result<(), FormulaTextError> {
-        if self.skips(text) {
-            Ok(())
-        } else {
-            Err(self.unknown())
-        }
-    }
-
-    fn until(&mut self, end: &str) -> Result<&'a str, FormulaTextError> {
-        let (own, rest) = self.0.split_once(end).ok_or_else(|| self.unknown())?;
-        self.0 = rest;
-        Ok(own)
-    }
-
-    fn number<T: std::str::FromStr<Err: fmt::Display>>(
-        &mut self,
-        end: &str,
-    ) -> Result<T, FormulaTextError> {
-        let text = self.until(end)?;
-        text.parse()
-            .map_err(|e| FormulaTextError::Unknown(format!("{text}: {e}")))
-    }
-
-    fn term(&mut self, tokens: &mut Vec<Token>, deep: usize) -> Result<(), FormulaTextError> {
-        if deep >= MOST_DEEP {
-            return Err(FormulaTextError::TooDeep);
-        }
-        if self.skips("Value(Quantity { value: ") {
-            let amount = Number(self.number(", dimension: Dimension { length: ")?);
-            tokens.push(Token::Value(Amount {
-                amount,
-                length: self.number(", mass: ")?,
-                mass: self.number(", time: ")?,
-                time: self.number(", temperature: ")?,
-                temperature: self.number(", angle: ")?,
-                angle: self.number(" } })")?,
-            }));
-        } else if self.skips("Parameter(Key(\"") {
-            tokens.push(Token::Parameter(Name(self.number("\"))")?)));
-        } else if self.skips("Negative(") {
-            self.term(tokens, deep + 1)?;
-            self.take(")")?;
-            tokens.push(Token::Negative);
-        } else {
-            self.take("Both(")?;
-            self.term(tokens, deep + 1)?;
-            self.take(", ")?;
-            let sign = match self.until(", ")? {
-                "Plus" => Token::Plus,
-                "Minus" => Token::Minus,
-                "Times" => Token::Times,
-                "Over" => Token::Over,
-                other => return Err(FormulaTextError::Unknown(other.into())),
-            };
-            self.term(tokens, deep + 1)?;
-            self.take(")")?;
-            tokens.push(sign);
-        }
-        Ok(())
     }
 }
 
@@ -235,6 +174,7 @@ mod tests {
         let all = [
             Formula::mm(0.1 + 0.2),
             Formula::mm(-5.0),
+            (-width()).abs().maximum(Formula::mm(2.)).squared(),
             -Formula::mm(5.0),
             -Formula::mm(-0.0),
             Formula::number(1e-300) * 1e300,

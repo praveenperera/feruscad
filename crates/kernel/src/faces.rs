@@ -27,6 +27,7 @@ use names::{FaceLink, NamePlace, NameRow, face_areas, numbers_in_use, rows_in_us
 use numbering::Numbering;
 
 pub use geometry::{FaceGeometry, SmoothPatch, SurfaceAccuracy};
+pub use names::FacePart;
 pub use naming::{FaceName, FaceNameError, FaceNameErrorKind};
 
 id! {

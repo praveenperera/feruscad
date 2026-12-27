@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::artifact::{Artifact, ArtifactDraft, MadeFrom};
-use crate::digest::{Blob, Digest, Fields, look_of};
+use crate::digest::{Blob, Digest, Fields};
 use crate::file_name::FileName;
 use crate::ledger::Items;
 use crate::model::{ImportedFile, NotPortable, PortableModel};
@@ -322,7 +322,7 @@ impl Project {
         let solid_of = |model: &ParametricModel, part: &Key| {
             let own = model.parts().iter().find(|own| own.name == *part)?;
             match &own.first.work {
-                FirstWork::Imported(solid) => Some(look_of(solid)),
+                FirstWork::Imported(solid) => Some(solid.clone()),
                 FirstWork::Pad { .. } => None,
             }
         };

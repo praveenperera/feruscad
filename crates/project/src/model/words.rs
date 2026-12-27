@@ -4,7 +4,7 @@
 //! into a file under a name that nobody decided about
 
 use feruscad_files::StepSchema;
-use feruscad_files::parametric::{IntentKind, Limit, Origin, Outcome, Purpose, StepOrigin};
+use feruscad_files::parametric::{IntentKind, Limit, Measurement, Origin, Outcome, Purpose, StepOrigin};
 use feruscad_kernel::PlaneName;
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +47,9 @@ words! {
     /// What a requirement is about
     PurposeWord for Purpose { Functional, Manufacturing }
     /// Which side of a limit is allowed
-    LimitWord for Limit { AtLeast, AtMost }
+    LimitWord for Limit { AtLeast, AtMost, Greater, Less, Equal, NotEqual, GreaterOrEqual, LessOrEqual }
+    /// The measured property of a finished part
+    MeasurementWord for Measurement { SizeX, SizeY, SizeZ, Volume }
     /// A plane through the origin
     PlaneWord for PlaneName { Xy, Yz, Zx, Xz, Yx, Zy }
     /// The words of a STEP file

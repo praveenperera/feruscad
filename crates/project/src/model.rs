@@ -6,20 +6,19 @@ mod text;
 pub(crate) mod words;
 
 use std::collections::BTreeMap;
-use std::fmt::Debug;
 use std::sync::Arc;
 
 use feruscad_files::parametric::{
     FirstWork, FormulaError, IntentKind, ItemId, Key, ModelError, ModelParts, Origin, Outcome,
     ParametricModel, PlannedPart, SketchPlanError, Transfer,
 };
-use feruscad_kernel::{FaceName, PlacementError, Solid};
+use feruscad_kernel::{PlacementError, Solid};
 use thiserror::Error;
 
 pub use formula::FormulaTextError;
 pub use solid::{Facets, ImportedFile};
 
-use crate::digest::{Blob, Digest, look_of};
+use crate::digest::{Blob, Digest};
 use crate::file_name::FileName;
 use crate::json;
 use crate::ledger::{Items, Loss};
@@ -32,12 +31,6 @@ pub enum NotPortable {
     /// A formula that no file keeps
     #[error(transparent)]
     Formula(#[from] FormulaTextError),
-    /// The name of a face that no file keeps
-    #[error("the face {face} has a name that no file keeps")]
-    Face {
-        /// The name
-        face: FaceName,
-    },
     /// A number that is not finite, or another value without JSON
     #[error("the model has no text: {0}")]
     Text(String),
@@ -138,21 +131,6 @@ fn imported(parts: &[PlannedPart]) -> impl Iterator<Item = (&Key, &Arc<Solid>)> 
     })
 }
 
-/// All of a model that its text has to keep
-fn look(model: &ParametricModel) -> Digest {
-    let requirements: Vec<_> = model.requirements().map(|own| own.0).collect();
-    let all: [&dyn Debug; 7] = [
-        model.name(),
-        model.parameters(),
-        &model.parts(),
-        &model.occurrences(),
-        &model.mates(),
-        &requirements,
-        &model.outputs(),
-    ];
-    look_of(&all)
-}
-
 impl PortableModel {
     /// Writes the model down, reads it back and compares both
     pub(crate) fn new(
@@ -205,7 +183,7 @@ impl PortableModel {
         for (part, solid) in imported(self.model.parts()) {
             if known
                 .get(part)
-                .is_none_or(|own| look_of(own) != look_of(solid))
+                .is_none_or(|own| *own != solid)
             {
                 return Err(self.imports.get(part).map_or_else(
                     || NotPortable::Solid { part: part.clone() },
@@ -217,7 +195,14 @@ impl PortableModel {
                 ));
             }
         }
-        if look(&back) == look(&self.model) {
+        let original = &self.model;
+        if original.name() == back.name()
+            && original.parameters().formulas() == back.parameters().formulas()
+            && original.parts() == back.parts()
+            && original.occurrences() == back.occurrences()
+            && original.mates() == back.mates()
+            && original.requirements().map(|r| r.0).eq(back.requirements().map(|r| r.0))
+            && original.outputs() == back.outputs() {
             Ok(())
         } else {
             Err(NotPortable::Differs)
@@ -419,7 +404,7 @@ pub fn with_portable_solids(
             part: own.name.clone(),
         };
         let plain = Arc::new(solid::plain(solid).map_err(|_| part())?);
-        if look_of(&plain) != look_of(solid) {
+        if plain != *solid {
             *solid = plain;
             lost.push((own.name.clone(), own.first.name.clone()));
         }
