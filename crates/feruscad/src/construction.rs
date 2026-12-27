@@ -3,8 +3,11 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+pub use feruscad_files::parametric::Origin;
 use feruscad_files::{History, Step};
-use feruscad_kernel::{FaceNumber, Id, SPECK, Surface, V3, check_budget};
+use feruscad_kernel::{
+    FaceNumber, Id, ORIGIN, Surface, Triangle, V3, check_budget, closest_on_triangle,
+};
 use feruscad_units::{Angle, Length, Volume};
 
 use crate::digest::{Digest, Digested, Digester};
@@ -16,6 +19,8 @@ use crate::{
 
 // the kernel treats planes within this distance in mm as coincident
 const PLANE_GAP: f64 = 1e-6;
+// two independently faceted walls can each be 0.01 mm off the true wall
+const FACET_GAP: f64 = 0.02;
 
 /// A drill's identity within its construction chain, kept across resize and rebuild
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,19 +31,6 @@ pub struct FeatureId(Digest);
 /// This identifies a definition, never permission to export it
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DefinitionId(Digest);
-
-/// Where an instruction came from
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin {
-    /// Specified by the model
-    Authored,
-    /// Read from a source document
-    Imported,
-    /// Deduced from geometry
-    Inferred,
-    /// Produced by another operation
-    Generated,
-}
 
 /// How the drill ends when the material changes
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,20 +79,20 @@ pub enum ReferenceChange {
     Unresolved,
 }
 
-/// A direct edit with the original selection and its arguments
+/// A direct edit with its selection and arguments. Stored edits identify selections by digest
 #[derive(Clone, Debug)]
-pub enum DirectEdit {
+pub enum DirectEdit<F = Faces, T = Feature> {
     /// Faces and their outward displacement
-    Push(Faces, Length),
+    Push(F, Length),
     /// Feature and translation
-    Move(Feature, Point3),
+    Move(T, Point3),
     /// Feature and new radius
-    Resize(Feature, Length),
+    Resize(T, Length),
     /// Feature and new finish
-    ChangeEdge(Feature, EdgeFinish),
+    ChangeEdge(T, EdgeFinish),
 }
 
-impl DirectEdit {
+impl<F, T> DirectEdit<F, T> {
     /// The name used in diagnostics and fixed CAD steps
     pub fn operation(&self) -> &'static str {
         match self {
@@ -115,12 +107,62 @@ impl DirectEdit {
 /// A successful direct edit that needs its evaluated surface for further work
 #[derive(Clone, Debug)]
 pub struct OpaqueEdit {
-    /// The solid before this edit, including its construction
-    pub parent: Solid,
-    /// The selection and requested change
-    pub edit: DirectEdit,
+    /// Construction before the edit, without retaining the input mesh
+    pub parent: ConstructionNode,
+    /// The geometry on which the faces were selected
+    pub parent_geometry: Digest,
+    /// The selected triangle numbers by digest and the requested change
+    pub edit: DirectEdit<Digest, Digest>,
     /// Why rebuilding through this step is unavailable
     pub reason: &'static str,
+    depth: usize,
+}
+
+impl OpaqueEdit {
+    pub(crate) fn new(before: &Solid, edit: DirectEdit, reason: &'static str) -> Self {
+        let selection = |triangles: &[Triangle]| {
+            let mut d = Digester::default();
+            d.count(triangles.len());
+            for t in triangles {
+                d.count(t.row());
+            }
+            d.end()
+        };
+        let edit = match edit {
+            DirectEdit::Push(f, distance) => DirectEdit::Push(
+                selection(f.0.triangles_on(before.kernel()).expect("successful push")),
+                distance,
+            ),
+            DirectEdit::Move(f, by) => DirectEdit::Move(selection(f.kernel().triangles()), by),
+            DirectEdit::Resize(f, r) => DirectEdit::Resize(selection(f.kernel().triangles()), r),
+            DirectEdit::ChangeEdge(f, finish) => {
+                DirectEdit::ChangeEdge(selection(f.kernel().triangles()), finish)
+            }
+        };
+        let mut geometry = Digester::default();
+        before.digest_into(&mut geometry);
+        let parent = before.construction();
+        let depth = std::iter::successors(Some(parent), |step| step.parent())
+            .find_map(|step| match step {
+                ConstructionNode::Opaque(record) => Some(record.depth),
+                _ => None,
+            })
+            .unwrap_or(0);
+        // like the export history, keep at most 200 dependent edits. A checkpoint
+        // still distinguishes definitions whose older instructions differ
+        let (parent, depth) = if depth >= 200 {
+            (ConstructionNode::Checkpoint(before.definition_id()), 1)
+        } else {
+            (parent.clone(), depth + 1)
+        };
+        Self {
+            parent,
+            parent_geometry: geometry.end(),
+            edit,
+            reason,
+            depth,
+        }
+    }
 }
 
 /// Stock made by [`Solid::block`], before any cuts
@@ -147,6 +189,8 @@ impl BlockRecord {
 pub enum ConstructionNode {
     /// Starting geometry with its existing CAD history
     Base,
+    /// Earlier steps compacted at the opaque edit limit, identified by their definition
+    Checkpoint(DefinitionId),
     /// A block that can be rebuilt from its sizes
     Block(Arc<BlockRecord>),
     /// A drill that can be applied to its parent again
@@ -159,9 +203,9 @@ impl ConstructionNode {
     /// The preceding step, including across an opaque edit
     pub fn parent(&self) -> Option<&Self> {
         match self {
-            Self::Base | Self::Block(_) => None,
+            Self::Base | Self::Block(_) | Self::Checkpoint(_) => None,
             Self::Replayable(record) => Some(&record.parent),
-            Self::Opaque(record) => Some(record.parent.construction()),
+            Self::Opaque(record) => Some(&record.parent),
         }
     }
 
@@ -170,7 +214,7 @@ impl ConstructionNode {
         match self {
             Self::Base | Self::Block(_) => None,
             Self::Replayable(record) => Some(ReferenceChange::Preserved(record.id)),
-            Self::Opaque(_) => Some(ReferenceChange::Unresolved),
+            Self::Opaque(_) | Self::Checkpoint(_) => Some(ReferenceChange::Unresolved),
         }
     }
 
@@ -183,6 +227,28 @@ impl ConstructionNode {
 
     fn drills(&self) -> impl Iterator<Item = &DrillRecord> {
         std::iter::successors(self.drill(), |record| record.parent.drill())
+    }
+
+    fn detach_parent(&mut self) -> Option<Self> {
+        let parent = match self {
+            Self::Replayable(record) => &mut Arc::get_mut(record)?.parent,
+            Self::Opaque(record) => &mut Arc::get_mut(record)?.parent,
+            _ => return None,
+        };
+        if matches!(parent, Self::Base) {
+            return None;
+        }
+        Some(std::mem::replace(parent, Self::Base))
+    }
+}
+
+impl Drop for ConstructionNode {
+    fn drop(&mut self) {
+        // detach one uniquely owned link at a time and leave shared prefixes intact
+        let mut next = self.detach_parent();
+        while let Some(mut step) = next {
+            next = step.detach_parent();
+        }
     }
 }
 
@@ -227,9 +293,13 @@ impl DrillRecord {
             key.text("feruscad drill 1");
             // a new local key comes from the owner and axis, never from the feature search order
             let owner = std::iter::successors(Some(parent.construction()), |step| step.parent())
-                .find_map(ConstructionNode::drill);
+                .find_map(|step| match step {
+                    ConstructionNode::Replayable(record) => Some(record.id.0),
+                    ConstructionNode::Checkpoint(id) => Some(id.0),
+                    _ => None,
+                });
             if let Some(owner) = owner {
-                key.text(&owner.id.0.to_string());
+                key.text(&owner.to_string());
             }
             drill.axis.digest_into(&mut key);
             FeatureId(key.end())
@@ -285,7 +355,7 @@ impl DrillRecord {
         } else {
             return false;
         };
-        distance > self.outer_radius().max(radius.in_mm()) + other.outer_radius() + SPECK
+        distance > self.outer_radius().max(radius.in_mm()) + other.outer_radius() + FACET_GAP
     }
 
     fn plate(&self) -> Result<BlockRecord> {
@@ -425,6 +495,46 @@ impl Solid {
     }
 }
 
+// bound a local comparison by the cylinder swept by both tools, with one
+// facet margin. Extending it along the entire axis includes sloping entrances
+// and exits without including a disjoint drill in a corner of a square box
+#[derive(Clone, Copy)]
+enum Region {
+    Whole,
+    Drill {
+        origin: V3,
+        direction: V3,
+        reach: f64,
+    },
+}
+
+impl Region {
+    fn contains(self, p: V3) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::Drill {
+                origin,
+                direction,
+                reach,
+            } => (p - origin).cross(direction).len() <= reach,
+        }
+    }
+
+    fn touches(self, triangle: [V3; 3]) -> bool {
+        let Self::Drill {
+            origin,
+            direction,
+            reach,
+        } = self
+        else {
+            return true;
+        };
+        // a broad face can span the axis without a single vertex near it
+        let projected = triangle.map(|p| (p - origin).cross(direction));
+        closest_on_triangle(ORIGIN, projected).len() <= reach
+    }
+}
+
 // keep face numbers and samples tied to the same evaluation
 struct LiveFaces<'s> {
     solid: &'s Solid,
@@ -434,11 +544,14 @@ struct LiveFaces<'s> {
 impl<'s> LiveFaces<'s> {
     // face tables retain removed faces. Only a surface that still carries triangles
     // can disprove a replay or identify a shaft
-    fn new(solid: &'s Solid) -> Self {
+    fn new(solid: &'s Solid, region: Region) -> Self {
         let mut seen = vec![false; solid.kernel().face_count()];
         let mut faces = Vec::new();
-        for &face in solid.kernel().face_numbers().iter() {
-            if !seen[face.index()] {
+        for (t, &face) in solid.kernel().face_numbers().iter().enumerate() {
+            if !seen[face.index()]
+                && (matches!(region, Region::Whole)
+                    || region.touches(solid.kernel().triangle(Triangle::new(t))))
+            {
                 seen[face.index()] = true;
                 if let Some(surface) = solid.kernel().surface(face) {
                     faces.push((face, surface));
@@ -450,9 +563,14 @@ impl<'s> LiveFaces<'s> {
 
     // a groove can be too small for hole recognition, but its cylinder is still
     // a distinct analytic surface. Compare supports independently of tessellation
-    fn covers(&self, other: &Self) -> Result<bool> {
+    fn covers(&self, other: &Self, region: Region) -> Result<bool> {
         for &(_, surface) in &other.faces {
             check_budget().step("resize")?;
+            // imported and free walls have no analytic equation. Their samples
+            // still participate in the two distance checks below
+            if matches!(surface, Surface::Free | Surface::Unknown { .. }) {
+                continue;
+            }
             if !self
                 .faces
                 .iter()
@@ -461,7 +579,6 @@ impl<'s> LiveFaces<'s> {
                 return Ok(false);
             }
         }
-        // two independently faceted walls can each be 0.01 mm off the true wall
         let near = self.solid.kernel().nearby();
         let mesh = other.solid.kernel();
         let centers = mesh.places().map(|[a, b, c]| (a + b + c) * (1. / 3.));
@@ -470,25 +587,37 @@ impl<'s> LiveFaces<'s> {
             if i % 256 == 0 {
                 check_budget().step("resize")?;
             }
-            if p.distance_to(near.nearest(p)) > 0.02 {
+            if region.contains(p) && p.distance_to(near.nearest(p)) > FACET_GAP {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    fn agrees_with(&self, other: &Self) -> Result<bool> {
-        let (a, b) = (self.solid.bounds(), other.solid.bounds());
-        if a.low().distance_to(b.low()).in_mm() > PLANE_GAP
-            || a.high().distance_to(b.high()).in_mm() > PLANE_GAP
-        {
-            return Ok(false);
+    fn agrees_with(&self, other: &Self, region: Region) -> Result<bool> {
+        if matches!(region, Region::Whole) {
+            let (a, b) = (self.solid.bounds(), other.solid.bounds());
+            if a.low().distance_to(b.low()).in_mm() > PLANE_GAP
+                || a.high().distance_to(b.high()).in_mm() > PLANE_GAP
+            {
+                return Ok(false);
+            }
         }
-        if !self.covers(other)? || !other.covers(self)? {
+        if !self.covers(other, region)? || !other.covers(self, region)? {
             return Ok(false);
         }
         let mut holes = self.solid.find_features(&features().holes())?;
-        for hole in other.solid.find_features(&features().holes())? {
+        let inside = |hole: &Feature| region.contains(hole.at().into());
+        holes.retain(inside);
+        if holes.is_empty() {
+            return Ok(false);
+        }
+        for hole in other
+            .solid
+            .find_features(&features().holes())?
+            .into_iter()
+            .filter(inside)
+        {
             check_budget().step("resize")?;
             let Some(index) = holes.iter().position(|other| same_hole(&hole, other)) else {
                 return Ok(false);
@@ -544,24 +673,15 @@ impl<'s> LiveFaces<'s> {
 }
 
 impl Solid {
-    // the old and new tools clear every other cut. Trace this tool on the original
-    // stock once, then copy just the dependent links of the export history
-    fn isolated_history(
-        &self,
-        source: &DrillRecord,
-        radius: Length,
-        made: &Self,
-    ) -> Result<History> {
-        let mut drill = source.drill();
-        drill.radius = radius;
-        let traced = source.stock.drill_with_id(drill, Some(source.id))?;
+    // copy just the dependent links of the export history
+    fn isolated_history(&self, source: &DrillRecord, traced: &Self, made: &Self) -> History {
         let mut history = self.history();
         let mut later = Vec::new();
         for record in self.construction().drills() {
             if record.id == source.id {
                 break;
             }
-            later.push(history);
+            later.push((record, history));
             if let Step::Cut { base, .. } = history.step() {
                 history = base;
             }
@@ -569,20 +689,25 @@ impl Solid {
         // a history past the CAD depth limit has no path to the old cutter.
         // Keep the edited surface in that case, never a fixed copy of the old one
         let mut cad = match (history.step(), traced.history().step()) {
-            (Step::Cut { base, room, .. }, Step::Cut { tools, .. }) => {
-                Some(History::cut(base, tools.clone(), *room, &made.0))
-            }
+            (Step::Cut { base, room, .. }, Step::Cut { tools, .. }) => Some(
+                source
+                    .drill()
+                    .cut_history(base, tools.clone(), *room, &made.0),
+            ),
             _ => None,
         };
-        for old in later.into_iter().rev() {
+        for (record, old) in later.into_iter().rev() {
             cad = match (cad, old.step()) {
-                (Some(base), Step::Cut { tools, room, .. }) => {
-                    Some(History::cut(&base, tools.clone(), *room, &made.0))
-                }
+                (Some(base), Step::Cut { tools, room, .. }) => Some(record.drill().cut_history(
+                    &base,
+                    tools.clone(),
+                    *room,
+                    &made.0,
+                )),
                 _ => None,
             };
         }
-        Ok(cad.unwrap_or_else(|| made.history().clone()))
+        cad.unwrap_or_else(|| made.history().clone())
     }
 
     pub(crate) fn resized_drill(
@@ -594,15 +719,27 @@ impl Solid {
         let Some(source) = self.source(feature) else {
             return Ok(None);
         };
-        let live = LiveFaces::new(made);
-        // other stock can itself contain an earlier void
-        let history = if matches!(source.stock.construction(), ConstructionNode::Block(_))
-            && self
-                .construction()
-                .drills()
-                .all(|d| d.id == source.id || source.clears(d, radius))
+        let live = LiveFaces::new(made, Region::Whole);
+        let history = if self
+            .construction()
+            .drills()
+            .all(|d| d.id == source.id || source.clears(d, radius))
         {
-            self.isolated_history(source, radius, made)?
+            let mut drill = source.drill();
+            drill.radius = radius;
+            let traced = source.stock.drill_with_id(drill, Some(source.id))?;
+            let region = Region::Drill {
+                origin: source.axis.through.into(),
+                direction: source.axis.direction.0.vector(),
+                reach: source.outer_radius().max(radius.in_mm()) + FACET_GAP,
+            };
+            // stock can contain a void that the original drill covered
+            if !LiveFaces::new(made, region)
+                .agrees_with(&LiveFaces::new(&traced, region), region)?
+            {
+                return Ok(None);
+            }
+            self.isolated_history(source, &traced, made)
         } else {
             let drills: Vec<_> = self.construction().drills().collect();
             let mut rebuilt = source.stock.as_ref().clone();
@@ -613,7 +750,7 @@ impl Solid {
                 }
                 rebuilt = rebuilt.drill_with_id(drill, Some(record.id))?;
             }
-            if !live.agrees_with(&LiveFaces::new(&rebuilt))? {
+            if !live.agrees_with(&LiveFaces::new(&rebuilt, Region::Whole), Region::Whole)? {
                 return Ok(None);
             }
             rebuilt.history().clone()
@@ -650,12 +787,7 @@ impl Digested for ConstructionNode {
                 Self::Replayable(record) => {
                     d.text("drill");
                     d.text(&record.id.0.to_string());
-                    d.text(match record.origin {
-                        Origin::Authored => "authored",
-                        Origin::Generated => "generated",
-                        Origin::Inferred => "inferred",
-                        Origin::Imported => "imported",
-                    });
+                    d.text(record.origin.as_str());
                     d.all(&[&record.axis, &record.radius]);
                     match record.depth {
                         DepthPolicy::Through => d.text("through"),
@@ -682,24 +814,18 @@ impl Digested for ConstructionNode {
                 }
                 Self::Opaque(record) => {
                     d.text(record.edit.operation());
-                    record.parent.digest_into(d);
-                    let triangles = match &record.edit {
-                        DirectEdit::Push(faces, distance) => {
+                    d.text(&record.parent_geometry.to_string());
+                    let selection = match &record.edit {
+                        DirectEdit::Push(selection, distance)
+                        | DirectEdit::Resize(selection, distance) => {
                             distance.digest_into(d);
-                            faces
-                                .0
-                                .triangles_on(record.parent.kernel())
-                                .expect("successful push")
+                            selection
                         }
-                        DirectEdit::Move(feature, by) => {
+                        DirectEdit::Move(selection, by) => {
                             by.digest_into(d);
-                            feature.kernel().triangles()
+                            selection
                         }
-                        DirectEdit::Resize(feature, radius) => {
-                            radius.digest_into(d);
-                            feature.kernel().triangles()
-                        }
-                        DirectEdit::ChangeEdge(feature, finish) => {
+                        DirectEdit::ChangeEdge(selection, finish) => {
                             match finish {
                                 EdgeFinish::Sharp => d.text("sharp"),
                                 EdgeFinish::Round(r) => {
@@ -711,14 +837,16 @@ impl Digested for ConstructionNode {
                                     width.digest_into(d);
                                 }
                             }
-                            feature.kernel().triangles()
+                            selection
                         }
                     };
-                    d.count(triangles.len());
-                    for t in triangles {
-                        d.count(t.row());
-                    }
-                    step = record.parent.construction();
+                    d.text(&selection.to_string());
+                    step = &record.parent;
+                }
+                Self::Checkpoint(id) => {
+                    d.text("checkpoint");
+                    d.text(&id.0.to_string());
+                    break;
                 }
             }
         }
@@ -746,5 +874,52 @@ impl Verified {
     /// The definition that was evaluated by this verification
     pub fn definition_id(&self) -> DefinitionId {
         self.design().definition_id()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ConstructionNode, Direction, Point3, Solid, faces, mm};
+    use std::sync::Arc;
+
+    #[test]
+    fn an_opaque_edit_releases_its_input_mesh() {
+        let plate = Solid::block(mm(60.), mm(40.), mm(10.), Point3::ORIGIN).unwrap();
+        let mesh = Arc::downgrade(&plate.0);
+        let top = plate.find_face(&faces().facing(Direction::Z)).unwrap();
+        let edited = plate.push_faces(&top, mm(1.)).unwrap();
+        drop(plate);
+        assert!(mesh.upgrade().is_none());
+        assert_eq!(edited.bounds().size().z, mm(11.));
+    }
+
+    #[test]
+    fn even_an_uncompacted_chain_drops_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let s = Solid::block(mm(60.), mm(40.), mm(10.), Point3::ORIGIN).unwrap();
+                let top = s.find_face(&faces().facing(Direction::Z)).unwrap();
+                let pushed = s.push_faces(&top, mm(1.)).unwrap();
+                let ConstructionNode::Opaque(edit) = pushed.construction() else {
+                    panic!("expected a push")
+                };
+                // build the links directly to exercise destruction independently of compaction
+                let mut node = ConstructionNode::Base;
+                for _ in 0..100_000 {
+                    let mut next = edit.as_ref().clone();
+                    next.parent = node;
+                    node = ConstructionNode::Opaque(Arc::new(next));
+                }
+                let weak = match &node {
+                    ConstructionNode::Opaque(head) => Arc::downgrade(head),
+                    _ => unreachable!(),
+                };
+                drop(node);
+                assert!(weak.upgrade().is_none());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

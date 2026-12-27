@@ -43,6 +43,22 @@ pub struct Drill {
 }
 
 impl Drill {
+    // the shared history marks depth for the whole tool group. A seat has a
+    // finite depth even when the shaft passes through the stock
+    pub(crate) fn cut_history(
+        self,
+        base: &History,
+        tools: Vec<History>,
+        room: kernel::Bounds,
+        made: &Arc<kernel::Solid>,
+    ) -> History {
+        if self.depth == DepthPolicy::Through && self.head == DrillHead::Plain {
+            History::cut_through(base, tools, room, made)
+        } else {
+            History::cut(base, tools, room, made)
+        }
+    }
+
     /// A hole of this radius through the whole solid
     ///
     /// `at` is any point on its axis, and `way` the way that the drill moves, so down for a hole
@@ -140,7 +156,9 @@ impl Solid {
         let (made, tool) = drilled.map_err(|e| Fault::of_machining("drill", e))?;
         let rods = tool.rods.iter().map(|rod| rod_of(&tool, rod));
         let result = match rods.collect::<std::result::Result<_, _>>() {
-            Ok(rods) => self.less(made, rods),
+            Ok(rods) => Self::recorded(made, |result| {
+                hole.cut_history(self.history(), rods, self.kernel().bounds(), result)
+            }),
             // the hole is there, and only its description would lie too far away
             Err(_) => Self::fixed(made, "drill"),
         };
@@ -312,11 +330,7 @@ impl Solid {
             DirectEdit::Move(..) => "the feature has no replayable placement constraint",
             DirectEdit::ChangeEdge(..) => "the finish has no replayable edge reference",
         };
-        let record = OpaqueEdit {
-            parent: self.clone(),
-            edit,
-            reason,
-        };
+        let record = OpaqueEdit::new(self, edit, reason);
         Ok(made.constructed(ConstructionNode::Opaque(Arc::new(record))))
     }
 }

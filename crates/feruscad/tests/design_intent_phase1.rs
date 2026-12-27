@@ -10,7 +10,7 @@ use feruscad::{
     Budget, ConstructionNode, DepthPolicy, Design, Direction, Drill, DrillHead, DrillRecord,
     Exceptions, FaultCode, FcstdForm, FeatureKind, FileUnit, MeshFile, Move, Origin, Part, Point3,
     Printer, ReferenceChange, Requirement, Solid, Supports, Volume, degrees, edges, faces,
-    features, mm, write_fcstd, write_stl_text,
+    features, mm, write_fcstd, write_history, write_stl_text,
 };
 use zip::ZipArchive;
 
@@ -99,6 +99,13 @@ fn replay_preserves_depth_policy_and_editable_tools() {
             let body = &file.bodies()[0];
             assert_eq!((body.form(), body.features), (FcstdForm::Parametric, 3));
             assert_eq!(cylinder_radii(file.bytes()), [4.5]);
+            let history = write_history("plate", s).unwrap();
+            let cut = history.graph().parts[0].features.last().unwrap();
+            let depth_note = cut.note.as_deref().unwrap();
+            assert_eq!(
+                depth_note.contains("through all of the part"),
+                policy == DepthPolicy::Through
+            );
         }
         assert_eq!(record(&thick).axis.through.z, mm(8.));
         let hole = thick.find_feature(&features().holes()).unwrap();
@@ -199,7 +206,7 @@ fn opaque_edits_keep_the_source_and_stop_rebuild() {
             panic!("missing edit")
         };
         assert!(!edit.reason.is_empty());
-        assert_eq!(record(&edit.parent).id, record(&cut).id);
+        assert_eq!(edit.parent.reference(), cut.construction().reference());
         assert_eq!(
             s.construction().reference(),
             Some(ReferenceChange::Unresolved)
@@ -232,7 +239,7 @@ fn resizing_one_exit_of_a_split_drill_does_not_edit_the_other() {
     let ConstructionNode::Opaque(edit) = edited.construction() else {
         panic!("ambiguous drill")
     };
-    assert_eq!(record(&edit.parent).id, record(&both).id);
+    assert_eq!(edit.parent.reference(), both.construction().reference());
     assert_eq!(
         edited
             .find_feature(&features().holes().with_radius(mm(3.)))
@@ -250,7 +257,7 @@ fn shrinking_a_hole_cannot_restore_a_removed_seat_in_the_export() {
     let ConstructionNode::Opaque(edit) = narrow.construction() else {
         panic!("replaying both drills would leave a counterbore");
     };
-    assert_eq!(record(&edit.parent).id, record(&cut).id);
+    assert_eq!(edit.parent.reference(), cut.construction().reference());
     assert_eq!(
         write_fcstd("plate", &narrow).unwrap().bodies()[0].form(),
         FcstdForm::Fixed
@@ -351,7 +358,7 @@ fn a_smaller_shaft_must_not_uncover_a_swallowed_hole() {
         panic!("the two cuts would restore a second hole");
     };
     assert!(edit.reason.contains("replay"));
-    assert_eq!(record(&edit.parent).id, record(&cut).id);
+    assert_eq!(edit.parent.reference(), cut.construction().reference());
     assert_eq!(
         write_fcstd("one", &narrow).unwrap().bodies()[0].form(),
         FcstdForm::Fixed
@@ -561,9 +568,9 @@ fn only_optional_replay_can_run_out_of_triangles() {
         .unwrap();
     let cut = with_hidden_drills(stock);
     let wall = cut
-        .find_feature(&features().holes().with_radius(mm(3.)))
+        .find_feature(&features().holes().with_radius(mm(6.)))
         .unwrap();
-    let edit = || cut.resize_feature(&wall, mm(4.5));
+    let edit = || cut.resize_feature(&wall, mm(5.5));
     let edited = Budget::new()
         .triangles(1500)
         .run(|| Budget::new().run(edit))
@@ -581,11 +588,11 @@ fn only_optional_replay_can_run_out_of_triangles() {
     );
     assert_eq!(
         edited
-            .find_feature(&features().holes().with_radius(mm(4.5)))
+            .find_feature(&features().holes().with_radius(mm(5.5)))
             .unwrap()
             .at()
             .x,
-        mm(10.)
+        mm(-10.)
     );
     assert_eq!(
         Budget::new().triangles(10).run(edit).unwrap_err().code,
@@ -616,4 +623,94 @@ fn cancellation_still_stops_a_resize() {
             .code,
         FaultCode::OverBudget
     );
+}
+
+#[test]
+fn an_isolated_drill_on_rounded_stock_has_a_local_resize_cost() {
+    let stock = Solid::block(mm(100.), mm(100.), mm(10.), Point3::ORIGIN).unwrap();
+    let corners = stock.find_edges(&edges().along(Direction::Z)).unwrap();
+    let mut grid = stock.fillet(&corners, mm(3.)).unwrap();
+    for i in 0..196 {
+        let at = (
+            mm(7. * f64::from(i % 14) - 45.5),
+            mm(7. * f64::from(i / 14) - 45.5),
+            mm(5.),
+        );
+        grid = grid
+            .drill(Drill::through(at, -Direction::Z, mm(1.)))
+            .unwrap();
+    }
+    let hole = grid
+        .find_features(&features().holes())
+        .unwrap()
+        .into_iter()
+        .find(|f| f.at().x == mm(-45.5) && f.at().y == mm(-45.5))
+        .unwrap();
+    // a full replay rebuilds all 196 holes and exhausts this editing budget
+    let sized = Budget::new()
+        .time(Duration::from_secs(2))
+        .run(|| grid.resize_feature(&hole, mm(1.4)))
+        .unwrap();
+    assert_eq!(record(&sized).id, record(&grid).id);
+    let holes = sized.find_features(&features().holes()).unwrap();
+    assert_eq!(holes.len(), 196);
+    assert_eq!(
+        holes.iter().filter(|f| f.radius() == Some(mm(1.4))).count(),
+        1
+    );
+    assert_eq!(
+        write_fcstd("plate", &sized).unwrap().bodies()[0].form(),
+        FcstdForm::Parametric
+    );
+}
+
+#[test]
+fn a_void_in_the_stock_must_not_reappear_after_an_isolated_resize() {
+    let tiny = Solid::cylinder(mm(1.), mm(12.), (mm(1.98), mm(0.), mm(-6.))).unwrap();
+    let stock = plate().cut(&tiny).unwrap();
+    let cut = stock.drill(through(0.)).unwrap();
+    let edited = resized(&cut, 2.8);
+    assert!(matches!(edited.construction(), ConstructionNode::Opaque(_)));
+    assert_eq!(
+        write_fcstd("plate", &edited).unwrap().bodies()[0].form(),
+        FcstdForm::Fixed
+    );
+}
+
+#[test]
+fn an_imported_round_wall_keeps_a_replayable_drill() {
+    let base = Solid::cylinder(mm(20.), mm(30.), Point3::ORIGIN).unwrap();
+    let text = write_stl_text(&[base], "bar").unwrap();
+    let stock = MeshFile::stl(text.as_bytes(), FileUnit::Millimeter)
+        .unwrap()
+        .solid()
+        .unwrap();
+    let drilled = stock
+        .drill(Drill::through(Point3::ORIGIN, Direction::Z, mm(3.)))
+        .unwrap();
+    let edited = resized(&drilled, 4.);
+    assert_eq!(record(&edited).id, record(&drilled).id);
+    assert_eq!(record(&edited).radius, mm(4.));
+}
+
+#[test]
+fn long_push_sequences_keep_a_bounded_history_and_distinct_definitions() {
+    let push = |s: &Solid, by| {
+        let top = s.find_face(&faces().facing(Direction::Z)).unwrap();
+        s.push_faces(&top, mm(by)).unwrap()
+    };
+    let mut first = push(&push(&plate(), 1.), -1.);
+    let mut second = push(&push(&plate(), 2.), -2.);
+    for _ in 0..210 {
+        first = push(&first, 1.);
+        second = push(&second, 1.);
+    }
+    assert_eq!(design(&first).digest(), design(&second).digest());
+    assert_ne!(first.definition_id(), second.definition_id());
+    let chain: Vec<_> = std::iter::successors(Some(first.construction()), |n| n.parent()).collect();
+    assert!(chain.len() <= 201);
+    assert!(matches!(
+        chain.last(),
+        Some(ConstructionNode::Checkpoint(_))
+    ));
 }

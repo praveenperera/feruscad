@@ -262,8 +262,7 @@ Inputs (declared sizes with ranges) + Printer
 ## Steps, intent and files of others
 
 - `files::history` holds one model of how parts were made, and every writer reads that. `History` is what a `Solid` of the SDK records. `ParametricModel`
-  adds why: parameters with equations, sketches with rules, faces by name, mates, requirements and outputs, and is the only one that parts are
-  built from again
+  adds parameters with equations, sketches with rules, faces by name, mates, requirements and outputs. It can rebuild the full model
 - `FeatureGraph` is a report about either, as JSON with `"purpose": "report"`. It has no reader and no way back to a model, because it can lack what a
   step needs. Whoever wants the part again takes the model or the CAD file
 - `Key` is a name that a person reads and may change. `ParamId`, `FeatureId`, `BodyId` and the others are types of their own that stay through a new name
@@ -286,9 +285,13 @@ Inputs (declared sizes with ranges) + Printer
 - `Solid::construction()` exposes the SDK steps behind a drilled solid. A drill records its parent, local `FeatureId`,
   axis, radius, head and depth rule. A through drill follows the stock thickness. A blind drill keeps its requested depth.
   `with_plate_thickness` rebuilds a block about its center with its vertical drills. It refuses to discard face names
+- The SDK shares `Origin` with the file model. An SDK drill ID belongs to its construction chain. The file model
+  allocates its own `FeatureId` for a named step in a part
 - A resize keeps the drill ID when the edited shaft has a unique source and its cut can be reproduced. An edit that
   cannot be reproduced keeps its parent and the reason in an opaque step. The edited surface is then fixed in FreeCAD.
   If optional replay exceeds the triangle limit, the SDK keeps the successful edit this way. A stop or timeout ends the run
+- An opaque edit records the parent construction and digests of the input geometry and selection. After 200 opaque
+  edits, the next one replaces the earlier chain with a checkpoint that retains its definition ID
 - `DefinitionId` includes recorded construction intent. Two definitions can give the same mesh and legacy digest today
   and give different holes after a thickness change. Only the `Verified` value that owns the checked design can export
   that verification. A changed design needs a new check

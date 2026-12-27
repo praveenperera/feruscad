@@ -23,7 +23,8 @@
 //! [`Solid::construction`] shows the block, drill instructions and dependent direct edits.
 //! Resizing a complete drill shaft keeps its [`FeatureId`]. [`Solid::with_plate_thickness`]
 //! moves vertical drill entrances with the plate faces and keeps fixed depths. An opaque edit
-//! retains its input and explains why replay stops. Other operations start new stock
+//! retains the parent construction and the selection digest and explains why replay stops.
+//! A checkpoint identifies earlier work after 200 opaque edits. Other operations can start new stock
 //!
 //! [`Design::definition_id`] distinguishes recorded instructions even when the mesh is the
 //! same. Only [`Design::verify`] can issue a new [`Verified`]. Print reports note holes outside
