@@ -1283,12 +1283,13 @@ moves parts apart and `--hide NAME` leaves one out. `--json` has the path in `pi
 - Every warning has an answer: another way up, `supports:`, a `brim:`, or a reason that you tell the person
 - `feruscad export ledge.fcad` wrote the files after your last change, with the same sizes as in your last check. The first line of both
   names the printer: a `printer.json` beside the model is used by itself
-- `feruscad ready ledge.fcad` runs all checks in one step, and slices the file with OrcaSlicer if Docker is there. Only then it says `READY`
+- `feruscad slice --help` lists the three OrcaSlicer profiles needed to [estimate material and print time](https://github.com/praveenperera/feruscad/blob/master/docs/command.md#slice-a-verified-design)
+- `feruscad ready ledge.fcad` runs all checks, including declared model tests, and slices the file with OrcaSlicer if Docker is there. Only then it says `READY`
 - You looked at `pictures/overview.png` in `out/ledge`. Each feature of the request is there, on the right side, and open where it should be
 - Every export also writes a self-contained, offline `viewer.html` alongside `pictures/`. Show `viewer.html` inline when your interface supports HTML preview, or point the person to open `out/ledge/viewer.html` in any desktop or mobile browser so they can orbit, explode, and cross-section the 3D design interactively. [A link](https://github.com/praveenperera/feruscad/blob/master/docs/pictures.md#links-into-the-viewer) such as `viewer.html#view=front&cut=z:12` opens it at the place that you talk about
 - Tell the person which sizes you chose yourself, which side lies on the bed, and which file to open. Say what
   [no check can know](https://github.com/praveenperera/feruscad/blob/master/docs/limits.md#what-no-check-tells-you), and that fits are guesses until
-  [their printer is measured](https://github.com/praveenperera/feruscad/blob/master/docs/start.md#measure-your-printer). `feruscad calibrate` writes the plate for that
+  [their printer is measured](https://github.com/praveenperera/feruscad/blob/master/docs/start.md#measure-your-printer). `feruscad calibrate` writes the plate for that. Record each [source](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#where-each-value-comes-from). A bare number is an estimate
 
 ## Search for a smaller design
 
@@ -1472,15 +1473,15 @@ Nothing of yours is replaced. A `printer.json` that is there stays, unless `init
 `--printer` puts another preset in its place.
 
 The JSON has `ok`, `folder`, `printer`, `model`, `next` and `problems`. `state` of `printer` is `written`, `replaced` or `kept`, and that of
-`model` is `written`, `kept` or `left_out`. `preset` is `null` when another profile stays than the one that you named. `unmeasured` lists the
-values of the profile in use that are defaults, and `next` has the commands to go on with. `init --list --json` has `presets`, each with
-`preset`, `name`, `bed_mm`, `nozzle_mm`, `first_layer_mm` and `note`.
+`model` is `written`, `kept` or `left_out`. `preset` is `null` when another profile stays than the one that you named. `unmeasured` lists required
+and supplied settings without measurements, and `next` has the commands to go on with. `init --list --json` has `presets`, each with
+`preset`, `name`, `bed_mm`, `nozzle_mm`, `first_layer_mm`, `bed_source`, `nozzle_source`, `first_layer_source` and `note`.
 
 ## The printer
 
-`printer.json` beside the model is the profile of a measured printer and is used by itself. `--printer FILE` names another one, which wins.
+The command uses `printer.json` beside the model when present. `--printer FILE` names another one, which wins.
 The first line of the answer names the printer in use, as does `printer` in the JSON: `chosen` is `by_caller`, `beside_model` or `defaults`,
-beside `file` and `name`. `--bed-margin 15` keeps 15 mm free along each edge of the bed in place of the
+beside `file` and `name`. Each entry in `printer.values` gives its [source](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#where-each-value-comes-from) in `from`. A bare number counts as an estimate. `--bed-margin 15` keeps 15 mm free along each edge of the bed in place of the
 [margin of the profile](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#the-bed-margin-and-what-the-printer-can-do), and `bed_margin` in `printer` has the one in use. A profile that is there and cannot be read is an error, so a part never comes out for the defaults in silence.
 
 `calibrate` writes the [plate that measures a printer](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#print-the-calibration-plate) into `out/calibration`, with the checks,
@@ -1844,10 +1845,18 @@ In the JSON it is `delta` in `export`, or `null`: `is_same_design`, `design`, `p
 `diff_reports` compares the reports of any two folders.
 ## Before a print
 
-`ready` does everything before a print and writes the files only if all of it passes: the checks, the files of the parts as another program
-reads them, the ends of the ranges as `check --ends` does, and OrcaSlicer. That opens the file and slices every plate in a container of
-Docker without a network. The first time downloads about 500 MB. It has settings of its own for the bed of the printer in use, and never
-sees your projects or settings.
+`ready` checks the design, runs all declared model tests, reads back the part files, checks the ends
+of the ranges as `check --ends` does and slices every plate with OrcaSlicer. It writes files only
+when all requested checks pass.
+
+The tests run once for all variants, with their own inputs, the selected printer and a fresh
+`--seconds` budget per case. A failed or unclear case stops all exports and gives exit code 1.
+A model with no tests can still pass. The text says when none are declared. In JSON,
+`ready.model_tests` has the same `counts` and `tests` as `feruscad test`, with zero counts and an
+empty list when there are none. Neither `--no-ends` nor `--no-slicer` skips model tests.
+
+OrcaSlicer runs in Docker without a network. The first run downloads about 500 MB. It uses its
+own settings for the bed of the selected printer and never sees your projects or settings.
 
 - Every part has to keep its name, size, place, filament, paint and supports, and with walls and infill everywhere no place of it may stay
   without plastic
@@ -1924,7 +1933,7 @@ Commands:
   certify-motion  Certify a JSON clearance path or stationary contact and print its proof as JSON
   test            Run the tests declared beside a model
   export          The same, and write files for a slicer if all of it holds
-  ready           Do everything before a print: all checks, the ends of the ranges, and OrcaSlicer without a network. Only then write the files
+  ready           Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
   look            Draw a picture of a model, from any side, cut open or with its parts apart. It looks at nothing that `check` does
   optimize        Search declared input ranges for the best design found that passes verification
   list            Say what a model takes: each size with its default, its range and what it is for
@@ -1960,7 +1969,7 @@ Arguments:
 Options:
       --file <VALUES.json>  A JSON file with sizes, as in {"sizes": {"width": "80mm"}}. Those on the command line win
       --variant <NAME>      Only this one of the variants in VALUES.json. Without it, each of them, in a folder of its own
-      --printer <FILE>      The profile of a measured printer. Without it, printer.json beside the model is used if there is one
+      --printer <FILE>      The printer profile. Without it, printer.json beside the model is used if there is one
       --bed-margin <MM>     Keep this many millimeters free along each edge of the bed, such as 15. It takes the place of the margin in the profile
       --except <ID>         Go on without the answer of this name, such as printing:lid. The report shows it
       --out <FOLDER>        The folder of its files. Without it, out/ and the name of the model. `export` writes there, and `check` says when files there are older than the model
@@ -2030,7 +2039,7 @@ Options:
           Only this one of the variants in VALUES.json. Without it, each of them, in a folder of its own
 
       --printer <FILE>
-          The profile of a measured printer. Without it, printer.json beside the model is used if there is one
+          The printer profile. Without it, printer.json beside the model is used if there is one
 
       --bed-margin <MM>
           Keep this many millimeters free along each edge of the bed, such as 15. It takes the place of the margin in the profile
@@ -2083,7 +2092,7 @@ Options:
 ## feruscad ready
 
 ```text
-Do everything before a print: all checks, the ends of the ranges, and OrcaSlicer without a network. Only then write the files
+Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
 
 Usage: feruscad ready [OPTIONS] <FILE> [NAME=VALUE]...
 
@@ -2102,7 +2111,7 @@ Options:
           Only this one of the variants in VALUES.json. Without it, each of them, in a folder of its own
 
       --printer <FILE>
-          The profile of a measured printer. Without it, printer.json beside the model is used if there is one
+          The printer profile. Without it, printer.json beside the model is used if there is one
 
       --bed-margin <MM>
           Keep this many millimeters free along each edge of the bed, such as 15. It takes the place of the margin in the profile
@@ -2201,7 +2210,7 @@ Options:
           The one of the variants in VALUES.json to draw
 
       --printer <FILE>
-          The profile of a measured printer. Without it, printer.json beside the model is used if there is one
+          The printer profile. Without it, printer.json beside the model is used if there is one
 
       --seconds <N>
           The seconds that the build may take, and after it the picture, from 1 to 3600

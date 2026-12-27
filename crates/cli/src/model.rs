@@ -17,7 +17,7 @@ use feruscad_lang::nearest::nearest;
 use feruscad_lang::ranges::{RangeLimits, check_ranges};
 use feruscad_lang::source::Source;
 use feruscad_lang::{
-    BuildOutcome, Checked, FileName, Job, Limits, Outcome, check_sizes, hint_of, run,
+    BuildOutcome, Checked, FileName, Job, Limits, Outcome, TestJob, check_sizes, hint_of, run,
 };
 
 use crate::args::{CheckArgs, ExportArgs, ModelArgs};
@@ -27,6 +27,7 @@ use crate::certificate::Certified;
 use crate::crash::will_write;
 use crate::ends::{self, EndBuild, Ends, MOST_BUILDS, Moved, try_ends};
 use crate::file::{put, read};
+use crate::model_tests::ModelTests;
 use crate::motion::Certifications;
 use crate::printer::{Chosen, For};
 use crate::ready::{Checked as ReadyChecked, Pass};
@@ -618,6 +619,20 @@ impl Session {
             .then_some(checked)
     }
 
+    /// Test cases have their own sizes and read even their overrides beside the model
+    pub fn model_tests(&self, json: bool) -> Result<ModelTests, Answer> {
+        ModelTests::run(
+            &TestJob {
+                source: &self.source,
+                filter: None,
+                printer: self.printer.printer.clone(),
+                limits: self.limits,
+                read: &|name| self.read(name),
+            },
+            json,
+        )
+    }
+
     /// Runs the model with these sizes, and checks nothing of what comes of it
     fn outcome(&self, sizes: &[(String, String)], limits: Limits) -> Outcome {
         run(&Job {
@@ -884,7 +899,7 @@ pub struct Done<'a> {
     /// What an earlier export left in its folder. Nothing after a new export
     pub there: Option<FilesThere>,
     /// What `ready` found out about the files
-    pub ready: Option<ReadyChecked>,
+    pub ready: Option<ReadyChecked<'a>>,
     pub is_good: bool,
 }
 

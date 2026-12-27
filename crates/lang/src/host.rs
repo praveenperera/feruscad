@@ -462,6 +462,9 @@ open_enums! {
     }
     ToleranceOrigin {
         "the model gives it" Design() [ToleranceOrigin::Design];
+        "the manufacturer specifies this setting" ManufacturerSpec(setting: &'static str) [ToleranceOrigin::ManufacturerSpec { setting }];
+        "an estimate or a setting without a source" Estimate(setting: &'static str) [ToleranceOrigin::Estimate { setting }];
+        "the observed spread across prints" MeasuredVariation(setting: Option<&'static str>) [ToleranceOrigin::MeasuredVariation { setting }];
         "somebody measured this value of the printer" Measured(setting: &'static str) [ToleranceOrigin::Measured { setting }];
         "nobody has measured this value of the printer, so it is a default" Default(setting: &'static str) [ToleranceOrigin::Default { setting }];
     }

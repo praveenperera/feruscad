@@ -835,7 +835,12 @@ fn a_font_or_a_printer_that_is_none_is_refused() {
     let (exit, text) = folder.told(&["check", "blocks.fcad", "--printer", "wide.json"]);
     assert_eq!(exit, 0, "{text}");
     assert_has(&text, &["so they are defaults", "fits_mm.loose"]);
-    assert!(!text.contains("fits_mm.sliding"), "{text}");
+    assert_has(&text, &["estimate: fits_mm.sliding 0.25mm"]);
+    let defaults = text
+        .lines()
+        .find(|line| line.contains("so they are defaults"))
+        .unwrap();
+    assert!(!defaults.contains("fits_mm.sliding"), "{text}");
 }
 
 #[test]

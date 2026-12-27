@@ -15,7 +15,7 @@ use crate::file::{create, read, replace};
 use crate::list::shell_word;
 use crate::new::STARTER;
 use crate::presets::{FIRST_LAYER, NOZZLE, PRESETS, Preset, is_untouched, unknown};
-use crate::printer::{FILE, profile};
+use crate::printer::{FILE, profile, settings_json, settings_text};
 use crate::show::{failure, line};
 use crate::{Answer, End};
 
@@ -66,6 +66,9 @@ fn list(json: bool) -> Answer {
                 ),
                 ("nozzle_mm", Json::Number(NOZZLE)),
                 ("first_layer_mm", Json::Number(FIRST_LAYER)),
+                ("bed_source", "manufacturer_spec".into()),
+                ("nozzle_source", "manufacturer_spec".into()),
+                ("first_layer_source", "default".into()),
                 ("note", Json::text_or_null(own.note)),
             ])
         });
@@ -87,7 +90,7 @@ fn list(json: bool) -> Answer {
         }
         let _ = writeln!(
             out,
-            "\nAll have a nozzle of {NOZZLE} mm and a first layer of {FIRST_LAYER} mm. Take one with\n  feruscad init --printer {}",
+            "\nThe makers specify these beds and a {NOZZLE} mm nozzle. The default first layer is {FIRST_LAYER} mm. Take one with\n  feruscad init --printer {}",
             PRESETS[0].id
         );
         out
@@ -231,6 +234,10 @@ impl Ready {
                 format!("{path} is there already, and it stays as it is: {name}, bed {bed}\n")
             }
         };
+        let settings = settings_text(&self.used);
+        if !settings.is_empty() {
+            let _ = writeln!(out, "{}", settings.trim_start());
+        }
         if let (Some(wanted), None) = (self.wanted, self.preset) {
             let _ = writeln!(
                 out,
@@ -280,7 +287,7 @@ impl Ready {
         let path_json = |own: &Path| Json::from(own.display().to_string());
         let bed = self.used.bed();
         let mm = |own: feruscad::Length| Json::Number(own.in_mm());
-        let defaults = self.used.defaults().into_iter().map(Json::from);
+        let unmeasured = self.used.unmeasured_settings().into_iter().map(Json::from);
         let (model_state, model) = &self.model;
         let next = [Some(self.calibrate()), self.check()];
         line(vec![
@@ -301,7 +308,8 @@ impl Ready {
                             ("height", mm(bed.height)),
                         ]),
                     ),
-                    ("unmeasured", Json::List(defaults.collect())),
+                    ("unmeasured", Json::List(unmeasured.collect())),
+                    ("values", settings_json(&self.used)),
                 ]),
             ),
             (

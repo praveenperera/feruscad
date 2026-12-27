@@ -46,6 +46,26 @@ The gap is on **one side**, between two walls that face each other. Below zero i
 | `first_layer.height_mm` | How high the first layer is | 0.2 mm |
 | `bed_mm` | The space to print in | 256 x 256 x 256 mm |
 
+## Where each value comes from
+
+A version 1 profile accepts a number or a number with its source. For example, after measuring a
+hole, write `"hole_allowance_mm": { "value": 0.15, "source": "measured" }`. Use the same form for
+individual fields inside a group, such as `height_mm` inside `first_layer`.
+
+| Source | Meaning |
+| --- | --- |
+| `default` | A standard value, also used when the setting is absent |
+| `manufacturer_spec` | A value published by the printer maker |
+| `estimate` | An estimate or a plain number without a source |
+| `measured` | A measurement on this printer |
+| `measured_variation` | A spread measured across repeated prints |
+
+The profile records your claim. A check cannot confirm how you obtained the value.
+In Rust, `Printer::settings()` gives the quantity and source of each field. The SDK treats
+numbers given to `with_gap` and the other printer setters as estimates. In command JSON and
+`report.json`, each entry in `printer.values` gives the field name, its value in mm or degrees,
+and its source in `from`.
+
 ## Start from a known printer
 
 `feruscad init --printer bambu-p1s` writes a `printer.json` beside your models, and `feruscad init --list` shows all printers that it knows:
@@ -60,7 +80,7 @@ The gap is on **one side**, between two walls that face each other. Below zero i
 | `voron-2.4` | 250 x 250 x 220, the smallest of its three sizes. Write a larger one into the file |
 | `ender-3` | 220 x 220 x 250 |
 
-A preset knows the bed, a first layer of 0.2 mm and, in its name, a nozzle of 0.4 mm. **It has no fits, no allowance for holes and no spread
+A preset uses the maker's bed dimensions and stock 0.4 mm nozzle. Its 0.2 mm first layer is a default. **It has no fits, no allowance for holes and no spread
 of the first layer**, as these differ between two printers of one kind and nobody has measured yours. They stay the defaults above, and every
 report goes on to name them. The plate below measures them, and `--printer` gives it the bed: `feruscad calibrate --printer printer.json`.
 
@@ -163,7 +183,8 @@ Put the parts in from the side with the numbers. The slots and holes are wider a
 | `hole_allowance_mm` | The smallest round hole that the rod goes through without force |
 | `relief_mm` | Take the tightest slot that the end of `foot-0` with the number goes into by hand. Then try the other end of each foot in it: the smallest number that goes in too, which may be 0 |
 
-Divide each number by 100. A slot with "15" is 0.15 mm wider than the key on each side, and a hole with "15" is 0.15 mm wider across than
+Divide each number by 100, and write it into the profile as `{ "value": 0.15, "source": "measured" }`, as a plain number counts as an
+estimate. A slot with "15" is 0.15 mm wider than the key on each side, and a hole with "15" is 0.15 mm wider across than
 the rod. `snug`, `sliding` and `loose` are at least 0.03 mm, as a check of a gap allows for 0.02 mm of facets. If even the tightest slot is too
 loose, or the widest too tight, the printer needs a look first: too much or too little plastic moves every number.
 
@@ -173,6 +194,6 @@ loose, or the widest too tight, the printer needs a look first: too much or too 
   tighter one before it
 - Make a profile for each printer, nozzle and material. PETG comes out differently from PLA
 - Correct each thing in one place, the slicer or the model. The profile holds what comes out with the corrections of the slicer at 0
-- `printer_tolerance` makes [tolerances](tolerance.md#tolerances-from-the-printer-profile) from these values, and the report says which of them nobody measured
+- `printer_tolerance` makes [tolerances](tolerance.md#tolerances-from-the-printer-profile) from these values, and the report gives the source of each setting
 - The defaults are round numbers from the ranges that others publish, and those differ from printer to printer
 - **Nobody has printed this plate yet.** Its sizes are checked, but the way to read it is not

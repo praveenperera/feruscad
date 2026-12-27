@@ -7,8 +7,8 @@ use feruscad_units::{Angle, Length};
 
 use super::{
     BED_RANGE, BIAS, BIAS_RANGE, BRIDGE_RANGE, BedEdges, BedMargin, Fit, HOLE_RANGE, LAYER_RANGE,
-    MARGIN, MARGIN_RANGE, Material, NOZZLE_RANGE, OVERHANG_RANGE, Printer, RELIEF_RANGE, Setting,
-    gap_range, out_of_order,
+    MARGIN, MARGIN_RANGE, Margin, Material, NOZZLE_RANGE, OVERHANG_RANGE, Printer, PrinterSource,
+    RELIEF_RANGE, Setting, gap_range, out_of_order,
 };
 use crate::fault::{Fault, FaultCode, Result};
 use crate::json::Json;
@@ -61,44 +61,75 @@ fn number(name: &str, value: &Json, range: RangeInclusive<f64>, unit: &str) -> R
     Ok(x + 0.0)
 }
 
-/// Takes a length and remembers that it was given
-fn take(name: &str, value: &Json, range: RangeInclusive<f64>) -> Result<Setting> {
+/// A bare number in an older profile carries no evidence of measurement
+fn setting<T>(
+    name: &str,
+    value: Json,
+    range: RangeInclusive<f64>,
+    unit: &str,
+    convert: fn(f64) -> T,
+) -> Result<Setting<T>> {
+    let read = |v: &Json| number(name, v, range.clone(), unit).map(convert);
+    if !matches!(value, Json::Object(_)) {
+        return read(&value).map(Setting::estimate);
+    }
+    let mut quantity = None;
+    let mut source = None;
+    for (key, item) in fields(name, value)? {
+        match key.as_str() {
+            "value" => quantity = Some(read(&item)?),
+            "source" => {
+                source = Some(match item.as_text() {
+                    Some("default") => PrinterSource::Default,
+                    Some("manufacturer_spec") => PrinterSource::ManufacturerSpec,
+                    Some("estimate") => PrinterSource::Estimate,
+                    Some("measured") => PrinterSource::Measured,
+                    Some("measured_variation") => PrinterSource::MeasuredVariation,
+                    _ => return Err(refused(format!("{name:?} has an unknown source"))),
+                });
+            }
+            _ => return Err(stray(&format!("{name}.{key}"))),
+        }
+    }
     Ok(Setting {
-        mm: number(name, value, range, "mm")?,
-        is_given: true,
+        value: quantity.ok_or_else(|| refused(format!("{name:?} has no value")))?,
+        source: source.ok_or_else(|| refused(format!("{name:?} has no source")))?,
     })
 }
 
+fn take(name: &str, value: Json, range: RangeInclusive<f64>) -> Result<Setting> {
+    setting(name, value, range, "mm", Length::mm)
+}
+
 /// One margin for all edges, or an object with those that have one
-fn margin(value: Json) -> Result<BedMargin> {
-    let take = |name: &str, value: &Json| number(name, value, MARGIN_RANGE, "mm").map(Length::mm);
-    let made = if let Json::Object(_) = value {
-        let mut edges = BedEdges {
-            left: Length::ZERO,
-            right: Length::ZERO,
-            front: Length::ZERO,
-            back: Length::ZERO,
-        };
+fn margin(value: Json) -> Result<Margin> {
+    let mut edges = [None; 4];
+    if matches!(&value, Json::Object(items) if !items.iter().any(|(key, _)| key == "value" || key == "source"))
+    {
+        let names = BedMargin::ZERO.named();
         for (edge, value) in fields(&format!("{MARGIN:?}"), value)? {
             let name = format!("{MARGIN}.{edge}");
-            let place = match edge.as_str() {
-                "left" => &mut edges.left,
-                "right" => &mut edges.right,
-                "front" => &mut edges.front,
-                "back" => &mut edges.back,
-                _ => return Err(stray(&name)),
-            };
-            *place = take(&name, &value)?;
+            let i = names
+                .iter()
+                .position(|(key, _)| *key == edge)
+                .ok_or_else(|| stray(&name))?;
+            edges[i] = Some(take(&name, value, MARGIN_RANGE)?);
         }
-        BedMargin::edges(edges)
-    } else if value.as_number().is_some() {
-        BedMargin::uniform(take(MARGIN, &value)?)
     } else {
-        return Err(refused(format!(
-            "{MARGIN:?} is neither a number nor an object with \"left\", \"right\", \"front\" and \"back\""
-        )));
-    };
-    made.map_err(|e| refused(e.reason.clone()))
+        edges.fill(Some(take(MARGIN, value, MARGIN_RANGE)?));
+    }
+    let [left, right, front, back] = edges.map(|own| own.map_or(Length::ZERO, |s| s.value));
+    let value = BedMargin::edges(BedEdges {
+        left,
+        right,
+        front,
+        back,
+    })
+    .map_err(|e| refused(e.reason.clone()))?;
+    Ok(Margin {
+        value,
+        sources: edges.map(|own| own.map(|s| s.source)),
+    })
 }
 
 pub(super) fn read(text: &str) -> Result<Printer> {
@@ -132,7 +163,7 @@ pub(super) fn read(text: &str) -> Result<Printer> {
                         .iter()
                         .position(|known| *known == side)
                         .ok_or_else(|| stray(&name))?;
-                    printer.bed[place] = take(&name, &value, BED_RANGE)?;
+                    printer.bed[place] = take(&name, value, BED_RANGE)?;
                 }
             }
             "fits_mm" => {
@@ -140,37 +171,42 @@ pub(super) fn read(text: &str) -> Result<Printer> {
                     let name = format!("fits_mm.{class}");
                     let fit = Fit::ALL.into_iter().find(|fit| fit.as_str() == class);
                     let fit = fit.ok_or_else(|| stray(&name))?;
-                    printer.gaps[fit as usize] = take(&name, &value, gap_range(fit))?;
+                    printer.gaps[fit as usize] = take(&name, value, gap_range(fit))?;
                 }
             }
-            "hole_allowance_mm" => printer.hole = take(&key, &value, HOLE_RANGE)?,
+            "hole_allowance_mm" => printer.hole = take(&key, value, HOLE_RANGE)?,
             "first_layer" => {
                 for (field, value) in fields("\"first_layer\"", value)? {
                     let name = format!("first_layer.{field}");
                     match field.as_str() {
-                        "relief_mm" => printer.relief = take(&name, &value, RELIEF_RANGE)?,
-                        "height_mm" => printer.layer = take(&name, &value, LAYER_RANGE)?,
+                        "relief_mm" => printer.relief = take(&name, value, RELIEF_RANGE)?,
+                        "height_mm" => printer.layer = take(&name, value, LAYER_RANGE)?,
                         _ => return Err(stray(&name)),
                     }
                 }
             }
             MARGIN => printer.margin = Some(margin(value)?),
             "nozzle_mm" => {
-                printer.nozzle = Some(take(&key, &value, NOZZLE_RANGE)?.length());
+                printer.nozzle = Some(take(&key, value, NOZZLE_RANGE)?);
             }
             "max_overhang_deg" => {
-                let angle = number(&key, &value, OVERHANG_RANGE, "degrees")?;
-                printer.overhang = Some(Angle::degrees(angle));
+                printer.overhang = Some(setting(
+                    &key,
+                    value,
+                    OVERHANG_RANGE,
+                    "degrees",
+                    Angle::degrees,
+                )?);
             }
             "max_bridge_mm" => {
-                printer.bridge = Some(take(&key, &value, BRIDGE_RANGE)?.length());
+                printer.bridge = Some(take(&key, value, BRIDGE_RANGE)?);
             }
             BIAS => {
                 for (material, value) in fields(&format!("{BIAS:?}"), value)? {
                     let name = format!("{BIAS}.{material}");
                     let known = Material::ALL.into_iter().find(|m| m.as_str() == material);
                     let known = known.ok_or_else(|| stray(&name))?;
-                    let by = take(&name, &value, BIAS_RANGE)?.length();
+                    let by = take(&name, value, BIAS_RANGE)?;
                     printer.bias[known as usize] = Some(by);
                 }
             }
@@ -185,9 +221,9 @@ pub(super) fn read(text: &str) -> Result<Printer> {
         return Err(refused(format!(
             "the gap for {}, {} mm, is smaller than for {}, {} mm. Give all four fits",
             Fit::ALL[i],
-            printer.gaps[i].mm,
+            printer.gaps[i].value.in_mm(),
             Fit::ALL[before],
-            printer.gaps[before].mm,
+            printer.gaps[before].value.in_mm(),
         )));
     }
     if !has_version {

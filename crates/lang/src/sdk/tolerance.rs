@@ -235,13 +235,21 @@ fn tolerances(all: &mut Registry) {
     );
     all.function(
         "printer_tolerance",
-        "how far the printer puts a size off, from its profile. The report says which numbers nobody measured",
+        "how far the printer puts a size off, from its profile. The report gives the source of the setting",
         ["printer", "effect"],
         |printer: Printer, effect: PrintEffect| {
             Tolerance(Ok(ManufacturingTolerance::of(effect, &printer).into()))
         },
     )
     .with_printer();
+    all.function(
+        "measured_variation",
+        "the largest deviations observed across prints, given as positive magnitudes in both directions",
+        ["effect", "!plus", "!minus"],
+        |effect: PrintEffect, plus: Length, minus: Length| {
+            ManufacturingTolerance::measured_variation(effect, plus, minus).map(|own| Tolerance(Ok(own.into())))
+        },
+    );
     all.function(
         "manufacturing_tolerance",
         "the same with numbers of your own, up to `plus` more material or `minus` less, whatever the printer is. For `.Hole` it is a wider or narrower diameter",

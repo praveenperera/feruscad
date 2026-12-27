@@ -222,7 +222,7 @@ impl Shown<'_> {
             EndsTried::Tried(ends) => ends.text(out),
         }
         if let Some(ready) = &done.ready {
-            ready.text(out);
+            ready.text(out, self.source);
         }
         if let Some(written) = &done.written {
             match &written.result {
@@ -460,7 +460,7 @@ impl Shown<'_> {
         fields.push(("files_there", there.unwrap_or(Json::Null)));
         let ready = done.ready.as_ref();
         // checks that pass are no good without the files that they are about
-        let ready = ready.map(|own| own.json(done.pass().filter(|_| done.is_good)));
+        let ready = ready.map(|own| own.json(done.pass().filter(|_| done.is_good), self.source));
         fields.push(("ready", ready.unwrap_or(Json::Null)));
         fields
     }
@@ -1064,7 +1064,7 @@ pub fn answer_fields(own: &Found) -> Vec<(&'static str, Json)> {
     fields
 }
 
-fn report_value(value: ReportValue<'_>) -> Json {
+pub fn report_value(value: ReportValue<'_>) -> Json {
     match value {
         ReportValue::Null => Json::Null,
         ReportValue::Bool(flag) => Json::Bool(flag),

@@ -175,19 +175,112 @@ fn the_report_of_an_export_has_the_same_stack() {
     assert_eq!(own, Some(&answer(&json)["tolerance_stack"]));
 }
 
-/// A measured profile is told apart from a default
 #[test]
-fn a_measured_printer_is_named_as_such() {
-    let printer =
-        r#"{ "format": "kit-printer", "version": 1, "first_layer": { "height_mm": 0.24 } }"#;
+fn the_profile_and_stack_report_the_same_source_in_text_json_and_files() {
+    for (source, words) in [
+        ("default", "a default that nobody measured"),
+        ("manufacturer_spec", "manufacturer specification"),
+        ("estimate", "estimate"),
+        ("measured", "measured"),
+        ("measured_variation", "measured variation"),
+    ] {
+        let printer = format!(
+            r#"{{"format":"kit-printer","version":1,"first_layer":{{"height_mm":{{"source":"{source}","value":0.24}}}}}}"#
+        );
+        let folder = Folder::new(
+            "stack-printer",
+            &[("lid.fcad", LID), ("printer.json", &printer)],
+        );
+        let (exit, text, result) = checked(&folder, &["lid.fcad"]);
+        assert_eq!(exit, 0, "{text}");
+        assert_has(
+            &text,
+            &[&format!("±0.12 mm of the printer (layers, {words})")],
+        );
+        let layer = &result["tolerance_stack"]["contributors"][0];
+        assert_eq!(layer["origin"], source);
+        assert_eq!(layer["setting"], "first_layer.height_mm");
+        let (exit, json) = folder.told(&["export", "lid.fcad", "--json"]);
+        assert_eq!(exit, 0, "{json}");
+        let export: Value = serde_json::from_str(&json).unwrap();
+        let report: Value =
+            serde_json::from_slice(&fs::read(folder.0.join("out/lid/report.json")).unwrap())
+                .unwrap();
+        // the two writers can spell the same number as 256 or 256.0
+        let settings = |json: &Value| {
+            json["printer"]["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| {
+                    let unit = if value.get("mm").is_some() {
+                        "mm"
+                    } else {
+                        "deg"
+                    };
+                    (
+                        value["name"].clone(),
+                        value["from"].clone(),
+                        unit,
+                        value[unit].as_f64().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(settings(&report), settings(&export));
+        assert_eq!(report["printer"]["values"][9]["from"], source);
+        assert_eq!(report["printer"]["values"][9]["mm"], 0.24);
+        assert!(
+            report["answers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["tolerance_stack"] == result["tolerance_stack"])
+        );
+    }
+}
+
+/// v0.1.0 called this plain number measured. The files that it made stay current, and the words say
+/// what the number is
+#[test]
+fn a_plain_profile_keeps_the_digest_of_a_stack_and_reports_an_estimate() {
+    let printer = r#"{"format":"kit-printer","version":1,"first_layer":{"height_mm":0.24}}"#;
     let folder = Folder::new(
-        "stack-printer",
+        "stack-legacy",
         &[("lid.fcad", LID), ("printer.json", printer)],
     );
-    let (_, text, answer) = checked(&folder, &["lid.fcad"]);
-    assert_has(&text, &["±0.12 mm of the printer (layers, measured)"]);
+    let (exit, json) = folder.told(&["check", "lid.fcad", "--json"]);
+    assert_eq!(exit, 0, "{json}");
+    let told: Value = serde_json::from_str(&json).expect("JSON");
     assert_eq!(
-        answer["tolerance_stack"]["contributors"][0]["origin"],
-        "measured"
+        told["report"]["digest"],
+        "adfa1da2adc5124fd4887bb9893c81396cf9b7ddf06fd4c274d94d84b92e8687"
     );
+    let layer = &answer(&json)["tolerance_stack"]["contributors"][0];
+    assert_eq!(layer["name"], "tray-layers");
+    assert_eq!(layer["origin"], "estimate");
+    assert_eq!(layer["setting"], "first_layer.height_mm");
+    let (exit, text) = folder.told(&["check", "lid.fcad"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["±0.12 mm of the printer (layers, estimate)"]);
+}
+
+#[test]
+fn a_measured_spread_is_distinct_from_a_design_allowance() {
+    for (call, origin) in [
+        ("measured_variation", "measured_variation"),
+        ("manufacturing_tolerance", "design"),
+    ] {
+        let model = LID.replace(
+            "printer_tolerance(.Layers)",
+            &format!("{call}(.Layers, plus: 0.1mm, minus: 0.1mm)?"),
+        );
+        let folder = Folder::new("stack-spread", &[("lid.fcad", &model)]);
+        let (exit, text, result) = checked(&folder, &["lid.fcad"]);
+        assert_eq!(exit, 0, "{text}");
+        let layer = &result["tolerance_stack"]["contributors"][0];
+        assert_eq!(layer["origin"], origin);
+        assert_eq!(layer["setting"], Value::Null);
+        assert_has(&text, &[&origin.replace('_', " ")]);
+    }
 }

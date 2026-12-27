@@ -1,4 +1,4 @@
-//! Everything before a print: all checks, the files as another program reads them, the ends of the ranges, and OrcaSlicer
+//! Checks before a print, including declared tests, exported files, input ranges and slicing
 
 mod cover;
 mod gcode;
@@ -15,6 +15,7 @@ use std::thread;
 use feruscad::{Bed, File, PrintedPiece, Verified};
 use feruscad_check::{Limits, check_parts, read_project};
 use feruscad_lang::json::Json;
+use feruscad_lang::source::Source;
 
 use self::orca::{Fill, Orca, PlateTold, Sliced, Trouble};
 use crate::args::ReadyArgs;
@@ -24,12 +25,14 @@ use crate::model::{
     Build, Done, EndsTried, Judged, ReadyFiles, Run, Scope, Session, Wanted, Written, make_all,
     write_all,
 };
+use crate::model_tests::ModelTests;
 use crate::new::STARTER;
 use crate::show::{Command, counted};
 use crate::{Answer, End};
 
 /// What was found out about the files of a design, before any was written
-pub struct Checked {
+pub struct Checked<'a> {
+    tests: &'a ModelTests,
     /// The file for OrcaSlicer, in the folder of the export
     pub project: String,
     /// What another program finds in the files of the parts
@@ -94,7 +97,7 @@ pub enum Pass {
     NotSliced,
 }
 
-impl Checked {
+impl Checked<'_> {
     /// Nothing, unless every single check passed
     pub fn pass(&self) -> Option<Pass> {
         if self.is_refused() || !self.changed.is_empty() {
@@ -111,7 +114,8 @@ impl Checked {
     /// Whether somebody looked and found the design at fault. A look that nobody could take says nothing about it
     fn is_refused(&self) -> bool {
         let has_faults = matches!(&self.files, Looked::Done(own) if !own.faults.is_empty());
-        has_faults
+        !self.tests.is_good()
+            || has_faults
             || match &self.slicing {
                 Slicing::LeftOut | Slicing::NotDone(_) => false,
                 Slicing::Refused(_) => true,
@@ -119,7 +123,11 @@ impl Checked {
             }
     }
 
-    pub fn text(&self, out: &mut String) {
+    pub fn text(&self, out: &mut String, source: &Source) {
+        if !self.tests.is_good() {
+            out.push_str("FAIL model tests\n");
+        }
+        out.push_str(&self.tests.text(source));
         let lines = |out: &mut String, start: &str, all: &[String]| {
             for own in all {
                 let _ = writeln!(out, "{start}{own}");
@@ -153,7 +161,7 @@ impl Checked {
         }
     }
 
-    pub fn json(&self, pass: Option<Pass>) -> Json {
+    pub fn json(&self, pass: Option<Pass>, source: &Source) -> Json {
         let texts =
             |all: &[String]| Json::List(all.iter().map(|own| own.as_str().into()).collect());
         let verdict = match pass {
@@ -179,6 +187,10 @@ impl Checked {
         });
         Json::Object(vec![
             ("verdict", verdict.into()),
+            (
+                "model_tests",
+                Json::Object(self.tests.fields(source).into()),
+            ),
             ("project", self.project.as_str().into()),
             ("unread", Json::text_or_null(unread)),
             ("faults", texts(faults)),
@@ -303,32 +315,44 @@ fn ready_all(args: &ReadyArgs) -> Result<Answer, Answer> {
         scope: Scope::Export(layout),
         step: None,
     };
-    let made = make_all(&runs, &wanted);
-    let mut checked: Vec<Option<Checked>> = runs.iter().map(|_| None).collect();
+    // cases have their own inputs, so one run covers all requested variants
+    let tests = runs
+        .iter()
+        .all(|(_, build)| build.is_good())
+        .then(|| session.model_tests(json))
+        .transpose()?;
+    let mut checked: Vec<Option<Checked<'_>>> = runs.iter().map(|_| None).collect();
     let mut ends: Vec<EndsTried> = runs.iter().map(|_| EndsTried::NotAsked).collect();
     let mut written: Vec<Option<Written>> = runs.iter().map(|_| None).collect();
-    match made {
-        // a folder that does not take the files needs no slicer to be told
+    // preparing an export already creates its folder and takes its lock
+    let prepared = match &tests {
+        Some(tests) if tests.is_good() => make_all(&runs, &wanted).map(|all| Some((tests, all))),
+        _ => Ok(None),
+    };
+    match prepared {
         Err(own) => {
             let (at, refusal) = *own;
             written[at] = Some(refusal);
         }
-        Ok(all) => {
-            // the first time it builds an image, so one that nobody needs is not looked for
-            let orca = match args.no_slicer {
-                _ if all.is_empty() => None,
-                true => None,
-                false => Some(Orca::open()),
-            };
-            for (at, own) in all.iter().enumerate() {
-                let Judged::Verified(verified) = &runs[at].1.judged else {
-                    continue;
-                };
-                let checks = Checked::of(own, verified, orca.as_ref(), args.walls);
-                checked[at] = Some(Checked {
-                    is_starter: session.text() == STARTER,
-                    ..checks
-                });
+        Ok(files) => {
+            if let Some((tests, all)) = &files {
+                let orca = (!args.no_slicer && !all.is_empty()).then(Orca::open);
+                for (at, own) in all.iter().enumerate() {
+                    let Judged::Verified(verified) = &runs[at].1.judged else {
+                        continue;
+                    };
+                    let checks = Checked::of(own, verified, orca.as_ref(), args.walls, tests);
+                    checked[at] = Some(Checked {
+                        is_starter: session.text() == STARTER,
+                        ..checks
+                    });
+                }
+            } else if let Some(tests) = &tests {
+                for ((_, build), check) in runs.iter().zip(&mut checked) {
+                    if let Judged::Verified(verified) = &build.judged {
+                        *check = Some(Checked::blocked(verified, tests, args.no_slicer));
+                    }
+                }
             }
             for ((run, build), ends) in runs.iter().zip(&mut ends) {
                 if !build.is_good() {
@@ -340,17 +364,15 @@ fn ready_all(args: &ReadyArgs) -> Result<Answer, Answer> {
                     session.ends(run, build, args.builds.unwrap_or(MOST_BUILDS))
                 };
             }
-            // last, as the ends take the most time
             let changed = session.changed(&args.model);
             for own in checked.iter_mut().flatten() {
                 own.changed.clone_from(&changed);
             }
-            let is_good = !all.is_empty()
-                && ends.iter().all(EndsTried::is_good)
+            let is_good = ends.iter().all(EndsTried::is_good)
                 && checked
                     .iter()
                     .all(|own| own.as_ref().is_some_and(|own| own.pass().is_some()));
-            if is_good {
+            if is_good && let Some((_, all)) = files {
                 written = write_all(&runs, all, &wanted);
             }
         }
@@ -385,16 +407,34 @@ fn ready_all(args: &ReadyArgs) -> Result<Answer, Answer> {
     Ok(session.answer(session.results(all), Command::Ready, json, end))
 }
 
-impl Checked {
+impl<'a> Checked<'a> {
+    fn blocked(verified: &Verified, tests: &'a ModelTests, no_slicer: bool) -> Self {
+        let why = "the model tests did not pass";
+        Self {
+            tests,
+            project: format!("{}.3mf", verified.design().name()),
+            files: Looked::NotDone(why.into()),
+            slicing: if no_slicer {
+                Slicing::LeftOut
+            } else {
+                Slicing::NotDone(why.into())
+            },
+            changed: Vec::new(),
+            is_starter: false,
+        }
+    }
+
     fn of(
         files: &ReadyFiles,
         verified: &Verified,
         orca: Option<&Result<Orca, Trouble>>,
         walls: u8,
+        tests: &'a ModelTests,
     ) -> Self {
         let design = verified.design();
         let project = format!("{}.3mf", design.name());
         let mut own = Self {
+            tests,
             project,
             files: Looked::Done(FilesTold::default()),
             slicing: Slicing::LeftOut,

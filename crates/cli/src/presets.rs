@@ -12,7 +12,7 @@ pub struct Preset {
     pub note: Option<&'static str>,
 }
 
-/// The nozzle that all of them come with, in mm. A profile has it only in its name, as no check asks for it
+/// The nozzle that all of them come with, in mm. The preset records the stock size
 pub const NOZZLE: f64 = 0.4;
 
 /// The first layer for that nozzle, in mm, which is the default of a profile too
@@ -63,6 +63,27 @@ impl Preset {
   "format": "kit-printer",
   "version": 1,
   "name": "{}, {NOZZLE} mm nozzle",
+  "bed_mm": {{
+    "width": {{ "value": {width}, "source": "manufacturer_spec" }},
+    "depth": {{ "value": {depth}, "source": "manufacturer_spec" }},
+    "height": {{ "value": {height}, "source": "manufacturer_spec" }}
+  }},
+  "nozzle_mm": {{ "value": {NOZZLE}, "source": "manufacturer_spec" }},
+  "first_layer": {{ "height_mm": {{ "value": {FIRST_LAYER}, "source": "default" }} }}
+}}
+"#,
+            self.name
+        )
+    }
+
+    /// Its file as v0.1.0 wrote it, without sources. Folders of that version still have it
+    fn profile_of_0_1_0(&self) -> String {
+        let [width, depth, height] = self.bed;
+        format!(
+            r#"{{
+  "format": "kit-printer",
+  "version": 1,
+  "name": "{}, {NOZZLE} mm nozzle",
   "bed_mm": {{ "width": {width}, "depth": {depth}, "height": {height} }},
   "first_layer": {{ "height_mm": {FIRST_LAYER} }}
 }}
@@ -82,14 +103,19 @@ pub fn unknown() -> &'static str {
 "#
 }
 
-/// Whether a file is as this program writes it for one of these printers, so that nobody loses anything with it
+/// Whether a file is as this program or v0.1.0 writes it for one of these printers, so that nobody loses anything with it
 pub fn is_untouched(text: &str) -> bool {
-    text == unknown() || PRESETS.iter().any(|own| own.profile() == text)
+    text == unknown()
+        || PRESETS
+            .iter()
+            .any(|own| own.profile() == text || own.profile_of_0_1_0() == text)
 }
 
 #[cfg(test)]
 mod tests {
-    use feruscad::{Printer, mm};
+    use feruscad::{
+        ManufacturingTolerance, PrintEffect, Printer, PrinterSource, ToleranceOrigin, mm,
+    };
 
     use super::*;
 
@@ -102,6 +128,7 @@ mod tests {
             "fits_mm.loose",
             "hole_allowance_mm",
             "first_layer.relief_mm",
+            "first_layer.height_mm",
         ];
         for preset in &PRESETS {
             let printer = Printer::parse(&preset.profile()).expect(preset.id);
@@ -109,6 +136,19 @@ mod tests {
             let sides = [bed.width, bed.depth, bed.height];
             assert_eq!(sides, preset.bed.map(|own| mm(f64::from(own))));
             assert_eq!(printer.defaults(), unmeasured, "{}", preset.id);
+            assert!(
+                printer.settings()[..3]
+                    .iter()
+                    .all(|s| s.source == PrinterSource::ManufacturerSpec)
+            );
+            for effect in PrintEffect::ALL {
+                let origin = ManufacturingTolerance::of(effect, &printer).origin();
+                assert!(
+                    matches!(origin, ToleranceOrigin::Default { .. }),
+                    "{} {effect:?}: {origin:?}",
+                    preset.id
+                );
+            }
             assert!(is_untouched(&preset.profile()));
         }
         let printer = Printer::parse(unknown()).expect("a profile");

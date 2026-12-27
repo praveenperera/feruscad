@@ -2,11 +2,16 @@ use std::time::Duration;
 
 use feruscad::{Design, Exceptions, Part, PrintedPiece, Printer, Solid, Supports, mm};
 
+use feruscad_lang::source::Source;
+
 use super::orca::PlateTold;
 use super::{Checked, FilesTold, Hanging, Look, Looked, Pass, Slicing, in_the_air};
+use crate::model_tests::ModelTests;
 
-fn checked(slicing: Slicing) -> Checked {
+fn checked(slicing: Slicing) -> Checked<'static> {
+    static TESTS: std::sync::LazyLock<ModelTests> = std::sync::LazyLock::new(ModelTests::default);
     Checked {
+        tests: &TESTS,
         project: "clip.3mf".into(),
         files: Looked::Done(FilesTold::default()),
         slicing,
@@ -77,7 +82,7 @@ fn only_a_file_that_was_sliced_without_a_problem_is_ready() {
         },
     ] {
         let mut text = String::new();
-        own.text(&mut text);
+        own.text(&mut text, &Source::new("clip.fcad", ""));
         assert_eq!(own.pass(), None, "{text}");
         assert!(text.contains("FAIL "), "{text}");
         assert!(!text.contains("READY"), "{text}");
@@ -111,7 +116,7 @@ fn a_look_that_nobody_took_is_no_fault_of_the_design() {
         (checked(Slicing::Done(look())), false),
     ] {
         let mut text = String::new();
-        own.text(&mut text);
+        own.text(&mut text, &Source::new("clip.fcad", ""));
         assert_eq!(own.is_refused(), is_refused, "{text}");
     }
 }
@@ -169,7 +174,7 @@ fn only_a_piece_that_settles_its_supports_may_hang_in_the_air() {
 #[test]
 fn a_plate_tells_its_grams_and_its_time() {
     let mut text = String::new();
-    checked(Slicing::Done(look())).text(&mut text);
+    checked(Slicing::Done(look())).text(&mut text, &Source::new("clip.fcad", ""));
     assert!(
         text.contains(
             "plate 1: 22.4 g of PLA in 125 layers, 2 h 40 min at slow made-up speeds, with 2 walls and 15% infill\n"

@@ -34,20 +34,23 @@ pub fn test(args: &TestArgs) -> Answer {
     let read_input = |name: FileName<'_>| match name {
         FileName::OfModel(path) | FileName::OfCaller(path) => read(&folder.join(path)),
     };
-    let results = match run_tests(&TestJob {
-        source: &source,
-        filter: args.filter.as_deref(),
-        printer: printer.printer.clone(),
-        limits: Limits {
-            time: Duration::from_secs(args.seconds),
-            ..Limits::default()
+    let results = match ModelTests::run(
+        &TestJob {
+            source: &source,
+            filter: args.filter.as_deref(),
+            printer: printer.printer.clone(),
+            limits: Limits {
+                time: Duration::from_secs(args.seconds),
+                ..Limits::default()
+            },
+            read: &read_input,
         },
-        read: &read_input,
-    }) {
+        args.json,
+    ) {
         Ok(results) => results,
-        Err(problems) => return bad_source(&source, &problems, args.json),
+        Err(answer) => return answer,
     };
-    if results.is_empty() {
+    if results.0.is_empty() {
         let (message, hint) = if args.filter.is_some() {
             (
                 "no test names match the filter",
@@ -61,7 +64,23 @@ pub fn test(args: &TestArgs) -> Answer {
         };
         return failure(Code::BadCommand, message, hint, args.json);
     }
-    show(&source, &printer, &results, args.json)
+    let end = if results.is_good() {
+        End::Done
+    } else {
+        End::Refused
+    };
+    let text = if args.json {
+        let mut fields = vec![
+            ("ok", Json::Bool(results.is_good())),
+            ("file", source.name().into()),
+            ("printer", printer.json()),
+        ];
+        fields.extend(results.fields(&source));
+        line(fields)
+    } else {
+        format!("{}\n{}", printer.text(), results.text(&source))
+    };
+    Answer { text, end }
 }
 
 fn bad_source(source: &Source, problems: &[Diagnostic], json: bool) -> Answer {
@@ -91,47 +110,56 @@ fn bad_source(source: &Source, problems: &[Diagnostic], json: bool) -> Answer {
     }
 }
 
-fn show(source: &Source, printer: &Chosen, results: &[TestResult], json: bool) -> Answer {
-    let count = |status| {
-        results
+/// All selected cases, in declaration order
+#[derive(Default)]
+pub struct ModelTests(Vec<TestResult>);
+
+impl ModelTests {
+    pub fn run(job: &TestJob<'_>, json: bool) -> Result<Self, Answer> {
+        run_tests(job)
+            .map(Self)
+            .map_err(|problems| bad_source(job.source, &problems, json))
+    }
+
+    pub fn is_good(&self) -> bool {
+        self.0.iter().all(|case| case.status == TestStatus::Pass)
+    }
+
+    fn count(&self, status: TestStatus) -> usize {
+        self.0
             .iter()
             .filter(|result| result.status == status)
             .count()
-    };
-    let passed = count(TestStatus::Pass);
-    let failed = count(TestStatus::Fail);
-    let not_clear = count(TestStatus::NotClear);
-    let end = if passed == results.len() {
-        End::Done
-    } else {
-        End::Refused
-    };
-    let text = if json {
-        line(vec![
-            ("ok", Json::Bool(end == End::Done)),
-            ("file", source.name().into()),
-            ("printer", printer.json()),
+    }
+
+    pub fn fields(&self, source: &Source) -> [(&'static str, Json); 2] {
+        [
             (
                 "counts",
                 Json::Object(vec![
-                    ("pass", passed.into()),
-                    ("fail", failed.into()),
-                    ("not_clear", not_clear.into()),
+                    ("pass", self.count(TestStatus::Pass).into()),
+                    ("fail", self.count(TestStatus::Fail).into()),
+                    ("not_clear", self.count(TestStatus::NotClear).into()),
                 ]),
             ),
             (
                 "tests",
                 Json::List(
-                    results
+                    self.0
                         .iter()
                         .map(|result| result_json(source, result))
                         .collect(),
                 ),
             ),
-        ])
-    } else {
-        let mut text = format!("{}\n", printer.text());
-        for case in results {
+        ]
+    }
+
+    pub fn text(&self, source: &Source) -> String {
+        if self.0.is_empty() {
+            return "no model tests declared\n".into();
+        }
+        let mut text = String::new();
+        for case in &self.0 {
             let _ = writeln!(text, "{} {}", case.status.as_str(), case.name);
             if case.status != TestStatus::Pass {
                 let _ = writeln!(text, "  expected {}", case.expected);
@@ -150,11 +178,13 @@ fn show(source: &Source, printer: &Chosen, results: &[TestResult], json: bool) -
         }
         let _ = writeln!(
             text,
-            "{passed} passed, {failed} failed, {not_clear} not clear"
+            "{} passed, {} failed, {} not clear",
+            self.count(TestStatus::Pass),
+            self.count(TestStatus::Fail),
+            self.count(TestStatus::NotClear)
         );
         text
-    };
-    Answer { text, end }
+    }
 }
 
 fn result_json(source: &Source, result: &TestResult) -> Json {

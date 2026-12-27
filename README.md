@@ -89,7 +89,7 @@ target/release/feruscad export examples/starter.fcad --out out/starter
 
 The compiler takes up to 6 GB for the crate `lang`. With little memory, add `-j 2`.
 
-`feruscad init --printer bambu-p1s` writes a `printer.json` with the bed of your printer beside a first model, and `feruscad init --list` shows the other printers. Fits stay defaults until you measure them with `feruscad calibrate`.
+`feruscad init --printer bambu-p1s` writes a `printer.json` with the bed of your printer beside a first model, and `feruscad init --list` shows the other printers. The bed and nozzle come from the manufacturer. First-layer height and fits use defaults. [Record measurements](docs/printers.md#where-each-value-comes-from) after printing the calibration plate.
 
 `check` builds the parts and reports sizes, volumes, clearances, and printability warnings. [`check --all-sizes`](docs/command.md#all-sizes-at-once) can prove dimensional limits across input ranges and show which checks use samples. `export` writes 3MF and STL files for a slicer, a JSON report, six-view inspection PNGs (`pictures/overview.png`), and an offline 3D viewer (`viewer.html`). A link such as `viewer.html#view=front&cut=z:12` opens the viewer at a cut. Existing `.bcad` models work alongside `.fcad`.
 
@@ -109,7 +109,7 @@ Without a skill, paste this into `AGENTS.md` or into a rule in `.cursor/rules`:
 - Never guess a call: `feruscad guide <task>`, `feruscad calls <word>` and `feruscad explain <code>` look things up
 - After each change run `feruscad check part.fcad --json`, and fix the model until no problem and no warning is left
 - To see it, run `feruscad look part.fcad --view iso --cut y=0` and open the PNG
-- At the end run `feruscad check part.fcad --ends` and `feruscad export part.fcad`, and say which fits are not measured
+- Run `feruscad ready part.fcad` to check the design, declared model tests, range ends and slicing before export. Say which fits are not measured
 ```
 
 - Start with [docs/agents.md](docs/agents.md). The skill is in [skills/feruscad/SKILL.md](skills/feruscad/SKILL.md)

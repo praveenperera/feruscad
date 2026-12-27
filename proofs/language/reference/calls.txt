@@ -766,6 +766,7 @@ press(first: PartItem, second: PartItem, overlap: Option<Length>, within: Option
 seats(first: PartItem, second: PartItem) -> Result<PartFit>
 rests_on(upper: FitSide, lower: FitSide, down: Option<Direction>, within: Option<Length>) -> Result<PartFit>
 printer_tolerance(effect: PrintEffect) -> Tolerance
+measured_variation(effect: PrintEffect, plus: Length, minus: Length) -> Result<Tolerance>
 manufacturing_tolerance(effect: PrintEffect, plus: Length, minus: Length) -> Result<Tolerance>
 tolerance_contributor(name: Text, nominal: Length, tolerance: Tolerance, of: Option<Part>, along: Option<Direction>, times: Option<Number>) -> Result<ToleranceContributor>
 tolerance_chain(name: Text, contributors: List<ToleranceContributor>, along: Option<Direction>) -> Result<ToleranceChain>
@@ -1205,6 +1206,9 @@ StackShare.most: Length
 StackShare.share: Number
 StackShare.variance_share: Number
 ToleranceOrigin.Design
+ToleranceOrigin.ManufacturerSpec(setting: Text)
+ToleranceOrigin.Estimate(setting: Text)
+ToleranceOrigin.MeasuredVariation(setting: Option<Text>)
 ToleranceOrigin.Measured(setting: Text)
 ToleranceOrigin.Default(setting: Text)
 X: Direction

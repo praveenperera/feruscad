@@ -285,7 +285,7 @@ fn an_angle_of_a_chain_is_exact_at_its_ends_and_in_between() {
 fn a_tolerance_of_the_printer_says_who_measured_it() {
     let none = Printer::unmeasured();
     let own =
-        Printer::parse(r#"{ "format": "kit-printer", "version": 1, "hole_allowance_mm": 0.3 }"#)
+        Printer::parse(r#"{ "format": "kit-printer", "version": 1, "hole_allowance_mm": {"value": 0.3, "source": "measured"} }"#)
             .unwrap();
     let hole = |printer: &Printer| ManufacturingTolerance::of(PrintEffect::Hole, printer);
     let setting = "hole_allowance_mm";
@@ -322,6 +322,61 @@ fn a_tolerance_of_the_printer_says_who_measured_it() {
     );
     let told = chain(given).assumptions.join("\n");
     assert!(!told.contains("bore"), "{told}");
+}
+
+#[test]
+fn profile_sources_survive_a_round_trip_for_the_same_layer_height() {
+    let setting = "first_layer.height_mm";
+    for (source, expected) in [
+        ("default", ToleranceOrigin::Default { setting }),
+        (
+            "manufacturer_spec",
+            ToleranceOrigin::ManufacturerSpec { setting },
+        ),
+        ("estimate", ToleranceOrigin::Estimate { setting }),
+        ("measured", ToleranceOrigin::Measured { setting }),
+        (
+            "measured_variation",
+            ToleranceOrigin::MeasuredVariation {
+                setting: Some(setting),
+            },
+        ),
+    ] {
+        let profile = |source: &str| {
+            format!(
+                r#"{{"format":"kit-printer","version":1,"first_layer":{{"height_mm":{{"value":0.2,"source":"{source}"}}}}}}"#
+            )
+        };
+        let printer = Printer::parse(&profile(source)).unwrap();
+        let layer = ManufacturingTolerance::of(PrintEffect::Layers, &printer);
+        assert_eq!(layer.origin(), expected);
+        assert_eq!(layer.origin().setting(), Some(setting));
+        assert_eq!(layer.origin().as_str(), source);
+        assert_eq!(
+            printer,
+            Printer::parse(&profile(layer.origin().as_str())).unwrap()
+        );
+        assert_eq!(printer.settings()[9].source.as_str(), source);
+    }
+    let old =
+        Printer::parse(r#"{"format":"kit-printer","version":1,"first_layer":{"height_mm":0.2}}"#)
+            .unwrap();
+    assert_eq!(
+        ManufacturingTolerance::of(PrintEffect::Layers, &old).origin(),
+        ToleranceOrigin::Estimate { setting }
+    );
+    let spread =
+        ManufacturingTolerance::measured_variation(PrintEffect::Outline, mm(0.06), mm(0.04))
+            .unwrap();
+    assert_eq!(
+        spread.origin(),
+        ToleranceOrigin::MeasuredVariation { setting: None }
+    );
+    assert_eq!((spread.plus(), spread.minus()), (mm(0.06), mm(0.04)));
+    assert!(
+        ManufacturingTolerance::measured_variation(PrintEffect::Outline, mm(-0.06), mm(0.04))
+            .is_err()
+    );
 }
 
 // solids

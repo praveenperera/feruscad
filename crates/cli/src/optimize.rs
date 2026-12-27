@@ -328,11 +328,7 @@ fn answer(
         }
         let defaults = printer.printer.defaults();
         if !defaults.is_empty() {
-            let _ = writeln!(
-                text,
-                "Unmeasured printer values use defaults ({})",
-                defaults.join(", ")
-            );
+            let _ = writeln!(text, "Printer defaults ({})", defaults.join(", "));
         }
         text
     };

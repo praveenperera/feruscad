@@ -33,7 +33,7 @@ pub enum Command {
     Test(TestArgs),
     /// The same, and write files for a slicer if all of it holds
     Export(ExportArgs),
-    /// Do everything before a print: all checks, the ends of the ranges, and OrcaSlicer without a network. Only then write the files
+    /// Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
     Ready(ReadyArgs),
     /// Estimate one verified build with local OrcaSlicer and three JSON profiles
     Slice(SliceArgs),
@@ -379,7 +379,7 @@ pub struct ModelArgs {
     /// Only this one of the variants in VALUES.json. Without it, each of them, in a folder of its own
     #[arg(long, value_name = "NAME", requires = "values")]
     pub variant: Option<String>,
-    /// The profile of a measured printer. Without it, printer.json beside the model is used if there is one
+    /// The printer profile. Without it, printer.json beside the model is used if there is one
     #[arg(long, value_name = "FILE")]
     pub printer: Option<PathBuf>,
     /// Keep this many millimeters free along each edge of the bed, such as 15. It takes the place of the margin in the profile
@@ -590,7 +590,7 @@ pub struct LookArgs {
     /// The one of the variants in VALUES.json to draw
     #[arg(long, value_name = "NAME", requires = "values")]
     pub variant: Option<String>,
-    /// The profile of a measured printer. Without it, printer.json beside the model is used if there is one
+    /// The printer profile. Without it, printer.json beside the model is used if there is one
     #[arg(long, value_name = "FILE")]
     pub printer: Option<PathBuf>,
     /// The seconds that the build may take, and after it the picture, from 1 to 3600

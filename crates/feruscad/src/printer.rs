@@ -108,37 +108,97 @@ pub struct Bed {
     pub height: Length,
 }
 
-/// A number of a printer, and whether somebody measured it
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Setting {
-    mm: f64,
-    is_given: bool,
+/// Where a printer setting comes from
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrinterSource {
+    /// A standard value used in the absence of better information
+    Default,
+    /// Published by the manufacturer
+    ManufacturerSpec,
+    /// An estimate, including any number supplied without a source
+    Estimate,
+    /// A measurement on this printer
+    Measured,
+    /// Variation observed across prints
+    MeasuredVariation,
 }
 
-impl Setting {
-    fn length(self) -> Length {
-        Length::mm(self.mm)
+impl PrinterSource {
+    /// The name in profiles and reports
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::ManufacturerSpec => "manufacturer_spec",
+            Self::Estimate => "estimate",
+            Self::Measured => "measured",
+            Self::MeasuredVariation => "measured_variation",
+        }
     }
 }
 
-impl Digested for Setting {
+impl Digested for PrinterSource {
     fn digest_into(&self, d: &mut Digester) {
-        let Self { mm, is_given } = self;
-        d.number(*mm);
-        is_given.digest_into(d);
+        // preserve the original absent and supplied encodings for unannotated profiles
+        match self {
+            Self::Default => false.digest_into(d),
+            Self::Estimate => true.digest_into(d),
+            other => d.text(other.as_str()),
+        }
     }
 }
 
-const fn assumed(mm: f64) -> Setting {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Setting<T = Length> {
+    value: T,
+    source: PrinterSource,
+}
+
+impl<T> Setting<T> {
+    fn estimate(value: T) -> Self {
+        Self {
+            value,
+            source: PrinterSource::Estimate,
+        }
+    }
+}
+
+impl<T: Digested> Digested for Setting<T> {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self { value, source } = self;
+        d.all(&[value, source]);
+    }
+}
+
+fn assumed(mm: f64) -> Setting {
     Setting {
-        mm,
-        is_given: false,
+        value: Length::mm(mm),
+        source: PrinterSource::Default,
     }
 }
 
-/// What a printer does to sizes
-///
-/// Values that nobody has measured are defaults, and every report says which ones
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Margin {
+    value: BedMargin,
+    /// In the order of `BedMargin::named`. None for an edge that the profile does not name
+    sources: [Option<PrinterSource>; 4],
+}
+
+impl Margin {
+    /// Whether it says no more than the plain numbers of a profile without sources, which could
+    /// leave edges out too
+    fn is_plain(&self) -> bool {
+        let mut named = self.sources.iter().flatten();
+        named.all(|source| *source == PrinterSource::Estimate)
+    }
+
+    /// The source of each edge, which is a default for one that nobody named
+    fn edge_sources(&self) -> [PrinterSource; 4] {
+        self.sources
+            .map(|own| own.unwrap_or(PrinterSource::Default))
+    }
+}
+
+/// What a printer does to sizes, with a source for each setting
 #[derive(Clone, Debug, PartialEq)]
 pub struct Printer {
     name: Option<String>,
@@ -149,13 +209,13 @@ pub struct Printer {
     relief: Setting,
     layer: Setting,
     /// What profiles could not say from the start. None for what nobody gave
-    margin: Option<BedMargin>,
-    nozzle: Option<Length>,
+    margin: Option<Margin>,
+    nozzle: Option<Setting>,
     /// From upright
-    overhang: Option<Angle>,
-    bridge: Option<Length>,
+    overhang: Option<Setting<Angle>>,
+    bridge: Option<Setting>,
     /// In the order of `Material::ALL`
-    bias: [Option<Length>; 4],
+    bias: [Option<Setting>; 4],
 }
 
 impl Digested for Printer {
@@ -174,12 +234,27 @@ impl Digested for Printer {
             bias,
         } = self;
         d.all(&[name, bed, gaps, hole, relief, layer]);
-        d.added("bed margin", margin.as_ref());
-        d.added("nozzle", nozzle.as_ref());
-        d.added("most overhang", overhang.as_ref());
-        d.added("longest bridge", bridge.as_ref());
+        if let Some(margin) = margin {
+            d.added("bed margin", Some(&margin.value));
+            // keep the digest of margins in earlier profiles
+            let sources = (!margin.is_plain()).then(|| margin.edge_sources());
+            d.added("margin sources", sources.as_ref());
+        }
+        optional(d, "nozzle", nozzle.as_ref());
+        optional(d, "most overhang", overhang.as_ref());
+        optional(d, "longest bridge", bridge.as_ref());
         for (material, by) in Material::ALL.iter().zip(bias) {
-            d.added(&format!("bias for {}", material.as_str()), by.as_ref());
+            optional(d, &format!("bias for {}", material.as_str()), by.as_ref());
+        }
+    }
+}
+
+// keep the digest of optional values in earlier profiles
+fn optional<T: Digested>(d: &mut Digester, name: &str, setting: Option<&Setting<T>>) {
+    if let Some(Setting { value, source }) = setting {
+        d.added(name, Some(value));
+        if *source != PrinterSource::Estimate {
+            d.added("source", Some(source));
         }
     }
 }
@@ -215,7 +290,7 @@ fn gap_range(fit: Fit) -> RangeInclusive<f64> {
 /// The first class whose gap is smaller than that of the tighter one before it, and that one
 fn out_of_order(gaps: &[Setting; 4]) -> Option<(usize, usize)> {
     (1..4)
-        .find(|&i| gaps[i].mm < gaps[i - 1].mm)
+        .find(|&i| gaps[i].value < gaps[i - 1].value)
         .map(|i| (i, i - 1))
 }
 
@@ -283,7 +358,10 @@ impl Printer {
     pub fn with_bed_margin(self, margin: BedMargin) -> Result<Self> {
         margin.check(self.bed())?;
         Ok(Self {
-            margin: Some(margin),
+            margin: Some(Margin {
+                value: margin,
+                sources: [Some(PrinterSource::Estimate); 4],
+            }),
             ..self
         })
     }
@@ -291,7 +369,7 @@ impl Printer {
     /// The same with the diameter of its nozzle, from 0.1 to 2 mm. The check of thin walls asks for
     /// what it can lay down
     pub fn with_nozzle(self, diameter: Length) -> Result<Self> {
-        let nozzle = given("nozzle", diameter, NOZZLE_RANGE)?.length();
+        let nozzle = given("nozzle", diameter, NOZZLE_RANGE)?;
         Ok(Self {
             nozzle: Some(nozzle),
             ..self
@@ -314,14 +392,14 @@ impl Printer {
             return Err(fault.measured(angle, Angle::degrees(near)));
         }
         Ok(Self {
-            overhang: Some(angle),
+            overhang: Some(Setting::estimate(angle)),
             ..self
         })
     }
 
     /// The same with the longest bridge that it prints without supports, up to 200 mm
     pub fn with_max_bridge(self, length: Length) -> Result<Self> {
-        let bridge = given("max bridge", length, BRIDGE_RANGE)?.length();
+        let bridge = given("max bridge", length, BRIDGE_RANGE)?;
         Ok(Self {
             bridge: Some(bridge),
             ..self
@@ -333,11 +411,11 @@ impl Printer {
     pub fn with_material_clearance_bias(self, material: Material, by: Length) -> Result<Self> {
         let mut bias = self.bias;
         let given = given(&format!("clearance bias for {material}"), by, BIAS_RANGE)?;
-        bias[material as usize] = Some(given.length());
+        bias[material as usize] = Some(given);
         Ok(Self { bias, ..self })
     }
 
-    /// The same with a measured gap for one class. A press fit may have a gap below zero, which is
+    /// The same with an estimated gap for one class. A press fit may have a gap below zero, which is
     /// an overlap
     ///
     /// Give looser classes first when they get wider, as no class may be tighter than the one
@@ -352,14 +430,14 @@ impl Printer {
                 Fit::ALL[i],
                 Fit::ALL[before]
             );
-            let found = Length::mm(gaps[i].mm);
+            let found = gaps[i].value;
             return Err(Fault::new(FaultCode::BadOptions, "printer", reason)
-                .measured(found, Length::mm(gaps[before].mm)));
+                .measured(found, gaps[before].value));
         }
         Ok(Self { gaps, ..self })
     }
 
-    /// The same with a measured allowance for round holes, which come out smaller than modeled
+    /// The same with an estimated allowance for round holes, which come out smaller than modeled
     pub fn with_hole_allowance(self, by: Length) -> Result<Self> {
         Ok(Self {
             hole: given("hole allowance", by, HOLE_RANGE)?,
@@ -410,7 +488,7 @@ impl Printer {
     /// It is for one side, so a square peg is twice this narrower than its hole
     pub fn gap(&self, gap: impl Into<Gap>) -> Length {
         match gap.into() {
-            Gap::Fit(fit) => Length::mm(self.gaps[fit as usize].mm),
+            Gap::Fit(fit) => self.gaps[fit as usize].value,
             Gap::Exact(gap) => gap.gap(),
         }
     }
@@ -448,7 +526,7 @@ impl Printer {
     /// How much more the gap of each class needs on one side for parts of this material. Below zero,
     /// it needs less, and zero when nobody gave one
     pub fn material_clearance_bias(&self, material: Material) -> Length {
-        self.bias[material as usize].unwrap_or(Length::ZERO)
+        self.bias[material as usize].map_or(Length::ZERO, |s| s.value)
     }
 
     /// How much wider a class of fit is between bodies of these filaments, with an entry for each
@@ -471,12 +549,12 @@ impl Printer {
     ///
     /// It is for a hole that stands upright on the bed
     pub fn hole(&self, diameter: Length) -> Length {
-        diameter + Length::mm(self.hole.mm)
+        diameter + self.hole.value
     }
 
     /// The space that it can print in
     pub fn bed(&self) -> Bed {
-        let [width, depth, height] = self.bed.map(|s| Length::mm(s.mm));
+        let [width, depth, height] = self.bed.map(|s| s.value);
         Bed {
             width,
             depth,
@@ -486,7 +564,7 @@ impl Printer {
 
     /// The strip along its edges that parts keep free
     pub fn bed_margin(&self) -> BedMargin {
-        self.margin.unwrap_or_default()
+        self.margin.map_or(BedMargin::ZERO, |m| m.value)
     }
 
     /// Whether somebody gave that strip, also when it is zero, and it is no default
@@ -504,42 +582,43 @@ impl Printer {
 
     /// The diameter of its nozzle, which is 0.4 mm when nobody gave one
     pub fn nozzle(&self) -> Length {
-        self.nozzle.unwrap_or(Length::mm(USUAL_NOZZLE))
+        self.nozzle.map_or(Length::mm(USUAL_NOZZLE), |s| s.value)
     }
 
     /// The farthest that a wall may lean out without supports, from upright. It is 50 degrees when
     /// nobody gave one
     pub fn max_overhang(&self) -> Angle {
         let usual = Angle::degrees(90.0 - OVERHANG_DEGREES);
-        self.overhang.unwrap_or(usual)
+        self.overhang.map_or(usual, |s| s.value)
     }
 
     /// The longest bridge that it prints without supports, if somebody gave one. Without it, checks
     /// take 20 mm
     pub fn max_bridge(&self) -> Option<Length> {
-        self.bridge
+        self.bridge.map(|s| s.value)
     }
 
     /// The longest bridge that checks let pass without supports
     pub(crate) fn longest_bridge(&self) -> LongestBridge {
-        self.bridge.map_or(LongestBridge::USUAL, |length| {
+        self.max_bridge().map_or(LongestBridge::USUAL, |length| {
             LongestBridge::new(length.in_mm()).expect("the profile keeps its bridge in range")
         })
     }
 
     /// The height of the first layer
     pub fn first_layer(&self) -> Length {
-        Length::mm(self.layer.mm)
+        self.layer.value
     }
 
     /// The height of a layer for checks. A slicer takes thinner ones than the first where it wants
     pub(crate) fn thin_layer(&self) -> LayerHeight {
-        LayerHeight::new(self.layer.mm.min(0.2)).expect("the profile keeps its layers in range")
+        LayerHeight::new(self.layer.value.in_mm().min(0.2))
+            .expect("the profile keeps its layers in range")
     }
 
     /// How much wider than modeled the first layer comes out on each side
     pub fn first_layer_spread(&self) -> Length {
-        Length::mm(self.relief.mm)
+        self.relief.value
     }
 
     /// How many pieces a length needs, so that each one fits on the bed in any turn by 90 degrees,
@@ -568,14 +647,23 @@ impl Printer {
         Ok((length / left - 1e-9).ceil() as usize)
     }
 
-    /// Every value by its name in a profile, in the order of its fields
-    pub(crate) fn settings(&self) -> Vec<PrinterValue> {
-        let measured = |(name, s): (String, Setting)| PrinterValue {
-            name,
-            value: Length::mm(s.mm).into(),
-            is_given: s.is_given,
-            is_optional: false,
+    /// The source of the setting used for each print effect
+    pub(crate) fn effect_setting(
+        &self,
+        effect: crate::PrintEffect,
+    ) -> (&'static str, Length, PrinterSource) {
+        use crate::PrintEffect;
+        let (name, setting) = match effect {
+            PrintEffect::Outline => ("fits_mm.snug", self.gaps[Fit::Snug as usize]),
+            PrintEffect::Layers => ("first_layer.height_mm", self.layer),
+            PrintEffect::Hole => ("hole_allowance_mm", self.hole),
+            PrintEffect::FirstLayer => ("first_layer.relief_mm", self.relief),
         };
+        (name, setting.value, setting.source)
+    }
+
+    /// Every setting in profile order, including defaults for omitted fields
+    pub fn settings(&self) -> Vec<PrinterValue> {
         let bed = ["width", "depth", "height"]
             .iter()
             .zip(self.bed)
@@ -589,63 +677,89 @@ impl Printer {
             ("first_layer.relief_mm", self.relief),
             ("first_layer.height_mm", self.layer),
         ];
-        let margin = self.bed_margin().named().map(|(edge, by)| PrinterValue {
-            name: format!("{MARGIN}.{edge}"),
-            value: by.into(),
-            is_given: self.margin.is_some(),
-            is_optional: true,
-        });
+        let margin = self
+            .bed_margin()
+            .named()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (edge, by))| {
+                PrinterValue::optional(
+                    format!("{MARGIN}.{edge}"),
+                    by,
+                    self.margin.map(|m| m.edge_sources()[i]),
+                )
+            });
         let single = [
-            PrinterValue {
-                name: "nozzle_mm".into(),
-                value: self.nozzle().into(),
-                is_optional: true,
-                is_given: self.nozzle.is_some(),
-            },
-            PrinterValue {
-                name: "max_overhang_deg".into(),
-                value: self.max_overhang().into(),
-                is_optional: true,
-                is_given: self.overhang.is_some(),
-            },
-            PrinterValue {
-                name: "max_bridge_mm".into(),
-                value: Length::mm(self.longest_bridge().mm()).into(),
-                is_optional: true,
-                is_given: self.bridge.is_some(),
-            },
+            PrinterValue::optional(
+                "nozzle_mm".into(),
+                self.nozzle(),
+                self.nozzle.map(|s| s.source),
+            ),
+            PrinterValue::optional(
+                "max_overhang_deg".into(),
+                self.max_overhang(),
+                self.overhang.map(|s| s.source),
+            ),
+            PrinterValue::optional(
+                "max_bridge_mm".into(),
+                Length::mm(self.longest_bridge().mm()),
+                self.bridge.map(|s| s.source),
+            ),
         ];
-        let bias = Material::ALL.map(|m| PrinterValue {
-            name: format!("{BIAS}.{}", m.as_str()),
-            value: self.material_clearance_bias(m).into(),
-            is_optional: true,
-            is_given: self.bias[m as usize].is_some(),
+        let bias = Material::ALL.map(|m| {
+            PrinterValue::optional(
+                format!("{BIAS}.{}", m.as_str()),
+                self.material_clearance_bias(m),
+                self.bias[m as usize].map(|s| s.source),
+            )
         });
         bed.chain(gaps)
             .chain(rest.map(|(name, s)| (name.into(), s)))
-            .map(measured)
+            .map(|(name, s)| PrinterValue {
+                name,
+                value: s.value.into(),
+                source: s.source,
+                presence: Presence::Required,
+            })
             .chain(margin)
             .chain(single)
             .chain(bias)
             .collect()
     }
 
-    /// Every length with its name in a profile, and with the default where nobody measured it
+    /// Every length with its name in a profile, and with a default for each missing required field
     ///
     /// Those that a profile may leave out without being incomplete are only here when it has them, such
     /// as the margin of the bed. [`Self::left_out`] names the others
     pub fn values(&self) -> Vec<(String, Length)> {
         let known = |own: PrinterValue| {
             let length = own.value.typed().ok()?;
-            (own.is_given || !own.is_optional).then_some((own.name, length))
+            (own.presence != Presence::Omitted).then_some((own.name, length))
         };
         self.settings().into_iter().filter_map(known).collect()
     }
 
-    /// The names of the values that should be measured and that nobody has, so that the default counts
+    /// Required and supplied settings without measurements on the printer
+    pub fn unmeasured_settings(&self) -> Vec<String> {
+        self.settings()
+            .into_iter()
+            .filter(|s| {
+                s.presence != Presence::Omitted
+                    && matches!(
+                        s.source,
+                        PrinterSource::Default
+                            | PrinterSource::ManufacturerSpec
+                            | PrinterSource::Estimate
+                    )
+            })
+            .map(|s| s.name)
+            .collect()
+    }
+
+    /// Required settings that use defaults
     pub fn defaults(&self) -> Vec<String> {
         let all = self.settings().into_iter();
-        all.filter(|own| !own.is_given && !own.is_optional)
+        all.filter(|own| own.presence == Presence::Required && own.source == PrinterSource::Default)
             .map(|own| own.name)
             .collect()
     }
@@ -655,7 +769,7 @@ impl Printer {
     /// The checks go by their usual numbers then, and `report.json` marks them as defaults
     pub fn left_out(&self) -> Vec<String> {
         let all = self.settings().into_iter();
-        all.filter(|own| !own.is_given && own.is_optional)
+        all.filter(|own| own.presence == Presence::Omitted)
             .map(|own| own.name)
             .collect()
     }
@@ -666,24 +780,45 @@ const MARGIN: &str = "bed_margin_mm";
 const BIAS: &str = "material_clearance_bias_mm";
 
 /// A value of a printer for people and programs
-pub(crate) struct PrinterValue {
-    pub(crate) name: String,
-    /// What the checks go by, so the usual one when nobody gave another
-    pub(crate) value: Quantity,
-    pub(crate) is_given: bool,
-    /// A profile without it is complete
-    pub(crate) is_optional: bool,
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrinterValue {
+    /// The dotted name in a profile
+    pub name: String,
+    /// The quantity used in checks
+    pub value: Quantity,
+    /// Where the quantity comes from
+    pub source: PrinterSource,
+    presence: Presence,
 }
 
-/// Takes a number and remembers that it was given
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    Required,
+    Supplied,
+    Omitted,
+}
+
+impl PrinterValue {
+    fn optional(name: String, value: impl Into<Quantity>, source: Option<PrinterSource>) -> Self {
+        Self {
+            name,
+            value: value.into(),
+            source: source.unwrap_or(PrinterSource::Default),
+            presence: if source.is_some() {
+                Presence::Supplied
+            } else {
+                Presence::Omitted
+            },
+        }
+    }
+}
+
+/// An unannotated value from an SDK caller
 fn given(name: &str, value: Length, range: RangeInclusive<f64>) -> Result<Setting> {
     let mm = value.in_mm();
     if range.contains(&mm) {
         // no value is a zero below zero
-        return Ok(Setting {
-            mm: mm + 0.0,
-            is_given: true,
-        });
+        return Ok(Setting::estimate(Length::mm(mm + 0.0)));
     }
     let (least, most) = range.into_inner();
     let near = Length::mm(if mm < least { least } else { most });

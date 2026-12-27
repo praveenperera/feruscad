@@ -163,7 +163,11 @@ fn a_printer_beside_the_model_is_used_and_named() {
     let check = |more: &[&str]| folder.told(&[&["check", "tag.fcad"], more].concat());
     let digest = |more: &[&str]| {
         let told = parsed(&check(&[more, &["--json"]].concat()).1);
-        (told["printer"].clone(), told["report"]["digest"].clone())
+        let mut printer = told["printer"].clone();
+        let settings = printer.as_object_mut().unwrap().remove("values").unwrap();
+        assert_eq!(settings.as_array().unwrap().len(), 21);
+        assert_eq!(settings[7]["from"], "default");
+        (printer, told["report"]["digest"].clone())
     };
     let (exit, text) = check(&[]);
     assert_eq!(exit, 0, "{text}");

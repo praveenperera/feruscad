@@ -52,15 +52,15 @@ Nothing of yours is replaced. A `printer.json` that is there stays, unless `init
 `--printer` puts another preset in its place.
 
 The JSON has `ok`, `folder`, `printer`, `model`, `next` and `problems`. `state` of `printer` is `written`, `replaced` or `kept`, and that of
-`model` is `written`, `kept` or `left_out`. `preset` is `null` when another profile stays than the one that you named. `unmeasured` lists the
-values of the profile in use that are defaults, and `next` has the commands to go on with. `init --list --json` has `presets`, each with
-`preset`, `name`, `bed_mm`, `nozzle_mm`, `first_layer_mm` and `note`.
+`model` is `written`, `kept` or `left_out`. `preset` is `null` when another profile stays than the one that you named. `unmeasured` lists required
+and supplied settings without measurements, and `next` has the commands to go on with. `init --list --json` has `presets`, each with
+`preset`, `name`, `bed_mm`, `nozzle_mm`, `first_layer_mm`, `bed_source`, `nozzle_source`, `first_layer_source` and `note`.
 
 ## The printer
 
-`printer.json` beside the model is the profile of a measured printer and is used by itself. `--printer FILE` names another one, which wins.
+The command uses `printer.json` beside the model when present. `--printer FILE` names another one, which wins.
 The first line of the answer names the printer in use, as does `printer` in the JSON: `chosen` is `by_caller`, `beside_model` or `defaults`,
-beside `file` and `name`. `--bed-margin 15` keeps 15 mm free along each edge of the bed in place of the
+beside `file` and `name`. Each entry in `printer.values` gives its [source](printers.md#where-each-value-comes-from) in `from`. A bare number counts as an estimate. `--bed-margin 15` keeps 15 mm free along each edge of the bed in place of the
 [margin of the profile](printers.md#the-bed-margin-and-what-the-printer-can-do), and `bed_margin` in `printer` has the one in use. A profile that is there and cannot be read is an error, so a part never comes out for the defaults in silence.
 
 `calibrate` writes the [plate that measures a printer](printers.md#print-the-calibration-plate) into `out/calibration`, with the checks,
@@ -501,10 +501,18 @@ In the JSON it is `delta` in `export`, or `null`: `is_same_design`, `design`, `p
 `diff_reports` compares the reports of any two folders.
 ## Before a print
 
-`ready` does everything before a print and writes the files only if all of it passes: the checks, the files of the parts as another program
-reads them, the ends of the ranges as `check --ends` does, and OrcaSlicer. That opens the file and slices every plate in a container of
-Docker without a network. The first time downloads about 500 MB. It has settings of its own for the bed of the printer in use, and never
-sees your projects or settings.
+`ready` checks the design, runs all declared model tests, reads back the part files, checks the ends
+of the ranges as `check --ends` does and slices every plate with OrcaSlicer. It writes files only
+when all requested checks pass.
+
+The tests run once for all variants, with their own inputs, the selected printer and a fresh
+`--seconds` budget per case. A failed or unclear case stops all exports and gives exit code 1.
+A model with no tests can still pass. The text says when none are declared. In JSON,
+`ready.model_tests` has the same `counts` and `tests` as `feruscad test`, with zero counts and an
+empty list when there are none. Neither `--no-ends` nor `--no-slicer` skips model tests.
+
+OrcaSlicer runs in Docker without a network. The first run downloads about 500 MB. It uses its
+own settings for the bed of the selected printer and never sees your projects or settings.
 
 - Every part has to keep its name, size, place, filament, paint and supports, and with walls and infill everywhere no place of it may stay
   without plastic

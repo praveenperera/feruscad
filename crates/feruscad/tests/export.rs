@@ -539,7 +539,7 @@ fn the_report_goes_with_the_files_and_names_the_design_by_its_digest() {
         ("/inputs/0/value", "50mm".into()),
         ("/printer/values/6/name", "fits_mm.loose".into()),
         ("/printer/values/6/mm", 0.35.into()),
-        ("/printer/values/6/from", "profile".into()),
+        ("/printer/values/6/from", "estimate".into()),
         ("/printer/values/5/from", "default".into()),
         ("/filaments/1/slot", 3.into()),
         ("/filaments/1/color", "#C80000".into()),

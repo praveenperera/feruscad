@@ -23,13 +23,14 @@ const PRESETS: [&str; 10] = [
 ];
 
 /// What the report says of a profile with only a bed and a first layer
-const UNMEASURED: [&str; 6] = [
+const DEFAULTS: [&str; 7] = [
     "fits_mm.press",
     "fits_mm.snug",
     "fits_mm.sliding",
     "fits_mm.loose",
     "hole_allowance_mm",
     "first_layer.relief_mm",
+    "first_layer.height_mm",
 ];
 
 fn parsed(text: &str) -> Value {
@@ -64,7 +65,7 @@ fn a_folder_gets_a_profile_and_a_model_that_holds_with_it() {
         (exit, &told["printer"]["chosen"]),
         (0, &json!("beside_model"))
     );
-    let note = format!("so they are defaults: {}", UNMEASURED.join(", "));
+    let note = format!("so they are defaults: {}", DEFAULTS.join(", "));
     assert!(
         told["report"]["notes"][0]["text"]
             .as_str()
@@ -163,7 +164,17 @@ fn every_printer_of_the_list_can_be_taken_and_no_other() {
             (0, &own["bed_mm"]),
             "{text}"
         );
-        assert_eq!(told["printer"]["unmeasured"], json!(UNMEASURED), "{id}");
+        let mut unmeasured = vec!["bed_mm.width", "bed_mm.depth", "bed_mm.height"];
+        unmeasured.extend(DEFAULTS);
+        unmeasured.push("nozzle_mm");
+        assert_eq!(told["printer"]["unmeasured"], json!(unmeasured), "{id}");
+        let values = told["printer"]["values"].as_array().unwrap();
+        assert_eq!(values[9]["from"], "default");
+        assert!(
+            values
+                .iter()
+                .all(|v| v["from"] == "default" || v["from"] == "manufacturer_spec")
+        );
     }
 
     for wrong in ["bambu-p1p", "bambu-p1"] {
@@ -257,4 +268,52 @@ fn a_demo_for_a_bed_that_is_too_small_says_what_a_check_says() {
         "{text}"
     );
     assert!(!folder.0.join("tube-clamp.step").exists());
+}
+
+/// What v0.1.0 wrote for `--printer bambu-p1s`
+const P1S_OF_0_1_0: &str = r#"{
+  "format": "kit-printer",
+  "version": 1,
+  "name": "Bambu Lab P1S, 0.4 mm nozzle",
+  "bed_mm": { "width": 256, "depth": 256, "height": 256 },
+  "first_layer": { "height_mm": 0.2 }
+}
+"#;
+
+#[test]
+fn a_preset_of_an_earlier_version_makes_room_until_somebody_changes_it() {
+    let edited = P1S_OF_0_1_0.replace("0.2 }", "0.24 }");
+    assert_ne!(edited, P1S_OF_0_1_0);
+    for (name, there, id, state, width) in [
+        ("other", P1S_OF_0_1_0, "ender-3", "replaced", 220),
+        ("same", P1S_OF_0_1_0, "bambu-p1s", "replaced", 256),
+        ("edited", &edited, "ender-3", "kept", 256),
+    ] {
+        let folder = Folder::new(&format!("init-old-{name}"), &[("printer.json", there)]);
+        let (exit, text) = folder.told(&["init", "--printer", id, "--printer-only", "--json"]);
+        assert_eq!(exit, 0, "{text}");
+        let printer = &parsed(&text)["printer"];
+        assert_eq!(
+            (&printer["state"], &printer["bed_mm"]["width"]),
+            (&json!(state), &json!(width)),
+            "{name}"
+        );
+        let is_same = text_of(&folder.0.join("printer.json")) == there;
+        assert_eq!(is_same, state == "kept", "{name}");
+    }
+}
+
+#[test]
+fn a_supplied_default_that_is_not_the_built_in_one_shows_its_number() {
+    let profile = r#"{"format": "kit-printer", "version": 1, "name": "wide",
+        "bed_mm": {"width": {"value": 256, "source": "default"}},
+        "nozzle_mm": {"value": 0.8, "source": "default"},
+        "hole_allowance_mm": {"value": 0.9, "source": "default"}}"#;
+    let folder = Folder::new("init-own-default", &[("printer.json", profile)]);
+    let shown = "default in this profile: hole_allowance_mm 0.9mm, nozzle_mm 0.8mm\n  all other settings use defaults\n";
+    for arguments in [&["init"][..], &["check", "starter.fcad"]] {
+        let (exit, text) = folder.told(arguments);
+        assert_eq!(exit, 0, "{text}");
+        assert_has(&text, &[shown]);
+    }
 }

@@ -9,7 +9,7 @@ use super::range::Range;
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::place::{Axis, Direction};
-use crate::printer::{Fit, Printer};
+use crate::printer::{Printer, PrinterSource};
 use crate::text::{plain, way_text};
 
 /// The largest tolerance, in mm
@@ -175,6 +175,21 @@ impl PrintEffect {
 pub enum ToleranceOrigin {
     /// The design gives it
     Design,
+    /// The manufacturer specifies this setting
+    ManufacturerSpec {
+        /// Its name in a profile
+        setting: &'static str,
+    },
+    /// An estimate or a setting with no stated source
+    Estimate {
+        /// Its name in a profile
+        setting: &'static str,
+    },
+    /// A spread observed over several prints
+    MeasuredVariation {
+        /// The profile field, or none for directly supplied offsets
+        setting: Option<&'static str>,
+    },
     /// Somebody measured this value of the printer, and its profile has it
     Measured {
         /// Its name in a profile, such as `hole_allowance_mm`
@@ -192,8 +207,11 @@ impl ToleranceOrigin {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Design => "design",
-            Self::Measured { .. } => "measured",
-            Self::Default { .. } => "default",
+            Self::ManufacturerSpec { .. } => PrinterSource::ManufacturerSpec.as_str(),
+            Self::Estimate { .. } => PrinterSource::Estimate.as_str(),
+            Self::MeasuredVariation { .. } => PrinterSource::MeasuredVariation.as_str(),
+            Self::Measured { .. } => PrinterSource::Measured.as_str(),
+            Self::Default { .. } => PrinterSource::Default.as_str(),
         }
     }
 
@@ -201,7 +219,30 @@ impl ToleranceOrigin {
     pub fn setting(self) -> Option<&'static str> {
         match self {
             Self::Design => None,
-            Self::Measured { setting } | Self::Default { setting } => Some(setting),
+            Self::MeasuredVariation { setting } => setting,
+            Self::ManufacturerSpec { setting }
+            | Self::Estimate { setting }
+            | Self::Measured { setting }
+            | Self::Default { setting } => Some(setting),
+        }
+    }
+}
+
+impl Digested for ToleranceOrigin {
+    fn digest_into(&self, d: &mut Digester) {
+        // the names in reports may be more exact than these, which have to stay
+        d.text(match self {
+            Self::Design => "design",
+            Self::Default { .. } => "default",
+            // v0.1.0 took every number of a profile as measured, and wrote this for it
+            Self::Estimate { .. } => "measured",
+            Self::Measured { .. } => "measured on this printer",
+            Self::ManufacturerSpec { .. } => "manufacturer specification",
+            Self::MeasuredVariation { setting: Some(_) } => "measured variation of a setting",
+            Self::MeasuredVariation { setting: None } => "measured variation",
+        });
+        if let Some(setting) = self.setting() {
+            d.text(setting);
         }
     }
 }
@@ -225,47 +266,58 @@ impl ManufacturingTolerance {
     /// - `Hole`: up to `hole_allowance_mm` smaller, on the diameter
     /// - `FirstLayer`: up to `first_layer.relief_mm` wider on each side
     ///
-    /// No profile has a spread between prints. Where you measured one, give it with
-    /// [`ManufacturingTolerance::given`]
+    /// For directly observed offsets use [`Self::measured_variation`]
     pub fn of(effect: PrintEffect, printer: &Printer) -> Self {
-        let (setting, plus, minus) = match effect {
-            PrintEffect::Outline => {
-                let half = printer.gap(Fit::Snug).in_mm() / 2.0;
-                ("fits_mm.snug", half, half)
-            }
-            PrintEffect::Layers => {
-                let half = printer.first_layer().in_mm() / 2.0;
-                ("first_layer.height_mm", half, half)
-            }
-            PrintEffect::Hole => {
-                // some printers make holes larger, which is an allowance below zero
-                let smaller = printer.hole(Length::ZERO).in_mm();
-                ("hole_allowance_mm", (-smaller).max(0.0), smaller.max(0.0))
-            }
-            PrintEffect::FirstLayer => {
-                let wider = printer.first_layer_spread().in_mm();
-                ("first_layer.relief_mm", wider, 0.0)
-            }
+        let (setting, length, source) = printer.effect_setting(effect);
+        let mm = length.in_mm();
+        let (plus, minus) = match effect {
+            PrintEffect::Outline | PrintEffect::Layers => (mm / 2.0, mm / 2.0),
+            // a negative allowance means the printer makes holes larger
+            PrintEffect::Hole => ((-mm).max(0.0), mm.max(0.0)),
+            PrintEffect::FirstLayer => (mm, 0.0),
         };
-        let is_default = printer.defaults().iter().any(|name| name == setting);
+        let origin = match source {
+            PrinterSource::Default => ToleranceOrigin::Default { setting },
+            PrinterSource::ManufacturerSpec => ToleranceOrigin::ManufacturerSpec { setting },
+            PrinterSource::Estimate => ToleranceOrigin::Estimate { setting },
+            PrinterSource::Measured => ToleranceOrigin::Measured { setting },
+            PrinterSource::MeasuredVariation => ToleranceOrigin::MeasuredVariation {
+                setting: Some(setting),
+            },
+        };
         Self {
             effect,
             offset: Offset { plus, minus },
-            origin: if is_default {
-                ToleranceOrigin::Default { setting }
-            } else {
-                ToleranceOrigin::Measured { setting }
-            },
+            origin,
         }
+    }
+
+    /// The largest positive and negative deviations observed across prints, both as magnitudes
+    pub fn measured_variation(effect: PrintEffect, plus: Length, minus: Length) -> Result<Self> {
+        Self::from_offsets(
+            effect,
+            plus,
+            minus,
+            ToleranceOrigin::MeasuredVariation { setting: None },
+        )
     }
 
     /// An effect with numbers of your own, which are zero or more
     pub fn given(effect: PrintEffect, plus: Length, minus: Length) -> Result<Self> {
+        Self::from_offsets(effect, plus, minus, ToleranceOrigin::Design)
+    }
+
+    fn from_offsets(
+        effect: PrintEffect,
+        plus: Length,
+        minus: Length,
+        origin: ToleranceOrigin,
+    ) -> Result<Self> {
         let what = format!("tolerance of the printer, {}", effect.as_str());
         Ok(Self {
             effect,
             offset: Offset::new(&what, plus, minus)?,
-            origin: ToleranceOrigin::Design,
+            origin,
         })
     }
 
@@ -486,7 +538,10 @@ impl fmt::Display for StackTolerance {
             },
             Self::Printer(own) => {
                 let from = match own.origin {
-                    ToleranceOrigin::Design => "",
+                    ToleranceOrigin::Design => ", design",
+                    ToleranceOrigin::ManufacturerSpec { .. } => ", manufacturer specification",
+                    ToleranceOrigin::Estimate { .. } => ", estimate",
+                    ToleranceOrigin::MeasuredVariation { .. } => ", measured variation",
                     ToleranceOrigin::Measured { .. } => ", measured",
                     ToleranceOrigin::Default { .. } => ", a default that nobody measured",
                 };
@@ -548,18 +603,7 @@ impl Digested for StackTolerance {
                     PrintEffect::Hole => "hole",
                     PrintEffect::FirstLayer => "first layer",
                 });
-                offset.digest_into(d);
-                match origin {
-                    ToleranceOrigin::Design => d.text("design"),
-                    ToleranceOrigin::Measured { setting } => {
-                        d.text("measured");
-                        d.text(setting);
-                    }
-                    ToleranceOrigin::Default { setting } => {
-                        d.text("default");
-                        d.text(setting);
-                    }
-                }
+                d.all(&[offset, origin]);
             }
         }
     }

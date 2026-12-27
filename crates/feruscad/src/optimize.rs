@@ -395,12 +395,12 @@ fn judge(
         }
     };
     if !options.strength.is_empty() {
-        let defaults = design.printer().defaults();
-        if !defaults.is_empty() {
+        let unmeasured = design.printer().unmeasured_settings();
+        if !unmeasured.is_empty() {
             evaluation.checks.push(Check {
                 name: "printer_calibration".into(),
                 verdict: Verdict::NotClear,
-                detail: format!("unmeasured printer values: {}", defaults.join(", ")),
+                detail: format!("unmeasured printer values: {}", unmeasured.join(", ")),
             });
         }
     }

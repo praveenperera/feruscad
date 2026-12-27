@@ -3,13 +3,61 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use feruscad::{BedMargin, Printer};
+use feruscad::{BedMargin, Printer, PrinterSource};
 use feruscad_lang::diagnostic::Code;
 use feruscad_lang::json::Json;
 
 use crate::Answer;
 use crate::file::read;
-use crate::show::failure;
+use crate::show::{failure, report_value};
+
+pub fn settings_json(printer: &Printer) -> Json {
+    Json::List(
+        printer
+            .settings()
+            .into_iter()
+            .map(|own| report_value(own.into()))
+            .collect(),
+    )
+}
+
+/// Group supplied settings by source and identify the fallback for the rest
+///
+/// A profile may call a number a default that is not the built-in one, so that one shows too
+pub fn settings_text(printer: &Printer) -> String {
+    let built_in = Printer::unmeasured().settings();
+    // both lists have every setting in the same order
+    let (built_in, supplied): (Vec<_>, Vec<_>) = printer
+        .settings()
+        .into_iter()
+        .zip(built_in)
+        .partition(|(own, usual)| own.source == PrinterSource::Default && own.value == usual.value);
+    let mut out = String::new();
+    for source in [
+        PrinterSource::ManufacturerSpec,
+        PrinterSource::Estimate,
+        PrinterSource::Measured,
+        PrinterSource::MeasuredVariation,
+        PrinterSource::Default,
+    ] {
+        let values: Vec<_> = supplied
+            .iter()
+            .filter(|(own, _)| own.source == source)
+            .map(|(own, _)| format!("{} {}", own.name, own.value))
+            .collect();
+        if !values.is_empty() {
+            let title = match source {
+                PrinterSource::Default => "default in this profile".into(),
+                other => other.as_str().replace('_', " "),
+            };
+            out.push_str(&format!("\n  {title}: {}", values.join(", ")));
+        }
+    }
+    if !out.is_empty() && !built_in.is_empty() {
+        out.push_str("\n  all other settings use defaults");
+    }
+    out
+}
 
 /// The profile that is used without a word of the caller, if it lies beside the model
 pub const FILE: &str = "printer.json";
@@ -107,14 +155,14 @@ impl Chosen {
         })
     }
 
-    /// One line for a person
+    /// The selected profile and the sources of its settings
     pub fn text(&self) -> String {
         let name = self
             .printer
             .name()
             .map(|own| format!(" {own:?}"))
             .unwrap_or_default();
-        let from = match &self.from {
+        let mut from = match &self.from {
             Origin::Caller(path) => format!("printer{name} from {}", path.display()),
             Origin::Beside(path) => {
                 format!(
@@ -130,15 +178,16 @@ impl Chosen {
             }
         };
         let margin = self.printer.bed_margin();
-        if margin.is_zero() && !self.is_margin_given {
-            return from;
+        if !margin.is_zero() || self.is_margin_given {
+            let by = if self.is_margin_given {
+                " by --bed-margin"
+            } else {
+                ""
+            };
+            from.push_str(&format!(". The bed keeps {margin} free{by}"));
         }
-        let by = if self.is_margin_given {
-            " by --bed-margin"
-        } else {
-            ""
-        };
-        format!("{from}. The bed keeps {margin} free{by}")
+        from.push_str(&settings_text(&self.printer));
+        from
     }
 
     fn margin_json(&self) -> Json {
@@ -173,6 +222,7 @@ impl Chosen {
             ),
             ("name", Json::text_or_null(self.printer.name())),
             ("bed_margin", self.margin_json()),
+            ("values", settings_json(&self.printer)),
         ])
     }
 }

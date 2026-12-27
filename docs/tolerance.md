@@ -111,10 +111,14 @@ keeps it when it moves or scales. Where nobody knows it, as after a stretch or a
 | `.Hole` | `hole_allowance_mm` | A hole comes out narrower by up to that much |
 | `.FirstLayer` | `first_layer.relief_mm` | The first layer is up to that much wider on each side, and all above it stays |
 
-- **The report says whether somebody measured each number.** Without a profile they are defaults, and the text has `a default that nobody
-  measured`. `report.json` has `"origin": "default"` or `"origin": "measured"` with the name of the `setting`
-- The profile has gaps and allowances, and no spread of many prints. So half of a snug gap is a rule of thumb for `.Outline`. If you
-  measured the spread, write it down: `manufacturing_tolerance(.Outline, plus: 0.06mm, minus: 0.04mm)`
+- Each contributor in `report.json` gives its `origin` and, when it comes from a printer,
+  its `setting`. The origin is the [source of the setting](printers.md#where-each-value-comes-from).
+  Even a measured snug gap gives only a rule of thumb for the position of one wall.
+- For a design limit, use `manufacturing_tolerance(.Outline, plus: 0.06mm, minus: 0.04mm)?`
+  (`design`). For deviations observed across prints, use
+  `measured_variation(.Outline, plus: 0.06mm, minus: 0.04mm)?` (`measured_variation`).
+  Both take magnitudes and have no profile setting. The Rust calls are
+  `ManufacturingTolerance::given` and `ManufacturingTolerance::measured_variation`.
 - On a solid the bed and the layers are those of the way that the part prints, not of the finished object
 - A reference part or a part split into pieces has no single print direction. A printer tolerance you assign to it applies in every direction
 - A stack measures each part as it is modeled, without its `relief`, while a plain fit measures the narrowed part. So for a part that has

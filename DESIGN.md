@@ -155,9 +155,10 @@ Inputs (declared sizes with ranges) + Printer
 - An export draws the design too and writes a self-contained offline `viewer.html`. Both come from the same solids as the files, and what pictures show as wrong is a note and
   no answer: the checks decide. Neither pictures nor `viewer.html` stand in the way of the other files: they are `File::spare`, so one that cannot be
   built, has no room on the disk or was changed by somebody stays out alone, and the report does not count them
-- The presets of `feruscad init` are in `cli/src/presets.rs`, and hold only what the maker of a printer says: its bed, and the first layer of
-  the usual nozzle. Whatever stands in a profile counts as measured, so fits, holes and the spread of the first layer stay out of them, and
-  the report goes on to name these as defaults
+- A printer setting carries its source through checks, digests and reports. A bare number is an estimate. v0.1.0 called it measured, so in the
+  digest an estimate has the encoding of that version, and a value with `"source": "measured"` has another one.
+  The presets of `feruscad init` use manufacturer specifications for bed and nozzle and a default for first-layer height.
+  A design tolerance and an observed spread between prints have different origins
 - `feruscad demo` is an export of `models/tube-clamp.fcad` like any other, with no way around a check. Only it starts another program, the
   browser, and only for somebody at a terminal
 - `viewer.html` plays motions and assembly orders from data: axes, ways, places and steps, which `motion/playback.rs` reads from the requirements.
@@ -195,7 +196,7 @@ Inputs (declared sizes with ranges) + Printer
   that on, a scale enlarges it, and another surface behind a face takes it away. A face without one proves nothing. Where two
   faces cross, the edge of the shape can be farther off than either of them, so its bound counts the angle between the two
 - A tolerance of the first layer is about a solid of its own: a stack cuts the part at the top of that layer, and only what lies
-  below moves. A value of the printer says whether somebody measured it
+  below moves. Each printer tolerance keeps the source of the setting behind it
 - No two answers of a report have the same ID, so an exception is for one answer. The ID tells the whole question: the subject, the
   parts, and behind a `/` which named body, body point or way of pulling it is about, as in `closed:sign/letters`,
   `clearance:base+lid/0,0,2` or `clearance:hinge+hinge/-5,0,2+5,0,2`. It never depends on what else the design asks, and has no numbers from a list. What a check finds in
@@ -312,6 +313,7 @@ A test is a checked declaration beside the inputs and functions, outside the eva
 overrides with the same types and ranges as caller sizes. The test runner compiles the file once, then starts a new machine
 and a fresh budget for every selected case. The budget wraps input reading, building, verification and measurement.
 
+`feruscad ready` shares one set of case results across variants. A failed or unclear case blocks every export.
 The verifier runs with all checks enabled and supplies stable answer IDs for expected refusals. An unknown verdict or
 exhausted budget gives `NotClear`. An expected refusal requires a definite failure. Passing builds can also be checked
 against volume and bounds intervals and the modeled relation between two assembled parts. These measurements use the

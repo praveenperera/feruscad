@@ -396,6 +396,134 @@ fn the_digest_of_a_design_stays_the_same_in_later_versions() {
         "6d519aa800c2aaf14ca041589044263f318a0a8cb1ed63a03d5e51229425fae8"
     );
 }
+
+/// The digest of a stack with one effect of a printer. The design itself is for another printer, so
+/// only the tolerance tells them apart
+fn with_effect(effect: PrintEffect, printer: &Printer) -> String {
+    let own = ManufacturingTolerance::of(effect, printer);
+    let design = with_stack("gap", Fit::Loose, |stack| {
+        stack.tolerance("size", &base(), own)
+    });
+    design.digest().to_string()
+}
+
+fn profile(fields: &str) -> Printer {
+    Printer::parse(&format!(
+        r#"{{"format":"kit-printer","version":1,{fields}}}"#
+    ))
+    .unwrap()
+}
+
+/// Made by v0.1.0, which had no sources and called every number of a profile measured
+#[test]
+fn a_tolerance_from_a_plain_profile_keeps_its_digest() {
+    let plain = profile(
+        r#""fits_mm":{"snug":0.12},"hole_allowance_mm":0.3,
+        "first_layer":{"relief_mm":0.1,"height_mm":0.24}"#,
+    );
+    let larger_holes = profile(r#""hole_allowance_mm":-0.1"#);
+    let none = Printer::unmeasured();
+    let set = none.clone().with_hole_allowance(mm(0.3)).unwrap();
+    for (effect, printer, wanted) in [
+        (
+            PrintEffect::Outline,
+            &plain,
+            "9bc25875695f76da9a503826e7b4ec31e73a360c33fe9325ec08c5c646f5674e",
+        ),
+        (
+            PrintEffect::Layers,
+            &plain,
+            "57ca61c903a42d70467247b1c212b2ff294e6b7670f578d609409d7ae01bc3be",
+        ),
+        (
+            PrintEffect::Hole,
+            &plain,
+            "16e1cdfee5b783f269cf92764e91a2631c8919c21fbb637492e78c4445e91dc9",
+        ),
+        (
+            PrintEffect::Hole,
+            &set,
+            "16e1cdfee5b783f269cf92764e91a2631c8919c21fbb637492e78c4445e91dc9",
+        ),
+        (
+            PrintEffect::Hole,
+            &larger_holes,
+            "c2f86cce4f7e52c61769b0b8b9ae06a2c60fe9b1563668bde817720eae5b9842",
+        ),
+        (
+            PrintEffect::FirstLayer,
+            &plain,
+            "fbad7008e2a60ec576295668cfa33db05f7f1ceb3147a6993ecccb191270103e",
+        ),
+        (
+            PrintEffect::Outline,
+            &none,
+            "a5774ec39f8ce9fe613cd4d16e763b6056fc55337d92866ff91e7cf8ce0fc924",
+        ),
+        (
+            PrintEffect::Layers,
+            &none,
+            "adccfea8493594285b520c32095567468dea2029728f15842aad2c937b783eed",
+        ),
+        (
+            PrintEffect::Hole,
+            &none,
+            "cc45d3957b027cda46370b9e66373ab60a460f6fd78833b461a598e050937a2c",
+        ),
+        (
+            PrintEffect::FirstLayer,
+            &none,
+            "df9d6d0fca8c2267f702762e8aa33808f66f1b943b1fa7a4d18aeb46feec7261",
+        ),
+    ] {
+        assert_eq!(with_effect(effect, printer), wanted, "{effect:?}");
+    }
+    let given = ManufacturingTolerance::given(PrintEffect::Hole, mm(0.1), mm(0.2)).unwrap();
+    let given = with_stack("gap", Fit::Loose, |stack| {
+        stack.tolerance("size", &base(), given)
+    });
+    assert_eq!(
+        given.digest().to_string(),
+        "16c5eed26b31092ffa7e302c71f302f7a8253bcff0956be058a8cc1dd8d30e63"
+    );
+}
+
+#[test]
+fn each_source_of_a_tolerance_has_its_own_digest() {
+    let from = |source: &str| {
+        let height = format!(r#"{{"value":0.24,"source":"{source}"}}"#);
+        let printer = profile(&format!(r#""first_layer":{{"height_mm":{height}}}"#));
+        with_effect(PrintEffect::Layers, &printer)
+    };
+    let direct = |own: ManufacturingTolerance| {
+        let design = with_stack("gap", Fit::Loose, |stack| {
+            stack.tolerance("size", &base(), own)
+        });
+        design.digest().to_string()
+    };
+    let by = mm(0.12);
+    let mut seen = vec![
+        direct(ManufacturingTolerance::given(PrintEffect::Layers, by, by).unwrap()),
+        direct(ManufacturingTolerance::measured_variation(PrintEffect::Layers, by, by).unwrap()),
+    ];
+    seen.extend(
+        [
+            "default",
+            "manufacturer_spec",
+            "estimate",
+            "measured",
+            "measured_variation",
+        ]
+        .map(from),
+    );
+    for (i, own) in seen.iter().enumerate() {
+        assert!(!seen[..i].contains(own), "source {i}");
+    }
+    // a plain number is an estimate, so saying so changes nothing
+    let plain = profile(r#""first_layer":{"height_mm":0.24}"#);
+    assert_eq!(with_effect(PrintEffect::Layers, &plain), from("estimate"));
+}
+
 #[test]
 fn an_input_of_any_kind_has_the_digest_of_its_text() {
     let digest = |input: Input| with_base(base()).with_inputs(vec![input]).digest();

@@ -32,7 +32,7 @@ fn the_plate_has_the_files_and_the_answer_of_an_export() {
             "part gauge: size (88mm, 66mm, 5mm)",
             "part foot-30: ",
             "wrote out/calibration/calibration.3mf",
-            "The numbers go into printer.json beside your models\n",
+            "The numbers go into printer.json beside your models, each as { \"value\": 0.15, \"source\": \"measured\" }. A plain number counts as an estimate\n",
         ],
     );
 
@@ -76,7 +76,11 @@ fn only_a_printer_that_the_caller_names_counts() {
         let (exit, text) = folder.told(&[&["calibrate", "--json"], more].concat());
         assert_eq!(exit, 0, "{text}");
         let told = parsed(&text);
-        (told["printer"].clone(), told["report"]["digest"].clone())
+        let mut printer = told["printer"].clone();
+        let settings = printer.as_object_mut().unwrap().remove("values").unwrap();
+        assert_eq!(settings.as_array().unwrap().len(), 21);
+        assert_eq!(settings[7]["from"], "default");
+        (printer, told["report"]["digest"].clone())
     };
     let (printer, usual) = digest(&[]);
     let none = json!({"chosen": "none", "left_mm": 0, "right_mm": 0, "front_mm": 0, "back_mm": 0});

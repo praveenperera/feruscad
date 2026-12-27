@@ -757,6 +757,19 @@ impl StackReport {
         for own in self.shares() {
             let told = match own.origin {
                 ToleranceOrigin::Design => continue,
+                ToleranceOrigin::ManufacturerSpec { setting } => format!(
+                    "{} uses the manufacturer specification for {setting}",
+                    own.name
+                ),
+                ToleranceOrigin::Estimate { setting } => {
+                    format!("{} uses an estimate for {setting}", own.name)
+                }
+                ToleranceOrigin::MeasuredVariation {
+                    setting: Some(setting),
+                } => format!("{} uses measured variation in {setting}", own.name),
+                ToleranceOrigin::MeasuredVariation { setting: None } => {
+                    format!("{} uses measured variation between prints", own.name)
+                }
                 ToleranceOrigin::Measured { setting } => {
                     format!("{} is made from the measured {setting}", own.name)
                 }

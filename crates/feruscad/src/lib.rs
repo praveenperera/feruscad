@@ -202,7 +202,9 @@ pub use place::{Axis, Direction, Move, Plane};
 pub use plates::{MovedPart, PartPlace};
 pub use point::{Point2, Point3, polar};
 pub use print::{File, Leftovers, Project, Saved, Skipped, save};
-pub use printer::{Bed, BedEdges, BedMargin, Fit, Gap, Material, Printer};
+pub use printer::{
+    Bed, BedEdges, BedMargin, Fit, Gap, Material, Printer, PrinterSource, PrinterValue,
+};
 pub use relief::Relief;
 pub use repair::{
     DroppedPiece, Fewer, FewerTriangles, FilledHole, InnerSurface, Repair, RepairReport, Repaired,

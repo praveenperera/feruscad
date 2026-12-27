@@ -686,5 +686,5 @@ fn a_report_has_a_number_for_every_value_of_the_printer_and_says_what_was_assume
     let told = values(&usual);
     assert_eq!(told("max_bridge_mm"), (Some(20.0), "default".into()));
     let told = values(&usual.with_max_bridge(mm(12.0)).unwrap());
-    assert_eq!(told("max_bridge_mm"), (Some(12.0), "profile".into()));
+    assert_eq!(told("max_bridge_mm"), (Some(12.0), "estimate".into()));
 }

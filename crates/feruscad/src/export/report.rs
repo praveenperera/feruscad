@@ -14,7 +14,7 @@ use crate::piece::{PrintedPiece, measure_walls};
 use crate::plates::{MovedPart, PartPlace};
 use crate::point::Point3;
 use crate::print::{Body, File, Listed, Project};
-use crate::printer::Printer;
+use crate::printer::{Printer, PrinterValue};
 use crate::report::{Answer, Limits, Note, Report, ReportValue};
 use crate::text::{settled, tidy};
 use crate::verify::Verified;
@@ -106,23 +106,7 @@ struct RawFile<'a> {
 #[derive(Serialize)]
 struct RawPrinter<'a> {
     name: Option<&'a str>,
-    values: Vec<RawSetting>,
-}
-
-#[derive(Serialize)]
-struct RawSetting {
-    name: String,
-    #[serde(flatten)]
-    size: RawSize,
-    from: &'static str,
-}
-
-/// A number under the name of its unit, such as `"mm": 0.4`
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum RawSize {
-    Mm(f64),
-    Deg(f64),
+    values: Vec<ReportValue<'static>>,
 }
 
 #[derive(Serialize)]
@@ -389,22 +373,26 @@ fn input(input: &Input) -> RawInput<'_> {
     }
 }
 
-fn printer(printer: &Printer) -> RawPrinter<'_> {
-    let values = printer.settings().into_iter().map(|own| {
+impl From<PrinterValue> for ReportValue<'static> {
+    fn from(own: PrinterValue) -> Self {
         let number = RawQuantity::from(own.value);
-        let size = match number.unit.as_str() {
-            "mm" => RawSize::Mm,
-            _ => RawSize::Deg,
-        };
-        RawSetting {
-            name: own.name,
-            size: size(tidy(number.value)),
-            from: if own.is_given { "profile" } else { "default" },
-        }
-    });
+        let unit = if number.unit == "mm" { "mm" } else { "deg" };
+        Self::Object(vec![
+            ("name", Self::Text(own.name.into())),
+            (unit, Self::Number(tidy(number.value))),
+            ("from", own.source.as_str().into()),
+        ])
+    }
+}
+
+fn printer(printer: &Printer) -> RawPrinter<'_> {
     RawPrinter {
         name: printer.name(),
-        values: values.collect(),
+        values: printer
+            .settings()
+            .into_iter()
+            .map(ReportValue::from)
+            .collect(),
     }
 }
 

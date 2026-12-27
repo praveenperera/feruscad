@@ -87,6 +87,7 @@ fn a_caller_who_leaves_the_slicer_out_gets_files_and_no_yes() {
         &text,
         &[
             "the model refuses it with width=60mm",
+            "no model tests declared",
             "note OrcaSlicer was left out, so nobody knows whether it slices this\n",
             "NOT OPENED IN ORCASLICER, all else passed. To look at it, open out/plate/plate.3mf there, ",
         ],
@@ -95,6 +96,10 @@ fn a_caller_who_leaves_the_slicer_out_gets_files_and_no_yes() {
     assert!(folder.0.join("out/plate/plate.3mf").is_file());
     let (exit, answer) = alone_json(&folder, &["ready", "plate.fcad", "--no-slicer"]);
     assert_eq!(exit, 0);
+    assert_eq!(
+        answer["ready"]["model_tests"],
+        serde_json::json!({"counts":{"pass":0,"fail":0,"not_clear":0},"tests":[]})
+    );
     assert_eq!(answer["ready"]["verdict"], "not_sliced");
     assert_eq!(answer["ready"]["slicer"]["state"], "left_out");
     assert!(answer["ends"].is_object());
@@ -324,4 +329,77 @@ fn orca_slicer_judges_the_files_that_are_written() {
     let (exit, text) = folder.told(&["ready", "clip.fcad", "--no-ends"]);
     assert_eq!(exit, 0, "{text}");
     assert_has(&text, &["ALL CHECKS PASSED for a trial"]);
+}
+
+#[test]
+fn declared_tests_decide_whether_ready_writes_any_files() {
+    for (case, wanted, status) in [
+        ("holds; part count is 1", 0, "pass"),
+        ("holds; part count is 2", 1, "fail"),
+        ("given width = 60mm; holds", 1, "fail"),
+    ] {
+        let model = format!("{PLATE}\ntest \"plate count\" {{ {case} }}\n");
+        let folder = Folder::new("ready-cases", &[("plate.fcad", &model)]);
+        let args = ["ready", "plate.fcad", "--no-slicer"];
+        let (exit, text) = alone(&folder, &args);
+        assert_eq!(exit, wanted, "{text}");
+        assert_has(&text, &[&format!("{status} plate count")]);
+        assert_eq!(folder.0.join("out").exists(), wanted == 0);
+        let (exit, answer) = alone_json(&folder, &args);
+        assert_eq!(exit, wanted, "{answer}");
+        let tests = &answer["ready"]["model_tests"];
+        assert_eq!(tests["counts"][status], 1);
+        assert_eq!(tests["tests"][0]["status"], status);
+        assert_eq!(tests["tests"][0]["name"], "plate count");
+        if wanted == 0 {
+            assert_eq!(answer["ready"]["verdict"], "not_sliced");
+            assert!(folder.0.join("out/plate/plate.3mf").is_file());
+        } else {
+            assert_has(&text, &["FAIL model tests", "NOT READY"]);
+            assert_eq!(answer["ready"]["verdict"], "not_ready");
+            assert!(tests["tests"][0]["findings"][0]["message"].is_string());
+            assert_eq!(answer["export"], Value::Null);
+            assert!(!folder.0.join("out").exists());
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_test_input_blocks_every_variant() {
+    let model = format!(
+        r#"/// Font for a label
+input font: Font = "letters.ttf"
+{}
+test "missing font" {{ given font = "absent.ttf"; refuses }}
+"#,
+        PLATE.trim_start_matches("//! A plate")
+    );
+    let variants = r#"{"variants":{"small":{"width":"25mm"},"large":{"width":"45mm"}}}"#;
+    let folder = Folder::new("ready-test-input", &[("sizes.json", variants)]);
+    std::fs::create_dir(folder.0.join("parts")).unwrap();
+    std::fs::write(folder.0.join("parts/plate.fcad"), model).unwrap();
+    std::fs::write(
+        folder.0.join("parts/letters.ttf"),
+        include_bytes!("../../../fonts/inter/Inter-Bold-subset.ttf"),
+    )
+    .unwrap();
+    let args = [
+        "ready",
+        "parts/plate.fcad",
+        "--file",
+        "sizes.json",
+        "--no-slicer",
+        "--no-ends",
+    ];
+    let (exit, result) = alone_json(&folder, &args);
+    assert_eq!(exit, 1, "{result}");
+    let variants = result["variants"].as_array().unwrap();
+    assert_eq!(variants.len(), 2);
+    for variant in variants {
+        let tests = &variant["ready"]["model_tests"];
+        assert_eq!(tests["counts"]["not_clear"], 1, "{variant}");
+        assert_eq!(tests["tests"][0]["findings"][0]["code"], "missing_file");
+        assert_eq!(variant["ready"]["verdict"], "not_ready");
+    }
+    assert!(!folder.0.join("out").exists());
 }

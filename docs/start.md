@@ -210,7 +210,7 @@ Each value is the number at the slot or hole, divided by 100. Slot 15 is 0.15 mm
 be smaller than the one above it. [Printers](printers.md#print-the-calibration-plate) says what the seven small feet are for.
 
 Write what you found into a file `printer.json` beside your models, with the size of your bed. `feruscad init --list` shows printers whose
-bed is known already, and with `--printer` in place of `--list` it writes the file for one of them, without any of the values above. The numbers here are only an example:
+bed is known already, and with `--printer` in place of `--list` it writes the file for one of them, without any of the values above. Give each number that you measured `"source": "measured"`, as a plain number counts as [an estimate](printers.md#where-each-value-comes-from). These numbers are examples:
 
 ```json printer.json
 {
@@ -218,8 +218,13 @@ bed is known already, and with `--printer` in place of `--list` it writes the fi
   "version": 1,
   "name": "my printer, 0.4 mm nozzle, PLA",
   "bed_mm": { "width": 220, "depth": 220, "height": 250 },
-  "fits_mm": { "press": 0, "snug": 0.05, "sliding": 0.15, "loose": 0.25 },
-  "hole_allowance_mm": 0.15
+  "fits_mm": {
+    "press": { "value": 0, "source": "measured" },
+    "snug": { "value": 0.05, "source": "measured" },
+    "sliding": { "value": 0.15, "source": "measured" },
+    "loose": { "value": 0.25, "source": "measured" }
+  },
+  "hole_allowance_mm": { "value": 0.15, "source": "measured" }
 }
 ```
 
@@ -229,6 +234,7 @@ feruscad check bitstand.fcad
 
 ```text
 printer "my printer, 0.4 mm nozzle, PLA" from printer.json, which lies beside the model
+..
 part stand: size (80.7mm, 18.45mm, 25mm), from (-40.35mm, -9.225mm, 0mm), volume 32531.498mm3, rough solid mass 40.3g
 ..
 note nobody has measured these values of the printer, so they are defaults: first_layer.relief_mm, first_layer.height_mm [evidence: none]

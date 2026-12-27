@@ -56,11 +56,10 @@ Search for the call, not for `Solid`: that alone prints 35 kB. Without a word `f
 4. Finish:
 
    ```sh
-   feruscad check clip.fcad --ends   # each size at both ends of its range
-   feruscad export clip.fcad         # 3MF, STL, pictures and viewer.html in out/clip
+   feruscad ready clip.fcad    # model tests, both ends of each range and slicing, then the files in out/clip
    ```
 
-   Then open `out/clip/pictures/overview.png`. Hand over `out/clip/viewer.html` too. A link such as `viewer.html#view=front&cut=z:12&hide=lid` opens it at the place that you talk about
+   Only `READY` means that everything passed. Slicing needs Docker. Without it nothing is written, so run `feruscad ready clip.fcad --no-slicer`, and tell the person that nobody sliced it. Then open `out/clip/pictures/overview.png`. Hand over `out/clip/viewer.html` too. A link such as `viewer.html#view=front&cut=z:12&hide=lid` opens it at the place that you talk about
 
 Sizes go behind the file, with units: `feruscad check clip.fcad width=80mm`. Exit codes: 0 done, 1 the model is refused, 2 a wrong command or file, 3 a mistake in feruscad.
 
@@ -70,5 +69,5 @@ Sizes go behind the file, with units: `feruscad check clip.fcad width=80mm`. Exi
 - Answer every warning: print the part another way up, add supports or a brim, or tell the person why it is fine
 - Work out sizes, volume and the number of holes from the request yourself, and compare them with `check`
 - Say which sizes you chose, which side lies on the bed, and what no check can tell: `feruscad guide limits.md`
-- Fits are defaults until the person measures their printer with the plate of `feruscad calibrate`. Never write a fit into `printer.json` that nobody measured
+- Fits are defaults until the person measures their printer with the plate of `feruscad calibrate`. Never write a fit into `printer.json` that nobody measured. A plain number there counts as an estimate, so write a real measurement as `{ "value": 0.15, "source": "measured" }`
 - Never send anything to a printer unless asked, and never change the person's OrcaSlicer projects

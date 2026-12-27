@@ -696,3 +696,100 @@ fn the_pieces_of_a_split_part_need_a_gap_that_their_material_leaves() {
     let fault = made(part.with_pieces(2).unwrap()).unwrap_err();
     assert_eq!(fault.code, FaultCode::NoGap, "{fault}");
 }
+
+#[test]
+fn sources_follow_optional_settings_and_change_the_digest() {
+    let profile = with(
+        r#""bed_margin_mm":{"left":{"value":5,"source":"measured"}},
+        "nozzle_mm":{"value":0.4,"source":"manufacturer_spec"},
+        "max_overhang_deg":{"value":45,"source":"estimate"},
+        "max_bridge_mm":{"value":12,"source":"measured"},
+        "material_clearance_bias_mm":{"petg":{"value":0.02,"source":"measured_variation"}}"#,
+    )
+    .unwrap();
+    let settings = profile.settings();
+    let source = |name| {
+        settings
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .source
+            .as_str()
+    };
+    assert_eq!(source("bed_margin_mm.left"), "measured");
+    assert_eq!(source("bed_margin_mm.right"), "default");
+    assert_eq!(source("nozzle_mm"), "manufacturer_spec");
+    assert_eq!(source("max_overhang_deg"), "estimate");
+    assert_eq!(source("max_bridge_mm"), "measured");
+    assert_eq!(
+        source("material_clearance_bias_mm.petg"),
+        "measured_variation"
+    );
+    let overridden = profile.clone().with_nozzle(mm(0.4)).unwrap();
+    assert_ne!(digest(&profile), digest(&overridden));
+    for bad in [
+        r#"{"value":0.2}"#,
+        r#"{"source":"measured"}"#,
+        r#"{"source":"design","value":0.2}"#,
+        r#"{"source":"measured","value":9}"#,
+        r#"{"source":"measured","source":"default","value":0.2}"#,
+        r#"{"source":"measured","value":0.2,"from":"measured"}"#,
+    ] {
+        assert_eq!(
+            with(&format!(r#""hole_allowance_mm":{bad}"#))
+                .unwrap_err()
+                .code,
+            FaultCode::BadFile
+        );
+    }
+}
+
+/// The digest of the cube in v0.1.0 for a printer with 5 mm along the left edge
+const PLAIN_LEFT: &str = "ba91c2f82e60fd6147ad5817f59e19395be6e3eadf6e9b444025489e6fa2d74d";
+
+#[test]
+fn plain_margins_of_some_edges_keep_their_digest() {
+    // made by v0.1.0, which had no sources
+    for (margin, wanted) in [
+        (
+            "{}",
+            "c2a95cd4e4a3c7551cd7112e0610b26da5db684ff89677d6d67220f34d10db4c",
+        ),
+        (r#"{"left":5}"#, PLAIN_LEFT),
+        (r#"{"left":5,"right":0,"front":0,"back":0}"#, PLAIN_LEFT),
+        (
+            "5",
+            "e0798d72f5ca33bcb691603cd5ed008a889b40f8a247cfce1f21f8c60d2f72c5",
+        ),
+    ] {
+        let found = digest(&with(&format!(r#""bed_margin_mm":{margin}"#)).unwrap());
+        assert_eq!(found, wanted, "{margin}");
+    }
+}
+
+#[test]
+fn a_source_that_a_margin_names_changes_its_digest() {
+    let mut seen = vec![PLAIN_LEFT.to_owned()];
+    for margin in [
+        r#"{"left":{"value":5,"source":"measured"}}"#,
+        r#"{"left":{"value":5,"source":"default"}}"#,
+        r#"{"left":5,"right":{"value":0,"source":"measured"}}"#,
+        // naming the default is not the same as leaving the edge out
+        r#"{"left":5,"right":{"value":0,"source":"default"}}"#,
+    ] {
+        let next = digest(&with(&format!(r#""bed_margin_mm":{margin}"#)).unwrap());
+        assert!(!seen.contains(&next), "{margin}");
+        seen.push(next);
+    }
+    // a plain number is an estimate, so saying so changes nothing
+    let said = with(r#""bed_margin_mm":{"left":{"value":5,"source":"estimate"}}"#).unwrap();
+    assert_eq!(digest(&said), PLAIN_LEFT);
+    // the report still tells the edge that somebody gave from the others
+    let plain = with(r#""bed_margin_mm":{"left":5}"#).unwrap();
+    let sources = plain.settings().into_iter();
+    let sources: Vec<_> = sources
+        .filter(|own| own.name.starts_with("bed_margin_mm."))
+        .map(|own| own.source.as_str())
+        .collect();
+    assert_eq!(sources, ["estimate", "default", "default", "default"]);
+}
