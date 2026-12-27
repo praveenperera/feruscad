@@ -47,6 +47,7 @@ fn pair(input: &Assembly<'_>, schema: ParasolidSchema) -> ParasolidModel {
     for (a, b) in xt.bodies.iter().zip(xb.bodies) {
         assert_eq!(a.id, b.id);
         assert_eq!(a.faces, b.faces);
+        assert_eq!(a.color, b.color);
         assert_eq!(a.solid.bounds(), b.solid.bounds());
         assert_eq!(a.solid.volume(), b.solid.volume());
     }
@@ -498,4 +499,122 @@ fn swept_wall_reaches_the_peak_between_the_top_corners() {
     let solid = &model.bodies[0].solid;
     assert!((solid.bounds().high.z - 15.).abs() < 0.01);
     assert!((solid.volume() - 1600.).abs() < 2., "{}", solid.volume());
+}
+
+// add attributes to a generated block without relying on the writer to emit them
+fn with_attributes(extra: &str) -> ParasolidModel {
+    let shape = brick().painted();
+    let part = Assembly::part("Base", &shape).unwrap();
+    let text = stream(&write_parasolid_xt(&part, V13006).unwrap().data);
+    let records = text.trim_end().strip_suffix("1 0").unwrap();
+    let model = read_parasolid(format!("{records}{extra}1 0 ").as_bytes()).unwrap();
+    assert!(model.report.missing.is_empty(), "{:?}", model.report);
+    assert_eq!(model.bodies.len(), 1);
+    assert!((model.bodies[0].solid.volume() - 1920.).abs() < 1e-8);
+    model
+}
+
+#[test]
+fn body_color_is_the_base_and_a_face_overrides_it() {
+    let blue = "#0000ff".parse::<Color>().unwrap();
+    let red = "#ff0000".parse::<Color>().unwrap();
+    for kind in [8001, 8040] {
+        let model = with_attributes(&format!(
+            "80 1 901 0 0 {kind} 0 0 0 0 3 5 0 0 0 TTTFFFFFFFFFFF2 \
+             81 1 902 1 901 1 0 0 0 0 903 83 3 903 0 0 1 \
+             81 1 904 2 901 6 0 0 0 0 905 83 3 905 1 0 0 "
+        ));
+        assert!(model.report.missing_colors.is_empty());
+        let body = &model.bodies[0];
+        assert_eq!(body.color, Some(blue));
+        assert_eq!(body.faces[0], (6, Some(red)));
+        assert!(body.faces[1..].iter().all(|(_, c)| c.is_none()));
+        let paint = body.painted().unwrap();
+        assert_eq!(paint.color(), Some(blue));
+        let colors = paint.triangle_colors();
+        assert_eq!(colors.iter().filter(|&&c| c == Some(red)).count(), 2);
+        assert_eq!(colors.iter().filter(|&&c| c == Some(blue)).count(), 10);
+        let copy = pair(&Assembly::part("copy", &paint).unwrap(), V13006);
+        let faces = &copy.bodies[0].faces;
+        assert_eq!(faces.iter().filter(|(_, c)| *c == Some(red)).count(), 1);
+        assert_eq!(faces.iter().filter(|(_, c)| *c == Some(blue)).count(), 5);
+    }
+}
+
+#[test]
+fn empty_unicode_name_keeps_the_plain_name_and_zero_fields_are_reported() {
+    let model = with_attributes(
+        "80 1 901 0 0 8038 0 0 0 0 0 0 0 0 0 TTTTTTTTTTTTTF10 \
+         81 1 902 1 901 1 0 0 0 0 903 98 0 903 \
+         81 0 904 2 901 6 0 0 0 0 \
+         80 1 905 0 0 8040 0 0 0 0 3 5 0 0 0 TTTFFFFFFFFFFF2 \
+         81 0 906 3 905 1 0 0 0 0 \
+         81 1 907 4 905 7 0 0 0 0 908 83 3 908 .1 1.1 0 ",
+    );
+    assert_eq!(model.bodies[0].name.as_deref(), Some("Base"));
+    assert_eq!(model.names[&1], "Base");
+    assert_eq!(model.report.missing_names, [6]);
+    assert_eq!(model.report.missing_colors, [1, 7]);
+}
+
+#[test]
+fn an_overlong_name_does_not_discard_the_body() {
+    let name = "a".repeat(1024);
+    let model = with_attributes(&format!(
+        "80 1 901 0 0 8017 0 0 0 0 0 0 0 0 0 TTTTTTTTTTTTTF3 \
+         81 1 902 1 901 6 0 0 0 0 903 84 1024 903 {name}\
+         81 1 904 2 901 7 0 0 0 0 905 84 1025 905 {name}b"
+    ));
+    assert_eq!(model.names[&6], name);
+    assert!(!model.names.contains_key(&7));
+    assert_eq!(model.report.missing_names, [7]);
+}
+
+#[test]
+fn fixed_and_embedded_layouts_read_the_same_ball() {
+    let ball = |embedded: bool, fields: usize| {
+        let schema = if embedded {
+            "SCH_3801231_38101_13006"
+        } else {
+            "SCH_3801231_38101"
+        };
+        let extension = if embedded { "249 " } else { "" };
+        let layout = |count: usize| {
+            if !embedded {
+                String::new()
+            } else if count == 0 {
+                "255 ".to_owned()
+            } else {
+                format!("{count} {}Z", "C".repeat(count))
+            }
+        };
+        let (body, region, same) = (layout(fields), layout(9), layout(0));
+        format!(
+            "T51 : TRANSMIT FILE created by modeller version 3801231{} {schema}{extension}0 \
+             12 {body}1 7 0 0 0 0 0 0 0 0 0 1e3 1e-8 0 0 0 1 0 1 1 4 0 7 0 0 0 0 2 0 0 0 0 0 0 0 0 0 \
+             19 {region}2 1 0 1 3 0 5 0 V0 19 3 2 0 1 0 2 4 0 S0 \
+             13 {same}4 3 0 1 0 6 0 0 3 0 13 5 4 0 0 0 0 0 0 2 6 \
+             14 {same}6 5 0 ?0 0 0 4 7 +0 0 0 0 5 \
+             53 {same}7 6 0 6 0 0 0 +0 0 0 .005 0 0 1 1 0 0 1 0 ",
+            schema.len()
+        )
+    };
+    for embedded in [false, true] {
+        let model = read_parasolid(ball(embedded, 36).as_bytes()).unwrap();
+        assert!(model.report.missing.is_empty());
+        assert_eq!(model.bodies.len(), 1);
+        let body = &model.bodies[0];
+        assert_eq!(body.faces, [(6, None)]);
+        assert!((body.solid.volume() - 500. * std::f64::consts::PI / 3.).abs() < 10.);
+    }
+    let older = ball(true, 34).replace("38101", "31001");
+    assert!(matches!(
+        read_parasolid(older.as_bytes()),
+        Err(ParasolidReadError::Unsupported(12))
+    ));
+    let broken = ball(true, 36).replacen("36 C", "36 !", 1);
+    assert!(matches!(
+        read_parasolid(broken.as_bytes()),
+        Err(ParasolidReadError::Malformed(_))
+    ));
 }

@@ -5,9 +5,9 @@ mod input;
 mod records;
 mod shape;
 
-use feruscad_kernel::{Color, Placement, Solid};
+use feruscad_kernel::{Color, Id, PaintError, Painted, Placement, Solid, Triangle};
 use records::{Record, Records};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use thiserror::Error;
 
 type Result<T> = std::result::Result<T, ParasolidReadError>;
@@ -22,7 +22,7 @@ pub enum ParasolidReadError {
     #[error("invalid Parasolid data at byte {0}")]
     Malformed(usize),
     /// Unsupported record layout
-    #[error("unsupported record kind {0}")]
+    #[error("unsupported layout for record kind {0}")]
     Unsupported(u16),
     /// File, array, topology or expansion limit
     #[error("Parasolid work limit exceeded")]
@@ -78,8 +78,38 @@ pub struct ParasolidBody {
     pub name: Option<String>,
     /// Closed, editable geometry in millimeters
     pub solid: Solid,
+    /// Base color for faces without an explicit color
+    pub color: Option<Color>,
     /// Source face records and their explicit colors, in boundary order
     pub faces: Vec<(u32, Option<Color>)>,
+}
+
+impl ParasolidBody {
+    /// Applies the body color and explicit face colors to the editable solid
+    pub fn painted(&self) -> std::result::Result<Painted, PaintError> {
+        let mut painted = self.solid.painted();
+        if let Some(color) = self.color {
+            painted = painted.with_color(color);
+        }
+        if self.faces.iter().all(|(_, color)| color.is_none()) {
+            return Ok(painted);
+        }
+        // a single selection per color avoids copying the solid for every painted face
+        let mut groups = BTreeMap::<Color, Vec<Triangle>>::new();
+        for (triangle, face) in self.solid.face_numbers().numbered() {
+            if let Some(&(_, Some(color))) = self.faces.get(face.row()) {
+                groups.entry(color).or_default().push(triangle);
+            }
+        }
+        for (color, triangles) in groups {
+            let chosen = self
+                .solid
+                .choose_faces(&triangles)
+                .map_err(|_| PaintError::Foreign)?;
+            painted = painted.with_face_color(&chosen, color)?;
+        }
+        Ok(painted)
+    }
 }
 
 /// One local placement shared by all occurrences of the parent assembly
@@ -124,9 +154,9 @@ pub struct ParasolidReadReport {
     pub missing: Vec<ParasolidMissing>,
     /// Placements whose geometry is unavailable
     pub missing_occurrences: Vec<ParasolidOccurrence>,
-    /// Owners whose name attributes point to missing text
+    /// Owners with name attributes but no usable name of at most 1,024 UTF-8 bytes
     pub missing_names: Vec<u32>,
-    /// Owners of color attributes with missing or invalid RGB values
+    /// Owners of colors that could not be read or applied
     pub missing_colors: Vec<u32>,
 }
 
@@ -153,25 +183,51 @@ fn get(records: &Records, id: u32) -> Result<&Record> {
 
 #[derive(Default)]
 struct Attributes {
-    missing_names: Vec<u32>,
-    missing_colors: Vec<u32>,
+    missing_names: BTreeSet<u32>,
+    missing_colors: BTreeSet<u32>,
     names: BTreeMap<u32, String>,
     colors: BTreeMap<u32, Color>,
+}
+
+impl Attributes {
+    fn body(&mut self, id: u32, solid: Solid, faces: Vec<u32>) -> ParasolidBody {
+        let color = self.colors.remove(&id);
+        let faces: Vec<_> = faces
+            .into_iter()
+            .map(|f| (f, self.colors.remove(&f)))
+            .collect();
+        // the kernel keeps boundary indices but can merge flush faces under one number
+        if faces.iter().any(|(_, rgb)| rgb.is_some()) {
+            let mut used = vec![false; faces.len()];
+            for number in solid.face_numbers() {
+                if let Some(slot) = used.get_mut(number.row()) {
+                    *slot = true;
+                }
+            }
+            for (&(face, rgb), used) in faces.iter().zip(used) {
+                if !used && rgb.is_some() {
+                    self.missing_colors.insert(face);
+                }
+            }
+        }
+        ParasolidBody {
+            id,
+            name: self.names.get(&id).cloned(),
+            solid,
+            color,
+            faces,
+        }
+    }
 }
 
 fn color(record: &Record) -> Option<Color> {
     let Record::Reals(values) = record else {
         return None;
     };
-    let rgb: [f64; 3] = values.as_slice().try_into().ok()?;
-    if !rgb.iter().all(|v| (0.0..=1.).contains(v)) {
-        return None;
-    }
-    let [red, green, blue] = rgb.map(|v| (255. * v).round() as u8);
-    Some(Color { red, green, blue })
+    Color::from_shares(values.as_slice().try_into().ok()?).ok()
 }
 
-fn attributes(records: &Records) -> Result<Attributes> {
+fn attributes(records: &Records) -> Attributes {
     let mut tags = Attributes::default();
     for node in records.values() {
         let &Record::Attribute {
@@ -182,20 +238,24 @@ fn attributes(records: &Records) -> Result<Attributes> {
         else {
             continue;
         };
+        let value = value.and_then(|id| records.get(&id));
         match records.get(&definition) {
-            Some(Record::Definition(8017 | 8038)) => {
-                let Some(Record::Text(name)) = records.get(&value) else {
-                    tags.missing_names.push(owner);
-                    continue;
-                };
-                if name.len() > 1024 {
-                    return Err(Limit);
+            Some(Record::Definition(kind @ (8017 | 8038))) => {
+                if let Some(Record::Text(name)) = value
+                    && name.len() <= 1024
+                    && !name.trim().is_empty()
+                {
+                    // prefer the Unicode spelling regardless of record order
+                    if *kind == 8038 || !tags.names.contains_key(&owner) {
+                        tags.names.insert(owner, name.clone());
+                    }
+                } else {
+                    tags.missing_names.insert(owner);
                 }
-                tags.names.insert(owner, name.clone());
             }
-            Some(Record::Definition(8001)) => {
-                let Some(rgb) = records.get(&value).and_then(color) else {
-                    tags.missing_colors.push(owner);
+            Some(Record::Definition(8001 | 8040)) => {
+                let Some(rgb) = value.and_then(color) else {
+                    tags.missing_colors.insert(owner);
                     continue;
                 };
                 tags.colors.insert(owner, rgb);
@@ -203,7 +263,8 @@ fn attributes(records: &Records) -> Result<Attributes> {
             _ => (),
         }
     }
-    Ok(tags)
+    tags.missing_names.retain(|id| !tags.names.contains_key(id));
+    tags
 }
 
 #[derive(Default)]
@@ -315,7 +376,7 @@ pub fn read_parasolid(bytes: &[u8]) -> Result<ParasolidModel> {
 fn import(bytes: &[u8]) -> Result<ParasolidModel> {
     let (schema, records) = records::parse(bytes)?;
     let Assembly { instances, leaves } = assembly(&records)?;
-    let tags = attributes(&records)?;
+    let mut tags = attributes(&records);
     let mut missing = Vec::new();
     let mut bodies = Vec::new();
     let mut accepted = HashSet::new();
@@ -337,16 +398,7 @@ fn import(bytes: &[u8]) -> Result<ParasolidModel> {
             match result {
                 Ok((solid, faces)) => {
                     accepted.insert(id);
-                    let faces = faces
-                        .into_iter()
-                        .map(|f| (f, tags.colors.get(&f).copied()))
-                        .collect();
-                    bodies.push(ParasolidBody {
-                        id,
-                        name: tags.names.get(&id).cloned(),
-                        solid,
-                        faces,
-                    });
+                    bodies.push(tags.body(id, solid, faces));
                 }
                 Err(reason @ (Cycle(_) | Limit)) => return Err(reason),
                 Err(reason) => missing.push(ParasolidMissing {
@@ -359,6 +411,7 @@ fn import(bytes: &[u8]) -> Result<ParasolidModel> {
     }
     let (occurrences, missing_occurrences) =
         leaves.into_iter().partition(|p| accepted.contains(&p.body));
+    tags.missing_colors.extend(tags.colors.into_keys());
     Ok(ParasolidModel {
         bodies,
         instances,
@@ -368,8 +421,8 @@ fn import(bytes: &[u8]) -> Result<ParasolidModel> {
             schema,
             missing,
             missing_occurrences,
-            missing_names: tags.missing_names,
-            missing_colors: tags.missing_colors,
+            missing_names: tags.missing_names.into_iter().collect(),
+            missing_colors: tags.missing_colors.into_iter().collect(),
         },
     })
 }

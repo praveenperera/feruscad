@@ -64,7 +64,8 @@ constraints, mates, requirements or verification results.
 
 `read_parasolid` detects text and neutral binary transmissions. It reads the
 two output layouts, a subset of fixed 38101, and selected extensions of
-13006. It rejects unsupported record layouts, nonrigid placements,
+13006. An unsupported embedded field count gives `ParasolidReadError::Unsupported`
+with the record kind. The reader rejects nonrigid placements,
 truncated streams and cycles in the assembly tree. It limits input to
 32 MiB, 200,000 records, 100,000 expanded nodes and 64 placement levels.
 
@@ -72,10 +73,18 @@ A successful read can contain **only part of an assembly**. Check
 `report.missing` for each omitted body, all its face numbers and the first
 failure. An edge without a supported shared curve gives the face, edge
 and curve numbers. Zero means the curve was absent. Check
-`report.missing_occurrences` for the affected placements and
-`report.missing_names` for labels with no text. If a color attribute has
-no value or an invalid RGB triple, the reader lists its owner in
-`report.missing_colors` and keeps the geometry.
+`report.missing_occurrences` for the affected placements.
+
+The reader accepts names up to 1,024 bytes in UTF-8. It prefers a usable
+Unicode name (8038) and falls back to plain text (8017). An owner with
+name attributes appears in `report.missing_names` only if no name is usable.
+Empty, unreadable and overlong names do not prevent import of the geometry.
+
+The reader accepts RGB attributes 8001 and 8040 on bodies and faces.
+`body.color` is the base color. Each explicit color in `body.faces`
+overrides it on that face. Use `body.painted()?` to get a `Painted` solid
+with both applied. Check `report.missing_colors` for owners of attributes
+that were empty, invalid or could not be applied to the imported geometry.
 
 Each accepted body has a closed editable `Solid` in local coordinates.
 All material regions of a solid stay together in one definition. General

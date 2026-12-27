@@ -100,7 +100,7 @@ pub(super) enum Record {
     Attribute {
         definition: u32,
         owner: u32,
-        value: u32,
+        value: Option<u32>,
     },
     List(Vec<u32>),
     Other,
@@ -412,15 +412,17 @@ impl Input<'_> {
                 let definition = self.pointer()?;
                 let owner = self.pointer()?;
                 self.skip(4)?;
-                if n == 1 {
-                    Attribute {
-                        definition,
-                        owner,
-                        value: self.pointer()?,
-                    }
+                // retain the owner even when a single-valued attribute has no usable field
+                let value = if n == 1 {
+                    Some(self.pointer()?).filter(|&id| id != 0)
                 } else {
                     self.skip(n)?;
-                    Other
+                    None
+                };
+                Attribute {
+                    definition,
+                    owner,
+                    value,
                 }
             }
             82 => {
@@ -431,7 +433,7 @@ impl Input<'_> {
             }
             98 => {
                 let text = (0..n).map(|_| self.short()).collect::<Result<Vec<_>>>()?;
-                Text(String::from_utf16(&text).map_err(|_| self.bad())?)
+                String::from_utf16(&text).map_or(Other, Text)
             }
             100 => {
                 self.int()?;

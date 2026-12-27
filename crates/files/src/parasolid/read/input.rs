@@ -286,7 +286,7 @@ impl<'a> Input<'a> {
             _ => return Err(Error::Unsupported(kind)),
         };
         if count != expected {
-            return Err(self.bad());
+            return Err(Error::Unsupported(kind));
         }
         if matches!(kind, 176 | 204) {
             self.label()?;
