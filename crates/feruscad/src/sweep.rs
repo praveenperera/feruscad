@@ -7,6 +7,7 @@ use feruscad_units::{Angle, Length};
 
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, Result};
+use crate::operation::Source;
 use crate::place::Direction;
 use crate::solid::Solid;
 use crate::wire::Wire;
@@ -341,6 +342,6 @@ impl Solid {
             }
             (e, _) => Fault::of_sweep(step, e, Some(&path.0)),
         })
-        .map(|s| Self::fixed(s, "sweep"))
+        .map(|s| Source::Sweep.make(s))
     }
 }

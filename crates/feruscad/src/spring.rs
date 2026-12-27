@@ -4,6 +4,7 @@ use feruscad_kernel::{self as kernel, Hand, SpringEnds, SweepError, Tolerance};
 use feruscad_units::Length;
 
 use crate::fault::{Fault, Result};
+use crate::operation::Source;
 use crate::solid::Solid;
 use crate::sweep::SweptStep;
 use crate::wire::Wire;
@@ -216,7 +217,7 @@ impl Spring {
 
     /// The spring as one body
     pub fn solid(&self) -> Result<Solid> {
-        self.0.solid().swept("spring")
+        self.0.solid().swept(Source::Spring)
     }
 }
 

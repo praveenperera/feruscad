@@ -5,25 +5,27 @@ use feruscad_units::Length;
 
 use crate::fault::{Fault, FaultCode, FaultPlace, Result};
 use crate::field::InGridStep;
+use crate::operation::Source;
 use crate::solid::Solid;
 
 /// Adds the name of the step to an error of a sweep
 pub(crate) trait SweptStep {
     /// For steps without a path of their own
-    fn swept(self, step: &'static str) -> Result<Solid>;
+    fn swept(self, source: Source) -> Result<Solid>;
 
     /// The same with a path, so that the fault names the place on it
     fn along(self, step: &'static str, path: &kernel::Wire) -> Result<Solid>;
 }
 
 impl SweptStep for std::result::Result<kernel::Solid, SweepError> {
-    fn swept(self, step: &'static str) -> Result<Solid> {
-        self.map(|s| Solid::fixed(s, step))
+    fn swept(self, source: Source) -> Result<Solid> {
+        let step = source.kind().name();
+        self.map(|s| source.make(s))
             .map_err(|e| Fault::of_sweep(step, e, None))
     }
 
     fn along(self, step: &'static str, path: &kernel::Wire) -> Result<Solid> {
-        self.map(|s| Solid::fixed(s, step))
+        self.map(|s| Source::Sweep.make(s))
             .map_err(|e| Fault::of_sweep(step, e, Some(path)))
     }
 }

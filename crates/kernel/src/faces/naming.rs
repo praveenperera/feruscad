@@ -434,6 +434,76 @@ impl Solid {
         sorted_names(self.faces().names.iter())
     }
 
+    /// Triangles of every named feature and each of its named parts
+    ///
+    /// Entries are in feature order, with the whole feature first, followed by
+    /// its start, end and numbered sides. Each list is in triangle order and
+    /// matches [`Self::choose_named`]. A name that is gone or cannot be
+    /// separated from a neighbor has an empty list
+    pub fn named_triangles(&self) -> Vec<(FaceName, Vec<Triangle>)> {
+        let rows = &self.faces().names;
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let mut groups = Vec::new();
+        let mut indices = HashMap::new();
+        let mut by_face = Table::filled(self.face_count(), Vec::new());
+        let mut partial = Vec::new();
+        for row in rows {
+            let mut add = |part| {
+                let name = FaceName {
+                    feature: row.feature.clone(),
+                    part,
+                };
+                let i = *indices.entry(name.clone()).or_insert_with(|| {
+                    groups.push((name, Vec::new()));
+                    groups.len() - 1
+                });
+                if let Some(placed) = PlacedRow::of(row.place) {
+                    if placed.covers == Covers::Whole {
+                        by_face[placed.face].push(i);
+                    } else {
+                        partial.push((placed.face, i));
+                    }
+                }
+            };
+            add(FacePart::All);
+            if row.part != FacePart::All {
+                add(row.part);
+            }
+        }
+        // a face may occur both as a part and as a whole under one name
+        for names in by_face.iter_mut() {
+            names.sort_unstable();
+            names.dedup();
+        }
+        let mut joined = vec![false; groups.len()];
+        for (face, i) in partial {
+            if by_face[face].binary_search(&i).is_err() {
+                joined[i] = true;
+            }
+        }
+        for (triangle, &face) in self.face_numbers().numbered() {
+            for &i in &by_face[face] {
+                if !joined[i] {
+                    groups[i].1.push(triangle);
+                }
+            }
+        }
+        let order = |part| match part {
+            FacePart::All => (0, 0, 0),
+            FacePart::Start => (1, 0, 0),
+            FacePart::End => (2, 0, 0),
+            FacePart::Side { n, of } => (3, n, of),
+        };
+        groups.sort_unstable_by(|(a, _), (b, _)| {
+            a.feature
+                .cmp(&b.feature)
+                .then_with(|| order(a.part).cmp(&order(b.part)))
+        });
+        groups
+    }
+
     /// The parts of a feature that are still there, whole or not, in the order in which they were made
     pub fn parts_of(&self, feature: &str) -> Vec<FaceName> {
         let here = self

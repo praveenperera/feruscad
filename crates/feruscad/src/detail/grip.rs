@@ -5,7 +5,9 @@ use feruscad_units::{Angle, Length};
 
 use super::Skin;
 use super::fault::Step;
+use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
+use crate::operation::Transform;
 use crate::solid::Solid;
 
 /// How the grooves of a grip run, as seen from outside with the skin upright
@@ -44,6 +46,40 @@ pub struct Grip {
     pub low: GripEnd,
     /// The end that it points to
     pub high: GripEnd,
+}
+
+impl Digested for Grip {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self {
+            pattern,
+            pitch,
+            depth,
+            length,
+            low,
+            high,
+        } = self;
+        match pattern {
+            GripPattern::Straight => d.text("straight"),
+            GripPattern::Diagonal(angle) => {
+                d.text("diagonal");
+                angle.digest_into(d);
+            }
+            GripPattern::Diamond(angle) => {
+                d.text("diamond");
+                angle.digest_into(d);
+            }
+        }
+        d.all(&[pitch, depth, length]);
+        for end in [low, high] {
+            match end {
+                GripEnd::Open => d.text("open"),
+                GripEnd::RunOut(run) => {
+                    d.text("run out");
+                    run.digest_into(d);
+                }
+            }
+        }
+    }
 }
 
 impl Grip {
@@ -143,7 +179,11 @@ impl Solid {
         })?;
         Ok(Gripped {
             groove: made.narrowest(),
-            solid: Self::fixed(made.solid, "grip"),
+            solid: Transform::Grip
+                .on(self, [])
+                .with(on)
+                .with(&grip)
+                .finish(made.solid),
             grooves: made.grooves,
             pitch: Length::mm(made.pitch),
             narrowest_pitch: Length::mm(made.narrowest_pitch),

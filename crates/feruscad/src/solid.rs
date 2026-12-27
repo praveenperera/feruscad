@@ -17,19 +17,8 @@ use crate::measure::MaterialDensity;
 use crate::place::Move;
 use crate::point::Point3;
 
-/// A closed, sound solid
-///
-/// Every step refuses what would leave a damaged surface, so whoever holds a `Solid` can rely on it.
-/// It also remembers the steps that made it, for the CAD programs that can repeat them
-#[derive(Clone, Debug)]
-pub struct Solid(pub(crate) Arc<kernel::Solid>, History, ConstructionNode);
-
-impl From<kernel::Solid> for Solid {
-    /// Takes a solid that the kernel made, for steps that are not here. It is as sound as any other
-    fn from(solid: kernel::Solid) -> Self {
-        Self::fixed(solid, "a step of the kernel")
-    }
-}
+pub use crate::operation::Solid;
+use crate::operation::{Dependencies, Source, Transform};
 
 /// The solids of the kernel behind some
 pub(crate) fn inner(solids: &[Solid]) -> Vec<&kernel::Solid> {
@@ -38,7 +27,7 @@ pub(crate) fn inner(solids: &[Solid]) -> Vec<&kernel::Solid> {
 
 /// How some solids were made
 fn histories(solids: &[Solid]) -> Vec<History> {
-    solids.iter().map(|s| s.1.clone()).collect()
+    solids.iter().map(|s| s.history().clone()).collect()
 }
 
 /// A cone that does not get narrower is a cylinder, which FreeCAD wants to have as one
@@ -59,86 +48,35 @@ pub(crate) fn cone(bottom: f64, top: f64, height: f64) -> PrimitiveKind {
 
 /// The solids with the steps behind them
 impl Solid {
-    /// A solid of which only the surface is known, as `step` keeps no description of its own
-    pub(crate) fn fixed(solid: impl Into<Arc<kernel::Solid>>, step: &'static str) -> Self {
-        let solid = solid.into();
-        let history = History::fixed(Arc::clone(&solid), FixedReason::Step(step));
-        Self(solid, history, ConstructionNode::Base)
-    }
-
-    /// A solid of a file that another program wrote. Steps after it are kept as steps on this base
-    pub(crate) fn imported(solid: kernel::Solid) -> Self {
-        Self::recorded(solid, |own| {
-            History::fixed(Arc::clone(own), FixedReason::Imported)
+    pub(crate) fn less(
+        &self,
+        made: kernel::Solid,
+        tools: Vec<History>,
+        inputs: Dependencies,
+    ) -> Self {
+        inputs.describe(made, |made| {
+            History::cut(self.history(), tools, self.0.bounds(), made)
         })
     }
 
-    /// The same for a step that may fail
-    pub(crate) fn made(
-        made: std::result::Result<kernel::Solid, ShapeError>,
-        step: &'static str,
-    ) -> Result<Self> {
-        made.step(step).map(|s| Self::fixed(s, step))
+    pub(crate) fn plus(&self, made: kernel::Solid, other: History, inputs: Dependencies) -> Self {
+        inputs.describe(made, |made| {
+            History::join(vec![self.history().clone(), other], made)
+        })
     }
 
-    /// A solid with a description of the step that made it
-    pub(crate) fn recorded(
-        solid: kernel::Solid,
-        history: impl FnOnce(&Arc<kernel::Solid>) -> History,
-    ) -> Self {
-        let solid = Arc::new(solid);
-        let history = history(&solid);
-        Self(solid, history, ConstructionNode::Base)
+    pub(crate) fn shared(&self, made: kernel::Solid, other: &Self) -> Self {
+        let both = vec![self.history().clone(), other.history().clone()];
+        Transform::Common
+            .on(self, [other])
+            .describe(made, |made| History::common(both, made))
     }
 
-    /// The same solid with a better description of how it was made
-    pub(crate) fn known_as(self, history: History) -> Self {
-        Self(self.0, history, self.2)
-    }
-
-    /// The same shape with other names on its faces
-    pub(crate) fn renamed(&self, solid: kernel::Solid) -> Self {
-        Self(Arc::new(solid), self.1.clone(), self.2.clone())
-    }
-
-    /// The drill and direct edit steps behind this evaluation, newest first
-    pub fn construction(&self) -> &ConstructionNode {
-        &self.2
-    }
-
-    pub(crate) fn constructed(self, step: ConstructionNode) -> Self {
-        Self(self.0, self.1, step)
-    }
-
-    /// How it was made
-    pub(crate) fn history(&self) -> &History {
-        &self.1
-    }
-
-    /// What is left of it after tools with these histories, which is `made`
-    pub(crate) fn less(&self, made: kernel::Solid, tools: Vec<History>) -> Self {
-        let room = self.0.bounds();
-        Self::recorded(made, |made| History::cut(&self.1, tools, room, made))
-    }
-
-    /// It and others with these histories together, which is `made`
-    pub(crate) fn plus(&self, made: kernel::Solid, others: Vec<History>) -> Self {
-        let all = [self.1.clone()].into_iter().chain(others).collect();
-        Self::recorded(made, |made| History::join(all, made))
-    }
-
-    /// What it shares with another one, which is `made`
-    pub(crate) fn shared(&self, made: kernel::Solid, other: History) -> Self {
-        let both = vec![self.1.clone(), other];
-        Self::recorded(made, |made| History::common(both, made))
-    }
-
-    /// It after a move, which is `made`. `step` names a move that is none for a CAD program, as it
-    /// stretches
-    pub(crate) fn after(&self, by: Affine, made: kernel::Solid, step: &'static str) -> Self {
+    pub(crate) fn after(&self, by: Affine, made: kernel::Solid) -> Self {
+        let inputs = Transform::Move.on(self, []).with(&by);
         match Similarity::new(by) {
-            Some(by) => Self::recorded(made, |made| self.1.moved(by, made)),
-            None => Self::fixed(made, step),
+            Some(by) => inputs.describe(made, |made| self.history().moved(by, made)),
+            None => inputs.named(made, "stretch"),
         }
     }
 
@@ -147,14 +85,17 @@ impl Solid {
         &self,
         made: kernel::Solid,
         places: impl IntoIterator<Item = Affine>,
+        op: Transform,
         step: &'static str,
     ) -> Self {
+        let places: Vec<_> = places.into_iter().collect();
+        let inputs = op.on(self, []).with(&places);
         let places = places.into_iter().map(Similarity::new);
         let Some(places) = places.collect::<Option<Vec<_>>>() else {
-            return Self::fixed(made, step);
+            return inputs.named(made, step);
         };
-        Self::recorded(made, |made| {
-            let copy = |by: Similarity| self.1.moved(by, &self.0);
+        inputs.describe(made, |made| {
+            let copy = |by: Similarity| self.history().moved(by, &self.0);
             let copies: Vec<History> = places.into_iter().map(copy).collect();
             // nobody has the surface of a single copy, only that of all of them
             if copies.iter().all(History::is_described) {
@@ -173,27 +114,30 @@ impl Solid {
         made: kernel::Solid,
         step: &'static str,
     ) -> Self {
-        Self::recorded(made, |made| {
-            let known = self.1.finished(&self.0, edges, finish, made);
-            // the kernel has just worked on the same edges, so they are there
-            known.unwrap_or_else(|_| History::fixed(Arc::clone(made), FixedReason::Step(step)))
-        })
+        let (op, size) = match finish {
+            Finish::Round(r) => (Transform::Fillet, r),
+            Finish::Chamfer(w) => (Transform::Chamfer, w),
+        };
+        op.on(self, [])
+            .edges(self, edges)
+            .with(&Length::mm(size))
+            .describe(made, |made| {
+                let known = self.history().finished(&self.0, edges, finish, made);
+                // the kernel has just worked on the same edges, so they are there
+                known.unwrap_or_else(|_| History::fixed(Arc::clone(made), FixedReason::Step(step)))
+            })
     }
 
     fn primitive(
         made: std::result::Result<kernel::Solid, ShapeError>,
-        step: &'static str,
+        source: Source,
         kind: PrimitiveKind,
         place: std::result::Result<Placement, PlacementError>,
     ) -> Result<Self> {
-        let made = made.step(step)?;
+        let made = source.make(made.step(source.kind().name())?);
         Ok(match place {
-            Ok(place) => {
-                let primitive = Primitive { kind, place };
-                Self::recorded(made, |_| History::primitive(primitive))
-            }
-            // the shape is there, and only its description would lie too far away
-            Err(_) => Self::fixed(made, step),
+            Ok(place) => made.known_as(History::primitive(Primitive { kind, place })),
+            Err(_) => made,
         })
     }
 }
@@ -216,12 +160,19 @@ impl Solid {
         let center = kernel::V3::from(center.into());
         let made = kernel::block(size, BoxPosition::Center(center));
         let place = Placement::shift(center - size * 0.5);
-        let block = Self::primitive(made, "box", PrimitiveKind::Block { size }, place)?;
+        let output = Arc::new(made.step("box")?);
+        let history = match place {
+            Ok(place) => History::primitive(Primitive {
+                kind: PrimitiveKind::Block { size },
+                place,
+            }),
+            Err(_) => History::fixed(output.clone(), FixedReason::Step("box")),
+        };
         let stock = BlockRecord {
             size: size.into(),
             center: center.into(),
         };
-        Ok(block.constructed(ConstructionNode::Block(Arc::new(stock))))
+        Ok(Self::block_result(output, history, stock))
     }
 
     /// An upright cylinder that stands on a point. Its facets stay within 0.01 mm of the true one
@@ -233,7 +184,7 @@ impl Solid {
         let (radius, height) = (radius.in_mm(), height.in_mm());
         let kind = PrimitiveKind::Cylinder { radius, height };
         let made = kernel::cylinder(radius, height, options);
-        Self::primitive(made, "cylinder", kind, Placement::shift(options.at))
+        Self::primitive(made, Source::Cylinder, kind, Placement::shift(options.at))
     }
 
     /// A cylinder from one point to another, such as a rod or a hole at any angle
@@ -254,7 +205,7 @@ impl Solid {
         let made = kernel::cylinder(radius, height, options);
         let kind = PrimitiveKind::Cylinder { radius, height };
         let foot = kernel::Plane::facing(at, axis).step("cylinder")?;
-        Self::primitive(made, "cylinder", kind, Ok(Placement::onto(foot)))
+        Self::primitive(made, Source::Cylinder, kind, Ok(Placement::onto(foot)))
     }
 
     /// An upright cone that stands on a point. One of the radii may be zero. Its facets
@@ -273,7 +224,7 @@ impl Solid {
         let made = kernel::cone(bottom, top, height, options);
         Self::primitive(
             made,
-            "cone",
+            Source::Cone,
             cone(bottom, top, height),
             Placement::shift(options.at),
         )
@@ -288,7 +239,7 @@ impl Solid {
         let radius = radius.in_mm();
         let made = kernel::sphere(radius, options);
         let kind = PrimitiveKind::Ball { radius };
-        Self::primitive(made, "sphere", kind, Placement::shift(options.at))
+        Self::primitive(made, Source::Sphere, kind, Placement::shift(options.at))
     }
 
     /// A ring that lies flat around a point, with the radius of its middle line and that of its
@@ -302,26 +253,36 @@ impl Solid {
         let (ring, tube) = (ring.in_mm(), tube.in_mm());
         let made = kernel::torus(ring, tube, options);
         let kind = PrimitiveKind::Ring { ring, tube };
-        Self::primitive(made, "torus", kind, Placement::shift(options.at))
+        Self::primitive(made, Source::Torus, kind, Placement::shift(options.at))
     }
 
     /// Everything in either solid
     pub fn join(&self, other: &Self) -> Result<Self> {
         let made = self.0.union(&other.0).step("join")?;
-        Ok(self.plus(made, vec![other.1.clone()]))
+        Ok(self.plus(
+            made,
+            other.history().clone(),
+            Transform::Join.on(self, [other]),
+        ))
     }
 
     /// What is left of it without the other
     pub fn cut(&self, other: &Self) -> Result<Self> {
         let made = self.0.cut(&other.0).step("cut")?;
-        Ok(self.less(made, vec![other.1.clone()]))
+        Ok(self.less(
+            made,
+            vec![other.history().clone()],
+            Transform::Cut.on(self, [other]),
+        ))
     }
 
     /// Everything in any of the solids, in one step. At least one is needed
     pub fn join_all(solids: &[Self]) -> Result<Self> {
         let made = kernel::Solid::join_all(&inner(solids)).step("join")?;
         let all = histories(solids);
-        Ok(Self::recorded(made, |made| History::join(all, made)))
+        Ok(Transform::Join
+            .on(&solids[0], &solids[1..])
+            .describe(made, |made| History::join(all, made)))
     }
 
     /// What is left of it without any of the tools, in one step
@@ -329,20 +290,20 @@ impl Solid {
     /// For many small tools in a large part, this is much faster than one cut after the other
     pub fn cut_all(&self, tools: &[Self]) -> Result<Self> {
         let made = self.0.cut_all(&inner(tools)).step("cut")?;
-        Ok(self.less(made, histories(tools)))
+        Ok(self.less(made, histories(tools), Transform::Cut.on(self, tools)))
     }
 
     /// Everything that is in both
     pub fn common(&self, other: &Self) -> Result<Self> {
         let made = self.0.intersect(&other.0).step("common part")?;
-        Ok(self.shared(made, other.1.clone()))
+        Ok(self.shared(made, other))
     }
 
     /// Moves, turns, mirrors or stretches it. Three lengths move it without a turn
     pub fn moved(&self, by: impl Into<Move>) -> Result<Self> {
         let by = by.into().0;
         let made = self.0.moved(by).step("move")?;
-        let moved = self.after(by, made, "stretch");
+
         if let ConstructionNode::Block(block) = self.construction()
             && by == Affine::shift(by.origin)
         {
@@ -350,9 +311,13 @@ impl Solid {
                 center: block.center + Point3::from(by.origin),
                 size: block.size,
             };
-            return Ok(moved.constructed(ConstructionNode::Block(Arc::new(shifted))));
+            let output = Arc::new(made);
+            let history = self
+                .history()
+                .moved(Similarity::new(by).expect("translation"), &output);
+            return Ok(Self::block_result(output, history, shifted));
         }
-        Ok(moved)
+        Ok(self.after(by, made))
     }
 
     /// The volume of material

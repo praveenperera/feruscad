@@ -113,7 +113,7 @@ fn refusal(solid: &kernel::Solid, seams: Vec<Seam>) -> Option<Fault> {
     let name = crate::Name::new("thing").unwrap();
     let whole = super::Whole {
         name: &name,
-        solid: &std::sync::Arc::new(solid.clone()),
+        solid: &Solid::from(solid.clone()),
         filament: None,
         seams: &seams,
         options: &crate::part::PartOptions::default(),

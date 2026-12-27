@@ -12,6 +12,7 @@ use super::{
 use crate::assembly::Assembly;
 use crate::fault::{Fault, FaultCode, Result};
 use crate::motion::Motion;
+use crate::operation::{Source, Transform};
 use crate::part::Part;
 use crate::place::{Axis, Direction, Move};
 use crate::solid::Solid;
@@ -79,8 +80,8 @@ impl GearDrive {
             place: Move(drive.place.map()),
             follow: drive.follow.into(),
             contact: drive.contact,
-            first: Solid::fixed(drive.first.clone(), "gears"),
-            second: Solid::fixed(drive.second.clone(), "gears"),
+            first: Source::GearDrive.make(drive.first.clone()),
+            second: Source::GearDrive.make(drive.second.clone()),
             made: drive,
         })
     }
@@ -414,7 +415,7 @@ impl WormGears {
     pub fn halves(&self) -> Result<[Solid; 2]> {
         let halves = self.made.worm_halves();
         halves
-            .map(|h| h.map(|s| Solid::fixed(s, "gears")))
+            .map(|h| h.map(|s| Transform::Split.on(&self.drive.first, []).named(s, "gears")))
             .map_err(|e| Fault::of_gear("halves of a worm", e))
     }
 }

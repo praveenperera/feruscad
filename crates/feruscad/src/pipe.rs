@@ -4,6 +4,7 @@ use feruscad_kernel::{self as kernel, Tolerance, branched_pipe, rounded_branched
 use feruscad_units::Length;
 
 use crate::fault::Result;
+use crate::operation::Source;
 use crate::solid::Solid;
 use crate::sweep::SweptStep;
 use crate::wire::Wire;
@@ -28,7 +29,7 @@ impl Solid {
     /// in one place. No wall stays inside, and arms that end together meet in a ball as wide as the
     /// widest one
     pub fn pipe(arms: &[PipeArm], wall: Length) -> Result<Self> {
-        branched_pipe(&arms_of(arms), walls(wall)).swept("pipe")
+        branched_pipe(&arms_of(arms), walls(wall)).swept(Source::Pipe)
     }
 
     /// The same with rounded crotches, as if a ball of this radius had been pressed along them from
@@ -38,7 +39,8 @@ impl Solid {
     /// thick as it is elsewhere. Refused where less than four fifths of the wall would stay. Longer
     /// arms or a smaller radius help
     pub fn rounded_pipe(arms: &[PipeArm], wall: Length, radius: Length) -> Result<Self> {
-        rounded_branched_pipe(&arms_of(arms), radius.in_mm(), walls(wall)).swept("rounded pipe")
+        rounded_branched_pipe(&arms_of(arms), radius.in_mm(), walls(wall))
+            .swept(Source::RoundedPipe)
     }
 }
 

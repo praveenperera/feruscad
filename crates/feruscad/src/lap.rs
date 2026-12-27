@@ -5,6 +5,7 @@ use feruscad_units::Length;
 
 use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result};
+use crate::operation::Transform;
 use crate::place::Plane;
 use crate::solid::Solid;
 
@@ -83,9 +84,20 @@ impl Solid {
             tolerance: Tolerance::STANDARD,
         });
         let kernel::LapPieces { back, front } = made.map_err(Fault::of_lap)?;
+        let split = Transform::Lap
+            .on(self, [])
+            .faces(self, &lap.faces)
+            .with(&[lap.at, lap.end])
+            .with(&[
+                lap.thickness,
+                lap.gaps.clearance,
+                lap.gaps.cut,
+                lap.gaps.tip,
+            ])
+            .shared();
         Ok(Lapped {
-            back: Self::fixed(back, "lap joint"),
-            front: Self::fixed(front, "lap joint"),
+            back: split.piece(back),
+            front: split.piece(front),
         })
     }
 }

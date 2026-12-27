@@ -12,6 +12,7 @@ use feruscad_kernel::{
 use feruscad_units::{Angle, Length, Quantity};
 
 use crate::fault::{Fault, FaultCode, Result};
+use crate::operation::Source;
 use crate::place::Move;
 use crate::solid::Solid;
 
@@ -304,7 +305,7 @@ impl Gear {
     ) -> Result<Self> {
         let made = made.map_err(|e| Fault::of_gear("gear", e))?;
         Ok(Self {
-            solid: Solid::fixed(made.solid, "gear"),
+            solid: Source::Gear.make(made.solid),
             geometry: made.geometry,
             options: *options,
             thickness,

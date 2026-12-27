@@ -47,7 +47,7 @@ impl Exceptions {
         Self::IfThere(ids.into_iter().map(Into::into).collect())
     }
 
-    fn ids(&self) -> &[String] {
+    pub(crate) fn ids(&self) -> &[String] {
         let (Self::Named(ids) | Self::IfThere(ids)) = self;
         ids
     }

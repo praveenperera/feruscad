@@ -7,7 +7,7 @@ use feruscad_units::{Angle, Area, Density, Force, Length, Mass, Positive, Typed,
 use sha2::{Digest as _, Sha256};
 
 /// The SHA-256 digest of everything that decides what files hold
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Digest([u8; 32]);
 
 impl fmt::Display for Digest {
@@ -81,6 +81,12 @@ pub(crate) trait Digested {
 /// Comes first in every digest, with the number of the way that values are written into it
 // kept from BloodCAD so pre-rename export folders stay current
 pub(crate) const MARK: &str = "bloodcad design 2";
+
+impl Digested for Digest {
+    fn digest_into(&self, d: &mut Digester) {
+        d.bytes(&self.0);
+    }
+}
 
 impl Digested for usize {
     fn digest_into(&self, d: &mut Digester) {

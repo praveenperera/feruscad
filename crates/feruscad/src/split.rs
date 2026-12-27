@@ -437,7 +437,7 @@ fn told(mm: f64) -> Length {
 /// A part that is cut, before the printer is known
 pub(crate) struct Whole<'a> {
     pub(crate) name: &'a Name,
-    pub(crate) solid: &'a Arc<kernel::Solid>,
+    pub(crate) solid: &'a crate::Solid,
     pub(crate) filament: Option<&'a Filament>,
     pub(crate) seams: &'a [Seam],
     /// How all pieces print
@@ -453,12 +453,12 @@ impl Whole<'_> {
             .seams
             .iter()
             .zip(1..)
-            .map(|(seam, number)| Cutter::new(self.name, number, seam, self.solid))
+            .map(|(seam, number)| Cutter::new(self.name, number, seam, &self.solid.0))
             .collect::<Result<_>>()?;
         let one = || {
             Cells::from(vec![Cell {
                 halves: Vec::new(),
-                solid: self.solid.clone(),
+                solid: self.solid.0.clone(),
             }])
         };
 

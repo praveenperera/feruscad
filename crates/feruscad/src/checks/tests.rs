@@ -70,7 +70,7 @@ pub(in crate::checks) fn prism(corners: &[(f64, f64)], height: f64) -> Solid {
 }
 
 fn sdk(s: &Solid) -> crate::Solid {
-    crate::Solid::fixed(s.clone(), "test")
+    crate::Solid::from(s.clone())
 }
 
 fn part(name: &str, s: &Solid) -> Part {

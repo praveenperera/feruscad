@@ -7,6 +7,7 @@ use feruscad_units::Length;
 
 use super::fault::Step;
 use super::texture::{HeightMap, OpenEnds, Texture, Textured};
+use crate::digest::{Digested, Digester};
 use crate::fault::Result;
 use crate::free::{FreeSurface, InFreeStep};
 use crate::point::{Point2, Point3};
@@ -20,6 +21,14 @@ use crate::solid::Solid;
 /// [`Textured::largest_cell`] tell how much
 #[derive(Clone, Debug, PartialEq)]
 pub struct FreeSkin(Arc<kernel::FreeSkin>);
+
+impl Digested for FreeSkin {
+    fn digest_into(&self, d: &mut Digester) {
+        d.text("free skin");
+        self.spot().digest_into(d);
+        self.0.size().digest_into(d);
+    }
+}
 
 impl FreeSkin {
     /// The lengths along the row and the column through the place, from end to end or once around
@@ -72,11 +81,18 @@ impl Solid {
         on: &FreeSkin,
         texture: Texture,
     ) -> Result<Textured> {
-        self.textured(Step::RaiseFreeTexture, texture, |mm| {
-            let options = texture.options(mm, OpenEnds::None);
-            self.0
-                .raised_free_texture(&map.0, &on.0, options, Tolerance::STANDARD)
-        })
+        self.textured(
+            Step::RaiseFreeTexture,
+            texture,
+            map,
+            on,
+            OpenEnds::None,
+            |mm| {
+                let options = texture.options(mm, OpenEnds::None);
+                self.0
+                    .raised_free_texture(&map.0, &on.0, options, Tolerance::STANDARD)
+            },
+        )
     }
 
     /// Engraves a texture into the face that a free surface gave the solid. A 0 of the map lies
@@ -88,7 +104,7 @@ impl Solid {
         texture: Texture,
         open: OpenEnds,
     ) -> Result<Textured> {
-        self.textured(Step::EngraveFreeTexture, texture, |mm| {
+        self.textured(Step::EngraveFreeTexture, texture, map, on, open, |mm| {
             let options = texture.options(mm, open);
             self.0
                 .engraved_free_texture(&map.0, &on.0, options, Tolerance::STANDARD)

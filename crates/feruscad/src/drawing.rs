@@ -9,7 +9,9 @@ use feruscad_kernel::{
 use feruscad_units::{Angle, Area, Length, Typed};
 
 use crate::bounds::Bounds2;
+use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
+use crate::operation::Source;
 use crate::place::{Axis, Plane};
 use crate::point::Point2;
 use crate::solid::Solid;
@@ -147,6 +149,52 @@ impl From<Loop> for Drawing {
 /// One or more areas with holes that do not touch each other. A drawing is never empty
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawing(pub(crate) Arc<kernel::Drawing>);
+
+impl Digested for Drawing {
+    fn digest_into(&self, d: &mut Digester) {
+        let profiles = self.0.profiles();
+        d.count(profiles.len());
+        for profile in profiles {
+            d.count(profile.loops().len());
+            for outline in profile.loops() {
+                d.count(outline.curves().len());
+                for &curve in outline.curves() {
+                    match curve {
+                        kernel::Curve::Line { from, to } => {
+                            d.text("line");
+                            [from, to].digest_into(d);
+                        }
+                        kernel::Curve::Arc {
+                            from,
+                            to,
+                            center,
+                            u,
+                            v,
+                            start,
+                            sweep,
+                        } => {
+                            d.text("arc");
+                            [from, to, center, u, v].digest_into(d);
+                            d.number(start);
+                            d.number(sweep);
+                        }
+                        kernel::Curve::Bezier { from, a, b, to } => {
+                            d.text("bezier");
+                            [from, a, b, to].digest_into(d);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Digested for kernel::V2 {
+    fn digest_into(&self, d: &mut Digester) {
+        d.number(self.x);
+        d.number(self.y);
+    }
+}
 
 impl From<kernel::Drawing> for Drawing {
     fn from(drawing: kernel::Drawing) -> Self {
@@ -327,7 +375,9 @@ impl Drawing {
             plane: plane.0,
             height,
         };
-        Ok(Solid::made(made, "extrude")?.known_as(History::prism(prism)))
+        Ok(Source::Extrude
+            .make(made.step("extrude")?)
+            .known_as(History::prism(prism)))
     }
 
     /// The solid that the drawing passes over when it turns around an axis in the plane, where it
@@ -349,6 +399,8 @@ impl Drawing {
             axis,
             degrees,
         };
-        Ok(Solid::made(made, "revolve")?.known_as(History::turned(turned)))
+        Ok(Source::Revolve
+            .make(made.step("revolve")?)
+            .known_as(History::turned(turned)))
     }
 }

@@ -7,7 +7,9 @@ use feruscad_kernel::{
 };
 use feruscad_units::{Angle, Length};
 
+use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
+use crate::operation::{Source, Transform};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -34,6 +36,13 @@ pub struct FrameOptions {
     pub bodies: FrameBodies,
 }
 
+impl Digested for Bar {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self { from, to, radius } = self;
+        d.all(&[from, to, radius]);
+    }
+}
+
 impl Bar {
     /// A bar between two points
     pub fn new(from: impl Into<Point3>, to: impl Into<Point3>, radius: Length) -> Self {
@@ -44,15 +53,14 @@ impl Bar {
     /// The bar alone, with flat ends
     pub fn solid(&self) -> Result<Solid> {
         let radius = self.radius.in_mm();
-        Solid::made(
-            kernel::rod(
-                self.from.into(),
-                self.to.into(),
-                radius,
-                Tolerance::STANDARD,
-            ),
-            "bar",
+        kernel::rod(
+            self.from.into(),
+            self.to.into(),
+            radius,
+            Tolerance::STANDARD,
         )
+        .step("bar")
+        .map(|s| Source::Bar.make(s))
     }
 
     /// How far it leans from upright, from 0 to 90 degrees
@@ -94,7 +102,23 @@ impl Solid {
             tolerance: Tolerance::STANDARD,
         };
         kernel::frame(&points, &pairs, BarRadius::Each(&radii), &options)
-            .map(|s| Self::fixed(s, "wire frame"))
+            .map(|s| {
+                let mut d = Digester::default();
+                bars.digest_into(&mut d);
+                how.ball.digest_into(&mut d);
+                d.text(match how.bodies {
+                    FrameBodies::One => "one",
+                    FrameBodies::Several => "several",
+                });
+                let parameters = d.end();
+                match &how.trim {
+                    Some(trim) => Transform::TrimFrame
+                        .on(trim, [])
+                        .with(&parameters)
+                        .named(s, "wire frame"),
+                    None => Source::Frame.evaluated(s, "wire frame", Some(parameters)),
+                }
+            })
             .map_err(|e| of_frame(e, how))
     }
 }

@@ -9,13 +9,12 @@ use feruscad_kernel::{
 };
 use feruscad_units::{Angle, Length};
 
-use crate::construction::{
-    ConstructionNode, DepthPolicy, DirectEdit, DrillHead, DrillRecord, FeatureId, OpaqueEdit,
-};
+use crate::construction::{DepthPolicy, DirectEdit, DrillHead, DrillRecord, FeatureId, OpaqueEdit};
 use crate::drawing::Drawing;
 use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
 use crate::feature::Feature;
+use crate::operation::{Source, Transform};
 use crate::place::{Axis, Direction, Plane};
 use crate::point::Point3;
 use crate::solid::{Solid, cone};
@@ -155,15 +154,13 @@ impl Solid {
         let drilled = self.0.drill_traced(&hole.options());
         let (made, tool) = drilled.map_err(|e| Fault::of_machining("drill", e))?;
         let rods = tool.rods.iter().map(|rod| rod_of(&tool, rod));
-        let result = match rods.collect::<std::result::Result<_, _>>() {
-            Ok(rods) => Self::recorded(made, |result| {
-                hole.cut_history(self.history(), rods, self.kernel().bounds(), result)
-            }),
-            // the hole is there, and only its description would lie too far away
-            Err(_) => Self::fixed(made, "drill"),
+        let output = Arc::new(made);
+        let history = match rods.collect::<std::result::Result<_, _>>() {
+            Ok(rods) => hole.cut_history(self.history(), rods, self.kernel().bounds(), &output),
+            Err(_) => History::fixed(output.clone(), feruscad_files::FixedReason::Step("drill")),
         };
-        let record = DrillRecord::new(self, hole, &result, id);
-        Ok(result.constructed(ConstructionNode::Replayable(Arc::new(record))))
+        let record = DrillRecord::new(self, hole, &output, id);
+        Ok(self.drilled(output, history, Arc::new(record)))
     }
 
     /// The plane of a drawing on a flat face, with its origin in the middle of the face
@@ -186,7 +183,11 @@ impl Solid {
             .pocket(&drawing.0, depth.in_mm(), Some(face), Tolerance::STANDARD);
         let made = cut.map_err(|e| Fault::of_machining("pocket", e))?;
         let prism = self.on_face(face, drawing, -depth)?;
-        Ok(self.less(made, vec![prism]))
+        Ok(self.less(
+            made,
+            vec![prism],
+            Transform::Pocket.on(self, []).with(&depth),
+        ))
     }
 
     /// Raises a drawing from a flat face, so high. [`sketch_plane`](Self::sketch_plane) tells where
@@ -198,7 +199,7 @@ impl Solid {
             .boss(&drawing.0, height.in_mm(), Some(face), Tolerance::STANDARD);
         let made = raised.map_err(|e| Fault::of_machining("boss", e))?;
         let prism = self.on_face(face, drawing, height)?;
-        Ok(self.plus(made, vec![prism]))
+        Ok(self.plus(made, prism, Transform::Boss.on(self, []).with(&height)))
     }
 
     /// A drawing on a flat face as the start of a prism
@@ -237,7 +238,7 @@ impl Solid {
             base: base.in_mm(),
         };
         let made = kernel::relief(&rows, options);
-        made.map(|s| Self::fixed(s, "relief"))
+        made.map(|s| Source::Relief.make(s))
             .map_err(|e| Fault::of_machining("relief", e))
     }
 }
@@ -312,12 +313,17 @@ impl Solid {
             (done, _) => done.map_err(|e| Fault::of_edit(step, &e))?,
         };
         // keep the evaluated edit's triangles, names and legacy digest even when replay succeeds
-        let made = Self::fixed(made, step);
+        let output = Arc::new(made);
         let reason = match &edit {
             DirectEdit::Resize(feature, radius) => {
-                match kernel::Budget::attempt(|| self.resized_drill(feature, *radius, &made)) {
+                let unresolved = "no single drill replay reproduces the edited solid";
+                let candidate = Self::direct(
+                    output.clone(),
+                    OpaqueEdit::new(self, edit.clone(), unresolved),
+                );
+                match kernel::Budget::attempt(|| self.resized_drill(feature, *radius, &candidate)) {
                     Ok(Ok(Some(edited))) => return Ok(edited),
-                    Ok(Ok(None)) => "no single drill replay reproduces the edited solid",
+                    Ok(Ok(None)) => return Ok(candidate),
                     Err(Limit::Triangles) if kernel::limit_now().is_none() => {
                         "replaying the drill history exceeded the triangle budget"
                     }
@@ -330,8 +336,7 @@ impl Solid {
             DirectEdit::Move(..) => "the feature has no replayable placement constraint",
             DirectEdit::ChangeEdge(..) => "the finish has no replayable edge reference",
         };
-        let record = OpaqueEdit::new(self, edit, reason);
-        Ok(made.constructed(ConstructionNode::Opaque(Arc::new(record))))
+        Ok(Self::direct(output, OpaqueEdit::new(self, edit, reason)))
     }
 }
 

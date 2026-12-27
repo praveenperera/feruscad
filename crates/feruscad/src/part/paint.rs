@@ -10,9 +10,9 @@ use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::filament::{Color, Filament};
 use crate::name::Name;
+use crate::operation::{Source, Transform};
 use crate::painted::Painted;
 use crate::piece::Colors;
-use crate::solid::Solid;
 
 /// Which filament each face of a body prints with
 #[derive(Clone, Debug)]
@@ -28,6 +28,13 @@ pub(super) struct Paint {
 }
 
 impl Paint {
+    // legacy file digests keep their triangle sequence
+    pub(super) fn digest_checks(&self, solid: &crate::Solid, d: &mut Digester) {
+        self.filaments.as_ref().digest_into(d);
+        d.count(self.main);
+        solid.digest_paint(&self.of, d);
+    }
+
     /// The same filaments on what an edit left of the shape, or None if only the main one is left
     fn on(&self, shape: kernel::Painted) -> Option<Self> {
         let place_of = |color: kernel::Color| {
@@ -152,7 +159,7 @@ impl Body {
             None => (self.solid.0.moved(by)?, None),
         };
         Ok(Self {
-            solid: self.solid.after(by, solid, "stretch"),
+            solid: self.solid.after(by, solid),
             paint,
             ..self.clone()
         })
@@ -172,9 +179,13 @@ impl Body {
             None => (self.solid.0.cut(tool)?, None),
         };
         // a tool from here has no description that a person could use
-        let taken = Solid::fixed(tool.clone(), "relief").history().clone();
+        let taken = Source::Relief.make(tool.clone());
         Ok(Self {
-            solid: self.solid.less(solid, vec![taken]),
+            solid: self.solid.less(
+                solid,
+                vec![taken.history().clone()],
+                Transform::ReliefCut.on(&self.solid, [&taken]),
+            ),
             paint,
             ..self.clone()
         })

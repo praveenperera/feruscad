@@ -8,6 +8,7 @@ use feruscad_units::{Angle, Length};
 
 use crate::drawing::Loop;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
+use crate::operation::Source;
 use crate::place::{Direction, Plane};
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -227,7 +228,7 @@ impl FreeSurface {
     pub fn with_thickness(&self, wall: Length, side: WallSide) -> Result<Solid> {
         self.0
             .with_thickness(wall.in_mm(), side, Tolerance::STANDARD)
-            .map(|s| Solid::fixed(s, "free surface"))
+            .map(|s| Source::FreeSurface.make(s))
             .map_err(|e| of_wall(e, wall, side))
     }
 
@@ -236,7 +237,7 @@ impl FreeSurface {
         self.0
             .down_to(floor.0, Tolerance::STANDARD)
             .free("block under a surface")
-            .map(|s| Solid::fixed(s, "free surface"))
+            .map(|s| Source::FreeSurface.make(s))
     }
 
     /// The solid inside a closed surface, with flat lids on its open ends
@@ -244,7 +245,7 @@ impl FreeSurface {
         self.0
             .filled(Tolerance::STANDARD)
             .free("filled surface")
-            .map(|s| Solid::fixed(s, "free surface"))
+            .map(|s| Source::FreeSurface.make(s))
     }
 }
 
@@ -281,7 +282,7 @@ impl FreePatch {
     pub fn with_thickness(&self, wall: Length, side: WallSide) -> Result<Solid> {
         self.0
             .with_thickness(wall.in_mm(), side, Tolerance::STANDARD)
-            .map(|s| Solid::fixed(s, "free surface"))
+            .map(|s| Source::FreeSurface.make(s))
             .map_err(|e| of_wall(e, wall, side))
     }
 
@@ -290,7 +291,7 @@ impl FreePatch {
         self.0
             .down_to(floor.0, Tolerance::STANDARD)
             .free("block under a patch")
-            .map(|s| Solid::fixed(s, "free surface"))
+            .map(|s| Source::FreeSurface.make(s))
     }
 
     /// The solid between the patch and its loop, which has to be flat. Join it to a flat face with
@@ -299,7 +300,7 @@ impl FreePatch {
         self.0
             .filled(Tolerance::STANDARD)
             .free("filled patch")
-            .map(|s| Solid::fixed(s, "free surface"))
+            .map(|s| Source::FreeSurface.make(s))
     }
 }
 
