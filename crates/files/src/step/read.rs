@@ -17,8 +17,9 @@ mod tree;
 mod units;
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
-use feruscad_kernel::{Bounds, Tolerance, TrimmedBody, TrimmedErrorKind};
+use feruscad_kernel::{Bounds, Tolerance, TrimmedBody, TrimmedErrorKind, in_parallel};
 
 pub use fault::StepFault;
 pub use model::{
@@ -28,8 +29,8 @@ pub use model::{
 
 use crate::error::{ImportError, ImportErrorKind::Empty};
 use book::Book;
-use colors::{Colors, FacePaint};
-use drawing::Drawing;
+use colors::FacePaint;
+use drawing::{Drawing, Drawn};
 use tree::{Contents, Leaf};
 
 /// The farthest that an edge may be from the surface of a face beside it, in mm
@@ -42,6 +43,9 @@ pub const MOST_EDGE_GAP: f64 = 0.05;
 /// otherwise
 const SEW: f64 = 1e-5;
 
+// bound both the drawings waiting for triangulation and the solids being built at once
+const BATCH: usize = if cfg!(target_arch = "wasm32") { 1 } else { 4 };
+
 /// Reads a STEP file: AP203, AP214 and AP242, in any unit
 ///
 /// Reads bodies with flat, cylindrical, conical, spherical, ring and spline faces, and with those
@@ -50,6 +54,9 @@ const SEW: f64 = 1e-5;
 /// face styles that could not be applied. A plain face keeps its exact surface, so a
 /// bore of 22 mm is 22 mm wide for everything that measures. A body with any other face is listed
 /// with a [`StepFault`], and points and lines beside the bodies are [`StepReference`]s
+///
+/// The reader takes records in file order and builds up to four independent bodies at a time on
+/// native targets. WebAssembly builds one at a time. Both return bodies and faults in assembly order
 ///
 /// Fails when the file itself is damaged, and with [`Empty`] when it has no body
 pub fn read_step(data: &[u8], tolerance: Tolerance) -> Result<StepModel, ImportError> {
@@ -62,19 +69,31 @@ pub fn read_step(data: &[u8], tolerance: Tolerance) -> Result<StepModel, ImportE
     let colors = book.colors();
     let mut models: HashMap<_, Vec<usize>> = HashMap::new();
     let mut bodies = Vec::with_capacity(leaves.len());
-    for (i, leaf) in leaves.into_iter().enumerate() {
+    // reading consumes the book's shared limits in file order
+    let mut pending = leaves.into_iter().enumerate().map(|(i, leaf)| {
         if let Some(model) = leaf.model {
             models.entry(model).or_default().push(i);
         }
-        let (shape, span) = shape_of(&book, &leaf, tolerance, &colors);
-        bodies.push(StepBody {
-            name: leaf.name,
-            definition: leaf.definition,
-            copies: leaf.copies,
-            unplaced: leaf.unplaced,
-            shape,
-            span,
-        });
+        let drawn = leaf
+            .units
+            .map(|units| Drawing::of(&book, leaf.id, units, &colors))
+            .ok_or_else(|| StepFault::Damaged(book.no_unit(leaf.id)));
+        Pending { leaf, drawn }
+    });
+    let mut batch = Vec::with_capacity(BATCH);
+    while pending.len() > 0 {
+        batch.extend(
+            pending
+                .by_ref()
+                .take(BATCH)
+                .map(|item| Mutex::new(Some(item))),
+        );
+        bodies.extend(in_parallel(&batch, |slot| {
+            // in_parallel borrows its input, but sewing takes ownership of the drawing
+            let item = slot.lock().unwrap().take().expect("one worker per body");
+            item.finish(tolerance)
+        }));
+        batch.clear();
     }
     // one surface of a model inside another one is a hollow or a body of its own, and nothing tells
     // which
@@ -110,22 +129,31 @@ fn nested(shells: &[usize], bodies: &[StepBody]) -> Vec<usize> {
     out
 }
 
-/// The shape of a body, and the box around its edges
-fn shape_of(
-    book: &Book<'_>,
-    leaf: &Leaf,
-    tolerance: Tolerance,
-    colors: &Colors,
-) -> (Result<StepShape, StepFault>, Option<Bounds>) {
-    let Some(units) = leaf.units else {
-        return (Err(StepFault::Damaged(book.no_unit(leaf.id))), None);
-    };
-    let drawn = Drawing::of(book, leaf.id, units, colors);
-    let shape = match leaf.fault.clone().or(drawn.fault) {
-        Some(fault) => Err(fault),
-        None => solid_of(drawn.body, tolerance, drawn.paint),
-    };
-    (shape, drawn.span)
+/// A body that needs no further access to the book
+struct Pending {
+    leaf: Leaf,
+    drawn: Result<Drawn, StepFault>,
+}
+
+impl Pending {
+    fn finish(self, tolerance: Tolerance) -> StepBody {
+        let leaf = self.leaf;
+        let span = self.drawn.as_ref().ok().and_then(|d| d.span);
+        let shape = self
+            .drawn
+            .and_then(|drawn| match leaf.fault.or(drawn.fault) {
+                Some(fault) => Err(fault),
+                None => solid_of(drawn.body, tolerance, drawn.paint),
+            });
+        StepBody {
+            name: leaf.name,
+            definition: leaf.definition,
+            copies: leaf.copies,
+            unplaced: leaf.unplaced,
+            shape,
+            span,
+        }
+    }
 }
 
 fn solid_of(
