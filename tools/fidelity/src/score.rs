@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, fmt::Write};
 
-use crate::{exchange::Evidence, read::Readback};
+use crate::{
+    exchange::Evidence,
+    read::{Paint, Readback},
+};
 use color_eyre::{Result, eyre::ensure};
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +55,9 @@ pub(crate) struct Source {
     pub analytic: Option<f64>,
     pub triangles: usize,
     pub occurrences: usize,
+    // older baselines have only the measured colors, the current fixture supplies the reference
+    #[serde(default)]
+    pub colors: Paint,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -91,9 +97,30 @@ impl Card {
             match (&a.readback, &b.readback) {
                 (Err(_), Ok(_)) => flag("readback"),
                 (
-                    Ok(Readback::Solid { mesh_error: x, .. }),
-                    Ok(Readback::Solid { mesh_error: y, .. }),
-                ) if *x > y + 1e-10 => flag("mesh volume error increased"),
+                    Ok(Readback::Solid {
+                        mesh_error: x,
+                        colors: current,
+                        ..
+                    }),
+                    Ok(Readback::Solid {
+                        mesh_error: y,
+                        colors: previous,
+                        ..
+                    }),
+                ) => {
+                    if *x > y + 1e-10 {
+                        flag("mesh volume error increased");
+                    }
+                    let source = &self.sources[id.split_once('/').unwrap().0];
+                    if current.len() != previous.len() {
+                        flag("color occurrence count changed");
+                    }
+                    for (i, (old, new)) in previous.iter().zip(current).enumerate() {
+                        if let Some(rgb) = source.colors.loss(old, new) {
+                            flag(&format!("copy {} lost area of {rgb}", i + 1));
+                        }
+                    }
+                }
                 (
                     Ok(Readback::Document { features: x, .. }),
                     Ok(Readback::Document { features: y, .. }),

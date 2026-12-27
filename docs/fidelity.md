@@ -9,11 +9,12 @@ cargo run --locked --manifest-path tools/fidelity/Cargo.toml -- \
   --out _scratch/current --compare _scratch/baseline/scorecard.json
 ```
 
-Each run saves the exported files in `files/`, the measurements in `scorecard.json` and a summary
-in `scorecard.md`. Use a separate output folder for each baseline. A normal run records all
+Each run saves the exported files in `files/`, the measurements in `scorecard.json` and a Markdown
+summary beside it. Use a separate output folder for each baseline. A normal run records all
 findings, including refusals. A comparison returns a nonzero exit code for a missing row, a new
 refusal, a new readback or fidelity failure, fewer editable features, more faceted patches, loss of
-an oracle result, or a relative volume error that increases by more than 1e-10. It writes the new
+an oracle result, loss of more than 0.0001 mm² of a source color on any copy, or a relative
+volume error that increases by more than 1e-10. It writes the new
 reports before it returns the differences. Use the same oracle options for both runs.
 
 ## Coverage
@@ -47,9 +48,14 @@ and route. Each row holds either an error or the written file measurements.
 | Closure | Decode all occurrences. Require closed, oriented solids and compare the Euler characteristic of each with the source. |
 | Volume | Compare total volume in mm³ with the source mesh. The absolute relative error limit is 1e-5 for direct meshes and 1% for STEP readback and its conversions, which can use a different tessellation. |
 | Placement | Compare each coordinate of each bounding box. Limits are 0.0001 mm for meshes and 0.05 mm after STEP tessellation. For 3MF, apply the expected translation to the center of the printer bed with the lowest point at zero. |
-| Mesh and metadata | Check direct triangle counts, names and painted areas by RGB value to 0.0001 mm² where supported. STL has no names or colors. This OBJ writer has names only. The assembly 3MF test permits zero bed contact so round parts can be exported. |
+| Mesh and metadata | Check direct triangle counts, names and painted areas by RGB value to 0.0001 mm² where supported. Flag unexpected colors. GLB can use its default gray (`#C8C8C8`) on an unpainted part. STL has no names or colors. This OBJ writer has names only. The assembly 3MF test permits zero bed contact so round parts can be exported. |
 | IGES | Check section order, record sizes, sequence numbers, parameter pointers, totals, solid and shell counts, face count, name properties and face color references. |
 | FCStd | Read the ZIP, both XML documents and referenced BREP entries. Check labels, copy transforms, feature counts, body color and declared face color loss. The thread, spring and loft have no matching feature recipe and use reported fixed surfaces in both modes. |
+
+The comparison measures each source color separately on each copy. It counts at most the area
+of that color on the source. Restoring a missing accent can thus reduce the area of the base
+color without causing a regression. A further loss is a regression even when the baseline
+already reports a color error.
 
 ## Independent checks
 

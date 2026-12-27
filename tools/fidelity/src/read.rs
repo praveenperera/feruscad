@@ -19,6 +19,46 @@ use crate::{
     export::{Export, Format},
 };
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Paint(BTreeMap<String, f64>);
+
+impl Paint {
+    const TOLERANCE: f64 = 1e-4;
+
+    pub fn of(shape: &Painted) -> Self {
+        let mut areas = BTreeMap::new();
+        for (triangle, color) in shape.triangle_colors().numbered() {
+            if let Some(c) = color {
+                let [a, b, d] = shape.solid().triangle(triangle);
+                *areas.entry(c.to_string()).or_default() += 0.5 * (b - a).cross(d - a).len();
+            }
+        }
+        Self(areas)
+    }
+
+    fn matches(&self, actual: &Self, format: Format) -> bool {
+        if format == Format::Glb && self.0.is_empty() {
+            return actual.0.keys().all(|rgb| rgb == "#C8C8C8");
+        }
+        self.0.len() == actual.0.len()
+            && self.0.iter().all(|(rgb, area)| {
+                actual
+                    .0
+                    .get(rgb)
+                    .is_some_and(|v| (v - area).abs() <= Self::TOLERANCE)
+            })
+    }
+
+    pub fn loss(&self, before: &Self, after: &Self) -> Option<&str> {
+        self.0.iter().find_map(|(rgb, area)| {
+            // a missing accent can leave the base color covering too much of the part
+            let kept = |paint: &Self| area.min(paint.0.get(rgb).copied().unwrap_or_default());
+            (kept(before) - kept(after) > Self::TOLERANCE).then_some(rgb.as_str())
+        })
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Readback {
@@ -29,7 +69,7 @@ pub(crate) enum Readback {
         mesh_error: f64,
         bounds_mm: f64,
         names: Vec<String>,
-        colors: Vec<BTreeMap<String, f64>>,
+        colors: Vec<Paint>,
         euler: Vec<i64>,
     },
     Iges {
@@ -175,11 +215,9 @@ pub(crate) fn check(
         euler.push(s.euler());
         volume += s.volume();
         triangles += s.triangle_count();
-        let areas = painted_area(part);
+        let areas = Paint::of(part);
         if !matches!(format, Format::Stl | Format::Obj)
-            && painted_area(source)
-                .iter()
-                .any(|(c, a)| areas.get(c).is_none_or(|v| (v - a).abs() > 1e-4))
+            && !Paint::of(source).matches(&areas, format)
         {
             issues.push("color".into());
         }
@@ -206,17 +244,6 @@ pub(crate) fn check(
         colors,
         euler,
     })
-}
-
-fn painted_area(shape: &Painted) -> BTreeMap<String, f64> {
-    let mut areas = BTreeMap::new();
-    for (triangle, color) in shape.triangle_colors().numbered() {
-        if let Some(c) = color {
-            let [a, b, d] = shape.solid().triangle(triangle);
-            *areas.entry(c.to_string()).or_default() += 0.5 * (b - a).cross(d - a).len();
-        }
-    }
-    areas
 }
 
 fn iges(case: &Case, file: &Export) -> Result<Readback> {
@@ -471,4 +498,67 @@ fn document(
         face_color_loss,
         faces,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Paint, check};
+    use crate::{
+        cases::Case,
+        exchange::audit_readback,
+        export::{self, Format},
+    };
+    use color_eyre::Result;
+    use feruscad_files::{FixedReason, History};
+    use feruscad_kernel::{BoxPosition, ORIGIN, Placement, block, v3};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn only_unpainted_glb_can_gain_default_gray() {
+        let bare = Paint::default();
+        let gray = Paint(BTreeMap::from([("#C8C8C8".into(), 24.)]));
+        assert!(bare.matches(&gray, Format::Glb));
+        assert!(!bare.matches(&gray, Format::Ap242));
+        let base = Paint(BTreeMap::from([("#123456".into(), 24.)]));
+        let extra = Paint(BTreeMap::from([
+            ("#123456".into(), 24.),
+            ("#C8C8C8".into(), 1.),
+        ]));
+        assert!(!base.matches(&extra, Format::Glb));
+        assert_eq!(base.loss(&extra, &base), None);
+    }
+
+    #[test]
+    fn an_unexpected_color_survives_glb_readback_and_is_flagged() -> Result<()> {
+        let solid = block(v3(2., 2., 2.), BoxPosition::Corner(ORIGIN))?;
+        let mut case = Case {
+            id: "block",
+            shape: solid.painted().with_color("#123456".parse()?),
+            places: vec![Placement::STILL],
+            history: History::fixed(solid.into(), FixedReason::Imported),
+            analytic: Some(8.),
+        };
+        let file = export::write(&case, Format::Glb)?;
+        case.shape = case.shape.solid().painted();
+        let mut issues = Vec::new();
+        check(&case, Format::Glb, &file, true, &mut issues)?;
+        audit_readback(Format::Glb, &[], &mut issues);
+        assert_eq!(issues, ["color", "silent:color"]);
+        Ok(())
+    }
+
+    #[test]
+    fn restored_accent_reduces_excess_base_paint_without_losing_source_color() {
+        let paint = |accent| {
+            Paint(BTreeMap::from([
+                ("#123456".into(), 376. - accent),
+                ("#FA4080".into(), accent),
+            ]))
+        };
+        let source = paint(80.);
+        let partial = paint(40.);
+        assert_eq!(source.loss(&partial, &paint(39.)), Some("#FA4080"));
+        assert_eq!(source.loss(&partial, &paint(39.99999)), None);
+        assert_eq!(source.loss(&partial, &source), None);
+    }
 }

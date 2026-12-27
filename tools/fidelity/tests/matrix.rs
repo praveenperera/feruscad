@@ -67,6 +67,12 @@ fn inspect_every_route_then_compare_against_stricter_results() -> Result<()> {
             .iter()
             .any(|t| t["property"] == "color" && t["outcome"] == "unsupported")
     );
+    // the baseline kept half the accent on the second copy and still reported a color loss
+    let bracket = &mut card["rows"]["bracket/ap214"]["Ok"];
+    let second = &mut bracket["readback"]["Ok"]["colors"][1];
+    let lost_accent = second.get("#FA4080").is_none();
+    *second = json!({"#123456": 336., "#FA4080": 40.});
+    bracket["issues"] = json!(["color"]);
     let mut previous = card["rows"]["block/stl"].clone();
     previous["Ok"]["issues"] = json!([]);
     card["rows"]["absent/stl"] = previous;
@@ -77,6 +83,11 @@ fn inspect_every_route_then_compare_against_stricter_results() -> Result<()> {
     let compared = run(out).arg("--compare").arg(baseline).output()?;
     let message = String::from_utf8(compared.stderr)?;
     assert!(!compared.status.success());
+    assert_eq!(
+        message.contains("bracket/ap214 copy 2 lost area of #FA4080"),
+        lost_accent,
+        "{message}"
+    );
     for expected in [
         "absent/stl missing",
         "block/fcstd-history fewer editable features",

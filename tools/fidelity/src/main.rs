@@ -75,6 +75,7 @@ impl Options {
                     analytic: case.analytic,
                     triangles: s.triangle_count() * case.places.len(),
                     occurrences: case.places.len(),
+                    colors: read::Paint::of(&case.shape),
                 },
             );
             for format in Format::SOLIDS {
