@@ -158,6 +158,7 @@ You can import STL, OBJ, 3MF, GLB, DXF, and SVG files. FerusCAD exports checked 
 
 - [STEP export](docs/step.md) preserves the corners of edge-to-edge ruled lofts and uses spline surfaces for round spring wire and involute worm flanks.
 - [IGES import and export](docs/iges.md) in the Rust library `feruscad_files` reads and writes closed solids with face colors, part names and placed copies. The reader can join trimmed surfaces into solids and reports skipped or ambiguous parts.
+- [Parasolid XT and XB](docs/parasolid.md) in `feruscad_files` reads and writes solids and assemblies. Output is unverified by a licensed Parasolid kernel.
 - [FreeCAD export](docs/freecad.md) writes constrained sketches and the features built on them so you can edit dimensions in FreeCAD.
 - [GLB export](docs/files.md#a-glb-file-for-a-page-or-a-phone) rounds coordinates to 32 bits, then checks that each part is still closed and within range.
 - [Drawing export](docs/command.md#flat-drawings-for-a-laser-cutter) preserves round holes and corners as true circles and arcs. It reports how many curves it represents with short line segments.

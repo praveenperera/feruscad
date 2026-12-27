@@ -16,6 +16,7 @@ pub mod iges;
 mod mesh;
 mod obj;
 mod outline;
+pub mod parasolid;
 mod part_name;
 mod picture;
 mod skipped;
@@ -51,6 +52,12 @@ pub use iges::{
 pub use mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
 pub use obj::{Obj, read_obj, read_obj_details, write_obj, write_obj_with_counts};
 pub use outline::{MOST_CURVES, drawing_of};
+pub use parasolid::{
+    ParasolidAssembly, ParasolidBody, ParasolidFault, ParasolidFile, ParasolidInstance,
+    ParasolidMissing, ParasolidModel, ParasolidName, ParasolidOccurrence, ParasolidPart,
+    ParasolidReadError, ParasolidReadReport, ParasolidSchema, ParasolidWriteError,
+    ParasolidWriteReport, read_parasolid, write_parasolid_xb, write_parasolid_xt,
+};
 pub use part_name::{NameError, PartName};
 pub use picture::{MOST_PIXELS, PictureChannel, PictureError, PictureHeights, read_height_picture};
 pub use step::{

@@ -63,6 +63,7 @@ fn main() -> feruscad::Result<()> {
 - `Blueprint` writes flat drawings as DXF and SVG files, as [sketches.md](sketches.md#files-for-a-laser-cutter) shows
 - [step.md](step.md) shows how to read a STEP file of a maker, and how to write one for a CAD program
 - [iges.md](iges.md) shows how to write closed IGES solids with the Rust library `feruscad_files`
+- [parasolid.md](parasolid.md) shows how to read and write Parasolid XT and XB solids and check for missing bodies
 - [freecad.md](freecad.md) shows how to write a FreeCAD document with sketches and features that a person can change
 
 `Painted` holds a solid with colors and tags on its faces, which `join`, `cut` and `moved` carry along.
