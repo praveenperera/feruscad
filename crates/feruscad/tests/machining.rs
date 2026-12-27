@@ -1,8 +1,8 @@
 //! Holes, pockets and bosses on a finished solid, and edits of what it has
 
 use feruscad::{
-    Direction, Drawing, Drill, EdgeFinish, Face, Fault, FaultCode, FaultPlace, FeatureKind,
-    HoleEnd, Length, Loop, Point3, Solid, degrees, edges, faces, features, mm,
+    ConstructionNode, Direction, Drawing, Drill, EdgeFinish, Face, Fault, FaultCode, FaultPlace,
+    FeatureKind, HoleEnd, Length, Loop, Point3, Solid, degrees, edges, faces, features, mm,
 };
 
 fn at(x: f64, y: f64, z: f64) -> Point3 {
@@ -290,6 +290,11 @@ fn an_edge_gets_another_shape() {
     let part = s.fillet(&s.find_edges(&upright).unwrap(), mm(3.0)).unwrap();
     let round = part.find_feature(&features().rounds()).unwrap();
     let sharp = part.change_edge(&round, EdgeFinish::Sharp).unwrap();
+    let ConstructionNode::Opaque(edit) = sharp.construction() else {
+        panic!("missing edge edit");
+    };
+    assert_eq!(edit.edit.operation(), "change edge");
+    assert_eq!(edit.parent.definition_id(), part.definition_id());
     assert_near(sharp.volume().in_mm3(), 24000.0);
     let cut = part
         .change_edge(&round, EdgeFinish::Chamfer(mm(2.0)))

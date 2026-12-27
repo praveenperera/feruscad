@@ -1,14 +1,15 @@
 //! Tips about parts that print better another way up
 
 use feruscad_kernel::{
-    Affine, BedFit, BetterDirection, DirectionGain, DirectionRules, InspectError, ORIGIN,
-    PrintRoom, Solid, check_budget, in_parallel, trig::atan2, v2, v3,
+    Affine, BedFit, BetterDirection, DirectionGain, DirectionRules, FeatureKind, InspectError,
+    ORIGIN, PrintRoom, Solid, Surface, check_budget, in_parallel, trig::atan2, v2, v3,
 };
 
 use crate::checks::overhang_angle;
 use crate::design::Design;
 use crate::part::Berth;
 use crate::piece::{Piece, PieceSet, undone};
+use crate::place::Direction;
 use crate::printer::Printer;
 use crate::relief::Step;
 use crate::report::{Answer, Note, Subject};
@@ -160,10 +161,9 @@ fn is_about_the_way_up(a: &Answer) -> bool {
 }
 
 impl Design {
-    /// Tells how to print each part better that the checks found fault with on the bed. No answer
-    /// depends on it
+    /// Notes about the print orientation and what a different one could improve
     ///
-    /// The pieces of a split part have no `print` of their own, so there is nothing to tell
+    /// Split pieces get coverage notes but no suggestion to turn the whole part
     pub(crate) fn tips(&self, set: &PieceSet, answers: &[Answer]) -> Vec<Note> {
         let is_asked = |piece: &&Piece| {
             let mut whole = self.parts.iter().filter(|part| part.cut().is_none());
@@ -174,11 +174,37 @@ impl Design {
         };
         let asked: Vec<&Piece> = set.pieces.iter().filter(is_asked).collect();
         let found = in_parallel(&asked, |piece| piece.tip(&self.printer));
-        found.into_iter().flatten().collect()
+        found
+            .into_iter()
+            .flatten()
+            .chain(set.pieces.iter().filter_map(Piece::hole_note))
+            .collect()
     }
 }
 
 impl Piece {
+    fn hole_note(&self) -> Option<Note> {
+        // skip feature recognition for pieces without a candidate wall. A concave fillet
+        // alone must not be reported as a hole
+        let candidate = self.lying.face_numbers().iter().any(|&face| {
+            matches!(self.lying.surface(face), Some(Surface::Cylinder { axis, hollow: true, .. })
+                if !Printer::upright_hole(Direction(axis.direction)))
+        });
+        if !candidate {
+            return None;
+        }
+        // a bare length cannot say whether the model used the allowance
+        let across = self.lying.topology().ok()?.features().iter().any(|f| {
+            matches!(f.kind(), FeatureKind::Hole { .. })
+                && f.axis()
+                    .is_some_and(|axis| !Printer::upright_hole(Direction(axis)))
+        });
+        across.then(|| Note {
+            part: Some(self.name.clone()),
+            text: "The printer hole allowance covers upright holes only. Check the diameter of holes that print at an angle or horizontally.".into(),
+        })
+    }
+
     fn tip(&self, printer: &Printer) -> Option<Note> {
         let count = self.lying.triangle_count();
         let text = if count > MOST_TRIANGLES {

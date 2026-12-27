@@ -1,0 +1,513 @@
+//! Drill definitions and the direct edits that depend on them
+
+use std::f64::consts::PI;
+use std::ops::Range;
+use std::sync::Arc;
+
+use feruscad_kernel::{Id, Surface};
+use feruscad_units::{Angle, Length, Volume};
+
+use crate::digest::{Digest, Digested, Digester};
+use crate::{
+    Axis, Design, Direction, Drill, EdgeFinish, Faces, Fault, FaultCode, Feature, FeatureKind,
+    Point3, Result, Solid, Verified,
+};
+
+/// A drill's identity within its construction chain, kept across resize and rebuild
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FeatureId(Digest);
+
+/// The identity of the evaluated definition, including recorded intent
+///
+/// This identifies a definition, never permission to export it
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DefinitionId(Digest);
+
+/// Where an instruction came from
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Specified by the model
+    Authored,
+    /// Read from a source document
+    Imported,
+    /// Deduced from geometry
+    Inferred,
+    /// Produced by another operation
+    Generated,
+}
+
+/// How the drill ends when the material changes
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DepthPolicy {
+    /// Cut through all material on the axis
+    Through,
+    /// Stop at this distance from the mouth
+    Blind(Length),
+}
+
+/// The widening at the drill entrance
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DrillHead {
+    /// A straight hole
+    Plain,
+    /// A flat seat
+    Counterbore {
+        /// Outer radius
+        radius: Length,
+        /// Distance down to the seat
+        depth: Length,
+    },
+    /// A conical seat
+    Countersink {
+        /// Radius at the mouth
+        radius: Length,
+        /// Full included angle
+        angle: Angle,
+    },
+}
+
+/// What happened to a reference during an edit
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceChange {
+    /// The same drill still defines the hole
+    Preserved(FeatureId),
+    /// A different feature took its place
+    Replaced,
+    /// More than one output took its place
+    Split,
+    /// Several sources now share one output
+    Merged,
+    /// No output remains
+    Removed,
+    /// No unique replayable instruction is known
+    Unresolved,
+}
+
+/// A direct edit with the original selection and its arguments
+#[derive(Clone, Debug)]
+pub enum DirectEdit {
+    /// Faces and their outward displacement
+    Push(Faces, Length),
+    /// Feature and translation
+    Move(Feature, Point3),
+    /// Feature and new radius
+    Resize(Feature, Length),
+    /// Feature and new finish
+    ChangeEdge(Feature, EdgeFinish),
+}
+
+impl DirectEdit {
+    /// The name used in diagnostics and fixed CAD steps
+    pub fn operation(&self) -> &'static str {
+        match self {
+            Self::Push(..) => "push faces",
+            Self::Move(..) => "move feature",
+            Self::Resize(..) => "resize feature",
+            Self::ChangeEdge(..) => "change edge",
+        }
+    }
+}
+
+/// A successful direct edit that needs its evaluated surface for further work
+#[derive(Clone, Debug)]
+pub struct OpaqueEdit {
+    /// The solid before this edit, including its construction
+    pub parent: Solid,
+    /// The selection and requested change
+    pub edit: DirectEdit,
+    /// Why rebuilding through this step is unavailable
+    pub reason: &'static str,
+}
+
+/// Stock made by [`Solid::block`], before any cuts
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockRecord {
+    /// Width, depth and height
+    pub size: Point3,
+    /// The point that stays fixed as the thickness changes
+    pub center: Point3,
+}
+
+/// The SDK operations recorded above the original stock
+#[derive(Clone, Debug)]
+pub enum ConstructionNode {
+    /// Starting geometry with its existing CAD history
+    Base,
+    /// A block that can be rebuilt from its sizes
+    Block(Arc<BlockRecord>),
+    /// A drill that can be applied to its parent again
+    Replayable(Arc<DrillRecord>),
+    /// A dependent edit whose effect cannot be regenerated safely
+    Opaque(Arc<OpaqueEdit>),
+}
+
+impl ConstructionNode {
+    /// The preceding step, including across an opaque edit
+    pub fn parent(&self) -> Option<&Self> {
+        match self {
+            Self::Base | Self::Block(_) => None,
+            Self::Replayable(record) => Some(&record.parent),
+            Self::Opaque(record) => Some(record.parent.construction()),
+        }
+    }
+
+    /// How this step carries its drill reference forward
+    pub fn reference(&self) -> Option<ReferenceChange> {
+        match self {
+            Self::Base | Self::Block(_) => None,
+            Self::Replayable(record) => Some(ReferenceChange::Preserved(record.id)),
+            Self::Opaque(_) => Some(ReferenceChange::Unresolved),
+        }
+    }
+
+    fn drill(&self) -> Option<&DrillRecord> {
+        match self {
+            Self::Replayable(record) => Some(record.as_ref()),
+            _ => None,
+        }
+    }
+
+    fn drills(&self) -> impl Iterator<Item = &DrillRecord> {
+        std::iter::successors(self.drill(), |record| record.parent.drill())
+    }
+}
+
+/// One drill, with a persistent identity and the definition it depends on
+#[derive(Clone, Debug)]
+pub struct DrillRecord {
+    /// Its identity before and after replay
+    pub id: FeatureId,
+    /// How the instruction was obtained
+    pub origin: Origin,
+    /// The mouth (any point on the axis for a plain through drill) and direction into the stock
+    pub axis: Axis,
+    /// The radius below the head
+    pub radius: Length,
+    /// The requested depth, independent of the observed exit
+    pub depth: DepthPolicy,
+    /// The requested seat
+    pub head: DrillHead,
+    parent: ConstructionNode,
+    // all drills in a run share the starting solid, without retaining each intermediate mesh
+    stock: Arc<Solid>,
+    // Boolean cuts append the tool's face numbers, including numbers no longer in use
+    tool_faces: Range<usize>,
+}
+
+impl DrillRecord {
+    pub(crate) fn new(parent: &Solid, drill: Drill, made: &Solid, id: Option<FeatureId>) -> Self {
+        let previous = parent.construction().drill();
+        let stock = previous.map_or_else(|| Arc::new(parent.clone()), |p| Arc::clone(&p.stock));
+        let id = id.unwrap_or_else(|| {
+            let mut key = Digester::default();
+            key.text("feruscad drill 1");
+            // a new local key comes from the owner and axis, never from the feature search order
+            let owner = std::iter::successors(Some(parent.construction()), |step| step.parent())
+                .find_map(ConstructionNode::drill);
+            if let Some(owner) = owner {
+                key.text(&owner.id.0.to_string());
+            }
+            drill.axis.digest_into(&mut key);
+            FeatureId(key.end())
+        });
+        Self {
+            id,
+            origin: Origin::Authored,
+            axis: drill.axis,
+            radius: drill.radius,
+            depth: drill.depth,
+            head: drill.head,
+            parent: parent.construction().clone(),
+            stock,
+            tool_faces: parent.kernel().face_count()..made.kernel().face_count(),
+        }
+    }
+
+    fn drill(&self) -> Drill {
+        Drill {
+            axis: self.axis,
+            radius: self.radius,
+            depth: self.depth,
+            head: self.head,
+        }
+    }
+
+    fn plate(&self) -> Result<BlockRecord> {
+        let ConstructionNode::Block(block) = self.stock.construction() else {
+            return Err(Fault::new(
+                FaultCode::BadOptions,
+                "rebuild",
+                "the stock is not a block",
+            ));
+        };
+        Ok(**block)
+    }
+}
+
+impl Solid {
+    /// Rebuilds a block about its center and repeats its vertical drills from the new faces
+    ///
+    /// Refuses a different base, an intervening direct edit or a drill without a known attachment
+    pub fn with_plate_thickness(&self, thickness: Length) -> Result<Self> {
+        let drills: Vec<_> = self.construction().drills().collect();
+        let Some(last) = drills.first() else {
+            return Err(Fault::new(
+                FaultCode::BadOptions,
+                "rebuild",
+                "no replayable drill on this stock",
+            ));
+        };
+        let BlockRecord { size, center } = last.plate()?;
+        let mut plate = Self::block(size.x, size.y, thickness, center)?;
+        for record in drills.into_iter().rev() {
+            let mut drill = record.drill();
+            let way = drill.axis.direction;
+            let start = center.z - size.z * (way.z() / 2.0);
+            let plain = drill.depth == DepthPolicy::Through && drill.head == DrillHead::Plain;
+            if (way != Direction::Z && way != -Direction::Z)
+                || (!plain && drill.axis.through.z != start)
+            {
+                return Err(Fault::new(
+                    FaultCode::BadPlace,
+                    "rebuild",
+                    "the drill must enter a horizontal face at a right angle",
+                ));
+            }
+            drill.axis.through.z = center.z - thickness * (way.z() / 2.0);
+            plate = plate.drill_with_id(drill, Some(record.id))?;
+        }
+        Ok(plate)
+    }
+
+    /// Nominal volume of a block with one complete straight vertical bore, before tessellation
+    ///
+    /// Returns none for a head, an open side or another construction. [`Solid::volume`] measures
+    /// the facets that print
+    pub fn exact_drilled_volume(&self) -> Option<Volume> {
+        let mut drills = self.construction().drills();
+        let record = drills.next()?;
+        let BlockRecord { size, center } = record.plate().ok()?;
+        let offset = record.axis.through - center;
+        let way = record.axis.direction;
+        let r = record.radius.in_mm();
+        if drills.next().is_some()
+            || record.head != DrillHead::Plain
+            || (way != Direction::Z && way != -Direction::Z)
+            || offset.x.in_mm().abs() + r > size.x.in_mm() / 2.0
+            || offset.y.in_mm().abs() + r > size.y.in_mm() / 2.0
+        {
+            return None;
+        }
+        let h = size.z.in_mm();
+        let depth = match record.depth {
+            DepthPolicy::Through => h,
+            DepthPolicy::Blind(d)
+                if record.axis.through.z == center.z - size.z * (way.z() / 2.0) =>
+            {
+                d.in_mm().min(h)
+            }
+            DepthPolicy::Blind(_) => return None,
+        };
+        Some(Volume::mm3(
+            size.x.in_mm() * size.y.in_mm() * h - PI * r * r * depth,
+        ))
+    }
+}
+
+impl Solid {
+    // a face number belongs to the tool that introduced it, even when later cuts split it
+    fn source(&self, feature: &Feature) -> Option<&DrillRecord> {
+        let FeatureKind::Hole { radius, .. } = feature.kind() else {
+            return None;
+        };
+        let faces = self.kernel().face_numbers();
+        let selected = feature.kernel().triangles();
+        let shaft = |face| matches!(self.kernel().surface(face), Some(Surface::Cylinder { radius: r, hollow: true, .. }) if r == radius.in_mm());
+        let wall = selected.iter().map(|&t| faces[t]).find(|&f| shaft(f))?;
+        let record = self
+            .construction()
+            .drills()
+            .find(|d| d.tool_faces.contains(&wall.index()))?;
+        if record.radius != radius {
+            return None;
+        }
+        // the entire shaft must belong to this selection, and vice versa
+        for t in faces.ids() {
+            let f = faces[t];
+            if shaft(f)
+                && (record.tool_faces.contains(&f.index()) != selected.binary_search(&t).is_ok())
+            {
+                return None;
+            }
+        }
+        Some(record)
+    }
+
+    pub(crate) fn resized_drill(&self, feature: &Feature, radius: Length) -> Result<Option<Self>> {
+        let Some(source) = self.source(feature) else {
+            return Ok(None);
+        };
+        let drills: Vec<_> = self.construction().drills().collect();
+        let mut rebuilt = source.stock.as_ref().clone();
+        for record in drills.into_iter().rev() {
+            let mut drill = record.drill();
+            if record.id == source.id {
+                drill.radius = radius;
+            }
+            rebuilt = rebuilt.drill_with_id(drill, Some(record.id))?;
+        }
+        // an earlier void can reappear when a drill shrinks, leaving a different seat or floor
+        let FeatureKind::Hole {
+            depth,
+            mouth,
+            floor,
+            ..
+        } = feature.kind()
+        else {
+            return Ok(None);
+        };
+        let matching = rebuilt.features()?.into_iter().any(|hole| {
+            let FeatureKind::Hole {
+                radius: r,
+                depth: h,
+                mouth: start,
+                floor: end,
+            } = hole.kind()
+            else {
+                return false;
+            };
+            r == radius
+                && start == mouth
+                && end == floor
+                && (h - depth).in_mm().abs() < 1e-7
+                && hole.at().distance_to(feature.at()).in_mm() < 1e-7
+                && rebuilt.source(&hole).is_some_and(|d| d.id == source.id)
+        });
+        Ok(matching.then_some(rebuilt))
+    }
+
+    /// The definition of this stock and its recorded construction
+    pub fn definition_id(&self) -> DefinitionId {
+        let mut d = Digester::default();
+        d.text("feruscad solid definition 1");
+        self.digest_into(&mut d);
+        self.construction().digest_into(&mut d);
+        DefinitionId(d.end())
+    }
+}
+
+impl Digested for ConstructionNode {
+    fn digest_into(&self, d: &mut Digester) {
+        let mut step = self;
+        loop {
+            match step {
+                Self::Base => {
+                    d.text("base");
+                    break;
+                }
+                Self::Block(block) => {
+                    d.text("block");
+                    d.all(&[&block.size, &block.center]);
+                    break;
+                }
+                Self::Replayable(record) => {
+                    d.text("drill");
+                    d.text(&record.id.0.to_string());
+                    d.text(match record.origin {
+                        Origin::Authored => "authored",
+                        Origin::Generated => "generated",
+                        Origin::Inferred => "inferred",
+                        Origin::Imported => "imported",
+                    });
+                    d.all(&[&record.axis, &record.radius]);
+                    match record.depth {
+                        DepthPolicy::Through => d.text("through"),
+                        DepthPolicy::Blind(depth) => {
+                            d.text("blind");
+                            depth.digest_into(d);
+                        }
+                    }
+                    match record.head {
+                        DrillHead::Plain => d.text("plain"),
+                        DrillHead::Counterbore { radius, depth } => {
+                            d.text("counterbore");
+                            d.all(&[&radius, &depth]);
+                        }
+                        DrillHead::Countersink { radius, angle } => {
+                            d.text("countersink");
+                            d.all(&[&radius, &angle]);
+                        }
+                    }
+                    if !matches!(record.parent, Self::Replayable(_)) {
+                        record.stock.digest_into(d);
+                    }
+                    step = &record.parent;
+                }
+                Self::Opaque(record) => {
+                    d.text(record.edit.operation());
+                    record.parent.digest_into(d);
+                    let triangles = match &record.edit {
+                        DirectEdit::Push(faces, distance) => {
+                            distance.digest_into(d);
+                            faces
+                                .0
+                                .triangles_on(record.parent.kernel())
+                                .expect("successful push")
+                        }
+                        DirectEdit::Move(feature, by) => {
+                            by.digest_into(d);
+                            feature.kernel().triangles()
+                        }
+                        DirectEdit::Resize(feature, radius) => {
+                            radius.digest_into(d);
+                            feature.kernel().triangles()
+                        }
+                        DirectEdit::ChangeEdge(feature, finish) => {
+                            match finish {
+                                EdgeFinish::Sharp => d.text("sharp"),
+                                EdgeFinish::Round(r) => {
+                                    d.text("round");
+                                    r.digest_into(d);
+                                }
+                                EdgeFinish::Chamfer(width) => {
+                                    d.text("chamfer");
+                                    width.digest_into(d);
+                                }
+                            }
+                            feature.kernel().triangles()
+                        }
+                    };
+                    d.count(triangles.len());
+                    for t in triangles {
+                        d.count(t.row());
+                    }
+                    step = record.parent.construction();
+                }
+            }
+        }
+    }
+}
+
+impl Design {
+    /// The legacy design inputs and each modeled body's recorded construction
+    pub fn definition_id(&self) -> DefinitionId {
+        let mut d = Digester::default();
+        d.text("feruscad design definition 1");
+        d.text(&self.digest().to_string());
+        for part in self.parts() {
+            let bodies = part.bodies();
+            d.count(bodies.len());
+            for body in bodies {
+                body.solid().construction().digest_into(&mut d);
+            }
+        }
+        DefinitionId(d.end())
+    }
+}
+
+impl Verified {
+    /// The definition that was evaluated by this verification
+    pub fn definition_id(&self) -> DefinitionId {
+        self.design().definition_id()
+    }
+}

@@ -19,6 +19,7 @@ use crate::digest::{Digest, Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::filament::Filament;
 use crate::joint::Joint;
+use crate::place::Direction;
 
 /// How tight two printed parts sit in each other
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -547,9 +548,21 @@ impl Printer {
     /// The diameter to model for a round hole that should measure `diameter` after printing, since
     /// holes shrink
     ///
-    /// It is for a hole that stands upright on the bed
+    /// It is for a hole that stands upright on the bed. Use [`Self::hole_along`] to check
+    /// whether the allowance applies in a chosen print orientation
     pub fn hole(&self, diameter: Length) -> Length {
         diameter + self.hole.value
+    }
+
+    /// The modeled diameter for an axis in bed coordinates, or none outside the upright
+    /// allowance's coverage. The source of the allowance can still be a printer default
+    pub fn hole_along(&self, diameter: Length, axis: Direction) -> Option<Length> {
+        Self::upright_hole(axis).then(|| self.hole(diameter))
+    }
+
+    pub(crate) fn upright_hole(axis: Direction) -> bool {
+        // allow roundoff from a rigid rotation onto the bed
+        axis.x().abs() < 1e-12 && axis.y().abs() < 1e-12
     }
 
     /// The space that it can print in

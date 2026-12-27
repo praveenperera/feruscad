@@ -10,6 +10,7 @@ use feruscad_kernel::{
 use feruscad_units::{Area, Density, Length, Mass, Volume};
 
 use crate::bounds::Bounds3;
+use crate::construction::{BlockRecord, ConstructionNode};
 use crate::digest::{Digested, Digester};
 use crate::fault::{InStep, Result};
 use crate::measure::MaterialDensity;
@@ -21,7 +22,7 @@ use crate::point::Point3;
 /// Every step refuses what would leave a damaged surface, so whoever holds a `Solid` can rely on it.
 /// It also remembers the steps that made it, for the CAD programs that can repeat them
 #[derive(Clone, Debug)]
-pub struct Solid(pub(crate) Arc<kernel::Solid>, History);
+pub struct Solid(pub(crate) Arc<kernel::Solid>, History, ConstructionNode);
 
 impl From<kernel::Solid> for Solid {
     /// Takes a solid that the kernel made, for steps that are not here. It is as sound as any other
@@ -62,7 +63,7 @@ impl Solid {
     pub(crate) fn fixed(solid: impl Into<Arc<kernel::Solid>>, step: &'static str) -> Self {
         let solid = solid.into();
         let history = History::fixed(Arc::clone(&solid), FixedReason::Step(step));
-        Self(solid, history)
+        Self(solid, history, ConstructionNode::Base)
     }
 
     /// A solid of a file that another program wrote. Steps after it are kept as steps on this base
@@ -87,17 +88,26 @@ impl Solid {
     ) -> Self {
         let solid = Arc::new(solid);
         let history = history(&solid);
-        Self(solid, history)
+        Self(solid, history, ConstructionNode::Base)
     }
 
     /// The same solid with a better description of how it was made
     pub(crate) fn known_as(self, history: History) -> Self {
-        Self(self.0, history)
+        Self(self.0, history, self.2)
     }
 
     /// The same shape with other names on its faces
     pub(crate) fn renamed(&self, solid: kernel::Solid) -> Self {
-        Self(Arc::new(solid), self.1.clone())
+        Self(Arc::new(solid), self.1.clone(), self.2.clone())
+    }
+
+    /// The drill and direct edit steps behind this evaluation, newest first
+    pub fn construction(&self) -> &ConstructionNode {
+        &self.2
+    }
+
+    pub(crate) fn constructed(self, step: ConstructionNode) -> Self {
+        Self(self.0, self.1, step)
     }
 
     /// How it was made
@@ -206,7 +216,12 @@ impl Solid {
         let center = kernel::V3::from(center.into());
         let made = kernel::block(size, BoxPosition::Center(center));
         let place = Placement::shift(center - size * 0.5);
-        Self::primitive(made, "box", PrimitiveKind::Block { size }, place)
+        let block = Self::primitive(made, "box", PrimitiveKind::Block { size }, place)?;
+        let stock = BlockRecord {
+            size: size.into(),
+            center: center.into(),
+        };
+        Ok(block.constructed(ConstructionNode::Block(Arc::new(stock))))
     }
 
     /// An upright cylinder that stands on a point. Its facets stay within 0.01 mm of the true one

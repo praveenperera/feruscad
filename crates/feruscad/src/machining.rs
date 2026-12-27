@@ -9,11 +9,14 @@ use feruscad_kernel::{
 };
 use feruscad_units::{Angle, Length};
 
+use crate::construction::{
+    ConstructionNode, DepthPolicy, DirectEdit, DrillHead, DrillRecord, FeatureId, OpaqueEdit,
+};
 use crate::drawing::Drawing;
 use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
 use crate::feature::Feature;
-use crate::place::{Direction, Plane};
+use crate::place::{Axis, Direction, Plane};
 use crate::point::Point3;
 use crate::solid::{Solid, cone};
 
@@ -32,7 +35,12 @@ use crate::solid::{Solid, cone};
 /// # }
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Drill(kernel::DrillOptions);
+pub struct Drill {
+    pub(crate) axis: Axis,
+    pub(crate) radius: Length,
+    pub(crate) depth: DepthPolicy,
+    pub(crate) head: DrillHead,
+}
 
 impl Drill {
     /// A hole of this radius through the whole solid
@@ -40,45 +48,69 @@ impl Drill {
     /// `at` is any point on its axis, and `way` the way that the drill moves, so down for a hole
     /// from the top. With a head, `at` is the place where the drill enters
     pub fn through(at: impl Into<Point3>, way: Direction, radius: Length) -> Self {
-        Self(kernel::DrillOptions::through(
-            at.into().into(),
-            way.0,
-            radius.in_mm(),
-        ))
+        Self {
+            axis: Axis {
+                through: at.into(),
+                direction: way,
+            },
+            radius,
+            depth: DepthPolicy::Through,
+            head: DrillHead::Plain,
+        }
     }
 
     /// A hole of this radius with a flat floor, so far below the place where the drill enters
     ///
     /// A head has to end above that floor or on it
     pub fn blind(at: impl Into<Point3>, way: Direction, radius: Length, depth: Length) -> Self {
-        let Self(all) = Self::through(at, way, radius);
-        Self(kernel::DrillOptions {
-            depth: Some(depth.in_mm()),
-            ..all
-        })
+        Self {
+            depth: DepthPolicy::Blind(depth),
+            ..Self::through(at, way, radius)
+        }
     }
 
     /// The same with a flat step for the head of a cap screw where the drill enters
     #[must_use]
     pub fn counterbored(self, radius: Length, depth: Length) -> Self {
-        self.with_head(kernel::DrillHead::Counterbore {
-            radius: radius.in_mm(),
-            depth: depth.in_mm(),
-        })
+        Self {
+            head: DrillHead::Counterbore { radius, depth },
+            ..self
+        }
     }
 
     /// The same with a cone for a flat head screw where the drill enters: its radius at the surface
     /// and its full angle, usually 90 degrees
     #[must_use]
     pub fn countersunk(self, radius: Length, angle: Angle) -> Self {
-        self.with_head(kernel::DrillHead::Countersink {
-            radius: radius.in_mm(),
-            degrees: angle.in_degrees(),
-        })
+        Self {
+            head: DrillHead::Countersink { radius, angle },
+            ..self
+        }
     }
 
-    fn with_head(self, head: kernel::DrillHead) -> Self {
-        Self(kernel::DrillOptions { head, ..self.0 })
+    fn options(self) -> kernel::DrillOptions {
+        kernel::DrillOptions {
+            depth: match self.depth {
+                DepthPolicy::Through => None,
+                DepthPolicy::Blind(depth) => Some(depth.in_mm()),
+            },
+            head: match self.head {
+                DrillHead::Plain => kernel::DrillHead::Plain,
+                DrillHead::Counterbore { radius, depth } => kernel::DrillHead::Counterbore {
+                    radius: radius.in_mm(),
+                    depth: depth.in_mm(),
+                },
+                DrillHead::Countersink { radius, angle } => kernel::DrillHead::Countersink {
+                    radius: radius.in_mm(),
+                    degrees: angle.in_degrees(),
+                },
+            },
+            ..kernel::DrillOptions::through(
+                self.axis.through.into(),
+                self.axis.direction.0,
+                self.radius.in_mm(),
+            )
+        }
     }
 }
 
@@ -100,14 +132,20 @@ impl Solid {
     /// On a slope or beside a wall, the drill also takes away what stands over the mouth. A drill
     /// that misses the solid, comes out of it at the mouth or starts inside of it is refused
     pub fn drill(&self, hole: Drill) -> Result<Self> {
-        let drilled = self.0.drill_traced(&hole.0);
+        self.drill_with_id(hole, None)
+    }
+
+    pub(crate) fn drill_with_id(&self, hole: Drill, id: Option<FeatureId>) -> Result<Self> {
+        let drilled = self.0.drill_traced(&hole.options());
         let (made, tool) = drilled.map_err(|e| Fault::of_machining("drill", e))?;
         let rods = tool.rods.iter().map(|rod| rod_of(&tool, rod));
-        Ok(match rods.collect::<std::result::Result<_, _>>() {
+        let result = match rods.collect::<std::result::Result<_, _>>() {
             Ok(rods) => self.less(made, rods),
             // the hole is there, and only its description would lie too far away
             Err(_) => Self::fixed(made, "drill"),
-        })
+        };
+        let record = DrillRecord::new(self, hole, &result, id);
+        Ok(result.constructed(ConstructionNode::Replayable(Arc::new(record))))
     }
 
     /// The plane of a drawing on a flat face, with its origin in the middle of the face
@@ -196,10 +234,9 @@ impl Solid {
     /// their size and follow. So a plate gets thicker, a boss longer or a pocket wider, whatever is
     /// in it. [`stretched_at`](Self::stretched_at) also takes along what lies in front
     pub fn push_faces(&self, faces: impl Into<Faces>, distance: Length) -> Result<Self> {
-        self.edited(
-            "push faces",
-            self.0.push_faces(&faces.into().0, distance.in_mm()),
-        )
+        let faces = faces.into();
+        let pushed = self.0.push_faces(&faces.0, distance.in_mm());
+        self.edited(DirectEdit::Push(faces, distance), pushed)
     }
 
     /// Moves a hole, slot, pocket, boss or post, with the rounds and chamfers beside it
@@ -208,8 +245,9 @@ impl Solid {
     /// opens. Along its own axis a boss gets longer, and a blind hole deeper. Refused where it would
     /// run into something else or over an edge
     pub fn move_feature(&self, feature: &Feature, by: impl Into<Point3>) -> Result<Self> {
-        let moved = self.0.move_feature(feature.kernel(), by.into().into());
-        self.edited_at("move feature", feature, moved)
+        let by = by.into();
+        let moved = self.0.move_feature(feature.kernel(), by.into());
+        self.edited(DirectEdit::Move(feature.clone(), by), moved)
     }
 
     /// Gives a round hole or boss another radius. Its place, depth, floor and head stay, and so do
@@ -220,45 +258,62 @@ impl Solid {
         let sized = self
             .0
             .resize_feature(feature.kernel(), 2.0 * radius.in_mm());
-        self.edited_at("resize feature", feature, sized)
+        self.edited(DirectEdit::Resize(feature.clone(), radius), sized)
     }
 
     /// Gives a rounded or chamfered edge another shape: sharp, a round or a chamfer
     ///
     /// For a hole with a countersink, that is the edge at its mouth
     pub fn change_edge(&self, feature: &Feature, finish: EdgeFinish) -> Result<Self> {
-        let finish = match finish {
+        let requested = match finish {
             EdgeFinish::Sharp => kernel::EdgeFinish::Sharp,
             EdgeFinish::Round(radius) => kernel::EdgeFinish::Round(radius.in_mm()),
             EdgeFinish::Chamfer(size) => kernel::EdgeFinish::Bevel(size.in_mm()),
         };
-        let changed = self.0.change_edge(feature.kernel(), finish);
-        self.edited_at("change edge", feature, changed)
+        let changed = self.0.change_edge(feature.kernel(), requested);
+        self.edited(DirectEdit::ChangeEdge(feature.clone(), finish), changed)
     }
 
     /// The result of an edit of a feature. One of another solid is told with the one that is most
     /// like it here
-    fn edited_at(
-        &self,
-        step: &'static str,
-        feature: &Feature,
-        done: std::result::Result<kernel::Solid, EditError>,
-    ) -> Result<Self> {
-        match done {
-            Err(EditError::Shape(e)) if e.kind == ShapeErrorKind::WrongSolid => {
-                Err(self.topology()?.foreign_feature(step, feature))
-            }
-            done => self.edited(step, done),
-        }
-    }
-
     fn edited(
         &self,
-        step: &'static str,
+        edit: DirectEdit,
         done: std::result::Result<kernel::Solid, EditError>,
     ) -> Result<Self> {
-        done.map(|s| Self::fixed(s, step))
-            .map_err(|e| Fault::of_edit(step, &e))
+        let step = edit.operation();
+        let made = match (done, &edit) {
+            (
+                Err(EditError::Shape(e)),
+                DirectEdit::Move(feature, _)
+                | DirectEdit::Resize(feature, _)
+                | DirectEdit::ChangeEdge(feature, _),
+            ) if e.kind == ShapeErrorKind::WrongSolid => {
+                return Err(self.topology()?.foreign_feature(step, feature));
+            }
+            (done, _) => done.map_err(|e| Fault::of_edit(step, &e))?,
+        };
+        let reason = match &edit {
+            DirectEdit::Resize(feature, radius) => match self.resized_drill(feature, *radius) {
+                Ok(Some(rebuilt)) => {
+                    // preserve the evaluated edit's triangles, names and legacy digest
+                    let result = Self::recorded(made, |_| rebuilt.history().clone());
+                    return Ok(result.constructed(rebuilt.construction().clone()));
+                }
+                Ok(None) => "the selected wall does not resolve to one complete drill shaft",
+                Err(fault) if fault.code == FaultCode::OverBudget => return Err(fault),
+                Err(_) => "the edited drill could not be replayed on its stock",
+            },
+            DirectEdit::Push(..) => "the selected faces have no recorded displacement constraint",
+            DirectEdit::Move(..) => "the feature has no replayable placement constraint",
+            DirectEdit::ChangeEdge(..) => "the finish has no replayable edge reference",
+        };
+        let record = OpaqueEdit {
+            parent: self.clone(),
+            edit,
+            reason,
+        };
+        Ok(Self::fixed(made, step).constructed(ConstructionNode::Opaque(Arc::new(record))))
     }
 }
 

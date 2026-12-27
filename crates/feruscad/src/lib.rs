@@ -19,6 +19,15 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! [`Solid::construction`] shows the block, drill instructions and dependent direct edits.
+//! Resizing a complete drill shaft keeps its [`FeatureId`]. [`Solid::with_plate_thickness`]
+//! moves vertical drill entrances with the plate faces and keeps fixed depths. An opaque edit
+//! retains its input and explains why replay stops. Other operations start new stock
+//!
+//! [`Design::definition_id`] distinguishes recorded instructions even when the mesh is the
+//! same. Only [`Design::verify`] can issue a new [`Verified`]. Print reports note holes outside
+//! the upright allowance's coverage. [`Printer::hole_along`] checks that coverage before modeling
 
 mod answers;
 mod assembly;
@@ -27,6 +36,7 @@ mod bounds;
 mod budget;
 mod certificate;
 mod checks;
+mod construction;
 mod coordinates;
 mod design;
 mod detail;
@@ -111,6 +121,10 @@ pub use certificate::{
     Question, Refutation, Unsupported, UnsupportedReason,
 };
 pub use checks::model::{Geometry, PartGap};
+pub use construction::{
+    BlockRecord, ConstructionNode, DefinitionId, DepthPolicy, DirectEdit, DrillHead, DrillRecord,
+    FeatureId, OpaqueEdit, Origin, ReferenceChange,
+};
 pub use coordinates::{AssemblyFrame, BedFrame, Frame, FrameMove, PartFrame, PointIn, VectorIn};
 pub use design::Design;
 pub use detail::{
