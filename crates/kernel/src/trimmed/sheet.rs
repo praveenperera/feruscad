@@ -1,5 +1,8 @@
 //! Free surfaces that are rolled out flat, and the places on them nearest to a point
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use super::curve::halved;
 use super::surface::{SurfacePlace, SurfaceSpline};
 use super::way::{Both, Way};
@@ -32,6 +35,15 @@ pub(super) struct SplineSheet {
     grid: Vec<V3>,
     /// Numbers of u and of v so close that no bump hides between them
     every: Both<Vec<f64>>,
+    /// Triangulation walks the outlines again on a copy of the same sheet
+    outline: Arc<Mutex<HashMap<Projection, V2>>>,
+}
+
+/// The guess can select a different local minimum, even at the same point
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct Projection {
+    point: [u64; 3],
+    guess: [u64; 2],
 }
 
 /// The point at the low and at the high end of v if there is only one
@@ -163,6 +175,7 @@ impl SplineSheet {
             vs,
             grid,
             every,
+            outline: Arc::default(),
         }
     }
 
@@ -304,6 +317,26 @@ impl SplineSheet {
     /// The place on the surface nearest to a point. `near` is a guess, such as the place of the
     /// point before it
     pub(super) fn nearest(&self, p: V3, near: Option<V2>) -> V2 {
+        let Some(guess) = near else {
+            return self.search(p, None);
+        };
+        let key = Projection {
+            point: [p.x, p.y, p.z].map(f64::to_bits),
+            guess: [guess.x, guess.y].map(f64::to_bits),
+        };
+        let mut outline = self.outline.lock().unwrap();
+        if let Some(&at) = outline.get(&key) {
+            return at;
+        }
+        let at = self.search(p, near);
+        // repeated cuts can add new guesses long after the first walk
+        if outline.len() < 8192 {
+            outline.insert(key, at);
+        }
+        at
+    }
+
+    fn search(&self, p: V3, near: Option<V2>) -> V2 {
         let mut best = (self.low, f64::INFINITY);
         if let Some(uv) = near {
             let found = self.settled(p, uv);
@@ -482,5 +515,28 @@ fn numbers_between(row: &[f64], low: f64, high: f64, closed: bool) -> Vec<f64> {
         if !closed || first + turn * (last - first) > high {
             return out;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SplineSheet, SurfaceSpline, Tolerance};
+    use crate::vector::{v2, v3};
+
+    #[test]
+    fn a_point_on_a_seam_keeps_the_side_of_each_walk() {
+        let rows =
+            [(0., 0.), (1., 0.), (0., 1.), (0., 0.)].map(|(x, y)| vec![v3(x, y, 0.), v3(x, y, 1.)]);
+        let u = [0., 0., 1., 2., 3., 3.];
+        let v = [0., 0., 1., 1.];
+        let spline = SurfaceSpline::new([1, 1], &rows, &u, &v).unwrap();
+        let sheet = SplineSheet::new(&spline, true, Tolerance::STANDARD);
+        let point = v3(0., 0., 0.5);
+        let left = v2(0., 0.5);
+        let right = v2(1., 0.5);
+        assert_eq!(sheet.nearest(point, Some(left)), left);
+        let copy = sheet.clone();
+        assert_eq!(copy.nearest(point, Some(right)), right);
+        assert_eq!(copy.nearest(point, Some(left)), left);
     }
 }
