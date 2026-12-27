@@ -1,0 +1,19 @@
+[package]
+name = "feruscad-wasm"
+description = "Local browser adapter for FerusCAD exchange"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+feruscad-exchange.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

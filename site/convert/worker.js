@@ -1,0 +1,31 @@
+import { load, protocol } from "./wasm-loader.js";
+
+let engine;
+let limits;
+
+async function handle({ protocol: version, file, ...request }) {
+  if (version !== protocol) throw new Error("Reload the converter to update the worker.");
+  if (request.op === "init") {
+    const response = await fetch("./feruscad_wasm.wasm", { mode: "same-origin", redirect: "error" });
+    if (!response.ok) throw new Error("The converter could not load. Reload the page to try again.");
+    engine = await load(await response.arrayBuffer());
+    limits = engine.call(request);
+    return limits;
+  }
+  if (request.op === "open") {
+    // refuse before reading the file or growing linear memory
+    if (file.size > limits.input_bytes) return { tooLarge: true };
+    return engine.call({ ...request, name: file.name }, new Uint8Array(await file.arrayBuffer()));
+  }
+  return engine.call(request);
+}
+
+self.onmessage = async ({ data }) => {
+  try {
+    const reply = await handle(data);
+    const transfers = [reply.artifact, reply.preview].filter(Boolean).map(bytes => bytes.buffer);
+    self.postMessage({ protocol, op: data.op, ...reply }, transfers);
+  } catch (error) {
+    self.postMessage({ protocol, op: data.op, error: error.message });
+  }
+};

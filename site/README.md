@@ -1,12 +1,27 @@
 # feruscad.com
 
-Static files, with no framework and no build step for the page itself. What is in this folder is what gets served.
+Static pages with no framework. Build the converter before serving or deploying this folder.
 
 | File | Made by |
 | --- | --- |
 | `index.html`, `style.css`, `app.js`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `llms-full.txt` | `build.sh` |
+| `convert/feruscad_wasm.wasm` | `build-convert.sh` (generated locally, excluded from Git) |
 | `fonts/` | Archivo and IBM Plex Mono, under the SIL Open Font License in `fonts/LICENSE.txt` |
+
+## Build the local converter
+
+Run from the repository root with stable Rust and gzip.
+
+```sh
+rustup target add wasm32-unknown-unknown
+site/build-convert.sh
+```
+
+The script prints raw and gzip sizes. Serve the resulting folder over HTTP and open `/convert/`.
+Keep the worker, module, fonts and scripts on the same origin. No JavaScript build or WASM tools are needed.
+To check [conversion](../docs/convert.md) against the CLI, build it with `cargo build -p feruscad-cli`,
+then run `node crates/wasm/tests/parity.mjs` with Node 22.7 or newer.
 
 ## Look at it
 
@@ -32,17 +47,16 @@ script, and add a tab in `index.html` and its text in `app.js`.
 
 ## Deploy
 
-From the root of the repository, one of these:
+Run `site/build-convert.sh` before deployment. A Git subtree push alone omits the generated module.
+For GitHub Pages, publish the built folder as a Pages artifact instead of a subtree if you need the converter.
 
 ```sh
 npx wrangler pages deploy site --project-name feruscad      # Cloudflare Pages
-git subtree push --prefix site origin gh-pages              # GitHub Pages, from the branch gh-pages
 ```
 
 - **Cloudflare Pages:** `npx wrangler login` once. Then add `feruscad.com` under the custom domains of the project
-- **GitHub Pages:** once, choose the branch `gh-pages` and the folder `/` in the settings of the repository under Pages. For the domain,
-  commit a file `site/CNAME` with the line `feruscad.com` before the push, so that a later push does not remove it. `git subtree` takes only
-  what is committed
+- **GitHub Pages:** choose GitHub Actions under Pages. For the domain,
+  include a file `site/CNAME` with the line `feruscad.com` in the deployment.
 
 ## When something is ready
 
