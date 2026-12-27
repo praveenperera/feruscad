@@ -201,7 +201,12 @@ jobs:
           ref: refs/tags/${{ needs.published.outputs.tag }}
           persist-credentials: false
       # the first version that knows trusted publishers is 11.5.1, and it wants Node 22.14
-      - run: npm install --global --ignore-scripts npm@11.21.3 && node --version && npm --version
+      # install into RUNNER_TEMP because /usr/local/share/man is root-owned on ubuntu-26.04
+      - run: |
+          npm install --global --prefix "$RUNNER_TEMP/npm-global" --ignore-scripts npm@11.21.3
+          echo "$RUNNER_TEMP/npm-global/bin" >> "$GITHUB_PATH"
+          node --version
+          "$RUNNER_TEMP/npm-global/bin/npm" --version
       - run: node npm/scripts/npm.mjs prepare "$TAG"
         env:
           TAG: ${{ needs.published.outputs.tag }}
