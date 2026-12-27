@@ -1,5 +1,6 @@
 //! The lines for a body with exact round faces
 
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 
 use feruscad_kernel::trig::sin_cos_degrees;
@@ -9,7 +10,7 @@ use feruscad_kernel::{
 };
 
 use super::{BodyLine, CornerLines, Facing, Line, Lines, List};
-use crate::step::exact::{ExactBody, SphereTrim};
+use crate::step::exact::{ConeTip, ExactBody, SphereTrim};
 use crate::step::flat::{axes, decimals_for};
 use crate::step::text::{Number, PLACE_DECIMALS, Quoted, TURN_DECIMALS};
 
@@ -57,6 +58,12 @@ struct ExactLines<'a> {
     edges: Table<EdgeNumber, Option<Line>>,
 }
 
+struct TipLines {
+    surface: (Line, bool),
+    rim: usize,
+    seam: Line,
+}
+
 fn size(value: f64) -> Number {
     Number {
         value,
@@ -76,6 +83,37 @@ impl Lines {
             corners: Table::filled(body.body.corners.len(), None),
             edges: Table::filled(body.body.edges.len(), None),
         };
+        // write the shared rim vertex before a neighboring cylinder can fix it
+        let mut tips = HashMap::new();
+        for (f, face) in body.body.faces.numbered() {
+            if let TrimmedSurface::Plain(surface @ Surface::Cone { axis, .. }) = face.surface
+                && let Some(tip) = ConeTip::fit(&body.body, face)
+                && b.corners[tip.corner].is_none()
+            {
+                let place = self.point(tip.point);
+                let corner = line!(self, "VERTEX_POINT('',{place})");
+                b.corners[tip.corner] = Some(CornerLines { place, corner });
+                let way = tip.point - axis.through;
+                let z = axis.direction.vector();
+                let x = z.cross(way).cross(z).unit();
+                let surface = self.round_surface(surface, Some(tip.point), Some(x));
+                let apex = self.point(axis.through);
+                let pole = line!(self, "VERTEX_POINT('',{apex})");
+                let along = self.direction(way.unit(), decimals_for(way.len()));
+                let vector = self.vector(along);
+                let generator = line!(self, "LINE('',{apex},{vector})");
+                let curve = self.seam_curve(surface.0, generator);
+                let seam = line!(self, "EDGE_CURVE('',{pole},{corner},{curve},.T.)");
+                tips.insert(
+                    f,
+                    TipLines {
+                        surface,
+                        rim: tip.rim,
+                        seam,
+                    },
+                );
+            }
+        }
         let mut looks = Vec::new();
         let mut shells = Vec::with_capacity(body.shells.len());
         for (i, faces) in body.shells.iter().enumerate() {
@@ -86,7 +124,7 @@ impl Lines {
             };
             let mut ids = Vec::with_capacity(faces.len());
             for &f in faces {
-                let id = self.exact_face(&mut b, f, facing);
+                let id = self.exact_face(&mut b, f, facing, tips.get(&f));
                 let color = body.colors[f];
                 if color != whole {
                     looks.extend(color.map(|c| (id, c)));
@@ -111,7 +149,13 @@ impl Lines {
         BodyLine { id, looks }
     }
 
-    fn exact_face(&mut self, b: &mut ExactLines, f: FaceNumber, facing: Facing) -> Line {
+    fn exact_face(
+        &mut self,
+        b: &mut ExactLines,
+        f: FaceNumber,
+        facing: Facing,
+        tip: Option<&TipLines>,
+    ) -> Line {
         let body = b.body;
         let face = &body.body.faces[f];
         // a seam names its surface, so write that surface before the outline
@@ -146,9 +190,12 @@ impl Lines {
         let is_flat = matches!(face.surface, TrimmedSurface::Plain(Surface::Flat { .. }));
         let mut bounds = Vec::with_capacity(face.outlines.len().max(1));
         for (i, outline) in face.outlines.iter().enumerate() {
-            let around = self.exact_loop(b, outline, facing);
+            let seam = tip.filter(|t| t.rim == i).map(|t| t.seam);
+            let around = self.exact_loop(b, outline, facing, seam);
             // a tube has no outer one among its two rims
-            let kind = if i == 0 && (is_flat || matches!(trim, Some(SphereTrim::Seam { .. }))) {
+            let kind = if seam.is_some()
+                || i == 0 && (is_flat || matches!(trim, Some(SphereTrim::Seam { .. })))
+            {
                 "FACE_OUTER_BOUND"
             } else {
                 "FACE_BOUND"
@@ -172,7 +219,9 @@ impl Lines {
                     let edge = &body.body.edges[u.edge];
                     body.body.corners[edge.from]
                 });
-                let (id, hollow) = sphere.unwrap_or_else(|| self.round_surface(surface, corner));
+                let (id, hollow) = sphere
+                    .or_else(|| tip.map(|t| t.surface))
+                    .unwrap_or_else(|| self.round_surface(surface, corner, None));
                 // the direction of these surfaces points away from their axis
                 let same = if hollow == turned { ".T." } else { ".F." };
                 line!(self, "ADVANCED_FACE('',{bounds},{id},{same})")
@@ -186,8 +235,8 @@ impl Lines {
         }
     }
 
-    /// Both sides of the meridian in the sphere's longitude and latitude coordinates
-    fn seam_curve(&mut self, surface: Line, circle: Line) -> Line {
+    /// Both longitudes of the same meridian on a sphere or cone
+    fn seam_curve(&mut self, surface: Line, curve: Line) -> Line {
         let space = line!(
             self,
             "(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()REPRESENTATION_CONTEXT('',''))"
@@ -207,7 +256,7 @@ impl Lines {
             let def = line!(self, "DEFINITIONAL_REPRESENTATION('',({line}),{space})");
             line!(self, "PCURVE('',{surface},{def})")
         });
-        line!(self, "SEAM_CURVE('',{circle},({east},{west}),.CURVE_3D.)")
+        line!(self, "SEAM_CURVE('',{curve},({east},{west}),.CURVE_3D.)")
     }
 
     /// Writes a B-spline surface (or complex rational B-spline surface when weights vary)
@@ -293,7 +342,12 @@ impl Lines {
     }
 
     /// The surface, and whether its material lies around it. `corner` is any corner on it
-    fn round_surface(&mut self, surface: Surface, corner: Option<V3>) -> (Line, bool) {
+    fn round_surface(
+        &mut self,
+        surface: Surface,
+        corner: Option<V3>,
+        seam: Option<V3>,
+    ) -> (Line, bool) {
         let mut around = |axis: Axis| self.placed(axis.through, axis.direction.vector());
         match surface {
             Surface::Cylinder {
@@ -314,10 +368,11 @@ impl Lines {
                 let way = axis.direction.vector();
                 let up = corner.map_or(0.0, |p| (p - axis.through).dot(way));
                 let up = if up > 0.01 { up } else { 1.0 };
-                let axes = around(Axis {
-                    through: axis.through + way * up,
-                    ..axis
-                });
+                let origin = axis.through + way * up;
+                let axes = match seam {
+                    Some(x) => self.framed(origin, x, way.cross(x)),
+                    None => self.placed(origin, way),
+                };
                 let (sin, cos) = sin_cos_degrees(degrees);
                 let angle = degrees.to_radians();
                 let id = line!(
@@ -359,16 +414,28 @@ impl Lines {
         }
     }
 
-    fn exact_loop(&mut self, b: &mut ExactLines, outline: &[EdgeUse], facing: Facing) -> Line {
+    fn exact_loop(
+        &mut self,
+        b: &mut ExactLines,
+        outline: &[EdgeUse],
+        facing: Facing,
+        seam: Option<Line>,
+    ) -> Line {
         let mut own = outline.to_vec();
         if facing == Facing::Hollow {
             own = own.into_iter().rev().map(EdgeUse::turned).collect();
         }
         let mut ids = Vec::with_capacity(own.len());
+        if let Some(edge) = seam {
+            ids.push(line!(self, "ORIENTED_EDGE('',*,*,{edge},.T.)"));
+        }
         for u in own {
             let edge = self.exact_edge(b, u.edge, None);
             let way = if u.forward { ".T." } else { ".F." };
             ids.push(line!(self, "ORIENTED_EDGE('',*,*,{edge},{way})"));
+        }
+        if let Some(edge) = seam {
+            ids.push(line!(self, "ORIENTED_EDGE('',*,*,{edge},.F.)"));
         }
         line!(self, "EDGE_LOOP('',{})", List(&ids))
     }

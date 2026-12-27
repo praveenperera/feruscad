@@ -28,6 +28,7 @@ pub use model::{
 
 use crate::error::{ImportError, ImportErrorKind::Empty};
 use book::Book;
+use colors::{Colors, FacePaint};
 use drawing::Drawing;
 use tree::{Contents, Leaf};
 
@@ -45,7 +46,8 @@ const SEW: f64 = 1e-5;
 ///
 /// Reads bodies with flat, cylindrical, conical, spherical, ring and spline faces, and with those
 /// that a circle, an ellipse or a spline leaves behind when it is turned or pulled. With them come
-/// the assembly, the names and one color for each body. A plain face keeps its exact surface, so a
+/// the assembly, names, body colors and face overrides. [`StepShape::lost_face_colors`] counts
+/// face styles that could not be applied. A plain face keeps its exact surface, so a
 /// bore of 22 mm is 22 mm wide for everything that measures. A body with any other face is listed
 /// with a [`StepFault`], and points and lines beside the bodies are [`StepReference`]s
 ///
@@ -64,10 +66,7 @@ pub fn read_step(data: &[u8], tolerance: Tolerance) -> Result<StepModel, ImportE
         if let Some(model) = leaf.model {
             models.entry(model).or_default().push(i);
         }
-        let (mut shape, span) = shape_of(&book, &leaf, tolerance);
-        if let (Ok(shape), Some(&color)) = (&mut shape, colors.get(&leaf.id)) {
-            shape.painted = shape.painted.with_color(color);
-        }
+        let (shape, span) = shape_of(&book, &leaf, tolerance, &colors);
         bodies.push(StepBody {
             name: leaf.name,
             definition: leaf.definition,
@@ -116,19 +115,24 @@ fn shape_of(
     book: &Book<'_>,
     leaf: &Leaf,
     tolerance: Tolerance,
+    colors: &Colors,
 ) -> (Result<StepShape, StepFault>, Option<Bounds>) {
     let Some(units) = leaf.units else {
         return (Err(StepFault::Damaged(book.no_unit(leaf.id))), None);
     };
-    let drawn = Drawing::of(book, leaf.id, units);
+    let drawn = Drawing::of(book, leaf.id, units, colors);
     let shape = match leaf.fault.clone().or(drawn.fault) {
         Some(fault) => Err(fault),
-        None => solid_of(drawn.body, tolerance),
+        None => solid_of(drawn.body, tolerance, drawn.paint),
     };
     (shape, drawn.span)
 }
 
-fn solid_of(mut body: TrimmedBody, tolerance: Tolerance) -> Result<StepShape, StepFault> {
+fn solid_of(
+    mut body: TrimmedBody,
+    tolerance: Tolerance,
+    paint: FacePaint,
+) -> Result<StepShape, StepFault> {
     use TrimmedErrorKind::{BrokenOutline, OpenEdge};
     let mut repair = StepRepair::None;
     let mut off = body.off(tolerance);
@@ -148,9 +152,10 @@ fn solid_of(mut body: TrimmedBody, tolerance: Tolerance) -> Result<StepShape, St
     if off > MOST_EDGE_GAP {
         return Err(StepFault::Apart { gap: off });
     }
-    let solid = body.to_solid(tolerance).map_err(StepFault::Broken)?;
+    let (painted, lost_face_colors) = paint.apply(&body, tolerance).map_err(StepFault::Broken)?;
     Ok(StepShape {
-        painted: solid.painted(),
+        painted,
+        lost_face_colors,
         off,
         repair,
     })

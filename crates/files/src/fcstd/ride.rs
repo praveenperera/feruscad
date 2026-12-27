@@ -2,7 +2,7 @@
 
 use feruscad_kernel::{Bounds2, Plane, V3, v2};
 
-use super::object::{Coordinate, Depth, Id, Ride};
+use super::object::{Coordinate, Id, Ride};
 use super::tools::{Removal, SAME, Tool, world_axis};
 use crate::history::{Prism, Turned};
 
@@ -74,14 +74,10 @@ impl Tool {
 }
 
 impl Removal {
-    /// Corners around what it takes away. A hole that goes through has no height, so only its
-    /// outline counts
+    /// A pocket follows its entry face even when its floor reaches the foot of the pad
     pub(super) fn corners(&self) -> Vec<V3> {
         match self {
-            Self::Pocket { prism, depth } => match depth {
-                Depth::Through { .. } => prism_corners(prism, &[0.0]),
-                Depth::Blind(height) => prism_corners(prism, &[0.0, *height]),
-            },
+            Self::Pocket { prism, .. } => prism_corners(prism, &[0.0]),
             Self::Groove(own) => turned_corners(own),
         }
     }

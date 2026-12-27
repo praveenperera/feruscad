@@ -8,6 +8,7 @@
 
 mod apart;
 mod bands;
+mod cone;
 mod crossing;
 mod curves;
 mod meridian;
@@ -22,6 +23,7 @@ use feruscad_kernel::{
     TrimmedBody, TrimmedEdge, TrimmedFace, TrimmedSurface, V3, check_budget, closest_on_triangle,
 };
 
+pub(super) use self::cone::ConeTip;
 use self::curves::gap_from;
 pub(super) use self::meridian::SphereTrim;
 use self::net::{Net, NetId, NetUse, Sheet, SheetSurface, Traced};
@@ -29,6 +31,7 @@ use super::flat::groups::{Group, Groups, Join, Patch};
 use super::flat::mesh::{FlatMesh, rounded};
 use super::flat::{MOST_CORNERS, SLACK};
 use super::write::{CurvedFaces, FacetReason, PatchExport, RoundFaces};
+use crate::iges::Frame;
 
 /// How far a place may be from an exact surface that it is said to lie on, in mm. A little less than
 /// the file allows, as its numbers are rounded
@@ -672,6 +675,20 @@ impl Patches {
                     let f = FaceNumber::new(g.row());
                     if let Some(trim) = SphereTrim::fit(&mut body, f, &mut fixed) {
                         spheres.insert(f, trim);
+                    } else if let TrimmedSurface::Plain(Surface::Sphere {
+                        center,
+                        radius,
+                        hollow,
+                    }) = body.faces[f].surface
+                        && !body.faces[f].outlines.is_empty()
+                    {
+                        // a pole on a trim can make a reader keep the complementary patch
+                        let Ok(Frame { x, z }) =
+                            Frame::trimmed_sphere(&body, &body.faces[f], center, radius, hollow)
+                        else {
+                            return Attempt::Again(vec![*g]);
+                        };
+                        spheres.insert(f, SphereTrim::Openings { x, z });
                     }
                     members.push(f);
                     if divide {

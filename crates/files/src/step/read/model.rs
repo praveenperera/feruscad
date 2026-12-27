@@ -150,6 +150,8 @@ pub struct StepBody {
 pub struct StepShape {
     /// The solid with its color. Each plain face has its exact surface
     pub painted: Painted,
+    /// Styled faces whose color could not be read or had no triangles to receive it
+    pub lost_face_colors: usize,
     /// How far the edges miss the surfaces beside them at most, in mm. The files of makers are often
     /// a little off
     pub off: f64,

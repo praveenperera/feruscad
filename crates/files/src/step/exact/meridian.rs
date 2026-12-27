@@ -14,7 +14,7 @@ use crate::step::flat::axes;
 pub(in crate::step) enum SphereTrim {
     /// One opening around a pole
     Cap(V3),
-    /// Two openings away from both poles and from the longitude of `x`, which no edge follows
+    /// A frame with both poles clear of the trim and no explicit meridian
     Openings { x: V3, z: V3 },
     /// A meridian that is an edge of the face, from rim to rim or from the free pole to the rim of
     /// the wide opening

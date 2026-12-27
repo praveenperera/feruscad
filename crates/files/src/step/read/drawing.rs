@@ -9,6 +9,7 @@ use feruscad_kernel::{
 };
 
 use super::book::{Book, FACES, Id, Record};
+use super::colors::{Colors, FacePaint};
 use super::fault::StepFault;
 use super::surfaces::Bounds;
 use super::tree::plain_word;
@@ -47,6 +48,8 @@ pub(super) struct Drawing<'b> {
     pub(super) book: &'b Book<'b>,
     pub(super) units: Units,
     pub(super) body: TrimmedBody,
+    colors: &'b Colors,
+    paint: FacePaint,
     corner_of: HashMap<Id, CornerNumber>,
     edge_of: HashMap<Id, EdgeNumber>,
     /// The edges of faces that only name their corners
@@ -63,6 +66,7 @@ pub(super) struct Drawing<'b> {
 /// What was read of a body
 pub(super) struct Drawn {
     pub(super) body: TrimmedBody,
+    pub(super) paint: FacePaint,
     pub(super) fault: Option<StepFault>,
     /// The box around its edges, unless some of them are not there
     pub(super) span: Option<Room>,
@@ -70,11 +74,13 @@ pub(super) struct Drawn {
 
 impl<'b> Drawing<'b> {
     /// Reads the shells of a body as far as they can be read
-    pub(super) fn of(book: &'b Book<'_>, id: Id, units: Units) -> Drawn {
+    pub(super) fn of(book: &'b Book<'_>, id: Id, units: Units, colors: &'b Colors) -> Drawn {
         let mut d = Drawing {
             book,
             units,
             body: TrimmedBody::default(),
+            colors,
+            paint: colors.body(id),
             corner_of: HashMap::new(),
             edge_of: HashMap::new(),
             side_of: HashMap::new(),
@@ -91,6 +97,7 @@ impl<'b> Drawing<'b> {
             span,
             fault: damage.map(StepFault::Damaged).or(d.unknown()),
             body: d.body,
+            paint: d.paint,
         }
     }
 
@@ -178,7 +185,8 @@ impl<'b> Drawing<'b> {
                 face.outlines.push(row);
             }
         }
-        self.body.faces.push(face);
+        let number = self.body.faces.push(face);
+        self.colors.face(id, number, &mut self.paint);
         Ok(())
     }
 

@@ -68,6 +68,7 @@ fn body_at(name: &str, solid: Solid, places: Vec<Placement>) -> StepBody {
         span: Some(solid.bounds()),
         shape: Ok(StepShape {
             painted: solid.painted(),
+            lost_face_colors: 0,
             off: 0.0,
             repair: Default::default(),
         }),

@@ -374,7 +374,7 @@ impl TrimmedBody {
                 return Err(Tangled.at(p));
             }
         }
-        Ok(s.with_flush_faces_joined())
+        Ok(s)
     }
 
     /// Fails with the first face whose outlines cross

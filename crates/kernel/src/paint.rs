@@ -164,12 +164,25 @@ impl Mesh {
 impl Painted {
     /// A solid with a color for each of its triangles
     fn of_triangles(solid: Solid, own: &Table<Triangle, Option<Color>>) -> Self {
-        let mut p = solid.painted();
         let first = own[Triangle::new(0)];
         if own.iter().all(|&c| c == first) {
-            p.base = first;
-            return p;
+            return Self {
+                base: first,
+                ..solid.painted()
+            };
         }
+        Self::of_overrides(solid, None, own)
+    }
+
+    pub(crate) fn of_overrides(
+        solid: Solid,
+        base: Option<Color>,
+        own: &Table<Triangle, Option<Color>>,
+    ) -> Self {
+        let mut p = Self {
+            base,
+            ..solid.painted()
+        };
         // a face whose triangles have several colors is split. Its first color keeps the number of
         // the face
         let mut faces = p.solid.faces().clone();

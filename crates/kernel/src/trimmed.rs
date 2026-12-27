@@ -34,6 +34,7 @@ pub use swept::SweptSpline;
 use crate::bounds::Bounds;
 use crate::faces::FaceNumber;
 use crate::ids::{PointId, Table, id};
+use crate::paint::{Color, Painted};
 use crate::solid::Solid;
 use crate::surface::Surface;
 use crate::tolerance::Tolerance;
@@ -131,7 +132,30 @@ impl TrimmedBody {
     /// edges get finer, up to 256 times
     pub fn to_solid(&self, tolerance: Tolerance) -> Result<Solid, TrimmedError> {
         self.check_edges()?;
-        self.with_sides_told(tolerance)
+        Ok(self.with_sides_told(tolerance)?.with_flush_faces_joined())
+    }
+
+    /// Like [`to_solid`](Self::to_solid), with a base color and optional overrides
+    ///
+    /// Calls `color` once per original face with triangles, before joining flush
+    /// surfaces. Adjacent regions with different colors keep separate face numbers
+    pub fn to_painted(
+        &self,
+        tolerance: Tolerance,
+        base: Option<Color>,
+        mut color: impl FnMut(FaceNumber) -> Option<Color>,
+    ) -> Result<Painted, TrimmedError> {
+        self.check_edges()?;
+        let solid = self.with_sides_told(tolerance)?;
+        let mut seen = Table::filled(solid.face_count(), None);
+        let colors = solid
+            .face_numbers()
+            .map(|&face| *seen[face].get_or_insert_with(|| color(face)));
+        Ok(Painted::of_overrides(
+            solid.with_flush_faces_joined(),
+            base,
+            &colors,
+        ))
     }
 
     /// How far the places along the edges are from the surfaces beside them at most, in mm

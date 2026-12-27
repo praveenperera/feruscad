@@ -115,19 +115,44 @@ fn through(prism: &Prism, room: &[V3; 8]) -> Prism {
     shared().unwrap_or_else(|| prism.clone())
 }
 
-/// A tool that enters from one side, without what is outside of the room. Its sketch then lies where
-/// the hole starts, and its height is the depth of the hole
-fn entering(prism: Prism, room: &[V3; 8]) -> Prism {
-    let (own, up) = (prism.plane, prism.plane.normal().vector());
+/// An explicit through cut follows the stock. Infer that intent only for a tool that
+/// extends beyond both faces, where neither end identifies a face of entry
+fn pocket(prism: Prism, room: &[V3; 8], said: CutDepth) -> (Prism, Depth) {
+    let own = prism.plane;
+    let up = own.normal().vector();
     let heights = room.iter().map(|&p| (p - own.origin()).dot(up));
     let [low, high] = heights.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], at| {
         [low.min(at), high.max(at)]
     });
     let [from, to] = prism.span();
-    let (start, height) = if to >= high && from > low && from < high {
+    if said == CutDepth::Through || (from < low - SAME && to > high + SAME) {
+        let is_inferred = said == CutDepth::AsDrawn;
+        return (through(&prism, room), Depth::Through { is_inferred });
+    }
+    // a drill can start in air and end exactly on the far face. Remove the
+    // approach distance, keeping a cutter drawn from a stock face at full length
+    let prism = entering(prism, low, high);
+    let depth = Depth::Blind(prism.height);
+    (prism, depth)
+}
+
+fn entering(prism: Prism, low: f64, high: f64) -> Prism {
+    let own = prism.plane;
+    let up = own.normal().vector();
+    let [from, to] = prism.span();
+    let (start, height) = if high < -SAME && from < high {
         (high, from - high)
-    } else if from <= low && to < high && to > low {
+    } else if low > SAME && to > low {
         (low, to - low)
+    } else if low < -SAME && high > SAME {
+        // a cutter sketched inside the stock enters from the end it crosses
+        if to >= high {
+            (high, from - high)
+        } else if from <= low {
+            (low, to - low)
+        } else {
+            return prism;
+        }
     } else {
         return prism;
     };
@@ -142,9 +167,6 @@ fn entering(prism: Prism, room: &[V3; 8]) -> Prism {
 }
 
 /// What some tools take away, where holes of one step with the same depth are in one sketch
-///
-/// A tool that only comes out on the other side becomes a pocket through all of the part too, as a
-/// person would draw it. It says that nobody asked for that
 pub(super) fn removals(tools: Vec<Tool>, room: &[V3; 8], said: CutDepth) -> Vec<Removal> {
     let mut all: Vec<Removal> = Vec::with_capacity(tools.len());
     for tool in tools {
@@ -153,15 +175,7 @@ pub(super) fn removals(tools: Vec<Tool>, room: &[V3; 8], said: CutDepth) -> Vec<
                 all.push(Removal::Groove(own));
                 continue;
             }
-            Tool::Prism(own) if own.passes(room) => {
-                let is_inferred = said == CutDepth::AsDrawn;
-                (through(&own, room), Depth::Through { is_inferred })
-            }
-            Tool::Prism(own) => {
-                let own = entering(own, room);
-                let depth = Depth::Blind(own.height);
-                (own, depth)
-            }
+            Tool::Prism(own) => pocket(own, room, said),
         };
         if !all.iter_mut().any(|own| own.take(&prism, depth)) {
             all.push(Removal::Pocket { prism, depth });
