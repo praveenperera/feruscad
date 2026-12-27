@@ -1,10 +1,12 @@
 //! Independent checks on IGES records and representative solids
 
+use std::collections::HashMap;
+
 use feruscad_files::{IgesAssembly, IgesFile, IgesWriteError, PartName, write_iges};
 use feruscad_kernel::{
-    Affine, BoxPosition, Direction, LoftCourse, LoftOptions, Loop, ORIGIN, Painted, Placement,
-    Profile, RectanglePosition, RingOptions, RoundOptions, Section, Solid, Tolerance, V3, block,
-    cone, cylinder, extrude, loft_shaped, sphere, torus, v3,
+    Affine, BoxPosition, Direction, EdgeSpline, LoftCourse, LoftOptions, Loop, ORIGIN, Painted,
+    Placement, Profile, RectanglePosition, RingOptions, RoundOptions, Section, Solid, Tolerance,
+    V3, block, cone, cylinder, extrude, loft_shaped, sphere, torus, v3,
 };
 
 fn brick(x: f64, y: f64, z: f64, at: V3) -> Solid {
@@ -40,6 +42,39 @@ fn example(tag: &str, paint: &Painted) -> IgesFile {
 
 fn number(field: &str) -> usize {
     field.trim().parse().unwrap()
+}
+
+fn real(field: &str) -> f64 {
+    field.replace('D', "E").parse().unwrap()
+}
+
+fn point(fields: &[&str]) -> V3 {
+    v3(real(fields[0]), real(fields[1]), real(fields[2]))
+}
+
+fn spline_ends(data: &[&str]) -> [V3; 2] {
+    let n = number(data[1]) + 1;
+    let degree = number(data[2]);
+    let (knots, rest) = data[7..].split_at(n + degree + 1);
+    let (weights, rest) = rest.split_at(n);
+    let (controls, range) = rest.split_at(n * 3);
+    let values = |v: &[&str]| v.iter().map(|s| real(s)).collect::<Vec<_>>();
+    let spline = EdgeSpline::weighted(
+        degree,
+        controls
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| point(p))
+            .collect(),
+        &values(knots),
+        &values(weights),
+    )
+    .unwrap();
+    let (a, b) = (real(range[0]), real(range[1]));
+    let (low, high) = spline.domain();
+    assert!(low <= a && a < b && b <= high);
+    [a, b].map(|t| spline.evaluate(t))
 }
 
 // parse each physical record independently to catch split numbers and split strings
@@ -100,10 +135,14 @@ fn validate(file: &IgesFile) {
     assert_eq!(global[22], "11");
     assert_eq!(d.len() % 2, 0);
     let mut next = 0;
-    let mut lists = std::collections::HashMap::new();
-    let mut endpoints = std::collections::HashMap::new();
-    let mut conics = std::collections::HashMap::new();
+    let mut lists = HashMap::new();
+    let mut endpoints = HashMap::new();
+    let mut conics = HashMap::new();
+    let mut vertices = HashMap::new();
+    let mut curves = HashMap::new();
+    let mut transforms = HashMap::new();
     for (i, pair) in d.as_chunks::<2>().0.iter().enumerate() {
+        let id = i * 2 + 1;
         let kind = number(&pair[0][..8]);
         assert_eq!(number(&pair[1][..8]), kind);
         assert_ne!(kind, 144);
@@ -128,12 +167,33 @@ fn validate(file: &IgesFile) {
         match kind {
             100 | 104 => {
                 assert_eq!(target(&pair[0][48..56]), 124);
+                let m: Affine = transforms[&number(&pair[0][48..56])];
+                let z = if kind == 100 { 1 } else { 7 };
+                let start = if kind == 100 { 4 } else { 8 };
+                let ends = [start, start + 2]
+                    .map(|j| m.point(v3(real(data[j]), real(data[j + 1]), real(data[z]))));
                 if kind == 104 {
-                    let point = |i: usize| {
-                        [i, i + 1].map(|j| data[j].replace('D', "E").parse::<f64>().unwrap())
-                    };
-                    assert_ne!(point(8), point(10));
+                    assert_ne!(ends[0], ends[1]);
                 }
+                curves.insert(id, ends);
+            }
+            110 => {
+                curves.insert(id, [point(&data[1..]), point(&data[4..])]);
+            }
+            124 => {
+                let column = |j: usize| v3(real(data[j]), real(data[j + 4]), real(data[j + 8]));
+                transforms.insert(
+                    id,
+                    Affine {
+                        x: column(1),
+                        y: column(2),
+                        z: column(3),
+                        origin: column(4),
+                    },
+                );
+            }
+            126 => {
+                curves.insert(id, spline_ends(&data));
             }
             186 => {
                 assert_eq!(target(data[1]), 514);
@@ -185,6 +245,7 @@ fn validate(file: &IgesFile) {
                     at += 5;
                     for _ in 0..curves {
                         assert!(matches!(target(data[at + 1]), 110 | 126));
+                        assert_eq!(&d[number(data[at + 1]) - 1][68..70], "05");
                         at += 2;
                     }
                 }
@@ -195,6 +256,9 @@ fn validate(file: &IgesFile) {
                 }
             }
             502 => {
+                for (j, p) in data[2..].as_chunks::<3>().0.iter().enumerate() {
+                    vertices.insert((id, j + 1), point(p));
+                }
                 lists.insert(2 * i + 1, number(data[1]));
                 assert_eq!(data.len(), 2 + 3 * number(data[1]));
             }
@@ -203,16 +267,22 @@ fn validate(file: &IgesFile) {
                 assert_eq!(data.len(), 2 + 5 * number(data[1]));
                 for (j, edge) in data[2..].as_chunks::<5>().0.iter().enumerate() {
                     assert!(matches!(target(edge[0]), 100 | 104 | 110 | 126));
+                    assert_eq!(&d[number(edge[0]) - 1][68..70], "00");
                     if target(edge[0]) == 104 {
                         assert_ne!(edge[1..3], edge[3..5]);
                         conics.insert((2 * i + 1, j + 1), 0);
                     }
                     assert_eq!(target(edge[1]), 502);
                     assert_eq!(target(edge[3]), 502);
-                    endpoints.insert(
-                        (2 * i + 1, j + 1),
-                        [1, 3].map(|k| (number(edge[k]), number(edge[k + 1]))),
-                    );
+                    let ends = [1, 3].map(|k| (number(edge[k]), number(edge[k + 1])));
+                    for (p, v) in curves[&number(edge[0])].into_iter().zip(ends) {
+                        assert!(
+                            p.distance_to(vertices[&v]) <= 1e-7,
+                            "curve {} misses vertex {v:?}",
+                            edge[0]
+                        );
+                    }
+                    endpoints.insert((id, j + 1), ends);
                 }
             }
             406 => assert_eq!(number(&pair[1][32..40]), 15),
@@ -376,6 +446,11 @@ fn colors_and_placements() {
         );
     let file = write_iges(&a).unwrap();
     assert_eq!(file.report.solids, 3);
+    assert!(
+        file.text()
+            .lines()
+            .any(|line| &line[72..73] == "D" && &line[56..64] == "     Pin")
+    );
     assert_eq!(count(&file, 314), 3);
     assert_eq!(file.text(), write_iges(&a).unwrap().text());
     validate(&file);
@@ -549,4 +624,100 @@ fn oblique_rims_share_two_arcs_in_any_position() {
             assert_eq!(count(&file, 104), arcs, "{name}");
         }
     }
+}
+
+#[test]
+fn threads_trim_the_spline_to_each_edge() {
+    use feruscad_kernel::{ThreadOptions, ThreadSize, threaded_rod};
+    for (diameter, pitch, length) in [(8., 1.5, 8.), (10., 5., 23.)] {
+        let thread = threaded_rod(
+            ThreadSize {
+                diameter,
+                pitch,
+                length,
+                clearance: 0.2,
+            },
+            &ThreadOptions {
+                lead_in: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let flat = brick(30., 30., 60., v3(diameter * 0.38, -15., -30.));
+        let drill = cylinder(
+            diameter * 0.12,
+            30.,
+            RoundOptions {
+                axis: Direction::X,
+                at: v3(-15., 0., length * 0.4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for part in [
+            thread.cut(&flat).unwrap(),
+            thread.cut(&drill).unwrap(),
+            thread,
+        ] {
+            let file = example("thread", &part.painted());
+            assert!(count(&file, 126) > 0);
+            assert!(file.report.splines > 0);
+        }
+    }
+}
+
+#[test]
+fn cut_cones_retain_a_pole_and_the_other_loops() {
+    let taper = cone(10., 0., 20., RoundOptions::default()).unwrap();
+    let hole = |x| {
+        cylinder(
+            1.5,
+            60.,
+            RoundOptions {
+                axis: Direction::X,
+                at: v3(x, 0., 6.),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let notch = brick(20., 3., 6., v3(0., -1.5, -3.));
+    for (tool, loops) in [(hole(-30.), 3), (hole(5.), 2), (notch, 1)] {
+        let file = example("cone", &taper.cut(&tool).unwrap().painted());
+        let params = file
+            .text()
+            .lines()
+            .filter(|s| s.as_bytes()[72] == b'P')
+            .map(|s| s[..64].trim_end())
+            .collect::<String>();
+        let data: Vec<_> = params
+            .split_terminator(';')
+            .map(|s| s.split(',').collect::<Vec<_>>())
+            .collect();
+        let entity = |id: &str| &data[number(id) / 2];
+        let cone = data
+            .iter()
+            .find(|v| v[0] == "510" && entity(v[1])[0] == "194")
+            .unwrap();
+        assert_eq!(number(cone[2]), loops);
+        assert_eq!(cone[3], "1");
+        let rim = entity(cone[4]);
+        assert_eq!(rim[2], "1");
+        assert_eq!(entity(rim[3])[0], "502");
+        let last = rim.len() - 5;
+        assert_eq!(rim[8..10], rim[last + 1..last + 3]);
+        assert_ne!(rim[10], rim[last + 3]);
+    }
+}
+
+#[test]
+fn thin_walls_identify_the_output_format() {
+    let plate = brick(10., 10., 1., ORIGIN)
+        .moved(Affine::scale(1., 1., 1e-7, ORIGIN))
+        .unwrap();
+    let mut assembly = IgesAssembly::new();
+    assembly.part(PartName::default(), &plate);
+    let error = write_iges(&assembly).unwrap_err();
+    assert!(matches!(error, IgesWriteError::TooThin(_)));
+    assert!(error.to_string().contains("IGES"));
 }

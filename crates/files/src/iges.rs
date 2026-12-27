@@ -1,11 +1,13 @@
 //! Deterministic IGES 5.3 closed solids in millimeters
 
 mod geometry;
+mod placement;
 mod records;
 mod topology;
 
 use feruscad_kernel::{
-    Color, FaceNumber, Painted, Placement, ShapeError, Solid, Table, TrimmedBody, V3,
+    Color, FaceNumber, InspectError, Limit, Painted, Placement, ShapeError, Solid, Table,
+    TrimmedBody, V3,
 };
 use std::collections::HashMap;
 use thiserror::Error;
@@ -21,7 +23,13 @@ pub enum IgesWriteError {
     Empty,
     /// Surface or wall recovery failed
     #[error(transparent)]
-    Recovery(#[from] StepWriteError),
+    Recovery(InspectError),
+    /// The model exceeded the kernel's work budget
+    #[error(transparent)]
+    OverBudget(Limit),
+    /// A wall, slit or edge below the file resolution
+    #[error("a wall, a slit or an edge is too thin for an IGES file, near ({}, {}, {})", .0.x, .0.y, .0.z)]
+    TooThin(V3),
     /// A placed copy exceeded the kernel coordinate range
     #[error(transparent)]
     Placement(#[from] ShapeError),
@@ -34,9 +42,21 @@ pub enum IgesWriteError {
     /// An unsupported trim or degenerate geometric element
     #[error("the boundary cannot be represented as a closed IGES shell")]
     Boundary,
-    /// A directory or parameter record number would overflow its field
-    #[error("the file exceeds the IGES record limit")]
+    /// A section or the whole output would exceed the file limit
+    #[error("the file exceeds the IGES record or byte limit")]
     TooLarge,
+}
+
+impl From<StepWriteError> for IgesWriteError {
+    fn from(error: StepWriteError) -> Self {
+        match error {
+            StepWriteError::TooThin(at) => Self::TooThin(at),
+            StepWriteError::Empty => Self::Empty,
+            StepWriteError::TooLarge { .. } => Self::TooLarge,
+            StepWriteError::Faces(e) => Self::Recovery(e),
+            StepWriteError::OverBudget(limit) => Self::OverBudget(limit),
+        }
+    }
 }
 
 /// A part name that needed printable ASCII
@@ -103,6 +123,30 @@ enum Part<'a> {
     Colored(&'a Painted),
 }
 
+// key by the borrowed definition, including its paint. Equal names need not
+// refer to the same part and the same solid can have two different finishes
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Definition {
+    Plain(*const Solid),
+    Colored(*const Painted),
+}
+
+impl Part<'_> {
+    fn key(&self) -> Definition {
+        match *self {
+            Self::Plain(s) => Definition::Plain(s),
+            Self::Colored(p) => Definition::Colored(p),
+        }
+    }
+
+    fn recover(&self) -> Result<Vec<Body>, IgesWriteError> {
+        match self {
+            Self::Plain(s) => recover::bodies(&s.painted()),
+            Self::Colored(p) => recover::bodies(p),
+        }
+    }
+}
+
 impl<'a> IgesAssembly<'a> {
     /// Starts with no occurrences
     pub fn new() -> Self {
@@ -131,6 +175,7 @@ pub(crate) struct Frame {
     pub(crate) z: V3,
 }
 
+#[derive(Clone)]
 pub(crate) struct Body {
     pub(crate) shape: TrimmedBody,
     pub(crate) colors: Table<FaceNumber, Option<Color>>,
@@ -141,24 +186,33 @@ pub(crate) struct Body {
 
 /// Writes the entire assembly or returns an error without a partial file
 pub fn write_iges(assembly: &IgesAssembly<'_>) -> Result<IgesFile, IgesWriteError> {
-    let mut file = File::default();
-    let mut report = IgesReport::default();
-    for (name, part, place) in &assembly.parts {
-        let plain;
-        let paint = match part {
-            Part::Plain(solid) => {
-                plain = solid.painted();
-                &plain
-            }
-            Part::Colored(paint) => *paint,
+    let mut last = HashMap::new();
+    let mut extent = 0.0_f64;
+    for (i, (_, part, place)) in assembly.parts.iter().enumerate() {
+        last.insert(part.key(), i);
+        let bounds = match part {
+            Part::Plain(s) => s.bounds(),
+            Part::Colored(p) => p.solid().bounds(),
         };
-        let moved;
-        let paint = if *place == Placement::STILL {
-            paint
+        extent = extent.max(bounds.low.len() + bounds.high.len() + place.map().origin.len());
+    }
+    let mut file = File::new(extent);
+    let mut report = IgesReport::default();
+    let mut shared = HashMap::<Definition, Vec<Body>>::new();
+    for (i, (name, part, place)) in assembly.parts.iter().enumerate() {
+        let key = part.key();
+        // release the original on its last use. A single copy needs no clone
+        let bodies = if last[&key] == i {
+            match shared.remove(&key) {
+                Some(bodies) => bodies,
+                None => part.recover()?,
+            }
+        } else if let Some(bodies) = shared.get(&key) {
+            bodies.clone()
         } else {
-            // some readers ignore the transformation field on a manifold solid
-            moved = paint.moved(place.map())?;
-            &moved
+            let bodies = part.recover()?;
+            shared.insert(key, bodies.clone());
+            bodies
         };
         let original = name.to_string();
         let label: String = original
@@ -171,9 +225,8 @@ pub fn write_iges(assembly: &IgesAssembly<'_>) -> Result<IgesFile, IgesWriteErro
                 written: label.clone(),
             });
         }
-        let bounds = paint.solid().bounds();
-        file.extent = file.extent.max(bounds.low.len() + bounds.high.len());
-        for mut body in recover::bodies(paint)? {
+        for mut body in bodies {
+            body.place(*place)?;
             file.body(&mut body, &label, &mut report)?;
         }
     }

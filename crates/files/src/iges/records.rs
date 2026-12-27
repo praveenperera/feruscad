@@ -6,6 +6,13 @@ use std::fmt::{Display, Write};
 use feruscad_kernel::{Color, V3};
 
 use super::IgesWriteError;
+use crate::MOST_BYTES;
+
+const ROW_BYTES: usize = 81;
+const MAX_RECORDS: usize = 9_999_999;
+// one start record, three global records and one terminate record
+const GLOBAL_ROWS: usize = 3;
+const DATA_ROWS: usize = MOST_BYTES / ROW_BYTES - GLOBAL_ROWS - 2;
 
 #[derive(Clone, Copy)]
 pub(super) struct De(usize);
@@ -25,6 +32,7 @@ pub(super) struct Entity {
     label: String,
     data: String,
     column: usize,
+    rows: usize,
 }
 
 impl Entity {
@@ -46,7 +54,15 @@ impl Entity {
             color: None,
             label: String::new(),
             column: data.len(),
+            rows: 1,
             data,
+        }
+    }
+
+    pub fn parameter_line() -> Self {
+        Self {
+            status: "00010500",
+            ..Self::new(110, 0)
         }
     }
 
@@ -57,12 +73,16 @@ impl Entity {
     }
 
     pub fn add(&mut self, value: impl Display) {
+        if self.rows > DATA_ROWS {
+            return;
+        }
         // reserve the delimiter with the value, even when it is the final semicolon
         let start = self.data.len();
         write!(self.data, "{value},").unwrap();
         let width = self.data.len() - start;
         if self.column + width > 64 {
             self.data.insert(start, '\n');
+            self.rows += 1;
             self.column = 0;
         }
         self.column += width;
@@ -89,18 +109,49 @@ impl Entity {
     }
 }
 
-#[derive(Default)]
 pub(super) struct File {
     directory: String,
     parameters: String,
     colors: HashMap<Color, De>,
     d: usize,
     p: usize,
-    pub extent: f64,
 }
 
 impl File {
-    pub fn put(&mut self, mut entity: Entity) -> De {
+    pub fn new(extent: f64) -> Self {
+        let mut file = Self {
+            directory: String::new(),
+            parameters: String::new(),
+            colors: HashMap::new(),
+            d: 0,
+            p: 0,
+        };
+        let text = &mut file.directory;
+        writeln!(text, "{:<72}S0000001", "FerusCAD IGES 5.3 manifold solids").unwrap();
+        let last = format!("{:.16E},,,11,0,15H19700101.000000,;", extent.max(1.0));
+        let global: [&str; GLOBAL_ROWS] = [
+            ",,8HFerusCAD,9Hmodel.igs,8HFerusCAD,8HFerusCAD,32,38,6,308,15,",
+            "8HFerusCAD,1.0,2,2HMM,1,0.01,15H19700101.000000,1.0D-7,",
+            &last,
+        ];
+        for (i, row) in global.iter().enumerate() {
+            writeln!(text, "{row:<72}G{:07}", i + 1).unwrap();
+        }
+        file
+    }
+
+    pub fn put(&mut self, mut entity: Entity) -> Result<De, IgesWriteError> {
+        let d = self.d + 2;
+        let p = self.p + entity.rows;
+        if d > MAX_RECORDS || p > MAX_RECORDS || d + p > DATA_ROWS {
+            return Err(IgesWriteError::TooLarge);
+        }
+        self.parameters
+            .try_reserve(entity.rows * ROW_BYTES)
+            .map_err(|_| IgesWriteError::TooLarge)?;
+        self.directory
+            .try_reserve(2 * ROW_BYTES)
+            .map_err(|_| IgesWriteError::TooLarge)?;
         let id = De(self.d + 1);
         let start = self.p + 1;
         entity.data.pop();
@@ -121,7 +172,7 @@ impl File {
         self.d += 2;
         writeln!(
             self.directory,
-            "{kind:8}{:8}{color:8}{:8}{:8}                {:<8}        D{:07}",
+            "{kind:8}{:8}{color:8}{:8}{:8}                {:>8}        D{:07}",
             0,
             self.p + 1 - start,
             entity.form,
@@ -129,10 +180,10 @@ impl File {
             self.d
         )
         .unwrap();
-        id
+        Ok(id)
     }
 
-    pub fn name(&mut self, name: &str) -> De {
+    pub fn name(&mut self, name: &str) -> Result<De, IgesWriteError> {
         let mut property = Entity::new(406, 15);
         property.add(1);
         // PartName is at most 60 bytes, so even 60H...; fits in one record
@@ -140,44 +191,46 @@ impl File {
         self.put(property)
     }
 
-    pub fn color(&mut self, rgb: Color) -> De {
+    pub fn color(&mut self, rgb: Color) -> Result<De, IgesWriteError> {
         if let Some(&id) = self.colors.get(&rgb) {
-            return id;
+            return Ok(id);
         }
         let mut e = Entity::new(314, 0);
         e.reals([rgb.red, rgb.green, rgb.blue].map(|c| 100.0 * f64::from(c) / 255.0));
         e.add("");
-        let id = self.put(e);
+        let id = self.put(e)?;
         self.colors.insert(rgb, id);
-        id
+        Ok(id)
     }
 
     pub fn finish(self) -> Result<String, IgesWriteError> {
-        if self.d > 9_999_999 || self.p > 9_999_999 {
-            return Err(IgesWriteError::TooLarge);
-        }
-        let mut text = String::with_capacity(self.directory.len() + self.parameters.len() + 6 * 81);
-        writeln!(text, "{:<72}S0000001", "FerusCAD IGES 5.3 manifold solids").unwrap();
-        let global = [
-            ",,8HFerusCAD,9Hmodel.igs,8HFerusCAD,8HFerusCAD,32,38,6,308,15,".to_owned(),
-            "8HFerusCAD,1.0,2,2HMM,1,0.01,15H19700101.000000,1.0D-7,".to_owned(),
-            format!("{:.16E},,,11,0,15H19700101.000000,;", self.extent.max(1.0)),
-        ];
-        for (i, row) in global.iter().enumerate() {
-            writeln!(text, "{row:<72}G{:07}", i + 1).unwrap();
-        }
-        text.push_str(&self.directory);
+        let mut text = self.directory;
+        text.try_reserve_exact(self.parameters.len() + ROW_BYTES)
+            .map_err(|_| IgesWriteError::TooLarge)?;
         text.push_str(&self.parameters);
         writeln!(
             text,
             "S{:7}G{:7}D{:7}P{:7}{:40}T0000001",
-            1,
-            global.len(),
-            self.d,
-            self.p,
-            ""
+            1, GLOBAL_ROWS, self.d, self.p, ""
         )
         .unwrap();
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DATA_ROWS, Entity, File, IgesWriteError};
+
+    #[test]
+    fn a_record_over_the_byte_limit_never_reaches_either_section() {
+        let mut file = File::new(10.);
+        file.p = DATA_ROWS - 3;
+        let mut e = Entity::new(110, 0);
+        e.ints([0, 0, 0, 1, 0, 0]);
+        file.put(e).unwrap();
+        let lengths = (file.directory.len(), file.parameters.len());
+        assert!(matches!(file.name("plate"), Err(IgesWriteError::TooLarge)));
+        assert_eq!((file.directory.len(), file.parameters.len()), lengths);
     }
 }

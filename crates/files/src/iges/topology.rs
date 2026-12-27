@@ -1,5 +1,7 @@
 //! Shared edge and vertex lists and oriented uses of them
 
+mod cone;
+use cone::cone_tip;
 use feruscad_kernel::{
     Axis, CornerNumber, Direction, EdgeCurve, EdgeNumber, EdgeUse, FaceNumber, Id, Surface, Table,
     TrimmedBody, TrimmedEdge, TrimmedSurface, V3, v3,
@@ -16,6 +18,15 @@ use crate::step::flat::axes;
 enum Member {
     Edge(EdgeUse),
     Pole(CornerNumber),
+}
+
+impl Member {
+    fn turned(self) -> Self {
+        match self {
+            Self::Edge(u) => Self::Edge(u.turned()),
+            pole => pole,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -50,10 +61,7 @@ fn rectangle(
         .into_iter()
         .enumerate()
         .map(|(i, member)| {
-            let member = match member {
-                Member::Edge(u) if i >= 2 => Member::Edge(u.turned()),
-                m => m,
-            };
+            let member = if i >= 2 { member.turned() } else { member };
             Side {
                 member,
                 uv: corners.map(|c| (c[i], c[(i + 1) % 4])),
@@ -67,6 +75,11 @@ fn rectangle(
 enum Boundary {
     Outlines,
     Seam(Vec<Side>),
+    Tip {
+        rim: usize,
+        pole: CornerNumber,
+        seam: Member,
+    },
 }
 
 struct Rim {
@@ -161,6 +174,12 @@ fn band(
 impl Body {
     fn boundary(&mut self, face: FaceNumber) -> Result<Boundary, IgesWriteError> {
         let b = &mut self.shape;
+        if let TrimmedSurface::Plain(Surface::Cone { axis, hollow, .. }) = b.faces[face].surface
+            && let Some((frame, boundary)) = cone_tip(b, face, axis, hollow)?
+        {
+            self.frames.insert(face, frame);
+            return Ok(boundary);
+        }
         let f = &b.faces[face];
         let seam = match f.surface {
             TrimmedSurface::Plain(
@@ -234,28 +253,6 @@ impl Body {
                 );
                 rectangle(ring, tube, ring, tube, None)
             }
-            TrimmedSurface::Plain(Surface::Cone { axis, .. })
-                if let [rim] = f.outlines.as_slice()
-                    && let [u] = rim.as_slice()
-                    && b.edges[u.edge].from == b.edges[u.edge].to =>
-            {
-                let tip = axis.through;
-                let z = axis.direction.vector();
-                let a = b.edges[u.edge].from;
-                let radial = b.corners[a] - tip;
-                let x = z.cross(radial).cross(z).unit();
-                let EdgeCurve::Ellipse { x: ex, y: ey, .. } = b.edges[u.edge].curve else {
-                    return Err(IgesWriteError::Boundary);
-                };
-                self.frames.insert(face, Frame { x, z });
-                let rim = Member::Edge(EdgeUse {
-                    edge: u.edge,
-                    forward: ex.cross(ey).dot(z) > 0.0,
-                });
-                let pole = b.corners.push(tip);
-                let up = edge(b, pole, a, EdgeCurve::Line);
-                rectangle(Member::Pole(pole), up, rim, up, None)
-            }
             _ if f.outlines.is_empty() => return Err(IgesWriteError::Boundary),
             _ => return Ok(Boundary::Outlines),
         };
@@ -269,22 +266,32 @@ struct Lists {
     second: Table<EdgeNumber, Option<EdgeNumber>>,
 }
 
-// IGES 104 requires distinct endpoints. Split after choosing seam corners so
-// the two faces share both half-arcs and the same antipodal vertex
-fn split_ellipses(b: &mut TrimmedBody) -> Table<EdgeNumber, Option<EdgeNumber>> {
+// split after choosing seam corners so both faces share the new vertex
+fn split_conics(b: &mut TrimmedBody) -> Table<EdgeNumber, Option<EdgeNumber>> {
     let mut second = Table::filled(b.edges.len(), None);
     for id in b.edges.ids() {
         let e = &mut b.edges[id];
-        if e.from == e.to
-            && let EdgeCurve::Ellipse { center, x, y } = e.curve
-            && !is_circle(x, y)
-        {
-            let opposite = b.corners.push(center + (center - b.corners[e.from]));
-            let mut other = e.clone();
-            e.to = opposite;
-            other.from = opposite;
-            second[id] = Some(b.edges.push(other));
-        }
+        let point = match e.curve {
+            // IGES 104 requires distinct endpoints
+            EdgeCurve::Ellipse { center, x, y } if e.from == e.to && !is_circle(x, y) => {
+                center + (center - b.corners[e.from])
+            }
+            // readers project a wide rational arc more accurately in two
+            // pieces, each on one side of the hyperbola's vertex
+            EdgeCurve::Hyperbola { center, x, y } => {
+                let [a, b] = [e.from, e.to].map(|p| (b.corners[p] - center).dot(y.unit()));
+                if a.min(b) >= -1e-6 || a.max(b) <= 1e-6 {
+                    continue;
+                }
+                center + x
+            }
+            _ => continue,
+        };
+        let corner = b.corners.push(point);
+        let mut other = e.clone();
+        e.to = corner;
+        other.from = corner;
+        second[id] = Some(b.edges.push(other));
     }
     second
 }
@@ -309,13 +316,13 @@ impl Lists {
 
 impl File {
     fn lists(&mut self, b: &mut TrimmedBody) -> Result<Lists, IgesWriteError> {
-        let second = split_ellipses(b);
+        let second = split_conics(b);
         let mut v = Entity::new(502, 1);
         v.add(b.corners.len());
         for &p in &b.corners {
             v.xyz(p);
         }
-        let vertices = self.put(v);
+        let vertices = self.put(v)?;
         let mut e = Entity::new(504, 1);
         e.add(b.edges.len());
         for edge in &b.edges {
@@ -328,12 +335,16 @@ impl File {
         }
         Ok(Lists {
             vertices,
-            edges: self.put(e),
+            edges: self.put(e)?,
             second,
         })
     }
 
-    fn wire(&mut self, lists: &Lists, sides: impl Iterator<Item = Side> + Clone) -> De {
+    fn wire(
+        &mut self,
+        lists: &Lists,
+        sides: impl Iterator<Item = Side> + Clone,
+    ) -> Result<De, IgesWriteError> {
         let mut e = Entity::new(508, 1);
         let sides = sides.flat_map(|s| lists.expand(s));
         e.add(sides.clone().count());
@@ -352,7 +363,10 @@ impl File {
             }
             if let Some(([x, y], [u, v])) = side.uv {
                 e.ints([1, 0]);
-                e.add(self.line(v3(x, y, 0.0), v3(u, v, 0.0)));
+                let mut line = Entity::parameter_line();
+                line.xyz(v3(x, y, 0.));
+                line.xyz(v3(u, v, 0.));
+                e.add(self.put(line)?);
             } else {
                 e.add(0);
             }
@@ -386,28 +400,41 @@ impl File {
                 match &boundaries[f] {
                     Boundary::Seam(wire) => {
                         e.ints([1, 1]);
-                        e.add(self.wire(&lists, wire.iter().copied()));
+                        e.add(self.wire(&lists, wire.iter().copied())?);
                     }
-                    Boundary::Outlines => {
+                    boundary => {
                         let outer = face.outlines.len() == 1
-                            || matches!(face.surface, TrimmedSurface::Plain(Surface::Flat { .. }));
+                            || matches!(face.surface, TrimmedSurface::Plain(Surface::Flat { .. }))
+                            || matches!(boundary, Boundary::Tip { .. });
                         e.ints([face.outlines.len(), usize::from(outer)]);
-                        for wire in &face.outlines {
+                        if let Boundary::Tip { rim, pole, seam } = *boundary {
+                            let members = [Member::Pole(pole), seam]
+                                .into_iter()
+                                .chain(face.outlines[rim].iter().copied().map(Member::Edge))
+                                .chain([seam.turned()]);
+                            e.add(
+                                self.wire(&lists, members.map(|member| Side { member, uv: None }))?,
+                            );
+                        }
+                        for (i, wire) in face.outlines.iter().enumerate() {
+                            if matches!(boundary,Boundary::Tip{rim,..} if *rim==i) {
+                                continue;
+                            }
                             let side = |u| Side {
                                 member: Member::Edge(u),
                                 uv: None,
                             };
                             let edges = wire.iter().copied();
                             e.add(if outward {
-                                self.wire(&lists, edges.map(side))
+                                self.wire(&lists, edges.map(side))?
                             } else {
-                                self.wire(&lists, edges.rev().map(EdgeUse::turned).map(side))
+                                self.wire(&lists, edges.rev().map(EdgeUse::turned).map(side))?
                             });
                         }
                     }
                 }
-                e.color = body.colors[f].map(|rgb| self.color(rgb));
-                shell.add(self.put(e));
+                e.color = body.colors[f].map(|rgb| self.color(rgb)).transpose()?;
+                shell.add(self.put(e)?);
                 shell.add(usize::from(outward));
                 report.faces += 1;
                 match face.surface {
@@ -415,7 +442,7 @@ impl File {
                     _ => report.analytic += 1,
                 }
             }
-            msbo.add(self.put(shell));
+            msbo.add(self.put(shell)?);
             // the faces of a void already point into the cavity
             msbo.add(1);
             if index == 0 {
@@ -425,10 +452,10 @@ impl File {
         if let Some(Some(rgb)) = body.colors.iter().next()
             && body.colors.iter().all(|c| *c == Some(*rgb))
         {
-            msbo.color = Some(self.color(*rgb));
+            msbo.color = Some(self.color(*rgb)?);
         }
-        msbo.named(name, self.name(name));
-        self.put(msbo);
+        msbo.named(name, self.name(name)?);
+        self.put(msbo)?;
         report.solids += 1;
         report.max_fit_error = report.max_fit_error.max(body.fit);
         Ok(())

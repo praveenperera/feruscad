@@ -25,7 +25,10 @@ The writer supports planes (190), cylinders (192), cones (194), spheres
 (196), ring tori (198) and B-spline surfaces (128). It writes lines (110),
 circular arcs (100), conics (104) and B-spline curves (126). A matrix (124)
 places an arc in its plane. Splines retain their degrees, knots, control
-points and weights. A fitted spline can differ from the design surface.
+points and weights. Each spline edge uses the parameter interval between
+its two vertices. This matters on a thread, where several edges can use
+different parts of the same spline. A fitted spline can differ from the
+design surface.
 Read `file.report.max_fit_error` for the largest reported fit error in mm.
 
 The report counts solids, analytic faces and spline faces, including copies.
@@ -42,6 +45,8 @@ changed name. Two names can become identical after this change.
 Faces refer to RGB color definitions (314) in percent. A solid with
 one color also carries that color on the solid itself.
 
+The writer recovers the surfaces of a shared part once. It applies each
+rigid placement to the recovered geometry before writing the copy.
 Each copy has its own name and coordinates. The file has no shared
 definitions or assembly tree. A reader cannot recover feature history,
 equations, mates or verification status from this file.
@@ -64,11 +69,19 @@ both arcs and both vertices. This keeps the ends of each arc distinct,
 including where a slanted plane cuts a cone or cylinder. A full circle
 can use one circular arc (100).
 
-The two sides of a seam share an edge in space. A cone tip or sphere
-pole uses a vertex in the loop. For cones and tori the writer omits the
+The two sides of a seam share an edge in space. When the rim goes around
+a cone tip, the outer loop includes the tip vertex and both uses of the
+seam. Side holes keep their own loops. The writer can refuse a cone if
+it cannot find a seam clear of the other edges. A sphere pole also uses
+a vertex in the loop. For cones and tori the writer omits the
 optional 2D curves. The reader projects the edges onto the surface.
 This avoids differences in how readers measure distance along a cone
 and order the two angles on a torus.
 
+The writer refuses a spline edge if it cannot match both vertices within
+0.0000001 mm or if the edge must cross the start of a closed spline.
+This can affect imported curves and thread trims.
+
 The file uses printable ASCII, 80 columns per line, LF line endings and
-a fixed date. It supports up to 9,999,999 records in each section.
+a fixed date. Each section has a seven-digit record count. The whole file,
+including line endings, must fit in 512 MiB.
