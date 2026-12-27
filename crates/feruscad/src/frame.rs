@@ -8,6 +8,7 @@ use feruscad_kernel::{
 use feruscad_units::{Angle, Length};
 
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
+use crate::operation::{Source, Transform};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -44,15 +45,14 @@ impl Bar {
     /// The bar alone, with flat ends
     pub fn solid(&self) -> Result<Solid> {
         let radius = self.radius.in_mm();
-        Solid::made(
-            kernel::rod(
-                self.from.into(),
-                self.to.into(),
-                radius,
-                Tolerance::STANDARD,
-            ),
-            "bar",
+        kernel::rod(
+            self.from.into(),
+            self.to.into(),
+            radius,
+            Tolerance::STANDARD,
         )
+        .step("bar")
+        .map(|s| Source::Bar.make(s))
     }
 
     /// How far it leans from upright, from 0 to 90 degrees
@@ -94,7 +94,10 @@ impl Solid {
             tolerance: Tolerance::STANDARD,
         };
         kernel::frame(&points, &pairs, BarRadius::Each(&radii), &options)
-            .map(|s| Self::fixed(s, "wire frame"))
+            .map(|s| match &how.trim {
+                Some(trim) => Transform::TrimFrame.on(trim, []).named(s, "wire frame"),
+                None => Source::Frame.make(s),
+            })
             .map_err(|e| of_frame(e, how))
     }
 }

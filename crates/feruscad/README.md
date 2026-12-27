@@ -14,6 +14,13 @@ fn main() -> feruscad::Result<()> {
 }
 ```
 
+`Design::document()` and `Verified::document()` show the inputs, requirements,
+body construction and evaluated surfaces before print preparation.
+Use `Solid::construction().parents()` to inspect every input of a step.
+`Verified::identity()` identifies the definition, geometry and check assumptions.
+`Verified::bind_artifact(bytes)` adds the exact file identity. Only a new
+verification can approve an edited design.
+
 `slicer::OrcaSlicer` estimates print time and material for a verified design with
 three flattened presets. The machine's rectangular `printable_area` must start at
 (0, 0) and match the printer bed. Its four corners can be an array or a

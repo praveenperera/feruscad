@@ -5,6 +5,7 @@ use feruscad_units::{Angle, Length};
 
 use crate::drawing::Drawing;
 use crate::fault::{InStep, Result};
+use crate::operation::{Source, Transform};
 use crate::place::Plane;
 use crate::solid::{Solid, inner};
 
@@ -66,8 +67,8 @@ impl Solid {
     pub fn halved(&self, at: Plane) -> Result<Halves> {
         let kernel::Halves { front, back } = self.0.halved(at.0).step("halve")?;
         Ok(Halves {
-            front: front.map(|s| Self::fixed(s, "split")),
-            back: back.map(|s| Self::fixed(s, "split")),
+            front: front.map(|s| Transform::Split.on(self, []).with(&at).finish(s)),
+            back: back.map(|s| Transform::Split.on(self, []).with(&at).finish(s)),
         })
     }
 
@@ -79,7 +80,7 @@ impl Solid {
         let pieces = self.0.split_by(&inner(tools)).step("split")?;
         Ok(pieces
             .into_iter()
-            .map(|s| Self::fixed(s, "split"))
+            .map(|s| Transform::Split.on(self, tools).finish(s))
             .collect())
     }
 
@@ -90,7 +91,10 @@ impl Solid {
     /// [`stretched`](Self::stretched) makes a part longer and keeps its holes. The origin stays
     /// where it is
     pub fn resized(&self, to: Resize) -> Result<Self> {
-        Self::made(self.0.resized(to.0), "resize")
+        self.0
+            .resized(to.0)
+            .step("resize")
+            .map(|s| Transform::Resize.apply(self, s))
     }
 }
 
@@ -100,6 +104,9 @@ impl Drawing {
     /// Slopes over a hole rise away from it. The eaves lie on the ground, and the angle is from 1
     /// to 89 degrees
     pub fn roof(&self, slope: Angle) -> Result<Solid> {
-        Solid::made(self.0.roof(slope.in_degrees(), Tolerance::STANDARD), "roof")
+        self.0
+            .roof(slope.in_degrees(), Tolerance::STANDARD)
+            .step("roof")
+            .map(|s| Source::Roof.make(s))
     }
 }

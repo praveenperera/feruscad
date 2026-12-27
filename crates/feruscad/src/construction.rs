@@ -16,6 +16,7 @@ use crate::{
     Axis, Design, Direction, Drill, EdgeFinish, Faces, Fault, FaultCode, Feature, FeatureKind,
     Point3, Result, Solid, Verified, features,
 };
+use crate::{OpaqueOperation, OperationKind};
 
 // the kernel treats planes within this distance in mm as coincident
 const PLANE_GAP: f64 = 1e-6;
@@ -95,11 +96,15 @@ pub enum DirectEdit<F = Faces, T = Feature> {
 impl<F, T> DirectEdit<F, T> {
     /// The name used in diagnostics and fixed CAD steps
     pub fn operation(&self) -> &'static str {
+        self.kind().name()
+    }
+
+    pub(crate) fn kind(&self) -> OperationKind {
         match self {
-            Self::Push(..) => "push faces",
-            Self::Move(..) => "move feature",
-            Self::Resize(..) => "resize feature",
-            Self::ChangeEdge(..) => "change edge",
+            Self::Push(..) => OperationKind::PushFaces,
+            Self::Move(..) => OperationKind::MoveFeature,
+            Self::Resize(..) => OperationKind::ResizeFeature,
+            Self::ChangeEdge(..) => OperationKind::ChangeEdge,
         }
     }
 }
@@ -115,7 +120,7 @@ pub struct OpaqueEdit {
     pub edit: DirectEdit<Digest, Digest>,
     /// Why rebuilding through this step is unavailable
     pub reason: &'static str,
-    depth: usize,
+    pub(crate) depth: usize,
 }
 
 impl OpaqueEdit {
@@ -141,20 +146,8 @@ impl OpaqueEdit {
         };
         let mut geometry = Digester::default();
         before.digest_into(&mut geometry);
-        let parent = before.construction();
-        let depth = std::iter::successors(Some(parent), |step| step.parent())
-            .find_map(|step| match step {
-                ConstructionNode::Opaque(record) => Some(record.depth),
-                _ => None,
-            })
-            .unwrap_or(0);
-        // like the export history, keep at most 200 dependent edits. A checkpoint
-        // still distinguishes definitions whose older instructions differ
-        let (parent, depth) = if depth >= 200 {
-            (ConstructionNode::Checkpoint(before.definition_id()), 1)
-        } else {
-            (parent.clone(), depth + 1)
-        };
+        let parent = before.construction().bounded(|| before.definition_id());
+        let depth = parent.depth() + 1;
         Self {
             parent,
             parent_geometry: geometry.end(),
@@ -189,6 +182,12 @@ impl BlockRecord {
 pub enum ConstructionNode {
     /// Starting geometry with its existing CAD history
     Base,
+    /// Stock read from a CAD or mesh file
+    Imported,
+    /// Stock evaluated from source parameters
+    SourceRequired(OperationKind),
+    /// One or more evaluated inputs, without their meshes
+    Operation(Arc<OpaqueOperation>),
     /// Earlier steps compacted at the opaque edit limit, identified by their definition
     Checkpoint(DefinitionId),
     /// A block that can be rebuilt from its sizes
@@ -203,17 +202,29 @@ impl ConstructionNode {
     /// The preceding step, including across an opaque edit
     pub fn parent(&self) -> Option<&Self> {
         match self {
-            Self::Base | Self::Block(_) | Self::Checkpoint(_) => None,
+            Self::Base
+            | Self::Imported
+            | Self::SourceRequired(_)
+            | Self::Block(_)
+            | Self::Checkpoint(_) => None,
             Self::Replayable(record) => Some(&record.parent),
             Self::Opaque(record) => Some(&record.parent),
+            Self::Operation(op) => Some(&op.parents[0].construction),
         }
     }
 
     /// How this step carries its drill reference forward
     pub fn reference(&self) -> Option<ReferenceChange> {
         match self {
-            Self::Base | Self::Block(_) => None,
+            Self::Base | Self::Imported | Self::SourceRequired(_) | Self::Block(_) => None,
             Self::Replayable(record) => Some(ReferenceChange::Preserved(record.id)),
+            Self::Operation(op) => Some(match op.operation {
+                OperationKind::Split | OperationKind::Lap | OperationKind::Inlay => {
+                    ReferenceChange::Split
+                }
+                OperationKind::Join | OperationKind::VoxelJoin => ReferenceChange::Merged,
+                _ => ReferenceChange::Unresolved,
+            }),
             Self::Opaque(_) | Self::Checkpoint(_) => Some(ReferenceChange::Unresolved),
         }
     }
@@ -229,10 +240,18 @@ impl ConstructionNode {
         std::iter::successors(self.drill(), |record| record.parent.drill())
     }
 
-    fn detach_parent(&mut self) -> Option<Self> {
+    fn detach_parent(&mut self, pending: &mut Vec<Self>) -> Option<Self> {
         let parent = match self {
             Self::Replayable(record) => &mut Arc::get_mut(record)?.parent,
             Self::Opaque(record) => &mut Arc::get_mut(record)?.parent,
+            Self::Operation(op) => {
+                let parents = &mut Arc::get_mut(op)?.parents;
+                if parents.is_empty() {
+                    return None;
+                }
+                pending.extend(parents.drain(1..).map(|p| p.construction));
+                &mut parents[0].construction
+            }
             _ => return None,
         };
         if matches!(parent, Self::Base) {
@@ -245,9 +264,10 @@ impl ConstructionNode {
 impl Drop for ConstructionNode {
     fn drop(&mut self) {
         // detach one uniquely owned link at a time and leave shared prefixes intact
-        let mut next = self.detach_parent();
+        let mut pending = Vec::new();
+        let mut next = self.detach_parent(&mut pending);
         while let Some(mut step) = next {
-            next = step.detach_parent();
+            next = step.detach_parent(&mut pending).or_else(|| pending.pop());
         }
     }
 }
@@ -268,8 +288,7 @@ pub struct DrillRecord {
     /// The requested seat
     pub head: DrillHead,
     parent: ConstructionNode,
-    // all drills in a run share the starting solid, without retaining each intermediate mesh
-    stock: Arc<Solid>,
+    stock_geometry: Digest,
     // exact shaft numbers in this evaluation, independent of the construction ID
     shaft_faces: Vec<FaceNumber>,
 }
@@ -285,9 +304,21 @@ impl Drill {
 }
 
 impl DrillRecord {
-    pub(crate) fn new(parent: &Solid, drill: Drill, made: &Solid, id: Option<FeatureId>) -> Self {
+    pub(crate) fn new(
+        parent: &Solid,
+        drill: Drill,
+        made: &feruscad_kernel::Solid,
+        id: Option<FeatureId>,
+    ) -> Self {
         let previous = parent.construction().drill();
-        let stock = previous.map_or_else(|| Arc::new(parent.clone()), |p| Arc::clone(&p.stock));
+        let stock_geometry = previous.map_or_else(
+            || {
+                let mut d = Digester::default();
+                parent.digest_into(&mut d);
+                d.end()
+            },
+            |p| p.stock_geometry,
+        );
         let id = id.unwrap_or_else(|| {
             let mut key = Digester::default();
             key.text("feruscad drill 1");
@@ -312,13 +343,12 @@ impl DrillRecord {
             depth: drill.depth,
             head: drill.head,
             parent: parent.construction().clone(),
-            stock,
+            stock_geometry,
             // the initial Boolean appends the cutter's faces after the stock
-            shaft_faces: (parent.kernel().face_count()..made.kernel().face_count())
+            shaft_faces: (parent.kernel().face_count()..made.face_count())
                 .map(FaceNumber::new)
                 .filter(|&face| {
-                    made.kernel()
-                        .surface(face)
+                    made.surface(face)
                         .is_some_and(|s| drill.shaft().is_flush_with(s))
                 })
                 .collect(),
@@ -357,9 +387,11 @@ impl DrillRecord {
         };
         distance > self.outer_radius().max(radius.in_mm()) + other.outer_radius() + FACET_GAP
     }
+}
 
-    fn plate(&self) -> Result<BlockRecord> {
-        let ConstructionNode::Block(block) = self.stock.construction() else {
+impl Solid {
+    fn drilled_plate(&self) -> Result<BlockRecord> {
+        let ConstructionNode::Block(block) = self.stock().construction() else {
             return Err(Fault::new(
                 FaultCode::BadOptions,
                 "rebuild",
@@ -368,9 +400,7 @@ impl DrillRecord {
         };
         Ok(**block)
     }
-}
 
-impl Solid {
     /// Rebuilds a block about its center and repeats its vertical drills from the new faces
     ///
     /// Refuses named faces, a different base, an intervening direct edit or a drill without a
@@ -384,14 +414,14 @@ impl Solid {
             ));
         }
         let drills: Vec<_> = self.construction().drills().collect();
-        let Some(last) = drills.first() else {
+        if drills.is_empty() {
             return Err(Fault::new(
                 FaultCode::BadOptions,
                 "rebuild",
                 "no replayable drill on this stock",
             ));
-        };
-        let block = last.plate()?;
+        }
+        let block = self.drilled_plate()?;
         let BlockRecord { size, center } = block;
         let mut plate = Self::block(size.x, size.y, thickness, center)?;
         for record in drills.into_iter().rev() {
@@ -417,7 +447,7 @@ impl Solid {
     pub fn exact_drilled_volume(&self) -> Option<Volume> {
         let mut drills = self.construction().drills();
         let record = drills.next()?;
-        let block = record.plate().ok()?;
+        let block = self.drilled_plate().ok()?;
         let BlockRecord { size, center } = block;
         let offset = record.axis.through - center;
         let r = record.radius.in_mm();
@@ -634,18 +664,21 @@ impl<'s> LiveFaces<'s> {
         before: &Solid,
         source: &DrillRecord,
         radius: Length,
-    ) -> Result<Option<ConstructionNode>> {
+    ) -> Result<Option<Arc<DrillRecord>>> {
         let mut visible = vec![false; before.kernel().face_count()];
         for &face in before.kernel().face_numbers().iter() {
             visible[face.index()] = true;
         }
         let mut assigned = vec![false; self.faces.len()];
-        let mut parent = source.stock.construction().clone();
+        let mut previous = None;
         let drills: Vec<_> = before.construction().drills().collect();
         for record in drills.into_iter().rev() {
             check_budget().step("resize")?;
             let mut next = record.clone();
-            next.parent = parent;
+            next.parent = previous.map_or_else(
+                || before.stock().construction().clone(),
+                ConstructionNode::Replayable,
+            );
             if record.id == source.id {
                 next.radius = radius;
             }
@@ -666,9 +699,9 @@ impl<'s> LiveFaces<'s> {
                     return Ok(None);
                 }
             }
-            parent = ConstructionNode::Replayable(Arc::new(next));
+            previous = Some(Arc::new(next));
         }
-        Ok(Some(parent))
+        Ok(previous)
     }
 }
 
@@ -727,7 +760,7 @@ impl Solid {
         {
             let mut drill = source.drill();
             drill.radius = radius;
-            let traced = source.stock.drill_with_id(drill, Some(source.id))?;
+            let traced = self.stock().drill_with_id(drill, Some(source.id))?;
             let region = Region::Drill {
                 origin: source.axis.through.into(),
                 direction: source.axis.direction.0.vector(),
@@ -742,7 +775,7 @@ impl Solid {
             self.isolated_history(source, &traced, made)
         } else {
             let drills: Vec<_> = self.construction().drills().collect();
-            let mut rebuilt = source.stock.as_ref().clone();
+            let mut rebuilt = self.stock().clone();
             for record in drills.into_iter().rev() {
                 let mut drill = record.drill();
                 if record.id == source.id {
@@ -757,15 +790,31 @@ impl Solid {
         };
         Ok(live
             .rebind(self, source, radius)?
-            .map(|node| made.clone().known_as(history).constructed(node)))
+            .map(|node| self.drilled(made.0.clone(), history, node)))
     }
 
     /// The definition of this stock and its recorded construction
     pub fn definition_id(&self) -> DefinitionId {
         let mut d = Digester::default();
-        d.text("feruscad solid definition 1");
+        d.text("feruscad solid definition 2");
         self.digest_into(&mut d);
         self.construction().digest_into(&mut d);
+        let mesh = self.kernel();
+        let names = mesh.face_names();
+        d.count(names.len());
+        for name in names {
+            d.text(&name);
+            let named = crate::FaceName::feature(&name);
+            if let Ok(selection) = mesh.choose_named(&named) {
+                let triangles = selection.triangles_on(mesh).expect("own selection");
+                d.count(triangles.len());
+                for t in triangles {
+                    d.count(t.row());
+                }
+            } else {
+                d.count(0);
+            }
+        }
         DefinitionId(d.end())
     }
 }
@@ -775,6 +824,26 @@ impl Digested for ConstructionNode {
         let mut step = self;
         loop {
             match step {
+                Self::Imported => {
+                    d.text("import");
+                    break;
+                }
+                Self::SourceRequired(kind) => {
+                    d.text("source");
+                    d.text(kind.name());
+                    break;
+                }
+                Self::Operation(op) => {
+                    d.text("operation");
+                    d.text(op.operation.name());
+                    d.text(&op.arguments.to_string());
+                    d.count(op.parents.len());
+                    for p in &op.parents {
+                        d.text(&p.geometry.to_string());
+                        d.text(&p.definition.0.to_string());
+                    }
+                    break;
+                }
                 Self::Base => {
                     d.text("base");
                     break;
@@ -808,7 +877,7 @@ impl Digested for ConstructionNode {
                         }
                     }
                     if !matches!(record.parent, Self::Replayable(_)) {
-                        record.stock.digest_into(d);
+                        d.text(&record.stock_geometry.to_string());
                     }
                     step = &record.parent;
                 }
@@ -857,13 +926,25 @@ impl Design {
     /// The legacy design inputs and each modeled body's recorded construction
     pub fn definition_id(&self) -> DefinitionId {
         let mut d = Digester::default();
-        d.text("feruscad design definition 1");
+        d.text("feruscad design definition 2");
         d.text(&self.digest().to_string());
+        for input in self.inputs() {
+            d.text(input.value().kind());
+            input.is_default().digest_into(&mut d);
+            match input.value() {
+                crate::InputValue::Quantity(q) => {
+                    d.number(q.value);
+                    d.text(&q.dimension.stored_unit());
+                }
+                crate::InputValue::File(file) => d.bytes(&file.bytes().to_le_bytes()),
+                _ => {}
+            }
+        }
         for part in self.parts() {
             let bodies = part.bodies();
             d.count(bodies.len());
             for body in bodies {
-                body.solid().construction().digest_into(&mut d);
+                d.text(&body.solid().definition_id().0.to_string());
             }
         }
         DefinitionId(d.end())
@@ -891,6 +972,24 @@ mod tests {
         drop(plate);
         assert!(mesh.upgrade().is_none());
         assert_eq!(edited.bounds().size().z, mm(11.));
+    }
+
+    #[test]
+    fn opaque_lineage_releases_both_drill_output_and_replay_stock() {
+        let stock = Solid::block(mm(60.), mm(40.), mm(10.), Point3::ORIGIN).unwrap();
+        let mesh = Arc::downgrade(&stock.0);
+        let cut = stock
+            .drill(crate::Drill::through(Point3::ORIGIN, Direction::Z, mm(2.)))
+            .unwrap();
+        let output = Arc::downgrade(&cut.0);
+        let rounded = cut.simplified().unwrap();
+        drop((stock, cut));
+        assert!(mesh.upgrade().is_none());
+        assert!(output.upgrade().is_none());
+        assert!(matches!(
+            rounded.construction().parent(),
+            Some(ConstructionNode::Replayable(_))
+        ));
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::assembly::Assembly;
 use crate::fault::{Fault, Result};
 use crate::gears::in_place;
 use crate::motion::{Drive, Motion};
+use crate::operation::{Source, Transform};
 use crate::place::{Direction, Move};
 use crate::solid::Solid;
 
@@ -44,6 +45,8 @@ pub struct JointPair {
     /// What the faults call it
     kind: &'static str,
     made: kernel::Joint,
+    first: Solid,
+    second: Solid,
 }
 
 /// One movement of the second half, by an [`Angle`] or a [`Length`]
@@ -205,20 +208,27 @@ impl JointPair {
         kind: &'static str,
         made: std::result::Result<kernel::Joint, kernel::JointError>,
     ) -> Result<Self> {
-        match made {
-            Ok(made) => Ok(Self { kind, made }),
-            Err(e) => Err(Fault::of_joint(kind, e)),
+        made.map(|made| Self::from_joint(kind, made))
+            .map_err(|e| Fault::of_joint(kind, e))
+    }
+
+    fn from_joint(kind: &'static str, made: kernel::Joint) -> Self {
+        Self {
+            kind,
+            first: Source::Joint.named(made.first().clone(), kind),
+            second: Source::Joint.named(made.second().clone(), kind),
+            made,
         }
     }
 
     /// The half that stays
     pub fn first(&self) -> Solid {
-        Solid::fixed(self.made.first().clone(), self.kind)
+        self.first.clone()
     }
 
     /// The half that moves
     pub fn second(&self) -> Solid {
-        Solid::fixed(self.made.second().clone(), self.kind)
+        self.second.clone()
     }
 
     /// Where the second half goes in the first when they are together
@@ -234,7 +244,7 @@ impl JointPair {
     /// The third part, such as the pin of a hinge
     pub fn extra(&self) -> Option<JointExtra> {
         self.made.extra().map(|e| JointExtra {
-            solid: Solid::fixed(e.solid.clone(), self.kind),
+            solid: Source::Joint.named(e.solid.clone(), self.kind),
             place: Move(e.place.map()),
             way_in: e.way_in.as_ref().map(JointTravel::of),
         })
@@ -283,35 +293,77 @@ impl JointPair {
     /// Both halves in their most bent state on the way in, if the joint has to be forced together
     pub fn forced(&self) -> Option<[Solid; 2]> {
         let forced = self.made.forced()?;
-        Some([&forced.first, &forced.second].map(|s| Solid::fixed(s.clone(), "bent joint")))
+        Some([
+            Transform::BentJoint.apply(&self.first, forced.first.clone()),
+            Transform::BentJoint.apply(&self.second, forced.second.clone()),
+        ])
     }
 
     /// Adds your own part to the half that stays. It has to overlap that half, the way it prints
     pub fn join_first(&self, part: &Solid) -> Result<Self> {
-        self.changed(|j| j.join(JointHalf::First, part.kernel()))
+        self.changed(
+            JointHalf::First,
+            part,
+            Transform::JointJoin,
+            kernel::Joint::join,
+        )
     }
 
     /// Adds your own part to the half that moves. It has to overlap that half, the way it prints
     pub fn join_second(&self, part: &Solid) -> Result<Self> {
-        self.changed(|j| j.join(JointHalf::Second, part.kernel()))
+        self.changed(
+            JointHalf::Second,
+            part,
+            Transform::JointJoin,
+            kernel::Joint::join,
+        )
     }
 
     /// Cuts a shape out of the half that stays, such as a hole for a screw
     pub fn cut_first(&self, shape: &Solid) -> Result<Self> {
-        self.changed(|j| j.cut(JointHalf::First, shape.kernel()))
+        self.changed(
+            JointHalf::First,
+            shape,
+            Transform::JointCut,
+            kernel::Joint::cut,
+        )
     }
 
     /// Cuts a shape out of the half that moves
     pub fn cut_second(&self, shape: &Solid) -> Result<Self> {
-        self.changed(|j| j.cut(JointHalf::Second, shape.kernel()))
+        self.changed(
+            JointHalf::Second,
+            shape,
+            Transform::JointCut,
+            kernel::Joint::cut,
+        )
     }
 
     fn changed(
         &self,
-        by: impl FnOnce(&kernel::Joint) -> std::result::Result<kernel::Joint, kernel::ShapeError>,
+        half: JointHalf,
+        part: &Solid,
+        operation: Transform,
+        by: impl FnOnce(
+            &kernel::Joint,
+            JointHalf,
+            &kernel::Solid,
+        ) -> std::result::Result<kernel::Joint, kernel::ShapeError>,
     ) -> Result<Self> {
-        let made = by(&self.made).map_err(|e| Fault::of_shape(self.kind, e))?;
-        Ok(Self { made, ..*self })
+        let made =
+            by(&self.made, half, part.kernel()).map_err(|e| Fault::of_shape(self.kind, e))?;
+        let mut pair = Self {
+            made,
+            ..self.clone()
+        };
+        let owner = match half {
+            JointHalf::First => &mut pair.first,
+            JointHalf::Second => &mut pair.second,
+        };
+        *owner = operation
+            .on(owner, [part])
+            .named(pair.made.half(half).clone(), self.kind);
+        Ok(pair)
     }
 
     /// Adds a latch to the half that stays, which keeps the other half at the end of its travel,
@@ -326,7 +378,16 @@ impl JointPair {
                 .hint("turn and shift the latch, without a stretch or a mirror")
         })?;
         let made = self.made.with_latch(&latch.made, place);
-        Self::of(self.kind, made)
+        let made = made.map_err(|e| Fault::of_joint(self.kind, e))?;
+        let first = Transform::WithLatch
+            .on(&self.first, [&latch.arm])
+            .with(&place.map())
+            .named(made.first().clone(), self.kind);
+        Ok(Self {
+            made,
+            first,
+            ..self.clone()
+        })
     }
 
     /// Proves that the halves go together, move through their range with their clearance, and hold

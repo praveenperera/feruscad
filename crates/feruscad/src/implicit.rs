@@ -5,6 +5,7 @@ use feruscad_units::Length;
 
 use crate::fault::{Fault, FaultCode, Result};
 use crate::field::{InGridStep, Sampling};
+use crate::operation::Source;
 use crate::place::{Axis, Move, Plane};
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -259,7 +260,7 @@ impl Implicit {
     pub fn to_solid(&self, sampling: Sampling) -> Result<Solid> {
         let made = self.0.to_solid(sampling.0);
         made.on_grid("implicit solid")
-            .map(|s| Solid::fixed(s, "implicit solid"))
+            .map(|s| Source::Implicit.make(s))
     }
 }
 

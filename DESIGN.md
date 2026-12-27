@@ -280,6 +280,45 @@ Inputs (declared sizes with ranges) + Printer
   that was put at a single place, and `with_other_copies` is the call that leaves such a place alone. A copy that differs is a definition of its own,
   `part@copy`, so two definitions never share an id
 
+## Design documents and identity
+
+`Design::document()` and `Verified::document()` give the same read-only SDK view of a design.
+A part name and body name link three layers in design order.
+
+- Intent holds inputs and defaults, fits, requirements, printer calibration, resolved filaments and rigid groups.
+- Construction holds each body definition, its latest instruction and its `History` for CAD writers.
+  Follow `ConstructionNode::parents()` to see all predecessors. Each instruction identifies its operation,
+  origin, replay class and any change to a feature reference.
+- Geometry gives nominal and assembly-placed surface identities, bounds, triangle counts and counts of faces
+  that still have triangles. A split part appears whole. Print orientation, compensation, pieces, pins and
+  packed plates belong to print preparation and `print::Project`.
+
+Each SDK geometry result passes through a private `OperationResult`. The `OperationKind` registry separates
+sources from transformations, which require at least one input. Blocks and drills have replayable instructions.
+Imported stock has `Origin::Imported`. Source-required stock needs another evaluation of its parameters.
+An opaque transformation retains its input constructions, exact mesh digests, operation and reason.
+Each input has its own depth limit. A checkpoint keeps the full definition identity beyond 200 opaque steps.
+Only a live drill run needs its starting stock for replay. The dependency records contain no intermediate meshes.
+CAD writers can still describe a step such as a Boolean even when the SDK cannot replay it.
+
+The SDK has four separately versioned identities.
+
+- `DefinitionId` covers the design, typed inputs, face names and the construction of every body.
+  A change from through to blind can change this ID even when the two cuts remove the same material.
+- `GeometryId` covers the evaluated faceted surface. It follows oriented outlines across flat triangles
+  and removes straight subdivisions. It uses the coordinates without a distance tolerance. The design ID
+  for geometry includes both placements of each body in part and body order.
+- `CheckInputsId` covers printer settings and their sources, filament assignments, part settings, fits,
+  requirements, rigid groups and requested exception IDs. The policy for unknown IDs affects admission.
+  A successful check with the same list of IDs has the same assumptions.
+- `ArtifactId` covers the exact bytes of one file. `Verified::bind_artifact` pairs it with the definition,
+  geometry and check inputs in `Verified::identity()`. A binding can compare a file with a verification.
+  It cannot grant permission to export.
+
+Only `Design::verify` creates a `Verified`. An edit leaves the original verification with its original design.
+A document, report or artifact cannot restore it. Existing reports and export folders use the unchanged
+legacy `digest()`.
+
 ## Drill construction and identity
 
 - `Solid::construction()` exposes the SDK steps behind a drilled solid. A drill records its parent, local `FeatureId`,
@@ -300,7 +339,7 @@ Inputs (declared sizes with ranges) + Printer
 
 - Each `Solid` of the SDK carries a `History` beside its mesh: ready-made shapes, extruded and turned drawings, Booleans, moves, rounds and
   chamfers. The language calls the SDK, so it has the same. A step without a description is `Step::Fixed` with its surface and its name.
-  `Solid::fixed` is the only way from a kernel solid to one of the SDK, so a new step cannot forget to say what it is
+  The SDK records this export history separately from the construction needed to edit a body
 - The history never decides about geometry. The mesh of the kernel is what gets checked, printed and measured.
   A drill translates to cylinder and cone cuts in the history that `write_fcstd` and `write_history` read. The tests compare what FreeCAD
   builds from it with that mesh and with exact volumes

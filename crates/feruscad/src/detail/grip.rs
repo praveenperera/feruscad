@@ -6,6 +6,7 @@ use feruscad_units::{Angle, Length};
 use super::Skin;
 use super::fault::Step;
 use crate::fault::{Fault, FaultCode, Result};
+use crate::operation::Transform;
 use crate::solid::Solid;
 
 /// How the grooves of a grip run, as seen from outside with the skin upright
@@ -143,7 +144,10 @@ impl Solid {
         })?;
         Ok(Gripped {
             groove: made.narrowest(),
-            solid: Self::fixed(made.solid, "grip"),
+            solid: Transform::Grip
+                .on(self, [])
+                .with(&[grip.depth, grip.length, grip.pitch])
+                .finish(made.solid),
             grooves: made.grooves,
             pitch: Length::mm(made.pitch),
             narrowest_pitch: Length::mm(made.narrowest_pitch),

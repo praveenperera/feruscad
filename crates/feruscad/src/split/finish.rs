@@ -7,6 +7,7 @@ use feruscad_units::{Area, Clearance, Length, Quantity, Volume};
 
 use crate::fault::{InStep, Result};
 use crate::item::{PartItem, Which};
+use crate::operation::Transform;
 use crate::part::{Body, Brim, PartOptions};
 use crate::piece::{Piece, PieceSet};
 use crate::place::Move;
@@ -14,7 +15,6 @@ use crate::point::Point3;
 use crate::printer::Printer;
 use crate::report::{Answer, Basis, Limits, Subject, Verdict};
 use crate::require::{FitRule, GAP_WITHIN, GapLimits, PartFit, Sides};
-use crate::solid::Solid;
 
 use super::pins::{Pin, PinTool};
 use super::tails::{Tail, TailTool};
@@ -78,7 +78,7 @@ impl Whole<'_> {
                 .map(|number| PartItem::numbered(self.name.clone(), Which::Piece(number)))
                 .collect::<Result<_>>()?,
             pins: 0,
-            left: self.solid.volume(),
+            left: self.solid.kernel().volume(),
             gaps: 0.0,
         };
         for id in pieces.ids() {
@@ -86,7 +86,7 @@ impl Whole<'_> {
             let name = item.name();
             let body = Body::plain(
                 name.clone(),
-                Solid::fixed(pieces[id].clone(), "split"),
+                Transform::Split.apply(self.solid, pieces[id].clone()),
                 self.filament.cloned(),
             );
             let options = self.options_of(id);
@@ -107,7 +107,7 @@ impl Whole<'_> {
             }
         }
         // Booleans that lose material, or joints that are not where they were planned, show here
-        let slack = 1e-6 * self.solid.volume() + 1e-3;
+        let slack = 1e-6 * self.solid.kernel().volume() + 1e-3;
         let text = format!(
             "of the whole part is in none of its pieces or pins, and the gaps of the joints \
              account for {}",
@@ -204,7 +204,11 @@ impl Finish<'_> {
             };
             let solid = shape.moved(cutter.frame).step(&step)?;
             let filament = self.whole.filament.cloned();
-            let body = Body::plain(item.name(), Solid::fixed(solid, "loose pin"), filament);
+            let body = Body::plain(
+                item.name(),
+                Transform::Pin.apply(self.whole.solid, solid),
+                filament,
+            );
             for piece in [back, front] {
                 let fit = Self::pin_fit(tool, piece, &item, Point3::ORIGIN)?;
                 set.fits.push(fit);

@@ -294,7 +294,14 @@ fn an_edge_gets_another_shape() {
         panic!("missing edge edit");
     };
     assert_eq!(edit.edit.operation(), "change edge");
-    assert!(matches!(edit.parent, ConstructionNode::Base));
+    assert_eq!(
+        edit.parent.operation(),
+        Some(feruscad::OperationKind::Fillet)
+    );
+    assert!(matches!(
+        edit.parent.parent(),
+        Some(ConstructionNode::Block(_))
+    ));
     assert_near(sharp.volume().in_mm3(), 24000.0);
     let cut = part
         .change_edge(&round, EdgeFinish::Chamfer(mm(2.0)))

@@ -10,6 +10,7 @@ use feruscad_units::{Angle, Area, Length, Typed};
 
 use crate::bounds::Bounds2;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
+use crate::operation::Source;
 use crate::place::{Axis, Plane};
 use crate::point::Point2;
 use crate::solid::Solid;
@@ -327,7 +328,9 @@ impl Drawing {
             plane: plane.0,
             height,
         };
-        Ok(Solid::made(made, "extrude")?.known_as(History::prism(prism)))
+        Ok(Source::Extrude
+            .make(made.step("extrude")?)
+            .known_as(History::prism(prism)))
     }
 
     /// The solid that the drawing passes over when it turns around an axis in the plane, where it
@@ -349,6 +352,8 @@ impl Drawing {
             axis,
             degrees,
         };
-        Ok(Solid::made(made, "revolve")?.known_as(History::turned(turned)))
+        Ok(Source::Revolve
+            .make(made.step("revolve")?)
+            .known_as(History::turned(turned)))
     }
 }

@@ -24,7 +24,7 @@
 //! Resizing a complete drill shaft keeps its [`FeatureId`]. [`Solid::with_plate_thickness`]
 //! moves vertical drill entrances with the plate faces and keeps fixed depths. An opaque edit
 //! retains the parent construction and the selection digest and explains why replay stops.
-//! A checkpoint identifies earlier work after 200 opaque edits. Other operations can start new stock
+//! A checkpoint identifies earlier work after 200 opaque edits. Transformers retain all input constructions
 //!
 //! [`Design::definition_id`] distinguishes recorded instructions even when the mesh is the
 //! same. Only [`Design::verify`] can issue a new [`Verified`]. Print reports note holes outside
@@ -44,6 +44,7 @@ mod detail;
 mod digest;
 mod directions;
 mod displacement;
+mod document;
 mod drawing;
 mod edge;
 mod estimate;
@@ -63,6 +64,7 @@ mod gears;
 mod group;
 mod hardware;
 mod hull;
+mod identity;
 mod implicit;
 mod import;
 mod inexact;
@@ -76,6 +78,8 @@ mod machining;
 mod measure;
 mod motion;
 mod name;
+mod operation;
+pub use operation::{ConstructionClass, OpaqueOperation, OperationKind, OperationParent};
 pub mod optimize;
 mod painted;
 mod part;
@@ -139,6 +143,7 @@ pub use displacement::{
     BearingPlay, LoadDisplacement, MotionWithPlay, OffCenterPose, PartOffset, PlayEnvelope,
     PlayEvidence, PlayFrame, PlayParts, PlaySource, PlaySources, ShaftClearance,
 };
+pub use document::{BodyConstruction, BodyGeometry, BodyIntent, BodyKey, Document, Intent};
 pub use drawing::{Drawing, Loop};
 pub use edge::{Across, RadiusAt, RoundRoom};
 pub use estimate::{Plastic, SolidEstimate};
@@ -184,6 +189,10 @@ pub use hardware::{
     BallBearing, DriveTool, Fastener, FastenerInstall, FastenerKind, FastenerRules, Head,
     HeatSetInsert, HexNut, HoleFit, HoleOptions, Medium, MetricSize, NemaFrame, NemaMotor,
     SpringInstall, StandardSpring, Washer,
+};
+pub use identity::{
+    ArtifactBinding, ArtifactId, CheckInputsId, GeometryDescriptor, GeometryId,
+    VerificationIdentity,
 };
 pub use implicit::{Graded, Implicit, Ramp};
 pub use import::{

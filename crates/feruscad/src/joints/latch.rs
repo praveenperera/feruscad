@@ -7,6 +7,7 @@ use super::JointPair;
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, Result};
 use crate::name::Name;
+use crate::operation::Source;
 use crate::part::Part;
 use crate::report::{Answer, AnswerKey, Basis, Limits, Subject, Verdict};
 use crate::require::Requirement;
@@ -210,12 +211,9 @@ impl SnapLatchOptions {
         });
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
         Ok(SnapLatch {
-            arm: Solid::fixed(made.arm.clone(), "latch"),
-            pulled: Solid::fixed(made.pulled.clone(), "latch"),
-            joint: JointPair {
-                kind,
-                made: made.joint.clone(),
-            },
+            arm: Source::Latch.make(made.arm.clone()),
+            pulled: Source::Latch.make(made.pulled.clone()),
+            joint: JointPair::from_joint(kind, made.joint.clone()),
             force: Force::newtons(made.force),
             tab_force: Force::newtons(made.tab_force),
             hold: Force::newtons(made.hold),

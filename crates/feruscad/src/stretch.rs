@@ -5,6 +5,7 @@ use feruscad_units::Length;
 
 use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
+use crate::operation::Transform;
 use crate::place::Plane;
 use crate::solid::Solid;
 
@@ -17,8 +18,14 @@ impl Solid {
     /// nothing would get longer or shorter. Faces keep their names
     pub fn stretched(&self, at: Plane, by: Length) -> Result<Self> {
         let made = self.0.stretched(at.0, by.in_mm());
-        made.map(|s| Self::fixed(s, "stretch"))
-            .map_err(|e| of_stretch(e, by))
+        made.map(|s| {
+            Transform::Stretch
+                .on(self, [])
+                .with(&at)
+                .with(&by)
+                .finish(s)
+        })
+        .map_err(|e| of_stretch(e, by))
     }
 
     /// Moves a flat face along the way it looks, together with the rounds and holes beside it, up
@@ -27,7 +34,7 @@ impl Solid {
     /// For a distance below zero, the fault says how much can go away at most
     pub fn stretched_at(&self, face: impl Into<Faces>, by: Length) -> Result<Self> {
         let made = self.0.stretched_at(&face.into().0, by.in_mm());
-        made.map(|s| Self::fixed(s, "stretch"))
+        made.map(|s| Transform::Stretch.on(self, []).with(&by).finish(s))
             .map_err(|e| of_stretch(e, by))
     }
 }

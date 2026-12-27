@@ -8,6 +8,7 @@ use feruscad_units::{Angle, Length, Quantity};
 
 use crate::face::{Edges, Faces};
 use crate::fault::{Fault, FaultCode, FaultPlace, Result};
+use crate::operation::Transform;
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -77,7 +78,7 @@ impl Solid {
             })
             .collect();
         let made = self.0.fillet_each(&rounds, Tolerance::STANDARD);
-        made.map(|s| Self::fixed(s, "fillets of several sizes"))
+        made.map(|s| Transform::FilletEach.apply(self, s))
             .map_err(|e| Fault::of_edge("fillet each", &e))
     }
 
@@ -94,14 +95,15 @@ impl Solid {
             })
             .collect();
         let made = self.0.fillet_varying(&edges.0, &stops, Tolerance::STANDARD);
-        made.map(|s| Self::fixed(s, step)).map_err(|e| match e {
-            EdgeError::Mismatch => Fault::new(
-                FaultCode::BadOptions,
-                step,
-                "the stops have to rise, and to start at 0 and end at 1",
-            ),
-            e => Fault::of_edge(step, &e),
-        })
+        made.map(|s| Transform::VaryingFillet.apply(self, s))
+            .map_err(|e| match e {
+                EdgeError::Mismatch => Fault::new(
+                    FaultCode::BadOptions,
+                    step,
+                    "the stops have to rise, and to start at 0 and end at 1",
+                ),
+                e => Fault::of_edge(step, &e),
+            })
     }
 
     /// The largest radius up to `most` that a round on these edges can have
@@ -166,7 +168,7 @@ impl Solid {
             kernel::ChamferSize::Even(size) => {
                 self.dressed(&edges.0, Finish::Chamfer(size), made, step)
             }
-            _ => Self::fixed(made, "uneven chamfer"),
+            _ => Transform::UnevenChamfer.apply(self, made),
         };
         made.map(known).map_err(|e| match e {
             EdgeError::Mismatch => Fault::new(
@@ -184,7 +186,7 @@ impl Solid {
     /// Choose all faces of what has to go. The faces around it grow until they meet
     pub fn without_faces(&self, faces: &Faces) -> Result<Self> {
         let made = self.0.without_faces(&faces.0);
-        made.map(|s| Self::fixed(s, "removal of faces"))
+        made.map(|s| Transform::RemoveFaces.apply(self, s))
             .map_err(|e| Fault::of_removal("remove faces", &e))
     }
 }

@@ -7,6 +7,7 @@ use super::in_place;
 use crate::assembly::Assembly;
 use crate::fault::{Fault, Result};
 use crate::motion::Motion;
+use crate::operation::Source;
 use crate::place::Move;
 use crate::solid::Solid;
 
@@ -87,8 +88,8 @@ impl StepDriveOptions {
         })
         .map_err(|e| Fault::of_joint("step drive", e))?;
         Ok(StepDrive {
-            crank: Solid::fixed(made.crank.clone(), "step drive"),
-            wheel: Solid::fixed(made.wheel.clone(), "step drive"),
+            crank: Source::StepDrive.make(made.crank.clone()),
+            wheel: Source::StepDrive.make(made.wheel.clone()),
             place: Move(made.place.map()),
             made,
         })

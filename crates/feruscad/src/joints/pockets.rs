@@ -5,6 +5,7 @@ use feruscad_units::Length;
 
 use super::JointPair;
 use crate::fault::{Fault, FaultCode, Result};
+use crate::operation::Source;
 use crate::solid::Solid;
 
 /// A pocket for a bought part, and a block around it
@@ -28,13 +29,10 @@ impl Pocket {
         made: std::result::Result<kernel::Pocket, kernel::JointError>,
     ) -> Result<Self> {
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
-        let joint = JointPair {
-            kind,
-            made: made.joint,
-        };
+        let joint = JointPair::from_joint(kind, made.joint);
         Ok(Self {
             top: joint.first().bounds().high().z,
-            cutter: Solid::fixed(made.cutter, "joint pocket"),
+            cutter: Source::PocketTool.make(made.cutter),
             joint,
         })
     }

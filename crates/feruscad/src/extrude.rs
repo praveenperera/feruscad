@@ -8,6 +8,7 @@ use feruscad_units::{Angle, Length};
 
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, InStep, Result};
+use crate::operation::{Source, Transform};
 use crate::place::Plane;
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -107,7 +108,7 @@ impl Drawing {
         let sheet = (*self.0).clone().on(plane.0);
         let made = sheet
             .extrude_shaped(height.in_mm(), &options)
-            .swept("shaped extrude")?;
+            .swept(Source::ShapedExtrude)?;
         if !is_prism {
             return Ok(made);
         }
@@ -127,7 +128,7 @@ impl Drawing {
         let sheet = (*self.0).clone().on(plane.0);
         sheet
             .extrude_beveled(height.in_mm(), bevel.in_mm(), Tolerance::STANDARD)
-            .swept("beveled extrude")
+            .swept(Source::BeveledExtrude)
     }
 
     /// The solid from a plane to wherever its walls meet another solid, such as a post under a
@@ -141,7 +142,8 @@ impl Drawing {
         let sheet = (*self.0).clone().on(plane.0);
         sheet
             .extrude_to(&solid.0, into.in_mm(), Tolerance::STANDARD)
-            .swept("extrude up to a solid")
+            .map(|s| Transform::ExtrudeTo.on(solid, []).with(&into).finish(s))
+            .map_err(|e| Fault::of_sweep("extrude up to a solid", e, None))
     }
 }
 
@@ -153,6 +155,7 @@ impl Solid {
     /// Rounded corners and short edges may end on the way down. A hole that would close up or come
     /// apart above its bottom is refused
     pub fn punch(&self, drawing: &Drawing, plane: Plane, options: &PunchOptions) -> Result<Self> {
+        let arguments = (plane, (options.depth, options.draft));
         let options = kernel::PunchOptions {
             depth: options.depth.map(Length::in_mm),
             draft: options.draft.in_degrees(),
@@ -162,7 +165,10 @@ impl Solid {
         let sheet = (*drawing.0).clone().on(plane.0);
         let made = self.0.punch(&sheet, &options).step("punch")?;
         if options.draft != 0.0 {
-            return Ok(Self::fixed(made, "punch with a draft"));
+            return Ok(Transform::Punch
+                .on(self, [])
+                .with(&arguments)
+                .named(made, "punch with a draft"));
         }
         // the way to the far corner is more than any part of the solid needs
         let reach = || {
@@ -175,7 +181,11 @@ impl Solid {
             plane: plane.0,
             height: -options.depth.unwrap_or_else(reach),
         };
-        Ok(self.less(made, vec![History::prism(prism)]))
+        Ok(self.less(
+            made,
+            vec![History::prism(prism)],
+            Transform::Punch.on(self, []).with(&arguments),
+        ))
     }
 
     /// The solid through drawings on planes, with straight or smooth walls and an optional tip at
@@ -217,7 +227,7 @@ impl Solid {
                 tolerance: Tolerance::STANDARD,
             },
         );
-        made.map(|s| Self::fixed(s, "loft"))
+        made.map(|s| Source::Loft.make(s))
             .map_err(|e| match (e, options.course) {
                 (SweepError::Bulges { by, .. }, LoftCourse::Smooth { bulge }) => {
                     Fault::of_sweep(step, e, None).measured(Length::mm(by), bulge)

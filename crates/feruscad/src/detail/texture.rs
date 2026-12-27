@@ -10,6 +10,7 @@ use feruscad_units::{Angle, Length, Quantity};
 use super::Skin;
 use super::fault::{Made, Step};
 use crate::fault::{Fault, FaultCode, Result};
+use crate::operation::Transform;
 use crate::point::Point2;
 use crate::solid::Solid;
 
@@ -191,7 +192,7 @@ pub struct Textured {
 }
 
 impl Textured {
-    fn of_kernel(t: kernel::Texture) -> Self {
+    fn of_kernel(parent: &Solid, t: kernel::Texture) -> Self {
         Self {
             cell: t.cell.into(),
             least_cell: t.least_cell().into(),
@@ -204,7 +205,7 @@ impl Textured {
             margin: Length::mm(t.margin),
             overhang: Angle::degrees(t.overhang),
             shape: Arc::new(t.shape),
-            solid: Solid::fixed(t.solid, "texture"),
+            solid: Transform::Texture.apply(parent, t.solid),
         }
     }
 }
@@ -291,6 +292,7 @@ impl Solid {
             return Err(Fault::new(FaultCode::BadCount, "texture", reason)
                 .measured(Quantity::number(0.0), Quantity::number(1.0)));
         }
-        step.at_depth(texture.relief, make).map(Textured::of_kernel)
+        step.at_depth(texture.relief, make)
+            .map(|t| Textured::of_kernel(self, t))
     }
 }

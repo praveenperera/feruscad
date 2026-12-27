@@ -12,6 +12,7 @@ use feruscad_units::Length;
 use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
 use crate::implicit::{Implicit, endless};
+use crate::operation::{Source, Transform};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -82,49 +83,55 @@ impl Solid {
     /// Grows it by a distance and rounds its outer edges, or shrinks it for one below zero
     pub fn voxel_offset(&self, distance: Length, sampling: Sampling) -> Result<Self> {
         let made = self.0.voxel_offset(distance.in_mm(), sampling.0);
-        made.on_grid("voxel offset")
-            .map(|s| Self::fixed(s, "voxel offset"))
+        made.on_grid("voxel offset").map(|s| {
+            Transform::VoxelOffset
+                .on(self, [])
+                .with(&distance)
+                .finish(s)
+        })
     }
 
     /// Hollows it and leaves a wall that goes inward. The cavity is sealed, so cut an opening
     pub fn voxel_shell(&self, wall: Length, sampling: Sampling) -> Result<Self> {
         let made = self.0.voxel_shell(wall.in_mm(), sampling.0);
         made.on_grid("voxel shell")
-            .map(|s| Self::fixed(s, "voxel shell"))
+            .map(|s| Transform::VoxelShell.on(self, []).with(&wall).finish(s))
     }
 
     /// Everything in either solid
     pub fn voxel_join(&self, other: &Self, sampling: Sampling) -> Result<Self> {
         let made = kernel::voxel_union(&self.0, &other.0, sampling.0);
         made.on_grid("voxel join")
-            .map(|s| Self::fixed(s, "voxel join"))
+            .map(|s| Transform::VoxelJoin.on(self, [other]).finish(s))
     }
 
     /// What is left of it without the other
     pub fn voxel_cut(&self, tool: &Self, sampling: Sampling) -> Result<Self> {
         let made = kernel::voxel_cut(&self.0, &tool.0, sampling.0);
         made.on_grid("voxel cut")
-            .map(|s| Self::fixed(s, "voxel cut"))
+            .map(|s| Transform::VoxelCut.on(self, [tool]).finish(s))
     }
 
     /// Everything that is in both
     pub fn voxel_common(&self, other: &Self, sampling: Sampling) -> Result<Self> {
         let made = kernel::voxel_intersect(&self.0, &other.0, sampling.0);
         made.on_grid("voxel common part")
-            .map(|s| Self::fixed(s, "voxel common part"))
+            .map(|s| Transform::VoxelCommon.on(self, [other]).finish(s))
     }
 
     /// Replaces its inside by a lattice and keeps a closed wall around it
     pub fn infilled(&self, lattice: &Implicit, wall: Length, sampling: Sampling) -> Result<Self> {
         let made = self.0.infilled(&lattice.0, wall.in_mm(), sampling.0);
-        made.on_grid("infill").map(|s| Self::fixed(s, "infill"))
+        made.on_grid("infill")
+            .map(|s| Transform::Infill.on(self, []).with(&wall).finish(s))
     }
 
     /// Keeps the part of a lattice that is inside of it, without a wall around
     pub fn latticed(&self, lattice: &Implicit, sampling: Sampling) -> Result<Self> {
         let lattice: &KernelShape = &lattice.0;
         let made = self.0.latticed(lattice, sampling.0);
-        made.on_grid("lattice").map(|s| Self::fixed(s, "lattice"))
+        made.on_grid("lattice")
+            .map(|s| Transform::Lattice.on(self, []).finish(s))
     }
 
     /// Joins two solids and fills the seam between them round. Everything away from the seam stays
@@ -136,7 +143,8 @@ impl Solid {
             flat: how.flat.as_ref().map(|f| &*f.0),
         };
         let made = self.0.blend(&other.0, how);
-        made.on_grid("blend").map(|s| Self::fixed(s, "blend"))
+        made.on_grid("blend")
+            .map(|s| Transform::Blend.on(self, [other]).finish(s))
     }
 
     /// Builds a solid from triangles with holes, or that are doubled, turned around or pass through
@@ -154,7 +162,7 @@ impl Solid {
             .map_err(FieldError::from)
             .and_then(|m| m.voxel_repair(sampling.0, thin));
         made.on_grid("voxel repair")
-            .map(|s| Self::fixed(s, "voxel repair"))
+            .map(|s| Source::VoxelRepair.make(s))
     }
 
     /// How far a grid or [`Solid::with_fewer_triangles`] may have put a point of the surface off, which

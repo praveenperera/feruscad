@@ -15,6 +15,7 @@ use crate::fault::{Fault, FaultCode, Result};
 use crate::filament::Filament;
 use crate::joint::Seam;
 use crate::name::Name;
+use crate::operation::Transform;
 use crate::place::Move;
 use crate::point::Point2;
 use crate::print::{MOST_PLATES, check_brim};
@@ -722,6 +723,31 @@ impl Part {
         }
     }
 
+    pub(crate) fn digest_checks(&self, d: &mut Digester) {
+        self.name().digest_into(d);
+        d.text(self.role().as_str());
+        if let Stock::Printed(own) = self.stock() {
+            own.options.digest_into(d);
+            if let Make::Split { seams, prints, .. } = &own.make {
+                d.text("split");
+                d.all(&[seams, prints]);
+            }
+        }
+        let bodies = self.bodies();
+        d.count(bodies.len());
+        for body in bodies {
+            d.all(&[&body.name, &body.filament, &body.paint]);
+        }
+    }
+
+    pub(crate) fn placed_result(&self, output: impl Into<Arc<feruscad_kernel::Solid>>) -> Solid {
+        let bodies = self.bodies();
+        Transform::Part
+            .on(bodies[0].solid(), bodies[1..].iter().map(Body::solid))
+            .with(&self.place())
+            .finish(output)
+    }
+
     /// The cuts through it, if it is split
     pub fn seams(&self) -> &[Seam] {
         self.cut().map_or(&[], |whole| whole.seams)
@@ -747,7 +773,7 @@ impl Part {
         };
         Some(Whole {
             name: self.name(),
-            solid: &whole.0,
+            solid: whole,
             filament: filament.as_ref(),
             seams,
             options,

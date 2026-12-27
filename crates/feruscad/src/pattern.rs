@@ -4,6 +4,7 @@ use feruscad_kernel::{Affine, CopyCircle, CopyRow};
 use feruscad_units::{Angle, Length};
 
 use crate::fault::{Fault, FaultCode, InStep, Result};
+use crate::operation::Transform;
 use crate::place::{Axis, Direction, Plane};
 use crate::solid::Solid;
 
@@ -45,14 +46,14 @@ impl Solid {
     pub fn in_row(&self, row: Row) -> Result<Self> {
         let row = row.checked()?;
         let made = self.0.in_row(row).step(ROW)?;
-        Ok(self.copied(made, row.places(CopyRow::ALONE), ROW))
+        Ok(self.copied(made, row.places(CopyRow::ALONE), Transform::Row, ROW))
     }
 
     /// Rows and columns of copies, joined into one solid
     pub fn in_grid(&self, row: Row, column: Row) -> Result<Self> {
         let (row, column) = (row.checked()?, column.checked()?);
         let made = self.0.in_grid(row, column).step(ROW)?;
-        Ok(self.copied(made, row.places(column), ROW))
+        Ok(self.copied(made, row.places(column), Transform::Grid, ROW))
     }
 
     /// Copies at equal angles on a full circle around an axis, joined into one solid. The solid
@@ -79,7 +80,7 @@ impl Solid {
         };
         let step = "circle of copies";
         let made = self.0.in_circle(circle).step(step);
-        let made = made.map(|made| self.copied(made, circle.places(), step));
+        let made = made.map(|made| self.copied(made, circle.places(), Transform::Circle, step));
         made.map_err(|fault| match fault.code {
             FaultCode::BadAngle if circle.degrees.abs() > FULL => {
                 fault.measured(angle, Angle::degrees(FULL.copysign(circle.degrees)))
@@ -93,7 +94,7 @@ impl Solid {
     pub fn with_mirror(&self, through: Plane) -> Result<Self> {
         let made = self.0.with_mirror(through.0).step("mirror")?;
         let places = [Affine::IDENTITY, Affine::mirror(through.0)];
-        Ok(self.copied(made, places, "mirror"))
+        Ok(self.copied(made, places, Transform::Mirror, "mirror"))
     }
 }
 

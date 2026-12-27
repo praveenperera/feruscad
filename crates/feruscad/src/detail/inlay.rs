@@ -7,6 +7,7 @@ use super::fault::{Made, SIZE_STEP, Step, steps_above, steps_below};
 use super::{Projection, Skin};
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
+use crate::operation::Transform;
 use crate::solid::Solid;
 
 /// A lip under the surface that holds an inlay in the body. It goes down to the floor
@@ -70,6 +71,7 @@ impl Inlay {
     /// Makes the body and the piece, with `make` for a drawing down to a depth in mm
     fn made(
         &self,
+        parent: &Solid,
         step: Step,
         drawing: &Drawing,
         make: impl Fn(&kernel::Drawing, f64, Option<kernel::InlayLip>) -> Made<kernel::Inlay>,
@@ -99,8 +101,14 @@ impl Inlay {
             }
         };
         Ok(Inlaid {
-            body: Solid::fixed(made.body, "inlay"),
-            inlay: Solid::fixed(made.inlay, "inlay"),
+            body: Transform::Inlay
+                .on(parent, [])
+                .with(&self.depth)
+                .finish(made.body),
+            inlay: Transform::Inlay
+                .on(parent, [])
+                .with(&self.depth)
+                .finish(made.inlay),
         })
     }
 
@@ -225,7 +233,7 @@ impl Solid {
     /// an overlap or a gap, for parts that a printer makes in one go. Give both pieces to one part as
     /// two bodies. With [`InlayFit::Gap`] there is room between them instead
     pub fn inlaid(&self, drawing: &Drawing, on: &Skin, inlay: Inlay) -> Result<Inlaid> {
-        inlay.made(Step::Inlay, drawing, |d, mm, lip| {
+        inlay.made(self, Step::Inlay, drawing, |d, mm, lip| {
             self.0.inlaid(d, &on.0, mm, lip, Tolerance::STANDARD)
         })
     }
@@ -245,7 +253,7 @@ impl Solid {
             plane,
             most_stretch,
         } = by.into();
-        inlay.made(Step::InlayAlong, drawing, |d, mm, lip| {
+        inlay.made(self, Step::InlayAlong, drawing, |d, mm, lip| {
             let usual = Tolerance::STANDARD;
             self.0
                 .inlaid_along(d, plane.0, mm, lip, most_stretch, usual)

@@ -14,6 +14,7 @@ use feruscad_units::{Length, Quantity};
 
 use crate::drawing::{Drawing, Loop};
 use crate::fault::{Fault, FaultCode, Result};
+use crate::operation::Transform;
 use crate::path::Path;
 use crate::place::{Direction, Plane};
 use crate::point::{Point2, Point3};
@@ -146,9 +147,9 @@ pub struct Projected {
 }
 
 impl Projected {
-    fn of_kernel(p: kernel::Projected) -> Self {
+    fn of_kernel(parent: &Solid, op: Transform, p: kernel::Projected) -> Self {
         Self {
-            solid: Solid::fixed(p.solid, "projected drawing"),
+            solid: op.on(parent, []).named(p.solid, "projected drawing"),
             longest_stretch: p.longest_stretch,
             least_depth: Length::mm(p.least_depth),
         }
@@ -179,7 +180,7 @@ impl Solid {
             .at_depth(height, |mm| {
                 self.0.raised(areas, &on.0, mm, Tolerance::STANDARD)
             })
-            .map(|s| Self::fixed(s, "raised drawing"))
+            .map(|s| Transform::Raised.on(self, []).with(&height).finish(s))
     }
 
     /// Engraves a drawing into a face. The depth is the same everywhere, square to the face
@@ -192,7 +193,7 @@ impl Solid {
             .at_depth(depth, |mm| {
                 self.0.engraved(areas, &on.0, mm, Tolerance::STANDARD)
             })
-            .map(|s| Self::fixed(s, "engraved drawing"))
+            .map(|s| Transform::Engraved.on(self, []).with(&depth).finish(s))
     }
 
     /// Cuts a drawing through the wall below a face, such as a slot into a tube
@@ -203,7 +204,7 @@ impl Solid {
         let made = self
             .0
             .pierced(drawing.0.profiles(), &on.0, Tolerance::STANDARD);
-        made.map(|s| Self::fixed(s, "pierced drawing"))
+        made.map(|s| Transform::Pierced.apply(self, s))
             .map_err(|e| {
                 let fault = Step::Pierce.fault(e);
                 match e.kind {
@@ -234,7 +235,7 @@ impl Solid {
                 self.0
                     .raised_along(areas, plane.0, mm, most_stretch, Tolerance::STANDARD)
             })
-            .map(Projected::of_kernel)
+            .map(|p| Projected::of_kernel(self, Transform::RaisedAlong, p))
     }
 
     /// Engraves a drawing that falls onto a part of any shape. The depth is along the fall
@@ -256,6 +257,6 @@ impl Solid {
                 self.0
                     .engraved_along(areas, plane.0, mm, most_stretch, Tolerance::STANDARD)
             })
-            .map(Projected::of_kernel)
+            .map(|p| Projected::of_kernel(self, Transform::EngravedAlong, p))
     }
 }

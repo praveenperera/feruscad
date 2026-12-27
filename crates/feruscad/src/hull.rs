@@ -4,6 +4,7 @@ use feruscad_kernel::{self as kernel, HullError, Id, PointId, Table, V3};
 use feruscad_units::Length;
 
 use crate::fault::{Fault, FaultCode, InStep, Result};
+use crate::operation::{Source, Transform};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -16,13 +17,17 @@ impl Solid {
     ///
     /// Curved faces take part with their facets, so the hull is as exact as the solids are
     pub fn hull(solids: &[Self]) -> Result<Self> {
-        kernel::Solid::hull_of(solids.iter().map(|s| &*s.0)).around("hull")
+        kernel::Solid::hull_of(solids.iter().map(|s| &*s.0))
+            .around("hull")
+            .map(|s| Transform::Hull.on(&solids[0], &solids[1..]).finish(s))
     }
 
     /// The smallest solid without dents around points
     pub fn hull_of_points(points: &[Point3]) -> Result<Self> {
         let points: Vec<V3> = points.iter().map(|&p| p.into()).collect();
-        kernel::Solid::hull_of_points(&points).around("hull of points")
+        kernel::Solid::hull_of_points(&points)
+            .around("hull of points")
+            .map(|s| Source::PointHull.named(s, "hull"))
     }
 
     /// Whether it has no dents
@@ -36,7 +41,10 @@ impl Solid {
     /// A ball rounds every outer edge, and a block grows the solid along the axes. The solid may
     /// have any shape, although one with dents takes long. The tool may have none
     pub fn grown_by(&self, tool: &Self) -> Result<Self> {
-        self.0.minkowski(&tool.0).around("Minkowski sum")
+        self.0
+            .minkowski(&tool.0)
+            .around("Minkowski sum")
+            .map(|s| Transform::Minkowski.on(self, [tool]).named(s, "hull"))
     }
 
     /// A solid from points and flat faces with any number of corners each
@@ -53,17 +61,17 @@ impl Solid {
             .collect();
         kernel::Solid::polyhedron(&points, &faces, FLAT_ENOUGH_MM)
             .step("polyhedron")
-            .map(|s| Self::fixed(s, "hull"))
+            .map(|s| Source::Polyhedron.named(s, "hull"))
     }
 }
 
 trait Around {
-    fn around(self, step: &str) -> Result<Solid>;
+    fn around(self, step: &str) -> Result<kernel::Solid>;
 }
 
 impl Around for std::result::Result<kernel::Solid, HullError> {
-    fn around(self, step: &str) -> Result<Solid> {
-        self.map(|s| Solid::fixed(s, "hull")).map_err(|e| {
+    fn around(self, step: &str) -> Result<kernel::Solid> {
+        self.map_err(|e| {
             let plain = |code| Fault::new(code, step, e.to_string());
             match e {
                 HullError::Shape(e) => Fault::of_shape(step, e),

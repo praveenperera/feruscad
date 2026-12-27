@@ -259,10 +259,17 @@ impl Assembly {
     pub(crate) fn placed(&self) -> Result<Vec<(String, Solid)>> {
         let placed = self.tree.placed_parts();
         let placed = placed.map_err(|e| Fault::of_shape("assembly", e))?;
-        Ok(placed
+        let parts = self.parts()?;
+        placed
             .into_iter()
-            .map(|p| (p.name, Solid::fixed(p.solid, "split")))
-            .collect())
+            .map(|p| {
+                let part = parts
+                    .iter()
+                    .find(|part| part.name().as_str() == p.name)
+                    .ok_or_else(|| self.unknown(&p.name))?;
+                Ok((p.name, part.placed_result(p.solid)))
+            })
+            .collect()
     }
 
     /// All parts and groups with what takes them along, parents first

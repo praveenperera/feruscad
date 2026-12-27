@@ -9,6 +9,7 @@ use feruscad_kernel::{
 use feruscad_units::{Angle, Area, Length, Quantity, Volume};
 
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
+use crate::operation::Transform;
 use crate::place::Plane;
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -412,7 +413,10 @@ impl Solid {
             .with_fewer_triangles(how.within.in_mm(), &how.options);
         let made = made.map_err(|e| of_simplify(how.within, e))?;
         Ok(FewerTriangles {
-            solid: made.solid.into(),
+            solid: Transform::FewerTriangles
+                .on(self, [])
+                .with(&how.within)
+                .named(made.solid, "a step of the kernel"),
             removed: made.removed,
             farthest: Length::mm(made.farthest),
         })
@@ -420,7 +424,11 @@ impl Solid {
 
     /// The same solid without points and triangles that its flat faces do not need. Nothing moves
     pub fn simplified(&self) -> Result<Self> {
-        self.0.simplified().step("simplify").map(Self::from)
+        self.0.simplified().step("simplify").map(|s| {
+            Transform::Simplify
+                .on(self, [])
+                .named(s, "a step of the kernel")
+        })
     }
 }
 

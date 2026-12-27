@@ -5,6 +5,7 @@ use feruscad_units::{Angle, Length};
 
 use super::JointPair;
 use crate::fault::{Fault, Result};
+use crate::operation::Source;
 use crate::solid::Solid;
 
 /// The sizes that a snap fit has to be given, and what its material takes
@@ -200,12 +201,9 @@ impl SnapTongueOptions {
         });
         let made = made.map_err(|e| Fault::of_joint(kind, e))?;
         Ok(SnapTongue {
-            tongue: Solid::fixed(made.tongue, "snap joint"),
-            window: Solid::fixed(made.window, "snap joint"),
-            joint: JointPair {
-                kind,
-                made: made.joint,
-            },
+            tongue: Source::Snap.make(made.tongue),
+            window: Source::Snap.make(made.window),
+            joint: JointPair::from_joint(kind, made.joint),
             swing: Length::mm(made.swing),
         })
     }
