@@ -1,0 +1,13 @@
+[package]
+name = "history-kani"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+feruscad-units = { path = "../../../crates/units" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+unsafe_code = "deny"

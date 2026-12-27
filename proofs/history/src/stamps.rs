@@ -1,0 +1,80 @@
+//! Record each reviewed item, including the constants that set the limits
+
+use color_eyre::eyre::{Result, ensure};
+use std::fmt::Write;
+use std::fs;
+use std::path::Path;
+
+pub const FILES: &[&str] = &[
+    "history.rs",
+    "history/ids.rs",
+    "history/origin.rs",
+    "history/parametric.rs",
+    "history/parametric/assembly.rs",
+    "history/parametric/feature.rs",
+    "history/parametric/formula.rs",
+    "history/parametric/intent.rs",
+    "history/parametric/output.rs",
+    "history/parametric/rebuild.rs",
+    "history/parametric/sketch.rs",
+];
+
+fn stamp(text: &str) -> u64 {
+    let words = text.split_whitespace().flat_map(|w| w.bytes().chain(*b" "));
+    words.fold(0xcbf2_9ce4_8422_2325, |n, b| {
+        (n ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn stamps(root: &Path) -> Result<String> {
+    let mut now = String::new();
+    for file in FILES {
+        let text = fs::read_to_string(root.join(file))?;
+        // also catch changes to the types, constants and macro expansions around a function
+        writeln!(now, "{file} module {:016x}", stamp(&text))?;
+        let mut rest = text.as_str();
+        while let Some((line, tail)) = rest.split_once('\n') {
+            rest = tail;
+            let Some((head, signature)) = line.split_once("fn ") else {
+                continue;
+            };
+            if !matches!(head.trim(), "" | "pub" | "pub(super)" | "pub(crate)") {
+                continue;
+            }
+            let name = signature.split(['(', '<']).next().unwrap();
+            let end = format!("\n{}}}\n", " ".repeat(line.len() - line.trim_start().len()));
+            let start = text.len() - tail.len() - line.len() - 1;
+            let body = &text[start..];
+            let Some(n) = body.find(&end) else {
+                color_eyre::eyre::bail!("no end of {file} {name}")
+            };
+            writeln!(now, "{file} {name} {:016x}", stamp(&body[..n + end.len()]))?;
+        }
+    }
+    Ok(now)
+}
+
+pub fn run(root: &Path, write: bool) -> Result<()> {
+    let now = stamps(root)?;
+    let path = super::home().join("stamps.txt");
+    if write {
+        fs::write(path, &now)?
+    } else {
+        let before = fs::read_to_string(path)?;
+        if now != before {
+            for line in now
+                .lines()
+                .filter(|line| !before.lines().any(|old| &old == line))
+            {
+                println!("out of date: {line}");
+            }
+            ensure!(now == before, "history changed, compare the proofs again");
+        }
+    }
+    println!(
+        "{} functions in {} files",
+        now.lines().count() - FILES.len(),
+        FILES.len()
+    );
+    Ok(())
+}

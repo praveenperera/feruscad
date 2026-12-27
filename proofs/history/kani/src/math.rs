@@ -1,0 +1,113 @@
+//! One binary node with its children already evaluated
+use feruscad_units::{Dimension, Quantity, QuantityError};
+include!(concat!(env!("OUT_DIR"), "/math.rs"));
+
+enum Limit {
+    AtLeast,
+    AtMost,
+}
+
+fn literal(value: f64, dimension: Dimension) -> Worked {
+    Worked::new(Quantity::new(value, dimension), 0.0)
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+fn dimensions() {
+    let unit = || match kani::any::<u8>() {
+        0 => Dimension::LENGTH,
+        1 => Dimension::ANGLE,
+        2 => Dimension::MASS,
+        3 => Dimension::TIME,
+        4 => Dimension::TEMPERATURE,
+        _ => Dimension::NONE,
+    };
+    let (x, y) = (unit(), unit());
+    let a = literal(6.0, x);
+    let b = literal(2.0, y);
+    let sum = binary(a, Sign::Plus, b);
+    let difference = binary(a, Sign::Minus, b);
+    let right = if x == y {
+        sum.map(|w| w.value) == Ok(Quantity::new(8.0, x))
+            && difference.map(|w| w.value) == Ok(Quantity::new(4.0, x))
+    } else {
+        matches!(sum, Err(QuantityError::Mismatch(_)))
+            && matches!(difference, Err(QuantityError::Mismatch(_)))
+    };
+    assert!(
+        right
+            && binary(a, Sign::Times, b).map(|w| w.value)
+                == Ok(Quantity::new(12.0, x.times(y).unwrap()))
+            && binary(a, Sign::Over, b).map(|w| w.value)
+                == Ok(Quantity::new(3.0, x.over(y).unwrap())),
+        "wrong formula dimension"
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+fn divisors() {
+    let plain = |v| literal(v, Dimension::NONE);
+    let zero = plain(if kani::any() { 0.0 } else { -0.0 });
+    let one = plain(1.0);
+    let rest = binary(
+        binary(plain(0.3), Sign::Minus, plain(0.1)).unwrap(),
+        Sign::Minus,
+        plain(0.2),
+    )
+    .unwrap();
+    let huge = binary(one, Sign::Over, rest).unwrap();
+    assert!(
+        matches!(binary(one, Sign::Over, zero), Err(QuantityError::NotFinite))
+            && huge.value.value < 0.0
+            && !is_allowed(huge.value.value, Limit::AtLeast, 1.0, slack_of(huge, one)),
+        "bad divisor excused"
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+fn cancellation() {
+    let mass = |v| literal(v, Dimension::MASS);
+    let a = mass(0.3);
+    let rest = binary(
+        binary(a, Sign::Minus, mass(0.1)).unwrap(),
+        Sign::Minus,
+        mass(0.2),
+    )
+    .unwrap();
+    let zero = mass(0.0);
+    let half = mass(0.5e-6);
+    let tolerance = slack_of(rest, zero);
+    assert!(
+        rest.largest == 0.3
+            && tolerance == 1e-12 * 0.3
+            && is_allowed(rest.value.value, Limit::AtLeast, 0.0, tolerance)
+            && !is_allowed(0.0, Limit::AtLeast, half.value.value, slack_of(zero, half))
+            && !is_allowed(half.value.value, Limit::AtMost, 0.0, slack_of(half, zero)),
+        "wrong cancellation allowance"
+    );
+}
+
+#[kani::proof]
+fn relative_slack() {
+    let (x, y): (f64, f64) = kani::any();
+    kani::assume(x.is_finite() && x >= 0.0 && y.is_finite() && y >= 0.0);
+    let kind = if kani::any() {
+        Dimension::MASS
+    } else {
+        Dimension::LENGTH
+    };
+    let a = Worked {
+        value: Quantity::new(0.0, kind),
+        largest: x,
+    };
+    let b = Worked { largest: y, ..a };
+    let bound = 1e-12 * x.max(y);
+    let expected = if kind == Dimension::LENGTH && bound < 1e-6 {
+        1e-6
+    } else {
+        bound
+    };
+    assert!(slack_of(a, b) == expected, "wrong relative bound");
+}

@@ -1,0 +1,112 @@
+//! One requirement, with names and reasons reduced to empty strings
+
+use super::losses::Origin;
+
+include!(concat!(env!("OUT_DIR"), "/edits.rs"));
+
+type Key = u8;
+
+struct Known<'a>(&'a Status);
+
+impl<'a> Known<'a> {
+    fn get(&self, name: &Key) -> Option<&&'a Status> {
+        (*name == 0).then_some(&self.0)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Check {
+    Formula,
+    Diameter,
+    Distance,
+    Outside,
+}
+
+#[derive(Clone)]
+struct Requirement {
+    check: Check,
+}
+
+#[derive(Clone)]
+struct ModelParts {
+    requirements: [Requirement; 1],
+}
+
+#[derive(Clone)]
+struct ParametricModel {
+    own: ModelParts,
+    status: [Status; 1],
+}
+
+enum ModelError {
+    Measured { name: Key },
+}
+
+impl ParametricModel {
+    fn requirement(&self, _: &Key) -> Result<usize, ModelError> {
+        Ok(0)
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn invalidate() {
+    let before = match kani::any::<u8>() {
+        0 => Status::Measured,
+        1 => Status::Claimed { by: String::new() },
+        2 => Status::Failed {
+            by: Checker::Rebuild,
+            reason: String::new(),
+        },
+        3 => Status::Failed {
+            by: Checker::Outside(String::new()),
+            reason: String::new(),
+        },
+        4 => Status::Unchecked,
+        _ => Status::Invalidated {
+            held_before: kani::any(),
+            by: Checker::Rebuild,
+            by_change: String::new(),
+        },
+    };
+    let unchecked = matches!(before, Status::Unchecked);
+    let after = verdict(Known(&before), 0, "");
+    assert!(
+        matches!(verdict(Known(&before), 1, ""), Status::Unchecked)
+            && after.is_open()
+            && matches!(after, Status::Unchecked) == unchecked
+            && (unchecked || matches!(after, Status::Invalidated { .. })),
+        "stale verdict"
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn external() {
+    let check = match kani::any::<u8>() {
+        0 => Check::Formula,
+        1 => Check::Diameter,
+        2 => Check::Distance,
+        _ => Check::Outside,
+    };
+    let outside = check == Check::Outside;
+    let model = ParametricModel {
+        own: ModelParts {
+            requirements: [Requirement { check }],
+        },
+        status: [Status::Unchecked],
+    };
+    let holds = kani::any();
+    let claim = if holds { Ok(()) } else { Err(String::new()) };
+    let right = match model.with_claim(&1, "", claim) {
+        Err(ModelError::Measured { name }) => !outside && name == 1,
+        Ok(next) => {
+            outside
+                && matches!(
+                    (&next.status[0], holds),
+                    (Status::Claimed { .. }, true) | (Status::Failed { .. }, false)
+                )
+        }
+    };
+    assert!(right, "outside answer bypassed the check");
+}

@@ -16,6 +16,7 @@ the two it is, what it takes for granted, and what stays open.
 | [geometry/clearance](geometry/clearance/README.md) | When the engine may say that parts are clear of each other, or that a movement is free | Verus |
 | [geometry/files](geometry/files/README.md) | Whether what was verified about a solid is still true of the file that gets printed | Lean, Kani |
 | [geometry/certificates](geometry/certificates/README.md) | A trial: a small checker whose yes to "these parts are apart" is proven on the code that runs | Verus |
+| [history](history/README.md) | What an edit invalidates, which sizes and steps depend on it, where facts come from, and the limits of formulas, IDs and trees | Lean, Kani |
 | [language/reference](language/reference/README.md) | A second evaluator, written from the documentation alone, that is compared with the interpreter. It is a comparison and no proof | none |
 | [language/semantics](language/semantics/README.md) | That no failure, limit or requirement of a model gets lost on the way to the files | Lean |
 | [language/units](language/units/README.md) | Arithmetic with units, from the digits of a literal to the type of a result | Kani, Lean |
@@ -31,6 +32,8 @@ cargo run --release --manifest-path proofs/code/run/Cargo.toml -- stamps
 cargo run --release --manifest-path proofs/geometry/clearance/run/Cargo.toml -- stamps
 cargo test --manifest-path proofs/geometry/files/Cargo.toml
 cargo test --release --manifest-path proofs/geometry/certificates/Cargo.toml
+cargo run --manifest-path proofs/history/Cargo.toml -- stamps
+cargo test --manifest-path proofs/history/Cargo.toml
 cargo test --release --manifest-path proofs/language/reference/Cargo.toml
 cargo test --manifest-path proofs/language/semantics/Cargo.toml
 cargo test --manifest-path proofs/language/units/Cargo.toml
@@ -47,6 +50,9 @@ cargo run --release --manifest-path proofs/code/run/Cargo.toml -- kani
 cargo run --release --manifest-path proofs/geometry/clearance/run/Cargo.toml -- prove
 cargo run --release --manifest-path proofs/geometry/certificates/Cargo.toml -- proofs
 cargo run --manifest-path proofs/geometry/solids/lean/Cargo.toml -- lean
+cargo run --manifest-path proofs/history/Cargo.toml -- lean
+cargo run --manifest-path proofs/history/Cargo.toml -- kani
+cargo run --manifest-path proofs/history/Cargo.toml -- faults
 cargo run --manifest-path proofs/language/semantics/Cargo.toml -- prove
 cargo run --manifest-path proofs/lean/Cargo.toml -- lean
 cargo run --manifest-path proofs/models/Cargo.toml -- check
