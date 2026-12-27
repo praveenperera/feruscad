@@ -67,7 +67,7 @@ function restart(reason, replacement) {
   for (const id of ["name", "items", "transfers", "download"]) byId(id).replaceChildren();
   byId("download").download = "";
   byId("start").hidden = false;
-  state("loading", "Loading the local converter…");
+  state("loading", "Loading converter…");
   const next = worker = new Worker("./worker.js", { type: "module" });
   function failed() {
     if (next !== worker) return;
@@ -93,7 +93,7 @@ function restart(reason, replacement) {
           state("recovered", "The browser converter stopped unexpectedly or ran out of memory. " + advice);
         } else {
           state("idle", reason === "cancel" ? "Cancelled. Choose another file."
-            : "Choose your parts or layers and preview the result.");
+            : "Ready. Drop a file or choose one below.");
         }
         break;
       case "open":
@@ -126,7 +126,7 @@ function open(file, unit = null) {
   byId("options").hidden = byId("convert").hidden = true;
   text("name", file.name);
   text("scale", "");
-  state("opening", "Reading the file on this device…");
+  state("opening", "Reading file…");
   send("open", { file, unit });
 }
 
@@ -235,7 +235,7 @@ function update() {
   showCommand(current.command);
   if (!handle) return state("refused", current.refusal);
   clearResults();
-  state("planning", "Checking the selection…");
+  state("planning", "Checking selection…");
   send("plan", current.job);
 }
 
@@ -249,7 +249,7 @@ function showReport({ report, message, artifact, preview: svg, preview_error }) 
   const written = status === "written";
   text("title", written ? "Conversion report" : "Conversion plan");
   if (!refused) text("summary",
-    `${selection.kind === "whole" ? "Whole file" : "Selection"} · ${selection.definitions} selected · ${transfers.length} transfers`);
+    `${selection.kind === "whole" ? "Whole file" : "Selection"} · ${selection.definitions} selected · ${transfers.length} ${transfers.length === 1 ? "transfer" : "transfers"}`);
   const list = byId("transfers");
   list.replaceChildren();
   for (const t of transfers) {
@@ -268,14 +268,14 @@ function showReport({ report, message, artifact, preview: svg, preview_error }) 
         ? "None of the items in this file can be converted."
         : "Some parts are missing. Select complete items to export a subset.",
       limit_exceeded: "The browser limit is 25 MiB or 500,000 triangles. Select fewer parts or use the local command.",
-      unit_required: "Select the unit of one drawing coordinate.",
+      unit_required: "Choose a drawing unit to set the file scale.",
       repair_required: "Review the repairs below. Accept them to continue.",
     };
     text("summary", "No output was written.");
     return state("refused", reasons[report.code] || message);
   }
-  if (!written) return state("planned", "Review the plan, then convert the file.");
-  state("written", "Conversion complete. FerusCAD read the output back successfully.");
+  if (!written) return state("planned", "Plan ready. Review what changes below, then convert.");
+  state("written", "Converted and verified by reading the output back.");
   const download = byId("download");
   download.href = localUrl(artifact, "application/octet-stream");
   download.download = current.output;
@@ -296,7 +296,7 @@ function showReport({ report, message, artifact, preview: svg, preview_error }) 
 }
 
 byId("convert").onclick = () => {
-  state("converting", "Converting and checking the output…");
+  state("converting", "Converting and verifying output…");
   send("convert", current.job);
 };
 byId("cancel").onclick = () => restart("cancel");

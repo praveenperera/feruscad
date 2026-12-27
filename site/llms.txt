@@ -29,25 +29,25 @@ npx skills add praveenperera/feruscad --skill feruscad
 **Commands:**
 
 ```sh
-feruscad new clip                    # clip.fcad, a box with a lid to start from
-feruscad check part.fcad             # build it and check it. Writes no part
-feruscad check part.fcad width=80mm  # the same in another size
-feruscad check part.fcad --ends      # also with each size at both ends of its range
-feruscad export part.fcad            # check, then write 3MF, STL, pictures and viewer.html to out/part
-feruscad export part.fcad --step part.step   # also a STEP file
-feruscad export part.fcad --fcstd part.FCStd # also a FreeCAD document with sketches and features
-feruscad export part.fcad --glb part.glb     # also a GLB file, for a web page or a phone
-feruscad export part.fcad --dxf part.dxf     # also a flat drawing for a laser cutter, or --svg part.svg
-feruscad ready part.fcad             # everything before a print, with OrcaSlicer in Docker
-feruscad guide round edges           # what the docs say about a task
-feruscad calls Solid                 # what makes a Solid, and what works on one
-feruscad explain missing_unit        # what the code of an error means
+feruscad new clip                    # create a starter box with a lid (clip.fcad)
+feruscad check part.fcad             # build and check without writing output files
+feruscad check part.fcad width=80mm  # check with an overridden input
+feruscad check part.fcad --ends      # also check each input at its min and max bounds
+feruscad export part.fcad            # check and write 3MF, STL, drawings, and viewer.html to out/part
+feruscad export part.fcad --step part.step   # also export STEP
+feruscad export part.fcad --fcstd part.FCStd # also export a FreeCAD document
+feruscad export part.fcad --glb part.glb     # also export GLB
+feruscad export part.fcad --dxf part.dxf     # also export a 2D drawing (or --svg part.svg)
+feruscad ready part.fcad             # run checks, tests, and OrcaSlicer (via Docker)
+feruscad guide round edges           # search docs for a topic
+feruscad calls Solid                 # list constructors and methods for Solid
+feruscad explain missing_unit        # explain an error code
 feruscad fmt part.fcad               # format in place
 ```
 
-Exit codes: 0 all is well, also with warnings; 1 the model is refused; 2 wrong arguments or a file that cannot be read; 3 a mistake in feruscad. `--json` prints one object. Read every line that starts with `warns`, also on exit code 0.
+Exit codes: 0 pass (including warnings), 1 model failed checks, 2 invalid arguments or unreadable file, 3 internal error. Pass `--json` for structured output. Always inspect `warns` lines even when exit code is 0.
 
-**A whole model:**
+**Example model:**
 
 ```fcad
 //! A plate with two countersunk holes for M4 screws
@@ -66,33 +66,33 @@ fn build() -> Result<Design> {
 
 **Rules of `.fcad`:**
 
-- Sizes need a unit: `30mm`, `90deg`. Round shapes take a `radius`, never a diameter
-- `?` stands behind each step that can fail, which is nearly every step that makes a shape
-- Shapes never change. `let body = body.cut(hole)?` gives a new one, and `for x in xs with body = body { .. }` hands one from round to round
-- Shapes that become one body have to reach into each other, and a cutter has to stick out of the surface, by 1 mm or so
-- `printer.hole(4.3mm)` is the size to model for a hole that is 4.3 mm wide after printing, and `printer.gap(.Sliding)` the room between two parts
-- Model each part where it goes in the finished object, and turn it for the bed with `print:`
-- Check the hole positions in `pictures/overview.png` before printing
+- Dimensions require units (`30mm`, `90deg`). Round shapes take `radius`, not diameter
+- Append `?` to fallible calls (most geometry operations return `Result`)
+- Shapes are immutable. Rebind with `let body = body.cut(hole)?`, or fold across a loop with `for x in xs with body = body { .. }`
+- Overlap solids by ~1 mm before joining them, and extend cutters ~1 mm past the surface being cut
+- Use `printer.hole(4.3mm)` for compensated hole diameters and `printer.gap(.Sliding)` for clearance between parts
+- Model parts in their assembled positions and orient them for the build plate with `print:`
+- Check hole positions in `pictures/overview.png` before printing
 
 ## Docs
 
-- [llms-full.txt](https://feruscad.com/llms-full.txt): quick start, recipes, guide for agents, installation and the whole command line reference in one file
-- [Quick start](https://github.com/praveenperera/feruscad/blob/master/docs/quick.md): one page that is enough for most parts
-- [Recipes](https://github.com/praveenperera/feruscad/blob/master/docs/recipes.md): short complete programs for lids, screws, hinges, gears and signs
-- [Guide for coding assistants](https://github.com/praveenperera/feruscad/blob/master/docs/agents.md): how to work with the checks, and what to do before handing a part over
-- [Installation](https://github.com/praveenperera/feruscad/blob/master/docs/install.md): systems, folders, updating and removing
-- [Command line](https://github.com/praveenperera/feruscad/blob/master/docs/command.md): every command, its JSON and its exit codes
-- [Language](https://github.com/praveenperera/feruscad/blob/master/docs/language.md): the whole of `.fcad`
+- [llms-full.txt](https://feruscad.com/llms-full.txt): quick start, recipes, agent guide, install instructions, and CLI reference in one file
+- [Quick start](https://github.com/praveenperera/feruscad/blob/master/docs/quick.md): single-page introduction covering most parts
+- [Recipes](https://github.com/praveenperera/feruscad/blob/master/docs/recipes.md): complete examples for lids, screws, hinges, gears, and signs
+- [Guide for coding assistants](https://github.com/praveenperera/feruscad/blob/master/docs/agents.md): workflow for writing, checking, and verifying parts
+- [Installation](https://github.com/praveenperera/feruscad/blob/master/docs/install.md): supported platforms, install paths, updating, and uninstalling
+- [Command line](https://github.com/praveenperera/feruscad/blob/master/docs/command.md): all subcommands, JSON schemas, and exit codes
+- [Language](https://github.com/praveenperera/feruscad/blob/master/docs/language.md): full `.fcad` language reference
 - [Limits](https://github.com/praveenperera/feruscad/blob/master/docs/limits.md): printer settings and check coverage
 
 ## Examples
 
 - [Wall bracket](https://feruscad.com/demos/wall-bracket/model.fcad): L-bracket with a gusset and countersunk M4 holes
-- [Snap enclosure](https://feruscad.com/demos/sensor-enclosure/model.fcad): base with posts for a circuit board and a USB-C opening, and a lid that clicks in
-- [Print-in-place hinge](https://feruscad.com/demos/barrel-hinge/model.fcad): two leaves that print as one part
-- [Spur gears](https://feruscad.com/demos/spur-gears/model.fcad): two involute gears that mesh on the pins of a frame
+- [Snap enclosure](https://feruscad.com/demos/sensor-enclosure/model.fcad): circuit-board base with mounting posts, USB-C cutout, and snap-fit lid
+- [Print-in-place hinge](https://feruscad.com/demos/barrel-hinge/model.fcad): barrel hinge whose two leaves print in place on internal cones
+- [Spur gears](https://feruscad.com/demos/spur-gears/model.fcad): meshing 18- and 36-tooth involute gears on a two-pin frame
 
 ## Optional
 
-- [Repository](https://github.com/praveenperera/feruscad): source, issues and releases
-- [Proofs](https://github.com/praveenperera/feruscad/tree/master/proofs): verification with Kani, Verus, Lean and WarpSpec
+- [Repository](https://github.com/praveenperera/feruscad): source, issues, and releases
+- [Proofs](https://github.com/praveenperera/feruscad/tree/master/proofs): formal verification with Kani, Verus, Lean, and WarpSpec

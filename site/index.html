@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FerusCAD · Parametric CAD for 3D printing</title>
-<meta name="description" content="Design parts in code, check the fit and export 3MF, STL or STEP. Try four interactive models or convert CAD files in your browser.">
+<meta name="description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, or STEP. Inspect 3D models or convert CAD files in your browser.">
 <link rel="canonical" href="https://feruscad.com/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://feruscad.com/">
 <meta property="og:title" content="FerusCAD · Parametric CAD for 3D printing">
-<meta property="og:description" content="Design parts in code, check the fit and export 3MF, STL or STEP.">
+<meta property="og:description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, or STEP.">
 <meta property="og:image" content="https://feruscad.com/demos/spur-gears/render.webp">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -38,7 +38,7 @@
     <div class="wrap">
       <div class="pitch">
         <h1>Parametric CAD<br>for 3D printing<span>.</span></h1>
-        <p>Define a part in a text file, by hand or with a coding agent. FerusCAD checks wall thickness and clearances before you export to 3MF, STL or STEP.</p>
+        <p>Write parts in code, by hand or with a coding agent. FerusCAD checks overhangs, thin walls, and clearances before exporting 3MF, STL, or STEP.</p>
         <div class="actions">
           <a class="button primary" href="/convert/">Try the converter <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h15m-6-6 6 6-6 6"/></svg></a>
           <a class="button" href="#install"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="m2 4 6 6-6 6m8 0h8"/></svg>Install FerusCAD</a>
@@ -61,7 +61,7 @@
 
   <section id="parts" class="wrap">
     <div class="bar">
-      <h2>Explore the models</h2>
+      <h2>Interactive models</h2>
       <a href="https://github.com/praveenperera/feruscad/blob/master/docs/recipes.md">More examples ↗</a>
     </div>
     <div class="parts-tabs" role="tablist" aria-label="Model">
@@ -75,7 +75,7 @@
         <img src="demos/spur-gears/render.webp" width="1600" height="1152" alt="">Spur gears</button>
     </div>
     <div id="demo" role="tabpanel" aria-labelledby="d-wall-bracket">
-      <p id="demo-about">Each M4 screw hole stays 10 mm from the side as you change the bracket width.</p>
+      <p id="demo-about">Countersunk M4 holes stay 10 mm from the edges as you change the bracket width.</p>
       <div class="bench">
         <div class="stage">
           <iframe id="demo-view" src="demos/wall-bracket/viewer.html" loading="lazy" title="Interactive 3D view of the wall bracket"></iframe>
@@ -102,8 +102,8 @@
   <section class="convert-strip">
     <div class="bar wrap">
       <div>
-        <h2>Convert files in your browser</h2>
-        <p>Turn STEP into STL or GLB, or switch between DXF and SVG. Files stay on your device.</p>
+        <h2>Convert CAD files in your browser</h2>
+        <p>Convert STEP to GLB or STL, or between DXF and SVG. Files stay on your device.</p>
       </div>
       <a class="button primary" href="/convert/">Open converter →</a>
     </div>
@@ -113,7 +113,7 @@
     <div class="install">
       <div class="installer">
         <h3>Command line</h3>
-        <p>For macOS, Linux and Windows. <a href="https://github.com/praveenperera/feruscad/blob/master/docs/install.md">Installation guide ↗</a></p>
+        <p>For macOS, Linux, and Windows. <a href="https://github.com/praveenperera/feruscad/blob/master/docs/install.md">Installation guide ↗</a></p>
         <div class="tabs" role="tablist" aria-label="Installation method">
           <button type="button" role="tab" id="t-npm" aria-controls="p-npm" aria-selected="true">npm</button>
           <button type="button" role="tab" id="t-curl" aria-controls="p-curl" aria-selected="false" tabindex="-1">Bash</button>
@@ -131,12 +131,12 @@
       </div>
       <div class="installer">
         <h3>Agent skill</h3>
-        <p>Teach your coding agent to edit and check parts. <a href="https://github.com/praveenperera/feruscad/blob/master/docs/agents.md">Agent guide ↗</a></p>
+        <p>Let your coding agent write and check parts. <a href="https://github.com/praveenperera/feruscad/blob/master/docs/agents.md">Agent guide ↗</a></p>
         <div class="cmd"><code>npx skills add praveenperera/feruscad --skill feruscad</code><button class="copy" type="button">Copy</button></div>
       </div>
     </div>
     <h3>Make your first box</h3>
-    <p>Create a box with a lid, set its width to 80 mm and export the files to <code>out/box</code>.</p>
+    <p>Create a box with a lid, set its width to 80 mm, and export 3MF, STL, and a 3D preview to <code>out/box</code>.</p>
     <div class="cmd"><code>feruscad new box
 feruscad export box.fcad width=80mm</code><button class="copy" type="button">Copy</button></div>
   </section>

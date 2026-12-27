@@ -328,7 +328,7 @@ fn cup(outer: Length, height: Length) -> Result<Solid> {
 
 ### A lid that clicks
 
-Two arms bend inward and their hooks jump into windows in the walls; **no check tells whether an arm bends far enough or breaks**, so print it and try.
+Two arms bend inward and their hooks latch into side windows.
 
 ```fcad snap.fcad
 //! A box with a cover whose two arms click into windows
@@ -1285,8 +1285,7 @@ moves parts apart and `--hide NAME` leaves one out. `--json` has the path in `pi
 - `feruscad ready ledge.fcad` runs all checks, including declared model tests, and slices the file with OrcaSlicer if Docker is there. Only then it says `READY`
 - You looked at `pictures/overview.png` in `out/ledge`. Each feature of the request is there, on the right side, and open where it should be
 - Every export also writes a self-contained, offline `viewer.html` alongside `pictures/`. Show `viewer.html` inline when your interface supports HTML preview, or point the person to open `out/ledge/viewer.html` in any desktop or mobile browser so they can orbit, explode, and cross-section the 3D design interactively. [A link](https://github.com/praveenperera/feruscad/blob/master/docs/pictures.md#links-into-the-viewer) such as `viewer.html#view=front&cut=z:12` opens it at the place that you talk about
-- Tell the person which sizes you chose yourself, which side lies on the bed, and which file to open. Say what
-  [no check can know](https://github.com/praveenperera/feruscad/blob/master/docs/limits.md#what-no-check-tells-you), and that fits are guesses until
+- Tell the person which sizes you chose yourself, which side lies on the bed, and which file to open. Note that default fits are estimates until
   [their printer is measured](https://github.com/praveenperera/feruscad/blob/master/docs/start.md#measure-your-printer). `feruscad calibrate` writes the plate for that. Record each [source](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#where-each-value-comes-from). A bare number is an estimate
 
 ## Search for a smaller design

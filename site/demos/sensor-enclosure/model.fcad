@@ -1,15 +1,15 @@
-//! A two-part enclosure for a small circuit board, with posts for its screws, a USB-C opening and a lid that clicks in
+//! Snap-fit enclosure for a small circuit board with mounting posts and a USB-C cutout
 
-/// Of the circuit board, along x
+/// Board width (X)
 input board_x: Length = 50mm in 36mm..=100mm
-/// Of the circuit board, along y
+/// Board depth (Y)
 input board_y: Length = 30mm in 26mm..=70mm
-/// Inside, from the floor to the lid
+/// Interior height from floor to lid
 input room: Length = 20mm in 18mm..=40mm
 
 let wall = 2mm
 let post = 5mm
-/// Between the lid and the walls
+/// Clearance between lid and walls
 let gap = 0.3mm
 
 fn build() -> Result<Design> {
@@ -17,18 +17,18 @@ fn build() -> Result<Design> {
     let shell = rounded_rectangle(width, height: depth, radius: 3mm)?.extrude(height)?
         .shell(open: faces().facing(Z), wall)?
 
-    // four posts for the board, with holes for M2.5 screws that cut their own thread
+    // four mounting posts with pilot holes for M2.5 self-tapping screws
     let (x, y) = (board_x / 2 - 3mm, board_y / 2 - 3mm)
     let posts = for at in [(-x, -y), (x, -y), (-x, y), (x, y)] {
         let hole = circle(radius: printer.hole(2.1mm) / 2, at)?
         circle(radius: 3mm, at)?.with_holes([hole])?.extrude(post + 1mm, on: level(wall - 1mm)?)?
     }
-    // the plug of a USB-C cable goes in from the front, just above a board of 1.6 mm. The flat top prints as a bridge
+    // front USB-C cutout above a 1.6 mm board; flat top prints as a bridge
     let middle = wall + post + 3.2mm
     let plug = rounded_rectangle(width: 9.6mm, height: 3.8mm, radius: 1.8mm, at: (0mm, middle))?
         .join(rectangle(width: 9.6mm, height: 1.9mm, at: (0mm, middle + 0.95mm))?)?
         .extrude(wall + 2mm, on: FRONT.moved((0mm, 1mm + wall - depth / 2, 0mm))?)?
-    // windows in both ends for the hooks of the lid
+    // side windows for the lid snap hooks
     let windows = box(width: width + 2mm, depth: 9mm, height: 4mm, center: (0mm, 0mm, height - 7mm))?
     let base = part("base", shell.join_all(posts)?.cut_all([plug, windows])?)?
 
@@ -39,7 +39,7 @@ fn build() -> Result<Design> {
     design(parts: [base, lid], fits: [clearance(base, lid, gap)?])
 }
 
-/// An arm that bends inward. Its hook is slanted below, to slide in, and flat on top, to hold
+/// Snap arm with a beveled lead-in and flat catch
 fn hook(inner: Length, top: Length) -> Result<Solid> {
     let (low, catch) = (top - 10mm, top - 5.6mm)
     let side = [
@@ -49,5 +49,5 @@ fn hook(inner: Length, top: Length) -> Result<Solid> {
     polygon(side)?.extrude(8mm, on: FRONT.moved((0mm, 4mm, 0mm))?)
 }
 
-/// The level plane at a height
+/// Horizontal plane at z
 fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }

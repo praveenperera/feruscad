@@ -2,19 +2,19 @@
 
 const PARTS = {
   "wall-bracket": {
-    about: "Each M4 screw hole stays 10 mm from the side as you change the bracket width.",
+    about: "Countersunk M4 holes stay 10 mm from the edges as you change the bracket width.",
     parameter: "width=60mm",
   },
   "sensor-enclosure": {
-    about: "Use Explode to lift the lid and see how the hooks fit into the side windows. The lid has 0.3 mm of clearance.",
+    about: "Drag Explode to lift the lid and inspect the snap hooks in the side windows (0.3 mm lid clearance).",
     parameter: "board_x=65mm",
   },
   "barrel-hinge": {
-    about: "This hinge prints in one piece. Use Cross-section along X to see the cones that hold the leaves together.",
+    about: "Prints in place without supports. Turn on Cross-section (X) to see the internal hinge cones.",
     parameter: "reach=40mm",
   },
   "spur-gears": {
-    about: "The distance between the pins depends on the tooth count. Use Explode to see the frame underneath.",
+    about: "Pin spacing updates from the tooth count. Drag Explode to see the two-pin frame underneath.",
     parameter: "teeth=48",
   },
 };
@@ -132,7 +132,7 @@ async function fill(node, slug, file, paint) {
     const link = document.createElement("a");
     link.href = `demos/${slug}/${file}`;
     link.textContent = file;
-    node.replaceChildren("This did not load. Open ", link, " by itself.");
+    node.replaceChildren("Could not load ", link, ". Open it directly.");
   }
   if (shown === slug) node.parentElement.scrollTo(0, 0);
 }
@@ -184,7 +184,7 @@ for (const frame of document.querySelectorAll(".stage iframe")) {
     const shield = document.createElement("button");
     shield.type = "button";
     shield.className = "shield";
-    shield.append(span("label", "Tap to turn the model"));
+    shield.append(span("label", "Tap to rotate"));
     shield.addEventListener("click", () => { shield.hidden = true; });
     frame.after(shield);
     // back in place once the viewer is out of sight
