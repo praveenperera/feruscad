@@ -42,11 +42,17 @@ function Write-PlateProgress([string]$Stage) {
         native_version = $report.version
     } | ConvertTo-Json -Compress
     # keep the previous complete snapshot if the worker is killed during a write
-    [IO.File]::WriteAllText("$progressFile.tmp", $snapshot)
-    if ([IO.File]::Exists($progressFile)) {
-        [IO.File]::Replace("$progressFile.tmp", $progressFile, [System.Management.Automation.Language.NullString]::Value)
+    # ignore transient antivirus or indexer locks so progress logging cannot fail a healthy run
+    try {
+        [IO.File]::WriteAllText("$progressFile.tmp", $snapshot)
+        if ([IO.File]::Exists($progressFile)) {
+            [IO.File]::Replace("$progressFile.tmp", $progressFile, [System.Management.Automation.Language.NullString]::Value)
+        }
+        else { [IO.File]::Move("$progressFile.tmp", $progressFile) }
     }
-    else { [IO.File]::Move("$progressFile.tmp", $progressFile) }
+    catch [IO.IOException], [UnauthorizedAccessException] {
+        Write-Verbose "Skipped progress update for ${Stage}: $($_.Exception.Message)"
+    }
 }
 
 function Get-PlateHash([string]$FileName) {

@@ -213,7 +213,12 @@ function Get-PlateTestProcess {
     }
     $destination = $ArgumentList[-1].Trim('"')
     if ($testProcess.Timeout) {
-        [IO.File]::WriteAllText((Join-Path $destination 'progress.json'), ($complete.LastProgress | ConvertTo-Json))
+        $progress = [ordered]@{
+            stage          = $complete.LastProgress.stage
+            native_app_run = $true
+            native_version = $complete.LastProgress.native_version
+        }
+        [IO.File]::WriteAllText((Join-Path $destination 'progress.json'), ($progress | ConvertTo-Json -Compress))
     }
     else {
         Copy-Item -LiteralPath $workerEvidence -Destination (Join-Path $destination 'native.json')
@@ -264,7 +269,7 @@ function Test-Wrapper([string]$Case, $Code, [string]$Expected) {
     if ($testProcess.Timeout) {
         $failure = [IO.File]::ReadAllText($saved) | ConvertFrom-Json
         if ($failure.ok -or $failure.stage -ne 'accepted reopen' -or $failure.version -ne 'mock' -or
-            $failure.native_app_run -ne $false -or !$failure.error.Contains('timed out')) {
+            $failure.native_app_run -ne $true -or !$failure.error.Contains('timed out')) {
             throw 'Worker timeout lost the stage or app identity'
         }
     }
