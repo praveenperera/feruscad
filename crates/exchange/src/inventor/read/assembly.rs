@@ -4,13 +4,34 @@ use super::{Reader, basename, text};
 use crate::{Inventory, Outcome, Refusal, Transfer};
 use eyre::{Result, ensure, eyre};
 use feruscad_kernel::{Affine, Placement, check_budget, v3};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroU128,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DocumentId(NonZeroU128);
+
+impl DocumentId {
+    pub fn from_bytes(bytes: [u8; 16]) -> Option<Self> {
+        NonZeroU128::new(u128::from_le_bytes(bytes)).map(Self)
+    }
+
+    pub fn verify(self, actual: Option<Self>, name: &str) -> Result<()> {
+        let actual =
+            actual.ok_or_else(|| eyre!("missing document ID for supplied member {name}"))?;
+        ensure!(
+            actual == self,
+            "document ID mismatch for supplied member {name}"
+        );
+        Ok(())
+    }
+}
 
 pub(super) struct Occurrence {
     pub label: String,
     pub member: String,
-    pub document_id: [u8; 16],
-    pub database_id: [u8; 16],
+    pub document_id: Option<DocumentId>,
     pub local: Placement,
 }
 
@@ -23,8 +44,7 @@ pub(super) struct BodyDescriptor {
 
 pub(super) struct LinkTarget {
     pub member: String,
-    pub document_id: [u8; 16],
-    pub database_id: [u8; 16],
+    document_id: Option<DocumentId>,
 }
 
 fn placement(one: u16, zero: u16, data: &[u8]) -> Result<Placement> {
@@ -101,34 +121,20 @@ pub(super) fn parse_descriptor(payload: &[u8]) -> Result<BodyDescriptor> {
     Ok(BodyDescriptor { kind, carrier, key })
 }
 
-pub(super) fn check_member_ids(
-    seen: &mut HashMap<String, ([u8; 16], [u8; 16])>,
+pub(super) fn check_member_id(
+    seen: &mut HashMap<String, DocumentId>,
     member: &str,
-    document_id: [u8; 16],
-    database_id: [u8; 16],
+    document_id: Option<DocumentId>,
 ) -> Result<()> {
-    let zero = [0u8; 16];
-    if document_id == zero && database_id == zero {
-        return Ok(());
-    }
-    if let Some((prev_doc, prev_db)) = seen.get_mut(member) {
-        if document_id != zero && *prev_doc != zero {
+    if let Some(id) = document_id {
+        if let Some(previous) = seen.get(member) {
             ensure!(
-                *prev_doc == document_id,
+                *previous == id,
                 "ambiguous assembly member {member}: referenced with different document IDs"
             );
-        } else if document_id != zero {
-            *prev_doc = document_id;
-        } else if database_id != zero && *prev_db != zero {
-            ensure!(
-                *prev_db == database_id,
-                "ambiguous assembly member {member}: referenced with different database IDs"
-            );
-        } else if database_id != zero {
-            *prev_db = database_id;
+        } else {
+            seen.insert(member.to_owned(), id);
         }
-    } else {
-        seen.insert(member.to_owned(), (document_id, database_id));
     }
     Ok(())
 }
@@ -168,8 +174,14 @@ pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, LinkTarget>> {
         r.take(2)?;
         text(r)?;
         r.take(8)?;
-        let document_id = r.array()?;
-        let database_id = r.array()?;
+        // schema 12 FileRef stores the stable RSeDb document ID first, in stored
+        // byte order. The second ID names a save and can change after an edit
+        let document_id = DocumentId::from_bytes(r.array()?);
+        let revision = r.id()?;
+        ensure!(
+            document_id.is_some() || revision.0 == [0; 16],
+            "assembly member {member} has a revision but no document ID"
+        );
         let index = r.u32()?;
         let _occurrences = r.u32()?;
         let _version = r.u32()?;
@@ -179,7 +191,7 @@ pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, LinkTarget>> {
             text(r)?;
             r.u32()?;
         }
-        check_member_ids(&mut seen_ids, &member, document_id, database_id)?;
+        check_member_id(&mut seen_ids, &member, document_id)?;
         ensure!(
             targets
                 .insert(
@@ -187,7 +199,6 @@ pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, LinkTarget>> {
                     LinkTarget {
                         member,
                         document_id,
-                        database_id,
                     },
                 )
                 .is_none(),
@@ -266,7 +277,6 @@ pub(super) fn read(
             label,
             member: member.clone(),
             document_id: link.document_id,
-            database_id: link.database_id,
             local,
         });
     }

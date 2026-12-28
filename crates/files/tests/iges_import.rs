@@ -251,6 +251,26 @@ fn sewn_faces_and_open_sheet() {
     assert_eq!(m.report.losses[0].issue, IgesIssue::Shell);
 }
 #[test]
+fn iges_open_shell_losses_share_an_index_only_within_one_placement() {
+    let mut f = Fixture::default();
+    let faces = f.cube(false, 5);
+    let def = f.add(format!("308,0,4Hpart,5,{}", list(&faces)));
+    f.add(format!("408,{def},0,0,0,1"));
+    f.add(format!("408,{def},2,0,0,1"));
+    let model = read_iges(f.text().as_bytes()).unwrap();
+    let losses = model.report.losses;
+    assert_eq!(losses.len(), 10);
+    assert_ne!(losses[0].occurrence, losses[5].occurrence);
+    for shell in losses.as_chunks::<5>().0 {
+        assert!(
+            shell.iter().all(
+                |loss| loss.issue == IgesIssue::Shell && loss.occurrence == shell[0].occurrence
+            )
+        );
+    }
+}
+
+#[test]
 fn instance_and_matrix() {
     let mut f = Fixture::default();
     let faces = f

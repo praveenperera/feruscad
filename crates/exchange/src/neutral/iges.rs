@@ -1,6 +1,6 @@
 //! Placed IGES solids and every entity that did not become one
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use feruscad_files::{IgesBody, IgesIssue, IgesReadError, IgesReadReport, read_iges};
 use feruscad_kernel::{Color, Id, Painted, Placement, Surface, Triangle, TrimmedSurface};
@@ -148,21 +148,23 @@ fn losses(report: IgesReadReport, found: &mut Found) {
         let kind = loss.kind.number();
         match effect(loss.issue, kind) {
             Effect::Solid(why) => {
-                *solids
+                let (places, count) = solids
                     .entry((loss.entity.number(), kind, why))
-                    .or_insert(0_usize) += 1;
+                    .or_insert_with(|| (BTreeSet::new(), 0_usize));
+                places.insert(loss.occurrence);
+                *count += 1;
             }
             Effect::Notice(property, reason) => {
                 *notices.entry((kind, property, reason)).or_insert(0_usize) += 1;
             }
         }
     }
-    for ((entity, kind, why), count) in solids {
+    for ((entity, kind, why), (places, count)) in solids {
         let mut detail = format!("entity {entity} (type {kind}): {why}");
-        if count > 1 {
+        if count > places.len() {
             detail += &format!(", with {count} entities omitted");
         }
-        found.missing(String::new(), 1, "unavailable_body", detail);
+        found.missing(String::new(), places.len(), "unavailable_body", detail);
     }
     for ((kind, property, reason), count) in notices {
         let outcome = if property == "color" {

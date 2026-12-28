@@ -1,7 +1,7 @@
 //! Bounded RSe metadata and bulk streams from an in-memory compound file
 
 use super::{
-    InventorHistory, Reader, assembly,
+    DocumentId, InventorHistory, Reader, assembly,
     history::DesignLayout,
     segment::{Registry, Segment},
     text,
@@ -170,17 +170,52 @@ pub(super) fn read(
     inv: &mut Inventory,
     label: &str,
     format: Format,
-) -> Result<File> {
+    expected: Option<DocumentId>,
+) -> Result<(Option<DocumentId>, File)> {
     let mut file = compound(bytes)?;
     let mut registry = registry(&mut file, allowance)?;
     let mut meta = BTreeSet::new();
     let mut bulk = BTreeSet::new();
-    for entry in file.read_storage("/RSeStorage")?.filter(|e| e.is_stream()) {
+    let mut databases = Vec::new();
+    for entry in file.read_storage("/RSeStorage")? {
+        if entry.is_storage() {
+            // Inventor numbers the save folders V1, V2, ... RSeDb starts with
+            // the same document ID that the schema 12 UFRxDoc header repeats
+            if entry
+                .name()
+                .strip_prefix(['V', 'v'])
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+            {
+                let path = entry.path().join("RSeDb");
+                if file.is_stream(&path) {
+                    databases.push(path);
+                }
+            }
+            continue;
+        }
         if let Some(token) = entry.name().strip_prefix('M') {
             meta.insert(token.to_owned());
         } else if let Some(token) = entry.name().strip_prefix('B') {
             bulk.insert(token.to_owned());
         }
+    }
+    let mut document_id = None;
+    for path in databases {
+        let mut bytes = [0; 16];
+        allowance.charge(bytes.len())?;
+        file.open_stream(path)?
+            .read_exact(&mut bytes)
+            .wrap_err("short RSeDb document ID")?;
+        if let Some(id) = DocumentId::from_bytes(bytes) {
+            ensure!(
+                document_id.is_none_or(|previous| previous == id),
+                "conflicting RSeDb document IDs"
+            );
+            document_id = Some(id);
+        }
+    }
+    if let Some(id) = expected {
+        id.verify(document_id, label)?;
     }
     ensure!(
         !meta.is_empty() && meta == bulk,
@@ -360,7 +395,7 @@ pub(super) fn read(
     }
     if format == Format::Ipt {
         ensure!(!bodies.is_empty(), "no active solid");
-        return Ok(File::Part(bodies));
+        return Ok((document_id, File::Part(bodies)));
     }
     let graphics = graphics.ok_or_else(|| eyre!("no assembly graphics"))?;
     let links = stream(&mut file, "/UFRxDoc", allowance)?;
@@ -375,12 +410,8 @@ pub(super) fn read(
             .detail("Could not read assembly occurrence suppression flags from AmDc."),
         );
     }
-    Ok(File::Assembly(assembly::read(
-        &links,
-        &graphics,
-        &suppressed,
-        inv,
-    )?))
+    let members = assembly::read(&links, &graphics, &suppressed, inv)?;
+    Ok((document_id, File::Assembly(members)))
 }
 
 fn read_suppressed_occurrences(

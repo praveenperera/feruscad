@@ -528,10 +528,12 @@ impl File {
         model: &mut IgesModel,
     ) -> Result<()> {
         let mut d = Drawing::default();
+        // several trims can refer to the same unsupported basis in one instance
+        let occurrence = model.report.losses.len();
         for &id in ids {
             match self.patch(&mut d, self.get(id)?, context) {
                 Err(Rejected(bad, issue)) => {
-                    model.loss(self, id, bad, issue)?;
+                    model.loss_at(self, occurrence, id, bad, issue)?;
                     shells.missing(&context.groups, None);
                 }
                 other => other?,
@@ -592,8 +594,9 @@ impl IgesModel {
         bad: usize,
         issue: IgesIssue,
     ) -> Result<()> {
+        let occurrence = self.report.losses.len();
         for source in faces {
-            self.loss(file, source.face.0, bad, issue)?;
+            self.loss_at(file, occurrence, source.face.0, bad, issue)?;
         }
         Ok(())
     }

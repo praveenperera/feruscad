@@ -128,6 +128,8 @@ pub struct IgesFaceColor {
 /// A lost occurrence and the directory entry that prevented import.
 #[derive(Debug, Clone)]
 pub struct IgesLoss {
+    /// Report-local occurrence index shared by face errors from one rejected placement
+    pub occurrence: usize,
     /// Directory sequence of the requested entity.
     pub root: IgesEntity,
     /// Directory sequence of the offending entity.
@@ -137,7 +139,7 @@ pub struct IgesLoss {
     /// Why it was skipped.
     pub issue: IgesIssue,
 }
-/// File metadata and losses. Counts refer to definitions before instancing.
+/// File metadata with directory counts before instancing and losses after expansion
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct IgesReadReport {
@@ -234,7 +236,19 @@ impl File {
 
 impl IgesModel {
     fn loss(&mut self, file: &File, root: usize, id: usize, issue: IgesIssue) -> Result<()> {
+        self.loss_at(file, self.report.losses.len(), root, id, issue)
+    }
+
+    fn loss_at(
+        &mut self,
+        file: &File,
+        occurrence: usize,
+        root: usize,
+        id: usize,
+        issue: IgesIssue,
+    ) -> Result<()> {
         self.report.losses.push(IgesLoss {
+            occurrence,
             root: IgesEntity(file.lookup(root)?.id),
             entity: IgesEntity(id),
             kind: IgesKind(file.lookup(id)?.kind),

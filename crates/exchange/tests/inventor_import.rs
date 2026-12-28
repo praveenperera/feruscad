@@ -64,7 +64,7 @@ fn fixed(offset: f64) -> Vec<u8> {
     convert(&session, Selection::Whole, Target::Ipt)
 }
 
-fn editable() -> Vec<u8> {
+fn editable(model_name: &str, height: f64) -> Vec<u8> {
     let key = |s: &str| s.parse::<Key>().unwrap();
     let corners = [
         ("a", 0., 0.),
@@ -106,9 +106,9 @@ fn editable() -> Vec<u8> {
         then: vec![],
     };
     let model = ParametricModel::new(
-        key("model"),
+        key(model_name),
         ModelParts {
-            parameters: Parameters::new(vec![(key("height"), Formula::mm(10.))]).unwrap(),
+            parameters: Parameters::new(vec![(key("height"), Formula::mm(height))]).unwrap(),
             parts: vec![part],
             ..Default::default()
         },
@@ -167,7 +167,7 @@ fn all(session: &Session, volume: f64) {
 
 #[test]
 fn fixed_and_editable_exports_open_as_fixed_solids() {
-    let bytes = editable();
+    let bytes = editable("model", 10.);
     sample("editable.ipt", &bytes);
     let session = open("plate.ipt", &bytes, &[], Limits::default()).unwrap();
     let inventory = session.inspect();
@@ -895,25 +895,109 @@ fn all_missing_members_are_listed_once_including_nested_references() {
     );
 }
 
+const DATABASE: &str = "/RSeStorage/V1/RSeDb";
+
+fn part_ids(part: &[u8]) -> [u8; 32] {
+    let mut file = CompoundFile::open(Cursor::new(part.to_vec())).unwrap();
+    let mut ids = [0; 32];
+    ids[..16].copy_from_slice(&stream(&mut file, DATABASE)[..16]);
+    ids[16..].copy_from_slice(&stream(&mut file, "/RSeStorage/RSeDbRevisionInfo")[8..24]);
+    let links = stream(&mut file, "/UFRxDoc");
+    assert_eq!(&links[140..156], &ids[..16]);
+    assert_eq!(&links[120..136], &ids[16..]);
+    ids
+}
+
+fn stamp(bytes: Vec<u8>, path: &str, ids: [u8; 32]) -> Vec<u8> {
+    replace(bytes, "/UFRxDoc", |links| {
+        let name = utf16(path);
+        let at = links.windows(name.len()).position(|w| w == name).unwrap() + name.len();
+        links[at + 22..at + 54].copy_from_slice(&ids);
+    })
+}
+
+#[test]
+fn supplied_member_must_match_the_document_even_after_a_save() {
+    let part = editable("pin", 10.);
+    let edited = editable("pin", 15.);
+    let other = editable("spacer", 15.);
+    let ids = part_ids(&part);
+    assert_eq!(ids[..16], part_ids(&edited)[..16]);
+    assert_ne!(ids[16..], part_ids(&edited)[16..]);
+    assert_ne!(ids[..16], part_ids(&other)[..16]);
+    let root = stamp(assembly(&[("pin.ipt", "pin", IDENTITY)]), "pin.ipt", ids);
+    let load = |bytes: &[u8]| open("root.iam", &root, &[("PIN.IPT", bytes)], Limits::default());
+    for bytes in [&part, &edited] {
+        assert_eq!(load(bytes).unwrap().inspect().occurrences.known, 1);
+    }
+    let refuse = |bytes: &[u8], why: &str| {
+        let error = load(bytes).unwrap_err();
+        let ExchangeError::InvalidSource {
+            reason: Refusal::InvalidInput { message },
+            inventory,
+        } = error
+        else {
+            panic!("{error}")
+        };
+        assert!(
+            message.contains(why) && message.contains("PIN.IPT"),
+            "{message}"
+        );
+        assert_eq!(inventory.occurrences.known, 0);
+    };
+    refuse(&other, "document ID mismatch");
+    let unknown = replace(part, DATABASE, |bytes| bytes[..16].fill(0));
+    refuse(&unknown, "missing document ID");
+}
+
+#[test]
+fn a_later_reference_checks_a_cached_subassembly_by_document_id() {
+    let part = fixed(0.);
+    let sub = assembly(&[("pin.ipt", "pin", IDENTITY)]);
+    let mut file = CompoundFile::open(Cursor::new(sub)).unwrap();
+    file.create_storage("/RSeStorage/V11").unwrap();
+    file.create_stream("/RSeStorage/V11/RSeDb")
+        .unwrap()
+        .write_all(&[7; 16])
+        .unwrap();
+    let sub = file.into_inner().into_inner();
+    let root = assembly(&[
+        ("sub.iam", "first", IDENTITY),
+        ("next.iam", "next", IDENTITY),
+    ]);
+    let next = assembly(&[("sub.iam", "second", IDENTITY)]);
+    let run = |id| {
+        let next = stamp(next.clone(), "sub.iam", [id; 32]);
+        open(
+            "root.iam",
+            &root,
+            &[("next.iam", &next), ("sub.iam", &sub), ("pin.ipt", &part)],
+            Limits::default(),
+        )
+    };
+    assert_eq!(run(7).unwrap().inspect().occurrences.known, 2);
+    let error = run(8).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("document ID mismatch for supplied member sub.iam"),
+        "{error}"
+    );
+}
+
 #[test]
 fn duplicate_filename_with_different_document_ids_is_refused() {
     let part = fixed(0.);
+    let ids = part_ids(&part);
     let place = |x| [[1., 0., 0., x], IDENTITY[1], IDENTITY[2]];
-    let stamp = |bytes: Vec<u8>, path: &str, id: u8| {
-        replace(bytes, "/UFRxDoc", |links| {
-            let name = utf16(path);
-            let at = links.windows(name.len()).position(|w| w == name).unwrap() + name.len();
-            links[at + 22..at + 54].fill(id);
-        })
-    };
 
     // single assembly referencing two different parts with the same basename
     let single = assembly(&[
         (r"C:\left\plate.ipt", "left", place(0.)),
         (r"C:\right\plate.ipt", "right", place(10.)),
     ]);
-    let single = stamp(single, r"C:\left\plate.ipt", 0xA1);
-    let single = stamp(single, r"C:\right\plate.ipt", 0xB2);
+    let single = stamp(single, r"C:\left\plate.ipt", ids);
+    let single = stamp(single, r"C:\right\plate.ipt", [0xB2; 32]);
     let error = open(
         "root.iam",
         &single,
@@ -930,17 +1014,17 @@ fn duplicate_filename_with_different_document_ids_is_refused() {
     let left = stamp(
         assembly(&[(r"C:\left\Part1.ipt", "body", IDENTITY)]),
         r"C:\left\Part1.ipt",
-        0xA1,
+        ids,
     );
     let right_diff = stamp(
         assembly(&[(r"C:\right\Part1.ipt", "body", IDENTITY)]),
         r"C:\right\Part1.ipt",
-        0xB2,
+        [0xB2; 32],
     );
     let right_same = stamp(
         assembly(&[(r"C:\right\Part1.ipt", "body", IDENTITY)]),
         r"C:\right\Part1.ipt",
-        0xA1,
+        ids,
     );
     let top = assembly(&[("left.iam", "l", place(0.)), ("right.iam", "r", place(10.))]);
     let error = open(

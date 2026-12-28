@@ -351,6 +351,7 @@ impl File {
                 Err(IgesReadError::Syntax { .. }) => {
                     let e = &file.entries[i];
                     report.losses.push(IgesLoss {
+                        occurrence: report.losses.len(),
                         root: IgesEntity(e.id),
                         entity: IgesEntity(e.id),
                         kind: IgesKind(e.kind),

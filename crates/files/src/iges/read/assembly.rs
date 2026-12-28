@@ -50,6 +50,7 @@ impl Assembly {
                 match file.matrix(e.id, e.id, world) {
                     Ok(_) => (),
                     Err(Rejected(_, issue)) => report.losses.push(IgesLoss {
+                        occurrence: report.losses.len(),
                         root: IgesEntity(e.id),
                         entity: IgesEntity(e.id),
                         kind: IgesKind(e.kind),
@@ -315,6 +316,7 @@ impl IgesModel {
                 }
             })();
             match result {
+                // each visit can place the same solid, even under the same nested instance
                 Err(Rejected(bad, issue)) => self.loss(file, id, bad, issue)?,
                 other => other?,
             }

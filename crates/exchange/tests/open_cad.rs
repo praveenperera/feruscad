@@ -418,6 +418,71 @@ fn an_unsupported_iges_face_blocks_the_whole_but_not_the_other_solid() {
 }
 
 #[test]
+fn two_iges_instances_of_one_unsupported_solid_leave_two_missing_placements() {
+    use std::fmt::Write;
+
+    let (iges, _) = convert(&open(pair().as_bytes()), Selection::Whole, Target::Iges);
+    let source = String::from_utf8(open_cad::with_unsupported_plane(&iges)).unwrap();
+    let solid = source
+        .lines()
+        .find(|line| line.starts_with("     186") && line.as_bytes()[72] == b'D')
+        .unwrap();
+    let solid = solid[73..].trim().parse::<usize>().unwrap();
+    let counts = source.lines().last().unwrap();
+    let d = counts[17..24].trim().parse::<usize>().unwrap();
+    let p = counts[25..32].trim().parse::<usize>().unwrap();
+    let (directory, parameters) = source.split_at(source.len() - (p + 1) * 81);
+    let mut file = directory.to_owned();
+    let mut data = parameters[..p * 81].to_owned();
+    // place the damaged solid twice and leave the second solid at the top level
+    let definition = d + 1;
+    let rows = [
+        format!("308,0,4Hpart,1,{solid};"),
+        format!("408,{definition},0,0,0,1;"),
+        format!("408,{definition},80,0,0,1;"),
+    ];
+    for (i, row) in rows.iter().enumerate() {
+        let id = definition + 2 * i;
+        let param = p + 1 + i;
+        let kind = &row[..3];
+        writeln!(file, "{kind:>8}{param:8}{:48}00000000D{id:07}", "").unwrap();
+        writeln!(file, "{kind:>8}{:16}{:8}{:40}D{:07}", "", 1, "", id + 1).unwrap();
+        writeln!(data, "{row:<64}{id:8}P{param:07}").unwrap();
+    }
+    file.push_str(&data);
+    writeln!(
+        file,
+        "{}D{:7}P{:7}{:40}T0000001",
+        &counts[..16],
+        d + 6,
+        p + 3,
+        ""
+    )
+    .unwrap();
+
+    let session = open(file.as_bytes());
+    let inv = session.inspect();
+    assert_eq!((inv.definitions.known, inv.definitions.incomplete), (1, 1));
+    assert_eq!((inv.occurrences.known, inv.occurrences.incomplete), (1, 2));
+    let missing = inv
+        .items
+        .iter()
+        .find(|item| item.missing.is_some())
+        .unwrap();
+    assert_eq!(missing.occurrences.len(), 2);
+    assert!(missing.missing.as_deref().unwrap().contains("type 140"));
+    assert!(matches!(
+        session.select(Selection::Whole),
+        Err(Refusal::IncompleteAssembly {
+            missing_occurrences: 2,
+            ..
+        })
+    ));
+    let (volume, _, _) = measured(&session, subset("body-1"));
+    assert!((volume - DRILLED).abs() < 2.);
+}
+
+#[test]
 fn hidden_iges_solids_need_an_explicit_selection() {
     let (iges, _) = convert(&open(pair().as_bytes()), Selection::Whole, Target::Iges);
     let text = String::from_utf8(iges).unwrap();

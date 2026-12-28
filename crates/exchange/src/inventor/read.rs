@@ -1,4 +1,4 @@
-//! Import the saved model. Component names are keys into caller-supplied bytes only
+//! Resolve supplied members by basename and verify each recorded document ID before placement
 
 mod assembly;
 mod history;
@@ -13,6 +13,7 @@ use crate::{
     ExactBody, ExchangeError, Format, Input, Inventory, Item, Model, Outcome, Refusal, Transfer,
     exact::ExactAssembly,
 };
+use assembly::DocumentId;
 use eyre::{Result, WrapErr, ensure};
 use feruscad_kernel::{Placement, check_budget};
 use std::{
@@ -89,8 +90,8 @@ struct Definition {
 
 struct Import<'a> {
     supplied: HashMap<String, Input<'a>>,
-    decoded: HashMap<String, Document>,
-    member_ids: HashMap<String, ([u8; 16], [u8; 16])>,
+    decoded: HashMap<String, (Option<DocumentId>, Document)>,
+    member_ids: HashMap<String, DocumentId>,
     active: HashSet<String>,
     definitions: Vec<Definition>,
     allowance: storage::Allowance,
@@ -100,13 +101,25 @@ struct Import<'a> {
 
 impl<'a> Import<'a> {
     fn load(&mut self, name: &str, input: Input<'a>, inv: &mut Inventory) -> Result<Document> {
-        if let Some(doc) = self.decoded.get(name) {
+        let expected = self.member_ids.get(name).copied();
+        if let Some((actual, doc)) = self.decoded.get(name) {
+            // a later subassembly can supply the first ID for an already decoded member
+            if let Some(id) = expected {
+                id.verify(*actual, name)?;
+            }
             return Ok(doc.clone());
         }
         let label = basename(input.name);
         let format = extension(name).unwrap_or(inv.format);
-        let file = storage::read(input.bytes, &mut self.allowance, inv, label, format)
-            .wrap_err_with(|| format!("reading {label}"))?;
+        let (actual, file) = storage::read(
+            input.bytes,
+            &mut self.allowance,
+            inv,
+            label,
+            format,
+            expected,
+        )
+        .wrap_err_with(|| format!("reading {label}"))?;
         let doc = match file {
             storage::File::Assembly(members) => Document::Assembly(members.into()),
             storage::File::Part(bodies) => {
@@ -127,7 +140,7 @@ impl<'a> Import<'a> {
                 Document::Part(start..self.definitions.len())
             }
         };
-        self.decoded.insert(name.to_owned(), doc.clone());
+        self.decoded.insert(name.to_owned(), (actual, doc.clone()));
         Ok(doc)
     }
 
@@ -165,11 +178,10 @@ impl<'a> Import<'a> {
             }
             Document::Assembly(links) => {
                 for link in links.iter() {
-                    assembly::check_member_ids(
+                    assembly::check_member_id(
                         &mut self.member_ids,
                         &link.member,
                         link.document_id,
-                        link.database_id,
                     )?;
                     let child = if path.is_empty() {
                         link.label.clone()
