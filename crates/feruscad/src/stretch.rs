@@ -33,9 +33,16 @@ impl Solid {
     ///
     /// For a distance below zero, the fault says how much can go away at most
     pub fn stretched_at(&self, face: impl Into<Faces>, by: Length) -> Result<Self> {
-        let made = self.0.stretched_at(&face.into().0, by.in_mm());
-        made.map(|s| Transform::Stretch.on(self, []).with(&by).finish(s))
-            .map_err(|e| of_stretch(e, by))
+        let face = face.into();
+        let made = self.0.stretched_at(&face.0, by.in_mm());
+        made.map(|s| {
+            Transform::Stretch
+                .on(self, [])
+                .faces(self, &face)
+                .with(&by)
+                .finish(s)
+        })
+        .map_err(|e| of_stretch(e, by))
     }
 }
 

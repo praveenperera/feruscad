@@ -835,3 +835,28 @@ fn grips_record_the_pattern_ends_and_location() {
         &cut(10., base.ending(GripEnd::RunOut(mm(2.)), base.high)),
     );
 }
+
+#[test]
+fn pocket_boss_and_stretched_at_record_selections_and_drawings() {
+    let block = Solid::block(mm(30.), mm(24.), mm(16.), Point3::ORIGIN).unwrap();
+    let top = block.find_faces(&faces().facing(Direction::Z)).unwrap();
+    let side = block.find_faces(&faces().facing(Direction::X)).unwrap();
+    let small = Loop::rectangle(mm(8.), mm(4.)).unwrap().drawing();
+    let large = Loop::rectangle(mm(12.), mm(6.)).unwrap().drawing();
+
+    let pocket_top_small = block.pocket(&top, &small, mm(2.)).unwrap();
+    let pocket_top_large = block.pocket(&top, &large, mm(2.)).unwrap();
+    let pocket_side_small = block.pocket(&side, &small, mm(2.)).unwrap();
+    different_settings(&pocket_top_small, &pocket_top_large);
+    different_settings(&pocket_top_small, &pocket_side_small);
+
+    let boss_top_small = block.boss(&top, &small, mm(2.)).unwrap();
+    let boss_top_large = block.boss(&top, &large, mm(2.)).unwrap();
+    let boss_side_small = block.boss(&side, &small, mm(2.)).unwrap();
+    different_settings(&boss_top_small, &boss_top_large);
+    different_settings(&boss_top_small, &boss_side_small);
+
+    let stretch_top = block.stretched_at(&top, mm(2.)).unwrap();
+    let stretch_side = block.stretched_at(&side, mm(2.)).unwrap();
+    different_settings(&stretch_top, &stretch_side);
+}

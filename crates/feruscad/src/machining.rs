@@ -155,29 +155,47 @@ impl Solid {
     /// Cuts a drawing into a flat face, so deep. [`sketch_plane`](Self::sketch_plane) tells where
     /// the drawing lies
     pub fn pocket(&self, face: impl Into<Faces>, drawing: &Drawing, depth: Length) -> Result<Self> {
-        let face = &face.into().0;
-        let cut = self
-            .0
-            .pocket(&drawing.0, depth.in_mm(), Some(face), Tolerance::STANDARD);
+        let face = face.into();
+        let cut = self.0.pocket(
+            &drawing.0,
+            depth.in_mm(),
+            Some(&face.0),
+            Tolerance::STANDARD,
+        );
         let made = cut.map_err(|e| Fault::of_machining("pocket", e))?;
-        let prism = self.on_face(face, drawing, -depth)?;
+        let prism = self.on_face(&face.0, drawing, -depth)?;
         Ok(self.less(
             made,
             vec![prism],
-            Transform::Pocket.on(self, []).with(&depth),
+            Transform::Pocket
+                .on(self, [])
+                .with(drawing)
+                .faces(self, &face)
+                .with(&depth),
         ))
     }
 
     /// Raises a drawing from a flat face, so high. [`sketch_plane`](Self::sketch_plane) tells where
     /// the drawing lies
     pub fn boss(&self, face: impl Into<Faces>, drawing: &Drawing, height: Length) -> Result<Self> {
-        let face = &face.into().0;
-        let raised = self
-            .0
-            .boss(&drawing.0, height.in_mm(), Some(face), Tolerance::STANDARD);
+        let face = face.into();
+        let raised = self.0.boss(
+            &drawing.0,
+            height.in_mm(),
+            Some(&face.0),
+            Tolerance::STANDARD,
+        );
         let made = raised.map_err(|e| Fault::of_machining("boss", e))?;
-        let prism = self.on_face(face, drawing, height)?;
-        Ok(self.plus(made, prism, Transform::Boss.on(self, []).with(&height)))
+        let prism = self.on_face(&face.0, drawing, height)?;
+        Ok(self.plus(
+            made,
+            prism,
+            Transform::Boss
+                .on(self, [])
+                .with(drawing)
+                .faces(self, &face)
+                .with(&height),
+        ))
     }
 
     /// A drawing on a flat face as the start of a prism

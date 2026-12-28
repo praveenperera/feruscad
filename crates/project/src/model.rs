@@ -5,12 +5,12 @@ mod solid;
 mod text;
 pub(crate) mod words;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use feruscad_files::parametric::{
     FirstWork, FormulaError, IntentKind, ItemId, Key, ModelError, ModelParts, Origin, Outcome,
-    ParametricModel, PlannedPart, SketchPlanError, Transfer,
+    ParametricModel, PlannedPart, SketchPlanError, Status, Transfer,
 };
 use feruscad_kernel::{PlacementError, Solid};
 use thiserror::Error;
@@ -332,6 +332,56 @@ impl PortableModel {
         (self, lost)
     }
 
+    /// Drops stored invalidation notes for requirements that now have fresh verdicts, keeping the
+    /// serialized model text and digest unchanged
+    pub(crate) fn drop_verdict_notes(&mut self, requirements: &BTreeSet<Key>) {
+        if requirements.is_empty() {
+            return;
+        }
+        let notes = notes_of(&self.model);
+        let kept: Vec<_> = notes
+            .into_iter()
+            .filter(|own| !is_cleared_verdict_note(own, requirements))
+            .collect();
+        if kept.len() == notes_of(&self.model).len() {
+            return;
+        }
+        if let Ok(fresh) = ParametricModel::new(self.model.name().clone(), parts_of(&self.model)) {
+            let (clean, _) = noted(fresh, kept);
+            self.model = clean;
+        }
+    }
+
+    /// Rebuilds the model and drops stored invalidation notes for requirements that rebuild just
+    /// measured or failed
+    pub(crate) fn rebuild_clearing_verdict_notes(
+        &self,
+    ) -> Result<ParametricModel, feruscad_files::parametric::RebuildError> {
+        let built = self.model.rebuild()?.model().clone();
+        let checked: BTreeSet<Key> = built
+            .requirements()
+            .filter(|(_, status)| matches!(status, Status::Measured | Status::Failed { .. }))
+            .map(|(req, _)| req.name.clone())
+            .collect();
+        let notes = notes_of(&self.model);
+        if !notes
+            .iter()
+            .any(|own| is_cleared_verdict_note(own, &checked))
+        {
+            return Ok(built);
+        }
+        let kept: Vec<_> = notes
+            .into_iter()
+            .filter(|own| !is_cleared_verdict_note(own, &checked))
+            .collect();
+        let Ok(fresh) = ParametricModel::new(self.model.name().clone(), parts_of(&self.model))
+        else {
+            return Ok(built);
+        };
+        let (clean, _) = noted(fresh, kept);
+        Ok(clean.rebuild()?.model().clone())
+    }
+
     /// What a verdict about some requirements is about, as text. None if one is not in the model
     pub(crate) fn requirement_texts<'a>(
         &self,
@@ -358,25 +408,48 @@ fn parts_of(model: &ParametricModel) -> ModelParts {
     }
 }
 
+fn is_cleared_verdict_note(own: &Loss, cleared: &BTreeSet<Key>) -> bool {
+    own.what == IntentKind::Verdicts
+        && own.outcome == Outcome::Invalidated
+        && matches!(&own.of, crate::ledger::ItemName::Requirement(name) if cleared.contains(name))
+}
+
 fn notes_of(model: &ParametricModel) -> Vec<Loss> {
     // a model first tells what its imported solids lack, and tells that anew whenever it is made
     let fresh = ParametricModel::new(model.name().clone(), parts_of(model));
     let known = fresh.map_or(0, |own| own.transfers().len());
+    let gone: BTreeSet<Key> = model
+        .requirements()
+        .filter(|(_, status)| matches!(status, Status::Invalidated { .. }))
+        .map(|(req, _)| req.name.clone())
+        .collect();
     let items = Items::of(model);
-    // a model keeps no note about something that it does not have
+    // a model keeps no note about something that it does not have; keep the fresh invalidation
+    // entries ahead of any older stored invalidation note for the same requirement
+    let mut seen_gone = BTreeSet::new();
     let notes = model.transfers().into_iter().skip(known);
-    notes.filter_map(|own| items.loss(&own)).collect()
+    notes
+        .filter_map(|own| items.loss(&own))
+        .filter(|own| {
+            if is_cleared_verdict_note(own, &gone)
+                && let crate::ledger::ItemName::Requirement(name) = &own.of
+            {
+                return seen_gone.insert(name.clone());
+            }
+            true
+        })
+        .collect()
 }
 
 fn noted(mut model: ParametricModel, notes: Vec<Loss>) -> (ParametricModel, Vec<Loss>) {
     let mut lost = Vec::new();
     for own in notes {
-        let kept = own.of.id_in(&model).and_then(|of| {
-            let next = model.clone().with_note(own.transfer(of));
-            next.ok()
-        });
-        match kept {
-            Some(next) => model = next,
+        match own.of.id_in(&model) {
+            Some(of) => {
+                model = model
+                    .with_note(own.transfer(of))
+                    .expect("id_in returned an id present in the model");
+            }
             None => lost.push(own),
         }
     }

@@ -59,14 +59,27 @@ pub struct Sources {
     files: BTreeMap<FileName, Blob>,
 }
 
-/// Finds two names that one folder cannot hold on every system
+/// Finds two names that one folder cannot hold on every system, including a file and a folder with
+/// the same name
 fn check_names<'a>(names: impl IntoIterator<Item = &'a FileName>) -> Result<(), ProjectError> {
-    let mut known: BTreeMap<String, &FileName> = BTreeMap::new();
+    let mut files: BTreeMap<String, &FileName> = BTreeMap::new();
+    let mut folders: BTreeMap<String, &FileName> = BTreeMap::new();
     for own in names {
-        if let Some(other) = known.insert(own.folded(), own)
+        let folded = own.folded();
+        if let Some(other) = files.insert(folded.clone(), own)
             && other != own
         {
             return Err(ProjectError::Clash(other.clone(), own.clone()));
+        }
+        if let Some(other) = folders.get(&folded) {
+            return Err(ProjectError::Clash((*other).clone(), own.clone()));
+        }
+        for (i, _) in folded.match_indices('/') {
+            let dir = &folded[..i];
+            if let Some(other) = files.get(dir) {
+                return Err(ProjectError::Clash((*other).clone(), own.clone()));
+            }
+            folders.entry(dir.into()).or_insert(own);
         }
     }
     Ok(())
@@ -358,7 +371,7 @@ impl Project {
     /// look outside. Fails when the model cannot be built
     pub fn rechecked(self) -> Result<Self, ProjectError> {
         self.check_model()?;
-        let model = self.model().rebuild()?.model().clone();
+        let model = self.model.rebuild_clearing_verdict_notes()?;
         let mut made = Self {
             model: portable(model, self.model.imports().clone())?,
             ..self
@@ -404,9 +417,10 @@ impl Project {
             made_from: self.design(),
             losses: losses.ok_or_else(|| ProjectError::UnknownItem(own.name.clone()))?,
         };
-        if self.artifacts.get(&own.name).is_some_and(|previous| {
-            previous.format != made.format || previous.contents != made.contents
-        }) {
+        let unchanged = self.artifacts.get(&own.name).is_some_and(|previous| {
+            previous.format == made.format && previous.contents == made.contents
+        });
+        if !unchanged {
             self.verifications.artifact_changed(&own.name);
         }
         let mut artifacts = self.artifacts;
@@ -446,6 +460,7 @@ impl Project {
             }
         }
         let binding = self.binding(&own.requirements, &own.settings, own.artifacts);
+        self.model.drop_verdict_notes(&own.requirements);
         let made = Verification {
             requirements: own.requirements,
             by: Checker::Outside(own.by),

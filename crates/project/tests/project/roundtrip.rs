@@ -7,12 +7,12 @@ use feruscad_files::parametric::{
 };
 use feruscad_project::{
     ArtifactDraft, ArtifactState, Cause, Evidence, ItemName, Loss, MetadataKind, Project,
-    ProjectError, ProjectParts, Reopened, Revocation, Standing, Verdict, open_project_bytes,
-    save_project_bytes,
+    ProjectError, ProjectParts, Reopened, Revocation, Sources, Standing, Verdict,
+    open_project_bytes, save_project_bytes,
 };
 
 use crate::bracket::{SOURCE, bench, bracket, file, key, note, sources, whole};
-use crate::zipped::unzipped;
+use crate::zipped::{unzipped, zipped};
 
 pub(crate) fn reopened(project: &Project) -> Reopened {
     open_project_bytes(&save_project_bytes(project).unwrap().bytes).unwrap()
@@ -275,4 +275,109 @@ fn a_file_is_there_whole_and_nothing_beside_it() {
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     let gone = feruscad_project::open_project(&folder.path().join("lid.ferus"));
     assert!(gone.unwrap_err().to_string().contains("lid.ferus"));
+}
+
+#[test]
+fn rechecking_after_reopen_clears_stale_invalidation_notes() {
+    let mut project = whole();
+    for round in 0..3 {
+        let model = project
+            .model()
+            .with_parameter(&key("bore"), Formula::mm(12.5 + round as f64 * 0.5))
+            .unwrap();
+        project = project.with_model(model, BTreeMap::new()).unwrap();
+        project = reopened(&project).project;
+        project = project.rechecked().unwrap();
+        let stale: Vec<_> = project
+            .model()
+            .transfers()
+            .into_iter()
+            .filter(|t| t.what == IntentKind::Verdicts && t.outcome == Outcome::Invalidated)
+            .collect();
+        assert!(stale.is_empty(), "round {round}: {stale:?}");
+    }
+}
+
+#[test]
+fn restoring_a_deleted_archive_artifact_revokes_its_verdict() {
+    let first = whole();
+    let name = file("bracket.step");
+    let artifact = &first.artifacts()[&name];
+    let draft = ArtifactDraft {
+        name: name.clone(),
+        format: artifact.format(),
+        role: artifact.role(),
+        contents: artifact.contents().bytes().to_vec(),
+        transfers: vec![],
+    };
+    let mut files = unzipped(&save_project_bytes(&first).unwrap().bytes);
+    files.remove("artifacts/bracket.step");
+    let opened = open_project_bytes(&zipped(&files)).unwrap();
+    assert_eq!(opened.report.artifacts[&name], ArtifactState::Missing);
+    let restored = opened.project.with_artifact(draft).unwrap();
+    assert!(
+        restored
+            .verifications()
+            .any(|(v, s)| matches!(v.by(), Checker::Outside(_)) && !s.is_current())
+    );
+    assert_eq!(
+        restored
+            .verifications()
+            .filter(|(_, s)| s.is_current())
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn file_and_folder_cannot_share_a_name() {
+    let files = [
+        (file("main.fcad"), SOURCE.to_vec()),
+        (file("a"), b"// file\n".to_vec()),
+        (file("a/b"), b"// nested\n".to_vec()),
+    ];
+    let err = Sources::new(file("main.fcad"), files).unwrap_err();
+    assert!(matches!(err, ProjectError::Clash(_, _)), "{err:?}");
+
+    let reversed = [
+        (file("main.fcad"), SOURCE.to_vec()),
+        (file("a/b"), b"// nested\n".to_vec()),
+        (file("A"), b"// file\n".to_vec()),
+    ];
+    let err = Sources::new(file("main.fcad"), reversed).unwrap_err();
+    assert!(matches!(err, ProjectError::Clash(_, _)), "{err:?}");
+}
+
+#[test]
+fn opening_a_large_ledger_does_not_clone_per_note() {
+    let mut model = bracket();
+    let base = model.transfers().len();
+    let of = model.param_id(&key("bore")).unwrap();
+    let note = feruscad_files::parametric::Transfer {
+        what: IntentKind::Equations,
+        of: feruscad_files::parametric::ItemId::Param(of),
+        origin: Origin::Imported,
+        outcome: Outcome::Unsupported,
+        why: "note".into(),
+    };
+    for _ in 0..4_000 {
+        model = model.with_note(note.clone()).unwrap();
+    }
+    let project = Project::new(ProjectParts {
+        sources: sources(SOURCE),
+        model,
+        imports: BTreeMap::new(),
+        metadata: BTreeMap::new(),
+    })
+    .unwrap();
+    let saved = save_project_bytes(&project).unwrap();
+    let start = std::time::Instant::now();
+    let back = open_project_bytes(&saved.bytes).unwrap();
+    assert!(back.report.is_clean());
+    assert_eq!(back.project.model().transfers().len(), base + 4_000);
+    assert!(
+        start.elapsed().as_secs_f64() < 5.0,
+        "opening 4,000 notes took {:?}",
+        start.elapsed()
+    );
 }
