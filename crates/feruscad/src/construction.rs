@@ -337,8 +337,9 @@ impl DrillRecord {
             radius: drill.radius,
             depth: drill.depth,
             head: drill.head,
-            clear_approach: parent.kernel().points().iter().all(|&p|
-                (p - tool.mouth.origin()).dot(tool.mouth.normal().vector()) >= -PLANE_GAP),
+            clear_approach: parent.kernel().points().iter().all(|&p| {
+                (p - tool.mouth.origin()).dot(tool.mouth.normal().vector()) >= -PLANE_GAP
+            }),
             room: parent.kernel().bounds(),
             tool,
             parent: parent.construction().clone(),
@@ -658,22 +659,23 @@ impl<'s> LiveFaces<'s> {
 
     // a direct edit on a curved wall can redrill the shaft under new numbers.
     // Bind to the edited solid, never to face numbers from a temporary replay
-    fn rebind(
-        &self,
-        before: &Solid,
-        replay: &Solid,
-    ) -> Result<Option<Arc<DrillRecord>>> {
+    fn rebind(&self, before: &Solid, replay: &Solid) -> Result<Option<Arc<DrillRecord>>> {
         let mut visible = vec![false; before.kernel().face_count()];
         for &face in before.kernel().face_numbers().iter() {
             visible[face.index()] = true;
         }
         let mut assigned = vec![false; self.faces.len()];
         let mut previous = None;
-        let replacements: std::collections::HashMap<_, _> = replay.construction().drills().map(|r| (r.id, r)).collect();
+        let replacements: std::collections::HashMap<_, _> =
+            replay.construction().drills().map(|r| (r.id, r)).collect();
         let drills: Vec<_> = before.construction().drills().collect();
         for record in drills.into_iter().rev() {
             check_budget().step("resize")?;
-            let mut next = replacements.get(&record.id).copied().unwrap_or(record).clone();
+            let mut next = replacements
+                .get(&record.id)
+                .copied()
+                .unwrap_or(record)
+                .clone();
             next.parent = previous.map_or_else(
                 || before.stock().construction().clone(),
                 ConstructionNode::Replayable,

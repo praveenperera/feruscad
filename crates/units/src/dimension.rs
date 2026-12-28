@@ -53,7 +53,13 @@ const NAMED: &[(Dimension, &str)] = &[
 impl Dimension {
     /// Exponents in length, mass, time, temperature and angle order
     pub const fn exponents(self) -> [i8; 5] {
-        let Self {length, mass, time, temperature, angle} = self;
+        let Self {
+            length,
+            mass,
+            time,
+            temperature,
+            angle,
+        } = self;
         [length, mass, time, temperature, angle]
     }
 
@@ -199,7 +205,6 @@ impl fmt::Display for Dimension {
 }
 
 impl Dimension {
-
     /// The unit in which a value of this dimension is stored, as in `mm^4`
     pub fn stored_unit(self) -> String {
         product(

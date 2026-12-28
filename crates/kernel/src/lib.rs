@@ -136,8 +136,8 @@ pub use edge::{
 };
 pub use error::{Excess, Place, ShapeError, ShapeErrorKind};
 pub use faces::{
-    END_FACE, FaceGeometry, FaceName, FaceNameError, FaceNameErrorKind, FaceNumber, FacePart, START_FACE,
-    SmoothPatch, SurfaceAccuracy,
+    END_FACE, FaceGeometry, FaceName, FaceNameError, FaceNameErrorKind, FaceNumber, FacePart,
+    START_FACE, SmoothPatch, SurfaceAccuracy,
 };
 pub use features::{
     EdgeFinish, EditError, Feature, FeatureFinder, FeatureKind, FeatureRule, FeatureShape,

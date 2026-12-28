@@ -51,12 +51,10 @@ pub struct Intent {
 /// One shared definition without evaluated meshes or file writer caches
 #[derive(Clone, Debug)]
 pub struct BodyConstruction {
-
     /// Identity before placement
     pub definition: DefinitionId,
     /// Last operation, with its origin, reference change and dependencies
     pub node: ConstructionNode,
-
 }
 
 /// One modeled body in its own frame and in the finished assembly
@@ -122,7 +120,10 @@ impl Design {
                 let solid = body.solid();
                 let definition = solid.definition_id();
                 if defined.insert(definition) {
-                    construction.push(BodyConstruction { definition, node: solid.construction().clone() });
+                    construction.push(BodyConstruction {
+                        definition,
+                        node: solid.construction().clone(),
+                    });
                 }
                 let (nominal, placed) = solid.evaluated(placement.0);
                 geometry.push(BodyGeometry {

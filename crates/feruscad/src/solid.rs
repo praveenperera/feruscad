@@ -54,11 +54,21 @@ impl Solid {
         tools: Vec<History>,
         inputs: Dependencies,
     ) -> Self {
-        inputs.describe(made, OperationShape::Cut { base: self.history().clone(), tools, room: self.0.bounds() })
+        inputs.describe(
+            made,
+            OperationShape::Cut {
+                base: self.history().clone(),
+                tools,
+                room: self.0.bounds(),
+            },
+        )
     }
 
     pub(crate) fn plus(&self, made: kernel::Solid, other: History, inputs: Dependencies) -> Self {
-        inputs.describe(made, OperationShape::Join(vec![self.history().clone(),other]))
+        inputs.describe(
+            made,
+            OperationShape::Join(vec![self.history().clone(), other]),
+        )
     }
 
     pub(crate) fn shared(&self, made: kernel::Solid, other: &Self) -> Self {
@@ -91,7 +101,10 @@ impl Solid {
             return inputs.named(made, step);
         };
         let copy = |by: Similarity| self.history().moved(by, &self.0);
-        inputs.describe(made, OperationShape::Copies(places.into_iter().map(copy).collect()))
+        inputs.describe(
+            made,
+            OperationShape::Copies(places.into_iter().map(copy).collect()),
+        )
     }
 
     /// It with work on some of its edges, which is `made`
@@ -108,7 +121,15 @@ impl Solid {
         op.on(self, [])
             .edges(self, edges)
             .with(&Length::mm(size))
-            .describe(made, OperationShape::Finish {base:self.history().clone(), before:self.0.clone(), edges:edges.clone(), finish})
+            .describe(
+                made,
+                OperationShape::Finish {
+                    base: self.history().clone(),
+                    before: self.0.clone(),
+                    edges: edges.clone(),
+                    finish,
+                },
+            )
     }
 
     fn primitive(

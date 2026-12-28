@@ -325,9 +325,13 @@ impl DrillRecord {
         let mut rods = self.tool.rods.iter();
         let shaft = rods.next()?;
         let mut history = match self.depth {
-            DepthPolicy::Through => History::cut_through(base, vec![rod_of(&self.tool, shaft).ok()?], self.room, made),
+            DepthPolicy::Through => {
+                History::cut_through(base, vec![rod_of(&self.tool, shaft).ok()?], self.room, made)
+            }
             DepthPolicy::Blind(depth) => {
-                if !self.clear_approach { return None; }
+                if !self.clear_approach {
+                    return None;
+                }
                 let shaft = History::primitive(Primitive {
                     kind: cone(self.radius.in_mm(), self.radius.in_mm(), depth.in_mm()),
                     place: Placement::onto(self.tool.mouth),
@@ -335,8 +339,13 @@ impl DrillRecord {
                 History::cut_blind(base, vec![shaft], self.room, made)
             }
         };
-        if !history.is_described() {return None;}
-        let seats = rods.map(|rod| rod_of(&self.tool, rod)).collect::<std::result::Result<Vec<_>, _>>().ok()?;
+        if !history.is_described() {
+            return None;
+        }
+        let seats = rods
+            .map(|rod| rod_of(&self.tool, rod))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .ok()?;
         if !seats.is_empty() {
             history = History::cut_blind(&history, seats, self.room, made);
         }

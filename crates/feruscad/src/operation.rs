@@ -346,12 +346,21 @@ enum OperationResult {
 
 pub(crate) enum OperationShape {
     Fixed(&'static str),
-    Cut { base: History, tools: Vec<History>, room: kernel::Bounds },
+    Cut {
+        base: History,
+        tools: Vec<History>,
+        room: kernel::Bounds,
+    },
     Join(Vec<History>),
     Common(Vec<History>),
     Move(History, feruscad_files::Similarity),
     Copies(Vec<History>),
-    Finish { base: History, before: Arc<kernel::Solid>, edges: kernel::ChosenEdges, finish: feruscad_files::Finish },
+    Finish {
+        base: History,
+        before: Arc<kernel::Solid>,
+        edges: kernel::ChosenEdges,
+        finish: feruscad_files::Finish,
+    },
 }
 
 impl OperationResult {
@@ -362,11 +371,25 @@ impl OperationResult {
             Self::Drill(drill, stock) => (Node::Replayable(drill), Some(stock), None),
             Self::Imported => (Node::Imported, None, None),
             Self::Direct(edit) => (Node::Opaque(Arc::new(edit)), None, None),
-            Self::Source(source, args, shape) => (Node::SourceRequired(source.kind(), args), None, Some(Operands::Source(shape))),
-            Self::Operation(op, shape) => (Node::Operation(op), None, Some(Operands::Transform(shape))),
+            Self::Source(source, args, shape) => (
+                Node::SourceRequired(source.kind(), args),
+                None,
+                Some(Operands::Source(shape)),
+            ),
+            Self::Operation(op, shape) => {
+                (Node::Operation(op), None, Some(Operands::Transform(shape)))
+            }
         };
         let history = node.lower(&output, stock.as_deref(), operands);
-        Solid(output, BodyRecord { history, node, stock, ids: Arc::default() })
+        Solid(
+            output,
+            BodyRecord {
+                history,
+                node,
+                stock,
+                ids: Arc::default(),
+            },
+        )
     }
 }
 
@@ -378,20 +401,37 @@ enum Operands {
 impl ConstructionNode {
     // the export tree is a projection of this instruction. It is never
     // consulted to recover parentage, feature identity or edit parameters
-    fn lower(&self, output: &Arc<kernel::Solid>, stock: Option<&Solid>, operands: Option<Operands>) -> History {
+    fn lower(
+        &self,
+        output: &Arc<kernel::Solid>,
+        stock: Option<&Solid>,
+        operands: Option<Operands>,
+    ) -> History {
         let fixed = |step| History::fixed(output.clone(), FixedReason::Step(step));
         match self {
             Self::Block(block) => {
                 let size = kernel::V3::from(block.size);
                 let corner = kernel::V3::from(block.center) - size * 0.5;
-                kernel::Placement::shift(corner).map_or_else(|_| fixed("box"), |place| History::primitive(Primitive { kind: PrimitiveKind::Block { size }, place }))
+                kernel::Placement::shift(corner).map_or_else(
+                    |_| fixed("box"),
+                    |place| {
+                        History::primitive(Primitive {
+                            kind: PrimitiveKind::Block { size },
+                            place,
+                        })
+                    },
+                )
             }
             Self::Replayable(_) => {
                 let mut history = stock.expect("drill stock").history().clone();
                 let drills: Vec<_> = self.drills().collect();
                 for drill in drills.into_iter().rev() {
-                    let Some(next) = drill.lower(&history, output) else {return fixed("drill")};
-                    if !next.is_described() {return next;}
+                    let Some(next) = drill.lower(&history, output) else {
+                        return fixed("drill");
+                    };
+                    if !next.is_described() {
+                        return next;
+                    }
                     history = next;
                 }
                 history
@@ -408,19 +448,34 @@ impl ConstructionNode {
                 _ => fixed(kind.name()),
             },
             Self::Operation(op) => {
-                let Some(Operands::Transform(shape)) = operands else {return fixed(op.operation.name())};
+                let Some(Operands::Transform(shape)) = operands else {
+                    return fixed(op.operation.name());
+                };
                 match shape {
                     OperationShape::Fixed(step) => fixed(step),
-                    OperationShape::Cut {base,tools,room} => History::cut(&base, tools, room, output),
+                    OperationShape::Cut { base, tools, room } => {
+                        History::cut(&base, tools, room, output)
+                    }
                     OperationShape::Join(all) => History::join(all, output),
                     OperationShape::Common(all) => History::common(all, output),
-                    OperationShape::Move(base,by) => base.moved(by, output),
-                    OperationShape::Copies(all) if all.iter().all(History::is_described) => History::join(all, output),
+                    OperationShape::Move(base, by) => base.moved(by, output),
+                    OperationShape::Copies(all) if all.iter().all(History::is_described) => {
+                        History::join(all, output)
+                    }
                     OperationShape::Copies(_) => fixed(op.operation.name()),
-                    OperationShape::Finish {base,before,edges,finish} => base.finished(&before,&edges,finish,output).unwrap_or_else(|_| fixed(op.operation.name())),
+                    OperationShape::Finish {
+                        base,
+                        before,
+                        edges,
+                        finish,
+                    } => base
+                        .finished(&before, &edges, finish, output)
+                        .unwrap_or_else(|_| fixed(op.operation.name())),
                 }
             }
-            Self::Base | Self::Checkpoint(_) => History::fixed(output.clone(), FixedReason::TooLong),
+            Self::Base | Self::Checkpoint(_) => {
+                History::fixed(output.clone(), FixedReason::TooLong)
+            }
         }
     }
 }
@@ -507,7 +562,11 @@ impl Solid {
     }
 
     pub(crate) fn drilled(&self, output: Arc<kernel::Solid>, drill: Arc<DrillRecord>) -> Self {
-        let stock = self.1.stock.clone().unwrap_or_else(|| Arc::new(self.clone()));
+        let stock = self
+            .1
+            .stock
+            .clone()
+            .unwrap_or_else(|| Arc::new(self.clone()));
         OperationResult::Drill(drill, stock).finish(output)
     }
 
@@ -538,7 +597,11 @@ impl Source {
         OperationResult::Source(self, parameters, SourceShape::Fixed(step)).finish(output.into())
     }
 
-    pub(crate) fn described(self, output: impl Into<Arc<kernel::Solid>>, shape: SourceShape) -> Solid {
+    pub(crate) fn described(
+        self,
+        output: impl Into<Arc<kernel::Solid>>,
+        shape: SourceShape,
+    ) -> Solid {
         OperationResult::Source(self, None, shape).finish(output.into())
     }
 }
@@ -607,7 +670,11 @@ impl Dependencies {
         self.describe(output, OperationShape::Fixed(step))
     }
 
-    pub(crate) fn describe(self, output: impl Into<Arc<kernel::Solid>>, shape: OperationShape) -> Solid {
+    pub(crate) fn describe(
+        self,
+        output: impl Into<Arc<kernel::Solid>>,
+        shape: OperationShape,
+    ) -> Solid {
         OperationResult::Operation(self.shared().0, shape).finish(output.into())
     }
 
@@ -634,6 +701,10 @@ pub(crate) struct SharedOperation(Arc<OpaqueOperation>);
 
 impl SharedOperation {
     pub(crate) fn piece(&self, output: impl Into<Arc<kernel::Solid>>) -> Solid {
-        OperationResult::Operation(self.0.clone(), OperationShape::Fixed(self.0.operation.name())).finish(output.into())
+        OperationResult::Operation(
+            self.0.clone(),
+            OperationShape::Fixed(self.0.operation.name()),
+        )
+        .finish(output.into())
     }
 }

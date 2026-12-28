@@ -1,6 +1,5 @@
 //! Formulas as a flat list, which gives the very same formula back
 
-
 use feruscad_files::parametric::{Formula, FormulaExpr, FormulaOp};
 use feruscad_units::{Dimension, Quantity};
 use serde::{Deserialize, Serialize};
@@ -89,18 +88,40 @@ pub(super) struct FormulaText(Vec<Token>);
 
 impl FormulaText {
     pub(super) fn of(formula: &Formula) -> Result<Self, FormulaTextError> {
-        fn push(expr: &FormulaExpr, depth: usize, out: &mut Vec<Token>) -> Result<(), FormulaTextError> {
-            if depth >= MOST_DEEP { return Err(FormulaTextError::TooDeep); }
+        fn push(
+            expr: &FormulaExpr,
+            depth: usize,
+            out: &mut Vec<Token>,
+        ) -> Result<(), FormulaTextError> {
+            if depth >= MOST_DEEP {
+                return Err(FormulaTextError::TooDeep);
+            }
             let mut child = |e| push(e, depth + 1, out);
             let token = match expr {
                 FormulaExpr::Value(q) => {
                     let [length, mass, time, temperature, angle] = q.dimension.exponents();
-                    Token::Value(Amount { amount: Number(q.value), length, mass, time, temperature, angle })
+                    Token::Value(Amount {
+                        amount: Number(q.value),
+                        length,
+                        mass,
+                        time,
+                        temperature,
+                        angle,
+                    })
                 }
                 FormulaExpr::Parameter(key) => Token::Parameter(key.into()),
-                FormulaExpr::Negative(a) => {child(a)?; Token::Negative}
-                FormulaExpr::Absolute(a) => {child(a)?; Token::Absolute}
-                FormulaExpr::Squared(a) => {child(a)?; Token::Squared}
+                FormulaExpr::Negative(a) => {
+                    child(a)?;
+                    Token::Negative
+                }
+                FormulaExpr::Absolute(a) => {
+                    child(a)?;
+                    Token::Absolute
+                }
+                FormulaExpr::Squared(a) => {
+                    child(a)?;
+                    Token::Squared
+                }
                 FormulaExpr::Both(a, op, b) => {
                     child(a)?;
                     child(b)?;
@@ -130,7 +151,14 @@ impl FormulaText {
                 Token::Parameter(own) => (Formula::of(&own.0), 1),
                 Token::Negative | Token::Absolute | Token::Squared => {
                     let (own, deep) = known.pop().ok_or(FormulaTextError::Loose)?;
-                    (match token { Token::Absolute => own.abs(), Token::Squared => own.squared(), _ => -own }, deep + 1)
+                    (
+                        match token {
+                            Token::Absolute => own.abs(),
+                            Token::Squared => own.squared(),
+                            _ => -own,
+                        },
+                        deep + 1,
+                    )
                 }
                 Token::Plus | Token::Minus | Token::Times | Token::Over | Token::Maximum => {
                     let (b, below) = known.pop().ok_or(FormulaTextError::Loose)?;

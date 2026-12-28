@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use super::formula::FormulaText;
 use super::solid::SolidText;
-use super::words::{LimitWord, MeasurementWord, PlaneWord, PurposeWord, SchemaWord, StepOriginWord};
+use super::words::{
+    LimitWord, MeasurementWord, PlaneWord, PurposeWord, SchemaWord, StepOriginWord,
+};
 use super::{ModelReadError, NotPortable};
 use crate::json::{Name, Number};
 
@@ -156,7 +158,11 @@ enum RuleText {
         x: FormulaText,
         y: FormulaText,
     },
-    Coordinates {point: Name, x: FormulaText, y: FormulaText},
+    Coordinates {
+        point: Name,
+        x: FormulaText,
+        y: FormulaText,
+    },
     Horizontal {
         a: Name,
         b: Name,
@@ -246,7 +252,12 @@ pub(super) struct RequirementText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum CheckText {
-    Measured { part: Name, measurement: MeasurementWord, limit: LimitWord, size: FormulaText },
+    Measured {
+        part: Name,
+        measurement: MeasurementWord,
+        limit: LimitWord,
+        size: FormulaText,
+    },
     Formula {
         left: FormulaText,
         limit: LimitWord,
@@ -548,8 +559,8 @@ impl FaceText {
                 FacePart::All => FacePartText::All,
                 FacePart::Start => FacePartText::Start,
                 FacePart::End => FacePartText::End,
-                FacePart::Side {n, of} => FacePartText::Side {n, of},
-            }
+                FacePart::Side { n, of } => FacePartText::Side { n, of },
+            },
         })
     }
 
@@ -688,7 +699,9 @@ impl RuleText {
 impl LoopText {
     fn of(own: &PlannedLoop) -> Written<Self> {
         Ok(match own {
-            PlannedLoop::UnorientedPolygon(points) => Self::UnorientedPolygon(points.iter().map(Name::from).collect()),
+            PlannedLoop::UnorientedPolygon(points) => {
+                Self::UnorientedPolygon(points.iter().map(Name::from).collect())
+            }
             PlannedLoop::Polygon(points) => Self::Polygon(points.iter().map(Name::from).collect()),
             PlannedLoop::Circle { center, radius } => Self::Circle {
                 center: center.into(),
@@ -699,7 +712,9 @@ impl LoopText {
 
     fn outline(self) -> Read<PlannedLoop> {
         Ok(match self {
-            Self::UnorientedPolygon(points) => PlannedLoop::UnorientedPolygon(points.into_iter().map(|own| own.0).collect()),
+            Self::UnorientedPolygon(points) => {
+                PlannedLoop::UnorientedPolygon(points.into_iter().map(|own| own.0).collect())
+            }
             Self::Polygon(points) => {
                 PlannedLoop::Polygon(points.into_iter().map(|own| own.0).collect())
             }
@@ -790,7 +805,17 @@ impl RequirementText {
                 limit: (*limit).into(),
                 right: FormulaText::of(right)?,
             },
-            Check::Measured {part, measurement, limit, size} => CheckText::Measured { part: part.into(), measurement: (*measurement).into(), limit: (*limit).into(), size: FormulaText::of(size)? },
+            Check::Measured {
+                part,
+                measurement,
+                limit,
+                size,
+            } => CheckText::Measured {
+                part: part.into(),
+                measurement: (*measurement).into(),
+                limit: (*limit).into(),
+                size: FormulaText::of(size)?,
+            },
             Check::Diameter {
                 part,
                 face,
@@ -830,7 +855,17 @@ impl RequirementText {
                 limit: limit.into(),
                 right: right.formula()?,
             },
-            CheckText::Measured {part, measurement, limit, size} => Check::Measured {part: part.0, measurement: measurement.into(), limit: limit.into(), size: size.formula()?},
+            CheckText::Measured {
+                part,
+                measurement,
+                limit,
+                size,
+            } => Check::Measured {
+                part: part.0,
+                measurement: measurement.into(),
+                limit: limit.into(),
+                size: size.formula()?,
+            },
             CheckText::Diameter {
                 part,
                 face,

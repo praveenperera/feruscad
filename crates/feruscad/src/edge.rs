@@ -188,9 +188,7 @@ impl Solid {
         let made = self.0.chamfer(&edges.0, size, faces.map(|f| &*f.0));
         let known = |made| match size {
             kernel::ChamferSize::Even(0.0) => self.renamed(made),
-            kernel::ChamferSize::Even(size) => {
-                self.dressed(&edges.0, Finish::Chamfer(size), made)
-            }
+            kernel::ChamferSize::Even(size) => self.dressed(&edges.0, Finish::Chamfer(size), made),
             size => Transform::UnevenChamfer
                 .on(self, [])
                 .edges(self, &edges.0)

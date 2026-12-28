@@ -4,7 +4,9 @@
 //! into a file under a name that nobody decided about
 
 use feruscad_files::StepSchema;
-use feruscad_files::parametric::{IntentKind, Limit, Measurement, Origin, Outcome, Purpose, StepOrigin};
+use feruscad_files::parametric::{
+    IntentKind, Limit, Measurement, Origin, Outcome, Purpose, StepOrigin,
+};
 use feruscad_kernel::PlaneName;
 use serde::{Deserialize, Serialize};
 
