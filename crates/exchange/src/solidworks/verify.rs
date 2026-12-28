@@ -126,7 +126,25 @@ pub(super) fn document(
     for (path, want) in streams {
         ensure!(read(path)? == *want, "changed stream {path}");
     }
+    let features_xml = read("swXmlContents/Features")?;
+    let expected_update = if history.is_some() {
+        b"swConfigurationNeedsUpdate=\"YES\"".as_slice()
+    } else {
+        b"swConfigurationNeedsUpdate=\"NO\"".as_slice()
+    };
+    ensure!(
+        contains(&features_xml, expected_update),
+        "configuration update flag disagrees with feature history"
+    );
     if let Some(solved) = history {
+        ensure!(
+            solved
+                .part()
+                .owners()
+                .iter()
+                .any(|o| matches!(o, Owner::Boss | Owner::Imported)),
+            "rebuild requested without a body-creating feature"
+        );
         let config = read("Contents/Config-0")?;
         let tree = read("Contents/Config-0-ResolvedFeatures")?;
         for (name, rhs) in solved.equations() {
@@ -186,17 +204,12 @@ const STANDARD_CHORD_MM: f64 = 0.01;
 fn fixed_allowances(source: &Solid, got: &Solid) -> Result<(f64, f64)> {
     let topology = source.topology()?;
     let faces = topology.faces();
+    compare_exact_primitives(source, got, same_support)?;
     if faces
         .iter()
         .all(|f| matches!(f.surface(), Surface::Flat { .. }))
     {
         return Ok((source.volume() * 1e-8, 1e-5));
-    }
-    if faces
-        .iter()
-        .all(|f| matches!(f.surface(), Surface::Flat { .. } | Surface::Cylinder { .. }))
-    {
-        compare_faces(source, got, same_support)?;
     }
     // the readback mesh uses standard sampling. The source can use a much larger chord
     let mut volume = source.volume() * 1e-8;
@@ -265,6 +278,34 @@ fn face_names(xb: &[u8], body: &ParasolidBody, solved: &Solved) -> Result<()> {
             face.id
         );
     }
+    Ok(())
+}
+
+/// Match every exact plane and cylinder and check the count of other curved faces
+fn compare_exact_primitives(
+    source: &Solid,
+    got: &Solid,
+    matches: fn(&Face, &Face) -> bool,
+) -> Result<()> {
+    let is_primitive =
+        |f: &&Face| matches!(f.surface(), Surface::Flat { .. } | Surface::Cylinder { .. });
+    let before = source.topology()?;
+    let after = got.topology()?;
+    let mut remaining: Vec<_> = after.faces().iter().filter(is_primitive).collect();
+    let before_other = before.faces().iter().filter(|f| !is_primitive(f)).count();
+    let after_other = after.faces().iter().filter(|f| !is_primitive(f)).count();
+    ensure!(
+        before_other == after_other,
+        "partition changed curved face count"
+    );
+    for face in before.faces().iter().filter(is_primitive) {
+        let i = remaining
+            .iter()
+            .position(|candidate| matches(face, candidate))
+            .ok_or_eyre("partition changed a face or its limits")?;
+        remaining.swap_remove(i);
+    }
+    ensure!(remaining.is_empty(), "extra faces in partition");
     Ok(())
 }
 
@@ -561,6 +602,53 @@ mod tests {
                     .contains("changed a face")
             );
         }
+    }
+
+    #[test]
+    fn curved_cap_does_not_disable_cylinder_check() {
+        let tol = Tolerance::new(0.1, 30.).unwrap();
+        let make = |radius| {
+            let pin = cylinder(
+                radius,
+                12.,
+                RoundOptions {
+                    tolerance: tol,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let ball = feruscad_kernel::sphere(
+                4.,
+                feruscad_kernel::RingOptions {
+                    at: v3(0., 0., 12.),
+                    tolerance: tol,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            pin.union(&ball).unwrap()
+        };
+        let (source, xb) = fixed_body("Capped", &make(5.), Placement::STILL).unwrap();
+        let streams = author::imported("Capped", &xb).unwrap();
+        let bytes = compound(&streams).unwrap();
+        let read = |expected: &Solid| {
+            document(
+                &bytes,
+                &streams,
+                expected,
+                Construction::Fixed {
+                    name: "Capped",
+                    xb: &xb,
+                },
+            )
+        };
+        read(&source).unwrap();
+        assert!(
+            read(&make(5.05))
+                .unwrap_err()
+                .to_string()
+                .contains("changed a face")
+        );
     }
 
     #[test]

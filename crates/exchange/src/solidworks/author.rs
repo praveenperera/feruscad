@@ -448,14 +448,15 @@ pub fn streams(solved: &Solved) -> Result<Vec<Stream>> {
     )
 }
 
-fn features(part: &str) -> Vec<u8> {
+fn features(part: &str, needs_update: bool) -> Vec<u8> {
     let version = VERSION.number;
-    // the saved solid comes from another program, so a rebuild must replace it
+    let update = if needs_update { "YES" } else { "NO" };
+    // a history file asks for a rebuild; a fixed body has no feature that can recreate it
     format!(r#"<?xml version="1.0" encoding="UTF-8"?>
 <swSolidWorks xmlns="http://www.solidworks.com/sw2003/schema" swVersion="{version}" swObjCount="3">
 <swHeader swObjCount="1"><swFile id="3" swDocType="PART" swCreationTime="{EPOCH}" swPath="{part}.SLDPRT"/></swHeader>
 <swModelList swObjCount="1"><swModel id="2" swName="{part}.SLDPRT" swConfigurationName="Default" swConfigurationId="0" swLastModifiedStamp="1" swConfigurationFlags="0" swFileRef="3"/></swModelList>
-<swConfigurationList swObjCount="1"><swConfiguration id="1" swName="Default" swID="0" swReference="{part}" swMostRecentConfiguration="YES" swConfigurationNeedsUpdate="YES" swModelRef="2"/></swConfigurationList>
+<swConfigurationList swObjCount="1"><swConfiguration id="1" swName="Default" swID="0" swReference="{part}" swMostRecentConfiguration="YES" swConfigurationNeedsUpdate="{update}" swModelRef="2"/></swConfigurationList>
 <swExtFeatureList swObjCount="0"/></swSolidWorks>"#).into_bytes()
 }
 
@@ -684,7 +685,7 @@ fn document(
         ("Contents/Config-0", config),
         ("Contents/Config-0-ResolvedFeatures", a.into_bytes()?),
         ("Contents/Config-0-Partition", partition),
-        ("swXmlContents/Features", features(name)),
+        ("swXmlContents/Features", features(name, solved.is_some())),
         ("swXmlContents/KeyWords", index),
     ];
     streams.extend(fixed());

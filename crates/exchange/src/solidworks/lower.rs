@@ -74,30 +74,33 @@ pub(super) fn lower(
         let base = before(prefix - 1)?;
         (checked_box(base)?, vec![Owner::Imported])
     } else {
-        let FirstWork::Pad {
-            on: PlaneName::Xy,
-            sketch,
-            height,
-            ..
-        } = &part.first.work
-        else {
-            bail!("{} needs an XY pad", part.first.name)
-        };
-        ensure!(sketch.offset().is_none(), "offset pad");
-        let (x, y) = anchor(sketch)?;
-        ensure!(compiler.zero(x)? && compiler.zero(y)?, "offset boss");
-        let [w, h] = compiler.rectangle(sketch)?;
-        ensure!(
-            !sketch
-                .rules()
-                .iter()
-                .any(|r| matches!(r, Rule::EqualLength { .. })),
-            "equal-side boss needs an additional relation"
-        );
-        (
-            [w, h, compiler.size(height)?],
-            vec![Owner::Outline, Owner::Boss],
-        )
+        (|| -> Result<([Size; 3], Vec<Owner>)> {
+            let FirstWork::Pad {
+                on: PlaneName::Xy,
+                sketch,
+                height,
+                ..
+            } = &part.first.work
+            else {
+                bail!("needs an XY pad")
+            };
+            ensure!(sketch.offset().is_none(), "offset pad");
+            let (x, y) = anchor(sketch)?;
+            ensure!(compiler.zero(x)? && compiler.zero(y)?, "offset boss");
+            let [w, h] = compiler.rectangle(sketch)?;
+            ensure!(
+                !sketch
+                    .rules()
+                    .iter()
+                    .any(|r| matches!(r, Rule::EqualLength { .. })),
+                "equal-side boss needs an additional relation"
+            );
+            Ok((
+                [w, h, compiler.size(height)?],
+                vec![Owner::Outline, Owner::Boss],
+            ))
+        })()
+        .wrap_err_with(|| part.first.name.to_string())?
     };
     let mut target = Part {
         name: part.name.to_string(),
@@ -117,130 +120,135 @@ pub(super) fn lower(
     let mut index = prefix.saturating_sub(1);
     while let Some(step) = part.then.get(index) {
         let name = &step.name;
-        match &step.work {
-            Work::Pocket { on, sketch, depth } => {
-                let top = match (on, sketch.offset()) {
-                    (Support::Face(face), None) => {
-                        if prefix > 0 {
-                            let body = before(index)?;
-                            let face = body.topology()?.named_face(face)?.surface();
-                            let Surface::Flat { outward, .. } = face else {
-                                bail!("nonplanar support")
-                            };
-                            ensure!(outward.vector().z.abs() == 1., "unsupported replay face");
-                            outward.vector().z > 0.
-                        } else {
-                            ensure!(
-                                *face == base.end() || *face == base.start(),
-                                "{name} needs a cap of the boss"
-                            );
-                            *face == base.end()
-                        }
-                    }
-                    (Support::Plane(PlaneName::Xy), Some(z))
-                        if prefix == 0
-                            && matches!(&part.first.work, FirstWork::Pad{height,..} if height==z) =>
-                    {
-                        true
-                    }
-                    (Support::Plane(PlaneName::Xy), None)
-                        if matches!(depth, Depth::AlongNormal(_)) =>
-                    {
-                        true
-                    }
-                    _ => bail!("unsupported support for {name}"),
-                };
-                let (x, y) = anchor(sketch)?;
-                let xy = [
-                    compiler.size(x)?,
-                    if top {
-                        compiler.size(y)?
-                    } else {
-                        compiler.size(&(-y.clone()))?
-                    },
-                ];
-                let shape = match sketch.outline() {
-                    PlannedLoop::Circle { radius, .. } => Shape::Circle {
-                        centre: xy,
-                        diameter: compiler.size(&(radius.clone() * 2.))?,
-                    },
-                    PlannedLoop::Polygon(_) if top => {
-                        let sides = compiler.rectangle(sketch)?;
-                        if sketch
-                            .rules()
-                            .iter()
-                            .any(|r| matches!(r, Rule::EqualLength { .. }))
-                        {
-                            Shape::Square {
-                                side: sides[0].clone(),
-                                corner: xy,
+        let advance = (|| -> Result<usize> {
+            match &step.work {
+                Work::Pocket { on, sketch, depth } => {
+                    let top = match (on, sketch.offset()) {
+                        (Support::Face(face), None) => {
+                            if prefix > 0 {
+                                let body = before(index)?;
+                                let face = body.topology()?.named_face(face)?.surface();
+                                let Surface::Flat { outward, .. } = face else {
+                                    bail!("nonplanar support")
+                                };
+                                ensure!(outward.vector().z.abs() == 1., "unsupported replay face");
+                                outward.vector().z > 0.
+                            } else {
+                                ensure!(
+                                    *face == base.end() || *face == base.start(),
+                                    "{name} needs a cap of the boss"
+                                );
+                                *face == base.end()
                             }
-                        } else {
-                            Shape::Rectangle { sides, corner: xy }
                         }
-                    }
-                    _ => bail!("unsupported cut profile for {name}"),
-                };
-                let reach = match depth {
-                    Depth::Through if top => Reach::ThroughFromTop,
-                    Depth::Through => Reach::Through,
-                    Depth::Blind(d) if top => Reach::FromTop(compiler.size(d)?),
-                    Depth::Blind(d) => Reach::Blind(compiler.size(d)?),
-                    Depth::AlongNormal(d)
-                        if matches!(on, Support::Plane(PlaneName::Xy))
-                            && sketch.offset().is_none() =>
+                        (Support::Plane(PlaneName::Xy), Some(z))
+                            if prefix == 0
+                                && matches!(&part.first.work, FirstWork::Pad{height,..} if height==z) =>
+                        {
+                            true
+                        }
+                        (Support::Plane(PlaneName::Xy), None)
+                            if matches!(depth, Depth::AlongNormal(_)) =>
+                        {
+                            true
+                        }
+                        _ => bail!("unsupported support for {name}"),
+                    };
+                    let (x, y) = anchor(sketch)?;
+                    let xy = [
+                        compiler.size(x)?,
+                        if top {
+                            compiler.size(y)?
+                        } else {
+                            compiler.size(&(-y.clone()))?
+                        },
+                    ];
+                    let shape = match sketch.outline() {
+                        PlannedLoop::Circle { radius, .. } => Shape::Circle {
+                            centre: xy,
+                            diameter: compiler.size(&(radius.clone() * 2.))?,
+                        },
+                        PlannedLoop::Polygon(_) if top => {
+                            let sides = compiler.rectangle(sketch)?;
+                            if sketch
+                                .rules()
+                                .iter()
+                                .any(|r| matches!(r, Rule::EqualLength { .. }))
+                            {
+                                Shape::Square {
+                                    side: sides[0].clone(),
+                                    corner: xy,
+                                }
+                            } else {
+                                Shape::Rectangle { sides, corner: xy }
+                            }
+                        }
+                        _ => bail!("unsupported cut profile for {name}"),
+                    };
+                    let reach = match depth {
+                        Depth::Through if top => Reach::ThroughFromTop,
+                        Depth::Through => Reach::Through,
+                        Depth::Blind(d) if top => Reach::FromTop(compiler.size(d)?),
+                        Depth::Blind(d) => Reach::Blind(compiler.size(d)?),
+                        Depth::AlongNormal(d)
+                            if matches!(on, Support::Plane(PlaneName::Xy))
+                                && sketch.offset().is_none() =>
+                        {
+                            Reach::Blind(compiler.size(d)?)
+                        }
+                        Depth::AlongNormal(_) => bail!("unsupported direction for {name}"),
+                    };
+                    let cut = target.cuts.len();
+                    features.insert(name.clone(), Owner::Cut(cut));
+                    target
+                        .order
+                        .extend([Owner::CutSketch(cut), Owner::Cut(cut)]);
+                    target.cuts.push(Cut { shape, reach });
+                    if top
+                        && target.finish.is_none()
+                        && let Some((repeat, len)) = compiler.pattern(&part.then[index..], cut)?
                     {
-                        Reach::Blind(compiler.size(d)?)
+                        let pattern = Owner::Repeat(target.repeats.len());
+                        target.order.push(pattern);
+                        target.repeats.push(repeat);
+                        features.extend(
+                            part.then[index + 1..index + len]
+                                .iter()
+                                .map(|s| (s.name.clone(), pattern)),
+                        );
+                        return Ok(len);
                     }
-                    Depth::AlongNormal(_) => bail!("unsupported direction for {name}"),
-                };
-                let cut = target.cuts.len();
-                features.insert(name.clone(), Owner::Cut(cut));
-                target
-                    .order
-                    .extend([Owner::CutSketch(cut), Owner::Cut(cut)]);
-                target.cuts.push(Cut { shape, reach });
-                if top
-                    && target.finish.is_none()
-                    && let Some((repeat, len)) = compiler.pattern(&part.then[index..], cut)?
-                {
-                    let pattern = Owner::Repeat(target.repeats.len());
-                    target.order.push(pattern);
-                    target.repeats.push(repeat);
-                    features.extend(
-                        part.then[index + 1..index + len]
-                            .iter()
-                            .map(|s| (s.name.clone(), pattern)),
-                    );
-                    index += len - 1;
+                    Ok(1)
                 }
+                Work::Round {
+                    edges,
+                    radius: size,
+                }
+                | Work::Chamfer { edges, size } => {
+                    ensure!(
+                        target.finish.is_none(),
+                        "only one edge finish step is supported"
+                    );
+                    let kind = if matches!(step.work, Work::Round { .. }) {
+                        FinishKind::Round
+                    } else {
+                        FinishKind::Bevel
+                    };
+                    let corners = corners(before(index)?, edges)?;
+                    target.finish = Some(EdgeFinish {
+                        kind,
+                        corners,
+                        size: compiler.size(size)?,
+                    });
+                    target.order.push(kind.owner());
+                    features.insert(name.clone(), kind.owner());
+                    Ok(1)
+                }
+                _ => bail!("unsupported feature {name}"),
             }
-            Work::Round {
-                edges,
-                radius: size,
-            }
-            | Work::Chamfer { edges, size } => {
-                ensure!(
-                    target.finish.is_none(),
-                    "only one edge finish step is supported"
-                );
-                let kind = if matches!(step.work, Work::Round { .. }) {
-                    FinishKind::Round
-                } else {
-                    FinishKind::Bevel
-                };
-                let corners = corners(before(index)?, edges).wrap_err_with(|| name.to_string())?;
-                target.finish = Some(EdgeFinish {
-                    kind,
-                    corners,
-                    size: compiler.size(size)?,
-                });
-                target.order.push(kind.owner());
-                features.insert(name.clone(), kind.owner());
-            }
-            _ => bail!("unsupported feature {name}"),
-        }
-        index += 1;
+        })()
+        .wrap_err_with(|| name.to_string())?;
+        index += advance;
     }
     target.parameters = compiler.equations()?;
     let solved = target.solve()?;

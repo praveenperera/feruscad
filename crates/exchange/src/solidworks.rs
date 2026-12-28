@@ -343,6 +343,24 @@ pub fn write_solidworks(
             );
         }
         items.extend(parameter_items(model, part, Some((&plan.solved, prefix)))?);
+        for (target, _) in plan.solved.equations() {
+            if let formula::Name::Size(size) = target
+                && !size.owner().is_step()
+            {
+                items.push(
+                    evidence(
+                        &size.to_string(),
+                        "equation_handle",
+                        Origin::Generated,
+                        Outcome::Unsupported,
+                        "sketch_dimension_handle_unknown",
+                    )
+                    .detail(
+                        "Sketch dimension equation omits an unverified SOLIDWORKS dimension handle",
+                    ),
+                );
+            }
+        }
         Ok(finish(
             &built.solid,
             Construction::History(&plan.solved),
