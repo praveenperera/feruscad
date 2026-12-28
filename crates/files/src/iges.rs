@@ -64,6 +64,18 @@ impl From<ExactError> for IgesWriteError {
     }
 }
 
+impl From<crate::StepWriteError> for IgesWriteError {
+    fn from(error: crate::StepWriteError) -> Self {
+        match error {
+            crate::StepWriteError::TooThin(at) => Self::TooThin(at),
+            crate::StepWriteError::Empty => Self::Empty,
+            crate::StepWriteError::TooLarge { .. } => Self::TooLarge,
+            crate::StepWriteError::Faces(e) => Self::Recovery(e),
+            crate::StepWriteError::OverBudget(limit) => Self::OverBudget(limit),
+        }
+    }
+}
+
 /// A part name that needed printable ASCII
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IgesNameChange {

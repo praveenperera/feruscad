@@ -327,3 +327,27 @@ fn slanted_cuts() {
 fn a_cone_tip_finds_its_seam_before_the_ball_on_its_rim() {
     check(shared_rims());
 }
+
+#[test]
+fn step_write_error_converts_into_iges_write_error() {
+    use feruscad_files::{IgesWriteError, StepWriteError};
+    use feruscad_kernel::Limit;
+
+    assert!(matches!(
+        IgesWriteError::from(StepWriteError::Empty),
+        IgesWriteError::Empty
+    ));
+    let point = v3(1.0, 2.0, 3.0);
+    assert!(matches!(
+        IgesWriteError::from(StepWriteError::TooThin(point)),
+        IgesWriteError::TooThin(at) if at == point
+    ));
+    assert!(matches!(
+        IgesWriteError::from(StepWriteError::TooLarge { limit: 50 }),
+        IgesWriteError::TooLarge
+    ));
+    assert!(matches!(
+        IgesWriteError::from(StepWriteError::OverBudget(Limit::Triangles)),
+        IgesWriteError::OverBudget(Limit::Triangles)
+    ));
+}
