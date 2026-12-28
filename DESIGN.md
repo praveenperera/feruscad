@@ -591,6 +591,15 @@ Autodesk Inventor runs**. Opening and rebuilding the files in Inventor remain un
 
 ## FreeCAD documents
 
+`export --fcstd` captures the whole model with `lower` or one definition with `lower_part` for
+`--cad-part`. It applies the verified input values and compares each rebuilt solid with its nominal
+body. The two FreeCAD writers share the verified assembly tree, labels, colors and body reports.
+The editable writer checks the saved object types, variable values, expressions and sketch constraint
+counts before the command stages any file. Editable solids need a recompute in FreeCAD.
+With `--cad-history strict` a loss stops the export. With `allow-fixed` the SDK writes numeric
+features and fixed surfaces for the same selection. The CLI keeps the body counts in `export.fcstd`
+and reports editability, transfers and native verification separately in `export.fcstd_history`.
+
 `Rebuilt::write` exports a named FreeCAD output with shared parameters in an App::VarSet. Expressions use the model's
 storage units and supply millimetres at the consuming dimensions. Sketch constraints come from the model. Repeated
 pockets retain their individual position formulas. A through pocket cuts on the specified side only. A blind pocket

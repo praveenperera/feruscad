@@ -11,6 +11,7 @@ use feruscad_kernel::{Affine, Budget, Placement, Solid, check_budget, v3};
 use thiserror::Error;
 use zip::ZipArchive;
 
+use super::object::{Kind, Objects};
 use crate::ImportError;
 use crate::history::{Origin, Outcome};
 use crate::xml::{Element, Step, Walk};
@@ -225,7 +226,10 @@ fn required(e: &Element<'_>, key: &str) -> Result<String> {
         .ok_or(Document)
 }
 
-fn records(text: &str) -> Result<Vec<Record>> {
+fn records(
+    text: &str,
+    mut inspect: impl FnMut(usize, Option<&str>, &Element) -> Result<()>,
+) -> Result<Vec<Record>> {
     let mut xml = Walk::new(text);
     let mut objects: Vec<Record> = Vec::new();
     let mut ids = HashMap::new();
@@ -299,6 +303,7 @@ fn records(text: &str) -> Result<Vec<Record>> {
         if depth == 5 && xml.is_inside(&["Properties", "Property"]) {
             property = Some(required(&e, "name")?);
         }
+        inspect(id, property.as_deref(), &e)?;
         let record = &mut objects[id];
         if depth == 5 && xml.is_inside(&["Extensions", "Extension"]) {
             record.frame |= matches!(
@@ -380,6 +385,78 @@ fn height(records: &[Record], heights: &mut [usize], id: usize, depth: usize) ->
     Ok(heights[id])
 }
 
+// editable features have no cached solid before FreeCAD recomputes them
+pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
+    let mut zip = Package::open(bytes)?;
+    let xml = zip.entry("Document.xml", XML)?.ok_or(Document)?;
+    let text = std::str::from_utf8(&xml).map_err(|_| Document)?;
+    let mut expressions = expected.all().flat_map(|(id, object)| {
+        object
+            .expressions
+            .iter()
+            .map(move |(path, formula)| (id.row(), path, formula))
+    });
+    let mut variables = expected
+        .all()
+        .find_map(|(_, object)| match &object.kind {
+            Kind::Variables(values) => Some(values.iter()),
+            _ => None,
+        })
+        .into_iter()
+        .flatten();
+    let mut constraints = expected
+        .all()
+        .filter_map(|(id, object)| match &object.kind {
+            Kind::Sketch { drawn, .. } => Some((id.row(), drawn.rules.len())),
+            _ => None,
+        });
+    let actual = records(text, |row, property, element| {
+        match (property, element.name()) {
+            (Some("ExpressionEngine"), "Expression") => {
+                let (owner, path, formula) = expressions.next().ok_or(Document)?;
+                if row != owner
+                    || required(element, "path")?.strip_prefix('.') != Some(path.as_str())
+                    || required(element, "expression")? != *formula
+                {
+                    return Err(Document);
+                }
+            }
+            (Some(name), "Float") if name.starts_with("p_") => {
+                let (key, value) = variables.next().ok_or(Document)?;
+                if row != 0 || name != key || element.number("value")? != *value {
+                    return Err(Document);
+                }
+            }
+            (Some("Constraints"), "ConstraintList") => {
+                if constraints.next() != Some((row, element.index("count")?)) {
+                    return Err(Document);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    })?;
+    if expressions.next().is_some()
+        || variables.next().is_some()
+        || constraints.next().is_some()
+        || actual.len() != expected.len()
+    {
+        return Err(Document);
+    }
+    for (record, (_, object)) in actual.iter().zip(expected.all()) {
+        if !record.loaded
+            || record.object.kind != object.kind.names().0
+            || object
+                .label
+                .as_ref()
+                .is_some_and(|label| *label != record.object.label)
+        {
+            return Err(Document);
+        }
+    }
+    Ok(())
+}
+
 /// Reads only cached ASCII Open CASCADE solids from a FreeCAD ZIP file
 ///
 /// No object code, expression, link to another file or macro runs. Each cache stands on
@@ -388,7 +465,10 @@ fn height(records: &[Record], heights: &mut [usize], id: usize, depth: usize) ->
 pub fn read_fcstd(bytes: &[u8]) -> Result<FcstdRead> {
     let mut zip = Package::open(bytes)?;
     let xml = zip.entry("Document.xml", XML)?.ok_or(Document)?;
-    let mut records = records(std::str::from_utf8(&xml).map_err(|_| Document)?)?;
+    let mut records = records(
+        std::str::from_utf8(&xml).map_err(|_| Document)?,
+        |_, _, _| Ok(()),
+    )?;
     let mut parents = Vec::with_capacity(records.len());
     for record in &records {
         let mut parent = record.object.parent;

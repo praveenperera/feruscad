@@ -9,6 +9,7 @@ use feruscad_kernel::Placement;
 use crate::fault::{Fault, FaultCode, Result};
 use crate::filament::{Color, Filament};
 use crate::import::{name_of, refused_by_cad};
+use crate::name::Name;
 use crate::part::Body;
 use crate::piece::AssemblyPiece;
 use crate::solid::Solid;
@@ -21,6 +22,12 @@ use crate::verify::Verified;
 /// surface. [`bodies`](Self::bodies) says which is which, and why
 #[derive(Clone, Debug)]
 pub struct WrittenFcstd(files::FcstdFile);
+
+impl From<files::FcstdFile> for WrittenFcstd {
+    fn from(file: files::FcstdFile) -> Self {
+        Self(file)
+    }
+}
 
 impl WrittenFcstd {
     /// The contents, for a file that ends in `.FCStd`
@@ -63,19 +70,22 @@ fn paint_of(body: &Body, look: Option<Color>) -> FcstdPaint {
     }
 }
 
-fn written(model: &FcstdModel) -> Result<WrittenFcstd> {
-    let file = format!("FreeCAD document {}", model.name);
-    files::write_fcstd(model)
-        .map(WrittenFcstd)
-        .map_err(|e| match e {
-            FcstdWriteError::Surface { body, source } => {
-                refused_by_cad(&format!("{file}, body {body}"), source)
-            }
-            FcstdWriteError::Empty => {
-                Fault::new(FaultCode::File, file, e.to_string()).hint("add at least one part")
-            }
-            FcstdWriteError::Archive(e) => Fault::new(FaultCode::File, file, e.to_string()),
-        })
+impl WrittenFcstd {
+    /// Writes numeric features and fixed surfaces for the given bodies
+    pub fn write(model: &FcstdModel) -> Result<Self> {
+        let file = format!("FreeCAD document {}", model.name);
+        files::write_fcstd(model)
+            .map(WrittenFcstd)
+            .map_err(|e| match e {
+                FcstdWriteError::Surface { body, source } => {
+                    refused_by_cad(&format!("{file}, body {body}"), source)
+                }
+                FcstdWriteError::Empty => {
+                    Fault::new(FaultCode::File, file, e.to_string()).hint("add at least one part")
+                }
+                FcstdWriteError::Archive(e) => Fault::new(FaultCode::File, file, e.to_string()),
+            })
+    }
 }
 
 impl Verified {
@@ -87,10 +97,21 @@ impl Verified {
     /// part comes as its pieces and loose pins, which are finished surfaces. Refused while a part is
     /// missing that somebody made an exception for
     pub fn fcstd(&self) -> Result<WrittenFcstd> {
+        WrittenFcstd::write(&self.fcstd_model(None)?)
+    }
+
+    /// Nominal bodies, labels and paint for a FreeCAD document
+    ///
+    /// With a part name, includes only its pieces and pins in definition coordinates
+    /// Without one, keeps every piece at its assembly placement
+    pub fn fcstd_model(&self, selected: Option<&Name>) -> Result<FcstdModel<'_>> {
         self.set.check_whole()?;
         let mut parts = Vec::new();
         for entry in self.set.assembly() {
             let piece = entry.piece();
+            if selected.is_some_and(|name| name != piece.item.part()) {
+                continue;
+            }
             let look = match entry {
                 AssemblyPiece::Printed(_) => None,
                 AssemblyPiece::Reference(one) => Some(one.color),
@@ -103,18 +124,29 @@ impl Verified {
                     paint: paint_of(body, look),
                 })
             });
-            let place = Placement::new(piece.options.place.0);
-            parts.push(FcstdPart {
-                name: name_of(piece.name.as_str())?,
-                // a part of a design is never stretched by its place
-                place: place.map_err(|e| {
+            let place = match selected {
+                Some(_) => Placement::STILL,
+                None => Placement::new(piece.options.place.0).map_err(|e| {
                     let subject = format!("place of {}", piece.name);
                     Fault::new(FaultCode::BadPlace, subject, e.to_string())
                 })?,
+            };
+            parts.push(FcstdPart {
+                name: name_of(piece.name.as_str())?,
+                place,
                 bodies: bodies.collect::<Result<_>>()?,
             });
         }
-        written(&FcstdModel {
+        if let Some(name) = selected
+            && parts.is_empty()
+        {
+            return Err(Fault::new(
+                FaultCode::BadName,
+                "FreeCAD document",
+                format!("no part named {name}"),
+            ));
+        }
+        Ok(FcstdModel {
             name: name_of(self.design().name().as_str())?,
             parts,
         })
@@ -150,7 +182,7 @@ pub fn write_fcstd(name: &str, solid: &Solid) -> Result<WrittenFcstd> {
         place: Placement::STILL,
         bodies: vec![body],
     };
-    written(&FcstdModel {
+    WrittenFcstd::write(&FcstdModel {
         name,
         parts: vec![part],
     })

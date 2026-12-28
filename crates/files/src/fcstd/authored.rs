@@ -2,11 +2,14 @@
 
 mod sketch;
 
+use std::collections::HashMap;
+
 use feruscad_kernel::{FacePart, Placement, Solid};
 
 use super::object::{Depth as Cut, Id, Kind, Objects, Seams};
 use super::shape::Shape;
-use super::{Planner, archive, brep, read};
+use super::{FcstdFile, FcstdModel, FcstdPaint, Planner, archive, assemble, brep, read};
+use crate::PartName;
 use crate::history::sketch::Sketched;
 use crate::history::{Finish, Similarity, Step};
 use crate::parametric::{
@@ -400,6 +403,64 @@ impl Body {
         objects.show(id);
         Ok(id)
     }
+}
+
+pub(crate) fn editable(
+    built: &Rebuilt,
+    assembly: &FcstdModel,
+    keys: &HashMap<PartName, Key>,
+) -> Result<FcstdFile, OutputError> {
+    let model = built.model();
+    let mut planner = Planner::default();
+    variables(&mut planner.objects, model.parameters())?;
+    let mut definitions = HashMap::with_capacity(built.parts().len());
+    for occurrence in built.placed() {
+        let plan = &model.parts()[occurrence.part];
+        let part = &built.parts()[occurrence.part];
+        if definitions
+            .insert(&plan.name, (plan, part, occurrence.place))
+            .is_some()
+        {
+            return Err(OutputError::History(format!(
+                "{}: multiple occurrences",
+                plan.name
+            )));
+        }
+    }
+    if built.parts().len() != definitions.len() || assembly.parts.len() != definitions.len() {
+        return Err(OutputError::History(
+            "expected one occurrence per verified part".into(),
+        ));
+    }
+    let file = assemble(assembly, &mut planner, |planner, part, own| {
+        let label = &part.name;
+        let (plan, rebuilt, place) = keys
+            .get(label)
+            .and_then(|key| definitions.remove(key))
+            .ok_or_else(|| {
+                OutputError::History(format!("{label}: no unique rebuilt definition"))
+            })?;
+        if part.bodies.len() != 1 {
+            return Err(OutputError::History(format!("{label}: expected one body")));
+        }
+        if place != part.place || !rebuilt.matches_solid(own.solid) {
+            return Err(OutputError::History(format!(
+                "{label}: rebuilt placement or geometry differs from the verified body"
+            )));
+        }
+        if matches!(own.paint, FcstdPaint::Faces { .. }) {
+            return Err(OutputError::History(format!(
+                "{label}: individual face colors would be lost"
+            )));
+        }
+        let body = Body::plan(plan, rebuilt, HistoryMode::Strict)?;
+        let first = planner.objects.len();
+        let root = body.emit(&mut planner.objects)?;
+        Ok(planner.planned(own, first, root, Vec::new()))
+    })?;
+    read::check_authored(&file.bytes, &planner.objects)
+        .map_err(|e| OutputError::History(format!("FreeCAD history readback failed: {e}")))?;
+    Ok(file)
 }
 
 pub(crate) fn write(

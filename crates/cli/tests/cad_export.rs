@@ -95,6 +95,7 @@ fn check_files(
 ) {
     let output = &report["export"];
     assert_eq!(output["fcstd"]["file"], "plate.FCStd");
+    assert_eq!(output["fcstd_history"]["editability"], "editable_history");
     assert!(output["history"].is_null());
     let cad = output["cad"].as_array().unwrap();
     assert_eq!(cad.len(), 3);
@@ -115,12 +116,8 @@ fn check_files(
     let fcstd = fs::read(folder.0.join("plate.FCStd")).unwrap();
     let document = read_fcstd(&fcstd).unwrap();
     assert!(document.objects.iter().any(|o| o.kind == "PartDesign::Pad"));
-    let mut zip = ZipArchive::new(Cursor::new(fcstd)).unwrap();
-    let mut xml = String::new();
-    zip.by_name("Document.xml")
-        .unwrap()
-        .read_to_string(&mut xml)
-        .unwrap();
+    let xml = xml(&fcstd, "Document.xml");
+    assert_has(&xml, &["App::VarSet", "Parameters.p_thick"]);
     assert!(
         xml.contains(&format!("EndX=\"{width}\"")),
         "{}",
@@ -851,7 +848,7 @@ fn marble_track_pin_is_independent_of_track_height() {
 }
 
 #[test]
-fn live_ground_offset_reaches_all_three_writers() {
+fn live_ground_offset_reaches_all_four_writers() {
     let model = r#"//! Adjustable block
 /// Base height
 input z0: Length = 0mm in 0mm..=5mm
@@ -860,6 +857,21 @@ fn build() -> Result<Design> {
     design(parts: [part("pin", stock)?])
 }"#;
     let folder = Folder::new("cad-live", &[("model.fcad", model)]);
+    for (size, height) in [("z0=0mm", 0.), ("z0=2mm", 2.)] {
+        let (_, bytes) = editable_document(&folder, &[STRICT_PIN, &[size]].concat());
+        let text = xml(&bytes, "Document.xml");
+        assert_has(
+            object(&text, "Sketch"),
+            &[r#"path=".Placement.Base.z""#, "Parameters.p_z0"],
+        );
+        let saved = read_fcstd(&bytes).unwrap();
+        let sketch = saved
+            .objects
+            .iter()
+            .find(|o| o.kind == "Sketcher::SketchObject")
+            .unwrap();
+        assert_eq!(sketch.place.map().origin.z, height);
+    }
     for (flag, file, why) in [
         ("--ipt", "pin.IPT", "offset sketch plane"),
         ("--sldprt", "pin.SLDPRT", "offset pad"),
@@ -1037,4 +1049,490 @@ fn build() -> Result<Design> {
                 && t["consequence"].as_str().unwrap_or("").contains("verify")),
         "{entry}"
     );
+}
+
+fn xml(bytes: &[u8], file: &str) -> String {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name(file)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
+fn object<'a>(document: &'a str, name: &str) -> &'a str {
+    document
+        .split_once(&format!("<Object name=\"{name}\""))
+        .unwrap()
+        .1
+        .split_once("</Object>")
+        .unwrap()
+        .0
+}
+
+fn editable_document(folder: &Folder, args: &[&str]) -> (Value, Vec<u8>) {
+    let report = export(folder, &[&["--fcstd", "model.FCStd"][..], args].concat());
+    let output = &report["export"];
+    assert_eq!(
+        output["fcstd_history"]["editability"], "editable_history",
+        "{output}"
+    );
+    assert_eq!(output["fcstd_history"]["native_verified"], false);
+    assert_eq!(output["fcstd"]["fixed_surfaces"], 0);
+    let bytes = fs::read(folder.0.join("model.FCStd")).unwrap();
+    (report, bytes)
+}
+
+#[test]
+fn freecad_rebuilds_live_plate_dimensions_and_keeps_the_guard() {
+    let folder = Folder::new("cad-plate-edits", &[("model.fcad", PLATE)]);
+    let (_, default) = editable_document(&folder, &[]);
+    for (width, thick) in [(60, 10), (72, 10), (72, 12)] {
+        let (report, bytes) = editable_document(
+            &folder,
+            &[
+                "--cad-history",
+                "strict",
+                &format!("width={width}mm"),
+                &format!("thick={thick}mm"),
+            ],
+        );
+        let output = &report["export"];
+        if width == 60 {
+            assert_eq!(bytes, default);
+        }
+        assert_eq!(output["cad"].as_array().unwrap().len(), 0);
+        let body = &output["fcstd"]["bodies"][0];
+        assert_eq!(body["part"], "plate");
+        assert_eq!(body["features"], 4);
+        assert_eq!(body["sketches"], 3);
+        assert_eq!(body["inferred_constraints"], 0);
+        assert_eq!(body["loose_sketches"], 0);
+        let volume =
+            f64::from(thick) * (f64::from(width) * 40. - 9. * (1. - PI / 4.) - 9. * PI) - 16. * PI;
+        assert!(
+            (body["volume_mm3"].as_f64().unwrap() - volume).abs() < 3.,
+            "{body}"
+        );
+
+        let saved = read_fcstd(&bytes).unwrap();
+        for (kind, count) in [
+            ("App::VarSet", 1),
+            ("Sketcher::SketchObject", 3),
+            ("PartDesign::Pad", 1),
+            ("PartDesign::Pocket", 2),
+            ("PartDesign::Fillet", 1),
+            ("PartDesign::Body", 1),
+        ] {
+            assert_eq!(
+                saved.objects.iter().filter(|o| o.kind == kind).count(),
+                count,
+                "{kind}"
+            );
+        }
+        let text = xml(&bytes, "Document.xml");
+        let variables = object(&text, "Parameters");
+        for (key, value) in [
+            ("width", width),
+            ("thick", thick),
+            ("corner", 3),
+            ("half", width / 2),
+        ] {
+            let property = variables
+                .split_once(&format!("<Property name=\"p_{key}\""))
+                .unwrap()
+                .1
+                .split_once("</Property>")
+                .unwrap()
+                .0;
+            assert_has(property, &[&format!("<Float value=\"{value}\"/>")]);
+        }
+        assert_has(
+            variables,
+            &[
+                r#"path=".p_half" expression="(.p_width / 2)""#,
+                r#"path=".p_rounding" expression=".p_corner""#,
+            ],
+        );
+        assert_has(
+            object(&text, "Sketch"),
+            &["Parameters.p_width", &format!("EndX=\"{width}\"")],
+        );
+        assert_has(
+            object(&text, "Pad"),
+            &[r#"path=".Length" expression="(Parameters.p_thick) * 1 mm""#],
+        );
+        assert_has(
+            object(&text, "Fillet"),
+            &[r#"path=".Radius" expression="(Parameters.p_rounding) * 1 mm""#],
+        );
+        for (sketch, x) in [("Sketch001", width / 2), ("Sketch002", 12)] {
+            assert_has(
+                object(&text, sketch),
+                &[
+                    &format!("<Circle CenterX=\"{x}\" CenterY=\"20\""),
+                    &format!("Pz=\"{thick}\""),
+                    "path=\".Placement.Base.z\"",
+                    "Parameters.p_thick",
+                ],
+            );
+        }
+        assert_has(
+            object(&text, "Sketch001"),
+            &["path=\".Constraints[", "Parameters.p_half"],
+        );
+        assert_has(object(&text, "Pocket"), &["<Integer value=\"1\"/>"]);
+        assert_has(
+            object(&text, "Pocket001"),
+            &["<Integer value=\"0\"/>", "<Float value=\"4\"/>"],
+        );
+    }
+    let path = folder.0.join("model.FCStd");
+    let before = fs::read(&path).unwrap();
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "corner=4mm",
+        "--fcstd",
+        "model.FCStd",
+        "--cad-history",
+        "strict",
+    ]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(&text, &["corner clearance"]);
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn freecad_exports_every_part_or_only_the_named_definition() {
+    let pair = PAIR.replace("\"top\"", "\"top-lid\"");
+    let folder = Folder::new("cad-freecad-pair", &[("model.fcad", &pair)]);
+    let (report, bytes) = editable_document(&folder, &["--cad-history", "strict"]);
+    assert_eq!(report["export"]["fcstd"]["parametric"], 2);
+    let saved = read_fcstd(&bytes).unwrap();
+    let bodies: Vec<_> = saved
+        .objects
+        .iter()
+        .filter(|o| o.kind == "PartDesign::Body")
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(bodies, ["base", "top-lid"]);
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--fcstd",
+        "model.FCStd",
+        "--cad-part",
+        "missing",
+    ]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(&text, &["missing", "Available parts: base, top-lid"]);
+    assert_eq!(fs::read(folder.0.join("model.FCStd")).unwrap(), bytes);
+    let (report, bytes) = editable_document(&folder, &["--cad-part", "top-lid"]);
+    let bodies = report["export"]["fcstd"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["body"], "top-lid");
+    assert_eq!(bodies[0]["volume_mm3"].as_f64(), Some(160.));
+    // an unnamed pad also gets the feature label "base"
+    let selected = read_fcstd(&bytes).unwrap();
+    for kind in ["App::Part", "PartDesign::Body"] {
+        let labels: Vec<_> = selected
+            .objects
+            .iter()
+            .filter(|o| o.kind == kind)
+            .map(|o| o.label.as_str())
+            .collect();
+        assert_eq!(labels, ["top-lid"], "{kind}");
+    }
+}
+
+#[test]
+fn freecad_pin_has_a_constrained_circle_independent_of_the_track() {
+    let track = include_str!("../../../models/ladder/marble-track.fcad");
+    let folder = Folder::new("cad-freecad-pin", &[("model.fcad", track)]);
+    for height in ["high=60mm", "high=65mm"] {
+        let (report, bytes) = editable_document(&folder, &[STRICT_PIN, &[height]].concat());
+        let bodies = report["export"]["fcstd"]["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0]["part"], "pin");
+        assert_eq!(bodies[0]["constraints"], 3);
+        assert_eq!(bodies[0]["loose_sketches"], 0);
+        assert!((bodies[0]["volume_mm3"].as_f64().unwrap() - 100. * PI).abs() < 2.);
+        let saved = read_fcstd(&bytes).unwrap();
+        let sketch = saved
+            .objects
+            .iter()
+            .find(|o| o.kind == "Sketcher::SketchObject")
+            .unwrap();
+        assert_eq!(sketch.place.map().origin.z, 0.);
+        let text = xml(&bytes, "Document.xml");
+        assert!(!text.contains("p_high"));
+        assert_has(
+            object(&text, "Sketch"),
+            &["<Circle CenterX=\"0\" CenterY=\"-60\"", "Radius=\"2.5\""],
+        );
+        assert_has(object(&text, "Pad"), &["<Float value=\"16\"/>"]);
+    }
+}
+
+#[test]
+fn freecad_fallback_keeps_body_names_colors_placements_and_references_in_scope() {
+    let model = r#"//! Two colored bodies beside a bought part
+fn build() -> Result<Design> {
+    let white = filament(slot: 1, name: "white", color: rgb(250, 250, 250))?
+    let blue = filament(slot: 2, name: "blue", color: rgb(20, 40, 200))?
+    let a = box(width: 10mm, depth: 10mm, height: 3mm, center: (-10mm, 0mm, 1.5mm))?
+    let b = box(width: 10mm, depth: 10mm, height: 3mm, center: (10mm, 0mm, 1.5mm))?
+    let pair = part_of_bodies("pair", [body("left", a)?, body("right", b, blue)?], filament: white, pieces: 2)?
+    let spare = reference("spare", a, place: (0mm, 40mm, 0mm), color: rgb(90, 100, 115))?
+    design(parts: [pair, spare])
+}"#;
+    let folder = Folder::new(
+        "cad-freecad-painted",
+        &[("model.fcad", model), ("old.FCStd", "mine")],
+    );
+    let args = &["--fcstd", "old.FCStd"][..];
+    let (exit, text) = folder.told(
+        &[
+            &["export", "model.fcad"],
+            args,
+            &["--cad-history", "strict"],
+        ]
+        .concat(),
+    );
+    assert_eq!(exit, 2, "{text}");
+    assert_has(
+        &text,
+        &["strict FreeCAD history refused", "pair", "left", "right"],
+    );
+    let path = folder.0.join("old.FCStd");
+    assert_eq!(fs::read(&path).unwrap(), b"mine");
+    for (extra, labels, colors) in [
+        (
+            vec![],
+            vec!["left", "right", "spare"],
+            vec![[250, 250, 250], [20, 40, 200], [90, 100, 115]],
+        ),
+        (
+            vec!["--cad-part", "pair"],
+            vec!["left", "right"],
+            vec![[250, 250, 250], [20, 40, 200]],
+        ),
+        (
+            vec!["--cad-part", "spare", "--cad-history", "allow-fixed"],
+            vec!["spare"],
+            vec![[90, 100, 115]],
+        ),
+    ] {
+        let report = export(&folder, &[args, &extra].concat());
+        let history = &report["export"]["fcstd_history"];
+        assert_eq!(history["editability"], "numeric_features", "{history}");
+        assert!(!history["transfers"].as_array().unwrap().is_empty());
+        let bodies = report["export"]["fcstd"]["bodies"].as_array().unwrap();
+        assert_eq!(
+            bodies
+                .iter()
+                .map(|b| b["body"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            labels
+        );
+        let bytes = fs::read(&path).unwrap();
+        let saved = read_fcstd(&bytes).unwrap();
+        let shapes: Vec<_> = saved
+            .objects
+            .iter()
+            .filter(|o| o.kind == "Part::Box")
+            .collect();
+        assert_eq!(shapes.len(), labels.len());
+        let gui = xml(&bytes, "GuiDocument.xml");
+        for ((shape, label), [r, g, b]) in shapes.iter().zip(labels).zip(colors) {
+            assert_eq!(shape.label, label);
+            let y = if extra.is_empty() && label == "spare" {
+                40.
+            } else {
+                0.
+            };
+            assert!(
+                (shape.place.map().origin.y + 5. - y).abs() < 1e-8,
+                "{shape:?}"
+            );
+            let view = gui
+                .split_once(&format!("<ViewProvider name=\"{}\"", shape.name))
+                .unwrap()
+                .1
+                .split_once("</ViewProvider>")
+                .unwrap()
+                .0;
+            let packed = u32::from_be_bytes([r, g, b, 0]);
+            assert_has(view, &[&format!("<PropertyColor value=\"{packed}\"/>")]);
+        }
+    }
+}
+
+#[test]
+fn freecad_and_inventor_keep_the_same_selected_plate_and_paint() {
+    let model = r#"//! Colored stock
+/// Thickness of the plate
+input thick: Length = 5mm in 2mm..=8mm
+fn build() -> Result<Design> {
+    let blue = filament(slot: 1, name: "blue", color: rgb(20, 40, 200))?
+    let s = rectangle(width: 24mm, height: 12mm, at: (12mm, 6mm))?.extrude(thick)?
+    design(parts: [part("plate", s, filament: blue)?])
+}"#;
+    let folder = Folder::new("cad-plate-blue", &[("model.fcad", model)]);
+    let (report, bytes) = editable_document(
+        &folder,
+        &[
+            "--cad-part",
+            "plate",
+            "--ipt",
+            "plate.ipt",
+            "--cad-history",
+            "strict",
+        ],
+    );
+    assert_eq!(
+        report["export"]["cad"][0]["editability"],
+        "editable_history"
+    );
+    assert!((reopen(&folder, "plate.ipt").volume() - 1440.).abs() < 1e-4);
+    let gui = xml(&bytes, "GuiDocument.xml");
+    let packed = u32::from_be_bytes([20, 40, 200, 0]);
+    for name in ["Body", "Pad"] {
+        let view = gui
+            .split_once(&format!("<ViewProvider name=\"{name}\""))
+            .unwrap()
+            .1
+            .split_once("</ViewProvider>")
+            .unwrap()
+            .0;
+        assert_has(view, &[&format!("<PropertyColor value=\"{packed}\"/>")]);
+    }
+    assert_has(
+        object(&xml(&bytes, "Document.xml"), "Pad"),
+        &["Parameters.p_thick"],
+    );
+}
+
+#[test]
+fn freecad_falls_back_only_for_the_requested_part_and_names_the_missing_driver() {
+    let model = r#"//! Plate and pin
+fn size_of_pin() -> Length { 5mm }
+fn build() -> Result<Design> {
+    let plate = part("plate", rectangle(width: 10mm, height: 5mm, at: (30mm, 0mm))?.extrude(4mm)?)?
+    let pin = part("pin", circle(radius: 3mm)?.extrude(size_of_pin())?)?
+    design(parts: [plate, pin])
+}"#;
+    let folder = Folder::new("cad-freecad-driver", &[("model.fcad", model)]);
+    let text = strict_refusal(&folder, "--fcstd", "pin.FCStd", "size_of_pin()");
+    assert_has(
+        &text,
+        &["strict FreeCAD history refused for pin", "capture_omission"],
+    );
+    let args = ["--fcstd", "pin.FCStd", "--cad-part", "pin"];
+    let report = export(&folder, &args);
+    let history = &report["export"]["fcstd_history"];
+    assert_eq!(history["editability"], "numeric_features");
+    assert!(
+        history["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "capture_omission"
+                && t["consequence"].as_str().unwrap().contains("size_of_pin()"))
+    );
+    let bodies = report["export"]["fcstd"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["part"], "pin");
+    let (exit, text) = folder.told(&[&["export", "model.fcad"][..], &args].concat());
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &["numeric_features", "0 native FreeCAD runs", "size_of_pin()"],
+    );
+}
+
+#[test]
+fn freecad_refuses_a_disconnected_pad_before_replacing_the_file() {
+    let model = r#"//! Two loose pads
+fn build() -> Result<Design> {
+    let a = rectangle(width: 10mm, height: 10mm)?.extrude(3mm)?
+    let b = rectangle(width: 10mm, height: 10mm, at: (30mm, 0mm))?.extrude(3mm)?
+    design(parts: [part("pair", a.join(b)?, pieces: 2)?])
+}"#;
+    let folder = Folder::new(
+        "cad-freecad-pad",
+        &[("model.fcad", model), ("pair.FCStd", "mine")],
+    );
+    let args = ["--fcstd", "pair.FCStd", "--cad-part", "pair"];
+    let (exit, text) = folder.told(
+        &[
+            &["export", "model.fcad"][..],
+            &args,
+            &["--cad-history", "strict"],
+        ]
+        .concat(),
+    );
+    assert_eq!(exit, 2, "{text}");
+    assert_has(
+        &text,
+        &["pair / step_1", "PartDesign needs a single connected solid"],
+    );
+    assert_eq!(fs::read(folder.0.join("pair.FCStd")).unwrap(), b"mine");
+    let report = export(&folder, &args);
+    let output = &report["export"];
+    assert_eq!(output["fcstd_history"]["editability"], "numeric_features");
+    assert_eq!(
+        output["fcstd_history"]["transfers"][0]["reason"],
+        "history_writer_failed"
+    );
+    assert_eq!(output["fcstd"]["bodies"][0]["volume_mm3"], 600);
+    assert_eq!(output["fcstd"]["features"], 2);
+}
+
+#[test]
+fn freecad_keeps_a_local_definition_but_refuses_to_fix_an_assembly_mate() {
+    let model = r#"//! Mated plates
+fn build() -> Result<Design> {
+    let a = rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?.named("stock")?
+    let b = rectangle(width: 20mm, height: 10mm)?.extrude(3mm)?.named("cover")?
+    let base = part("base", a)?
+    let lid = part("lid", b)?
+    let top = a.named_face("stock".end())?.seat(of: base)?
+    let bottom = b.named_face("cover".start())?.seat(of: lid)?
+    let rests = top.distance(bottom, gap: 1mm)?
+    let pair = assembly("pair", parts: [base,lid])?.mated([rests], held: [base])?
+    design(parts: pair.parts()?)
+}"#;
+    let folder = Folder::new("cad-freecad-mates", &[("model.fcad", model)]);
+    let (report, bytes) =
+        editable_document(&folder, &["--cad-part", "lid", "--cad-history", "strict"]);
+    assert!(
+        report["export"]["fcstd_history"]["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["property"] == "mates" && t["outcome"] == "unsupported")
+    );
+    let saved = read_fcstd(&bytes).unwrap();
+    let part = saved
+        .objects
+        .iter()
+        .find(|o| o.kind == "App::Part")
+        .unwrap();
+    assert_eq!(part.label, "lid");
+    assert_eq!(part.place.map().origin.z, 0.);
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--fcstd",
+        "model.FCStd",
+        "--cad-history",
+        "strict",
+    ]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(&text, &["mates would become fixed placements"]);
+    assert_eq!(fs::read(folder.0.join("model.FCStd")).unwrap(), bytes);
 }

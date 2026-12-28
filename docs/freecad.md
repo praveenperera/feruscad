@@ -14,7 +14,22 @@ wrote bracket.FCStd: 1 of 1 body is parametric, 8 features, 0 fixed surfaces
 
 The checks come first, as for all files of an export. A design that is refused leaves an older document as it was.
 
-## What becomes of each step
+## Edit shared sizes
+
+The command tries to keep the equations and constraints of the model. In FreeCAD, open
+`Parameters` and change an input such as `p_width`. If the model sets `half = width / 2`,
+changing the width from 60 to 72 mm moves a hole at `half` from 30 to 36 mm. A through
+pocket stays open through the stock. A blind pocket keeps its specified depth.
+Run the model checks again in FerusCAD after a change. FreeCAD does not enforce them.
+
+Use `--cad-history strict` to stop if any part would lose editable construction.
+Use `--cad-part NAME` to export one part in its own coordinates. Without this option
+the document includes the whole design. See the [command guide](command.md#editable-freecad-documents-and-cad-parts).
+
+## Numeric features and fixed surfaces
+
+If the full history is unavailable, the default `--cad-history allow-fixed` keeps the
+verified geometry and individual sizes. The following table describes this fallback.
 
 | in the model | in FreeCAD |
 |---|---|
@@ -60,6 +75,8 @@ wrote hopper.FCStd: 0 of 1 body is parametric, 2 features, 1 fixed surface
 
 With `--json`, `export.fcstd` has `parametric`, `mixed` and `fixed` with how many bodies are of each kind, and `bodies` with the features,
 sketches, constraints, `inferred_constraints`, `inferred_through_pockets`, reasons and volume of each.
+A body with numeric features can count as `parametric`. Check `export.fcstd_history.editability`
+for `editable_history` to see if the document keeps the original construction. The transfers explain any losses.
 
 - **A fillet or chamfer** in FreeCAD names its edges by number. The numbers are known for a box and for an extruded drawing without
   holes. The edges have to be whole ones of that first shape, and cuts and joins have to stay away from them. Otherwise the solid with its
@@ -75,9 +92,9 @@ sketches, constraints, `inferred_constraints`, `inferred_through_pockets`, reaso
 - FreeCAD 1.0 or later. FreeCAD builds the editable features when it opens the file. If it asks for a
   recompute, say yes
 - Rounds are exact there. In a model they have facets within 0.01 mm, so the volumes differ a little, such as 0.3 % for a thin pin
-- Every part is there, also copies, and a split part comes as its pieces, which are fixed surfaces
+- A split part comes as its pieces, which are fixed surfaces
 - For STEP or 3MF import, see [step.md](step.md) and [files.md](files.md)
-- FreeCAD sees sizes, not equations. An equation of the model is its number in the document. [history.md](history.md) shows how to get the steps as JSON
+- [history.md](history.md) shows how to get the steps as JSON
 
 ## From Rust
 

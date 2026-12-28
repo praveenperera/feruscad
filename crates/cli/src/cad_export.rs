@@ -1,9 +1,9 @@
-//! One verified part, with as much of its construction as each CAD writer can retain
+//! Verified parts, with as much of their construction as each CAD writer can retain
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use feruscad::{Body, Design, Fault, FaultCode, InputValue, Part, Verified};
+use feruscad::{Body, Design, Fault, FaultCode, InputValue, Part, Verified, WrittenFcstd};
 use feruscad_exchange::{
     Exchange, FusionEditability, FusionExportError, Inputs, InventorEditability,
     InventorExportError, Limits, Origin, Outcome, Policy, Selection, SolidworksEditability,
@@ -11,9 +11,11 @@ use feruscad_exchange::{
     write_solidworks, write_solidworks_fixed,
 };
 use feruscad_files::parametric::{self, Formula, HistoryMode, IntentKind, Key, Rebuilt};
-use feruscad_files::{RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step};
-use feruscad_kernel::{Placement, ShapeErrorKind, Solid};
-use feruscad_lang::parametric::{Capture, Error, lower_part, part_key};
+use feruscad_files::{
+    FcstdModel, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step,
+};
+use feruscad_kernel::{Placement, Solid};
+use feruscad_lang::parametric::{Capture, Error, lower, lower_part, part_key};
 use feruscad_lang::source::Source;
 
 use crate::args::{CadArgs, CadHistoryMode};
@@ -62,31 +64,23 @@ impl CadFormat {
     }
 }
 
-pub struct CadExportWanted<'a> {
+#[derive(Clone, Copy)]
+pub struct CadRequest<'a> {
     source: &'a Source,
     part: Option<&'a str>,
     mode: HistoryMode,
-    pub first: &'a CadOutput,
-    rest: Vec<&'a CadOutput>,
 }
 
-impl<'a> CadExportWanted<'a> {
-    pub fn of(args: &'a CadArgs, source: &'a Source) -> Option<Self> {
-        let mut outputs = [&args.ipt, &args.sldprt, &args.f3d].into_iter().flatten();
-        Some(Self {
-            first: outputs.next()?,
-            rest: outputs.collect(),
+impl<'a> CadRequest<'a> {
+    pub fn of(args: &'a CadArgs, source: &'a Source) -> Self {
+        Self {
             source,
             part: args.cad_part.as_deref(),
             mode: match args.cad_history {
                 CadHistoryMode::AllowFixed => HistoryMode::AllowFixed,
                 CadHistoryMode::Strict => HistoryMode::Strict,
             },
-        })
-    }
-
-    pub fn outputs(&self) -> impl Iterator<Item = &'a CadOutput> + '_ {
-        std::iter::once(self.first).chain(self.rest.iter().copied())
+        }
     }
 
     fn select<'d>(&self, design: &'d Design) -> Result<&'d Part, Fault> {
@@ -108,7 +102,25 @@ impl<'a> CadExportWanted<'a> {
         )))
     }
 
-    pub fn prepare(&self, verified: &Verified) -> Result<CadPart, Fault> {
+    pub fn freecad(self, verified: &Verified) -> Result<FreeCadFile, Fault> {
+        let design = verified.design();
+        let selected = self.part.map(|_| self.select(design)).transpose()?;
+        let assembly = verified.fcstd_model(selected.map(Part::name))?;
+        let name = self.part.unwrap_or(design.name().as_str());
+        match editable_freecad(self.source, design, self.part, &assembly) {
+            Ok(file) => Ok(file),
+            Err(losses) if self.mode == HistoryMode::Strict => Err(fault(refusal(
+                &format!("strict FreeCAD history refused for {name}"),
+                &losses,
+            ))),
+            Err(losses) => Ok(FreeCadFile::Numeric {
+                document: WrittenFcstd::write(&assembly)?,
+                losses,
+            }),
+        }
+    }
+
+    fn prepare(&self, verified: &Verified) -> Result<CadPart, Fault> {
         let design = verified.design();
         let part = self.select(design)?;
         let name = part.name().as_str();
@@ -147,6 +159,66 @@ impl<'a> CadExportWanted<'a> {
             bodies_merged,
             construction,
         })
+    }
+}
+
+pub struct CadExportWanted<'a> {
+    request: CadRequest<'a>,
+    pub first: &'a CadOutput,
+    rest: Vec<&'a CadOutput>,
+}
+
+impl<'a> CadExportWanted<'a> {
+    pub fn of(args: &'a CadArgs, request: CadRequest<'a>) -> Option<Self> {
+        let mut outputs = [&args.ipt, &args.sldprt, &args.f3d].into_iter().flatten();
+        Some(Self {
+            request,
+            first: outputs.next()?,
+            rest: outputs.collect(),
+        })
+    }
+
+    pub fn outputs(&self) -> impl Iterator<Item = &'a CadOutput> + '_ {
+        std::iter::once(self.first).chain(self.rest.iter().copied())
+    }
+
+    pub fn prepare(&self, verified: &Verified) -> Result<CadPart, Fault> {
+        self.request.prepare(verified)
+    }
+}
+
+pub enum FreeCadFile {
+    Authored {
+        document: WrittenFcstd,
+        transfers: Vec<Transfer>,
+    },
+    Numeric {
+        document: WrittenFcstd,
+        losses: Vec<Transfer>,
+    },
+}
+
+impl FreeCadFile {
+    pub fn document(&self) -> &WrittenFcstd {
+        match self {
+            Self::Authored { document, .. } | Self::Numeric { document, .. } => document,
+        }
+    }
+
+    pub fn editability(&self) -> &'static str {
+        match self {
+            Self::Authored { .. } => "editable_history",
+            Self::Numeric { document, .. } if document.feature_count() == 0 => "fixed_solid",
+            Self::Numeric { document, .. } if document.surface_count() > 0 => "numeric_and_fixed",
+            Self::Numeric { .. } => "numeric_features",
+        }
+    }
+
+    pub fn transfers(&self) -> &[Transfer] {
+        match self {
+            Self::Authored { transfers, .. } => transfers,
+            Self::Numeric { losses, .. } => losses,
+        }
     }
 }
 
@@ -227,6 +299,10 @@ fn refusal(message: &str, reasons: &[Transfer]) -> String {
 }
 
 fn omission(t: &parametric::Transfer) -> Transfer {
+    transfer(t, "capture_omission")
+}
+
+fn transfer(t: &parametric::Transfer, reason: &'static str) -> Transfer {
     Transfer {
         item: t.of.to_string(),
         property: t.what.as_str(),
@@ -245,29 +321,31 @@ fn omission(t: &parametric::Transfer) -> Transfer {
             parametric::Outcome::Translated => Outcome::Translated,
             parametric::Outcome::Preserved => Outcome::Preserved,
         },
-        reason: "capture_omission",
+        reason,
         consequence: Some(t.why.clone()),
         remedy: None,
     }
 }
 
-fn rebuild(
+fn history_loss(name: &str, reason: &'static str, detail: String) -> Vec<Transfer> {
+    vec![Transfer {
+        item: name.into(),
+        property: "history",
+        origin: Origin::Generated,
+        outcome: Outcome::Unsupported,
+        reason,
+        consequence: Some(detail),
+        remedy: None,
+    }]
+}
+
+fn capture(
     source: &Source,
     design: &Design,
-    name: &str,
-    verified: &Solid,
-) -> Result<(Rebuilt, Key, Vec<Transfer>), Vec<Transfer>> {
-    let loss = |reason, detail| {
-        vec![Transfer {
-            item: name.into(),
-            property: "history",
-            origin: Origin::Generated,
-            outcome: Outcome::Unsupported,
-            reason,
-            consequence: Some(detail),
-            remedy: None,
-        }]
-    };
+    selected: Option<&str>,
+) -> Result<(Rebuilt, Vec<Transfer>), Vec<Transfer>> {
+    let name = selected.unwrap_or(design.name().as_str());
+    let loss = |reason, detail| history_loss(name, reason, detail);
     let failed = |detail| loss("rebuild_failed", detail);
     let mut keys = BTreeMap::new();
     for part in design.parts() {
@@ -280,17 +358,22 @@ fn rebuild(
         }
     }
     let model_key = part_key(design.name().as_str()).map_err(|e| failed(e.to_string()))?;
-    let key = part_key(name).map_err(|e| failed(e.to_string()))?;
-    let (mut model, notes) = match lower_part(source, model_key, key.clone()) {
+    let captured = match selected {
+        Some(name) => lower_part(
+            source,
+            model_key,
+            part_key(name).map_err(|e| failed(e.to_string()))?,
+        ),
+        None => lower(source, model_key),
+    };
+    let (mut model, notes) = match captured {
         Ok(Capture::Complete(model)) => (model, Vec::new()),
         Ok(Capture::Partial(partial)) => {
-            // part files export one solid in local coordinates, so omitted
-            // placement, filament, mate and requirement notes do not affect it
-            let only_non_shape = partial.omissions().iter().all(|t| {
-                matches!(
-                    t.what,
-                    IntentKind::Places | IntentKind::Requirements | IntentKind::Mates
-                )
+            // only a selected definition is independent of its assembly relationships
+            let only_non_shape = partial.omissions().iter().all(|t| match t.what {
+                IntentKind::Requirements => true,
+                IntentKind::Places | IntentKind::Mates => selected.is_some(),
+                _ => false,
             });
             let notes: Vec<_> = partial.omissions().iter().map(omission).collect();
             if !only_non_shape {
@@ -331,14 +414,27 @@ fn rebuild(
             .map_err(|e| failed(e.to_string()))?;
     }
     let rebuilt = model.rebuild().map_err(|e| failed(e.to_string()))?;
+    Ok((rebuilt, notes))
+}
+
+fn rebuild(
+    source: &Source,
+    design: &Design,
+    name: &str,
+    verified: &Solid,
+) -> Result<(Rebuilt, Key, Vec<Transfer>), Vec<Transfer>> {
+    let (rebuilt, notes) = capture(source, design, Some(name))?;
+    let failed = |detail| history_loss(name, "rebuild_failed", detail);
+    let key = part_key(name).map_err(|e| failed(e.to_string()))?;
     let part = rebuilt
         .part(&key)
         .ok_or_else(|| failed(format!("no rebuilt part named {name}")))?;
     let actual = &part.solid;
-    if !solid_matches(actual, verified) {
+    if !part.matches_solid(verified) {
         let (a, b) = (actual.bounds(), verified.bounds());
         let (v, expected) = (actual.volume(), verified.volume());
-        return Err(loss(
+        return Err(history_loss(
+            name,
             "geometry_mismatch",
             format!(
                 "rebuilt geometry (bounds {a:?}, volume {v} mm³) differs from verified geometry (bounds {b:?}, volume {expected} mm³)"
@@ -348,27 +444,58 @@ fn rebuild(
     Ok((rebuilt, key, notes))
 }
 
-fn solid_matches(actual: &Solid, verified: &Solid) -> bool {
-    if actual.is_same_as(verified) {
-        return true;
+fn editable_freecad(
+    source: &Source,
+    design: &Design,
+    selected: Option<&str>,
+    assembly: &FcstdModel,
+) -> Result<FreeCadFile, Vec<Transfer>> {
+    let name = selected.unwrap_or(design.name().as_str());
+    for part in &assembly.parts {
+        if part.bodies.len() != 1 {
+            let bodies: Vec<_> = part.bodies.iter().map(|b| b.name.to_string()).collect();
+            return Err(history_loss(
+                &part.name.to_string(),
+                "multiple_bodies",
+                format!(
+                    "editable history needs one body, found {} ({})",
+                    bodies.len(),
+                    bodies.join(", ")
+                ),
+            ));
+        }
     }
-    let (a, b) = (actual.bounds(), verified.bounds());
-    let (ap, bp) = (actual.volume_props(), verified.volume_props());
-    let tol = 1e-6 * bp.volume.abs().max(1.0);
-    if a.low.distance_to(b.low) > 1e-6
-        || a.high.distance_to(b.high) > 1e-6
-        || (ap.volume - bp.volume).abs() > tol
-        || ap.center.distance_to(bp.center) > 1e-5
-    {
-        return false;
-    }
-    // symmetric difference catches equal-volume, equal-center rearrangements
-    let excess = |left: &Solid, right: &Solid| match left.cut(right) {
-        Ok(diff) => diff.volume() <= tol,
-        Err(err) if err.kind == ShapeErrorKind::Nothing => true,
-        Err(_) => false,
+    let (rebuilt, _) = capture(source, design, selected)?;
+    let key = |label: &str| {
+        part_key(label).map_err(|e| history_loss(label, "rebuild_failed", e.to_string()))
     };
-    excess(actual, verified) && excess(verified, actual)
+    // request complete history even for allow-fixed. The SDK handles any fallback
+    // in the same scope, retaining the original bodies, paint and numeric features
+    let (file, report) = match selected {
+        Some(label) => rebuilt.write_editable_freecad_part(assembly, key(label)?),
+        None => {
+            let mut keys = HashMap::with_capacity(assembly.parts.len());
+            for part in &assembly.parts {
+                keys.insert(part.name.clone(), key(&part.name.to_string())?);
+            }
+            rebuilt.write_editable_freecad(assembly, &keys)
+        }
+    }
+    .map_err(|e| history_loss(name, "history_writer_failed", e.to_string()))?;
+    let transfers = report
+        .iter()
+        .map(|t| {
+            let mut entry = transfer(t, "freecad_history");
+            if let Some(label) = rebuilt.model().name_of(t.of) {
+                entry.item = label;
+            }
+            entry
+        })
+        .collect();
+    Ok(FreeCadFile::Authored {
+        document: file.into(),
+        transfers,
+    })
 }
 
 pub struct CadPart {
@@ -636,10 +763,71 @@ fn fixed_inventor(
 
 #[cfg(test)]
 mod tests {
-    use feruscad::{Design, Part, Printer, Solid, mm};
+    use feruscad::{Design, Exceptions, Part, Printer, Solid, mm};
+    use feruscad_files::parametric::HistoryMode;
     use feruscad_lang::source::Source;
 
-    use super::rebuild;
+    use super::{CadRequest, FreeCadFile, rebuild};
+
+    #[test]
+    fn freecad_checks_even_the_last_body_before_exporting_an_assembly() {
+        let source = Source::new(
+            "pair.fcad",
+            r#"//! Two blocks
+fn build() -> Result<Design> {
+    let a = rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?
+    let b = rectangle(width: 20mm, height: 10mm, at: (40mm, 0mm))?.extrude(5mm)?
+    design(parts: [part("first", a)?, part("second", b)?])
+}"#,
+        );
+        let block = |x| Solid::block(mm(20.), mm(10.), mm(5.), (mm(x), mm(0.), mm(2.5))).unwrap();
+        let parts = vec![
+            Part::new("first", &block(0.)).unwrap(),
+            Part::new("second", &block(41.)).unwrap(),
+        ];
+        let design = Design::new(&Printer::unmeasured(), parts, vec![], vec![]).unwrap();
+        let verified = design
+            .clone()
+            .verify(&Exceptions::none())
+            .unwrap_or_else(|refused| {
+                let open = refused
+                    .report
+                    .open()
+                    .map(|answer| answer.id())
+                    .collect::<Vec<_>>();
+                design.verify(&Exceptions::named(open)).unwrap()
+            });
+        let request = CadRequest {
+            source: &source,
+            part: None,
+            mode: HistoryMode::Strict,
+        };
+        let Err(error) = request.freecad(&verified) else {
+            panic!("strict history accepted a different second body");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("second: rebuilt placement or geometry differs"),
+            "{error}"
+        );
+        let fallback = CadRequest {
+            mode: HistoryMode::AllowFixed,
+            ..request
+        };
+        let FreeCadFile::Numeric { document, losses } = fallback.freecad(&verified).unwrap() else {
+            panic!("a shifted body cannot use the captured history");
+        };
+        assert_eq!(document.bodies().len(), 2);
+        assert_eq!(losses[0].reason, "history_writer_failed");
+        let saved = feruscad_files::read_fcstd(document.bytes()).unwrap();
+        let second = saved
+            .objects
+            .iter()
+            .find(|o| o.kind == "Part::Box" && o.label == "second")
+            .unwrap();
+        assert_eq!(second.place.map().origin.x, 31.);
+    }
 
     #[test]
     fn a_shift_or_a_missing_hole_invalidates_the_capture() {

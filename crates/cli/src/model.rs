@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use feruscad::{
     BlueprintView, Budget, Design, Direction, Exceptions, Export, Fault, FaultCode, FilesIn,
     LayoutPolicy, Length, Look, LookError, Looked, Name, Plane, ReadyExport, Refused, Report,
-    StepSchema, SvgLook, Verified, WrittenFcstd, WrittenGlb, WrittenHistory, WrittenStep,
+    StepSchema, SvgLook, Verified, WrittenGlb, WrittenHistory, WrittenStep,
 };
 use feruscad_lang::diagnostic::{Code, Diagnostic};
 use feruscad_lang::nearest::nearest;
@@ -24,7 +24,7 @@ use feruscad_lang::{
 use crate::args::{Axis, CheckArgs, CutAt, ExportArgs, FlatLook, ModelArgs, Side};
 use crate::blame::{AtDefault, Blame, Tried, blame, is_blamable};
 use crate::bought::Bought;
-use crate::cad_export::{CadExportWanted, CadFile};
+use crate::cad_export::{CadExportWanted, CadFile, CadRequest, FreeCadFile};
 use crate::calibrate::PLATE;
 use crate::certificate::Certified;
 use crate::crash::will_write;
@@ -317,7 +317,7 @@ pub struct Sidecar<T> {
 /// A STEP file with what is in it
 pub type StepWritten = Sidecar<WrittenStep>;
 /// A FreeCAD document with what is in it
-pub type FcstdWritten = Sidecar<WrittenFcstd>;
+pub type FcstdWritten = Sidecar<FreeCadFile>;
 /// The steps of a design as JSON with what is in them
 pub type HistoryWritten = Sidecar<WrittenHistory>;
 /// A GLB file with what is in it
@@ -356,7 +356,7 @@ pub struct Wanted<'a> {
     /// The STEP file to write
     pub step: Option<StepWanted<'a>>,
     /// The FreeCAD document to write
-    pub fcstd: Option<&'a Path>,
+    pub fcstd: Option<(&'a Path, CadRequest<'a>)>,
     pub cad: Option<CadExportWanted<'a>>,
     pub history: Option<&'a Path>,
     /// The GLB file to write
@@ -485,10 +485,10 @@ impl ReadyFiles {
             None => None,
         };
         let fcstd = match wanted.fcstd {
-            Some(path) => Some(FcstdWritten {
+            Some((path, request)) => Some(FcstdWritten {
                 path: path.into(),
                 target: reserve("FreeCAD document", path)?,
-                contents: verified.fcstd()?,
+                contents: request.freecad(verified)?,
             }),
             None => None,
         };
@@ -613,7 +613,7 @@ impl ReadyFiles {
                 "FreeCAD document",
                 &fcstd.path,
                 &fcstd.target,
-                fcstd.contents.bytes(),
+                fcstd.contents.document().bytes(),
             )?;
         }
         for file in &cad {
@@ -1418,7 +1418,8 @@ pub fn export_of(
     if args.fcstd.is_some() {
         session.only_one("--fcstd", json)?;
     }
-    let cad = CadExportWanted::of(&args.cad, &session.source);
+    let request = CadRequest::of(&args.cad, &session.source);
+    let cad = CadExportWanted::of(&args.cad, request);
     if let Some(cad) = &cad {
         session.only_one(&format!("--{}", cad.first.format.extension()), json)?;
     }
@@ -1447,7 +1448,7 @@ pub fn export_of(
             Scope::Export(layout)
         },
         step,
-        fcstd: args.fcstd.as_deref(),
+        fcstd: args.fcstd.as_deref().map(|path| (path, request)),
         cad,
         history: args.history.as_deref(),
         glb: args.glb.as_deref(),

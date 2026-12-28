@@ -180,22 +180,32 @@ pub enum FcstdWriteError {
 /// The same model always gives the same bytes. Fails with `Empty` without any body, and with
 /// `Surface` for a finished surface with a wall that is too thin for a CAD program
 pub fn write_fcstd(model: &FcstdModel) -> Result<FcstdFile, FcstdWriteError> {
-    let mut planner = Planner::default();
+    assemble(model, &mut Planner::default(), |planner, _, own| {
+        planner
+            .body(own)
+            .map_err(|source| FcstdWriteError::Surface {
+                body: own.name.clone(),
+                source,
+            })
+    })
+}
+
+// both writers use the same assembly tree, paint and counts from the emitted objects
+fn assemble<E: From<FcstdWriteError>>(
+    model: &FcstdModel,
+    planner: &mut Planner,
+    mut body: impl FnMut(&mut Planner, &FcstdPart, &FcstdBody) -> Result<plan::Planned, E>,
+) -> Result<FcstdFile, E> {
     let mut reports = Vec::new();
     let mut groups: Vec<Id> = Vec::new();
     for part in &model.parts {
         if part.bodies.is_empty() {
-            return Err(FcstdWriteError::Empty);
+            return Err(FcstdWriteError::Empty.into());
         }
         let mut children = Vec::with_capacity(part.bodies.len());
         for own in &part.bodies {
             let first = planner.objects.len();
-            let planned = planner
-                .body(own)
-                .map_err(|source| FcstdWriteError::Surface {
-                    body: own.name.clone(),
-                    source,
-                })?;
+            let planned = body(planner, part, own)?;
             children.extend(planned.members);
             let sketches = || planner.objects.sketches_from(first);
             let (curved_faces, planar_faces) = planner
@@ -227,14 +237,14 @@ pub fn write_fcstd(model: &FcstdModel) -> Result<FcstdFile, FcstdWriteError> {
         groups.push(planner.group(part.name.to_string(), part.place, children));
     }
     match groups.len() {
-        0 => return Err(FcstdWriteError::Empty),
+        0 => return Err(FcstdWriteError::Empty.into()),
         1 => {}
         _ => {
             planner.group(model.name.to_string(), Placement::STILL, groups);
         }
     }
     Ok(FcstdFile {
-        bytes: archive(&model.name, &planner)?,
+        bytes: archive(&model.name, planner)?,
         bodies: reports,
     })
 }

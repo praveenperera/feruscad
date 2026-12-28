@@ -775,21 +775,24 @@ triangles, and [files.md](files.md#a-glb-file-for-a-page-or-a-phone) says what i
 In the JSON, `step` in `export` has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
 `AP214` or `AP242`. `glb` in `export` has `file`, `parts`, `shapes`, `triangles` and `colors`, or is `null` without the option.
 
-## Editable parts for Inventor, SOLIDWORKS and Fusion
+## Editable FreeCAD documents and CAD parts
 
-Use `--ipt FILE.ipt` for an Autodesk Inventor part, `--sldprt FILE.sldprt` for a SOLIDWORKS part and
+Use `--fcstd FILE.FCStd` for a [FreeCAD document](freecad.md), `--ipt FILE.ipt` for an Autodesk Inventor part,
+`--sldprt FILE.sldprt` for a SOLIDWORKS part and
 `--f3d FILE.f3d` for an Autodesk Fusion archive. File extensions can use upper or lower case.
 
 ```sh
 feruscad export plate.fcad width=72mm --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --fcstd plate.FCStd
 feruscad export plate.fcad --file sizes.json --variant wide --sldprt wide.sldprt --cad-history strict --json
 feruscad export models/starter.fcad --cad-part base --ipt base.ipt --cad-history allow-fixed
+feruscad export models/ladder/marble-track.fcad --cad-part pin --fcstd pin.FCStd --cad-history strict
 ```
 
-For a model with one part, the command selects that part. For several parts, use `--cad-part PART`.
-If you omit the name, the command lists the available parts and stops. Each of the three files gets
-the same part in its own coordinates. The FreeCAD document and the print files still include the full design.
-Use `--cad-part` and `--cad-history` only with at least one of the three part files.
+FreeCAD gets the full design by default. Use `--cad-part PART` to write only that part in its own
+coordinates to all requested CAD files. For a design with several parts, Inventor, SOLIDWORKS and
+Fusion require this selection. If a selection is missing or unknown, the command lists the available
+parts and stops. The print files still include the full design. Use `--cad-part` and `--cad-history`
+with at least one of the four CAD options.
 
 The command rebuilds the history with the selected sizes and checks that the rebuilt solid matches the
 verified part in bounds, volume, center of mass and symmetric difference. Omitted filaments, print turns,
@@ -802,6 +805,25 @@ the XY plane. An offset driven by an input stays editable in the model even when
 With `--cad-history strict`, export stops before it replaces any file if the selected shape lacks a step
 or equation, if a missing step could affect any part, if the rebuilt solid differs, or if the writer cannot
 keep the construction editable.
+
+### FreeCAD
+
+The default, `--cad-history allow-fixed`, first tries to keep the full construction history.
+FreeCAD gets shared sizes in `Parameters` and expressions on sketch constraints, placements and
+features. A part with constant dimensions needs no variable set. If any part in the document
+cannot keep its history, the command writes the verified bodies with numeric features or fixed
+surfaces. This keeps separate body names, body colors and reference parts. Individual face colors
+can be lost. Strict mode refuses this fallback. For the whole design, mates and part options that
+leave the placement unknown also require the fallback. With `--cad-part`, assembly mates and
+placements are outside the selected definition.
+
+With `--json`, `export.fcstd` reports the bodies, features, constraints and fixed surfaces.
+`export.fcstd_history` gives the transfers and the editability of the document. The values are
+`editable_history`, `numeric_features`, `numeric_and_fixed` and `fixed_solid`. Only the first keeps
+the model's equations. The offline check reads the saved objects and bindings. FreeCAD must
+recompute the editable solids when it opens the document. `native_verified` is false.
+
+### Inventor, SOLIDWORKS and Fusion
 
 The default, `--cad-history allow-fixed`, lets a writer keep a checked fixed base and editable later steps.
 If the command cannot capture the complete shape, the rebuild differs, or the history writer fails, it

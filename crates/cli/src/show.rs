@@ -463,6 +463,16 @@ impl Shown<'_> {
                 ),
                 ("step", step.as_ref().map_or(Json::Null, step_json)),
                 ("fcstd", fcstd.as_ref().map_or(Json::Null, fcstd_json)),
+                (
+                    "fcstd_history",
+                    fcstd.as_ref().map_or(Json::Null, |file| {
+                        Json::Object(vec![
+                            ("editability", file.contents.editability().into()),
+                            ("transfers", transfers_json(file.contents.transfers())),
+                            ("native_verified", Json::Bool(false)),
+                        ])
+                    }),
+                ),
                 ("cad", Json::List(cad.iter().map(cad_json).collect())),
                 ("history", history.as_ref().map_or(Json::Null, history_json)),
                 ("glb", glb.as_ref().map_or(Json::Null, glb_json)),
@@ -854,11 +864,10 @@ fn form_word(form: FcstdForm) -> &'static str {
     }
 }
 
-fn cad_json(file: &Sidecar<CadFile>) -> Json {
+fn transfers_json(entries: &[feruscad_exchange::Transfer]) -> Json {
     use feruscad_exchange::{Origin, Outcome};
 
-    let cad = &file.contents;
-    let transfers = cad.transfers.iter().map(|t| {
+    let transfers = entries.iter().map(|t| {
         let origin = match t.origin {
             Origin::Authored => "authored",
             Origin::Imported => "imported",
@@ -884,19 +893,24 @@ fn cad_json(file: &Sidecar<CadFile>) -> Json {
             ("remedy", Json::text_or_null(t.remedy)),
         ])
     });
+    Json::List(transfers.collect())
+}
+
+fn cad_json(file: &Sidecar<CadFile>) -> Json {
+    let cad = &file.contents;
     Json::Object(vec![
         ("path", file.path.display().to_string().into()),
         ("format", cad.format.extension().into()),
         ("part", cad.part.clone().into()),
         ("editability", cad.editability.as_str().into()),
-        ("transfers", Json::List(transfers.collect())),
+        ("transfers", transfers_json(&cad.transfers)),
         ("native_verified", Json::Bool(false)),
     ])
 }
 
 /// What a person can change in a FreeCAD document, and why the rest stays as it is
 fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
-    let own = &fcstd.contents;
+    let own = fcstd.contents.document();
     let (features, surfaces) = (own.feature_count(), own.surface_count());
     let all = own.bodies().len();
     let _ = writeln!(
@@ -908,6 +922,32 @@ fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
         counted(features, "feature", "features"),
         counted(surfaces, "surface", "surfaces"),
     );
+    let _ = writeln!(
+        out,
+        "  {}, 0 native FreeCAD runs",
+        fcstd.contents.editability()
+    );
+    let mut recheck = false;
+    for transfer in fcstd.contents.transfers() {
+        if !matches!(
+            transfer.outcome,
+            feruscad_exchange::Outcome::Preserved | feruscad_exchange::Outcome::Translated
+        ) && let Some(detail) = &transfer.consequence
+        {
+            match transfer.property {
+                "requirements" | "verdicts" => recheck = true,
+                _ => {
+                    let _ = writeln!(out, "  {} {}: {detail}", transfer.item, transfer.property);
+                }
+            }
+        }
+    }
+    if recheck {
+        let _ = writeln!(
+            out,
+            "  FreeCAD does not enforce model checks. Run them again in FerusCAD after edits."
+        );
+    }
     for body in own.bodies() {
         let name = if body.part == body.body {
             body.part.to_string()
@@ -959,7 +999,7 @@ fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
 }
 
 fn fcstd_json(fcstd: &FcstdWritten) -> Json {
-    let own = &fcstd.contents;
+    let own = fcstd.contents.document();
     let count = |form| own.body_count(form).into();
     let body = |body: &FcstdBodyReport| {
         let whys = body.fixed.iter().map(|why| why.to_string().into());

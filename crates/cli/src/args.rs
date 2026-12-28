@@ -43,7 +43,7 @@ pub enum Command {
     Test(TestArgs),
     /// The same, and write files for a slicer if all of it holds
     #[command(group(clap::ArgGroup::new("flat").args(["dxf", "svg"]).multiple(true)))]
-    #[command(group(clap::ArgGroup::new("cad_files").args(["ipt", "sldprt", "f3d"]).multiple(true)))]
+    #[command(group(clap::ArgGroup::new("cad_files").args(["fcstd", "ipt", "sldprt", "f3d"]).multiple(true)))]
     Export(Box<ExportArgs>),
     /// Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
     Ready(ReadyArgs),
@@ -555,8 +555,8 @@ pub struct ExportArgs {
     pub layout: LayoutArgs,
     #[command(flatten)]
     pub step: StepArgs,
-    /// Also write the finished object into this FreeCAD document, with the sketches, pads, pockets and other features that made each
-    /// part, so that a person can change their sizes there. It replaces a file that is there
+    /// Write a FreeCAD document with editable parameters and features where possible.
+    /// Includes the whole design unless you select one part with --cad-part
     #[arg(long, value_name = "FILE", value_parser = fcstd_file)]
     pub fcstd: Option<PathBuf>,
     #[command(flatten)]
@@ -611,10 +611,10 @@ pub struct CadArgs {
     /// Write an Autodesk Fusion archive (editable where possible)
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::F3d.output(s))]
     pub f3d: Option<CadOutput>,
-    /// Select one part for the CAD files. Required for a model with several parts
+    /// Select one part for all CAD files. Required for --ipt, --sldprt and --f3d with several parts
     #[arg(long, value_name = "PART", requires = "cad_files")]
     pub cad_part: Option<String>,
-    /// Allow checked fixed solids or require editable construction in all CAD files
+    /// Allow numeric features and fixed solids or require editable construction in all CAD files
     #[arg(
         long,
         value_enum,

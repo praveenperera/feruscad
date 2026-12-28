@@ -74,7 +74,7 @@ impl Planner {
     }
 
     /// Finishes the object that stands for a whole body
-    fn planned(
+    pub(super) fn planned(
         &mut self,
         own: &FcstdBody,
         first: usize,

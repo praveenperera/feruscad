@@ -1,6 +1,8 @@
 //! The files that a model gives, and what became of everything in it on the way there
 
-use feruscad_kernel::{InspectError, Painted, Placement, Solid, Surface};
+use std::collections::HashMap;
+
+use feruscad_kernel::{InspectError, Painted, Placement, ShapeErrorKind, Solid, Surface};
 use thiserror::Error;
 
 use super::{
@@ -9,8 +11,8 @@ use super::{
 use crate::fcstd::authored;
 use crate::history::{Origin, Outcome, Transfer};
 use crate::{
-    BadStepId, FcstdWriteError, KeptPart, NameError, PartName, RoundFaces, StepChild, StepCopy,
-    StepGroup, StepId, StepPart, StepSchema, StepWriteError, write_step,
+    BadStepId, FcstdFile, FcstdModel, FcstdWriteError, KeptPart, NameError, PartName, RoundFaces,
+    StepChild, StepCopy, StepGroup, StepId, StepPart, StepSchema, StepWriteError, write_step,
 };
 
 /// A file that a model gives
@@ -190,7 +192,120 @@ fn is_flat(solid: &Solid) -> Result<bool, InspectError> {
     Ok(faces.all(|own| matches!(own.surface(), Surface::Flat { .. })))
 }
 
+impl RebuiltPart {
+    /// Checks the rebuilt geometry against a nominal solid in the same local coordinates
+    pub fn matches_solid(&self, verified: &Solid) -> bool {
+        let actual = self.solid.as_ref();
+        if actual.is_same_as(verified) {
+            return true;
+        }
+        let (a, b) = (actual.bounds(), verified.bounds());
+        let (ap, bp) = (actual.volume_props(), verified.volume_props());
+        let tol = 1e-6 * bp.volume.abs().max(1.0);
+        if a.low.distance_to(b.low) > 1e-6
+            || a.high.distance_to(b.high) > 1e-6
+            || (ap.volume - bp.volume).abs() > tol
+            || ap.center.distance_to(bp.center) > 1e-5
+        {
+            return false;
+        }
+        // symmetric difference catches equal-volume, equal-center rearrangements
+        let excess = |left: &Solid, right: &Solid| match left.cut(right) {
+            Ok(diff) => diff.volume() <= tol,
+            Err(err) if err.kind == ShapeErrorKind::Nothing => true,
+            Err(_) => false,
+        };
+        excess(actual, verified) && excess(verified, actual)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ConstructionScope {
+    Assembly,
+    Definition,
+}
+
 impl Rebuilt {
+    /// Writes editable history for a checked assembly with one occurrence and body per part
+    ///
+    /// Each nominal solid must match its rebuilt definition. The assembly supplies the
+    /// original labels, placements and colors, including names that differ from model keys
+    pub fn write_editable_freecad(
+        &self,
+        assembly: &FcstdModel,
+        keys: &HashMap<PartName, Key>,
+    ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
+        self.checked_freecad(assembly, keys, ConstructionScope::Assembly)
+    }
+
+    /// Writes one editable definition in local coordinates, outside its assembly mates
+    pub fn write_editable_freecad_part(
+        &self,
+        document: &FcstdModel,
+        key: Key,
+    ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
+        let [part] = document.parts.as_slice() else {
+            return Err(OutputError::History(format!("{key}: expected one part")));
+        };
+        if part.place != Placement::STILL {
+            return Err(OutputError::History(format!(
+                "{key}: expected local coordinates"
+            )));
+        }
+        let keys = HashMap::from([(part.name.clone(), key)]);
+        self.checked_freecad(document, &keys, ConstructionScope::Definition)
+    }
+
+    fn checked_freecad(
+        &self,
+        assembly: &FcstdModel,
+        keys: &HashMap<PartName, Key>,
+        scope: ConstructionScope,
+    ) -> Result<(FcstdFile, Vec<Transfer>), OutputError> {
+        let model = self.model();
+        self.require_editable(scope)?;
+        let file = authored::editable(self, assembly, keys)?;
+        let mut told = Told {
+            model,
+            all: Vec::new(),
+        };
+        for (plan, part) in model.parts().iter().zip(self.parts()) {
+            freecad_body(plan, part, &[], &mut told)?;
+        }
+        let position = match scope {
+            ConstructionScope::Assembly => "placed at the verified assembly position",
+            ConstructionScope::Definition => "in the part's local coordinates",
+        };
+        for own in model.occurrences() {
+            told.place(&own.name, Outcome::Translated, position);
+        }
+        told.common(OutputFormat::FreeCad);
+        told.all.extend(model.noted.iter().cloned());
+        Ok((file, told.all))
+    }
+
+    fn require_editable(&self, scope: ConstructionScope) -> Result<(), OutputError> {
+        let model = self.model();
+        if !model.mates().is_empty() {
+            return Err(OutputError::History(
+                "mates would become fixed placements".into(),
+            ));
+        }
+        if let Some(loss) = model.noted.iter().find(|note| {
+            note.outcome.is_loss()
+                && match note.what {
+                    IntentKind::Verdicts | IntentKind::Requirements => false,
+                    IntentKind::Places | IntentKind::Mates => {
+                        matches!(scope, ConstructionScope::Assembly)
+                    }
+                    _ => true,
+                }
+        }) {
+            return Err(OutputError::History(loss.why.clone()));
+        }
+        Ok(())
+    }
+
     /// Writes one of the outputs of the model
     ///
     /// The ids of parts and occurrences go into a STEP file, so that they are the same in the next
@@ -220,17 +335,7 @@ impl Rebuilt {
                     "STEP has no editable construction history".into(),
                 ));
             }
-            if !model.mates().is_empty() {
-                return Err(OutputError::History(
-                    "mates would become fixed placements".into(),
-                ));
-            }
-            if let Some(loss) = model.noted.iter().find(|note| {
-                !matches!(note.what, IntentKind::Verdicts | IntentKind::Requirements)
-                    && note.outcome.is_loss()
-            }) {
-                return Err(OutputError::History(loss.why.clone()));
-            }
+            self.require_editable(ConstructionScope::Assembly)?;
         }
         let bytes = match planned.format {
             OutputFormat::Step(schema) => self.step_file(schema, &mut told)?,
@@ -308,7 +413,7 @@ impl Rebuilt {
         let (bytes, reports) = authored::write(self, mode)?;
         for ((plan, part), report) in self.model().parts().iter().zip(self.parts()).zip(reports) {
             if let Some(report) = report {
-                freecad_body(plan, part, report, told)?;
+                freecad_body(plan, part, &report.losses, told)?;
             } else {
                 let why = "no occurrence puts it anywhere";
                 told.body(plan, Outcome::Missing, why);
@@ -346,10 +451,10 @@ fn faceted(plan: &PlannedPart, shape: &Painted, schema: StepSchema) -> Result<bo
 fn freecad_body(
     plan: &PlannedPart,
     own: &RebuiltPart,
-    report: authored::Report,
+    losses: &[String],
     told: &mut Told,
 ) -> Result<(), OutputError> {
-    let fixed = report.losses.len();
+    let fixed = losses.len();
     match fixed.checked_sub(1) {
         None => {
             let why = "FreeCAD builds it from the steps";
@@ -373,7 +478,7 @@ fn freecad_body(
         }
     }
     for step in 0..=plan.then.len() {
-        if let Some(why) = report.losses.get(step) {
+        if let Some(why) = losses.get(step) {
             told.step(plan, step, Outcome::Fixed, why);
             told.sketch(plan, step, Outcome::Missing, why);
         } else {

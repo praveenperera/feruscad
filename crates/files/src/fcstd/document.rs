@@ -65,7 +65,7 @@ fn with<'a>(name: &'a str, value: Value<'a>) -> Property<'a> {
 
 impl Kind {
     /// The type in FreeCAD, and the name that its objects get
-    fn names(&self) -> (&'static str, &'static str) {
+    pub(super) fn names(&self) -> (&'static str, &'static str) {
         match self {
             Self::Variables(_) => ("App::VarSet", "Parameters"),
             Self::Base(_) => ("PartDesign::Feature", "BaseFeature"),
