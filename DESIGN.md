@@ -370,9 +370,42 @@ legacy `digest()`.
   and give different holes after a thickness change. Only the `Verified` value that owns the checked design can export
   that verification. A changed design needs a new check
 
-## Fusion parts
+## Fusion parts and assemblies
 
-The optional `fusion` feature of `feruscad-exchange` writes F3D parts.
+The optional `fusion` feature of `feruscad-exchange` reads F3D parts and F3Z
+packages. `inspect --json` exposes `Inventory::fusion_history` as owned,
+read-only records. The decoder types stay private. The reader takes the
+history before it checks the solids. A refused import can therefore retain
+history in its error inventory.
+
+- Parameters keep their IDs, scopes, units and cached values. Definitions
+  distinguish signed literals, translated formulas, source tokens, driven
+  dimensions, program assignments and unset values. The reader does not
+  evaluate them
+- Planar sketches group entities and 2D constraints by sketch ID. Timelines
+  list features per product definition, with container IDs, ordered slots,
+  rollback flags and traversal problems. Joint features and articulation
+  roots describe saved relationships. No constraints or joints are solved
+- Direct dependencies name the reader, target and reference type. A stored
+  reference is imported. Reads inferred from model state are marked
+  `inferred`, as are design records without native record references
+- Component insert records can replace older placement records. Hidden
+  occurrences remain in the product. Missing placements and external members
+  still stop import. The transfer log reports omitted design history because
+  conversion uses the active solids without replay
+
+Timeline traversal permits 128 scopes, 128 containers, 2,048 roots per scope,
+2,048 members overall and 4,096 steps and problems combined. Timeline and
+dependency node IDs are limited to 256 bytes. A timeline limit stops import
+before assembly traversal uses the same records to determine presence.
+History inspection permits 16,384 design records including articulations,
+512 features, 2,048 parameters and 32,768 direct edges. Parameter expressions
+allow 1,024 nodes or source tokens and unplaced references per parameter,
+65,536 in total. If a history limit or graph error prevents extraction, the
+reader omits the entire field and reports `fusion_history_unavailable`.
+It can still import the saved solids. Verification is offline only.
+
+The same feature writes F3D parts.
 
 - `write_fusion` takes one rebuilt definition in local coordinates. It keeps the
   driving equations, constrained XY polygons and circles, a pad, through and

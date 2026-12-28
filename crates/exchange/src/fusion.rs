@@ -2,8 +2,10 @@
 
 mod archive;
 mod assembly;
+mod history;
 mod writer;
 pub(super) use archive::detect;
+pub use history::*;
 pub use writer::{
     FusionEditability, FusionExport, FusionExportError, write_fusion, write_fusion_fixed,
 };
@@ -13,16 +15,14 @@ use crate::{
     geometry,
 };
 use cadmpeg_codec_f3d::F3dCodec;
-use cadmpeg_ir::{
-    Codec, design::timeline::Timelines, index::ModelIndex, tessellation::Tessellation,
-    topology::BodyKind,
-};
+use cadmpeg_ir::{Codec, index::ModelIndex, tessellation::Tessellation, topology::BodyKind};
 use eyre::{OptionExt, Result, ensure};
 use std::{collections::HashMap, io::Cursor};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Loss {
     MissingBody,
+    MissingMember,
     MissingPlacement,
     Notice,
 }
@@ -55,6 +55,9 @@ impl Loss {
 
     fn from_code(code: &str) -> Self {
         match code {
+            "xref.member-missing" | "xref.member-undecoded" | "assembly.components-external" => {
+                Self::MissingMember
+            }
             "geometry.brep-blob-undecoded"
             | "design.body-binding-unresolved"
             | "mesh.container-undecoded"
@@ -70,6 +73,7 @@ impl Loss {
             | "assembly.local-occurrence-envelope-superseded"
             | "assembly.local-occurrence-path-pose"
             | "assembly.local-occurrence-path-pose-superseded"
+            | "assembly.occurrence-visibility-native"
             | "assembly.operation-table-pose"
             | "assembly.operation-table-pose-superseded"
             | "assembly.saved-free-edge-body-unowned"
@@ -98,8 +102,9 @@ impl Loss {
             | "xref.contained-pose"
             | "xref.owned-pose"
             | "xref.placement-current-pose"
+            | "xref.placement-superseded"
             | "xref.placement-metadata-native" => Self::Notice,
-            // solid-only Fusion import already omits edit history, sketches and appearance
+            // these losses affect inspection but do not invalidate a saved solid
             code if Self::is_omitted_history(code) => Self::Notice,
             // unknown geometry, placement, assembly, xref or container diagnostics stop import
             _ => Self::MissingPlacement,
@@ -155,7 +160,11 @@ pub(super) fn open(
     match inspect(bytes, &mut inv) {
         Ok(model) => Ok((inv, Model::Fusion(Box::new(model)))),
         Err(error) => Err(ExchangeError::InvalidSource {
-            reason: if error.is::<archive::ExpansionLimit>() {
+            reason: if error.is::<archive::ExpansionLimit>()
+                || matches!(
+                    error.downcast_ref::<crate::Refusal>(),
+                    Some(crate::Refusal::LimitExceeded)
+                ) {
                 crate::Refusal::LimitExceeded
             } else {
                 crate::Refusal::InvalidInput {
@@ -177,21 +186,8 @@ fn inspect(bytes: &[u8], inv: &mut Inventory) -> Result<ExactAssembly> {
         else { eyre::eyre!("Unsupported .paramesh bodies omitted. Cannot decode the remaining Fusion data: {error}") }
     })?;
     let ir = decoded.ir();
+    let rolled_back = history::inspect(ir, inv)?;
     let assembly = assembly::Assembly::resolve(ir)?;
-    let timelines = Timelines::new(&ir.design);
-    let rolled_back: usize = ir
-        .design
-        .scopes
-        .iter()
-        .map(|scope| {
-            timelines
-                .of(scope)
-                .features
-                .iter()
-                .filter(|step| step.rolled_back)
-                .count()
-        })
-        .sum();
     for unresolved in &assembly.unresolved {
         inv.occurrences.unknown += 1;
         inv.transfers.push(
@@ -205,6 +201,7 @@ fn inspect(bytes: &[u8], inv: &mut Inventory) -> Result<ExactAssembly> {
         );
     }
     let mut refused = Vec::new();
+    let mut missing_member = false;
     for loss in &decoded.report().losses {
         let code = loss.code.local_code();
         if Loss::is_harmless_operation_table(code, &loss.message)
@@ -218,10 +215,20 @@ fn inspect(bytes: &[u8], inv: &mut Inventory) -> Result<ExactAssembly> {
         );
         match Loss::from_code(code) {
             Loss::MissingBody => inv.definitions.unknown += 1,
+            Loss::MissingMember => missing_member = true,
             Loss::MissingPlacement => inv.occurrences.unknown += 1,
             Loss::Notice => continue,
         }
         refused.push(format!("{code}: {}", loss.message));
+    }
+    // member and document diagnostics can both describe the same missing path
+    if missing_member
+        && !assembly
+            .unresolved
+            .iter()
+            .any(|u| matches!(u.cause, assembly::Missing::ExternalOrCloudOnly(_)))
+    {
+        inv.occurrences.unknown += 1;
     }
     ensure!(
         assembly.unresolved.is_empty(),
@@ -537,6 +544,8 @@ mod tests {
     fn resolved_poses_are_distinct_from_dropped_occurrences() {
         for code in [
             "xref.placement-current-pose",
+            "xref.placement-superseded",
+            "assembly.occurrence-visibility-native",
             "xref.contained-pose",
             "xref.owned-pose",
             "feature.thread-detail-native",
@@ -563,10 +572,16 @@ mod tests {
             "mesh.unknown-error",
             "unknown.diagnostic",
             "assembly.component-insert-order-unknown",
-            "xref.member-missing",
             "xref.placement-identity-assumed",
         ] {
             assert_eq!(Loss::from_code(code), Loss::MissingPlacement, "{code}");
+        }
+        for code in [
+            "xref.member-missing",
+            "xref.member-undecoded",
+            "assembly.components-external",
+        ] {
+            assert_eq!(Loss::from_code(code), Loss::MissingMember, "{code}");
         }
         assert!(Loss::is_harmless_operation_table(
             "assembly.operation-table-pose-native",

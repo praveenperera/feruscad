@@ -35,10 +35,14 @@ use feruscad_kernel::{Budget, Tolerance};
 use serde::Serialize;
 
 pub use feruscad_files::{FileUnit, SvgLook};
-/// Fusion writers for rebuilt parts and placed solids, with offline readback
+/// Fusion history inspection and export with offline readback
 #[cfg(feature = "fusion")]
 pub use fusion::{
-    FusionEditability, FusionExport, FusionExportError, write_fusion, write_fusion_fixed,
+    FusionArticulation, FusionConstraint, FusionCurve, FusionDependency, FusionDimension,
+    FusionEditability, FusionEntity, FusionExport, FusionExportError, FusionExpression,
+    FusionFeature, FusionHistory, FusionJoint, FusionNode, FusionOperation, FusionParameter,
+    FusionRead, FusionReference, FusionRoot, FusionSketch, FusionStep, FusionTimeline, FusionToken,
+    FusionValue, write_fusion, write_fusion_fixed,
 };
 #[cfg(feature = "inventor")]
 pub use inventor::read::{InventorHistory, InventorParameter, inventor_format, inventor_members};
@@ -465,6 +469,10 @@ pub struct Inventory {
     pub targets: &'static [Format],
     /// Import decisions and losses
     pub transfers: Vec<Transfer>,
+    /// Read-only records from a decoded Fusion design or package
+    #[cfg(feature = "fusion")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fusion_history: Option<FusionHistory>,
     /// Read-only design records per supplied Inventor document
     #[cfg(feature = "inventor")]
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -645,6 +653,8 @@ impl Inventory {
             items: Vec::new(),
             targets: &[],
             transfers: Vec::new(),
+            #[cfg(feature = "fusion")]
+            fusion_history: None,
             #[cfg(feature = "inventor")]
             inventor_history: Vec::new(),
             #[cfg(feature = "solidworks")]

@@ -64,6 +64,35 @@ The [local command](command.md#fusion-and-inventor-solids) also reads Fusion F3D
 and Inventor IPT parts and IAM assemblies. These conversions require the CLI.
 
 ```sh
+feruscad inspect plate.f3d --json
+feruscad inspect frame.f3z --json
+```
+
+Read `fusion_history` to inspect the saved Fusion design. It lists parameters,
+literal values, formulas, planar sketches, sketch entities, 2D constraints,
+features, joints and articulation roots. Each product definition has its own
+timeline with rollback flags and any problems with the step order. A dependency
+goes from the reader to its target. An `imported` reference comes from the file.
+An `inferred` state dependency comes from the features in an earlier model state.
+In a translated formula, `$0` names the first entry in `references`. Cached lengths
+use mm and angles use radians. The declared unit can differ from the cache unit.
+
+The reader keeps hidden parts in their saved positions. It excludes suppressed,
+inactive and rolled-back occurrences. A missing linked file or placement stops
+the import. Conversion omits the design history. It does not evaluate formulas,
+rebuild sketches or solve joints.
+
+History inspection allows up to 512 features, 2,048 parameters, 16,384 design
+records including articulations, and 32,768 direct dependencies. If the history
+is too large or the dependency graph cannot be read, check the transfer log for
+`fusion_history_unavailable`. The reader can still use the saved solids. A timeline
+that exceeds the [assembly traversal limits](../DESIGN.md#fusion-parts-and-assemblies)
+stops the import because rollback can change which parts are present.
+Verification used offline readers only. **0 native Fusion runs**.
+
+For Inventor parts and assemblies, use these commands.
+
+```sh
 feruscad inspect plate.ipt --json
 feruscad inspect frame.iam
 feruscad convert frame.iam -o frame.step
