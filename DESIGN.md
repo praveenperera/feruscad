@@ -61,11 +61,13 @@ parts, including references, separately from the 87 whole designs. Of 15 files u
 14 are byte-identical to files under `models/`. This gives 73 distinct file contents and 155
 distinct pairs of file contents and part name. The project fixture
 `crates/project/tests/fixtures/plate.fcad` is an additional edit control. A partial result has
-a plan and reported omissions. Rebuild every retained part and compare bounds, volume,
-centroid and symmetric difference with the evaluated solid. Check each retained placement
-unless a reported placement or mate loss applies to that part or the entire model. Complete
-plans must preserve placement through edits. The assembly fixture checks mate references,
-distance and degrees of freedom before and after an edit. A failed capture has no valid plan.
+a plan and reported omissions. Partial captures verify default-size geometry equivalence of
+every retained part (bounds, volume, centroid and symmetric difference) and check retained
+placement unless a reported placement loss applies to that part or a reported mate loss applies
+to the model; full parameter edit and replay checks run on complete captures and fixtures.
+Complete plans must preserve placement through edits. The assembly fixture checks mate
+references, distance and degrees of freedom before and after an edit. A failed capture has no
+valid plan.
 
 Set `FERUSCAD_IR_REPORT_OUT` to an absolute JSON file path for the language test. It also writes
 a Markdown file with the same stem before comparing results. Review changes by path, part,

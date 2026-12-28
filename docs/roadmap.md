@@ -19,6 +19,25 @@ Measure progress with three separate tests.
 3. **Native CAD validation.** Open, edit, rebuild, save and reopen the file in the target
    application. Record this result separately from offline checks.
 
+## Current MVP focus
+
+Complete Shared IR stays the long-term architectural goal, delivered incrementally without
+blocking early user feedback on 100% operation coverage. Immediate priorities focus on:
+
+1. **Core product polish and reliable common conversions** across STEP, STL, 3MF, GLB, FCStd,
+   IPT, SLDPRT, F3D and the browser converter.
+2. **Shared IR and editable paths with explicit checked fallback**, guided by the 87-model
+   regression harness and operation exhaustiveness gates so new features cannot silently lose
+   intent.
+3. **Easy installation and agent onboarding** (`v0.3.0` prebuilt releases, `feruscad guide`,
+   curated runnable examples and clear CLI error messages).
+4. **Real-world evidence**: printed designs and at least one verified native editable CAD
+   round trip.
+5. **Measured performance**: finish in-flight baseline work, then run one lightweight profiling
+   pass on representative workflows after core/exchange/IR MVP changes settle, taking only
+   obvious low-effort wins with verified output equivalence. Deeper performance tuning and
+   broader mechanism, optimization, native-slicer and strength work follow after MVP feedback.
+
 ## Available
 
 - **[Installation](install.md).** Version 0.2.0 is on [GitHub](https://github.com/praveenperera/feruscad/releases/tag/v0.2.0),

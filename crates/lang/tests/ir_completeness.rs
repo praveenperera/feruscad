@@ -10,8 +10,8 @@ use std::path::Path;
 
 use feruscad::{ConstructionClass, Design, Part, Point3, PointIn, Printer, mm};
 use feruscad_files::parametric::{
-    FirstWork, Formula, IntentKind, Key, ModelError, Outcome, ParametricModel, Rebuilt, Status,
-    StepOrigin, Transfer, Work,
+    FirstWork, Formula, IntentKind, Key, ModelError, Operand, Outcome, ParametricModel, Rebuilt,
+    Status, StepOrigin, Transfer, Work,
 };
 use feruscad_lang::{
     BuildOutcome, FileName, Job, capture,
@@ -159,6 +159,7 @@ fn compare_at(source: &Source, plan: &Rebuilt, input: &str, value: Quantity) {
     }
 }
 
+#[derive(Debug)]
 struct Omission {
     kind: IntentKind,
     outcome: Outcome,
@@ -221,6 +222,26 @@ enum Replay {
     FixedOnly(Rebuilt),
 }
 
+fn check_authored_operand(tool: &Operand) {
+    match tool {
+        Operand::Prism { .. } => {}
+        Operand::Construction(inner) => {
+            match &inner.first.work {
+                FirstWork::Pad { origin, .. } => assert_eq!(*origin, StepOrigin::Authored),
+                FirstWork::Imported(_) => {
+                    panic!("{}: frozen operand in authored Boolean", inner.name)
+                }
+            }
+            for step in &inner.then {
+                assert_eq!(step.origin, StepOrigin::Authored);
+                if let Work::Boolean { tool, .. } = &step.work {
+                    check_authored_operand(tool);
+                }
+            }
+        }
+    }
+}
+
 fn replay(model: &ParametricModel, expected: &[Part]) -> Replay {
     let rebuilt = model.rebuild().unwrap();
     assert_eq!(model.parts().len(), expected.len());
@@ -245,7 +266,11 @@ fn replay(model: &ParametricModel, expected: &[Part]) -> Replay {
         }
         for feature in &definition.then {
             assert_eq!(feature.origin, StepOrigin::Authored);
-            match feature.work {
+            match &feature.work {
+                Work::Boolean { tool, .. } => {
+                    check_authored_operand(tool);
+                    editable = true;
+                }
                 Work::Pad { .. }
                 | Work::Pocket { .. }
                 | Work::Round { .. }
@@ -290,28 +315,31 @@ fn verify_edits(source: &Source, rebuilt: &Rebuilt) {
 
 fn compare_retained(source: &Source, expected: &[Part], plan: &Rebuilt, notes: &[Transfer]) {
     assert!(!plan.parts().is_empty());
+    let has_mate_loss = notes
+        .iter()
+        .any(|note| note.what == IntentKind::Mates && note.outcome.is_loss());
     for retained in plan.parts() {
         let part = expected
             .iter()
             .find(|part| key(part.name().as_str()) == retained.name)
             .unwrap();
         // lowering tags source losses as model-wide even for one part. Reuse its
-        // selection filter before granting any exception for lost placement
-        let mut placement = notes
+        // selection filter for per-part placement losses; whole-design mate losses
+        // apply to the assembly even though single-part capture summarizes the
+        // mates list with a different note
+        let mut places = notes
             .iter()
-            .filter(|note| {
-                matches!(note.what, IntentKind::Places | IntentKind::Mates)
-                    && note.outcome.is_loss()
-            })
+            .filter(|note| note.what == IntentKind::Places && note.outcome.is_loss())
             .peekable();
-        let disclosed = placement.peek().is_some()
-            && match lower_part(source, key("model"), retained.name.clone()) {
-                Ok(Capture::Partial(scoped)) => {
-                    placement.any(|note| scoped.omissions().contains(note))
-                }
-                Ok(Capture::Complete(_)) => false,
-                Err(error) => panic!("cannot check placement of {}: {error:?}", retained.name),
-            };
+        let disclosed = has_mate_loss
+            || (places.peek().is_some()
+                && match lower_part(source, key("model"), retained.name.clone()) {
+                    Ok(Capture::Partial(scoped)) => {
+                        places.any(|note| scoped.omissions().contains(note))
+                    }
+                    Ok(Capture::Complete(_)) => false,
+                    Err(error) => panic!("cannot check placement of {}: {error:?}", retained.name),
+                });
         if disclosed {
             compare_shape(plan, part);
         } else {

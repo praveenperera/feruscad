@@ -276,6 +276,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             reason: "no signature-specific stock or tool edit fixture",
         },
         &[
+            "common(solid: Solid, other: Solid) -> Result<Solid>",
             "cut(solid: Solid, other: Solid) -> Result<Solid>",
             "join(solid: Solid, other: Solid) -> Result<Solid>",
             "named(solid: Solid, name: Text) -> Result<Solid>",
@@ -340,7 +341,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "boss(solid: Solid, face: FaceChoice, drawing: Drawing, height: Length) -> Result<Solid>",
             "capsule(from: Point3, to: Point3, radius: Length) -> Result<Implicit>",
             "common(shape: Implicit, other: Implicit) -> Result<Implicit>",
-            "common(solid: Solid, other: Solid) -> Result<Solid>",
             "cone(bottom: Length, top: Length, height: Length, at: Point3) -> Result<Solid>",
             "cut(shape: Implicit, other: Implicit) -> Result<Implicit>",
             "cut_all(solid: Solid, tools: List<Solid>) -> Result<Solid>",

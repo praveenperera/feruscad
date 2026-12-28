@@ -5,8 +5,9 @@ use feruscad::{
     Assembly, FileUnit, Mate, MeshFile, Move, Part, Plane, Point3, Seat, Solid, mm, write_stl_text,
 };
 use feruscad_files::parametric::{
-    Depth, FirstFeature, FirstWork, Formula, IntentKind, ModelError, ModelParts, Origin,
-    ParametricModel, PlannedLoop, PlannedMateRule, PlannedPart, PlannedRule, Rebuilt, Status, Work,
+    Boolean, Depth, FirstFeature, FirstWork, Formula, IntentKind, ModelError, ModelParts, Operand,
+    Origin, ParametricModel, PlannedLoop, PlannedMateRule, PlannedPart, PlannedRule, Rebuilt,
+    Status, Work,
 };
 use feruscad_files::{FixedReason, Step};
 use feruscad_lang::{
@@ -347,20 +348,53 @@ fn raised_stock_needs_a_top_support_for_the_drill() {
 }
 
 #[test]
-fn intersection_and_free_tools_need_their_own_operands() {
-    // common is the language spelling of solid intersection
-    shape_gap(
-        2,
-        ".common(",
-        &format!("{STOCK}.common(cylinder(radius: 12mm, height: 10mm, at: (0mm,0mm,-2mm))?)?"),
+fn boolean_tools_preserve_independent_operands_through_edits() {
+    let common = Source::new(
+        "common.fcad",
+        r#"//! Intersected stock
+/// Cylinder radius
+input cut_r: Length = 12mm in 8mm..=14mm
+/// Stock width
+input width: Length = 30mm in 24mm..=36mm
+fn build() -> Result<Design> {
+    let stock = rectangle(width, height: 20mm)?.extrude(6mm)?
+    let tool = cylinder(radius: cut_r, height: 10mm, at: (0mm, 0mm, -2mm))?
+    design(parts: [part("sample", stock.common(tool)?)?])
+}"#,
     );
-    shape_gap(
-        2,
-        ".cut(",
-        &format!(
-            "{STOCK}.cut(cylinder(radius: 4mm, height: 8mm, at: (0mm,0mm,-1mm))?.cut(cylinder(radius: 2mm, height: 10mm, at: (0mm,0mm,-2mm))?)?)?"
-        ),
+    let initial = strict(&common, "sample");
+    assert!(matches!(
+        initial.model().parts()[0].then[0].work,
+        Work::Boolean {
+            op: Boolean::Common,
+            ..
+        }
+    ));
+    super::verify_edits(&common, &initial);
+
+    let compound = Source::new(
+        "compound-cut.fcad",
+        r#"//! Compound Boolean tool
+/// Outer tool radius
+input outer: Length = 5mm in 4mm..=7mm
+/// Inner tool radius
+input inner: Length = 2mm in 1mm..=3mm
+fn build() -> Result<Design> {
+    let stock = rectangle(width: 30mm, height: 20mm)?.extrude(6mm)?
+    let ring = cylinder(radius: outer, height: 8mm, at: (0mm, 0mm, -1mm))?
+        .cut(cylinder(radius: inner, height: 10mm, at: (0mm, 0mm, -2mm))?)?
+    design(parts: [part("sample", stock.cut(ring)?)?])
+}"#,
     );
+    let initial = strict(&compound, "sample");
+    assert!(matches!(
+        initial.model().parts()[0].then[0].work,
+        Work::Boolean {
+            op: Boolean::Cut,
+            tool: Operand::Construction(_),
+        }
+    ));
+    super::verify_edits(&compound, &initial);
 }
 
 #[test]
@@ -454,7 +488,7 @@ fn every_optional_part_argument_discloses_its_loss() {
         ("bed", (r#""stock".end()"#, Requirements)),
         ("place", ("(7mm,0mm,0mm)", Places)),
         ("plate", ("2", Requirements)),
-        // a spot is only legal on a specified plate
+        // a spot is only legal on a specified plate, so plate and spot are exercised together
         ("spot", ("(10mm,20mm), plate: 1", Requirements)),
         ("pieces", ("2", Requirements)),
         ("least_contact", ("12mm2", Requirements)),
@@ -575,6 +609,37 @@ fn build() -> Result<Design> {
 #[test]
 fn selecting_one_part_must_disclose_its_mate() {
     gap(7, &pair(), Gap::Partial(IntentKind::Mates), "[rests]");
+}
+
+#[test]
+fn an_unsupported_mate_is_reported_as_partial_instead_of_panicking() {
+    let source = Source::new(
+        "plane-mate.fcad",
+        r#"//! Plane-seated mate
+fn build() -> Result<Design> {
+    let base = rectangle(width: 30mm, height: 20mm)?.extrude(6mm)?
+    let cover = rectangle(width: 30mm, height: 20mm)?.extrude(2mm)?
+    let plate = part("sample", base)?
+    let lid = part("lid", cover)?
+    let top = plane(at: (0mm, 0mm, 6mm), facing: Z)?.seat(of: plate)
+    let bottom = GROUND.seat(of: lid)
+    let rests = top.distance(bottom, gap: 1mm)?
+    let pair = assembly("gearbox", parts: [plate, lid])?.mated([rests], held: [plate])?
+    design(parts: pair.parts()?)
+}"#,
+    );
+    let design = evaluate(&source, &[]);
+    let super::Fidelity::PartialEditableIr(losses) =
+        super::measure(&source, design.parts(), lower(&source, key("model")))
+    else {
+        panic!("expected a partial result with a disclosed mate loss")
+    };
+    assert!(
+        losses
+            .iter()
+            .any(|loss| loss.kind == IntentKind::Mates && loss.outcome.is_loss()),
+        "missing mate loss: {losses:?}"
+    );
 }
 
 pub(super) fn mated() -> Source {
