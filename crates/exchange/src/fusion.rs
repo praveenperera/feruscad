@@ -1,8 +1,12 @@
-//! Resolve active local occurrences before exposing a selectable assembly
+//! Read Fusion assemblies and write checked part archives
 
 mod archive;
 mod assembly;
+mod writer;
 pub(super) use archive::detect;
+pub use writer::{
+    FusionEditability, FusionExport, FusionExportError, write_fusion, write_fusion_fixed,
+};
 
 use crate::{
     ExchangeError, Format, Inventory, Item, Model, Outcome, Transfer, exact::ExactAssembly,

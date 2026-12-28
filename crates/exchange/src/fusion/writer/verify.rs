@@ -1,0 +1,255 @@
+//! Compare the archive with the source stages and the lowered construction
+
+use super::{
+    formula::Kind,
+    recipe::{BodyId, Recipe, Step},
+    structure::{
+        design::{SKETCH, changed_body},
+        item, names,
+        package::Package,
+        parameter,
+        segment::Segment,
+        tables::{Need, Needs, Table, Timeline},
+    },
+    write::kind,
+};
+use crate::{
+    exact,
+    fusion::{self, assembly::Assembly},
+    geometry,
+};
+use cadmpeg_codec_f3d::F3dCodec;
+use cadmpeg_ir::{Codec, index::ModelIndex, topology::BodyKind, validate::validate_neutral};
+use eyre::{OptionExt, Result, bail, ensure};
+use feruscad_kernel::{Solid, Surface};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Cursor,
+};
+
+const CM: f64 = 10.;
+const SPECK: f64 = 1e-6;
+
+pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
+    let (a, b) = (source.topology()?, saved.topology()?);
+    ensure!(
+        exact::matches(&a, &b)?,
+        "face or edge mismatch ({} vs {} faces, {} vs {} edges)",
+        a.faces().len(),
+        b.faces().len(),
+        a.edges().len(),
+        b.edges().len()
+    );
+    // curved faces can use different chord subdivisions in the two solids
+    let mut allowance = source.volume() * 1e-8;
+    let mut gap = 1e-6_f64;
+    for (body, topology) in [(source, &a), (saved, &b)] {
+        for face in topology
+            .faces()
+            .iter()
+            .filter(|f| !matches!(f.surface(), Surface::Flat { .. }))
+        {
+            let chord = body
+                .chord_bound(face.number())
+                .unwrap_or(2. * STANDARD_CHORD);
+            allowance += face.area() * chord;
+            gap = gap.max(chord);
+        }
+    }
+    let (a, b) = (source.bounds(), saved.bounds());
+    ensure!(
+        a.low.distance_to(b.low) <= gap * 3_f64.sqrt() * 2.
+            && a.high.distance_to(b.high) <= gap * 3_f64.sqrt() * 2.,
+        "solid bounds changed"
+    );
+    ensure!(source.area() > 0., "empty boundary");
+    exact::check_volume(source, saved, allowance / source.area())
+}
+
+// the kernel keeps the chord private. Check this value against STANDARD in tests
+const STANDARD_CHORD: f64 = 0.01;
+
+pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>) -> Result<()> {
+    let read = F3dCodec.decode(&mut Cursor::new(bytes), &fusion::archive::options())?;
+    let ir = read.ir();
+    let report = validate_neutral(ir)?;
+    ensure!(
+        report.error_count() == 0 && report.coverage.is_complete(),
+        "incomplete or invalid Fusion document"
+    );
+    let assembly = Assembly::resolve(ir)?;
+    ensure!(
+        assembly.unresolved.is_empty()
+            && assembly.instances.len() == expected.len()
+            && ir.geometry.bodies.len() == expected.len(),
+        "unexpected body inventory"
+    );
+    let index = ModelIndex::new_model_only(ir);
+    let mut left: Vec<_> = expected.iter().collect();
+    for instance in assembly.instances {
+        let body = ir
+            .geometry
+            .bodies
+            .iter()
+            .find(|b| b.id == instance.body)
+            .ok_or_eyre("missing body")?;
+        ensure!(
+            body.kind == BodyKind::Solid && body.unstated.is_none(),
+            "incomplete solid"
+        );
+        let place = geometry::placement(instance.world.affine_rows())?;
+        let decoded = geometry::build(&ir.geometry, &index, &body.id, fusion::tolerance())?;
+        let saved = decoded.solid.moved(place.map())?;
+        let i = if left.len() == 1 {
+            0
+        } else {
+            left.iter()
+                .position(|s| same(s, &saved).is_ok())
+                .ok_or_eyre("unexpected placed body")?
+        };
+        same(left.swap_remove(i), &saved)?;
+    }
+    if let Some(recipe) = recipe {
+        let package = Package::read(bytes)?;
+        let segment = Segment::of(&package, "Design")?.1;
+        names::check(&segment)?;
+        sizes(recipe, &segment)?;
+        timeline(recipe, &segment)?;
+        dependencies(recipe, &segment)?;
+        super::readback::features(recipe, ir)?;
+    }
+    Ok(())
+}
+
+fn sizes(recipe: &Recipe, segment: &Segment) -> Result<()> {
+    let all = parameter::all(segment)?;
+    for (id, size) in recipe.sizes() {
+        let name = size.name();
+        let mut found = all.iter().filter(|(_, p)| p.name == name);
+        let (Some((_, stored)), None) = (found.next(), found.next()) else {
+            bail!("size {name} is not there exactly once");
+        };
+        let (value, unit) = match size.kind() {
+            Kind::Length => (stored.value * CM, " mm"),
+            Kind::Angle => (stored.value.to_degrees(), " deg"),
+            Kind::Number => (stored.value, ""),
+        };
+        let wanted = size.value();
+        ensure!(
+            (value - wanted).abs() < SPECK,
+            "{name} is {value}{unit} and not {wanted}"
+        );
+        ensure!(
+            stored.equation == recipe.equation(id),
+            "{name} is computed as {}",
+            stored.equation
+        );
+    }
+    Ok(())
+}
+
+fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
+    let mut items = Table::of(segment).map(|(_, items): (u64, Timeline)| items)?;
+    let kinds = [
+        (SKETCH, "Sketch"),
+        (item::CUT.guid(), "Extrude"),
+        (item::HOLE.guid(), "Hole"),
+        (item::FILLET.guid(), "Fillet"),
+        (item::CHAMFER.guid(), "Chamfer"),
+    ];
+    let named = items.items().iter().map(|&id| {
+        let guid = &segment.type_of(segment.get(id)?).guid;
+        let kind = kinds.iter().find(|(known, _)| known == guid);
+        Ok((id, kind.ok_or_eyre(format!("item {id} has type {guid}"))?.1))
+    });
+    named.collect()
+}
+
+fn timeline(recipe: &Recipe, segment: &Segment) -> Result<()> {
+    let found: Vec<_> = items(segment)?.into_iter().map(|(_, kind)| kind).collect();
+    let wanted: Vec<_> = recipe.steps().map(kind).collect();
+    ensure!(found == wanted, "the timeline is {found:?}");
+    Ok(())
+}
+
+fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {
+    let needs: Needs = Table::of(segment)?.1;
+    ensure!(
+        needs.is_consistent(),
+        "the halves of the table of needs differ"
+    );
+    let items = items(segment)?;
+    let sketch_of = |sketch| {
+        let mut steps = recipe.steps().zip(&items);
+        let found = steps.find(|(step, _)| **step == Step::Sketch(sketch));
+        found.map(|(_, item)| item.0)
+    };
+    // the first and last item of each body so far, and the last one of any body
+    let mut bodies: BTreeMap<BodyId, [u64; 2]> = BTreeMap::new();
+    let mut before = None;
+    for (step, &(item, _)) in recipe.steps().zip(&items) {
+        // everything that the item uses itself. The order of the timeline is no use, and what an
+        // item before it uses says nothing about this one
+        let (mut reached, mut left) = (BTreeSet::new(), vec![item]);
+        while let Some(next) = left.pop() {
+            let uses = needs.of_record(next).iter();
+            for &(id, _) in uses.filter(|need| need.1 != Need::Later) {
+                if reached.insert(id) && !items.iter().any(|other| other.0 == id) {
+                    left.push(id);
+                }
+            }
+        }
+        let mut wanted = BTreeSet::new();
+        if let Some(sketch) = step.sketch() {
+            wanted.insert(sketch_of(sketch).ok_or_eyre("a step has no sketch")?);
+        }
+        if let Some(body) = step.body() {
+            let own = bodies.get(&body);
+            // an edge is named by the item that made the body, whatever changed that body since
+            let is_of_edges = matches!(step, Step::Fillet { .. } | Step::Chamfer { .. });
+            let count = if is_of_edges { 1 } else { 2 };
+            wanted.extend(own.into_iter().flatten().take(count));
+            if let (Some(_), Some(before)) = (own, before) {
+                ensure!(
+                    needs.of_record(item).contains(&(before, Need::Later)),
+                    "item {item} does not come after {before}"
+                );
+            }
+            before = Some(item);
+            let mut others = bodies.iter().filter(|other| *other.0 != body);
+            let other = others.find(|(_, ends)| ends.iter().any(|id| reached.contains(id)));
+            ensure!(
+                other.is_none(),
+                "item {item} changes {body:?} and uses {other:?}"
+            );
+            if let (Some([first, _]), Some(changed)) = (own, changed_body(segment, item)?) {
+                ensure!(
+                    changed == *first,
+                    "item {item} changes the body of {changed} and not that of {first}"
+                );
+            }
+            bodies.entry(body).or_insert([item; 2])[1] = item;
+        }
+        for wanted in wanted {
+            ensure!(
+                reached.contains(&wanted),
+                "item {item} does not depend on {wanted}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::STANDARD_CHORD;
+    use feruscad_kernel::Tolerance;
+
+    #[test]
+    fn fallback_chord_tracks_the_kernel() {
+        assert_eq!(
+            Tolerance::new(STANDARD_CHORD, 8.).unwrap(),
+            Tolerance::STANDARD
+        );
+    }
+}

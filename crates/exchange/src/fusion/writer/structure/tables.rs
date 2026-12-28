@@ -1,0 +1,475 @@
+//! The records that list the items of a timeline and what each of them needs
+//!
+//! Every item stands in all of them, so an item is only complete when each list knows it
+
+use std::collections::BTreeMap;
+
+use eyre::{OptionExt, Result, bail, ensure};
+
+use super::bytes::{Reader, Writer};
+use super::segment::{HEADER, Record, Segment};
+
+/// The type of the list of items in their order
+pub const TIMELINE: &str = "2F4C1849-1A5A-4F6C-A086-8DD445CBF94B";
+/// The type of the list of all records that belong to an item
+pub const OWNED: &str = "3A6D1E62-99F8-4E32-BAAA-DBA0A2CFB27C";
+/// The type of the same list with each record after those that it needs
+pub const ORDERED: &str = "B65B5682-9355-44C7-8AFC-823058C4A36B";
+/// The type of the table that says which record needs which
+pub const NEEDS: &str = "B13113CC-031E-4F93-8240-C4C10728869F";
+/// The type of the table of lasting numbers of the items
+pub const IDENTITIES: &str = "5D89B935-3F04-4CAB-81F5-E7B309E7E13F";
+/// The type of the record that names all of these
+pub const CONTEXT: &str = "C3423E04-7E85-4B44-8E31-A5FA9C100052";
+
+/// A record that can be read and written without a loss
+pub trait Table: Sized {
+    /// Its type
+    const TYPE: &'static str;
+    /// Reads the bytes after the header
+    fn parse(record: &Record) -> Result<Self>;
+    /// Makes these bytes again
+    fn encode(&self) -> Result<Vec<u8>>;
+
+    /// Reads a record and checks that nothing of it is lost
+    fn read(record: &Record) -> Result<Self> {
+        let read = Self::parse(record)?;
+        ensure!(
+            read.encode()? == record.body,
+            "record {} is not kept",
+            record.id
+        );
+        Ok(read)
+    }
+
+    /// Reads the only record of this type, with its number
+    fn of(segment: &Segment) -> Result<(u64, Self)> {
+        let record = segment.only(Self::TYPE)?;
+        Ok((record.id, Self::read(record)?))
+    }
+
+    /// Puts the changed table back under its number
+    fn put(&self, segment: &mut Segment, id: u64) -> Result<()> {
+        segment.get_mut(id)?.replace(self.encode()?)
+    }
+}
+
+/// References after a count, between bytes that do not depend on them
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Listed {
+    before: Vec<u8>,
+    ids: Vec<u64>,
+    after: Vec<u8>,
+}
+
+impl Listed {
+    fn parse(body: &[u8], before: usize) -> Result<Self> {
+        let mut r = Reader::new(body);
+        let before = r.take(before)?.to_vec();
+        let ids = references(&mut r)?;
+        Ok(Self {
+            before,
+            ids,
+            after: r.rest().to_vec(),
+        })
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Writer(self.before.clone());
+        list(&mut out, &self.ids)?.raw(&self.after);
+        Ok(out.0)
+    }
+}
+
+fn references(r: &mut Reader) -> Result<Vec<u64>> {
+    (0..r.count(11)?)
+        .map(|_| r.reference()?.ok_or_eyre("a list has a gap"))
+        .collect()
+}
+
+fn list<'a>(out: &'a mut Writer, ids: &[u64]) -> Result<&'a mut Writer> {
+    out.count(ids.len())?;
+    for &id in ids {
+        out.reference(id);
+    }
+    Ok(out)
+}
+
+/// The items in their order
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Timeline(Listed);
+
+impl Timeline {
+    /// The scopes of the items
+    pub fn items(&mut self) -> &mut Vec<u64> {
+        &mut self.0.ids
+    }
+}
+
+impl Table for Timeline {
+    const TYPE: &'static str = TIMELINE;
+
+    fn parse(record: &Record) -> Result<Self> {
+        Ok(Self(Listed::parse(&record.body, 21)?))
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        self.0.encode()
+    }
+}
+
+/// All records that belong to an item, and the place that ties them to a component
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owned(Listed);
+
+impl Owned {
+    /// The records, item by item
+    pub fn records(&mut self) -> &mut Vec<u64> {
+        &mut self.0.ids
+    }
+}
+
+impl Table for Owned {
+    const TYPE: &'static str = OWNED;
+
+    fn parse(record: &Record) -> Result<Self> {
+        // the second header stands before the list
+        let at = record
+            .paired
+            .ok_or_eyre("the list of records has no second header")?;
+        Ok(Self(Listed::parse(&record.body, at + HEADER + 8)?))
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        self.0.encode()
+    }
+}
+
+/// The same records with each one after those that it needs
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ordered(Listed);
+
+impl Ordered {
+    /// The records
+    pub fn records(&mut self) -> &mut Vec<u64> {
+        &mut self.0.ids
+    }
+}
+
+impl Table for Ordered {
+    const TYPE: &'static str = ORDERED;
+
+    fn parse(record: &Record) -> Result<Self> {
+        Ok(Self(Listed::parse(&record.body, 22)?))
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        self.0.encode()
+    }
+}
+
+/// Why a record needs another one
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    /// It uses the other one as its own input
+    Input,
+    /// It uses something that the other one changed
+    Changed,
+    /// It uses the geometry of a sketch, or of the solid that an item left
+    Geometry,
+    /// It comes after an item that changed the same solid
+    Later,
+    /// It lies in the space of the component
+    Origin,
+    /// Anything else, as stored
+    Other(u32),
+}
+
+impl Need {
+    fn of(word: u32) -> Self {
+        match word {
+            1 => Self::Input,
+            2 => Self::Changed,
+            4 => Self::Geometry,
+            0x400 => Self::Later,
+            0x1000 => Self::Origin,
+            other => Self::Other(other),
+        }
+    }
+
+    fn word(self) -> u32 {
+        match self {
+            Self::Input => 1,
+            Self::Changed => 2,
+            Self::Geometry => 4,
+            Self::Later => 0x400,
+            Self::Origin => 0x1000,
+            Self::Other(word) => word,
+        }
+    }
+}
+
+type Rows = Vec<(u64, Vec<(u64, Need)>)>;
+
+/// Which record needs which other ones
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Needs {
+    before: Vec<u8>,
+    /// What each record needs, in the order of their numbers
+    rows: Rows,
+    context: u64,
+    /// Which records need each record. It holds the same pairs the other way round
+    turned: Rows,
+}
+
+impl Needs {
+    /// What a record needs
+    pub fn of_record(&self, id: u64) -> &[(u64, Need)] {
+        let row = self.rows.iter().find(|row| row.0 == id);
+        row.map_or(&[], |row| &row.1)
+    }
+
+    /// Whether both halves of the table say the same
+    pub fn is_consistent(&self) -> bool {
+        let pairs = |rows: &Rows, is_turned: bool| {
+            let mut all: Vec<(u64, u64, Need)> = Vec::new();
+            for (a, others) in rows {
+                for &(b, need) in others {
+                    all.push(if is_turned {
+                        (b, *a, need)
+                    } else {
+                        (*a, b, need)
+                    });
+                }
+            }
+            all.sort_unstable();
+            all
+        };
+        pairs(&self.rows, false) == pairs(&self.turned, true)
+    }
+
+    /// Adds what one record needs, in the order of the numbers
+    pub fn add(&mut self, id: u64, mut needs: Vec<(u64, Need)>) -> Result<()> {
+        ensure!(
+            self.of_record(id).is_empty(),
+            "record {id} has its needs already"
+        );
+        needs.sort_unstable_by_key(|need| need.0);
+        for &(used, need) in &needs {
+            let place = self.turned.partition_point(|row| row.0 < used);
+            if self.turned.get(place).is_none_or(|row| row.0 != used) {
+                self.turned.insert(place, (used, Vec::new()));
+            }
+            let users = &mut self.turned[place].1;
+            let place = users.partition_point(|user| user.0 < id);
+            users.insert(place, (id, need));
+        }
+        let place = self.rows.partition_point(|row| row.0 < id);
+        self.rows.insert(place, (id, needs));
+        Ok(())
+    }
+}
+
+fn rows(r: &mut Reader) -> Result<Rows> {
+    (0..r.count(15)?)
+        .map(|_| {
+            let id = r.reference()?.ok_or_eyre("the table of needs has a gap")?;
+            let needs = (0..r.count(15)?).map(|_| {
+                let other = r.reference()?.ok_or_eyre("the table of needs has a gap")?;
+                Ok((other, Need::of(r.u32()?)))
+            });
+            Ok((id, needs.collect::<Result<_>>()?))
+        })
+        .collect()
+}
+
+fn put_rows(out: &mut Writer, rows: &Rows) -> Result<()> {
+    out.count(rows.len())?;
+    for (id, needs) in rows {
+        out.reference(*id).count(needs.len())?;
+        for &(other, need) in needs {
+            out.reference(other).u32(need.word());
+        }
+    }
+    Ok(())
+}
+
+impl Table for Needs {
+    const TYPE: &'static str = NEEDS;
+
+    fn parse(record: &Record) -> Result<Self> {
+        let mut r = Reader::new(&record.body);
+        let before = r.take(11)?.to_vec();
+        let rows_read = rows(&mut r)?;
+        let context = r
+            .reference()?
+            .ok_or_eyre("the table of needs has no context")?;
+        let turned = rows(&mut r)?;
+        ensure!(r.left() == 0, "bytes follow the table of needs");
+        Ok(Self {
+            before,
+            rows: rows_read,
+            context,
+            turned,
+        })
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Writer(self.before.clone());
+        put_rows(&mut out, &self.rows)?;
+        out.reference(self.context);
+        put_rows(&mut out, &self.turned)?;
+        Ok(out.0)
+    }
+}
+
+/// The lasting numbers that names of faces use for the item that made them
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identities {
+    before: Vec<u8>,
+    /// The numbers of each scope
+    scopes: Vec<(u64, Vec<u64>)>,
+    /// The scope of each number
+    pairs: Vec<(u64, u64)>,
+    after: Vec<u8>,
+}
+
+impl Identities {
+    /// The numbers of a scope
+    pub fn of_scope(&self, scope: u64) -> &[u64] {
+        let row = self.scopes.iter().find(|row| row.0 == scope);
+        row.map_or(&[], |row| &row.1)
+    }
+
+    /// The scope that a number names
+    pub fn scope(&self, identity: u64) -> Option<u64> {
+        self.pairs
+            .iter()
+            .find(|pair| pair.0 == identity)
+            .map(|pair| pair.1)
+    }
+
+    /// Gives a scope its numbers, which follow the largest one so far
+    pub fn add(&mut self, scope: u64, count: u64) -> Result<Vec<u64>> {
+        ensure!(
+            self.of_scope(scope).is_empty(),
+            "scope {scope} has its numbers already"
+        );
+        let next = self
+            .pairs
+            .iter()
+            .map(|pair| pair.0 + 1)
+            .max()
+            .unwrap_or(300);
+        let made: Vec<u64> = (next..next + count).collect();
+        self.pairs
+            .extend(made.iter().map(|&identity| (identity, scope)));
+        self.scopes.push((scope, made.clone()));
+        Ok(made)
+    }
+}
+
+impl Table for Identities {
+    const TYPE: &'static str = IDENTITIES;
+
+    fn parse(record: &Record) -> Result<Self> {
+        let mut r = Reader::new(&record.body);
+        let before = r.take(10)?.to_vec();
+        let scopes = (0..r.count(12)?)
+            .map(|_| {
+                let scope = r.u64()?;
+                let own = (0..r.count(8)?).map(|_| r.u64()).collect::<Result<_>>()?;
+                Ok((scope, own))
+            })
+            .collect::<Result<_>>()?;
+        let pairs = (0..r.count(16)?)
+            .map(|_| Ok((r.u64()?, r.u64()?)))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            before,
+            scopes,
+            pairs,
+            after: r.rest().to_vec(),
+        })
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Writer(self.before.clone());
+        out.count(self.scopes.len())?;
+        for (scope, own) in &self.scopes {
+            out.u64(*scope).count(own.len())?;
+            for &identity in own {
+                out.u64(identity);
+            }
+        }
+        out.count(self.pairs.len())?;
+        for &(identity, scope) in &self.pairs {
+            out.u64(identity).u64(scope);
+        }
+        out.raw(&self.after);
+        Ok(out.0)
+    }
+}
+
+/// How many items of each kind were made, beside the names of the other tables
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Context {
+    before: Vec<u8>,
+    /// The nodes of the bodies in the tree
+    pub nodes: Vec<u64>,
+    /// How often each kind was used, by its name
+    counters: BTreeMap<String, u64>,
+    after: Vec<u8>,
+}
+
+impl Context {
+    /// Counts one more item of a kind such as `DcHoleFeatureMetaType`, and gives its number
+    pub fn count(&mut self, kind: &str) -> u64 {
+        let counter = self.counters.entry(kind.to_owned()).or_default();
+        *counter += 1;
+        *counter
+    }
+
+    /// Notes the last state of the solid that was given out
+    pub fn set_last_state(&mut self, state: u64) -> Result<()> {
+        let place = self
+            .after
+            .first_chunk_mut::<8>()
+            .ok_or_eyre("the context is too short")?;
+        *place = state.to_le_bytes();
+        Ok(())
+    }
+}
+
+impl Table for Context {
+    const TYPE: &'static str = CONTEXT;
+
+    fn parse(record: &Record) -> Result<Self> {
+        let mut r = Reader::new(&record.body);
+        let before = r.take(10)?.to_vec();
+        let nodes = references(&mut r)?;
+        let mut counters = BTreeMap::new();
+        for _ in 0..r.count(12)? {
+            let kind = r.ascii()?;
+            if counters.insert(kind.clone(), r.u64()?).is_some() {
+                bail!("{kind} is counted twice");
+            }
+        }
+        Ok(Self {
+            before,
+            nodes,
+            counters,
+            after: r.rest().to_vec(),
+        })
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Writer(self.before.clone());
+        list(&mut out, &self.nodes)?.count(self.counters.len())?;
+        for (kind, count) in &self.counters {
+            out.ascii(kind)?.u64(*count);
+        }
+        out.raw(&self.after);
+        Ok(out.0)
+    }
+}

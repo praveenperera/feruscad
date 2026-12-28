@@ -33,6 +33,11 @@ use feruscad_kernel::{Budget, Tolerance};
 use serde::Serialize;
 
 pub use feruscad_files::{FileUnit, SvgLook};
+/// Fusion writers for rebuilt parts and placed solids, with offline readback
+#[cfg(feature = "fusion")]
+pub use fusion::{
+    FusionEditability, FusionExport, FusionExportError, write_fusion, write_fusion_fixed,
+};
 /// Inventor part export supports XY sketches, equations, pads, pockets,
 /// through holes and selected upright edge rounds and chamfers.
 /// Top-face bosses, blind cuts and through cuts over other editable pads

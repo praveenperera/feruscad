@@ -1,0 +1,18 @@
+//! The parts of a Fusion `.f3d` file as an editable graph, without any format library
+//!
+//! A [`package::Package`] holds the members of the archive, a [`segment::Segment`] the records of
+//! one of its streams, and a [`kernel::Stream`] the solids. Each can be read, changed and written
+//! again, and each writes back the same bytes when nothing changed
+
+pub mod bytes;
+pub mod design;
+pub mod held;
+pub mod item;
+pub mod kernel;
+pub mod names;
+pub mod package;
+pub mod parameter;
+pub mod plain;
+pub mod segment;
+pub mod solid;
+pub mod tables;

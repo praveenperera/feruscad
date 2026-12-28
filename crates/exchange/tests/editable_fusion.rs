@@ -1,0 +1,766 @@
+//! Author, edit and reopen a plate without an installed CAD application
+#![cfg(feature = "fusion")]
+
+use feruscad_exchange::{
+    Exchange,
+    FusionEditability::{CheckedFixedSolid, CheckedIntermediateSolid, EditableHistory},
+    FusionExport, FusionExportError, Inputs, Limits, Origin, Outcome, Policy, Selection, Target,
+    write_fusion, write_fusion_fixed,
+};
+use feruscad_files::parametric::{
+    Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit, ModelParts,
+    Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart, PlannedPoint,
+    PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Status, StepOrigin, Support, Work,
+};
+use feruscad_kernel::{
+    BoxPosition, FaceName, ORIGIN, Placement, PlaneName, Solid, Surface, Tolerance, block, v2, v3,
+};
+use std::f64::consts::PI;
+
+fn key(name: &str) -> Key {
+    name.parse().unwrap()
+}
+
+fn of(name: &str) -> Formula {
+    Formula::of(&key(name))
+}
+
+fn face(feature: &str) -> FaceName {
+    FaceName::feature(feature)
+}
+
+fn point(name: &str, x: f64, y: f64) -> PlannedPoint {
+    PlannedPoint {
+        name: key(name),
+        near: v2(x, y),
+    }
+}
+
+/// A rectangle from a given corner of the sketch, with its corners `a` to `d`
+fn rectangle(width: Formula, depth: Formula, x: f64, y: f64) -> PlannedSketch {
+    let level = |a, b| PlannedRule::Horizontal {
+        a: key(a),
+        b: key(b),
+    };
+    let upright = |a, b| PlannedRule::Vertical {
+        a: key(a),
+        b: key(b),
+    };
+    let long = |a, b, length| PlannedRule::Distance {
+        a: key(a),
+        b: key(b),
+        length,
+    };
+    let corners = [
+        ("a", 0.0, 0.0),
+        ("b", 9.0, 0.0),
+        ("c", 9.0, 9.0),
+        ("d", 0.0, 9.0),
+    ];
+    PlannedSketch::new(
+        corners
+            .map(|(name, dx, dy)| point(name, x + dx, y + dy))
+            .to_vec(),
+        vec![
+            PlannedRule::At {
+                point: key("a"),
+                x: Formula::mm(x),
+                y: Formula::mm(y),
+            },
+            level("a", "b"),
+            upright("b", "c"),
+            level("d", "c"),
+            upright("a", "d"),
+            long("a", "b", width),
+            long("a", "d", depth),
+        ],
+        PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).to_vec()),
+        Vec::new(),
+    )
+    .unwrap()
+}
+
+fn circle(x: Formula, y: Formula, radius: Formula) -> PlannedSketch {
+    PlannedSketch::new(
+        vec![point("m", 0.0, 0.0)],
+        vec![PlannedRule::At {
+            point: key("m"),
+            x,
+            y,
+        }],
+        PlannedLoop::Circle {
+            center: key("m"),
+            radius,
+        },
+        Vec::new(),
+    )
+    .unwrap()
+}
+
+fn pad(name: &str, sketch: PlannedSketch, height: Formula) -> FirstFeature {
+    FirstFeature {
+        name: key(name),
+        work: FirstWork::Pad {
+            on: PlaneName::Xy,
+            sketch,
+            height,
+            origin: StepOrigin::Authored,
+        },
+    }
+}
+
+fn later(name: &str, work: Work) -> PlannedFeature {
+    PlannedFeature {
+        name: key(name),
+        work,
+        origin: StepOrigin::Authored,
+    }
+}
+
+fn stock() -> FirstFeature {
+    pad(
+        "stock",
+        rectangle(of("width"), of("depth"), 0., 0.),
+        of("thick"),
+    )
+}
+
+fn model(first: FirstFeature, then: Vec<PlannedFeature>) -> ParametricModel {
+    with_parameters(first, then, vec![])
+}
+
+fn with_parameters(
+    first: FirstFeature,
+    then: Vec<PlannedFeature>,
+    extra: Vec<(Key, Formula)>,
+) -> ParametricModel {
+    let mut parameters = vec![
+        (key("width"), Formula::mm(60.)),
+        (key("half"), of("width") / 2.),
+        (key("depth"), Formula::mm(40.)),
+        (key("thick"), Formula::mm(10.)),
+        (key("fillet"), Formula::mm(3.)),
+        (key("pitch"), Formula::mm(14.)),
+    ];
+    parameters.extend(extra);
+    ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: Parameters::new(parameters).unwrap(),
+            parts: vec![PlannedPart {
+                name: key("plate"),
+                first,
+                then,
+            }],
+            requirements: vec![PlannedRequirement {
+                name: key("clearance"),
+                purpose: Purpose::Functional,
+                reason: "corner clearance".into(),
+                check: Check::Formula {
+                    left: of("fillet"),
+                    limit: Limit::AtMost,
+                    right: Formula::mm(3.5),
+                },
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn pocket(name: &str, sketch: PlannedSketch, depth: Depth) -> PlannedFeature {
+    later(
+        name,
+        Work::Pocket {
+            on: Support::Face(face("stock").end()),
+            sketch,
+            depth,
+        },
+    )
+}
+
+fn corner() -> Vec<EdgeName> {
+    vec![EdgeName([
+        face("stock").side(1, 4),
+        face("stock").side(2, 4),
+    ])]
+}
+
+fn through() -> PlannedFeature {
+    pocket(
+        "bore",
+        circle(of("half"), of("depth") / 2., Formula::mm(5.)),
+        Depth::Through,
+    )
+}
+
+fn plate() -> ParametricModel {
+    model(
+        stock(),
+        vec![
+            later(
+                "rounded",
+                Work::Round {
+                    edges: corner(),
+                    radius: of("fillet"),
+                },
+            ),
+            through(),
+            pocket(
+                "blind",
+                circle(Formula::mm(12.), Formula::mm(20.), Formula::mm(2.)),
+                Depth::Blind(Formula::mm(4.)),
+            ),
+        ],
+    )
+}
+
+fn save(label: &str, export: &FusionExport) {
+    if let Some(dir) = std::env::var_os("FUSION_SAMPLES") {
+        std::fs::write(
+            std::path::Path::new(&dir).join(format!("{label}.f3d")),
+            &export.bytes,
+        )
+        .unwrap();
+    }
+}
+fn body(out: &FusionExport) -> Solid {
+    let session = Exchange::open(Inputs::new("part.f3d", &out.bytes), Limits::default()).unwrap();
+    let plan = session
+        .plan(
+            session.select(Selection::Whole).unwrap(),
+            Target::Step,
+            Policy::default(),
+        )
+        .unwrap();
+    let mut step = vec![];
+    plan.execute(&mut step, |_| {}).unwrap();
+    let decoded = feruscad_files::read_step(&step, Tolerance::new(0.001, 3.).unwrap()).unwrap();
+    assert_eq!(decoded.bodies.len(), 1);
+    decoded.bodies[0].solid().unwrap().clone()
+}
+
+fn check_plate(label: &str, model: &ParametricModel, w: f64, t: f64, r: f64) {
+    let built = model.rebuild().unwrap();
+    assert_eq!(
+        matches!(
+            built.model().status(&key("clearance")),
+            Ok(Status::Failed { .. })
+        ),
+        r > 3.5
+    );
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    save(label, &out);
+    assert_eq!(out.editability, EditableHistory);
+    assert!(out.native_validation.contains("0 native Fusion runs"));
+    assert!(out.transfers.iter().any(|tr| tr.item == "clearance"
+        && tr.outcome == Outcome::Invalidated
+        && (tr.reason == "source_requirement_failed") == (r > 3.5)));
+    for formula in ["width / 2", "depth / 2"] {
+        let bytes: Vec<_> = formula.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(out.bytes.windows(bytes.len()).any(|w| w == bytes));
+    }
+    let got = body(&out);
+    let wanted = (w * 40. - PI * 25. - r * r * (1. - PI / 4.)) * t - PI * 4. * 4.;
+    assert!((got.volume() - wanted).abs() < 1., "{}", got.volume());
+    assert!((got.bounds().size() - v3(w, 40., t)).len() < 1e-6);
+    let topology = got.topology().unwrap();
+    for (x, rad, height) in [(w / 2., 5., t), (12., 2., 4.)] {
+        assert!(topology.faces().iter().any(|face| {
+            matches!(face.surface(), Surface::Cylinder { axis, radius, hollow: true }
+                if (axis.through.x - x).abs() < 1e-6
+                    && (axis.through.y - 20.).abs() < 1e-6
+                    && (radius - rad).abs() < 1e-6
+                    && (face.bounds().size().z - height).abs() < 1e-6)
+        }));
+    }
+    assert!(topology.faces().iter().any(|face| {
+        matches!(face.surface(), Surface::Cylinder { radius, hollow: false, .. }
+            if (radius - r).abs() < 1e-6)
+    }));
+    assert!(got.contains(v3(12., 20., t - 4.1)));
+    assert!(!got.contains(v3(12., 20., t - 3.9)));
+}
+
+#[test]
+fn edit_rebuild_and_reopen() {
+    let initial = plate();
+    check_plate("initial", &initial, 60., 10., 3.);
+    let wide = initial
+        .with_parameter(&key("width"), Formula::mm(72.))
+        .unwrap();
+    check_plate("wide", &wide, 72., 10., 3.);
+    let thick = wide
+        .with_parameter(&key("thick"), Formula::mm(14.))
+        .unwrap();
+    check_plate("thick", &thick, 72., 14., 3.);
+    let rebuilt = thick.rebuild().unwrap();
+    let changed = rebuilt
+        .model()
+        .with_parameter(&key("fillet"), Formula::mm(4.))
+        .unwrap();
+    assert!(matches!(
+        changed.status(&key("clearance")),
+        Ok(Status::Invalidated { .. })
+    ));
+    check_plate("radius", &changed, 72., 14., 4.);
+}
+
+#[test]
+fn placed_fixed_body() {
+    let solid = block(v3(60., 40., 10.), BoxPosition::Corner(ORIGIN)).unwrap();
+    let shift = v3(3., -6., 0.);
+    let out = write_fusion_fixed("Block", &solid, Placement::shift(shift).unwrap()).unwrap();
+    save("placed", &out);
+    let got = body(&out);
+    assert_eq!(out.editability, CheckedFixedSolid);
+    assert!((got.bounds().low - shift).len() < 1e-8);
+    assert!((got.volume() - 24000.).abs() < 1e-7);
+}
+
+#[test]
+fn chamfer_and_blind_rectangular_pocket() {
+    let cut = pocket(
+        "slot",
+        rectangle(Formula::mm(8.), Formula::mm(6.), 10., 9.),
+        Depth::Blind(Formula::mm(4.)),
+    );
+    let bevel = later(
+        "bevel",
+        Work::Chamfer {
+            edges: corner(),
+            size: Formula::mm(2.),
+        },
+    );
+    let built = model(stock(), vec![cut, bevel]).rebuild().unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    save("chamfer", &out);
+    let got = body(&out);
+    assert_eq!(out.editability, EditableHistory);
+    assert!((got.volume() - 23788.).abs() < 1e-5);
+    assert!(!got.contains(v3(14., 11., 7.)));
+    assert!(got.contains(v3(14., 11., 5.)));
+}
+
+#[test]
+fn store_unsupported_step_and_replay_only_on_a_unique_face() {
+    let base = pad(
+        "stock",
+        rectangle(of("width").abs(), of("depth"), 0., 0.),
+        of("thick"),
+    );
+    let built = model(base, vec![through()]).rebuild().unwrap();
+    let refused = write_fusion(&built, &key("plate"), HistoryMode::Strict);
+    let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) = refused else {
+        panic!("expected refusal")
+    };
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.item == "stock" && r.outcome == Outcome::Unsupported)
+    );
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    save("replay", &out);
+    assert_eq!(out.editability, CheckedIntermediateSolid);
+    for (name, outcome) in [
+        ("width", Outcome::Translated),
+        ("half", Outcome::Translated),
+        ("depth", Outcome::Translated),
+        ("thick", Outcome::Invalidated),
+        ("pitch", Outcome::Unsupported),
+    ] {
+        assert!(
+            out.transfers
+                .iter()
+                .any(|t| t.item == name && t.property == "parameter" && t.outcome == outcome)
+        );
+    }
+    assert!(
+        out.transfers
+            .iter()
+            .any(|t| t.origin == Origin::Inferred && t.property == "support")
+    );
+    assert!(
+        out.transfers
+            .iter()
+            .any(|t| t.outcome == Outcome::Invalidated && t.property == "dependency")
+    );
+    assert!(!body(&out).contains(v3(30., 20., 5.)));
+}
+
+#[test]
+fn no_editable_suffix_keeps_the_final_exact_body() {
+    let raised = later(
+        "raised",
+        Work::Pad {
+            on: Support::Face(face("stock").end()),
+            sketch: rectangle(Formula::mm(10.), Formula::mm(8.), 10., 10.),
+            height: Formula::mm(5.),
+        },
+    );
+    let built = model(stock(), vec![raised]).rebuild().unwrap();
+    let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) =
+        write_fusion(&built, &key("plate"), HistoryMode::Strict)
+    else {
+        panic!("expected refusal")
+    };
+    assert!(reasons.iter().any(|r| r.item == "raised"));
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    save("fallback", &out);
+    assert_eq!(out.editability, CheckedFixedSolid);
+    assert!(
+        out.transfers
+            .iter()
+            .any(|t| t.item == "width" && t.outcome == Outcome::Invalidated)
+    );
+    assert!((body(&out).volume() - 24400.).abs() < 1e-7);
+}
+
+fn separate_holes(count: i32) -> Vec<PlannedFeature> {
+    let mut steps = Vec::new();
+    for i in 0..count {
+        steps.push(pocket(
+            &format!("hole{i}"),
+            circle(
+                Formula::mm(3. + 5. * f64::from(i % 10)),
+                Formula::mm(3. + 4. * f64::from(i / 10)),
+                Formula::mm(0.8 + 0.002 * f64::from(i)),
+            ),
+            Depth::Through,
+        ));
+    }
+    steps
+}
+
+#[test]
+fn raised_pad_after_eighty_holes_skips_replay() {
+    let mut steps = separate_holes(80);
+    steps.push(later(
+        "raised",
+        Work::Pad {
+            on: Support::Face(face("stock").end()),
+            sketch: rectangle(Formula::mm(6.), Formula::mm(8.), 52., 10.),
+            height: Formula::mm(5.),
+        },
+    ));
+    let built = model(stock(), steps).rebuild().unwrap();
+    let start = std::time::Instant::now();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    let elapsed = start.elapsed();
+    eprintln!("80 holes and raised pad export took {elapsed:?}");
+    assert_eq!(out.editability, CheckedFixedSolid);
+    let got = body(&out);
+    assert!(got.contains(v3(55., 14., 12.)));
+    assert!(!got.contains(v3(48., 31., 5.)));
+}
+
+#[test]
+fn thin_walls_around_round_holes_keep_history() {
+    for (side, height, diameter) in [
+        (10., 10., 6.),
+        (10., 10., 8.),
+        (10., 10., 9.),
+        (10., 10., 9.6),
+        (10., 10., 9.9),
+        (4., 4., 3.8),
+        (60., 10., 58.),
+        (60., 10., 59.6),
+    ] {
+        let center = side / 2.;
+        let base = pad(
+            "stock",
+            rectangle(Formula::mm(side), Formula::mm(side), 0., 0.),
+            Formula::mm(height),
+        );
+        let hole = pocket(
+            "hole",
+            circle(
+                Formula::mm(center),
+                Formula::mm(center),
+                Formula::mm(diameter / 2.),
+            ),
+            Depth::Through,
+        );
+        let built = model(base, vec![hole]).rebuild().unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        if diameter == 9.6 {
+            save("thin", &out);
+        } else if diameter == 6. {
+            save("small", &out);
+        }
+        let got = body(&out);
+        let topology = got.topology().unwrap();
+        assert!(topology.faces().iter().any(|f| {
+            matches!(f.surface(), Surface::Cylinder { axis, radius, hollow: true }
+                if (axis.through.x - center).abs() < 1e-8
+                    && (axis.through.y - center).abs() < 1e-8
+                    && (radius * 2. - diameter).abs() < 1e-8
+                    && (f.bounds().size().z - height).abs() < 1e-8)
+        }));
+    }
+}
+
+#[test]
+fn decreasing_spacing_keeps_separate_cuts() {
+    for (mut x, pitch, increment) in [
+        (Formula::mm(45.), 14., Formula::mm(-14.)),
+        (of("x"), 14., Formula::mm(-14.)),
+        (of("x"), -14., of("pitch")),
+        (of("x"), 14., -of("pitch")),
+    ] {
+        let mut steps = vec![];
+        for name in ["first", "second", "third"] {
+            steps.push(pocket(
+                name,
+                circle(x.clone(), Formula::mm(20.), Formula::mm(2.)),
+                Depth::Through,
+            ));
+            x = x + increment.clone();
+        }
+        let built = with_parameters(stock(), steps, vec![(key("x"), Formula::mm(45.))])
+            .with_parameter(&key("pitch"), Formula::mm(pitch))
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        let got = body(&out);
+        if pitch < 0. {
+            save("row", &out);
+        }
+        for x in [45., 31., 17.] {
+            assert!(!got.contains(v3(x, 20., 5.)));
+            assert!(got.contains(v3(x + 2.01, 20., 5.)));
+        }
+    }
+}
+
+#[test]
+fn unused_parameters_do_not_enter_the_file() {
+    let built = with_parameters(
+        stock(),
+        vec![],
+        vec![
+            (key("draft"), Formula::degrees(3.)),
+            (key("area"), of("width") * of("depth")),
+            (key("largest"), of("width").max(of("depth"))),
+        ],
+    )
+    .rebuild()
+    .unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    for name in ["draft", "area", "largest", "half"] {
+        assert!(
+            out.transfers
+                .iter()
+                .any(|tr| tr.item == name && tr.reason == "not_used_by_part")
+        );
+        let bytes: Vec<_> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(!out.bytes.windows(bytes.len()).any(|w| w == bytes));
+    }
+}
+
+#[test]
+fn under_constrained_sketch_reports_freedom() {
+    let sketch = PlannedSketch::new(
+        vec![point("m", 10., 10.)],
+        vec![],
+        PlannedLoop::Circle {
+            center: key("m"),
+            radius: Formula::mm(3.),
+        },
+        vec![],
+    )
+    .unwrap();
+    let built = model(stock(), vec![pocket("loose", sketch, Depth::Through)])
+        .rebuild()
+        .unwrap();
+    let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) =
+        write_fusion(&built, &key("plate"), HistoryMode::Strict)
+    else {
+        panic!("expected refusal")
+    };
+    assert!(reasons.iter().any(|tr| tr.item == "loose"
+        && tr.reason == "under_constrained_sketch"
+        && tr.consequence.as_deref() == Some("2 degrees of freedom")));
+}
+
+#[test]
+fn placed_bodies_keep_their_separation() {
+    let a = block(v3(10., 12., 8.), BoxPosition::Corner(ORIGIN)).unwrap();
+    let b = a
+        .moved(Placement::shift(v3(20., 0., 0.)).unwrap().map())
+        .unwrap();
+    let out = write_fusion_fixed("pair", &a.union(&b).unwrap(), Placement::STILL).unwrap();
+    assert_eq!(out.editability, CheckedFixedSolid);
+    let session = Exchange::open(Inputs::new("pair.f3d", &out.bytes), Limits::default()).unwrap();
+    assert_eq!(session.inspect().items.len(), 2);
+}
+
+#[test]
+fn slanted_profile_retains_driving_coordinates() {
+    let points = [
+        ("a", 0., 0.),
+        ("b", 60., 0.),
+        ("c", 45., 40.),
+        ("d", 0., 40.),
+    ];
+    let sketch = PlannedSketch::new(
+        points.map(|(n, x, y)| point(n, x, y)).to_vec(),
+        points
+            .map(|(n, x, y)| PlannedRule::Coordinates {
+                point: key(n),
+                x: if n == "c" {
+                    of("width") - Formula::mm(15.)
+                } else {
+                    Formula::mm(x)
+                },
+                y: Formula::mm(y),
+            })
+            .to_vec(),
+        PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).to_vec()),
+        vec![],
+    )
+    .unwrap();
+    let built = model(pad("stock", sketch, of("thick")), vec![])
+        .rebuild()
+        .unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    assert!((body(&out).volume() - 21000.).abs() < 1e-5);
+    save("slanted", &out);
+}
+
+#[test]
+fn replay_does_not_reattach_the_stored_width() {
+    let stock = pad(
+        "stock",
+        rectangle(of("width").abs(), of("depth"), 0., 0.),
+        of("thick"),
+    );
+    let rounded = later(
+        "rounded",
+        Work::Round {
+            edges: corner(),
+            radius: of("fillet"),
+        },
+    );
+    let built = model(stock, vec![through(), rounded]).rebuild().unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    assert_eq!(out.editability, CheckedIntermediateSolid);
+    assert!(out.transfers.iter().any(|t| t.item == "width"
+        && t.property == "dependency"
+        && t.consequence.as_deref() == Some("No longer drives stock")));
+    assert!(
+        out.transfers
+            .iter()
+            .any(|t| t.item == "rounded" && t.outcome == Outcome::Translated)
+    );
+    let got = body(&out);
+    assert!(!got.contains(v3(59.9, 39.9, 5.)));
+    assert!(!got.contains(v3(30., 20., 5.)));
+}
+
+#[test]
+fn blind_cut_at_full_depth_must_not_become_a_through_hole() {
+    let cut = pocket(
+        "drill",
+        circle(of("half"), of("depth") / 2., Formula::mm(2.)),
+        Depth::Blind(Formula::mm(10.)),
+    );
+    let design = model(stock(), vec![cut]);
+    let built = design.rebuild().unwrap();
+    let refusal = write_fusion(&built, &key("plate"), HistoryMode::Strict);
+    let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) = refusal else {
+        panic!("expected refusal")
+    };
+    assert!(reasons.iter().any(|r| r.item == "drill"));
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    assert_eq!(out.editability, CheckedFixedSolid);
+    assert!(!body(&out).contains(v3(30., 20., 0.1)));
+    let edited = design
+        .with_parameter(&key("thick"), Formula::mm(14.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let out = write_fusion(&edited, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    assert!(body(&out).contains(v3(30., 20., 3.9)));
+}
+
+#[test]
+fn bottom_cap_reflects_y_and_keeps_the_depth() {
+    let cut = later(
+        "underside",
+        Work::Pocket {
+            on: Support::Face(face("stock").start()),
+            sketch: circle(of("half"), -of("depth") / 2., Formula::mm(2.)),
+            depth: Depth::Blind(Formula::mm(4.)),
+        },
+    );
+    let built = model(stock(), vec![cut]).rebuild().unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    let got = body(&out);
+    assert!(got.contains(v3(30., 20., 4.1)));
+    assert!(!got.contains(v3(30., 20., 3.9)));
+    let unknown = write_fusion(&built, &key("absent"), HistoryMode::AllowFixed);
+    assert!(matches!(unknown, Err(FusionExportError::UnknownPart(k)) if k == key("absent")));
+}
+
+#[test]
+fn independent_plane_preserves_the_direction_of_a_blind_cut() {
+    let cut = later(
+        "slot",
+        Work::Pocket {
+            on: Support::Plane(PlaneName::Xy),
+            sketch: rectangle(Formula::mm(8.), Formula::mm(6.), 10., 8.),
+            depth: Depth::AlongNormal(of("fillet")),
+        },
+    );
+    let built = model(stock(), vec![cut]).rebuild().unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    let got = body(&out);
+    assert!(!got.contains(v3(14., 11., 2.9)));
+    assert!(got.contains(v3(14., 11., 3.1)));
+    assert!((got.volume() - (24000. - 8. * 6. * 3.)).abs() < 1e-7);
+}
+
+#[test]
+fn equal_spacing_at_one_value_does_not_create_a_pattern() {
+    let row = [Formula::mm(10.), of("half"), Formula::mm(50.)];
+    let steps = row
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| {
+            pocket(
+                &format!("cut{i}"),
+                circle(x, Formula::mm(20.), Formula::mm(2.)),
+                Depth::Through,
+            )
+        })
+        .collect();
+    let design = model(stock(), steps);
+    for width in [60., 72.] {
+        let built = design
+            .with_parameter(&key("width"), Formula::mm(width))
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        let got = body(&out);
+        for x in [10., width / 2., 50.] {
+            assert!(!got.contains(v3(x, 20., 5.)));
+        }
+        assert_eq!(
+            out.transfers
+                .iter()
+                .filter(|t| t.property == "timeline" && t.consequence.as_deref() == Some("Hole"))
+                .count(),
+            3
+        );
+        assert!((got.volume() - (width * 40. - 12. * PI) * 10.).abs() < 1.);
+    }
+}

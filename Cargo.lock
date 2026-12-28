@@ -635,6 +635,7 @@ dependencies = [
  "feruscad-trig",
  "feruscad-units",
  "flate2",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha2 0.10.9",

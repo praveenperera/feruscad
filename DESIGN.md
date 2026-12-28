@@ -370,6 +370,32 @@ legacy `digest()`.
   and give different holes after a thickness change. Only the `Verified` value that owns the checked design can export
   that verification. A changed design needs a new check
 
+## Fusion parts
+
+The optional `fusion` feature of `feruscad-exchange` writes F3D parts.
+
+- `write_fusion` takes one rebuilt definition in local coordinates. It keeps the
+  driving equations, constrained XY polygons and circles, a pad, through and
+  blind cuts from either cap, blind cuts along the XY plane normal, and
+  vertical corner fillets and even chamfers.
+  Rows keep separate features and their position formulas, including negative spacing
+- `HistoryMode::Strict` requires `EditableHistory`. With `AllowFixed`, a checked
+  intermediate block at the origin can become a constant pad with later steps
+  on unique supports (`CheckedIntermediateSolid`). Otherwise the writer stores
+  the exact final bodies (`CheckedFixedSolid`). Transfers record lost dependencies,
+  inferred rules, sketch freedom and invalidated checks
+- `write_fusion_fixed` stores the exact bodies at the requested placement.
+  Both writers check the saved geometry. History checks also cover the timeline,
+  equations, sketch rules and references
+- The record writer adapts the [cadmpeg contributors' format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)
+  (CC BY 4.0) and measurements of their CC0 Fusion files. The audit in
+  `fusion/writer/structure/held.tsv` and `plain.rs` retains 127 unexplained
+  bytes across 20 layouts, counted once per layout. The writer generates the
+  archive with neutral asset references and FerusCAD producer names
+
+**0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion
+remain unverified.
+
 ## SOLIDWORKS parts
 
 The `solidworks` feature of `feruscad-exchange` provides two SLDPRT writers.

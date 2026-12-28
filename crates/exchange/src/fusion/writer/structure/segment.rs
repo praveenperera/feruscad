@@ -1,0 +1,399 @@
+//! One pair of `MetaStream.dat` and `BulkStream.dat` as a table of types and a list of records
+//!
+//! The first names the types and says where each record starts, the second holds the records. Here
+//! records have no places, only numbers, and the places are made anew when the pair is written
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use eyre::{OptionExt, Result, WrapErr, bail, ensure};
+
+use super::bytes::{Reader, Writer};
+use super::package::Package;
+
+/// The class tag of the first type of the table
+const FIRST_TAG: usize = 256;
+
+/// The magic of the newer serializer, after which three words follow in place of one
+const NEWER: u32 = 1234;
+
+/// A row of the type table
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Type {
+    /// Its lasting name
+    pub guid: String,
+    /// The type that it extends, or nothing
+    pub base: String,
+    /// Its version
+    pub version: u32,
+    /// The module that made it
+    pub module: String,
+}
+
+/// The place of a [`Type`] in the table of its segment
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeId(usize);
+
+impl TypeId {
+    /// The number that a record header shows
+    fn tag(self) -> String {
+        (FIRST_TAG + self.0).to_string()
+    }
+}
+
+/// A record without its header
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    /// Its number, which references name
+    pub id: u64,
+    /// What it is
+    pub kind: TypeId,
+    /// What it holds after its header of eleven bytes
+    pub body: Vec<u8>,
+    /// Where in `body` a second header starts, which ends the part of the most derived type
+    pub paired: Option<usize>,
+}
+
+impl Record {
+    /// Changes the values on one side of the second header, which moves with those after it
+    pub fn replace(&mut self, body: Vec<u8>) -> Result<()> {
+        if let Some(at) = self.paired {
+            let is_after = body.starts_with(&self.body[..at + HEADER]);
+            let rest = self.body.len() - at;
+            if !is_after {
+                ensure!(
+                    body.ends_with(&self.body[at..]),
+                    "record {} changed on both sides of its second header",
+                    self.id
+                );
+                self.paired = Some(body.len() - rest);
+            }
+        }
+        self.body = body;
+        Ok(())
+    }
+
+    /// Whether the record refers to another one anywhere
+    pub fn names(&self, other: u64) -> bool {
+        let mut wanted = Writer::default();
+        wanted.reference(other);
+        self.body.windows(wanted.0.len()).any(|w| w == wanted.0)
+    }
+}
+
+/// How long a record header is
+pub const HEADER: usize = 11;
+
+/// A stream of records with its types
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
+    /// All bytes before the type table
+    head: Vec<u8>,
+    /// The three words that name the version of the serializer
+    pub generation: Vec<u32>,
+    types: Vec<Type>,
+    named: Vec<u64>,
+    /// The next free number
+    next: u64,
+    /// What follows the next free number
+    tail: Vec<u8>,
+    /// The records in their stored order
+    records: Vec<Record>,
+    /// Bytes after the last record
+    rest: Vec<u8>,
+    /// The order in which each type lists its records, which some types give a meaning
+    listed: Vec<Vec<u64>>,
+}
+
+impl Segment {
+    /// Reads a pair of streams
+    pub fn read(meta: &[u8], bulk: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(meta);
+        r.ascii()?;
+        r.u32()?;
+        r.utf16()?;
+        let magic = r.u32()?;
+        let words = if magic == NEWER { 3 } else { 1 };
+        let generation = (0..words).map(|_| r.u32()).collect::<Result<_>>()?;
+        r.ascii()?;
+        r.ascii()?;
+        r.take(8)?;
+        let head = meta[..r.position()].to_vec();
+
+        let (mut types, mut listed) = (Vec::new(), Vec::new());
+        for _ in 0..r.count(20)? {
+            types.push(Type {
+                guid: r.ascii()?,
+                base: r.ascii()?,
+                version: r.u32()?,
+                module: r.ascii()?,
+            });
+            let ids = r.count(8)?;
+            listed.push((0..ids).map(|_| r.u64()).collect::<Result<Vec<_>>>()?);
+        }
+        let named = (0..r.count(8)?).map(|_| r.u64()).collect::<Result<_>>()?;
+        let index = |r: &mut Reader| {
+            (0..r.count(16)?)
+                .map(|_| Ok((r.u64()?, usize::try_from(r.u64()?)?)))
+                .collect::<Result<Vec<_>>>()
+        };
+        let primary = index(&mut r)?;
+        let secondary: BTreeMap<_, _> = index(&mut r)?.into_iter().collect();
+        let next = r.u64()?;
+        let tail = r.rest().to_vec();
+
+        let mut owner = BTreeMap::new();
+        for (row, ids) in listed.iter().enumerate() {
+            for &id in ids {
+                ensure!(
+                    owner.insert(id, TypeId(row)).is_none(),
+                    "record {id} has two types"
+                );
+            }
+        }
+        // the stream may go on after the last record with bytes that no index names
+        let mut records = Vec::with_capacity(primary.len());
+        let mut rest = Vec::new();
+        for (row, &(id, start)) in primary.iter().enumerate() {
+            let kind = *owner
+                .get(&id)
+                .ok_or_eyre(format!("record {id} has no type"))?;
+            let mut end = primary.get(row + 1).map_or(bulk.len(), |next| next.1);
+            if row + 1 == primary.len() {
+                end = end_of_last(bulk, start, id).unwrap_or(end);
+                rest = bulk[end..].to_vec();
+            }
+            let own = bulk
+                .get(start..end)
+                .ok_or_eyre(format!("record {id} is out of bounds"))?;
+            ensure!(
+                own.get(..HEADER) == Some(&header(kind, id)?[..]),
+                "record {id} at {start} has another header"
+            );
+            let paired = secondary.get(&id).map(|at| {
+                at.checked_sub(start + HEADER)
+                    .filter(|at| at + HEADER <= own.len() - HEADER)
+                    .ok_or_eyre(format!("the second header of {id} is out of bounds"))
+            });
+            records.push(Record {
+                id,
+                kind,
+                body: own[HEADER..].to_vec(),
+                paired: paired.transpose()?,
+            });
+        }
+        ensure!(
+            primary.first().is_none_or(|first| first.1 == 0),
+            "bytes stand before the records"
+        );
+        Ok(Self {
+            head,
+            generation,
+            types,
+            named,
+            next,
+            tail,
+            records,
+            rest,
+            listed,
+        })
+    }
+
+    /// Makes the pair of streams, `MetaStream.dat` first
+    pub fn write(&self) -> Result<(Vec<u8>, Vec<u8>)> {
+        let (mut bulk, mut primary, mut secondary) = (Vec::new(), Vec::new(), Vec::new());
+        let mut left: BTreeSet<u64> = BTreeSet::new();
+        for record in &self.records {
+            ensure!(
+                left.insert(record.id),
+                "record {} is there twice",
+                record.id
+            );
+            ensure!(
+                record.id < self.next,
+                "record {} is above the next number",
+                record.id
+            );
+            primary.push((record.id, bulk.len() as u64));
+            if let Some(at) = record.paired {
+                secondary.push((record.id, (bulk.len() + HEADER + at) as u64));
+            }
+            bulk.extend(header(record.kind, record.id)?);
+            bulk.extend_from_slice(&record.body);
+        }
+        bulk.extend_from_slice(&self.rest);
+
+        let mut meta = Writer(self.head.clone());
+        meta.count(self.types.len())?;
+        for (kind, ids) in self.types.iter().zip(&self.listed) {
+            meta.ascii(&kind.guid)?.ascii(&kind.base)?.u32(kind.version);
+            meta.ascii(&kind.module)?.count(ids.len())?;
+            for &id in ids {
+                left.remove(&id);
+                meta.u64(id);
+            }
+        }
+        ensure!(left.is_empty(), "records {left:?} are in no list of a type");
+        meta.count(self.named.len())?;
+        for &id in &self.named {
+            meta.u64(id);
+        }
+        for index in [primary, secondary] {
+            meta.count(index.len())?;
+            for (id, at) in index {
+                meta.u64(id).u64(at);
+            }
+        }
+        meta.u64(self.next).raw(&self.tail);
+        Ok((meta.0, bulk))
+    }
+
+    /// The segment of an archive whose folder has a name such as `Design`
+    pub fn of(package: &Package, folder: &str) -> Result<(String, Self)> {
+        let metas = package.find(folder, "/MetaStream.dat");
+        let [meta] = metas.as_slice() else {
+            bail!("{} segments {folder}", metas.len());
+        };
+        let path = meta.trim_end_matches("MetaStream.dat").to_owned();
+        let bulk = package.get(&format!("{path}BulkStream.dat"))?;
+        let segment = Self::read(package.get(meta)?, bulk).wrap_err_with(|| path.clone())?;
+        Ok((path, segment))
+    }
+
+    /// Puts the segment back into its archive
+    pub fn put(&self, package: &mut Package, path: &str) -> Result<()> {
+        let (meta, bulk) = self.write()?;
+        package.set(&format!("{path}MetaStream.dat"), meta)?;
+        package.set(&format!("{path}BulkStream.dat"), bulk)
+    }
+
+    /// The type of a record
+    pub fn type_of(&self, record: &Record) -> &Type {
+        &self.types[record.kind.0]
+    }
+
+    /// The records in their stored order
+    pub fn records(&self) -> &[Record] {
+        &self.records
+    }
+
+    /// The record with a number
+    pub fn get(&self, id: u64) -> Result<&Record> {
+        let mut all = self.records.iter();
+        all.find(|r| r.id == id)
+            .ok_or_eyre(format!("no record {id}"))
+    }
+
+    /// The record with a number, for a change
+    pub fn get_mut(&mut self, id: u64) -> Result<&mut Record> {
+        let mut all = self.records.iter_mut();
+        all.find(|r| r.id == id)
+            .ok_or_eyre(format!("no record {id}"))
+    }
+
+    /// All records of a type, in the order that the type lists them
+    pub fn all_of(&self, guid: &str) -> Vec<&Record> {
+        let rows = self
+            .types
+            .iter()
+            .zip(&self.listed)
+            .filter(|(t, _)| t.guid == guid);
+        rows.flat_map(|(_, ids)| ids)
+            .filter_map(|&id| self.get(id).ok())
+            .collect()
+    }
+
+    /// The only record of a type
+    pub fn only(&self, guid: &str) -> Result<&Record> {
+        match self.all_of(guid).as_slice() {
+            [one] => Ok(one),
+            all => bail!("{} records of type {guid}", all.len()),
+        }
+    }
+
+    /// The row of a type, which is added when it is missing
+    pub fn register(&mut self, wanted: &Type) -> TypeId {
+        let same = |t: &Type| t.guid == wanted.guid && t.version == wanted.version;
+        TypeId(self.types.iter().position(same).unwrap_or_else(|| {
+            self.types.push(wanted.clone());
+            self.listed.push(Vec::new());
+            self.types.len() - 1
+        }))
+    }
+
+    /// Takes the next free number
+    pub fn reserve(&mut self) -> u64 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    /// Adds a record under a number that [`Self::reserve`] gave. Records stand in the order of their
+    /// numbers
+    ///
+    /// `second` is the ancestor type of a second header and the place in `body` where it goes
+    pub fn add(
+        &mut self,
+        id: u64,
+        kind: &Type,
+        mut body: Vec<u8>,
+        second: Option<(&Type, usize)>,
+    ) -> Result<()> {
+        ensure!(id < self.next, "record {id} was not reserved");
+        ensure!(self.get(id).is_err(), "record {id} is there already");
+        let kind = self.register(kind);
+        let paired = second.map(|(ancestor, at)| {
+            let ancestor = self.register(ancestor);
+            body.splice(at..at, header(ancestor, id)?);
+            Ok::<_, eyre::Report>(at)
+        });
+        let record = Record {
+            id,
+            kind,
+            body,
+            paired: paired.transpose()?,
+        };
+        let place = self.records.partition_point(|r| r.id < id);
+        self.records.insert(place, record);
+        let ids = &mut self.listed[kind.0];
+        let place = ids.partition_point(|&other| other < id);
+        ids.insert(place, id);
+        Ok(())
+    }
+
+    /// Names another type in the second header of a record, and says whether that changed anything
+    pub fn set_inner(&mut self, id: u64, ancestor: &Type) -> Result<bool> {
+        let ancestor = self.register(ancestor);
+        let record = self.get_mut(id)?;
+        let at = record
+            .paired
+            .ok_or_eyre(format!("record {id} has no second header"))?;
+        let wanted = header(ancestor, id)?;
+        let own = record
+            .body
+            .get_mut(at..at + HEADER)
+            .ok_or_eyre("a header is out of bounds")?;
+        let is_changed = own != wanted;
+        own.copy_from_slice(&wanted);
+        Ok(is_changed)
+    }
+}
+
+/// The eleven bytes that start a record
+fn header(kind: TypeId, id: u64) -> Result<Vec<u8>> {
+    let mut out = Writer::default();
+    out.ascii(&kind.tag())?.u32(u32::try_from(id)?);
+    ensure!(out.0.len() == HEADER, "the type table is too long");
+    Ok(out.0)
+}
+
+/// Where the last indexed record ends, if a record header with a smaller number follows. It is left
+/// over from an older state of the file
+fn end_of_last(bulk: &[u8], start: usize, id: u64) -> Option<usize> {
+    let mut places = start + HEADER..bulk.len().saturating_sub(HEADER);
+    let number = |at: usize| {
+        let own = &bulk[at..at + HEADER];
+        let is_header = own[..4] == [3, 0, 0, 0] && own[4..7].iter().all(u8::is_ascii_digit);
+        is_header.then(|| u64::from(u32::from_le_bytes([own[7], own[8], own[9], own[10]])))
+    };
+    // the second header of the record itself has the same number
+    places.find(|&at| number(at).is_some_and(|other| other < id))
+}

@@ -1,0 +1,329 @@
+//! A solid as the kernel of Fusion stores it: numbered entities that point at each other, and in
+//! `.smbh` files the changes that each step of the timeline made to them
+
+use eyre::{OptionExt, Result, bail, ensure};
+
+use super::bytes::{Reader, Writer};
+
+const MAGIC: &[u8; 14] = b"ASM BinaryFile";
+
+/// How many bytes a whole number takes
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    /// Four, as most files have it
+    Four,
+    /// Eight
+    Eight,
+}
+
+impl Width {
+    fn read(self, r: &mut Reader) -> Result<i64> {
+        Ok(match self {
+            Self::Four => r.u32()?.cast_signed().into(),
+            Self::Eight => r.i64()?,
+        })
+    }
+
+    fn write(self, out: &mut Writer, value: i64) -> Result<()> {
+        match self {
+            Self::Four => out.u32(i32::try_from(value)?.cast_unsigned()),
+            Self::Eight => out.i64(value),
+        };
+        Ok(())
+    }
+}
+
+/// One value of an entity
+#[derive(Clone, Debug, PartialEq)]
+pub enum Token {
+    /// A whole number
+    Int(i64),
+    /// A number with a fraction
+    Real(f64),
+    /// A text with the width in bytes of its length
+    Text(TextWidth, Vec<u8>),
+    /// Yes or no
+    Is(bool),
+    /// Another entity by its number, or -1 for none
+    Ref(i64),
+    /// The last part of a name
+    Name(String),
+    /// An earlier part of a name, which names a base class
+    Base(String),
+    /// Starts a nested value
+    Open,
+    /// Ends a nested value
+    Close,
+    /// A place in cm
+    Place([f64; 3]),
+    /// A direction or a length along one
+    Way([f64; 3]),
+    /// A choice
+    Choice(i64),
+    /// A place on a surface
+    Flat([f64; 2]),
+    /// Any other value with its tag
+    Other(u8, Vec<u8>),
+}
+
+/// How a text states its length
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextWidth {
+    /// In one byte
+    One,
+    /// In two bytes
+    Two,
+    /// In a whole number
+    Whole,
+    /// In a whole number, for the literal texts of a newer tag
+    Literal,
+}
+
+/// The values between two end marks
+pub type Entity = Vec<Token>;
+
+/// The start of a stream
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    /// The size of its whole numbers
+    pub width: Width,
+    /// The version of the save format, where 23100 is 231.0
+    pub version: u32,
+    /// How many entities follow, or 0 where the writer did not say
+    pub count: i64,
+    /// The number of the first entity that another one owns
+    pub first_owned: i64,
+    /// Whether changes follow, and the revision of the save format
+    pub flags: i64,
+    /// The program, its version and the date
+    pub texts: [String; 3],
+    /// The scale and the two tolerances of the kernel
+    pub scales: [f64; 3],
+}
+
+/// A whole stream
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stream {
+    /// Its start
+    pub head: Head,
+    /// Everything between end marks
+    pub entities: Vec<Entity>,
+}
+
+impl Stream {
+    /// Reads a stream
+    pub fn read(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.starts_with(MAGIC), "not a kernel stream");
+        let mut r = Reader::at(bytes, MAGIC.len());
+        let width = match r.u8()? {
+            b'4' => Width::Four,
+            b'8' => Width::Eight,
+            other => bail!("numbers of width {other:#x}"),
+        };
+        let version = r.u32()?;
+        if width == Width::Eight {
+            ensure!(r.u32()? == 0, "the start holds another value");
+        }
+        let (count, first_owned) = (width.read(&mut r)?, width.read(&mut r)?);
+        let flags = width.read(&mut r)?;
+        let mut text = || match token(&mut r, width)? {
+            Some(Token::Text(TextWidth::One, text)) => Ok(String::from_utf8(text)?),
+            other => bail!("{other:?} is no text"),
+        };
+        let texts = [text()?, text()?, text()?];
+        let mut real = || match token(&mut r, width)? {
+            Some(Token::Real(value)) => Ok(value),
+            other => bail!("{other:?} is no number"),
+        };
+        let scales = [real()?, real()?, real()?];
+        let head = Head {
+            width,
+            version,
+            count,
+            first_owned,
+            flags,
+            texts,
+            scales,
+        };
+
+        let (mut entities, mut own, mut depth) = (Vec::new(), Vec::new(), 0_usize);
+        while r.left() > 0 {
+            match token(&mut r, width)? {
+                Some(value) => {
+                    match value {
+                        Token::Open => depth += 1,
+                        Token::Close => {
+                            depth = depth
+                                .checked_sub(1)
+                                .ok_or_eyre("a nested value never starts")?;
+                        }
+                        _ => {}
+                    }
+                    own.push(value);
+                }
+                None => {
+                    ensure!(depth == 0, "a nested value never ends");
+                    entities.push(std::mem::take(&mut own));
+                }
+            }
+        }
+        entities.push(own);
+        Ok(Self { head, entities })
+    }
+
+    /// Writes the stream
+    pub fn write(&self) -> Result<Vec<u8>> {
+        let Head {
+            width,
+            version,
+            count,
+            first_owned,
+            flags,
+            texts,
+            scales,
+        } = &self.head;
+        let mut out = Writer::default();
+        out.raw(MAGIC)
+            .u8(if *width == Width::Eight { b'8' } else { b'4' })
+            .u32(*version);
+        if *width == Width::Eight {
+            out.zeros(4);
+        }
+        for number in [*count, *first_owned, *flags] {
+            width.write(&mut out, number)?;
+        }
+        for text in texts {
+            put(
+                &mut out,
+                *width,
+                &Token::Text(TextWidth::One, text.clone().into_bytes()),
+            )?;
+        }
+        for &scale in scales {
+            put(&mut out, *width, &Token::Real(scale))?;
+        }
+        for (number, entity) in self.entities.iter().enumerate() {
+            if number > 0 {
+                out.u8(0x11);
+            }
+            for value in entity {
+                put(&mut out, *width, value)?;
+            }
+        }
+        Ok(out.0)
+    }
+
+    /// Where the changes start, or the end mark of a stream without them
+    pub fn active(&self) -> usize {
+        // a stream of one solid that no timeline made ends with a lone mark of a state
+        let ends = [
+            "Begin-of-ASM-History-Data-history_stream",
+            "delta_state",
+            "End-of-ASM-data",
+        ];
+        let mut names = self.entities.iter().map(|e| name(e));
+        names
+            .position(|n| ends.contains(&n.as_str()))
+            .unwrap_or(self.entities.len())
+    }
+}
+
+/// The name of an entity, with its base classes from the most derived one on
+pub fn name(entity: &[Token]) -> String {
+    let parts = entity.iter().map_while(|t| match t {
+        Token::Name(part) | Token::Base(part) => Some(part.as_str()),
+        _ => None,
+    });
+    parts.collect::<Vec<_>>().join("-")
+}
+
+/// The next value, or nothing for an end mark
+fn token(r: &mut Reader, width: Width) -> Result<Option<Token>> {
+    let at = r.position();
+    let three = |r: &mut Reader| Ok::<_, eyre::Report>([r.f64()?, r.f64()?, r.f64()?]);
+    let long = |r: &mut Reader| Ok::<_, eyre::Report>(usize::try_from(width.read(r)?)?);
+    Ok(Some(match r.u8()? {
+        tag @ 0x02 => Token::Other(tag, r.take(1)?.to_vec()),
+        tag @ 0x03 => Token::Other(tag, r.take(2)?.to_vec()),
+        0x04 => Token::Int(width.read(r)?),
+        tag @ 0x05 => Token::Other(tag, r.take(4)?.to_vec()),
+        0x06 => Token::Real(r.f64()?),
+        0x07 => {
+            let count = r.u8()?.into();
+            Token::Text(TextWidth::One, r.take(count)?.to_vec())
+        }
+        0x08 => {
+            let count = u16::from_le_bytes([r.u8()?, r.u8()?]).into();
+            Token::Text(TextWidth::Two, r.take(count)?.to_vec())
+        }
+        0x09 => {
+            let count = long(r)?;
+            Token::Text(TextWidth::Whole, r.take(count)?.to_vec())
+        }
+        0x0a => Token::Is(true),
+        0x0b => Token::Is(false),
+        0x0c => Token::Ref(width.read(r)?),
+        tag @ (0x0d | 0x0e) => {
+            let count = r.u8()?.into();
+            let text = String::from_utf8(r.take(count)?.to_vec())?;
+            if tag == 0x0d {
+                Token::Name(text)
+            } else {
+                Token::Base(text)
+            }
+        }
+        0x0f => Token::Open,
+        0x10 => Token::Close,
+        0x11 => return Ok(None),
+        0x12 => {
+            let count = long(r)?;
+            Token::Text(TextWidth::Literal, r.take(count)?.to_vec())
+        }
+        0x13 => Token::Place(three(r)?),
+        0x14 => Token::Way(three(r)?),
+        0x15 => Token::Choice(width.read(r)?),
+        0x16 => Token::Flat([r.f64()?, r.f64()?]),
+        tag @ 0x17 => Token::Other(tag, r.take(8)?.to_vec()),
+        tag => bail!("no value starts with {tag:#x} at {at}"),
+    }))
+}
+
+fn put(out: &mut Writer, width: Width, value: &Token) -> Result<()> {
+    let long = |out: &mut Writer, tag: u8, value: i64| width.write(out.u8(tag), value);
+    match value {
+        Token::Int(v) => return long(out, 0x04, *v),
+        Token::Real(v) => out.u8(0x06).f64(*v),
+        Token::Text(TextWidth::One, text) => out.u8(0x07).u8(u8::try_from(text.len())?).raw(text),
+        Token::Text(TextWidth::Two, text) => out
+            .u8(0x08)
+            .raw(&u16::try_from(text.len())?.to_le_bytes())
+            .raw(text),
+        Token::Text(TextWidth::Whole, text) => {
+            long(out, 0x09, i64::try_from(text.len())?)?;
+            out.raw(text)
+        }
+        Token::Text(TextWidth::Literal, text) => {
+            long(out, 0x12, i64::try_from(text.len())?)?;
+            out.raw(text)
+        }
+        Token::Is(true) => out.u8(0x0a),
+        Token::Is(false) => out.u8(0x0b),
+        Token::Ref(v) => return long(out, 0x0c, *v),
+        Token::Name(text) => out
+            .u8(0x0d)
+            .u8(u8::try_from(text.len())?)
+            .raw(text.as_bytes()),
+        Token::Base(text) => out
+            .u8(0x0e)
+            .u8(u8::try_from(text.len())?)
+            .raw(text.as_bytes()),
+        Token::Open => out.u8(0x0f),
+        Token::Close => out.u8(0x10),
+        Token::Place(v) => out.u8(0x13).f64(v[0]).f64(v[1]).f64(v[2]),
+        Token::Way(v) => out.u8(0x14).f64(v[0]).f64(v[1]).f64(v[2]),
+        Token::Choice(v) => return long(out, 0x15, *v),
+        Token::Flat(v) => out.u8(0x16).f64(v[0]).f64(v[1]),
+        Token::Other(tag, bytes) => out.u8(*tag).raw(bytes),
+    };
+    Ok(())
+}

@@ -1,0 +1,173 @@
+//! The table that finds a parameter by its name
+//!
+//! Each list of parameters has a companion record with the same parameters by name
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use eyre::{OptionExt, Result, ensure};
+
+use super::bytes::{Reader, Writer};
+use super::parameter::Parameter;
+use super::segment::{Record, Segment};
+
+/// The type of the list
+pub const COLLECTION: &str = "B0556F58-EE09-46A7-B18F-E296F48E5B13";
+
+/// The type of the table beside it
+pub const COMPANION: &str = "E276745D-D84E-40D5-88BC-8C94DD4ACCDF";
+
+/// The numbers of a list and its table, and of the parameters in the list
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Collection {
+    /// The list
+    pub id: u64,
+    /// The table
+    pub companion: u64,
+    /// The parameters in the list
+    pub members: Vec<u64>,
+}
+
+/// Reads the lists of parameters, one for each component
+pub fn collections(segment: &Segment) -> Result<Vec<Collection>> {
+    segment
+        .all_of(COLLECTION)
+        .into_iter()
+        .map(collection)
+        .collect()
+}
+
+fn collection(record: &Record) -> Result<Collection> {
+    let mut r = Reader::new(&record.body);
+    ensure!(
+        r.take(10)? == [0; 10],
+        "the list of parameters has another start"
+    );
+    // a number and a counter that the table does not depend on
+    r.take(13)?;
+    let companion = r.reference()?.ok_or_eyre("the list has no table")?;
+    r.take(1)?;
+    let members = (0..r.count(11)?)
+        .map(|_| r.reference()?.ok_or_eyre("the list has a gap"))
+        .collect::<Result<_>>()?;
+    Ok(Collection {
+        id: record.id,
+        companion,
+        members,
+    })
+}
+
+/// Puts parameters at the end of a list, and tells the list the last place that is taken
+pub fn append(segment: &mut Segment, to: &Collection, ids: &[u64], last: u32) -> Result<()> {
+    // the last place stands before the number of the table
+    const LAST: usize = 19;
+    const MEMBERS: usize = 35;
+    let body = &mut segment.get_mut(to.id)?.body;
+    let end = MEMBERS + 4 + 11 * to.members.len();
+    ensure!(body.len() >= end, "the list of parameters is too short");
+    body[LAST..LAST + 4].copy_from_slice(&last.to_le_bytes());
+    let total = u32::try_from(to.members.len() + ids.len())?;
+    body[MEMBERS..MEMBERS + 4].copy_from_slice(&total.to_le_bytes());
+    let mut added = Writer::default();
+    for &id in ids {
+        added.reference(id);
+    }
+    body.splice(end..end, added.0);
+    Ok(())
+}
+
+/// The last place that is taken in a list
+pub fn last_place(segment: &Segment, of: &Collection) -> Result<u32> {
+    Reader::at(&segment.get(of.id)?.body, 19).u32()
+}
+
+/// The entries of a table by number, after a check of the numbers that stand before them
+pub fn read(segment: &Segment, of: &Collection) -> Result<BTreeMap<u64, String>> {
+    let mut r = Reader::new(&segment.get(of.companion)?.body);
+    ensure!(
+        r.take(8)? == [0; 8] && r.u8()? == 1,
+        "the table has another start"
+    );
+    let total = r.count(15)?;
+    let mut listed = Vec::with_capacity(total);
+    for _ in 0..total {
+        listed.push(r.reference()?.ok_or_eyre("the table has a gap")?);
+        r.take(4)?;
+    }
+    ensure!(
+        listed.first() == Some(&of.id),
+        "the table does not name its list first"
+    );
+    r.take(1)?;
+    let mut names = BTreeMap::new();
+    for _ in 0..r.count(15)? {
+        let name = r.utf16()?;
+        let id = r.reference()?.ok_or_eyre("a name has no parameter")?;
+        ensure!(
+            names.insert(id, name).is_none(),
+            "parameter {id} has two names"
+        );
+    }
+    ensure!(r.left() == 0, "bytes follow the table");
+    Ok(names)
+}
+
+/// Fills the tables from the names that the parameters hold, and says how many names they have now
+pub fn fill(segment: &mut Segment) -> Result<usize> {
+    let mut bound = 0;
+    for of in collections(segment)? {
+        let mut names = BTreeMap::new();
+        let mut taken = BTreeSet::new();
+        for &id in &of.members {
+            let name = Parameter::read(segment, id)?.name;
+            ensure!(
+                taken.insert(name.to_lowercase()),
+                "two parameters are named {name}"
+            );
+            ensure!(id != of.id && id != of.companion, "the list holds itself");
+            ensure!(
+                names.insert(id, name).is_none(),
+                "parameter {id} is in the list twice"
+            );
+        }
+        bound += names.len();
+        segment.get_mut(of.companion)?.body = encode(of.id, &names)?;
+    }
+    Ok(bound)
+}
+
+/// Checks that each table holds the name of each parameter in its list and no other, and says how
+/// many there are
+pub fn check(segment: &Segment) -> Result<usize> {
+    let mut bound = 0;
+    for list in collections(segment)? {
+        ensure!(
+            segment.type_of(segment.get(list.companion)?).guid == COMPANION,
+            "wrong parameter table type"
+        );
+        let mut table = read(segment, &list)?;
+        for &id in &list.members {
+            let (own, listed) = (Parameter::read(segment, id)?.name, table.remove(&id));
+            ensure!(
+                listed.as_ref() == Some(&own),
+                "{id} is {own} and not {listed:?}"
+            );
+        }
+        ensure!(table.is_empty(), "the table names others: {table:?}");
+        bound += list.members.len();
+    }
+    Ok(bound)
+}
+
+/// The table for a list and its parameters, in the order of their numbers
+fn encode(list: u64, names: &BTreeMap<u64, String>) -> Result<Vec<u8>> {
+    let mut out = Writer::default();
+    out.zeros(8).u8(1).count(names.len() + 1)?;
+    for &id in std::iter::once(&list).chain(names.keys()) {
+        out.reference(id).zeros(4);
+    }
+    out.zeros(1).count(names.len())?;
+    for (&id, name) in names {
+        out.utf16(name)?.reference(id);
+    }
+    Ok(out.0)
+}

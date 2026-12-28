@@ -30,6 +30,7 @@ cadmpeg-container = { version = "=0.7.17", optional = true }
 cadmpeg-core = { version = "=0.7.17", optional = true }
 cfb = { version = "0.14", optional = true }
 flate2 = { version = "1.1", optional = true }
+ruzstd = { version = "0.9", optional = true }
 uuid = { version = "1", optional = true }
 web-time = { version = "1", optional = true }
 
@@ -40,6 +41,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 [features]
 solidworks = ["dep:feruscad-units", "dep:eyre", "dep:cfb", "dep:flate2", "dep:web-time"]
 fusion = [
+    "dep:feruscad-units", "dep:flate2", "dep:ruzstd", "dep:cadmpeg-codec-step",
     "dep:feruscad-trig", "dep:eyre", "dep:cadmpeg-ir", "dep:cadmpeg-codec-f3d",
     "dep:cadmpeg-container", "dep:cadmpeg-core", "dep:zip",
 ]
