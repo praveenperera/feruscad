@@ -16,4 +16,4 @@ note nobody has measured these values of the printer, so they are defaults: bed_
 note bracket: The printer hole allowance covers upright holes only. Check the diameter of holes that print at an angle or horizontally. [evidence: none]
 digest f337fb1750f34d0298c950324b2ff749268d53cba8507dbd81d1530e8a645be0
 11 hold
-ok, checked in 5.6 ms, built in 11 ms, verified in 8.5 ms
+ok, checked in 5.2 ms, built in 9.6 ms, verified in 8.4 ms

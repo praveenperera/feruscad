@@ -151,10 +151,15 @@ test("returning explode to assembled clears explode from the hash while keeping 
   assert.equal(FCAD.clampExplode(-10), 0);
   assert.equal(FCAD.clampExplode(140), 100);
   assert.equal(FCAD.clampExplode("bad"), 0);
-  const exploded = FCAD.readHash("#view=front&explode=65%&hide=lid");
+  const exploded = FCAD.readHash("#view=front&explode=65%&track=1:60&hide=lid");
   assert.equal(exploded.explode, 65);
-  const assembled = FCAD.withExplode(exploded, 0);
+  assert.deepEqual(exploded.track, { number: 1, percent: 60 });
+  const clearedExplode = FCAD.withExplode(exploded, 0);
+  assert.equal(clearedExplode.explode, undefined);
+  assert.equal(FCAD.writeHash(clearedExplode), "#view=front&track=1:60&hide=lid");
+  const assembled = FCAD.reassembled(exploded);
   assert.equal(assembled.explode, undefined);
+  assert.equal(assembled.track, undefined);
   assert.equal(FCAD.writeHash(assembled), "#view=front&hide=lid");
   assert.deepEqual(FCAD.readHash(FCAD.writeHash(assembled)), { look: "front", hide: ["lid"] });
   const reexploded = FCAD.withExplode(assembled, 40);

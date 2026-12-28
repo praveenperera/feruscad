@@ -29,4 +29,4 @@ holds plates: the parts take 1 plate [evidence: exhaustive]
 note nobody has measured these values of the printer, so they are defaults: bed_mm.width, bed_mm.depth, bed_mm.height, fits_mm.press, fits_mm.snug, fits_mm.sliding, fits_mm.loose, hole_allowance_mm, first_layer.relief_mm, first_layer.height_mm [evidence: none]
 digest 95cb0f385d5a619d33a04209a9fa45a7604992a34aad50be24ead459c4400cd5
 24 hold
-ok, checked in 49 ms, built in 181 ms, verified in 37 ms
+ok, checked in 5.2 ms, built in 28 ms, verified in 13 ms

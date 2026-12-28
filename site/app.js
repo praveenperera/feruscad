@@ -8,9 +8,9 @@ const PARTS = {
     prompt: "Make a gusseted L-shaped wall bracket with parametric width (40–100 mm), reach (45–80 mm), and height (55–100 mm). Use 5 mm plates, a 6 mm center gusset with a 4 mm inside fillet, and pairs of countersunk M4 screw holes kept 10 mm from the side edges. Orient it flat on the backplate for support-free printing.",
     guide: {
       status: "Unprinted · Verified in CAD",
-      filament: "PETG or ASA for sustained wall loads (less creep under constant weight than PLA); PLA works for light indoor shelving.",
-      orientation: "bracket: backplate flat on the build bed (turned -90° around X) so the gusset prints support-free and layer lines run across the arm transition.",
-      constraints: "Wall-mounted brackets carry steady bending loads; increase perimeter count (4+ walls) and avoid PLA near heat sources or under continuous heavy load. Check horizontal hole fit on your printer before final install.",
+      filament: "PETG or ASA with extra walls/perimeters for sustained wall loads (less creep under constant weight than PLA); PLA works for light indoor shelving.",
+      orientation: "bracket: backplate flat on the build bed (turned -90° around X) so the gusset prints support-free. This puts layer lines perpendicular to the arm root, which is the weak direction under vertical arm loads; print on its side with supports if high arm load is needed.",
+      constraints: "With the backplate flat on the bed, vertical arm loads pull across layer lines at the arm root — use PETG or ASA with 4+ perimeters, or reorient on its side with supports for heavier loads. Avoid PLA near heat sources and check horizontal hole fit on your printer before final install.",
       testing: "Not physically printed or load-tested yet. Verified in CAD with default printer tolerances; no printed photos yet.",
     },
     inputs: [
@@ -20,7 +20,7 @@ const PARTS = {
     ],
   },
   "sensor-enclosure": {
-    about: "Drag Explode to lift the lid and inspect the snap hooks in the side windows, then click Assembled to return. Seated lid clearance is 0.3 mm.",
+    about: "Drag Explode to lift the lid and inspect the snap hooks in the side windows, then click Reassemble to return. Seated lid clearance is 0.3 mm.",
     parameter: "board_x=65mm",
     promptLabel: "Sample prompt",
     prompt: "Design a two-part snap-fit enclosure for a small PCB (36–100 mm wide, 26–70 mm deep, 18–40 mm interior height) with 2 mm walls, four M2.5 self-tapping mounting posts, a front USB-C cutout, and a flush snap lid with 0.3 mm seated clearance and cantilevered hooks that latch into side windows.",
@@ -28,7 +28,7 @@ const PARTS = {
       status: "Unprinted · Verified in CAD",
       filament: "PETG is a candidate because the cantilevered lid hooks must flex inward during insertion, removal, and repeated use. PLA is stiffer and more prone to cracking or permanent set over repeated cycles.",
       orientation: "base: bottom flat on the bed (USB-C top edge prints as a short bridge). lid: flipped upside-down (turned 180° around X) with the outer top face on the bed so both snap arms print upward without supports.",
-      constraints: "Seated lid clearance (0.3 mm verified in CAD) is separate from the flex required during insertion, removal, and repeated use — rigid straight-line insertion checks catch the hooks meeting the rim because the arms must deflect past it. Run a small fit test before a full print.",
+      constraints: "CAD checks verify the 0.3 mm seated lid clearance, while snap-hook deflection during insertion, removal, and repeated cycles is not modeled in CAD and still needs physical testing. Run a small fit test before a full print.",
       testing: "Neither PLA nor PETG has been physically verified yet. Seated clearances and printability are verified in CAD; no printed photos yet.",
     },
     inputs: [
@@ -38,23 +38,23 @@ const PARTS = {
     ],
   },
   "barrel-hinge": {
-    about: "Prints in place without supports. Press Play to fold the hinge through 135°, drag Explode (then Assembled), or turn on Cross-section (X) to see the internal cones.",
+    about: "Prints in place without supports as one interlocked part with 0.35 mm internal cone clearance. Turn on Cross-section (X) to inspect the internal hinge cones.",
     parameter: "reach=40mm",
     promptLabel: "Sample prompt",
-    prompt: "Build a support-free print-in-place barrel hinge with parametric leaf reach (28–60 mm), five 9.2 mm knuckles capturing internal cones at 0.35 mm clearance, countersunk M4 mounting holes on both leaves, and verified 135° folding swing without interference.",
+    prompt: "Build a support-free print-in-place barrel hinge with parametric leaf reach (28–60 mm), five 9.2 mm knuckles capturing internal cones with at least 0.35 mm body gap and first-layer clearance, and countersunk M4 mounting holes on both leaves.",
     guide: {
       status: "Unprinted · Verified in CAD",
       filament: "PLA for crisp internal clearances and easy break-free movement; PETG works for outdoor use or toughness, though stringing can tighten the 0.35 mm internal cone clearance.",
-      orientation: "left-leaf & right-leaf: print together flat on the bed (open at 0°, Z = 0) with the 45° under-barrel chamfers down for support-free printing. The downloadable barrel-hinge.3mf keeps both leaves seated in place.",
-      constraints: "First-layer elephant's foot can fuse the 0.5 mm knuckle gap on the bed; enable elephant's-foot compensation in your slicer and tune retraction so the internal cones swing cleanly through 135°.",
-      testing: "Not physically printed or break-free tested yet. Internal clearance (0.35 mm) and 135° hinge motion clearance are verified in CAD; no printed photos yet.",
+      orientation: "hinge: prints flat on the bed as one interlocked print-in-place object (open at 0°, Z = 0) with 45° under-barrel chamfers facing down for support-free printing.",
+      constraints: "First-layer elephant's foot can fuse the 0.5 mm knuckle gap on the bed (CAD checks first-layer clearance at 0.2 mm after default spread); enable elephant's-foot compensation in your slicer and tune retraction so the internal cones break free cleanly.",
+      testing: "Not physically printed or break-free tested yet. Two-body separation (0.35 mm gap) and first-layer bed clearance are verified in CAD; no printed photos yet.",
     },
     inputs: [
       { name: "reach", doc: "Distance from the hinge axis to each leaf edge", kind: "length", defaultValue: 32, min: 28, max: 60, unit: "mm" },
     ],
   },
   "spur-gears": {
-    about: "Pin spacing updates from the tooth count. Press Play to run the 2:1 gear mesh or assembly order, or drag Explode and click Assembled to return.",
+    about: "Pin spacing updates from the tooth count. Press Play to run the 2:1 gear mesh or assembly order, or drag Explode and click Reassemble to return.",
     parameter: "teeth=48",
     promptLabel: "Sample prompt",
     prompt: "Create a meshing 18-tooth involute pinion and parametric wheel (24–60 teeth, module 2 mm, 0.2 mm backlash, 5–15 mm thickness, 8 mm bore) mounted on a two-pin base frame with chamfered pins, lightening cutouts in the wheel, and verified 360° counter-rotating gear mesh and drop-in assembly order.",
@@ -172,48 +172,55 @@ function answered(text) {
 /* ---- the parts */
 const byId = (id) => document.getElementById(id);
 let shown = "";
-const dynamicUrls = [];
+let sourceToken = 0;
+let checkToken = 0;
+const activeBlobUrls = { threemf: null, fcad: null };
 
-function clearDynamicUrls() {
-  while (dynamicUrls.length) URL.revokeObjectURL(dynamicUrls.pop());
+function swapBlobUrl(slot, nextUrl) {
+  const prev = activeBlobUrls[slot];
+  if (prev && prev !== nextUrl) URL.revokeObjectURL(prev);
+  activeBlobUrls[slot] = nextUrl || null;
 }
 
 function setDownloads(slug, overrides = null) {
+  if (!slug || slug !== shown) return false;
   const folder = `demos/${slug}`;
-  clearDynamicUrls();
   const link3mf = byId("demo-3mf");
   const linkFcad = byId("demo-get");
-  if (overrides?.threemfUrl) {
-    dynamicUrls.push(overrides.threemfUrl);
+  if (overrides != null) {
+    if (!overrides.threemfUrl || !overrides.fcadUrl) {
+      throw new TypeError("setDownloads requires both threemfUrl and fcadUrl");
+    }
+    swapBlobUrl("threemf", overrides.threemfUrl);
+    swapBlobUrl("fcad", overrides.fcadUrl);
     link3mf.href = overrides.threemfUrl;
-  } else {
-    link3mf.href = `${folder}/${slug}.3mf`;
-  }
-  link3mf.download = `${slug}.3mf`;
-  if (overrides?.fcadUrl) {
-    dynamicUrls.push(overrides.fcadUrl);
     linkFcad.href = overrides.fcadUrl;
   } else {
+    swapBlobUrl("threemf", null);
+    swapBlobUrl("fcad", null);
+    link3mf.href = `${folder}/${slug}.3mf`;
     linkFcad.href = `${folder}/model.fcad`;
   }
+  link3mf.download = `${slug}.3mf`;
   linkFcad.download = `${slug}.fcad`;
+  return true;
 }
 
-async function fill(node, slug, file, paint) {
+async function fill(node, slug, file, paint, getToken, expectedToken) {
   try {
     node.textContent = "Loading…";
     const answer = await fetch(`demos/${slug}/${file}`);
     if (!answer.ok) throw new Error(String(answer.status));
     const text = await answer.text();
-    if (shown === slug) node.replaceChildren(paint(text));
+    if (shown === slug && getToken() === expectedToken) node.replaceChildren(paint(text));
   } catch {
-    if (shown !== slug) return;
+    if (shown !== slug || getToken() !== expectedToken) return;
     const link = document.createElement("a");
     link.href = `demos/${slug}/${file}`;
     link.textContent = file;
     node.replaceChildren("Could not load ", link, ". Open it directly.");
   }
-  if (shown === slug) node.parentElement.scrollTo(0, 0);
+  if (shown === slug && getToken() === expectedToken) node.parentElement.scrollTo(0, 0);
 }
 
 function show(tab) {
@@ -221,13 +228,15 @@ function show(tab) {
   if (slug === shown) return;
   const first = shown === "";
   shown = slug;
+  const mySourceToken = ++sourceToken;
+  const myCheckToken = ++checkToken;
   const folder = `demos/${slug}`;
   byId("demo").setAttribute("aria-labelledby", tab.id);
   const part = PARTS[slug];
   byId("demo-about").textContent = part.about;
   byId("demo-export").textContent = `feruscad export ${slug}.fcad ${part.parameter}`;
   byId("demo-open").href = `${folder}/viewer.html`;
-  setDownloads(slug);
+  setDownloads(slug, null);
   byId("demo-views").href = `${folder}/preview.png`;
   byId("demo-command").textContent = `feruscad check ${slug}.fcad`;
   byId("demo-prompt-badge").textContent = part.promptLabel;
@@ -237,8 +246,8 @@ function show(tab) {
   byId("demo-orientation").textContent = part.guide.orientation;
   byId("demo-constraints").textContent = part.guide.constraints;
   byId("demo-testing").textContent = part.guide.testing;
-  fill(byId("demo-source"), slug, "model.fcad", colored);
-  fill(byId("demo-check"), slug, "check.txt", answered);
+  fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken);
+  fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken);
   document.dispatchEvent(new CustomEvent("feruscad:demo-change", { detail: { slug, part } }));
   if (first) return;
   const view = byId("demo-view");
@@ -258,10 +267,24 @@ window.FERUSCAD_SHOWCASE = {
   getActiveSlug: () => shown,
   getParameters: (slug = shown) => (PARTS[slug]?.inputs || []).map((item) => ({ ...item })),
   getParamsSlot: () => byId("demo-params"),
-  setDownloads: (overrides) => setDownloads(shown, overrides),
-  setExportCommand: (text) => { byId("demo-export").textContent = text; },
-  setSourceText: (source) => { byId("demo-source").replaceChildren(colored(source)); },
-  setCheckText: (text) => { byId("demo-check").replaceChildren(answered(text)); },
+  setDownloads: (slug, overrides = null) => setDownloads(slug, overrides),
+  setExportCommand: (slug, text) => {
+    if (!slug || slug !== shown) return false;
+    byId("demo-export").textContent = text;
+    return true;
+  },
+  setSourceText: (slug, source) => {
+    if (!slug || slug !== shown) return false;
+    sourceToken += 1;
+    byId("demo-source").replaceChildren(colored(source));
+    return true;
+  },
+  setCheckText: (slug, text) => {
+    if (!slug || slug !== shown) return false;
+    checkToken += 1;
+    byId("demo-check").replaceChildren(answered(text));
+    return true;
+  },
 };
 
 show(document.querySelector("[data-demo][aria-selected=true]"));

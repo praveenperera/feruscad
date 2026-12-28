@@ -1,5 +1,6 @@
 // Verify homepage showcase tabs, 3D viewer motion/explode controls, downloads, and responsive layout
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -32,6 +33,26 @@ function findChromium() {
   return undefined;
 }
 
+// parse `input name: Type = default in min..=max` lines from a .fcad file
+function parseFcadInputs(source) {
+  const out = [];
+  const re = /^input\s+(\w+)\s*:\s*(\w+)\s*=\s*(-?\d+(?:\.\d+)?)([a-z]*)\s+in\s+(-?\d+(?:\.\d+)?)([a-z]*)\.\.=(-?\d+(?:\.\d+)?)([a-z]*)/gm;
+  for (const match of source.matchAll(re)) {
+    const [, name, type, defVal, defUnit, minVal, minUnit, maxVal, maxUnit] = match;
+    assert.equal(defUnit, minUnit, `${name} unit mismatch`);
+    assert.equal(defUnit, maxUnit, `${name} unit mismatch`);
+    out.push({
+      name,
+      kind: type.toLowerCase(),
+      defaultValue: Number(defVal),
+      min: Number(minVal),
+      max: Number(maxVal),
+      unit: defUnit,
+    });
+  }
+  return out;
+}
+
 const SITE_DIR = resolve("site");
 const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : "";
 if (SCREENSHOT_DIR) mkdirSync(SCREENSHOT_DIR, { recursive: true });
@@ -50,16 +71,29 @@ const MIME = {
 };
 
 const DEMOS = [
-  { slug: "wall-bracket", moving: false, multiPart: false, minInputs: 3 },
-  { slug: "sensor-enclosure", moving: false, multiPart: true, minInputs: 3 },
-  { slug: "barrel-hinge", moving: true, multiPart: true, minInputs: 1 },
-  { slug: "spur-gears", moving: true, multiPart: true, minInputs: 2 },
+  { slug: "wall-bracket", moving: false, multiPart: false },
+  { slug: "sensor-enclosure", moving: false, multiPart: true },
+  { slug: "barrel-hinge", moving: false, multiPart: false },
+  { slug: "spur-gears", moving: true, multiPart: true },
 ];
 
 const VIEWPORTS = [
   { name: "desktop", width: 1440, height: 900, hasTouch: false, isMobile: false },
   { name: "mobile", width: 390, height: 844, hasTouch: true, isMobile: true },
 ];
+
+// verify barrel-hinge.3mf contains a single interlocked print-in-place object and check.txt keeps first-layer:hinge
+{
+  const hinge3mf = join(SITE_DIR, "demos", "barrel-hinge", "barrel-hinge.3mf");
+  const modelXml = execFileSync("unzip", ["-p", hinge3mf, "3D/3dmodel.model"], { encoding: "utf8" });
+  const objects = modelXml.match(/<object\b/g) || [];
+  const items = modelXml.match(/<item\b/g) || [];
+  assert.equal(objects.length, 1, `barrel-hinge.3mf must contain 1 interlocked object, got ${objects.length}`);
+  assert.equal(items.length, 1, `barrel-hinge.3mf must place 1 build item on the bed, got ${items.length}`);
+  const hingeCheck = readFileSync(join(SITE_DIR, "demos", "barrel-hinge", "check.txt"), "utf8");
+  assert.match(hingeCheck, /^holds first-layer:hinge:/m, "barrel-hinge check.txt must verify first-layer:hinge");
+  assert.match(hingeCheck, /^holds body-gap:hinge:/m, "barrel-hinge check.txt must verify body-gap:hinge");
+}
 
 const notFound = [];
 const server = createServer((req, res) => {
@@ -165,7 +199,7 @@ try {
       const textFcad = await resFcad.text();
       assert.ok(textFcad.includes("fn build()"), `${demo.slug} .fcad missing fn build()`);
 
-      // check prompt transparency and material guidance
+      // check prompt transparency, material guidance, and exact Stage 2 parameter parity against model.fcad
       const meta = await page.evaluate((slug) => ({
         promptBadge: document.getElementById("demo-prompt-badge").textContent.trim(),
         prompt: document.getElementById("demo-prompt").textContent.trim(),
@@ -183,11 +217,23 @@ try {
       assert.ok(meta.orientation.length > 20, `${demo.slug} missing orientation guidance`);
       assert.ok(meta.constraints.length > 20, `${demo.slug} missing material constraints`);
       assert.match(meta.testing, /not physically|neither pla nor petg/i);
-      assert.ok(meta.inputs.length >= demo.minInputs, `${demo.slug} stage 2 parameter metadata`);
 
+      const expectedInputs = parseFcadInputs(textFcad);
+      assert.deepEqual(
+        meta.inputs.map(({ name, kind, defaultValue, min, max, unit }) => ({
+          name, kind, defaultValue, min, max, unit,
+        })),
+        expectedInputs,
+        `${demo.slug} Stage 2 input metadata must match model.fcad declarations`,
+      );
+
+      if (demo.slug === "wall-bracket") {
+        assert.match(meta.orientation, /perpendicular to the arm root/i);
+        assert.match(meta.orientation, /weak direction/i);
+      }
       if (demo.slug === "sensor-enclosure") {
         assert.match(meta.constraints, /0\.3 mm/i);
-        assert.match(meta.constraints, /flex/i);
+        assert.match(meta.constraints, /not modeled in CAD/i);
         assert.match(meta.filament, /PETG/i);
         assert.match(meta.testing, /neither PLA nor PETG has been physically verified yet/i);
       }
@@ -246,10 +292,11 @@ try {
         assert.equal(await viewer.locator("#playRange").inputValue(), "0");
       }
 
-      // verify explode + explicit Assembled return button on multi-part demos
+      // verify explode + explicit Reassemble button on multi-part demos
       const explodeVisible = await viewer.locator("#explodeGroup").isVisible();
       assert.equal(explodeVisible, demo.multiPart, `${demo.slug} #explodeGroup visibility mismatch`);
       if (demo.multiPart) {
+        assert.equal(await viewer.locator("#btnAssemble").textContent(), "Reassemble");
         assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
         assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
 
@@ -260,15 +307,80 @@ try {
         assert.equal(await viewer.locator("#explodeVal").textContent(), "65%");
         assert.equal(await viewer.locator("#btnAssemble").isDisabled(), false);
 
-        await viewer.locator("#btnAssemble").click();
+        // trigger via keyboard focus and confirm focus shifts to #explodeRange instead of body
+        await viewer.locator("#btnAssemble").focus();
+        await page.keyboard.press("Enter");
         assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
         assert.equal(await viewer.locator("#explodeRange").inputValue(), "0");
         assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
+        const activeId = await page.evaluate(() => document.getElementById("demo-view").contentDocument.activeElement?.id);
+        assert.equal(activeId, "explodeRange", `${demo.slug} focus should move to explodeRange when Reassemble disables`);
 
         // wait for debounced hash write and confirm explode is cleared from hash
         await page.waitForTimeout(260);
         const hash = await page.evaluate(() => document.getElementById("demo-view").contentWindow.location.hash);
         assert.ok(!hash.includes("explode="), `${demo.slug} hash still contains explode=: ${hash}`);
+
+        // combined motion + explode -> Reassemble + postMessage checks on spur-gears
+        if (demo.moving) {
+          // scrub track to 60% (216deg) + explode to 65% -> click Reassemble -> BOTH reset to 0
+          await viewer.locator("#playRange").evaluate((el) => {
+            el.value = "600";
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          await viewer.locator("#explodeRange").evaluate((el) => {
+            el.value = "65";
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          assert.equal(await viewer.locator("#btnAssemble").isDisabled(), false);
+          await viewer.locator("#btnAssemble").click();
+          assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
+          assert.equal(await viewer.locator("#explodeRange").inputValue(), "0");
+          assert.equal(await viewer.locator("#playVal").textContent(), "Assembled");
+          assert.equal(await viewer.locator("#playRange").inputValue(), "0");
+          assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
+
+          // same-origin postMessage explode clamping & full assemble reset
+          const waitViewerExplode = (want) =>
+            page.waitForFunction(
+              (expected) => document.getElementById("demo-view").contentDocument?.getElementById("explodeVal")?.textContent === expected,
+              want,
+            );
+          await page.evaluate(() => {
+            const win = document.getElementById("demo-view").contentWindow;
+            win.postMessage({ type: "fcad:viewer", action: "explode", percent: 250 }, window.location.origin);
+          });
+          await waitViewerExplode("100%");
+          assert.equal(await viewer.locator("#explodeVal").textContent(), "100%");
+          await page.evaluate(() => {
+            const win = document.getElementById("demo-view").contentWindow;
+            win.postMessage({ type: "fcad:viewer", action: "explode", percent: -25 }, window.location.origin);
+          });
+          await waitViewerExplode("0%");
+          assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
+
+          // postMessage assemble resets BOTH active track and explode
+          await viewer.locator("#playRange").evaluate((el) => {
+            el.value = "400";
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          await page.evaluate(() => {
+            const win = document.getElementById("demo-view").contentWindow;
+            win.postMessage({ type: "fcad:viewer", action: "explode", percent: 50 }, window.location.origin);
+          });
+          await waitViewerExplode("50%");
+          assert.equal(await viewer.locator("#explodeVal").textContent(), "50%");
+          assert.notEqual(await viewer.locator("#playVal").textContent(), "Assembled");
+          await page.evaluate(() => {
+            const win = document.getElementById("demo-view").contentWindow;
+            win.postMessage({ type: "fcad:viewer", action: "assemble" }, window.location.origin);
+          });
+          await waitViewerExplode("0%");
+          assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
+          assert.equal(await viewer.locator("#playVal").textContent(), "Assembled");
+          assert.equal(await viewer.locator("#playRange").inputValue(), "0");
+          assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
+        }
       }
 
       // check zero horizontal overflow on current viewport
@@ -286,6 +398,26 @@ try {
         await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-${demo.slug}.png`), fullPage: false });
       }
     }
+
+    // verify Stage 2 FERUSCAD_SHOWCASE hook slug-guarding & atomic download validation
+    const hookChecks = await page.evaluate(() => {
+      const api = window.FERUSCAD_SHOWCASE;
+      const active = api.getActiveSlug();
+      const wrongSlugIgnored =
+        api.setExportCommand("wrong-slug", "bad") === false &&
+        api.setSourceText("wrong-slug", "bad") === false &&
+        api.setCheckText("wrong-slug", "bad") === false &&
+        api.setDownloads("wrong-slug", { threemfUrl: "blob:x", fcadUrl: "blob:y" }) === false;
+      let partialRejected = false;
+      try {
+        api.setDownloads(active, { threemfUrl: "blob:only-one" });
+      } catch (err) {
+        partialRejected = err instanceof TypeError;
+      }
+      return { wrongSlugIgnored, partialRejected };
+    });
+    assert.equal(hookChecks.wrongSlugIgnored, true, "stale slug hook calls must be ignored");
+    assert.equal(hookChecks.partialRejected, true, "partial setDownloads overrides must throw TypeError");
 
     assert.deepEqual(errors, [], `${vp.name} browser/network errors: ${errors.join("; ")}`);
     await context.close();

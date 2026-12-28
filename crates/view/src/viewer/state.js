@@ -314,7 +314,7 @@
       return Number.isFinite(n) ? clamp(n, 0, 100) : 0;
     }
 
-    // copy of hash state with a new explode percentage; 0 returns to the assembled state
+    // copy of hash state with a new explode percentage; 0 clears explode from the hash
     function withExplode(own, percent) {
       var next = {};
       for (var key in own) {
@@ -326,9 +326,16 @@
       return next;
     }
 
+    // copy of hash state returned to the assembled position: clears both explode and active track
+    function reassembled(own) {
+      var next = withExplode(own, 0);
+      delete next.track;
+      return next;
+    }
+
     return {
       readHash: readHash, writeHash: writeHash,
-      clampExplode: clampExplode, withExplode: withExplode,
+      clampExplode: clampExplode, withExplode: withExplode, reassembled: reassembled,
       identity: identity, then: then, pointAt: pointAt, movedBounds: movedBounds, oriented: oriented,
       lengthOf: lengthOf, homeOf: homeOf, placesAt: placesAt, toldAt: toldAt, advance: advance,
       creases: creases

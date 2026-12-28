@@ -51,12 +51,7 @@ demo() {
   cp "$work/$slug/check.txt" "$folder/check.txt"
   cp "$work/$slug/out/viewer.html" "$folder/viewer.html"
   cp "$work/$slug/out/pictures/overview.png" "$folder/preview.png"
-  # barrel-hinge prints in place as one interlocked assembly; assembly.3mf keeps both leaves seated at z = 0
-  if [ "$slug" = "barrel-hinge" ] && [ -f "$work/$slug/out/assembly.3mf" ]; then
-    cp "$work/$slug/out/assembly.3mf" "$folder/$slug.3mf"
-  else
-    cp "$work/$slug/out/$slug.3mf" "$folder/$slug.3mf"
-  fi
+  cp "$work/$slug/out/$slug.3mf" "$folder/$slug.3mf"
 }
 
 # links between the pages of docs/ lead nowhere from one file, so they go to the repository

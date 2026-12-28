@@ -315,7 +315,7 @@ select {
         <span class="ctrl-label">Explode</span>
         <input id="explodeRange" type="range" min="0" max="100" value="0" aria-label="Explode assembly">
         <span id="explodeVal" class="ctrl-val">0%</span>
-        <button id="btnAssemble" type="button" aria-label="Return to assembled view" title="Return all parts to their assembled positions" disabled>Assembled</button>
+        <button id="btnAssemble" type="button" aria-label="Reassemble all parts" title="Return all parts to their assembled positions" disabled>Reassemble</button>
       </div>
       <div id="ctrlSep" class="sep" style="display:none"></div>
       <div class="ctrl-group">
@@ -905,6 +905,7 @@ __FCAD_STATE__
     btnUp.disabled = state.mode === "plate";
     btnUp.textContent = upAxis() === "y" ? "Y up" : "Z up";
     btnUp.classList.toggle("active", upAxis() === "y");
+    updateAssembleButton();
     updateHeaderDims();
     updateCutUI();
     renderLegend();
@@ -1106,22 +1107,52 @@ __FCAD_STATE__
     renderLegend();
     changed();
   });
+  function isTrackAway() {
+    if (!tracks.length) return false;
+    var home = FCAD.homeOf(tracks[state.track]);
+    var atHome = home !== null && Math.abs(state.time - home) < 1e-6;
+    return state.playing || (state.trackOn && !atHome);
+  }
+
+  function updateAssembleButton() {
+    var needsReassemble = state.explode > 0 || isTrackAway();
+    var hadFocus = document.activeElement === btnAssemble;
+    btnAssemble.disabled = !needsReassemble;
+    if (hadFocus && btnAssemble.disabled) {
+      if (explodeGroup.style.display !== "none") explodeRange.focus();
+      else btnReset.focus();
+    }
+  }
+
   function setExplode(pct) {
     var clamped = FCAD.clampExplode(pct);
     state.explode = clamped / 100;
     explodeRange.value = String(clamped);
     explodeVal.textContent = fmt(clamped) + "%";
-    btnAssemble.disabled = clamped <= 0;
+    updateAssembleButton();
     updateCutUI();
   }
+
+  function reassembleAll() {
+    if (state.mode !== "assembled") {
+      state.mode = "assembled";
+      resetCamera();
+      updateModeUI();
+    }
+    if (tracks.length > 0 && (state.playing || state.trackOn)) {
+      rewind();
+    }
+    setExplode(0);
+    changed();
+  }
+
   explodeRange.addEventListener("input", function () {
     setExplode(Number(explodeRange.value));
     changed();
   });
   btnAssemble.addEventListener("click", function () {
-    if (state.explode <= 0) return;
-    setExplode(0);
-    changed();
+    if (btnAssemble.disabled) return;
+    reassembleAll();
   });
   btnCut.addEventListener("click", function () {
     state.cutOn = !state.cutOn;
@@ -1181,6 +1212,7 @@ __FCAD_STATE__
     btnPlay.classList.toggle("active", state.playing);
     btnSpeed.textContent = state.speed + "×";
     trackSelect.value = String(state.track);
+    updateAssembleButton();
   }
 
   function startTrack() {
@@ -1255,18 +1287,18 @@ __FCAD_STATE__
   }
 
   function hashNow() {
-    return FCAD.writeHash({
+    var own = FCAD.withExplode({
       mode: state.mode,
       plate: state.plate,
       look: state.look,
       up: state.up,
       cut: state.cutOn ? { axis: state.cutAxis, keeps: state.cutFlip ? "+" : "-", percent: state.cutFrac * 100 } : null,
-      explode: state.explode * 100,
       track: state.trackOn
         ? { number: state.track + 1, percent: 100 * state.time / FCAD.lengthOf(tracks[state.track]) } : null,
       hide: namesWhere(function (p) { return !p.visible; }),
       ghost: namesWhere(function (p) { return p.ghost; })
-    });
+    }, state.explode * 100);
+    return FCAD.writeHash(own);
   }
 
   var hashTimer = null;
@@ -1322,13 +1354,7 @@ __FCAD_STATE__
     var msg = ev.data;
     if (!msg || msg.type !== "fcad:viewer") return;
     if (msg.action === "assemble") {
-      if (state.mode !== "assembled") {
-        state.mode = "assembled";
-        resetCamera();
-        updateModeUI();
-      }
-      setExplode(0);
-      changed();
+      reassembleAll();
     } else if (msg.action === "explode") {
       if (!isMultiPart) return;
       if (state.mode !== "assembled") {

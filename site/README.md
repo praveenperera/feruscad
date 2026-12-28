@@ -5,7 +5,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 | File | Made by |
 | --- | --- |
 | `index.html`, `style.css`, `app.js`, `llms.txt`, `demos/*/model.fcad` | hand |
-| `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `llms-full.txt` | `build.sh` |
+| `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
 | `convert/feruscad_wasm.wasm`, `convert/feruscad_wasm_cadmpeg.wasm` and their gzip archives | `build-convert.sh` (generated locally, excluded from Git) |
 | `fonts/` | Archivo and IBM Plex Mono, under the SIL Open Font License in `fonts/LICENSE.txt` |
@@ -52,12 +52,21 @@ FERUSCAD_BIN=target/release/feruscad site/build.sh
 ```
 
 The script checks formatting, runs `feruscad check --ends` and rejects warnings. It rebuilds the viewers,
-drawings, check results and agent guide. Timings in the check results vary between runs.
+drawings, `<slug>.3mf` downloads, check results and agent guide. Timings in the check results vary between runs.
 The guide includes the public command options and links back to the repository for related pages.
 
 After a geometry change, refresh the corresponding WebP image from the exported mesh.
 The gear annotations in `index.html` use the same camera angle and 25:18 frame as the image.
-For a new example, add a model tab in `index.html` and its description and example parameter to `PARTS` in `app.js`.
+For a new example, add a model tab in `index.html` and its description, example parameter, sample prompt,
+print/material `guide` (`status`, `filament`, `orientation`, `constraints`, `testing`), and `inputs` metadata to `PARTS` in `app.js`.
+
+To run the desktop and mobile homepage showcase verification suite (with `playwright-core` and Chromium installed):
+
+```sh
+node site/tests/showcase.mjs
+```
+
+Set `CHROMIUM` if the browser executable is outside the Playwright cache, and `SCREENSHOT_DIR` to save viewport screenshots.
 
 ## Deploy
 
