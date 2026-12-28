@@ -20,6 +20,13 @@ use crate::args::{ConvertArgs, OutputFormat, SourceArgs, SourceUnit, SvgStyle};
 use crate::file::{self, Destinations, Taken};
 use crate::{Answer, End, show};
 
+#[derive(Serialize)]
+struct Envelope<T> {
+    ok: bool,
+    #[serde(flatten)]
+    body: T,
+}
+
 fn line(value: &impl Serialize) -> String {
     let mut text = serde_json::to_string(value).expect("exchange reports contain only JSON data");
     text.push('\n');
@@ -29,7 +36,7 @@ fn line(value: &impl Serialize) -> String {
 pub fn formats(json: bool) -> Answer {
     let pairs = supported_formats();
     let text = if json {
-        line(&json!({"formats":pairs}))
+        line(&json!({"ok": true, "formats": pairs}))
     } else {
         let mut out = String::new();
         for pair in pairs {
@@ -89,15 +96,23 @@ fn refused(
     target: Option<Target>,
 ) -> Answer {
     let text = if json {
-        line(&Report::refused(source, request, target, error))
+        line(&Envelope {
+            ok: false,
+            body: Report::refused(source, request, target, error),
+        })
     } else {
+        let needs_repairs = matches!(error, ExchangeError::Refused(Refusal::RepairRequired));
         let mut text = format!("Conversion refused. {error}\n");
-        if matches!(target, Some(Target::Ipt))
+        if needs_repairs
+            || matches!(target, Some(Target::Ipt))
             || source.is_some_and(|s| lists_losses(s.format))
             || matches!(error, ExchangeError::InvalidSource { .. })
         {
             let report = Report::refused(source, request, target, error);
             write_transfers(&mut text, &report);
+        }
+        if needs_repairs {
+            text.push_str("Pass --allow-repairs to accept listed STEP repairs.\n");
         }
         text
     };
@@ -285,17 +300,24 @@ pub fn inspect(args: &SourceArgs) -> Answer {
     };
     let inv = session.inspect();
     let text = if args.json {
-        line(inv)
+        line(&Envelope {
+            ok: true,
+            body: inv,
+        })
     } else {
-        let mut out = format!(
-            "{}, units {}, targets {}\n",
-            inv.format.name(),
-            inv.unit.unwrap_or("unspecified"),
+        let targets = if inv.targets.is_empty() {
+            "none".to_owned()
+        } else {
             inv.targets
                 .iter()
                 .map(|f| f.name())
                 .collect::<Vec<_>>()
                 .join(", ")
+        };
+        let mut out = format!(
+            "{}, units {}, targets {targets}\n",
+            inv.format.name(),
+            inv.unit.unwrap_or("unspecified"),
         );
         writeln!(
             out,
@@ -310,27 +332,87 @@ pub fn inspect(args: &SourceArgs) -> Answer {
         )
         .unwrap();
         for item in &inv.items {
-            writeln!(
-                out,
-                "{}  {}  {}",
-                item.id,
-                item.name,
-                item.occurrences.join(" ")
-            )
-            .unwrap();
+            if item.occurrences.is_empty() {
+                writeln!(out, "{}  {}", item.id, item.name).unwrap();
+            } else {
+                writeln!(
+                    out,
+                    "{}  {}  {}",
+                    item.id,
+                    item.name,
+                    item.occurrences.join(" ")
+                )
+                .unwrap();
+            }
             if let Some(reason) = &item.missing {
                 writeln!(out, "  unavailable: {reason}").unwrap();
             }
         }
-        for transfer in &inv.transfers {
+        if let Some(history) = &inv.fusion_history {
+            let params = history.parameters.len();
+            let sketches = history.sketches.len() + history.spatial_sketches.len();
+            let features = history.features.len();
             writeln!(
+                out,
+                "Fusion history (read-only): {params} {}, {sketches} {}, {features} {} (use --json for details)",
+                show::counted(params, "parameter", "parameters"),
+                show::counted(sketches, "sketch", "sketches"),
+                show::counted(features, "feature", "features"),
+            )
+            .unwrap();
+        }
+        if !inv.inventor_history.is_empty() {
+            let params: usize = inv
+                .inventor_history
+                .iter()
+                .map(|h| h.parameters.len())
+                .sum();
+            let sketches: usize = inv.inventor_history.iter().map(|h| h.sketches.len()).sum();
+            let features: usize = inv.inventor_history.iter().map(|h| h.features.len()).sum();
+            writeln!(
+                out,
+                "Inventor history (read-only): {params} {}, {sketches} {}, {features} {} (use --json for details)",
+                show::counted(params, "parameter", "parameters"),
+                show::counted(sketches, "sketch", "sketches"),
+                show::counted(features, "feature", "features"),
+            )
+            .unwrap();
+        }
+        if !inv.solidworks_history.is_empty() {
+            let features: usize = inv
+                .solidworks_history
+                .iter()
+                .map(|h| h.features.len())
+                .sum();
+            let equations: usize = inv
+                .solidworks_history
+                .iter()
+                .map(|h| h.equations.len())
+                .sum();
+            writeln!(
+                out,
+                "SOLIDWORKS history (read-only): {features} {}, {equations} {} (use --json for details)",
+                show::counted(features, "feature", "features"),
+                show::counted(equations, "equation", "equations"),
+            )
+            .unwrap();
+        }
+        for transfer in &inv.transfers {
+            write!(
                 out,
                 "{}  {}  {}",
                 transfer.item,
-                transfer.reason,
-                transfer.consequence.as_deref().unwrap_or("")
+                show::outcome_str(transfer.outcome),
+                transfer.reason
             )
             .unwrap();
+            if let Some(detail) = &transfer.consequence {
+                write!(out, "  {detail}").unwrap();
+            }
+            out.push('\n');
+            if let Some(remedy) = transfer.remedy {
+                writeln!(out, "  hint: {remedy}").unwrap();
+            }
         }
         out
     };
@@ -385,14 +467,14 @@ fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
         Format::Dxf => Target::Dxf,
         Format::Iam => {
             return Err(bad_command(
-                "Inventor assemblies can only be read",
-                "Run feruscad formats for the available outputs.",
+                "Inventor assemblies can only be read by feruscad convert",
+                "Use --to ipt for a single solid, feruscad export --ipt for Inventor parts, or run feruscad formats.",
             ));
         }
         Format::F3d | Format::F3z => {
             return Err(bad_command(
-                "Fusion files can only be read",
-                "Run feruscad formats for the available outputs.",
+                "Fusion files can only be read by feruscad convert",
+                "Use feruscad export --f3d for Fusion parts, or run feruscad formats.",
             ));
         }
         Format::Sldprt | Format::Sldasm => {
@@ -460,9 +542,9 @@ fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
             .map_err(|e| file_failure(&out, e, json))?;
         (artifact.report(), Some(staged))
     };
-    let serialized = line(report);
     // publish the artifact last so a failed report never replaces existing geometry
     if let Some((path, dest)) = report_file {
+        let serialized = line(report);
         dest.stage(path, serialized.as_bytes())
             .and_then(|file| file.commit())
             .map_err(|e| file_failure(path, e, json))?;
@@ -471,7 +553,10 @@ fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
         file.commit().map_err(|e| file_failure(&out, e, json))?;
     }
     let text = if json {
-        serialized
+        line(&Envelope {
+            ok: true,
+            body: report,
+        })
     } else {
         let status = if args.dry_run { "Planned" } else { "Wrote" };
         let mut text = format!("{status} {}\n", out.display());
@@ -491,12 +576,18 @@ fn write_transfers(text: &mut String, report: &Report<'_>) {
     for transfer in report.transfers() {
         writeln!(
             text,
-            "{}  {}  {:?}  {}",
-            transfer.item, transfer.property, transfer.outcome, transfer.reason
+            "{}  {}  {}  {}",
+            transfer.item,
+            transfer.property,
+            show::outcome_str(transfer.outcome),
+            transfer.reason
         )
         .unwrap();
         if let Some(detail) = &transfer.consequence {
             writeln!(text, "  {detail}").unwrap();
+        }
+        if let Some(remedy) = transfer.remedy {
+            writeln!(text, "  hint: {remedy}").unwrap();
         }
     }
 }

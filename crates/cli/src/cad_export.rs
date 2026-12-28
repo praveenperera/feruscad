@@ -21,6 +21,7 @@ use feruscad_lang::parametric::{Capture, Error, lower, lower_part, part_key};
 use feruscad_lang::source::Source;
 
 use crate::args::{CadArgs, CadHistoryMode};
+use crate::model::ExportFailure;
 
 #[derive(Clone, Copy)]
 pub enum CadFormat {
@@ -104,17 +105,27 @@ impl<'a> CadRequest<'a> {
         )))
     }
 
-    pub fn freecad(self, verified: &Verified) -> Result<FreeCadFile, Fault> {
+    pub fn freecad(self, verified: &Verified) -> Result<FreeCadFile, ExportFailure> {
         let design = verified.design();
         let selected = self.part.map(|_| self.select(design)).transpose()?;
         let assembly = verified.fcstd_model(selected.map(Part::name))?;
         let name = self.part.unwrap_or(design.name().as_str());
         match editable_freecad(self.source, design, self.part, &assembly) {
             Ok(file) => Ok(file),
-            Err(losses) if self.mode == HistoryMode::Strict => Err(fault(refusal(
-                &format!("strict FreeCAD history refused for {name}"),
-                &losses,
-            ))),
+            Err(losses) if self.mode == HistoryMode::Strict => {
+                let hint = if self.part.is_none() && design.parts().len() > 1 {
+                    "Pass --cad-history allow-fixed (the default) to fall back to numeric/fixed geometry, or select one part with --cad-part <name>."
+                } else {
+                    "Pass --cad-history allow-fixed (the default) to fall back to numeric/fixed geometry."
+                };
+                Err(ExportFailure::cad_history_refused(
+                    refusal(
+                        &format!("strict FreeCAD history refused for {name}"),
+                        &losses,
+                    ),
+                    hint,
+                ))
+            }
             Err(losses) => Ok(FreeCadFile::Numeric {
                 document: WrittenFcstd::write(&assembly)?,
                 losses,
@@ -122,7 +133,7 @@ impl<'a> CadRequest<'a> {
         }
     }
 
-    fn prepare(&self, verified: &Verified) -> Result<CadPart, Fault> {
+    fn prepare(&self, verified: &Verified) -> Result<CadPart, ExportFailure> {
         let design = verified.design();
         let part = self.select(design)?;
         let name = part.name().as_str();
@@ -135,7 +146,13 @@ impl<'a> CadRequest<'a> {
         let construction = if bodies.len() > 1 {
             let loss = multi_body_transfer(name, &bodies, bodies_merged);
             if self.mode == HistoryMode::Strict {
-                return Err(fault(refusal("strict CAD history refused", &[loss])));
+                return Err(ExportFailure::cad_history_refused(
+                    refusal(
+                        &format!("strict CAD history refused for part {name}"),
+                        &[loss],
+                    ),
+                    "Pass --cad-history allow-fixed (the default) to write a checked fixed solid, or use --step or --fcstd to keep separate bodies and colors.",
+                ));
             }
             Construction::Fixed { losses: vec![loss] }
         } else {
@@ -147,10 +164,13 @@ impl<'a> CadRequest<'a> {
                     notes,
                 },
                 Err(losses) if self.mode == HistoryMode::Strict => {
-                    return Err(fault(refusal(
-                        &format!("strict CAD history refused for part {name}"),
-                        &losses,
-                    )));
+                    return Err(ExportFailure::cad_history_refused(
+                        refusal(
+                            &format!("strict CAD history refused for part {name}"),
+                            &losses,
+                        ),
+                        "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids.",
+                    ));
                 }
                 Err(losses) => Construction::Fixed { losses },
             }
@@ -184,7 +204,7 @@ impl<'a> CadExportWanted<'a> {
         std::iter::once(self.first).chain(self.rest.iter().copied())
     }
 
-    pub fn prepare(&self, verified: &Verified) -> Result<CadPart, Fault> {
+    pub fn prepare(&self, verified: &Verified) -> Result<CadPart, ExportFailure> {
         self.request.prepare(verified)
     }
 }
@@ -609,10 +629,15 @@ impl CadPart {
         })
     }
 
-    pub fn write(&self, format: CadFormat) -> Result<CadFile, Fault> {
+    pub fn write(&self, format: CadFormat) -> Result<CadFile, ExportFailure> {
         self.require_connected_solid(format)?;
         let part = &self.name;
-        let error = |why: String| fault(format!("{} part {part}: {why}", format.application()));
+        let strict_refused = |why: String| {
+            ExportFailure::cad_history_refused(
+                format!("{} part {part}: {why}", format.application()),
+                "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids.",
+            )
+        };
         let fallback = |why: String, notes: &[Transfer]| {
             let mut losses = notes.to_vec();
             losses.push(Transfer {
@@ -625,6 +650,7 @@ impl CadPart {
                 remedy: None,
             });
             self.write_fixed(format, &losses)
+                .map_err(ExportFailure::from)
         };
         let (bytes, editability, transfers) = match &self.construction {
             Construction::History {
@@ -664,9 +690,9 @@ impl CadPart {
                         }
                         Err(e) => Err(match &e {
                             InventorExportError::StrictHistoryRefused { reasons, .. } => {
-                                error(refusal(&e.to_string(), reasons))
+                                strict_refused(refusal(&e.to_string(), reasons))
                             }
-                            _ => error(e.to_string()),
+                            _ => strict_refused(e.to_string()),
                         }),
                     },
                     CadFormat::Sldprt => match write_solidworks(model, key, *mode) {
@@ -687,9 +713,9 @@ impl CadPart {
                         }
                         Err(e) => Err(match &e {
                             SolidworksExportError::StrictHistoryRefused { reasons, .. } => {
-                                error(refusal(&e.to_string(), reasons))
+                                strict_refused(refusal(&e.to_string(), reasons))
                             }
-                            _ => error(e.to_string()),
+                            _ => strict_refused(e.to_string()),
                         }),
                     },
                     CadFormat::F3d => match write_fusion(model, key, *mode) {
@@ -708,9 +734,9 @@ impl CadPart {
                         }
                         Err(e) => Err(match &e {
                             FusionExportError::StrictHistoryRefused { reasons, .. } => {
-                                error(refusal(&e.to_string(), reasons))
+                                strict_refused(refusal(&e.to_string(), reasons))
                             }
-                            _ => error(e.to_string()),
+                            _ => strict_refused(e.to_string()),
                         }),
                     },
                 };
@@ -718,7 +744,11 @@ impl CadPart {
                 transfers.extend(extra);
                 (bytes, editability, transfers)
             }
-            Construction::Fixed { losses } => return self.write_fixed(format, losses),
+            Construction::Fixed { losses } => {
+                return self
+                    .write_fixed(format, losses)
+                    .map_err(ExportFailure::from);
+            }
         };
         Ok(CadFile {
             format,
@@ -812,11 +842,13 @@ fn build() -> Result<Design> {
         let Err(error) = request.freecad(&verified) else {
             panic!("strict history accepted a different second body");
         };
+        assert!(error.is_refusal());
         assert!(
             error
-                .to_string()
+                .reason()
                 .contains("second: rebuilt placement or geometry differs"),
-            "{error}"
+            "{}",
+            error.reason()
         );
         let fallback = CadRequest {
             mode: HistoryMode::AllowFixed,

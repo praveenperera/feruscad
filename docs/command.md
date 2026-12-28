@@ -59,7 +59,7 @@ targets and selection IDs. The reader can identify Inventor and SOLIDWORKS parts
 and assemblies from their contents even without a file extension.
 For Parasolid, IGES and FreeCAD,
 the extension selects the reader if the contents show no known format.
-All three commands accept `--json` for one JSON object on standard output.
+All three commands accept `--json` for one JSON object on standard output, with `"ok"` set to `true` on success and `false` on refusal or error.
 
 In the table, *solids* means F3D, F3Z, IPT, IAM, SLDPRT, SLDASM, STEP,
 Parasolid (`.x_t` and `.x_b`), IGES (`.iges` and `.igs`) or FreeCAD (`.fcstd`).
@@ -89,6 +89,8 @@ second copy. Mesh files use `mesh-1` and `mesh-1.2`. Drawings use IDs such as `l
 requires an explicit selection. Every selected item must be available. The
 report lists all excluded items. Use `--allow-repairs` to accept STEP edges
 sewn by the reader or outlines it had to reverse.
+
+The CLI caps any single file read from disk at 64 MiB. Across a multi-file assembly, the exchange library allows up to 512 MiB of combined input bytes, 512 MiB of encoded output bytes, and 4,000,000 triangles; unpacked stream reads for Inventor and SOLIDWORKS are capped at 128 MiB (with SOLIDWORKS refusing any single component list over 16 MiB). The browser converter enforces tighter caps of 25 MiB per input file, 128 MiB of unpacked streams, and 500,000 triangles.
 
 ### Parasolid, IGES and FreeCAD solids
 
@@ -141,9 +143,10 @@ including the parts of each subassembly. The CLI matches file names without
 regard to ASCII letter case and ignores the directories in saved paths. Use regular
 files only. Missing or ambiguous files and circular references stop import.
 If a file contains a Git LFS pointer, the error names the component. Replace
-the pointer with the actual file. The CLI allows 128 MiB for all stored and
-expanded component lists together, and refuses any single component list over
-16 MiB. Import has a separate 128 MiB limit.
+the pointer with the actual file. The CLI caps each component file at 64 MiB and allows 128 MiB for all stored and
+expanded component lists together, refusing any single component list over
+16 MiB. Import uses a separate 128 MiB unpacked-stream limit (and 512 MiB across
+all supplied files together).
 
 FerusCAD reads the saved solids and uses rigid placements for components in
 their default configuration. It converts meters to millimeters, flattens the
@@ -292,7 +295,8 @@ the units in the file.
 Use `--dry-run` to check a plan without writing geometry. Use `--report FILE`
 to save the plan or the successful conversion report as JSON. The
 `feruscad.exchange` version 1 report gives each property's origin, outcome
-and reason. The reader checks layer names, bounds and total stroke length
+and reason; `--json` on standard output includes the same fields plus `"ok": true`
+(or `"ok": false` on refusal). The reader checks layer names, bounds and total stroke length
 before publication. It measures DXF strokes before joining endpoints.
 It also checks the SVG path count per layer. An open path that returns to
 a shared corner can become a closed path in SVG. Conversion
@@ -686,8 +690,8 @@ exit codes are the same with and without it:
 | Code | Meaning |
 | --- | --- |
 | 0 | all is well |
-| 1 | the model, its sizes or its design are refused, or a toolpath check failed or could not finish |
-| 2 | an argument is wrong, a name is unknown, a file cannot be read or written, or CAD export is refused (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`) |
+| 1 | the model, its sizes, its design or strict CAD history are refused, or a toolpath check failed or could not finish |
+| 2 | an argument is wrong, a name is unknown, a file cannot be read or written, or CAD export cannot encode the geometry (for example unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`) |
 | 3 | feruscad itself failed |
 
 Exit code 3 is a mistake in feruscad and says nothing about the model. The answer begins with `error[internal]`, and has the place in
@@ -811,7 +815,8 @@ retains those steps for edits and rebuilds.
 
 With `--cad-history strict`, export stops before it replaces any file if the selected shape lacks a step
 or equation, if a missing step could affect any part, if the rebuilt solid differs, or if the writer cannot
-keep the construction editable.
+keep the construction editable. Strict CAD history refusals report `cad_history_refused` and exit with code 1
+(while unreadable files, bad options or non-strict export failures exit with code 2).
 
 ### FreeCAD
 

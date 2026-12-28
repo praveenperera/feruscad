@@ -261,17 +261,32 @@ fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
     ]
     .concat();
     let (exit, text) = folder.told(&[&args[..], &["--cad-history", "strict"]].concat());
-    assert_eq!(exit, 2, "{text}");
+    assert_eq!(exit, 1, "{text}");
     assert_has(
         &text,
         &[
+            "error[cad_history_refused]",
             "strict CAD history refused",
             "capture_omission",
             "top",
             "base.moved(",
+            "--cad-history allow-fixed",
         ],
     );
     assert_eq!(fs::read(folder.0.join("plate.IPT")).unwrap(), b"mine");
+    let (exit, json_text) =
+        folder.told(&[&args[..], &["--cad-history", "strict", "--json"]].concat());
+    assert_eq!(exit, 1, "{json_text}");
+    let refused_json: Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(refused_json["ok"], false);
+    assert_eq!(
+        refused_json["export"]["problem"]["code"],
+        "cad_history_refused"
+    );
+    assert_has(
+        refused_json["export"]["problem"]["hint"].as_str().unwrap(),
+        &["--cad-history allow-fixed"],
+    );
     let report = export(
         &folder,
         &[&args[2..], &["--cad-history", "allow-fixed"]].concat(),
@@ -297,13 +312,17 @@ fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
     assert_has(
         &text,
         &[
-            "fixed_solid",
+            "wrote plate.IPT (ipt, part top): fixed_solid, 0 native Inventor runs",
+            "wrote plate.SLDPRT (sldprt, part top): fixed_solid, 0 native SOLIDWORKS runs",
+            "wrote plate.F3D (f3d, part top): fixed_solid, 0 native Fusion runs",
             "capture_omission",
-            "0 native Inventor runs",
-            "0 native SOLIDWORKS runs",
-            "0 native Fusion runs",
+            "unsupported",
             "internal Fusion encoder",
         ],
+    );
+    assert!(
+        !text.contains("Unsupported") && !text.contains("Translated"),
+        "CAD export transfer outcomes should be lowercase: {text}"
     );
     assert!(
         !text.contains("fusion_encoder_notice"),
@@ -394,7 +413,11 @@ fn build() -> Result<Design> {
         "--cad-history",
         "strict",
     ]);
-    assert_eq!(exit, 2, "{text}");
+    assert_eq!(exit, 1, "{text}");
+    assert_has(
+        &text,
+        &["error[cad_history_refused]", "--cad-history allow-fixed"],
+    );
     assert_eq!(fs::read(folder.0.join("overlap.ipt")).unwrap(), b"mine");
 
     let report = export(
@@ -512,16 +535,18 @@ fn build() -> Result<Design> {
         "--cad-history",
         "strict",
     ]);
-    assert_eq!(exit, 2, "{text}");
+    assert_eq!(exit, 1, "{text}");
     assert_has(
         &text,
         &[
-            "strict CAD history refused",
+            "error[cad_history_refused]",
+            "strict CAD history refused for part sign",
             "bodies_merged",
             "plate",
             "mark",
             "white",
             "blue",
+            "--cad-history allow-fixed",
         ],
     );
     assert_eq!(fs::read(folder.0.join("sign.IPT")).unwrap(), b"mine");
@@ -623,13 +648,15 @@ fn build() -> Result<Design> {
         "--cad-history",
         "strict",
     ]);
-    assert_eq!(exit, 2, "{text}");
+    assert_eq!(exit, 1, "{text}");
     assert_has(
         &text,
         &[
-            "strict CAD history refused",
+            "error[cad_history_refused]",
+            "strict CAD history refused for part pair",
             "body_metadata_omitted",
             "use --step or --fcstd",
+            "--cad-history allow-fixed",
         ],
     );
 
@@ -731,8 +758,15 @@ fn refuse_part(folder: &Folder, part: &str, flag: &str, file: &str, why: &str) -
         "--cad-history",
         "strict",
     ]);
-    assert_eq!(exit, 2, "{text}");
-    assert_has(&text, &[why]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(
+        &text,
+        &[
+            why,
+            "error[cad_history_refused]",
+            "--cad-history allow-fixed",
+        ],
+    );
     assert_eq!(fs::read(path).unwrap(), b"previous");
     text
 }
@@ -1299,10 +1333,17 @@ fn build() -> Result<Design> {
         ]
         .concat(),
     );
-    assert_eq!(exit, 2, "{text}");
+    assert_eq!(exit, 1, "{text}");
     assert_has(
         &text,
-        &["strict FreeCAD history refused", "pair", "left", "right"],
+        &[
+            "error[cad_history_refused]",
+            "strict FreeCAD history refused",
+            "pair",
+            "left",
+            "right",
+            "--cad-history allow-fixed",
+        ],
     );
     let path = folder.0.join("old.FCStd");
     assert_eq!(fs::read(&path).unwrap(), b"mine");
@@ -1447,7 +1488,11 @@ fn build() -> Result<Design> {
     assert_eq!(exit, 0, "{text}");
     assert_has(
         &text,
-        &["numeric_features", "0 native FreeCAD runs", "size_of_pin()"],
+        &[
+            "wrote pin.FCStd: 1 of 1 body has numeric features",
+            "numeric_features (fallback without authored equations), 0 native FreeCAD runs",
+            "size_of_pin()",
+        ],
     );
 }
 
@@ -1472,10 +1517,15 @@ fn build() -> Result<Design> {
         ]
         .concat(),
     );
-    assert_eq!(exit, 2, "{text}");
+    assert_eq!(exit, 1, "{text}");
     assert_has(
         &text,
-        &["pair / step_1", "PartDesign needs a single connected solid"],
+        &[
+            "error[cad_history_refused]",
+            "pair / step_1",
+            "PartDesign needs a single connected solid",
+            "--cad-history allow-fixed",
+        ],
     );
     assert_eq!(fs::read(folder.0.join("pair.FCStd")).unwrap(), b"mine");
     let report = export(&folder, &args);
@@ -1529,8 +1579,15 @@ fn build() -> Result<Design> {
         "--cad-history",
         "strict",
     ]);
-    assert_eq!(exit, 2, "{text}");
-    assert_has(&text, &["mates would become fixed placements"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(
+        &text,
+        &[
+            "error[cad_history_refused]",
+            "mates would become fixed placements",
+            "--cad-history allow-fixed",
+        ],
+    );
     assert_eq!(fs::read(folder.0.join("model.FCStd")).unwrap(), bytes);
 }
 
@@ -1585,8 +1642,15 @@ fn build() -> Result<Design> {
         "--cad-history",
         "strict",
     ]);
-    assert_eq!(exit, 2, "{text}");
-    assert_has(&text, &["places"]);
+    assert_eq!(exit, 1, "{text}");
+    assert_has(
+        &text,
+        &[
+            "error[cad_history_refused]",
+            "places",
+            "--cad-history allow-fixed",
+        ],
+    );
     assert_eq!(fs::read(placed_dir.0.join("model.FCStd")).unwrap(), b"keep");
 
     // Selecting the part itself still exports in local coordinates with a places note
@@ -1619,7 +1683,13 @@ fn build() -> Result<Design> {
     let folder = Folder::new("cad-freecad-short-fallback", &[("model.fcad", model)]);
     let (exit, text) = folder.told(&["export", "model.fcad", "--fcstd", "cone.FCStd"]);
     assert_eq!(exit, 0, "{text}");
-    assert_has(&text, &["no part could be captured for editable history"]);
+    assert_has(
+        &text,
+        &[
+            "no part could be captured for editable history",
+            "(use --json for details)",
+        ],
+    );
     assert!(
         !text.contains("the model has no part"),
         "misleading empty-model text should not appear: {text}"
@@ -1627,6 +1697,25 @@ fn build() -> Result<Design> {
     assert!(
         !text.contains("top: 4mm"),
         "multi-line raw source should stay collapsed in text output: {text}"
+    );
+
+    // long single-line transfer details (over 96 chars) should not clip actionable reasons
+    let long_bodies = r#"//! Multi-body part with descriptive body names
+fn build() -> Result<Design> {
+    let a = box(width: 10mm, depth: 10mm, height: 3mm, center: (-10mm, 0mm, 1.5mm))?
+    let b = box(width: 10mm, depth: 10mm, height: 3mm, center: (10mm, 0mm, 1.5mm))?
+    design(parts: [part_of_bodies("enclosure", [body("left-mounting-flange-housing-section", a)?, body("right-mounting-flange-housing-section", b)?], pieces: 2)?])
+}
+"#;
+    let long_folder = Folder::new("cad-freecad-long-detail", &[("model.fcad", long_bodies)]);
+    let (exit, text) = long_folder.told(&["export", "model.fcad", "--fcstd", "enclosure.FCStd"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "left-mounting-flange-housing-section",
+            "right-mounting-flange-housing-section",
+        ],
     );
 }
 
@@ -1838,10 +1927,15 @@ fn a_late_history_refusal_preserves_every_destination() {
         "--f3d",
         "lid.F3D",
     ]);
-    assert_eq!(exit, 2, "{text}");
+    assert_eq!(exit, 1, "{text}");
     assert_has(
         &text,
-        &["Fusion", "additional pad requires stored geometry"],
+        &[
+            "error[cad_history_refused]",
+            "Fusion",
+            "additional pad requires stored geometry",
+            "--cad-history allow-fixed",
+        ],
     );
     assert_eq!(fs::read(folder.0.join("lid.FCStd")).unwrap(), b"prior");
     assert_eq!(fs::read(folder.0.join("lid.F3D")).unwrap(), b"saved");

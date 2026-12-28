@@ -17,7 +17,15 @@ fn run(dir: &Folder, args: &[&str], expected: i32) -> Value {
     let (code, text) = dir.told(&command);
     assert_eq!(code, expected, "{command:?}: {text}");
     assert_eq!(text.lines().count(), 1);
-    serde_json::from_str(&text).unwrap()
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["ok"], expected == 0, "{command:?}: {value}");
+    value
+}
+
+fn without_ok(value: &Value) -> Value {
+    let mut map = value.as_object().unwrap().clone();
+    assert_eq!(map.remove("ok"), Some(Value::Bool(true)));
+    Value::Object(map)
 }
 
 #[test]
@@ -59,7 +67,7 @@ fn inspect_plan_and_write_a_single_placement() {
         json!(["body-1.1", "body-1.3"])
     );
     assert_eq!(
-        made,
+        without_ok(&made),
         serde_json::from_slice::<Value>(&fs::read(dir.0.join("made.json")).unwrap()).unwrap()
     );
     let bytes = fs::read(dir.0.join("boxes.stl")).unwrap();
@@ -273,7 +281,7 @@ fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
     assert_eq!(plan["status"], "planned");
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(dir.0.join("plan.json")).unwrap()).unwrap(),
-        plan
+        without_ok(&plan)
     );
     assert!(!dir.0.join("copy.obj").exists());
 }
@@ -344,7 +352,10 @@ fn solid_files_go_both_ways_with_their_losses() {
         let made = run(&dir, &[&arguments[..], &["--report", &report]].concat(), 0);
         assert_eq!(made["selection"]["occurrences"], 1);
         let saved = fs::read(dir.0.join(report)).unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), made);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&saved).unwrap(),
+            without_ok(&made)
+        );
         let stl = fs::read(dir.0.join(out)).unwrap();
         let mesh = read_stl(&stl, FileUnit::Millimeter).unwrap();
         assert!((mesh.volume() - 6.).abs() < 1e-5);
@@ -1206,4 +1217,100 @@ fn solidworks_lookup_stops_at_the_shared_limit_and_keeps_the_refusal_report() {
     assert!(reasons(&refused).contains(&"solidworks_saved_placements"));
     assert!(reasons(&refused).contains(&"solidworks_incomplete"));
     assert!(!dir.0.join("absent.step").exists());
+}
+
+#[test]
+fn step_repair_refusal_lists_repairs_and_hints_allow_repairs() {
+    let mut flipped_one = false;
+    let flipped: String = step::boxes(1)
+        .lines()
+        .map(|line| {
+            if !flipped_one && line.contains("FACE_OUTER_BOUND(") && line.ends_with(",.T.);") {
+                flipped_one = true;
+                format!("{}\n", line.replacen(",.T.);", ",.F.);", 1))
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    assert!(flipped_one, "expected FACE_OUTER_BOUND in box STEP");
+    let dir = Folder::new("step-repairs", &[("repaired.step", &flipped)]);
+
+    let (code, text) = dir.told(&["convert", "repaired.step", "--to", "stl"]);
+    assert_eq!(code, 1, "{text}");
+    assert_has(
+        &text,
+        &[
+            "Conversion refused",
+            "edges_sewn",
+            "outlines_reoriented",
+            "fixed",
+            "Pass --allow-repairs to accept listed STEP repairs",
+        ],
+    );
+    assert!(
+        !text.contains("Fixed"),
+        "transfer outcome should use lowercase display: {text}"
+    );
+    assert!(!dir.0.join("repaired.stl").exists());
+
+    let refusal = run(&dir, &["convert", "repaired.step", "--to", "stl"], 1);
+    assert_eq!(refusal["code"], "repair_required");
+    assert!(reasons(&refusal).contains(&"edges_sewn"));
+    assert!(reasons(&refusal).contains(&"outlines_reoriented"));
+
+    let (code, text) = dir.told(&["convert", "repaired.step", "--to", "stl", "--allow-repairs"]);
+    assert_eq!(code, 0, "{text}");
+    assert_has(&text, &["Wrote repaired.stl", "fixed", "edges_sewn"]);
+    assert!(!text.contains("Fixed"), "{text}");
+    assert!(dir.0.join("repaired.stl").exists());
+}
+
+#[test]
+fn exchange_text_uses_lowercase_outcomes_remedies_history_and_clean_lines() {
+    let svg = r#"<svg><g id="etch"><line x2="1" stroke="red"/></g></svg>"#;
+    let dir = Folder::new(
+        "exchange-ux",
+        &[("paths.svg", svg), ("box.step", &step::boxes(1))],
+    );
+    fs::write(dir.0.join("cube.f3d"), fusion::cube()).unwrap();
+
+    // inspect trims trailing spaces and prints remedies & lowercase outcomes
+    let (code, text) = dir.told(&["inspect", "paths.svg"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.lines().all(|line| line == line.trim_end()),
+        "inspect text must not have trailing whitespace:\n{text:?}"
+    );
+    assert_has(
+        &text,
+        &[
+            "missing",
+            "hint: Specify the unit of one drawing coordinate",
+        ],
+    );
+
+    // Fusion inspect prints lowercase transfer outcomes and read-only history summary
+    let (code, text) = dir.told(&["inspect", "cube.f3d"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.lines().all(|line| line == line.trim_end()),
+        "inspect text must not have trailing whitespace:\n{text:?}"
+    );
+    assert_has(&text, &["unsupported", "Fusion history (read-only):"]);
+    assert!(!text.contains("Unsupported"), "{text}");
+
+    // convert text uses lowercase outcomes and prints transfer remedies
+    let (code, text) = dir.told(&["convert", "cube.f3d", "--to", "step"]);
+    assert_eq!(code, 0, "{text}");
+    assert_has(&text, &["Wrote cube.step", "unsupported"]);
+    assert!(!text.contains("Unsupported"), "{text}");
+
+    // read-only output extensions point to feruscad export
+    let (code, text) = dir.told(&["convert", "box.step", "-o", "out.f3d"]);
+    assert_eq!(code, 2, "{text}");
+    assert_has(&text, &["bad_command", "feruscad export --f3d"]);
+    let (code, text) = dir.told(&["convert", "box.step", "-o", "out.iam"]);
+    assert_eq!(code, 2, "{text}");
+    assert_has(&text, &["bad_command", "--to ipt", "feruscad export --ipt"]);
 }

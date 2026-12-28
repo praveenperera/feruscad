@@ -1372,7 +1372,8 @@ fn build() -> Result<Design> {
     assert_has(
         &text,
         &[
-            "wrote old.FCStd: 1 of 2 bodies are parametric, 5 features, 1 fixed surface\n",
+            "wrote old.FCStd: 1 of 2 bodies have numeric features, 5 features, 1 fixed surface\n",
+            "  numeric_and_fixed (fallback without authored equations), 0 native FreeCAD runs\n",
             "  post: some of it is a fixed surface (shaped extrude)\n",
         ],
     );

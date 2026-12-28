@@ -19,14 +19,14 @@ use feruscad_lang::{
 
 use crate::blame::Blame;
 use crate::bought::Bought;
-use crate::cad_export::CadFile;
+use crate::cad_export::{CadFile, FreeCadFile};
 use crate::certificate::Certified;
 use crate::features;
 use crate::growth::{delta_json, mass_field, total_json, total_text};
 use crate::list::shell_word;
 use crate::model::{
-    Build, Compared, Done, EndsTried, FcstdWritten, Files, FilesThere, FlatWritten, GlbWritten,
-    HistoryWritten, Judged, Misnamed, Results, Sidecar, StepWritten, Written,
+    Build, Compared, Done, EndsTried, ExportFailure, FcstdWritten, Files, FilesThere, FlatWritten,
+    GlbWritten, HistoryWritten, Judged, Misnamed, Results, Sidecar, StepWritten, Written,
 };
 use crate::printer::Chosen;
 use crate::values::Values;
@@ -230,7 +230,7 @@ impl Shown<'_> {
         if let Some(written) = &done.written {
             match &written.result {
                 Ok(files) => files_text(out, written, files),
-                Err(fault) => fault_text(out, fault),
+                Err(failure) => export_failure_text(out, failure),
             }
         }
         done.certificate.text(out);
@@ -245,7 +245,7 @@ impl Shown<'_> {
             };
             // what stops an export can also be why nobody can tell, and once is enough
             let is_told = match (done.written.as_ref().map(|own| &own.result), there) {
-                (Some(Err(fault)), FilesThere::Unknown { why, .. }) => fault.reason == *why,
+                (Some(Err(failure)), FilesThere::Unknown { why, .. }) => failure.reason() == *why,
                 _ => false,
             };
             if !is_told {
@@ -339,6 +339,13 @@ impl Shown<'_> {
                 }
                 _ if done.ready.is_some() && done.pass().is_none() => "see each FAIL above".into(),
                 (_, Some(why)) => format!("held back: {why}"),
+                _ if done
+                    .written
+                    .as_ref()
+                    .is_some_and(|w| matches!(&w.result, Err(err) if err.is_refusal())) =>
+                {
+                    "refused: CAD history could not be kept editable".to_string()
+                }
                 _ => "failed: the files are not written".to_string(),
             },
         };
@@ -484,7 +491,7 @@ impl Shown<'_> {
                 ),
                 ("write_ms", in_ms(written.time)),
             ]),
-            Err(fault) => Json::Object(vec![("problem", fault_json(fault))]),
+            Err(failure) => Json::Object(vec![("problem", export_failure_json(failure))]),
         });
         fields.push(("export", files.unwrap_or(Json::Null)));
         fields.push(("certificate", done.certificate.json()));
@@ -554,9 +561,9 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
         let cad = &file.contents;
         let _ = writeln!(
             out,
-            "{} {} (part {}): {}, 0 native {} runs",
-            cad.format.extension(),
+            "wrote {} ({}, part {}): {}, 0 native {} runs",
             file.path.display(),
+            cad.format.extension(),
             cad.part,
             cad.editability.as_str(),
             cad.format.application()
@@ -569,16 +576,19 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
             }
             let _ = write!(
                 out,
-                "  {} {} {:?}: {}",
-                t.item, t.property, t.outcome, t.reason
+                "  {} {} {}: {}",
+                t.item,
+                t.property,
+                outcome_str(t.outcome),
+                t.reason
             );
             if let Some(detail) = &t.consequence {
                 let _ = write!(out, " ({detail})");
             }
-            if let Some(remedy) = t.remedy {
-                let _ = write!(out, " {remedy}");
-            }
             out.push('\n');
+            if let Some(remedy) = t.remedy {
+                let _ = writeln!(out, "    hint: {remedy}");
+            }
         }
         if encoder_notices > 0 {
             let _ = writeln!(
@@ -864,8 +874,22 @@ fn form_word(form: FcstdForm) -> &'static str {
     }
 }
 
+/// Lowercase outcome label matching JSON output
+pub fn outcome_str(outcome: feruscad_exchange::Outcome) -> &'static str {
+    use feruscad_exchange::Outcome;
+    match outcome {
+        Outcome::Preserved => "preserved",
+        Outcome::Translated => "translated",
+        Outcome::Approximated => "approximated",
+        Outcome::Fixed => "fixed",
+        Outcome::Unsupported => "unsupported",
+        Outcome::Missing => "missing",
+        Outcome::Invalidated => "invalidated",
+    }
+}
+
 fn transfers_json(entries: &[feruscad_exchange::Transfer]) -> Json {
-    use feruscad_exchange::{Origin, Outcome};
+    use feruscad_exchange::Origin;
 
     let transfers = entries.iter().map(|t| {
         let origin = match t.origin {
@@ -874,20 +898,11 @@ fn transfers_json(entries: &[feruscad_exchange::Transfer]) -> Json {
             Origin::Inferred => "inferred",
             Origin::Generated => "generated",
         };
-        let outcome = match t.outcome {
-            Outcome::Preserved => "preserved",
-            Outcome::Translated => "translated",
-            Outcome::Approximated => "approximated",
-            Outcome::Fixed => "fixed",
-            Outcome::Unsupported => "unsupported",
-            Outcome::Missing => "missing",
-            Outcome::Invalidated => "invalidated",
-        };
         Json::Object(vec![
             ("item", t.item.clone().into()),
             ("property", t.property.into()),
             ("origin", origin.into()),
-            ("outcome", outcome.into()),
+            ("outcome", outcome_str(t.outcome).into()),
             ("reason", t.reason.into()),
             ("consequence", Json::text_or_null(t.consequence.as_deref())),
             ("remedy", Json::text_or_null(t.remedy)),
@@ -915,12 +930,13 @@ fn one_line(detail: &str) -> String {
         .filter(|line| !line.is_empty());
     let first = lines.next().unwrap_or("");
     let more = lines.next().is_some();
-    const MAX: usize = 96;
+    const MAX: usize = 240;
     if first.chars().count() > MAX {
         let short: String = first.chars().take(MAX).collect();
-        format!("{short}...")
+        let trimmed = short.trim_end();
+        format!("{trimmed}... (use --json for details)")
     } else if more {
-        format!("{first} ...")
+        format!("{first} ... (use --json for details)")
     } else {
         first.to_owned()
     }
@@ -931,20 +947,39 @@ fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
     let own = fcstd.contents.document();
     let (features, surfaces) = (own.feature_count(), own.surface_count());
     let all = own.bodies().len();
-    let _ = writeln!(
-        out,
-        "wrote {}: {} of {all} {} parametric, {features} {}, {surfaces} fixed {}",
-        fcstd.path.display(),
-        own.body_count(FcstdForm::Parametric),
-        counted(all, "body is", "bodies are"),
-        counted(features, "feature", "features"),
-        counted(surfaces, "surface", "surfaces"),
-    );
-    let _ = writeln!(
-        out,
-        "  {}, 0 native FreeCAD runs",
-        fcstd.contents.editability()
-    );
+    let full = own.body_count(FcstdForm::Parametric);
+    match &fcstd.contents {
+        FreeCadFile::Authored { .. } => {
+            let _ = writeln!(
+                out,
+                "wrote {}: {full} of {all} {} parametric, {features} {}, {surfaces} fixed {}",
+                fcstd.path.display(),
+                counted(all, "body is", "bodies are"),
+                counted(features, "feature", "features"),
+                counted(surfaces, "surface", "surfaces"),
+            );
+            let _ = writeln!(
+                out,
+                "  {}, 0 native FreeCAD runs",
+                fcstd.contents.editability()
+            );
+        }
+        FreeCadFile::Numeric { .. } => {
+            let _ = writeln!(
+                out,
+                "wrote {}: {full} of {all} {} numeric features, {features} {}, {surfaces} fixed {}",
+                fcstd.path.display(),
+                counted(all, "body has", "bodies have"),
+                counted(features, "feature", "features"),
+                counted(surfaces, "surface", "surfaces"),
+            );
+            let _ = writeln!(
+                out,
+                "  {} (fallback without authored equations), 0 native FreeCAD runs",
+                fcstd.contents.editability()
+            );
+        }
+    }
     let mut recheck = false;
     for transfer in fcstd.contents.transfers() {
         if !matches!(
@@ -962,6 +997,9 @@ fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
                         transfer.property,
                         one_line(detail)
                     );
+                    if let Some(remedy) = transfer.remedy {
+                        let _ = writeln!(out, "    hint: {remedy}");
+                    }
                 }
             }
         }
@@ -1509,6 +1547,38 @@ pub fn input_json(input: &InputInfo) -> Json {
 /// The rules between the inputs for a program that reads them
 pub fn rules_json(source: &Source, rules: &[InputRule]) -> Json {
     Json::List(rules.iter().map(|own| own.to_json(source)).collect())
+}
+
+fn export_failure_text(out: &mut String, failure: &ExportFailure) {
+    match failure {
+        ExportFailure::Fault(fault) => fault_text(out, fault),
+        ExportFailure::CadHistoryRefused { reason, hint } => {
+            let _ = writeln!(
+                out,
+                "error[cad_history_refused]: CAD export: {}",
+                without_noise(reason)
+            );
+            let _ = writeln!(out, "  hint: {hint}");
+        }
+    }
+}
+
+fn export_failure_json(failure: &ExportFailure) -> Json {
+    match failure {
+        ExportFailure::Fault(fault) => fault_json(fault),
+        ExportFailure::CadHistoryRefused { reason, hint } => Json::Object(vec![
+            ("code", "cad_history_refused".into()),
+            ("severity", "error".into()),
+            (
+                "message",
+                format!("CAD export: {}", without_noise(reason)).into(),
+            ),
+            ("found", Json::Null),
+            ("expected", Json::Null),
+            ("place", Json::Null),
+            ("hint", hint.as_str().into()),
+        ]),
+    }
 }
 
 /// A fault that no line of the model is to blame for

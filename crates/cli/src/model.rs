@@ -256,11 +256,46 @@ impl FilesThere {
     }
 }
 
+/// Why an export could not write its files
+#[derive(Debug)]
+pub enum ExportFailure {
+    /// A file, option or SDK fault
+    Fault(Fault),
+    /// A strict CAD history refusal
+    CadHistoryRefused { reason: String, hint: String },
+}
+
+impl ExportFailure {
+    pub fn cad_history_refused(reason: String, hint: impl Into<String>) -> Self {
+        Self::CadHistoryRefused {
+            reason,
+            hint: hint.into(),
+        }
+    }
+
+    pub fn is_refusal(&self) -> bool {
+        matches!(self, Self::CadHistoryRefused { .. })
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Fault(fault) => &fault.reason,
+            Self::CadHistoryRefused { reason, .. } => reason,
+        }
+    }
+}
+
+impl From<Fault> for ExportFailure {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
 /// The files of an export
 pub struct Written {
     pub folder: PathBuf,
     pub scope: Scope,
-    pub result: Result<Files, Fault>,
+    pub result: Result<Files, ExportFailure>,
     pub time: Duration,
 }
 
@@ -460,7 +495,7 @@ impl ReadyFiles {
         folder: &Path,
         wanted: &Wanted<'_>,
         inputs: &[PathBuf],
-    ) -> Result<Self, Fault> {
+    ) -> Result<Self, ExportFailure> {
         let export = match wanted.scope {
             Scope::Export(policy) => verified.ready_export_with(folder, policy),
             Scope::Viewer => verified.ready_preview(folder),
@@ -1523,9 +1558,22 @@ impl Session {
         };
         let results = written.into_iter().zip(certificates);
         let all: Vec<Done<'_>> = runs.into_iter().zip(results).map(done).collect();
+        let has_write_refusal = all.iter().any(|own| {
+            own.written
+                .as_ref()
+                .is_some_and(|w| matches!(&w.result, Err(err) if err.is_refusal()))
+        });
+        let has_write_fault = all.iter().any(|own| {
+            own.written
+                .as_ref()
+                .is_some_and(|w| matches!(&w.result, Err(err) if !err.is_refusal()))
+                || !own.certificate.is_good()
+        });
         let end = if all.iter().all(|own| own.is_good) {
             End::Done
-        } else if all.iter().all(|own| own.build.is_good()) {
+        } else if all.iter().all(|own| own.build.is_good())
+            && (!has_write_refusal || has_write_fault)
+        {
             // the designs are right, and their files could not be written
             End::Failed
         } else {
@@ -1579,7 +1627,7 @@ pub fn write_all(
     let mut out: Vec<Option<Written>> = runs.iter().map(|_| None).collect();
     for ((written, (run, _)), files) in out.iter_mut().zip(runs).zip(ready) {
         let (start, made) = (Instant::now(), files.time);
-        let result = files.write();
+        let result = files.write().map_err(ExportFailure::from);
         let is_written = result.is_ok();
         *written = Some(Written {
             folder: run.out.clone(),

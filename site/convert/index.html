@@ -62,7 +62,7 @@
       </svg>
     </div>
     <div class="pairs">
-      <article><h3>Solid CAD and 3D meshes</h3><p>Convert Fusion 360 F3D files, self-contained F3Z packages, Inventor IPT parts and SOLIDWORKS SLDPRT parts to STEP or a mesh. Export one supported solid as a fixed IPT part. For IAM or SLDASM assemblies with separate files, use the local command line.</p></article>
+      <article><h3>Solid CAD and 3D meshes</h3><p>Convert Fusion 360 F3D and F3Z, Inventor IPT, SOLIDWORKS SLDPRT, STEP, Parasolid XT/XB, IGES, FreeCAD FCStd and 3D meshes between solid and mesh formats. Export one supported solid as a fixed IPT part. For IAM or SLDASM assemblies with separate files, use the local command line.</p></article>
       <article><h3>DXF ↔ SVG</h3><p>Choose layers and drawing units. Export cut paths or display SVG, or convert SVG back to DXF.</p></article>
     </div>
   </section>
@@ -83,12 +83,12 @@
           <div class="bar"><h3 id="items-heading">Parts</h3><button type="button" class="link" id="whole">Use whole file</button></div>
           <div id="items"></div>
           <button type="button" class="link" id="available" hidden>Use all available items</button>
-          <label id="repairs" hidden><input id="repair" type="checkbox"> Accept listed STEP repairs</label>
         </div>
         <div class="settings">
           <label>Convert to<select id="target"></select></label>
           <label id="looks" hidden>SVG style<select id="look"><option value="cut">Cut</option><option value="picture">Picture</option></select></label>
         </div>
+        <label id="repairs" hidden><input id="repair" type="checkbox"> Accept listed STEP repairs</label>
       </fieldset>
       <button type="button" class="primary" id="convert" disabled>Convert</button>
     </section>

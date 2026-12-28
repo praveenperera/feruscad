@@ -176,7 +176,8 @@ try {
     if (target === "ipt" || /\.f3[dz]$/i.test(name)) {
       assert.equal(await page.innerText("#command"), "feruscad " + args.join(" "));
     }
-    const report = JSON.parse(execFileSync(cli, [...args, "--json"], { cwd: dir }));
+    const { ok, ...report } = JSON.parse(execFileSync(cli, [...args, "--json"], { cwd: dir }));
+    assert.equal(ok, true);
     assertMatchesCli(result, join(dir, output));
     if (target === "ipt" || /\.f3[dz]$/i.test(name)) {
       const saved = page.waitForEvent("download");
@@ -336,6 +337,18 @@ try {
     assert.ok(await page.isHidden("#terminal"));
     assert.ok(await page.isDisabled("#convert"));
   }
+
+  // exercise lazy WASM load failure: local CLI fallback stays available
+  const failCadmpeg = route => route.fulfill({ status: 200, contentType: "application/gzip", body: "not-gzip" });
+  await context.route("**/convert/feruscad_wasm_cadmpeg.wasm.gz", failCadmpeg);
+  await page.reload();
+  await page.waitForSelector("#choose:enabled");
+  await upload("plate.IPT", plate.ipt);
+  await status("Could not load Inventor and Fusion 360 support");
+  assert.match(await page.innerText("#status"), /local command below/);
+  assert.ok(await page.isVisible("#terminal"));
+  assert.equal(await page.innerText("#command"), "feruscad convert plate.IPT --to glb -o plate.glb");
+  await context.unroute("**/convert/feruscad_wasm_cadmpeg.wasm.gz", failCadmpeg);
 
   // exercise worker traps at the WASM boundary
   await context.route("**/convert/wasm-loader.js", async route => {

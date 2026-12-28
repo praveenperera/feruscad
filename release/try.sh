@@ -97,4 +97,37 @@ exports "$made/starter" "$made/starter" || { cat "$work/compared"; stop "an expo
 found=0
 exports "$made/starter" "$made/nameplate" || found=$?
 [ $found = 1 ] || stop "two models that differ compare with status $found"
+
+# offline smoke check for exchange and editable CAD export
+echo "== exchange and CAD export"
+mkdir "$work/smoke"
+"$bin/$program" formats --json > "$work/smoke/formats.json" || stop "formats failed"
+grep -q '"ok":true' "$work/smoke/formats.json" || stop "formats json is missing ok:true"
+grep -q '"step"' "$work/smoke/formats.json" || stop "formats json is missing step"
+cat > "$work/smoke/plate.fcad" <<'EOF'
+//! Release smoke plate
+/// Plate width
+input width: Length = 20mm in 10mm..=40mm
+fn build() -> Result<Design> {
+    let s = rectangle(width, height: 12mm, at: (width / 2, 6mm))?.extrude(4mm)?
+    design(parts: [part("plate", s)?])
+}
+EOF
+"$bin/$program" export "$work/smoke/plate.fcad" --out "$work/smoke/out" \
+  --step "$work/smoke/plate.step" \
+  --fcstd "$work/smoke/plate.FCStd" \
+  --ipt "$work/smoke/plate.ipt" \
+  --sldprt "$work/smoke/plate.sldprt" \
+  --f3d "$work/smoke/plate.f3d" \
+  --cad-history strict || stop "editable CAD export failed"
+for artifact in plate.step plate.FCStd plate.ipt plate.sldprt plate.f3d; do
+  [ -s "$work/smoke/$artifact" ] || stop "missing $artifact from editable CAD export"
+done
+"$bin/$program" inspect "$work/smoke/plate.step" --json > "$work/smoke/inspect.json" || stop "inspect failed"
+grep -q '"ok":true' "$work/smoke/inspect.json" || stop "inspect json is missing ok:true"
+"$bin/$program" convert "$work/smoke/plate.step" --to stl -o "$work/smoke/plate.stl" || stop "convert step to stl failed"
+"$bin/$program" convert "$work/smoke/plate.stl" --unit mm --to 3mf -o "$work/smoke/plate.3mf" || stop "convert stl to 3mf failed"
+for artifact in plate.stl plate.3mf; do
+  [ -s "$work/smoke/$artifact" ] || stop "missing $artifact from convert"
+done
 echo "ok   $name"
