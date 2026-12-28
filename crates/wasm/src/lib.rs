@@ -176,11 +176,11 @@ enum OpenLimit {
 }
 
 impl OpenLimit {
-    fn classify(error: &ExchangeError, bytes: usize) -> Option<Self> {
+    fn classify(error: &ExchangeError, bytes: usize, input_limit: usize) -> Option<Self> {
         match error {
             ExchangeError::Budget(Limit::Triangles) => Some(Self::BrowserTriangles),
             ExchangeError::Refused(Refusal::LimitExceeded)
-                if bytes > MAX_INPUT && bytes <= CLI_INPUT =>
+                if bytes > input_limit && bytes <= CLI_INPUT =>
             {
                 Some(Self::BrowserInput)
             }
@@ -202,8 +202,8 @@ struct Reply {
 }
 
 impl Reply {
-    fn open_refused(error: ExchangeError, bytes: usize) -> Self {
-        let limit = OpenLimit::classify(&error, bytes);
+    fn open_refused(error: ExchangeError, bytes: usize, input_limit: usize) -> Self {
+        let limit = OpenLimit::classify(&error, bytes, input_limit);
         let message = error.to_string();
         let report = Report::refused(None, None, None, error);
         Self::data(json!({"report": report, "message": message, "open_limit": limit}))
@@ -252,7 +252,9 @@ impl Worker {
                 self.session = None;
                 let mut inputs = Inputs::new(&name, input);
                 inputs.unit = unit.map(FileUnit::from);
-                match Exchange::open(inputs, limits.limits()) {
+                let limits = limits.limits();
+                let input_limit = limits.input_bytes;
+                match Exchange::open(inputs, limits) {
                     Ok(session) => {
                         self.generation += 1;
                         let reply = Reply::data(
@@ -261,7 +263,7 @@ impl Worker {
                         self.session = Some(session);
                         reply
                     }
-                    Err(error) => Reply::open_refused(error, input.len()),
+                    Err(error) => Reply::open_refused(error, input.len(), input_limit),
                 }
             }
             Request::Plan(job) => self.run(job, false),
@@ -884,5 +886,18 @@ mod tests {
         );
         assert_eq!(bad_sw["report"]["code"], "invalid_input");
         assert!(bad_sw["message"].as_str().unwrap().contains("virtual"));
+    }
+
+    #[test]
+    fn lowered_input_limit_classifies_as_browser_input() {
+        let mut worker = Worker::default();
+        let data = vec![b' '; 2048];
+        let refused = call(
+            &mut worker,
+            json!({"op":"open","name":"part.step","limits":{"input_bytes": 1000}}),
+            &data,
+        );
+        assert_eq!(refused["report"]["code"], "limit_exceeded", "{refused}");
+        assert_eq!(refused["open_limit"], "browser_input", "{refused}");
     }
 }

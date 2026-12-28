@@ -30,13 +30,15 @@ jobs:
               cargo check --locked -p feruscad-exchange --features fusion &&
               cargo check --locked -p feruscad-exchange --features inventor &&
               cargo check --locked -p feruscad-exchange --features solidworks &&
-              cargo clippy --locked -p feruscad-exchange --features fusion,inventor,solidworks --all-targets -- -D warnings
+              cargo clippy --locked -p feruscad-exchange --features fusion,inventor,solidworks --all-targets -- -D warnings &&
+              cargo clippy --locked -p feruscad-wasm --features cadmpeg --all-targets -- -D warnings
           # a new crate is in this part until somebody takes it out. All tests include those of the docs
           - part: engine
             jobs: 4
             run: >-
               cargo test --locked --no-fail-fast --workspace --exclude feruscad-stress --exclude feruscad-lang --exclude feruscad-cli &&
-              cargo test --locked -p feruscad-exchange --features fusion,inventor,solidworks
+              cargo test --locked -p feruscad-exchange --features fusion,inventor,solidworks &&
+              cargo test --locked -p feruscad-wasm --features cadmpeg
           - part: stress
             jobs: 4
             run: cargo test --locked --no-fail-fast --package feruscad-stress

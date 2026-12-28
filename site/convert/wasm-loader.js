@@ -82,7 +82,7 @@ export function destination(name, { target, selection, allow_repairs }, unit) {
 // the page can offer IPT before the writer has downloaded. Keep empty
 // inventories empty and include all available targets in downloaded reports
 export const extendedSources = ["f3d", "f3z", "ipt", "iam"];
-const upgradeSources = ["step", "sldprt", "sldasm"];
+export const upgradeSources = ["step", "sldprt", "sldasm"];
 
 export function withLazyFormats(core) {
   function call(request, bytes) {

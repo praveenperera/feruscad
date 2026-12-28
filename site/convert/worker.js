@@ -1,4 +1,4 @@
-import { extendedSources, load, protocol, withLazyFormats } from "./wasm-loader.js";
+import { extendedSources, load, protocol, upgradeSources, withLazyFormats } from "./wasm-loader.js";
 
 let engine;
 let limits;
@@ -52,12 +52,16 @@ async function handle({ protocol: version, file, ...request }) {
     if (extendedSources.includes(file.name.split(".").pop().toLowerCase())) engine = await extended();
     let reply = engine.call(open, bytes);
     if (!engine.extended && unrecognizedArchive(bytes, reply.report)) {
-      engine = await extended();
-      reply = engine.call(open, bytes);
+      try {
+        engine = await extended();
+        reply = engine.call(open, bytes);
+      } catch (error) {
+        if (!(error instanceof DownloadError)) throw error;
+      }
     }
     if (reply.handle) {
-      // only retain a snapshot when this input can switch to the IPT writer
-      const snapshot = !engine.extended && reply.inventory.targets.includes("ipt") ? { open, bytes } : null;
+      // only retain a snapshot when this input format can switch to the IPT writer
+      const snapshot = !engine.extended && upgradeSources.includes(reply.inventory.format) ? { open, bytes } : null;
       session = { local: reply.handle, snapshot };
       reply.handle = ++generation;
     }
