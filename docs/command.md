@@ -137,13 +137,16 @@ feruscad convert frame.sldasm --select body1@1/1/1 --to ipt -o plate.ipt
 
 Put all referenced `.sldprt` and `.sldasm` files beside the top assembly,
 including the parts of each subassembly. The CLI matches file names without
-regard to letter case and ignores the directories in saved paths. Use regular
+regard to ASCII letter case and ignores the directories in saved paths. Use regular
 files only. Missing or ambiguous files and circular references stop import.
 
 FerusCAD reads the saved solids and uses rigid placements for components in
 their default configuration. It converts meters to millimeters, flattens the
-assembly and omits mates. For IPT, replace `body1@1/1/1` with one occurrence
-ID from `inspect`. The part keeps its position in the assembly.
+assembly and omits mates. Newer SOLIDWORKS partition schemas (beyond
+`SCH_1300000_13006` and `*_32001_13006`), flexible components and virtual
+components are refused. Hidden components import as visible. For IPT, replace
+`body1@1/1/1` with one occurrence ID from `inspect`. The part keeps its
+position in the assembly.
 
 FerusCAD stops if it detects an assembly cut or another feature that changes
 the geometry. If the saved indexes cannot confirm that the assembly has no

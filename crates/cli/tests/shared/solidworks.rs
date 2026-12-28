@@ -15,10 +15,15 @@ pub fn plate() -> Vec<u8> {
 }
 
 pub fn assembly(links: &[(&str, &str)]) -> Vec<u8> {
+    let entries: Vec<_> = links.iter().map(|&(name, tr)| (name, tr, "")).collect();
+    assembly_with_attrs(&entries)
+}
+
+pub fn assembly_with_attrs(links: &[(&str, &str, &str)]) -> Vec<u8> {
     let mut files = String::new();
     let mut models = String::new();
     let mut instances = String::new();
-    for (index, (name, transform)) in links.iter().enumerate() {
+    for (index, (name, transform, extra)) in links.iter().enumerate() {
         let id = index + 1;
         let kind = if name.to_ascii_lowercase().ends_with(".sldasm") {
             "ASSEMBLY"
@@ -28,8 +33,9 @@ pub fn assembly(links: &[(&str, &str)]) -> Vec<u8> {
         files += &format!(r#"<swFile id="f{id}" swDocType="{kind}" swPath="{name}"/>"#);
         models +=
             &format!(r#"<swModel id="m{id}" swFileRef="f{id}" swConfigurationName="Default"/>"#);
-        instances +=
-            &format!(r#"<swReference id="{id}" swModelRef="m{id}" swTransform="{transform}"/>"#);
+        instances += &format!(
+            r#"<swReference id="{id}" swModelRef="m{id}" swTransform="{transform}"{extra}/>"#
+        );
     }
     let tree = format!(
         r#"<swSolidWorks><swHeader><swFile id="root" swDocType="ASSEMBLY" swPath="root.sldasm"/>{files}</swHeader>

@@ -912,6 +912,7 @@ fn solidworks_frame(name: &str) -> Folder {
 fn solidworks_assembly_composes_placements_before_selection() {
     let dir = solidworks_frame("solidworks-frame");
     fs::copy(dir.0.join("frame.SLDASM"), dir.0.join("unnamed")).unwrap();
+    fs::copy(dir.0.join("frame.SLDASM"), dir.0.join("frame.iam")).unwrap();
     let (code, text) = dir.told(&["inspect", "frame.SLDASM"]);
     assert_eq!(code, 0, "{text}");
     assert_has(
@@ -922,10 +923,13 @@ fn solidworks_assembly_composes_placements_before_selection() {
             "solidworks_assembly_features_unchecked",
         ],
     );
+    for alias in ["unnamed", "frame.iam"] {
+        let inv = run(&dir, &["inspect", alias], 0);
+        assert_eq!(inv["format"], "sldasm");
+        assert_eq!(inv["definitions"]["known"], 2);
+        assert_eq!(inv["occurrences"]["known"], 2);
+    }
     let inv = run(&dir, &["inspect", "unnamed"], 0);
-    assert_eq!(inv["format"], "sldasm");
-    assert_eq!(inv["definitions"]["known"], 2);
-    assert_eq!(inv["occurrences"]["known"], 2);
     let id = inv["items"][0]["occurrences"][0].as_str().unwrap();
     assert_eq!(id, "body1@1/1/1");
     let (code, text) = dir.told(&["convert", "unnamed", "-o", "both.step"]);
@@ -1067,4 +1071,57 @@ fn solidworks_output_extensions_point_to_part_export() {
         assert_has(&text, &["bad_command", "feruscad export --sldprt"]);
         assert!(!dir.0.join(file).exists());
     }
+}
+
+#[test]
+fn solidworks_unreadable_component_lists_keep_file_names_and_report() {
+    use solidworks::{STILL, assembly, assembly_with_attrs};
+
+    let dir = Folder::new("solidworks-tree-refusal", &[]);
+    let flex = assembly_with_attrs(&[("plate.sldprt", STILL, r#" swFlexible="YES""#)]);
+    fs::write(dir.0.join("flex.sldasm"), flex).unwrap();
+    let refused = run(&dir, &["inspect", "flex.sldasm"], 1);
+    assert_eq!(refused["code"], "invalid_input");
+    assert_eq!(refused["source"]["format"], "sldasm");
+    assert_has(
+        refused["message"].as_str().unwrap(),
+        &["flex.sldasm", "flexible component 1"],
+    );
+    assert!(!refused["transfers"].as_array().unwrap().is_empty());
+    let (code, text) = dir.told(&["inspect", "flex.sldasm"]);
+    assert_eq!(code, 1);
+    assert_has(
+        &text,
+        &[
+            "flex.sldasm",
+            "flexible component 1",
+            "0 native SOLIDWORKS runs",
+        ],
+    );
+
+    let virt = assembly_with_attrs(&[("plate.sldprt", STILL, r#" swIsVirtualComponent="YES""#)]);
+    let top = assembly(&[("virt.sldasm", STILL)]);
+    fs::write(dir.0.join("virt.sldasm"), virt).unwrap();
+    fs::write(dir.0.join("top.sldasm"), top).unwrap();
+    let refused = run(&dir, &["convert", "top.sldasm", "-o", "absent.step"], 1);
+    assert_eq!(refused["code"], "invalid_input");
+    assert_eq!(refused["source"]["format"], "sldasm");
+    assert_has(
+        refused["message"].as_str().unwrap(),
+        &["virt.sldasm", "virtual component 1"],
+    );
+    assert!(!refused["transfers"].as_array().unwrap().is_empty());
+    assert!(!dir.0.join("absent.step").exists());
+
+    let lfs_top = assembly(&[("old.sldasm", STILL)]);
+    fs::write(dir.0.join("lfs.sldasm"), lfs_top).unwrap();
+    fs::write(
+        dir.0.join("old.sldasm"),
+        "version https://git-lfs.github.com/spec/v1\noid sha256:0000\nsize 100\n",
+    )
+    .unwrap();
+    let refused = run(&dir, &["inspect", "lfs.sldasm"], 1);
+    assert_eq!(refused["code"], "invalid_input");
+    assert_eq!(refused["source"]["format"], "sldasm");
+    assert!(!refused["transfers"].as_array().unwrap().is_empty());
 }

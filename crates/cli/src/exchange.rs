@@ -172,8 +172,9 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathB
         Assembly::Inventor => (Format::Ipt.extension(), Format::Iam.extension()),
         Assembly::Solidworks => (Format::Sldprt.extension(), Format::Sldasm.extension()),
     };
-    // only paths returned by the host directory listing can reach file::read
-    let mut pending = assembly.members(&bytes).map_err(|e| reject(e.into()))?;
+    // only paths returned by the host directory listing can reach file::read;
+    // let Exchange::open report unreadable component trees with full source context
+    let mut pending = assembly.members(&bytes).unwrap_or_default();
     let dir = args
         .file
         .parent()
@@ -220,7 +221,7 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathB
                 return Err(reject(Refusal::LimitExceeded.into()));
             }
             if nested {
-                pending.extend(assembly.members(&data).map_err(|e| reject(e.into()))?);
+                pending.extend(assembly.members(&data).unwrap_or_default());
             }
             members.push((label, data));
             paths.push(path);
