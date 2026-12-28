@@ -1,6 +1,6 @@
 //! Bind shared model formulas and solved sketches to Inventor records
 use super::{
-    graph::{Circle, CircleId, LineId, PointId, Region, Relation, Ring, Sketch},
+    graph::{Circle, CircleId, LineId, PointId, Region, Relation, Ring, Side, Sketch},
     parameters::{Expression, Operator, ParameterId, Parameters},
 };
 use eyre::{Result, bail, ensure, eyre};
@@ -16,6 +16,10 @@ const TAKEN: &[&str] = &[
     "s", "N", "J", "W", "V", "A", "K", "C", "F", "l",
 ];
 
+#[derive(Debug, thiserror::Error)]
+#[error("unsupported equation for {0}")]
+pub struct UnsupportedParameter(pub Key);
+
 pub struct Sizes<'a> {
     pub source: &'a SharedParameters,
     pub own: Parameters,
@@ -30,7 +34,11 @@ impl<'a> Sizes<'a> {
             links: BTreeMap::new(),
         }
     }
-    pub fn take(&mut self, key: &Key) -> Result<ParameterId> {
+    pub fn translated(&self, key: &Key) -> Option<ParameterId> {
+        self.links.get(key).copied()
+    }
+
+    fn take(&mut self, key: &Key) -> Result<ParameterId> {
         if let Some(id) = self.links.get(key) {
             return Ok(*id);
         }
@@ -40,7 +48,15 @@ impl<'a> Sizes<'a> {
             .iter()
             .find(|(k, _)| k == key)
             .ok_or_else(|| eyre!("missing {key}"))?;
-        let id = self.size(key.as_str(), formula, |term| term)?;
+        let id = self
+            .size(key.as_str(), formula, |term| term)
+            .map_err(|error| {
+                if error.is::<UnsupportedParameter>() {
+                    error
+                } else {
+                    error.wrap_err(UnsupportedParameter(key.clone()))
+                }
+            })?;
         self.links.insert(key.clone(), id);
         Ok(id)
     }
@@ -214,7 +230,10 @@ impl Drawing<'_, '_> {
                         (*from, to)
                     };
                     self.sketch.lines.push(line);
-                    lines.push(LineId(self.sketch.lines.len() - 1));
+                    lines.push(Side {
+                        index: at,
+                        line: LineId(self.sketch.lines.len() - 1),
+                    });
                 }
                 if self.mirrored {
                     lines.reverse();

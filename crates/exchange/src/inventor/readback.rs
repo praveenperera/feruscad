@@ -252,7 +252,7 @@ impl Archive {
     fn check(
         &self,
         plan: &super::graph::Graph,
-        prior: &[&ExactBody],
+        states: &[&super::kernel::State<'_>],
         audit: &super::audit::Evidence,
     ) -> Result<()> {
         if plan.features.is_empty() {
@@ -261,10 +261,19 @@ impl Archive {
         }
         let n = plan.features.len();
         ensure!(
-            self.deltas.len() == n + 1 && prior.len() + usize::from(!plan.fixed_base) == n,
+            self.deltas.len() == states.len() + 1
+                && states.len() == n + usize::from(plan.has_base()),
             "wrong SAB state count"
         );
         let mut live = self.active.0.clone();
+        self.active.check_faces(
+            plan,
+            &states
+                .last()
+                .ok_or_else(|| eyre!("missing final state"))?
+                .makers,
+            audit,
+        )?;
         let mut version = self.active.0.len();
         // the first delta is current and the second is the oldest
         for (at, delta) in self.deltas[0..1]
@@ -272,17 +281,9 @@ impl Archive {
             .chain(&self.deltas[2..])
             .enumerate()
         {
-            let feature = n - 1 - at;
-            let maker = audit.makers[feature] as i32;
+            let revision = states.len() - 1 - at;
             ensure!(
-                live.iter().any(|record| record
-                    .kind
-                    .ends_with("NMx_Brep_tag-NamingMatching-attrib")
-                    && matches!(record.fields.get(4),Some(Value::Int(k)) if *k==maker)),
-                "missing feature result tag"
-            );
-            ensure!(
-                matches!(delta.first(),Some(Value::Int(k)) if *k==feature as i32+3),
+                matches!(delta.first(),Some(Value::Int(k)) if *k==revision as i32+3),
                 "wrong SAB revision"
             );
             let mut changes = delta.get(12..).ok_or_else(|| eyre!("short delta"))?;
@@ -338,14 +339,16 @@ impl Archive {
                 }
             }
             let previous = Graph(next);
-            if let Some(index) = feature.checked_sub(usize::from(!plan.fixed_base)) {
+            if let Some(index) = revision.checked_sub(1) {
+                let feature = revision - usize::from(plan.has_base());
                 let mut bodies = previous.bodies();
                 let body = bodies
                     .next()
                     .ok_or_else(|| eyre!("missing prior solid"))?
                     .1?;
                 ensure!(bodies.next().is_none(), "extra prior solid");
-                super::verify_body(prior[index], &body, feruscad_kernel::Placement::STILL)?;
+                super::verify_body(states[index].body, &body, feruscad_kernel::Placement::STILL)?;
+                previous.check_faces(plan, &states[index].makers, audit)?;
                 previous.check_edges(plan, feature, &audit.selectors[feature])?;
             } else {
                 ensure!(previous.0.len() == 1, "initial state has a body");
@@ -361,6 +364,53 @@ impl Archive {
 }
 
 impl Graph {
+    fn check_faces(
+        &self,
+        plan: &super::graph::Graph,
+        makers: &[super::kernel::Maker],
+        audit: &super::audit::Evidence,
+    ) -> Result<()> {
+        use super::graph::Operation;
+        let mut faces = self
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.kind == "face");
+        for (index, maker) in makers.iter().enumerate() {
+            let name = &maker.name;
+            let (row, face) = faces.next().ok_or_else(|| eyre!("missing face {name}"))?;
+            ensure!(face.name == index as i32 + 2, "wrong face key");
+            let Some(at) = maker.step.checked_sub(plan.fixed_steps) else {
+                ensure!(
+                    face.attribute.is_none(),
+                    "fixed face {name} has a feature tag"
+                );
+                continue;
+            };
+            ensure!(
+                plan.features[at].name == name.feature_name(),
+                "face maker mismatch"
+            );
+            let tag = self.get(
+                face.attribute
+                    .ok_or_else(|| eyre!("missing face tag for {name}"))?,
+            )?;
+            let class = match plan.features[at].operation {
+                Operation::Hole { .. } => "NMx_Hole_Brep_tag",
+                Operation::Extrude { .. } => "NMx_Sweep_Generated_Brep_tag",
+                Operation::Fillet { .. } | Operation::Chamfer { .. } => "NMx_blend_tag",
+            };
+            ensure!(
+                tag.kind == format!("{class}-NMx_Brep_Name_tag-NMx_Brep_tag-NamingMatching-attrib")
+                    && tag.link(1)? == row as i32
+                    && matches!(tag.fields.as_slice(), [Value::Link(-1), _, Value::Int(43), Value::Int(1), Value::Int(maker), ..] if *maker == audit.makers[at] as i32),
+                "wrong face tag for {name}"
+            );
+        }
+        ensure!(faces.next().is_none(), "extra tagged face");
+        Ok(())
+    }
+
     fn check_edges(
         &self,
         plan: &super::graph::Graph,
@@ -516,7 +566,7 @@ pub fn solid(ipt: &[u8]) -> Result<ExactBody> {
 pub(super) fn checked(
     ipt: &[u8],
     plan: &super::graph::Graph,
-    prior: &[&ExactBody],
+    states: &[&super::kernel::State<'_>],
 ) -> Result<(ExactBody, std::collections::BTreeMap<String, f64>)> {
     use super::{class, document::Container};
     let file = Container::read(ipt)?;
@@ -545,7 +595,7 @@ pub(super) fn checked(
     ensure!(data.starts_with(MAGIC), "missing SAB signature");
     let archive = Archive::parse(data)?;
     let selectors = super::audit::check(&segments, plan)?;
-    archive.check(plan, prior, &selectors)?;
+    archive.check(plan, states, &selectors)?;
     let graph = archive.active;
     let mut bodies = graph.bodies();
     let solid = bodies.next().ok_or_else(|| eyre!("no body"))?.1?;
@@ -593,6 +643,81 @@ pub(super) fn checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_valid_tag_on_one_face_does_not_cover_another() {
+        use crate::inventor::{
+            audit::Evidence,
+            graph::{Feature, Graph as Plan, Operation},
+            kernel::Maker,
+            parameters::ParameterId,
+        };
+        use feruscad_kernel::FaceName;
+        let plan = Plan {
+            features: ["first", "second"]
+                .map(|name| Feature {
+                    name: name.into(),
+                    operation: Operation::Fillet {
+                        edges: vec![],
+                        radius: ParameterId(0),
+                    },
+                })
+                .into(),
+            ..Default::default()
+        };
+        let audit = Evidence {
+            makers: vec![17, 23],
+            selectors: vec![],
+            lengths: Default::default(),
+        };
+        let makers = [0, 1, 1].map(|step| Maker {
+            step,
+            name: FaceName::feature(&plan.features[step].name),
+        });
+        let face = |name| Record {
+            name,
+            attribute: Some(name + 1),
+            kind: "face".into(),
+            fields: vec![],
+        };
+        let tag = |row, maker| Record {
+            name: -1,
+            attribute: None,
+            kind: "NMx_blend_tag-NMx_Brep_Name_tag-NMx_Brep_tag-NamingMatching-attrib".into(),
+            fields: vec![
+                Value::Link(-1),
+                Value::Link(row),
+                Value::Int(43),
+                Value::Int(1),
+                Value::Int(maker),
+            ],
+        };
+        let mut saved = Graph(vec![
+            face(2),
+            face(3),
+            face(4),
+            tag(0, 17),
+            tag(1, 23),
+            tag(2, 23),
+        ]);
+        saved.check_faces(&plan, &makers, &audit).unwrap();
+        saved.0[5] = tag(2, 17);
+        assert!(
+            saved
+                .check_faces(&plan, &makers, &audit)
+                .unwrap_err()
+                .to_string()
+                .contains("wrong face tag for second")
+        );
+        saved.0[2].attribute = None;
+        assert!(
+            saved
+                .check_faces(&plan, &makers, &audit)
+                .unwrap_err()
+                .to_string()
+                .contains("missing face tag for second")
+        );
+    }
 
     #[test]
     fn ellipse_readback_rejects_ratio_above_one() {

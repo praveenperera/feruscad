@@ -52,11 +52,8 @@ pub fn assemble(
         identity.revision.0.copy_from_slice(&hash.finalize()[..16]);
     }
     let state = (!graph.features.is_empty()).then(|| {
-        let end = 2 + graph.features.len() as i32;
-        (
-            end,
-            history(&mut arena, stream, link, &(2..=end), graph.fixed_base),
-        )
+        let end = 2 + graph.features.len() as i32 + i32::from(graph.has_base());
+        (end, history(&mut arena, stream, link, &(2..=end)))
     });
     arena.set(stream, design::carrier(stream, &kernel.stream, state));
     let mut w = record_head(link);
@@ -106,13 +103,7 @@ pub fn assemble(
 
 /// The records that list the states of the solid. The control part also notes for some joins and fillets which edges they
 /// changed. Nobody has explained those notes, so they are left out
-fn history(
-    arena: &mut Arena,
-    stream: Ref,
-    link: Ref,
-    states: &RangeInclusive<i32>,
-    fixed_base: bool,
-) -> Ref {
+fn history(arena: &mut Arena, stream: Ref, link: Ref, states: &RangeInclusive<i32>) -> Ref {
     // the state that the solid is in has no number of its own here
     const CURRENT: i32 = -1;
     let (start, end) = (*states.start(), *states.end());
@@ -121,9 +112,7 @@ fn history(
         .map(|state| (state, arena.reserve(class::STATE)))
         .collect();
     let current = arena.reserve(class::STATE);
-    let born = older
-        .get(usize::from(!fixed_base))
-        .map_or(current, |state| state.1);
+    let born = older.get(1).map_or(current, |state| state.1);
     let body = arena.reserve(class::NEW_BODY);
 
     let mut w = record_head(history);

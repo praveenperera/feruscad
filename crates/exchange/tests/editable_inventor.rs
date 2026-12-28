@@ -4,13 +4,13 @@
 mod inventor {
 
     use feruscad_exchange::{
-        InventorEditability, InventorExportError, Origin, Outcome, export_inventor,
+        InventorEditability, InventorExport, InventorExportError, Origin, Outcome, export_inventor,
     };
     use feruscad_files::parametric::{
         Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
         ModelParts, Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart,
-        PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Status, Support,
-        Work,
+        PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Rebuilt, Status,
+        Support, Work,
     };
     use feruscad_kernel::{FaceName, PlaneName, Surface, v2, v3};
     use std::f64::consts::PI;
@@ -137,6 +137,50 @@ mod inventor {
         assert!((actual - wanted).abs() < 1e-6, "{actual} vs {wanted}");
     }
 
+    fn sample(name: &str, out: &InventorExport) {
+        if let Some(dir) = std::env::var_os("FERUSCAD_IPT_SAMPLES") {
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("{name}.ipt")),
+                &out.bytes,
+            )
+            .unwrap();
+        }
+    }
+
+    fn refuses_moving_plane(rebuilt: &Rebuilt, name: &str) {
+        let strict = export_inventor(rebuilt, &key("plate"), HistoryMode::Strict);
+        let Err(InventorExportError::StrictHistoryRefused { reasons, .. }) = strict else {
+            panic!("expected strict refusal")
+        };
+        assert!(
+            reasons.iter().any(|t| t.item == name
+                && t.origin == Origin::Inferred
+                && t.outcome == Outcome::Approximated
+                && t.reason == "moving_plane_required"
+                && t.consequence.as_ref().unwrap().contains("overlapping cuts")),
+            "{reasons:?}"
+        );
+    }
+
+    fn on_fixed_stock(rebuilt: &Rebuilt, name: &str) -> InventorExport {
+        refuses_moving_plane(rebuilt, name);
+        let out = export_inventor(rebuilt, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(
+            out.editability,
+            InventorEditability::CheckedIntermediateSolid,
+            "{:?}",
+            out.transfers
+        );
+        assert!(!out.lengths_mm.contains_key("stock_height"));
+        assert!(!out.lengths_mm.contains_key("blind_floor_height"));
+        assert!(
+            out.transfers
+                .iter()
+                .any(|t| t.item == name && t.reason == "unique_replay")
+        );
+        out
+    }
+
     #[test]
     fn rebuild_plate() {
         let mut design = model(plate());
@@ -163,17 +207,13 @@ mod inventor {
             } else {
                 *check == Status::Measured
             });
-            let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
-            assert_eq!(out.editability, InventorEditability::EditableHistory);
+            let out = on_fixed_stock(&rebuilt, "blind");
             for (param, value) in [
                 ("width", width),
                 ("half", width / 2.),
                 ("bore_center_x", width / 2.),
                 ("bore_diameter", 6.),
-                ("stock_height", height),
-                ("corner_size", radius),
                 ("blind_depth", 4.),
-                ("blind_floor_height", height - 4.),
             ] {
                 near(out.lengths_mm[param], value);
             }
@@ -185,7 +225,7 @@ mod inventor {
             assert!(
                 out.transfers
                     .iter()
-                    .any(|t| t.item == "blind" && t.reason == "blind_depth_by_linked_floor")
+                    .any(|t| t.item == "blind" && t.reason == "blind_cut")
             );
             assert_eq!(
                 out.native_validation,
@@ -197,13 +237,7 @@ mod inventor {
                     .any(|t| t.item == "clearance"
                         && t.consequence.as_deref() == Some(check.as_str()))
             );
-            if let Some(dir) = std::env::var_os("FERUSCAD_IPT_SAMPLES") {
-                std::fs::write(
-                    std::path::Path::new(&dir).join(format!("{name}.ipt")),
-                    &out.bytes,
-                )
-                .unwrap();
-            }
+            sample(name, &out);
             let bounds = out.solid.bounds();
             near(bounds.low.distance_to(v3(0., 0., 0.)), 0.);
             near(bounds.high.distance_to(v3(width, 40., height)), 0.);
@@ -378,8 +412,9 @@ mod inventor {
             .unwrap()
             .rebuild()
             .unwrap();
-        let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
-        near(out.lengths_mm["boss_height"], 17.);
+        let out = on_fixed_stock(&rebuilt, "boss");
+        near(out.lengths_mm["boss_height"], 3.);
+        sample("boss", &out);
         near(out.solid.bounds().high.z, 17.);
         near(out.solid.volume(), 60. * 40. * 14. + 8. * 9. * 3.);
     }
@@ -431,5 +466,324 @@ mod inventor {
             && t.origin == Origin::Inferred
             && t.reason == "unique_replay"));
         assert!((out.solid.volume() - 23647.677013353066).abs() < 0.3);
+    }
+
+    #[test]
+    fn late_top_round() {
+        let mut parts = plate();
+        let stock = FaceName::feature("stock");
+        let steps = &mut parts.parts[0].then;
+        steps.clear();
+        for i in 0..24 {
+            steps.push(feature(
+                &format!("hole_{i}"),
+                Work::Pocket {
+                    on: Support::Face(stock.end()),
+                    sketch: hole(Formula::mm(4. + 2. * f64::from(i)), 0.75),
+                    depth: Depth::Through,
+                },
+            ));
+        }
+        steps.push(feature(
+            "rim",
+            Work::Round {
+                edges: vec![EdgeName([stock.end(), stock.side(1, 4)])],
+                radius: Formula::mm(1.),
+            },
+        ));
+        let rebuilt = model(parts).rebuild().unwrap();
+        let start = std::time::Instant::now();
+        let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("26-step export took {elapsed:?}");
+        assert_eq!(out.editability, InventorEditability::CheckedFixedSolid);
+        assert!((out.solid.volume() - (24000. - 135. * PI - 40. * (1. - PI / 4.))).abs() < 2.);
+        assert!(elapsed.as_secs_f64() < 2.);
+    }
+
+    fn box_sketch(x: f64, y: f64, width: f64, height: f64) -> PlannedSketch {
+        rectangle(
+            Formula::mm(x),
+            Formula::mm(y),
+            Formula::mm(width),
+            Formula::mm(height),
+        )
+    }
+
+    fn boss(sketch: PlannedSketch) -> Work {
+        Work::Pad {
+            on: Support::Face(FaceName::feature("stock").end()),
+            sketch,
+            height: Formula::mm(3.),
+        }
+    }
+
+    fn underside(sketch: PlannedSketch, depth: f64) -> Work {
+        Work::Pocket {
+            on: Support::Plane(PlaneName::Xy),
+            sketch,
+            depth: Depth::AlongNormal(Formula::mm(depth)),
+        }
+    }
+
+    #[test]
+    fn size_edits_never_fill_the_bore() {
+        for (name, widths) in [("boss", [50., 76.]), ("blind", [60., 28.])] {
+            let mut parts = plate();
+            let steps = &mut parts.parts[0].then;
+            steps.remove(0);
+            if name == "boss" {
+                steps[1] = feature(name, boss(box_sketch(32., 15., 12., 10.)));
+            }
+            let mut design = model(parts);
+            for width in widths {
+                design = design
+                    .with_parameter(&key("width"), Formula::mm(width))
+                    .unwrap();
+                let rebuilt = design.rebuild().unwrap();
+                let reference = rebuilt.parts()[0].solid.volume();
+                if width == 28. {
+                    assert!((reference - 10905.071).abs() < 0.01, "{reference}");
+                    refuses_moving_plane(&rebuilt, name);
+                    // the intersecting cylinder trims cannot cross the exact STEP bridge
+                    assert!(
+                        matches!(export_inventor(&rebuilt,&key("plate"),HistoryMode::AllowFixed),Err(InventorExportError::Solid(reason)) if reason.contains("cannot identify the selected exact STEP boundary"))
+                    );
+                    continue;
+                }
+                let out = on_fixed_stock(&rebuilt, name);
+                near(out.lengths_mm["bore_center_x"], width / 2.);
+                assert!((out.solid.volume() - reference).abs() < 1.);
+                if name == "boss" {
+                    near(out.lengths_mm["boss_height"], 3.);
+                    assert!((reference - (width * 400. - 90. * PI + 360.)).abs() < 1.);
+                } else {
+                    near(out.lengths_mm["blind_depth"], 4.);
+                }
+                sample(&format!("{name}_{width}"), &out);
+            }
+        }
+    }
+
+    fn faces(out: &InventorExport, name: &str, reason: &str, count: usize) {
+        assert!(
+            out.transfers.iter().any(|t| t.item == name
+                && t.reason == reason
+                && t.consequence.as_deref() == Some(count.to_string().as_str())),
+            "{:?}",
+            out.transfers
+        );
+    }
+
+    #[test]
+    fn equal_depth_cuts_keep_both_makers() {
+        for (label, count) in [("holes", 2), ("pockets", 5)] {
+            let mut parts = plate();
+            let profile = |x| {
+                if count == 2 {
+                    hole(Formula::mm(x), 2.)
+                } else {
+                    box_sketch(x, 10., 8., 9.)
+                }
+            };
+            parts.parts[0].then = [("h1", 12.), ("h2", 40.)]
+                .map(|(name, x)| feature(name, underside(profile(x), 4.)))
+                .into();
+            let rebuilt = model(parts.clone()).rebuild().unwrap();
+            let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+            assert_eq!(out.editability, InventorEditability::EditableHistory);
+            faces(&out, "h1", "verified_face_tags", count);
+            faces(&out, "h2", "verified_face_tags", count);
+            sample(label, &out);
+            for step in &mut parts.parts[0].then {
+                let Work::Pocket { on, depth, .. } = &mut step.work else {
+                    unreachable!()
+                };
+                *on = Support::Face(FaceName::feature("stock").end());
+                *depth = Depth::Blind(Formula::mm(4.));
+            }
+            let out = on_fixed_stock(&model(parts).rebuild().unwrap(), "h1");
+            faces(&out, "h1", "verified_face_tags", count);
+            faces(&out, "h2", "verified_face_tags", count);
+            sample(&format!("top_{label}"), &out);
+        }
+    }
+
+    #[test]
+    fn adjacent_bosses_keep_separate_tags() {
+        let mut parts = plate();
+        parts.parts[0].then = [("left", 12.), ("right", 40.)]
+            .map(|(name, x)| feature(name, boss(box_sketch(x, 10., 8., 9.))))
+            .into();
+        let out = on_fixed_stock(&model(parts).rebuild().unwrap(), "left");
+        for name in ["left", "right"] {
+            faces(&out, name, "verified_face_tags", 5);
+        }
+        near(out.solid.volume(), 24432.);
+        sample("bosses", &out);
+    }
+
+    #[test]
+    fn imported_pocket_keeps_its_base_faces() {
+        let mut parts = plate();
+        let pocket = |x| underside(box_sketch(x, 10., 8., 9.), 3.);
+        parts.parts[0].then = vec![feature("old", pocket(12.))];
+        let imported = model(parts.clone()).rebuild().unwrap().parts()[0]
+            .solid
+            .clone();
+        parts.parts[0].first = FirstFeature {
+            name: key("imported"),
+            work: FirstWork::Imported(imported),
+        };
+        parts.parts[0].then = vec![feature("new", pocket(40.))];
+        let rebuilt = model(parts).rebuild().unwrap();
+        let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(
+            out.editability,
+            InventorEditability::CheckedIntermediateSolid,
+            "{:?}",
+            out.transfers
+        );
+        faces(&out, "imported", "fixed_base_faces", 11);
+        faces(&out, "new", "verified_face_tags", 5);
+        near(out.solid.volume(), 23568.);
+        sample("imported", &out);
+    }
+
+    #[test]
+    fn mirrored_pocket_corners() {
+        let mut parts = plate();
+        let cut = Work::Pocket {
+            on: Support::Face(FaceName::feature("stock").start()),
+            sketch: box_sketch(10., -24., 20., 12.),
+            depth: Depth::Blind(Formula::mm(4.)),
+        };
+        let pocket = FaceName::feature("pocket");
+        for i in 0..4 {
+            let edges = vec![EdgeName([pocket.side(i, 4), pocket.side((i + 1) % 4, 4)])];
+            for (kind, work) in [
+                (
+                    "round",
+                    Work::Round {
+                        edges: edges.clone(),
+                        radius: Formula::mm(2.),
+                    },
+                ),
+                (
+                    "bevel",
+                    Work::Chamfer {
+                        edges,
+                        size: Formula::mm(2.),
+                    },
+                ),
+            ] {
+                parts.parts[0].then = vec![feature("pocket", cut.clone()), feature(kind, work)];
+                let rebuilt = model(parts.clone()).rebuild().unwrap();
+                let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+                assert_eq!(out.editability, InventorEditability::EditableHistory);
+                faces(&out, kind, "verified_face_tags", 1);
+                sample(&format!("{kind}_{i}"), &out);
+            }
+        }
+    }
+
+    #[test]
+    fn only_live_equations_are_translated() {
+        let mut parts = plate();
+        parts.parts[0].then = vec![feature("cut", underside(hole(size("half"), 2.), 4.))];
+        let mut lid = parts.parts[0].clone();
+        lid.name = key("lid");
+        lid.then.clear();
+        let FirstWork::Pad { height, .. } = &mut lid.first.work else {
+            unreachable!()
+        };
+        *height = size("lid_area") / size("width");
+        parts.parts.push(lid);
+        let mut parameters = parts.parameters.formulas().to_vec();
+        parameters.extend([
+            (key("area"), size("width") * Formula::mm(40.)),
+            (key("biggest"), size("width").max(size("thick"))),
+            (key("ratio"), Formula::number(1.) / size("width")),
+            (key("lid_area"), size("width") * size("thick")),
+        ]);
+        parts.parameters = Parameters::new(parameters).unwrap();
+        let rebuilt = model(parts).rebuild().unwrap();
+        for mode in [HistoryMode::Strict, HistoryMode::AllowFixed] {
+            let out = export_inventor(&rebuilt, &key("plate"), mode).unwrap();
+            assert_eq!(out.editability, InventorEditability::EditableHistory);
+            for name in ["area", "biggest", "ratio", "lid_area", "fillet"] {
+                assert!(!out.lengths_mm.contains_key(name));
+                assert!(out.transfers.iter().any(|t| t.item == name
+                    && t.outcome == Outcome::Unsupported
+                    && t.reason == "unused_parameter"));
+            }
+            near(out.lengths_mm["cut_center_x"], 30.);
+            near(out.lengths_mm["half"], 30.);
+            sample("parameters", &out);
+        }
+        assert!(
+            matches!(export_inventor(&rebuilt,&key("lid"),HistoryMode::Strict),Err(InventorExportError::StrictHistoryRefused{reasons,..}) if reasons.iter().any(|t|t.item=="lid_area" && t.reason=="unsupported_equation"))
+        );
+    }
+
+    #[test]
+    fn reports_free_height() {
+        let mut parts = plate();
+        parts.parts[0].then.clear();
+        let FirstWork::Pad { sketch, .. } = &mut parts.parts[0].first.work else {
+            unreachable!()
+        };
+        *sketch = PlannedSketch::new(
+            [
+                ("a", 0., 0.),
+                ("b", 60., 0.),
+                ("c", 60., 40.),
+                ("d", 0., 40.),
+            ]
+            .map(|(n, x, y)| PlannedPoint {
+                name: key(n),
+                near: v2(x, y),
+            })
+            .into(),
+            vec![
+                PlannedRule::At {
+                    point: key("a"),
+                    x: Formula::mm(0.),
+                    y: Formula::mm(0.),
+                },
+                PlannedRule::Horizontal {
+                    a: key("a"),
+                    b: key("b"),
+                },
+                PlannedRule::Vertical {
+                    a: key("b"),
+                    b: key("c"),
+                },
+                PlannedRule::Horizontal {
+                    a: key("c"),
+                    b: key("d"),
+                },
+                PlannedRule::Vertical {
+                    a: key("d"),
+                    b: key("a"),
+                },
+                PlannedRule::Distance {
+                    a: key("a"),
+                    b: key("b"),
+                    length: size("width"),
+                },
+            ],
+            PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).into()),
+            vec![],
+        )
+        .unwrap();
+        let rebuilt = model(parts).rebuild().unwrap();
+        assert_eq!(rebuilt.parts()[0].sketches[0].freedom, 1);
+        let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+        assert!(out.transfers.iter().any(|t| t.item == "stock"
+            && t.reason == "under_constrained"
+            && t.consequence.as_deref() == Some("Free degrees of freedom: 1")));
+        near(out.solid.volume(), 24000.);
+        sample("free_height", &out);
     }
 }

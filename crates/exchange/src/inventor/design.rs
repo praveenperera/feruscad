@@ -550,7 +550,10 @@ impl Drafter<'_> {
     fn profile(&mut self, sketch: SketchId, ring: &Ring, is_outer: bool) -> Result<Ref> {
         let drawn = &self.graph.sketches()[sketch.0];
         let names: Vec<_> = match ring {
-            Ring::Lines(lines) => lines.iter().map(|line| drawn.line_name(*line)).collect(),
+            Ring::Lines(lines) => lines
+                .iter()
+                .map(|side| drawn.line_name(side.line))
+                .collect(),
             Ring::Circle(circle) => vec![drawn.circle_name(*circle)],
         };
         // the solid has the first number

@@ -8,7 +8,10 @@ use super::{
     },
 };
 use eyre::{OptionExt, Result, bail, ensure};
-use feruscad_kernel::{Bounds, EdgeCurve, Id, Placement, Plane, Surface, TrimmedSurface, V3, v3};
+use feruscad_kernel::{
+    Bounds, EdgeCurve, EdgeKind, FaceId, FaceLoop, FaceName, FacePart, Id, Placement, Plane, Solid,
+    Surface, Topology, TrimmedSurface, V3, v3,
+};
 use std::f64::consts::{PI, TAU};
 
 type Limits = [[f64; 3]; 2];
@@ -34,7 +37,7 @@ const NULL: Token = Ref(-1);
 const OFF: Token = Bool(false);
 
 // row zero belongs to the ASM header. Reserve rows before linking cycles
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Rows(Vec<Vec<Token>>);
 impl Rows {
     fn reserve(&mut self) -> i32 {
@@ -470,6 +473,7 @@ pub struct Chosen {
     pub edge: SweptEdge,
 }
 
+#[derive(Clone)]
 struct Stage {
     rows: Rows,
     edge_ids: Vec<i32>,
@@ -525,27 +529,18 @@ impl Rows {
 }
 
 /// Locate selectors on the last solid that still contains their edges
-pub fn timeline(
-    graph: &Graph,
-    sources: &Sources,
-    before: &[&crate::ExactBody],
-    last: &crate::ExactBody,
-) -> Result<Kernel> {
-    let mut prior = Vec::new();
-    if !graph.fixed_base {
-        prior.push(Vec::new());
-    }
-    let skip = usize::from(!graph.fixed_base);
+pub fn timeline(graph: &Graph, sources: &Sources, states: &[&State<'_>]) -> Result<Kernel> {
+    let (&last, before) = states.split_last().ok_or_eyre("empty timeline")?;
+    // rollback must reach the empty origin even when the first solid is fixed
+    let mut prior = vec![Vec::new()];
+    let skip = usize::from(!graph.has_base());
     ensure!(
         before.len() + skip == graph.features.len(),
         "missing history state"
     );
-    let mut labels = Vec::new();
-    for (index, body) in before.iter().enumerate() {
-        let mut stage = build(body, Placement::STILL)?;
-        if let Some(at) = (index + skip).checked_sub(1) {
-            labels = stage.bind(body, graph, sources, at, &labels)?;
-        }
+    for (index, state) in before.iter().enumerate() {
+        let body = state.body;
+        let mut stage = state.bind(graph, sources, index + skip)?;
         let choices = &sources.chosen[index + skip];
         for choice in choices {
             let edge = choice.edge;
@@ -594,8 +589,7 @@ pub fn timeline(
         }
         prior.push(stage.rows.0);
     }
-    let mut stage = build(last, Placement::STILL)?;
-    stage.bind(last, graph, sources, graph.features.len() - 1, &labels)?;
+    let stage = last.bind(graph, sources, graph.features.len())?;
     Ok(stage.finish(prior))
 }
 
@@ -615,7 +609,7 @@ pub fn wire(graph: &Graph, id: SketchId, ring: &Ring, key: i32, names: &[u32]) -
     for i in 0..n {
         let (from, to, curve) = match ring {
             Ring::Lines(lines) => {
-                let (a, b) = sketch.lines[lines[i].0];
+                let (a, b) = sketch.lines[lines[i].line.0];
                 (point(a), point(b), EdgeCurve::Line)
             }
             Ring::Circle(c) => {
@@ -709,52 +703,143 @@ const DRILL: &[&str] = &[
     "attrib",
 ];
 
-#[derive(Clone)]
-struct FaceLabel {
-    surface: Surface,
-    class: &'static [&'static str],
-    fields: Vec<i32>,
+// the STEP bridge can reorder faces and change the seam of a full circle. Match the
+// incident surface and directed endpoints of each edge within its own loop
+fn same_loop(a: &Topology<'_>, x: &FaceLoop, b: &Topology<'_>, y: &FaceLoop) -> bool {
+    let mut remaining = y.edges().to_vec();
+    for &i in x.edges() {
+        let left = &a.edges()[i];
+        let Some(index) = remaining.iter().position(|&j| {
+            let right = &b.edges()[j];
+            let beside = |pair: [FaceId; 2], here| if pair[0] == here { pair[1] } else { pair[0] };
+            let l = a.faces()[beside(left.face_ids(), x.face())].surface();
+            let r = b.faces()[beside(right.face_ids(), y.face())].surface();
+            if !l.is_flush_with(r)
+                || left.is_closed() != right.is_closed()
+                || matches!(left.kind(), EdgeKind::Straight { .. })
+                    != matches!(right.kind(), EdgeKind::Straight { .. })
+            {
+                return false;
+            }
+            if left.is_closed() {
+                return true;
+            }
+            let reverse = (left.face_ids()[0] == x.face()) != (right.face_ids()[0] == y.face());
+            let [p, q] = if reverse {
+                [right.end(), right.start()]
+            } else {
+                [right.start(), right.end()]
+            };
+            left.start().distance_to(p) < 1e-6 && left.end().distance_to(q) < 1e-6
+        }) else {
+            return false;
+        };
+        remaining.swap_remove(index);
+    }
+    remaining.is_empty()
 }
 
-impl Stage {
-    // the first live tag of each maker binds its input and output revisions
-    fn bind(
-        &mut self,
-        body: &crate::ExactBody,
-        graph: &Graph,
-        sources: &Sources,
-        at: usize,
-        previous: &[FaceLabel],
-    ) -> Result<Vec<FaceLabel>> {
-        let source = sources.features[at] as i32;
-        let op = &graph.features[at].operation;
-        let mut labels = Vec::new();
+#[derive(Clone)]
+pub(super) struct Maker {
+    pub step: usize,
+    pub name: FaceName,
+}
+
+pub(super) struct State<'a> {
+    pub body: &'a crate::ExactBody,
+    pub makers: Vec<Maker>,
+    raw: Stage,
+}
+
+impl<'a> State<'a> {
+    pub fn new(
+        source: &Solid,
+        body: &'a crate::ExactBody,
+        part: &feruscad_files::parametric::PlannedPart,
+    ) -> Result<Self> {
+        let original = source.topology()?;
+        let decoded = body.solid.topology()?;
+        let a = original.loops();
+        let b = decoded.loops();
+        let mut names = vec![None; body.boundary().faces.len()];
+        for face in decoded.faces().iter() {
+            let mut matching = original.faces().iter().filter(|other| {
+                if !other.surface().is_flush_with(face.surface()) {
+                    return false;
+                }
+                let mut remaining: Vec<_> = b.iter().filter(|l| l.face() == face.id()).collect();
+                for x in a.iter().filter(|l| l.face() == other.id()) {
+                    let Some(i) = remaining
+                        .iter()
+                        .position(|y| same_loop(&original, x, &decoded, y))
+                    else {
+                        return false;
+                    };
+                    remaining.swap_remove(i);
+                }
+                remaining.is_empty()
+            });
+            let found = matching
+                .next()
+                .ok_or_eyre("no source face with matching boundary")?;
+            ensure!(matching.next().is_none(), "ambiguous source face boundary");
+            // a concave finish can extend an existing face. Its original
+            // maker keeps that face. Ignore names outside this definition
+            let (step, name) = original
+                .names_of(found)?
+                .into_iter()
+                .filter_map(|name| {
+                    let order = std::iter::once(&part.first.name)
+                        .chain(part.then.iter().map(|step| &step.name))
+                        .position(|key| key.as_str() == name.feature_name())?;
+                    Some((order, name))
+                })
+                .min_by_key(|(order, _)| *order)
+                .ok_or_eyre("unnamed result face")?;
+            let slot = names
+                .get_mut(face.number().index())
+                .ok_or_eyre("missing trim face")?;
+            ensure!(
+                slot.replace(Maker { step, name }).is_none(),
+                "duplicate trim face"
+            );
+        }
+        let names = names
+            .into_iter()
+            .collect::<Option<_>>()
+            .ok_or_eyre("unmatched trim face")?;
+        Ok(Self {
+            body,
+            makers: names,
+            raw: build(body, Placement::STILL)?,
+        })
+    }
+
+    fn bind(&self, graph: &Graph, sources: &Sources, count: usize) -> Result<Stage> {
+        let mut stage = self.raw.clone();
         let mut tags = 0;
         let mut finished = std::collections::HashSet::new();
-        for (i, face) in body.boundary().faces.iter().enumerate() {
-            let owner = self.face_ids[i];
+        for (i, (face, Maker { step, name })) in self
+            .body
+            .boundary()
+            .faces
+            .iter()
+            .zip(&self.makers)
+            .enumerate()
+        {
+            let Some(at) = step.checked_sub(graph.fixed_steps) else {
+                // fixed faces have no feature record, including in the oldest state
+                continue;
+            };
+            ensure!(at < count, "face belongs to a later feature");
+            let op = &graph.features[at].operation;
+            let source = sources.features[at] as i32;
+            let owner = stage.face_ids[i];
             let TrimmedSurface::Plain(surface) = face.surface else {
-                continue;
+                bail!("unsupported result surface");
             };
-            // never assign a new maker to an earlier wall that the cut shortened
-            let mut earlier = previous
-                .iter()
-                .filter(|tag| tag.surface.is_flush_with(surface));
-            if let Some(tag) = earlier.next() {
-                if earlier.next().is_none() {
-                    self.rows.attribute(owner, tag.class, &tag.fields);
-                    labels.push(tag.clone());
-                }
-                continue;
-            }
-            let mut attach = |class: &'static [&'static str], values: &[i32]| {
-                labels.push(FaceLabel {
-                    surface,
-                    class,
-                    fields: values.to_vec(),
-                });
-                self.rows.attribute(owner, class, values);
-            };
+            let mut attach =
+                |class: &[&str], values: &[i32]| stage.rows.attribute(owner, class, values);
             let upright = |[x, y]: [f64; 2], r: f64| {
                 let Surface::Cylinder { axis, radius, .. } = surface else {
                     return false;
@@ -774,7 +859,7 @@ impl Stage {
                         graph.sketches[sketch.0].points[center.0],
                         graph.mm(*diameter) / 2.,
                     ) {
-                        continue;
+                        bail!("wrong hole wall for {name}");
                     }
                     attach(DRILL, &[1, source, -1, 1, 7]);
                 }
@@ -798,7 +883,12 @@ impl Stage {
                                 if let Surface::Flat { through, outward } = surface
                                     && outward.vector().z.abs() < 1e-8
                                 {
-                                    for &id in lines {
+                                    for side in lines {
+                                        if matches!(name.selection(),FacePart::Side {n, of} if of == lines.len() && n != side.index)
+                                        {
+                                            continue;
+                                        }
+                                        let id = side.line;
                                         let (a, b) = drawing.lines[id.0];
                                         if [a, b].iter().all(|p| {
                                             let [x, y] = drawing.points[p.0];
@@ -821,12 +911,12 @@ impl Stage {
                         {
                             names.push((0, 12))
                         }
-                        if matches!(body, super::graph::Body::New(_)) && through.z.abs() < 1e-6 {
+                        if (through.z - drawing.z).abs() < 1e-6 {
                             names.push((0, 4))
                         }
                     }
                     let [(entity, role)] = names[..] else {
-                        continue;
+                        bail!("no unique extrusion entity for {name}");
                     };
                     attach(
                         SWEEP,
@@ -867,24 +957,25 @@ impl Stage {
                             }
                         })
                     });
-                    let Some(choice) = selected.next() else {
-                        continue;
-                    };
+                    let choice = selected.next().ok_or_eyre("missing finish face")?;
                     ensure!(selected.next().is_none(), "ambiguous finish face");
                     ensure!(
-                        finished.insert(choice.key),
+                        at + 1 != count || finished.insert(choice.key),
                         "multiple results for one chosen edge"
                     );
                     attach(BLEND, &[1, source, -1, 1, 1, choice.key as i32, 0, 0, 0, 0]);
                 }
             }
-            tags += 1;
+            tags += usize::from(at + 1 == count);
         }
-        ensure!(
-            tags > 0 && finished.len() == op.edges().len(),
-            "no unique result tag for {}",
-            graph.features[at].name
-        );
-        Ok(labels)
+        if let Some(at) = count.checked_sub(1) {
+            let step = &graph.features[at];
+            ensure!(
+                tags > 0 && finished.len() == step.operation.edges().len(),
+                "no unique result tag for {}",
+                step.name
+            );
+        }
+        Ok(stage)
     }
 }

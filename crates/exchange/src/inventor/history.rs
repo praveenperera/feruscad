@@ -6,7 +6,7 @@ use super::{
         SweptEdge, Travel,
     },
     kernel,
-    lower::Sizes,
+    lower::{Sizes, UnsupportedParameter},
     parameters::{Expression, Operator},
     part,
 };
@@ -15,13 +15,13 @@ use eyre::{Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::{
     RoundFaces, StepChild, StepGroup, StepPart, StepSchema,
     parametric::{
-        self, Depth, EdgeName, FirstWork, HistoryMode, Key, ModelParts, ParametricModel,
-        PlannedFeature, PlannedPart, PlannedSketch, Rebuilt, RebuiltPart, Support, Work,
+        self, Depth, EdgeName, FirstWork, HistoryMode, Key, PlannedFeature, PlannedPart,
+        PlannedSketch, Rebuilt, RebuiltPart, Support, Work,
     },
     write_step,
 };
-use feruscad_kernel::{FacePart, Placement, PlaneName, Solid};
-use std::{collections::BTreeMap, sync::Arc};
+use feruscad_kernel::{FaceName, FacePart, Placement, PlaneName, Solid};
+use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
 
 /// How much construction history the checked part contains
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +42,9 @@ pub struct InventorExport {
     /// Extent of editable construction history
     pub editability: InventorEditability,
     /// Parameter, sketch, feature, check and geometry evidence
+    ///
+    /// Face counts cover the final body after tag verification. A fixed face
+    /// has no editable maker. Free sketch coordinates retain their solved values
     pub transfers: Vec<Transfer>,
     /// Status of Autodesk Inventor testing
     pub native_validation: &'static str,
@@ -109,17 +112,16 @@ impl Stage {
         };
         let step = write_step(&group, RoundFaces::Exact, StepSchema::Ap242)?;
         ensure!(step.curved.facets == 0, "STEP required faceted surfaces");
-        let stage = Self {
+        Ok(Self {
             source,
             boundary: Boundaries::new(step.into_text().into_bytes(), 0),
-        };
-        let body = stage.body()?;
-        super::supported(body)?;
-        crate::exact::check_volume(&stage.source, &body.solid, 0.05)?;
-        Ok(stage)
+        })
     }
     fn body(&self) -> Result<&ExactBody> {
-        Ok(self.boundary.for_solid(&self.source)?)
+        let body = self.boundary.for_solid(&self.source)?;
+        super::supported(body)?;
+        crate::exact::check_volume(&self.source, &body.solid, 0.05)?;
+        Ok(body)
     }
 }
 
@@ -128,69 +130,95 @@ struct Plan<'a> {
     rebuilt: &'a RebuiltPart,
     graph: Graph,
     sizes: Sizes<'a>,
-    prior: Vec<Stage>,
     transfers: Vec<Transfer>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "A grounded XY column could fill overlapping cuts after a size edit. The sketch needs a fixed support plane"
+)]
+struct MovingPlane {
+    through: usize,
+}
+
+struct Refusal {
+    reason: Transfer,
+    retry: usize,
 }
 
 impl Plan<'_> {
     fn lower(
         &mut self,
-        model: &ParametricModel,
         steps: &[(&Key, parametric::Origin)],
         fixed: usize,
-    ) -> Result<(), Box<Transfer>> {
-        for (name, _) in model.parameters().formulas() {
-            let id = match self.sizes.take(name) {
-                Ok(id) => id,
-                Err(error) => {
-                    let reason = note(
-                        name,
-                        "parameter",
-                        Origin::Authored,
-                        Outcome::Unsupported,
-                        "unsupported_equation",
-                    )
-                    .detail(format!("{error:#}"));
-                    if fixed == 0 {
-                        return Err(Box::new(reason));
-                    }
-                    // a later feature that needs this equation must resolve it again
-                    self.transfers.push(reason);
-                    continue;
-                }
-            };
-            self.transfers.push(
-                note(
-                    name,
-                    "parameter",
-                    Origin::Authored,
-                    Outcome::Translated,
-                    "equation",
-                )
-                .detail(&self.sizes.own.list()[id.0].name),
-            );
-        }
+    ) -> Result<(), Box<Refusal>> {
         for (index, &(name, source)) in steps.iter().enumerate().skip(fixed) {
-            let why = self.append(index).map_err(|error| {
-                Box::new(
+            let result = if index == 0 {
+                self.first()
+            } else {
+                self.step(index, &self.part.then[index - 1])
+            };
+            let why = result.map_err(|error| {
+                let (reason, retry) = if let Some(plane) = error.downcast_ref::<MovingPlane>() {
+                    // retain this feature once its support belongs to the fixed prefix
+                    (
+                        note(
+                            name,
+                            "support",
+                            Origin::Inferred,
+                            Outcome::Approximated,
+                            "moving_plane_required",
+                        ),
+                        plane.through,
+                    )
+                } else if let Some(UnsupportedParameter(parameter)) = error.downcast_ref() {
+                    (
+                        note(
+                            parameter,
+                            "parameter",
+                            Origin::Authored,
+                            Outcome::Unsupported,
+                            "unsupported_equation",
+                        ),
+                        index + 1,
+                    )
+                } else {
+                    (
+                        note(
+                            name,
+                            "feature",
+                            origin(source),
+                            Outcome::Unsupported,
+                            "history_unavailable",
+                        ),
+                        index + 1,
+                    )
+                };
+                Box::new(Refusal {
+                    reason: reason.detail(format!("{error:#}")),
+                    retry,
+                })
+            })?;
+            if let Some(state) = self.rebuilt.sketches.iter().find(|s| s.feature == *name) {
+                let sketch = if state.freedom == 0 {
                     note(
                         name,
-                        "feature",
+                        "sketch",
                         origin(source),
-                        Outcome::Unsupported,
-                        "history_unavailable",
+                        Outcome::Translated,
+                        "solved_constraints",
                     )
-                    .detail(format!("{error:#}")),
-                )
-            })?;
-            if model.sketch_id(&self.part.name, name).is_some() {
-                self.transfers.push(note(
-                    name,
-                    "sketch",
-                    origin(source),
-                    Outcome::Translated,
-                    "solved_constraints",
-                ));
+                } else {
+                    note(
+                        name,
+                        "sketch",
+                        origin(source),
+                        Outcome::Translated,
+                        "under_constrained",
+                    )
+                    .detail(format!("Free degrees of freedom: {}", state.freedom))
+                };
+                self.transfers.push(sketch);
             }
             if fixed > 0 {
                 self.transfers.push(
@@ -216,32 +244,6 @@ impl Plan<'_> {
         Ok(())
     }
 
-    fn append(&mut self, index: usize) -> Result<&'static str> {
-        if index == 0 {
-            return self.first();
-        }
-        let before = self.prefix(index, &[])?;
-        self.prior
-            .push(Stage::new(before).wrap_err("cannot encode preceding state")?);
-        self.step(index, &self.part.then[index - 1])
-    }
-
-    // intermediate stages are private to the files crate. Rebuild just the selected prefix
-    fn prefix(&self, count: usize, extra: &[PlannedFeature]) -> Result<Arc<Solid>> {
-        let mut part = self.part.clone();
-        part.then.truncate(count - 1);
-        part.then.extend_from_slice(extra);
-        let model = ParametricModel::new(
-            part.name.clone(),
-            ModelParts {
-                parts: vec![part],
-                parameters: self.sizes.source.clone(),
-                ..Default::default()
-            },
-        )?;
-        Ok(model.rebuild()?.parts()[0].solid.clone())
-    }
-
     fn edge(&self, EdgeName([a, b]): &EdgeName) -> Result<SweptEdge> {
         ensure!(
             a.feature_name() == b.feature_name(),
@@ -262,7 +264,11 @@ impl Plan<'_> {
         };
         ensure!(region.inner.is_empty(), "ambiguous side numbering");
         let side = |face: FacePart| match face {
-            FacePart::Side { n, of } if of == lines.len() && n < of => Ok(lines[n]),
+            FacePart::Side { n, of } if of == lines.len() => lines
+                .iter()
+                .find(|side| side.index == n)
+                .map(|side| side.line)
+                .ok_or_else(|| eyre!("missing extrusion side")),
             _ => bail!("only upright extrusion edges have stable selectors"),
         };
         let (a, b) = (side(a.selection())?, side(b.selection())?);
@@ -329,13 +335,19 @@ impl Plan<'_> {
         );
         Ok("new_extrusion")
     }
-    fn fixed_support(&self, face: &feruscad_kernel::FaceName) -> bool {
-        self.graph.fixed_base
-            && !self
-                .graph
-                .features
-                .iter()
-                .any(|f| f.name == face.feature_name())
+    fn require_fixed(&self, face: &FaceName) -> Result<()> {
+        if let Some(maker) = self
+            .graph
+            .features
+            .iter()
+            .position(|f| f.name == face.feature_name())
+        {
+            bail!(MovingPlane {
+                through: self.graph.fixed_steps + maker + 1
+            });
+        }
+        ensure!(self.graph.has_base(), "missing support for {face}");
+        Ok(())
     }
     fn fixed_level(&self, name: &Key) -> Result<f64> {
         let plane = self
@@ -348,43 +360,12 @@ impl Plan<'_> {
         ensure!(plane.normal().vector().z > 0., "unsupported boss direction");
         Ok(plane.origin().z)
     }
-    fn equivalent(&self, index: usize, steps: &[PlannedFeature]) -> Result<()> {
-        let replay = self.prefix(index, steps)?;
-        let target = self.prefix(index + 1, &[])?;
-        ensure!(
-            crate::exact::matches(&target.topology()?, &replay.topology()?)?,
-            "grounded extrusion would change the boundary"
-        );
-        crate::exact::check_volume(&target, &replay, 1e-6)?;
-        // two sweeps can place the seam of a complete circle at different
-        // angles. Compare analytic extrema in addition to the incident surfaces
-        // and the vertices of each open edge
-        let bounds = |s| -> Result<_> {
-            let stage = Stage::new(s)?;
-            Ok(kernel::encode(stage.body()?, Placement::STILL)?.edges)
-        };
-        let mut remaining = bounds(replay)?;
-        for edge in bounds(target)? {
-            let same = remaining.iter().position(|other| {
-                edge.iter()
-                    .flatten()
-                    .zip(other.iter().flatten())
-                    .all(|(a, b)| (a - b).abs() < 1e-6)
-            });
-            remaining
-                .swap_remove(same.ok_or_else(|| eyre!("grounded extrusion would change trims"))?);
-        }
-        ensure!(remaining.is_empty(), "grounded extrusion has extra trims");
-        Ok(())
-    }
     fn step(&mut self, index: usize, step: &PlannedFeature) -> Result<&'static str> {
         let name = &step.name;
         let before = self
-            .prior
-            .last()
-            .expect("step has a preceding state")
-            .source
-            .clone();
+            .rebuilt
+            .stage_solid(index - 1)
+            .ok_or_else(|| eyre!("missing preceding stage"))?;
         let topology = before.topology()?;
         for face in step.faces() {
             topology.named_face(face)?;
@@ -437,36 +418,11 @@ impl Plan<'_> {
             }
             Work::Pad { on, sketch, height } => {
                 let (mut drawing, region) = self.draw(name, sketch)?;
-                let mut total = height.clone();
                 if let Support::Face(face) = on {
-                    if self.fixed_support(face) {
-                        drawing.z = self.fixed_level(name)?;
-                    } else {
-                        let FirstWork::Pad { height: base, .. } = &self.part.first.work else {
-                            bail!("unbound boss support")
-                        };
-                        ensure!(
-                            *face
-                                == feruscad_kernel::FaceName::feature(
-                                    self.part.first.name.as_str()
-                                )
-                                .end(),
-                            "unbound boss support"
-                        );
-                        total = base.clone() + total;
-                        let grounded = PlannedFeature {
-                            name: name.clone(),
-                            origin: step.origin,
-                            work: Work::Pad {
-                                on: Support::Plane(PlaneName::Xy),
-                                sketch: sketch.clone(),
-                                height: total.clone(),
-                            },
-                        };
-                        self.equivalent(index, &[grounded])?;
-                    }
+                    self.require_fixed(face)?;
+                    drawing.z = self.fixed_level(name)?;
                 }
-                let h = self.sizes.size(&format!("{name}_height"), &total, |v| v)?;
+                let h = self.sizes.size(&format!("{name}_height"), height, |v| v)?;
                 self.extrude(name.as_str(), drawing, region, Travel::Up, Body::Join(h));
                 Ok("joined_extrusion")
             }
@@ -533,83 +489,21 @@ impl Plan<'_> {
                     unreachable!()
                 };
                 let length = self.sizes.size(&format!("{name}_depth"), depth, |v| v)?;
-                if z == 0. || matches!(on,Support::Face(face) if self.fixed_support(face)) {
-                    drawing.z = z;
-                    self.extrude(
-                        name.as_str(),
-                        drawing,
-                        region,
-                        travel,
-                        Body::Cut(Reach::Length(length)),
-                    );
-                    return Ok("blind_cut");
+                if let Support::Face(face) = on
+                    && !(z == 0.
+                        && face == &FaceName::feature(self.part.first.name.as_str()).start())
+                {
+                    self.require_fixed(face)?;
                 }
-                let FirstWork::Pad { height, .. } = &self.part.first.work else {
-                    bail!("no editable top support")
-                };
-                let top = feruscad_kernel::FaceName::feature(self.part.first.name.as_str()).end();
-                ensure!(
-                    !self.graph.fixed_base
-                        && on == &Support::Face(top)
-                        && travel == Travel::Down
-                        && bounds.low.z >= -1e-6
-                        && (bounds.high.z - z).abs() < 1e-6,
-                    "unbound pocket support"
-                );
-                // a numeric transform on the upper face would go stale. Cut the column
-                // and join its floor from XY, only if that exactly reproduces this stage
-                let floor = height.clone() - depth.clone();
-                ensure!(
-                    self.sizes.source.value_of(&floor)?.value > 0.,
-                    "blind depth exceeds stock"
-                );
-                let through = PlannedFeature {
-                    name: name.clone(),
-                    origin: step.origin,
-                    work: Work::Pocket {
-                        on: on.clone(),
-                        sketch: sketch.clone(),
-                        depth: Depth::Through,
-                    },
-                };
-                let fill = PlannedFeature {
-                    name: format!("{name}_floor").parse()?,
-                    origin: step.origin,
-                    work: Work::Pad {
-                        on: Support::Plane(PlaneName::Xy),
-                        sketch: sketch.clone(),
-                        height: floor,
-                    },
-                };
-                ensure!(
-                    self.part.first.name != fill.name
-                        && self.part.then.iter().all(|step| step.name != fill.name),
-                    "generated floor name already in use"
-                );
-                let cut = self.prefix(index, std::slice::from_ref(&through))?;
-                self.equivalent(index, &[through, fill.clone()])?;
-                let h = self
-                    .sizes
-                    .size(&format!("{name}_floor_height"), height, |v| {
-                        Expression::pair(Operator::Minus, v, Expression::Parameter(length))
-                    })?;
+                drawing.z = z;
                 self.extrude(
                     name.as_str(),
-                    drawing.clone(),
-                    region.clone(),
-                    Travel::Up,
-                    Body::Cut(Reach::Through),
-                );
-                self.prior.push(Stage::new(cut)?);
-                drawing.name = format!("{}_sketch", fill.name);
-                self.extrude(
-                    fill.name.as_str(),
                     drawing,
                     region,
-                    Travel::Up,
-                    Body::Join(h),
+                    travel,
+                    Body::Cut(Reach::Length(length)),
                 );
-                Ok("blind_depth_by_linked_floor")
+                Ok("blind_cut")
             }
         }
     }
@@ -618,8 +512,9 @@ impl Plan<'_> {
 /// Export one rebuilt definition in part coordinates, without assembly placements
 ///
 /// Strict mode requires editable construction. AllowFixed tries progressively
-/// shorter histories and reports each lost dependency. A blind cut from the
-/// stock top uses a through cut and a floor driven by stock height minus depth.
+/// shorter histories and reports each lost dependency. A boss or blind cut
+/// on a moving face requires a fixed prefix through its support. The saved
+/// extrusion then starts at the actual face and uses the authored length.
 /// Requirements remain FerusCAD checks and cannot certify an Inventor rebuild
 pub fn export_inventor(
     rebuilt: &Rebuilt,
@@ -634,48 +529,64 @@ pub fn export_inventor(
         .ok_or_else(|| InventorExportError::UnknownPart(key.clone()))?;
     let built = rebuilt.part(key).expect("rebuilt definition");
     let failure = |err: eyre::Report| InventorExportError::Solid(format!("{err:#}"));
-    let stage = Stage::new(built.solid.clone()).map_err(|err| match mode {
-        HistoryMode::Strict => InventorExportError::StrictHistoryRefused {
-            part: key.clone(),
-            reasons: vec![
-                note(
-                    key,
-                    "geometry",
-                    Origin::Generated,
-                    Outcome::Unsupported,
-                    "unsupported_exact_solid",
-                )
-                .detail(format!("{err:#}")),
-            ],
-        },
-        HistoryMode::AllowFixed => failure(err),
-    })?;
-    let last = stage.body().map_err(failure)?;
     let steps: Vec<_> = std::iter::once((&part.first.name, part.first.origin()))
         .chain(part.then.iter().map(|s| (&s.name, s.origin.into())))
         .collect();
     let mut reasons = vec![];
-    for fixed in 0..=steps.len() {
+    // delay STEP and SAB encoding until the whole suffix has lowered
+    // the stage number is stable even as the editable feature numbers change
+    let stages: Vec<OnceCell<Result<Stage, String>>> =
+        (0..built.stage_count()).map(|_| OnceCell::new()).collect();
+    let body = |i: usize| -> Result<&ExactBody> {
+        stages[i]
+            .get_or_init(|| {
+                Stage::new(built.stage_solid(i).expect("rebuilt stage").clone())
+                    .map_err(|err| format!("{err:#}"))
+            })
+            .as_ref()
+            .map_err(|err| eyre!("{err}"))?
+            .body()
+    };
+    let states: Vec<OnceCell<Result<kernel::State<'_>, String>>> =
+        (0..built.stage_count()).map(|_| OnceCell::new()).collect();
+    let state = |i: usize| -> Result<&kernel::State<'_>> {
+        states[i]
+            .get_or_init(|| {
+                body(i)
+                    .and_then(|saved| {
+                        kernel::State::new(
+                            built.stage_solid(i).expect("rebuilt stage"),
+                            saved,
+                            part,
+                        )
+                    })
+                    .map_err(|err| format!("{err:#}"))
+            })
+            .as_ref()
+            .map_err(|err| eyre!("{err}"))
+    };
+    let final_body = std::cell::LazyCell::new(|| body(built.stage_count() - 1));
+    let mut fixed = 0;
+    loop {
         feruscad_kernel::check_budget().map_err(|e| failure(e.into()))?;
         let mut plan = Plan {
             part,
             rebuilt: built,
             graph: Graph {
-                fixed_base: fixed > 0,
+                fixed_steps: fixed,
                 ..Default::default()
             },
             sizes: Sizes::new(rebuilt.model().parameters()),
-            prior: vec![],
             transfers: vec![],
         };
-        if fixed < steps.len()
-            && let Err(reason) = plan.lower(rebuilt.model(), &steps, fixed)
-        {
+        if let Err(refused) = plan.lower(&steps, fixed) {
+            let Refusal { reason, retry } = *refused;
+            fixed = retry;
             if !reasons
                 .iter()
                 .any(|r: &Transfer| r.item == reason.item && r.property == reason.property)
             {
-                reasons.push(*reason);
+                reasons.push(reason);
             }
             if mode == HistoryMode::Strict {
                 return Err(InventorExportError::StrictHistoryRefused {
@@ -685,12 +596,24 @@ pub fn export_inventor(
             }
             continue;
         }
-        let prior = plan
-            .prior
-            .iter()
-            .map(Stage::body)
-            .collect::<Result<Vec<_>>>()
-            .map_err(failure)?;
+        let last = *final_body.as_ref().map_err(|err| match mode {
+            HistoryMode::Strict => InventorExportError::StrictHistoryRefused {
+                part: key.clone(),
+                reasons: vec![
+                    note(
+                        key,
+                        "geometry",
+                        Origin::Generated,
+                        Outcome::Unsupported,
+                        "unsupported_exact_solid",
+                    )
+                    .detail(format!("{err:#}")),
+                ],
+            },
+            HistoryMode::AllowFixed => InventorExportError::Solid(format!("{err:#}")),
+        })?;
+
+        let mut timeline = Vec::new();
         let editability = if fixed == steps.len() {
             InventorEditability::CheckedFixedSolid
         } else if fixed == 0 {
@@ -708,7 +631,13 @@ pub fn export_inventor(
                     &plan.graph,
                     key.as_str(),
                     "FerusCAD feature history",
-                    |sources| kernel::timeline(&plan.graph, sources, &prior, last),
+                    |sources| {
+                        timeline = (fixed.saturating_sub(1)..built.stage_count())
+                            .map(state)
+                            .collect::<Result<_>>()
+                            .wrap_err("cannot encode history state")?;
+                        kernel::timeline(&plan.graph, sources, &timeline)
+                    },
                 );
                 match encoded {
                     Ok(bytes) => bytes,
@@ -729,15 +658,32 @@ pub fn export_inventor(
                                 reasons,
                             });
                         }
+                        fixed += 1;
                         continue;
                     }
                 }
             }
         };
         let (saved, lengths_mm) =
-            super::readback::checked(&bytes, &plan.graph, &prior).map_err(failure)?;
+            super::readback::checked(&bytes, &plan.graph, &timeline).map_err(failure)?;
         super::verify_body(last, &saved, Placement::STILL).map_err(failure)?;
         let mut transfers = plan.transfers;
+        if let Some(active) = timeline.last() {
+            for (index, &(name, source)) in steps.iter().enumerate() {
+                let count = active.makers.iter().filter(|f| f.step == index).count();
+                if count > 0 {
+                    let reason = if index < fixed {
+                        "fixed_base_faces"
+                    } else {
+                        "verified_face_tags"
+                    };
+                    transfers.push(
+                        note(name, "faces", origin(source), Outcome::Preserved, reason)
+                            .detail(count.to_string()),
+                    );
+                }
+            }
+        }
         for reason in reasons {
             if !transfers.iter().any(|t| {
                 t.item == reason.item
@@ -764,14 +710,16 @@ pub fn export_inventor(
                 );
             }
         }
-        if fixed > 0 {
-            for (name, _) in rebuilt.model().parameters().formulas() {
+        for (name, _) in rebuilt.model().parameters().formulas() {
+            let mut used = false;
+            if fixed > 0 {
                 let affected = rebuilt
                     .model()
                     .affected_by(name)
                     .map_err(|e| failure(e.into()))?;
                 for (owner, feature) in affected.features {
                     if owner == *key && steps[..fixed].iter().any(|(step, _)| **step == feature) {
+                        used = true;
                         transfers.push(
                             note(
                                 &feature,
@@ -784,17 +732,34 @@ pub fn export_inventor(
                         );
                     }
                 }
-                if fixed != steps.len() {
-                    continue;
-                }
-                transfers.push(note(
+            }
+            transfers.push(if let Some(id) = plan.sizes.translated(name) {
+                note(
+                    name,
+                    "parameter",
+                    Origin::Authored,
+                    Outcome::Translated,
+                    "equation",
+                )
+                .detail(&plan.graph.sizes.list()[id.0].name)
+            } else if used {
+                note(
                     name,
                     "parameter",
                     Origin::Authored,
                     Outcome::Invalidated,
-                    "fixed_solid",
-                ));
-            }
+                    "fixed_driver",
+                )
+            } else {
+                note(
+                    name,
+                    "parameter",
+                    Origin::Authored,
+                    Outcome::Unsupported,
+                    "unused_parameter",
+                )
+                .detail("Not used by this part")
+            });
         }
         for (requirement, status) in rebuilt.model().requirements() {
             transfers.push(
@@ -826,5 +791,4 @@ pub fn export_inventor(
             lengths_mm,
         });
     }
-    unreachable!("the last attempt returns a fixed solid or an error")
 }

@@ -98,11 +98,18 @@ pub struct SweptEdge {
     pub lines: [LineId; 2],
 }
 
+/// A polygon side retains its source index when the wire runs backwards
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Side {
+    pub index: usize,
+    pub line: LineId,
+}
+
 /// A closed curve of a sketch
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ring {
     /// Lines that follow each other counter-clockwise
-    Lines(Vec<LineId>),
+    Lines(Vec<Side>),
     /// A whole circle
     Circle(CircleId),
 }
@@ -231,13 +238,16 @@ pub struct Feature {
 
 #[derive(Default)]
 pub struct Graph {
-    /// Whether a body exists in the oldest kernel state
-    pub fixed_base: bool,
+    /// Steps already included in the initial fixed solid
+    pub fixed_steps: usize,
     pub sizes: Parameters,
     pub sketches: Vec<Sketch>,
     pub features: Vec<Feature>,
 }
 impl Graph {
+    pub fn has_base(&self) -> bool {
+        self.fixed_steps > 0
+    }
     pub fn parameters(&self) -> &Parameters {
         &self.sizes
     }
@@ -261,7 +271,7 @@ impl Graph {
             *sketch == id
                 && region.rings().any(|ring| match ring {
                     Ring::Circle(_) => false,
-                    Ring::Lines(lines) => lines.contains(&line),
+                    Ring::Lines(lines) => lines.iter().any(|side| side.line == line),
                 })
         })
     }
