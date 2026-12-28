@@ -64,8 +64,8 @@ enum Way {
     Around(Axis, Reach<Angle>),
 }
 
-struct Travel {
-    key: AnswerKey,
+pub(super) struct Travel {
+    pub(super) key: AnswerKey,
     step: PartMove,
     text: String,
 }
@@ -269,7 +269,7 @@ impl PartPlay {
             .collect()
     }
 
-    fn travels(&self) -> Vec<Travel> {
+    pub(super) fn travels(&self) -> Vec<Travel> {
         match self.way {
             Way::Along(way, reach) => self.asked(reach, |sense| {
                 let (way, text) = match sense {
@@ -341,11 +341,54 @@ impl PartPlay {
     pub(crate) fn answers(&self, parts: &[Part], fits: &[PartFit]) -> Vec<Answer> {
         self.travels()
             .into_iter()
-            .map(|travel| match self.way {
-                Way::Along(_, reach) => self.answer(reach, parts, fits, travel),
-                Way::Around(_, reach) => self.answer(reach, parts, fits, travel),
-            })
+            .map(|travel| self.judge(parts, fits, travel))
             .collect()
+    }
+
+    pub(super) fn judge(&self, parts: &[Part], fits: &[PartFit], travel: Travel) -> Answer {
+        match self.way {
+            Way::Along(_, reach) => self.answer(reach, parts, fits, travel),
+            Way::Around(_, reach) => self.answer(reach, parts, fits, travel),
+        }
+    }
+
+    pub(super) fn separates(&self, pair: [&str; 2]) -> bool {
+        let state = |name: &str| {
+            let named = |n: &Name| n.as_str() == name;
+            (self.going.iter().any(named), self.taken.iter().any(named))
+        };
+        state(pair[0]) != state(pair[1])
+    }
+
+    /// A part driven into an obstacle cannot use that overlap as a zero-travel stop
+    pub(super) fn check_start(&self, parts: &[Part], fits: &[PartFit]) -> Result<()> {
+        for part in parts.iter().filter(|p| self.going.contains(p.name())) {
+            let solid = part.placed_whole()?;
+            for other in parts {
+                let name = other.name();
+                if self.going.contains(name)
+                    || self.taken.contains(name)
+                    || is_pressed(fits, [part.name(), name])
+                {
+                    continue;
+                }
+                match solid.interference(&*other.placed_whole()?, 0.0) {
+                    Ok(
+                        kernel::Interference::Clear(_)
+                        | kernel::Interference::Tight(_)
+                        | kernel::Interference::Touching(_),
+                    ) => {}
+                    _ => {
+                        return Err(Fault::new(
+                            FaultCode::Unclear,
+                            format!("{}, {name}", part.name()),
+                            "the driven parts may already overlap before the play check",
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn answer<D: Drive>(

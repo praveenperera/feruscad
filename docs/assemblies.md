@@ -121,3 +121,84 @@ fn main() -> feruscad::Result<()> {
 - Each step in `assembly_order` inserts one part. A group with two or more members must stay entirely in the base or entirely outside the order.
   Inserting one member alone gives `torn`
 - `RigidGroup::of` takes all parts and groups at once, and `RigidGroup::new` waits for them. Without a part, a group is refused wherever it is used
+
+## Insertion, tool access and removal in Rust
+
+Use `AssemblyOrder` as a design requirement. Put the parts that stay in place in the base.
+For each insertion, the obstacles are the base and the earlier steps. For removal, they
+are the parts still in place. The first blocked step ends the check.
+
+```rust
+use feruscad::{AssemblyOrder, Direction, FastenerInstall, InsertStep, Part,
+    Requirement, Solid, degrees, mm};
+
+fn service(plate: &Part, bolt: &Part, cover: &Part, install: FastenerInstall,
+           handle: &Solid) -> feruscad::Result<Requirement> {
+    let tighten = InsertStep::driven(bolt, install, mm(30.0))?
+        .with_handle(handle, degrees(-60.0))?;
+    let close = InsertStep::new(cover, -Direction::Z, mm(40.0))?;
+    let order = AssemblyOrder::new(&[plate], vec![tighten, close])?
+        .with_removal(&[cover, bolt])?;
+    Ok(order.into())
+}
+```
+
+- Use the placed screw from `install.solid()?` for the bolt. Supply the installation
+  without manual exclusions. Each named part of the stack must be present. An exclusion
+  cannot hide an installed obstacle. Keep the separate fastener requirement for the
+  seat, thread, wall and other fit checks.
+- The tool envelope comes from `FastenerRules`. It represents a hex key, socket or round
+  driver. The check slides it from outside to the seated head. For an offset handle,
+  give its solid in screw coordinates with +Z out of the head. The check sweeps the
+  handle along the approach, through the specified turn, then out at the final angle.
+  Positive angles are counterclockwise as seen from above the head. Removal retraces
+  this path. The check covers one stroke. It does not model hands, thread engagement,
+  torque or a tool moving with a turning screw.
+- Name every inserted part once in `with_removal`. Each part leaves along its insertion
+  line. A different order can trap a part or block the tool even if insertion succeeded.
+- A driven step or a removal sequence requires the complete design. Each straight path
+  extends at least far enough to clear the projection of all obstacles on the approach
+  axis. A short distance cannot conceal a trapped start. Plain insertion orders retain
+  their stated distances and warnings.
+- The assembly answer uses bounded evidence for the faceted sweeps. The part paths use
+  the existing 0.02 mm penetration threshold and press-fit allowances. Tool sweeps
+  require separation. Missing geometry, omitted parts or an unresolved sweep give
+  `NotClear`. Playback shows only the declared insertions.
+
+## Check the positions of a mechanism
+
+Use one motion for the entire drive range. Add `keeps_clear` for the path and
+`stays_down` for continuous support in each required orientation. Add an
+`aligns_at` requirement for each index and a `play_at` requirement for each position
+where travel or retention matters.
+
+```rust
+use feruscad::{Angle, Direction, Motion, Part, PartPlay, Point3, Reach, Requirement, degrees, mm};
+
+fn index(motion: &Motion<Angle>, wheel: &Part, mark: Point3, beam: Point3)
+    -> feruscad::Result<Vec<Requirement>> {
+    let capture = PartPlay::along(wheel, Direction::Z, Reach::Locked(mm(0.5)))?;
+    Ok(vec![
+        motion.keeps_clear(mm(0.2))?,
+        motion.aligns_at(degrees(90.0), wheel, mark, beam, mm(0.1))?,
+        motion.play_at(degrees(90.0), capture)?,
+    ])
+}
+```
+
+The mark is a point in the part's own coordinates. The target is a world point.
+The report gives the driven point and its distance from the target. An index on a
+rigid analytic track has exhaustive evidence for that one position. The caller
+identifies the feature that the mark represents.
+
+For play, include exactly the design parts in the motion. The check moves each part
+to its driven pose, then applies the usual play rule along a world direction or about
+a world axis. Use `AtLeast` for required travel, `AtMost` for a stop and `Locked`
+for retention in both directions. A lock tests geometric holding with the drive
+off and the other parts fixed. It does not establish holding force, friction or
+stability under load. An unresolved initial overlap cannot count as a stop.
+
+Play retains its usual evidence at that position. Interpolated paths limit both
+checks to sampled evidence. Neither check covers positions between the ones you
+specify. See [motion certificates](motion-certificates.md) for replay of continuous
+clearance and chained paths.

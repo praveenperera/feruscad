@@ -42,6 +42,7 @@ claim may have a valid proof of its own.
 | Positive clearance | At least the requested distance in mm between every pair, including co-moving and stationary parts |
 | Zero clearance | Strict separation throughout |
 | Contact | Nonpenetration and an upper gap bound at one supplied pose |
+| Drive-position alignment and play, assembly order, removal and tool sweeps | No replay certificate. Design motion certification returns unsupported for drive-position checks |
 | Simultaneous moves on one part, sampled paths, bent shapes, contact permissions during motion, joins, press fits, rest and climb | Unsupported |
 | Exact curved surfaces, deformation and physical tolerances | Outside the claim |
 

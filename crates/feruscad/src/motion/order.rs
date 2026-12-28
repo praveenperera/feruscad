@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+mod tool;
+
 use feruscad_kernel::{self as kernel, Motion as Sweep, MotionError, PartMove};
 use feruscad_units::Length;
 
@@ -38,6 +40,7 @@ pub struct InsertStep {
     part_name: Name,
     approach_direction: Direction,
     distance: Length,
+    tool: Option<Box<tool::Tool>>,
 }
 
 /// The order in which the parts of a design go together, one after the other
@@ -63,9 +66,11 @@ pub struct InsertStep {
 pub struct AssemblyOrder {
     base: Vec<Name>,
     steps: Vec<InsertStep>,
+    removal: Option<Vec<usize>>,
 }
 
 /// A part of the design with its solid in its place
+#[derive(Clone)]
 struct Placed<'a> {
     name: &'a Name,
     solid: Arc<kernel::Solid>,
@@ -110,6 +115,7 @@ impl InsertStep {
             part_name: part.name().clone(),
             approach_direction,
             distance,
+            tool: None,
         })
     }
 
@@ -143,7 +149,11 @@ impl AssemblyOrder {
             return few("it has no steps, so there is nothing to put together");
         }
         let base = base.iter().map(|p| p.name().clone()).collect();
-        let order = Self { base, steps };
+        let order = Self {
+            base,
+            steps,
+            removal: None,
+        };
         let names: Vec<&Name> = order.names().collect();
         for (i, name) in names.iter().enumerate() {
             if names[..i].contains(name) {
@@ -152,6 +162,41 @@ impl AssemblyOrder {
             }
         }
         Ok(order)
+    }
+
+    /// Also requires every inserted part to come out, in the given order, leaving the base
+    ///
+    /// Each part follows its insertion line back until it clears all remaining parts.
+    /// A tool must have room with those parts in place, too
+    pub fn with_removal(mut self, parts: &[&Part]) -> Result<Self> {
+        let mut removal = Vec::with_capacity(parts.len());
+        for part in parts {
+            let name = part.name();
+            let index = self
+                .steps
+                .iter()
+                .position(|s| s.part_name() == name)
+                .ok_or_else(|| {
+                    bad(
+                        FaultCode::UnknownPart,
+                        name,
+                        "only inserted parts can come out",
+                    )
+                })?;
+            if removal.contains(&index) {
+                return Err(bad(FaultCode::NameTaken, name, "it comes out twice"));
+            }
+            removal.push(index);
+        }
+        if removal.len() != self.steps.len() {
+            return Err(Fault::new(
+                FaultCode::BadCount,
+                "removal",
+                "name each inserted part once",
+            ));
+        }
+        self.removal = Some(removal);
+        Ok(self)
     }
 
     /// The names of the parts that are there from the start
@@ -212,13 +257,24 @@ impl AssemblyOrder {
     /// The answer for a design that has all of its parts. It is about the first step that does not
     /// work, as those after it have nothing to go into
     pub(crate) fn answer(&self, parts: &[Part], fits: &[PartFit]) -> Answer {
-        let mut answer = self.key().apply(self.judged(parts, fits));
         let is_left_out = |p: &&Part| !self.names().any(|n| n == p.name());
         let left_out: Vec<&str> = parts
             .iter()
             .filter(is_left_out)
             .map(|p| p.name().as_str())
             .collect();
+        let complete = self.removal.is_some() || self.steps.iter().any(|s| s.tool.is_some());
+        if complete && !left_out.is_empty() {
+            return self.key().apply(Answer::new(
+                Subject::AssemblyOrder,
+                Verdict::NotClear,
+                format!(
+                    "the order leaves out possible obstacles: {}",
+                    left_out.join(", ")
+                ),
+            ));
+        }
+        let mut answer = self.key().apply(self.judged(parts, fits, complete));
         if !left_out.is_empty() {
             answer.text += &format!(". Not in the order: {}", left_out.join(", "));
         }
@@ -235,7 +291,7 @@ impl AssemblyOrder {
         answer
     }
 
-    fn judged(&self, parts: &[Part], fits: &[PartFit]) -> Answer {
+    fn judged(&self, parts: &[Part], fits: &[PartFit], complete: bool) -> Answer {
         let unclear = |text: String| Answer::new(Subject::AssemblyOrder, Verdict::NotClear, text);
         let placed = |name: &Name| {
             let part = parts.iter().find(|p| p.name() == name);
@@ -256,7 +312,12 @@ impl AssemblyOrder {
             let (there, coming) = all.split_at(self.base.len() + i);
             let coming = &coming[0];
             let (number, name) = (i + 1, &step.part_name);
-            match step.goes_in(coming, there, fits) {
+            let distance = if complete {
+                step.outside(coming, there)
+            } else {
+                step.distance.in_mm()
+            };
+            match step.hits(coming, there, fits, [-distance, 0.0]) {
                 Ok(None) => {}
                 Ok(Some(hit)) => {
                     return Answer {
@@ -286,14 +347,75 @@ impl AssemblyOrder {
                 }
                 Err(Missed::Part(e)) => return unclear(format!("step {number}, {name}: {e}")),
             }
-            if let Some(told) = step.shut_in(coming, there, fits) {
+            if let Some(tool) = &step.tool
+                && let Some(answer) = tool.obstruction(coming, there, &format!("step {number}"))
+            {
+                return answer;
+            }
+            if !complete && let Some(told) = step.shut_in(coming, there, fits) {
                 starts.push(format!("step {number}, {name} {told}"));
+            }
+        }
+        if let Some(removal) = &self.removal {
+            let mut remaining = all;
+            for (i, &index) in removal.iter().enumerate() {
+                let step = &self.steps[index];
+                let name = step.part_name();
+                let pos = remaining
+                    .iter()
+                    .position(|p| p.name == name)
+                    .expect("each part comes out once");
+                let part = remaining.remove(pos);
+                let phase = format!("removal step {}", i + 1);
+                if let Some(tool) = &step.tool
+                    && let Some(answer) = tool.obstruction(&part, &remaining, &phase)
+                {
+                    return answer;
+                }
+                // the same swept volume in reverse lets the insertion search keep its signed coordinates
+                let out = step.outside(&part, &remaining);
+                match step.hits(&part, &remaining, fits, [-out, 0.0]) {
+                    Ok(None) => {}
+                    Ok(Some(hit)) => {
+                        return Answer {
+                            measured: Some(Length::mm(tidy(rough(-hit.at))).into()),
+                            place: Some(hit.place.into()),
+                            ..Answer::new(
+                                Subject::AssemblyOrder,
+                                Verdict::Fails(Basis::Bounded),
+                                format!(
+                                    "{phase}, {name} cannot come out past {}. Distance is from its seat",
+                                    hit.by
+                                ),
+                            )
+                        };
+                    }
+                    Err(Missed::Motion(e)) => {
+                        return unclear(format!(
+                            "{phase}, {name}: {}",
+                            Fault::of_motion::<Length>(e, Length::ZERO)
+                        ));
+                    }
+                    Err(Missed::Part(e)) => return unclear(format!("{phase}, {name}: {e}")),
+                }
             }
         }
         let count = self.steps.len();
         let steps = if count == 1 { "step" } else { "steps" };
         if starts.is_empty() {
-            let text = format!("nothing is in the way of its {count} {steps}");
+            let mut text = format!("nothing is in the way of its {count} {steps}");
+            for step in &self.steps {
+                if let Some(tool) = &step.tool {
+                    text += &format!(". {} for {}", tool.scope(), step.part_name);
+                }
+            }
+            if let Some(removal) = &self.removal {
+                let names = removal
+                    .iter()
+                    .map(|&i| self.steps[i].part_name.as_str())
+                    .collect::<Vec<_>>();
+                text += &format!(". Removal clear in order {}", names.join(", "));
+            }
             Answer::new(Subject::AssemblyOrder, Verdict::Holds(Basis::Bounded), text)
         } else {
             let text = format!(
@@ -306,14 +428,10 @@ impl AssemblyOrder {
 }
 
 impl InsertStep {
-    /// What the part runs into first on its way, or a proof that there is nothing
-    fn goes_in<'a>(
-        &self,
-        coming: &Placed<'_>,
-        there: &'a [Placed<'_>],
-        fits: &[PartFit],
-    ) -> std::result::Result<Option<Blocked<'a>>, Missed> {
-        self.hits(coming, there, fits, [-self.distance.in_mm(), 0.0])
+    fn outside(&self, coming: &Placed<'_>, there: &[Placed<'_>]) -> f64 {
+        self.distance
+            .in_mm()
+            .max(outside(&coming.solid, there, -self.approach_direction))
     }
 
     /// Why nothing is known about the way to the start, if other parts are still around it and one
@@ -324,13 +442,7 @@ impl InsertStep {
         there: &[Placed<'_>],
         fits: &[PartFit],
     ) -> Option<String> {
-        let back = self.approach_direction.0.reversed().vector();
-        let along = |p: &kernel::V3| p.dot(back);
-        let low = coming.solid.points().iter().map(along);
-        let low = low.fold(f64::INFINITY, f64::min);
-        let points = there.iter().flat_map(|p| p.solid.points());
-        let high = points.map(along).fold(f64::NEG_INFINITY, f64::max);
-        let (start, out) = (self.distance.in_mm(), high - low);
+        let (start, out) = (self.distance.in_mm(), self.outside(coming, there));
         if out <= start {
             return None;
         }
@@ -411,6 +523,18 @@ impl InsertStep {
     }
 }
 
+fn outside(solid: &kernel::Solid, there: &[Placed<'_>], back: Direction) -> f64 {
+    let along = |p: &kernel::V3| p.dot(back.0.vector());
+    let low = solid
+        .points()
+        .iter()
+        .map(along)
+        .fold(f64::INFINITY, f64::min);
+    let points = there.iter().flat_map(|p| p.solid.points());
+    let high = points.map(along).fold(f64::NEG_INFINITY, f64::max);
+    high - low
+}
+
 /// How deep two pressed parts may be in each other on the way, by how deep they are in the end
 fn depth_in_place(one: &kernel::Solid, other: &kernel::Solid) -> f64 {
     let shared = one.intersect(other).ok();
@@ -430,15 +554,22 @@ impl Digested for InsertStep {
             part_name,
             approach_direction,
             distance,
+            tool,
         } = self;
         d.all(&[part_name, approach_direction, distance]);
+        d.added("tool", tool.as_deref());
     }
 }
 
 impl Digested for AssemblyOrder {
     fn digest_into(&self, d: &mut Digester) {
-        let Self { base, steps } = self;
+        let Self {
+            base,
+            steps,
+            removal,
+        } = self;
         d.all(&[base, steps]);
+        d.added("removal", removal.as_ref());
     }
 }
 
