@@ -278,10 +278,10 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | site/demos/sensor-enclosure/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | site/demos/sensor-enclosure/model.fcad | base | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 9 |
 | site/demos/sensor-enclosure/model.fcad | lid | CaptureFailed (Empty) | 1, 6, 7, 8, 9 |
-| site/demos/spur-gears/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 |
-| site/demos/spur-gears/model.fcad | frame | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 15, 16 |
-| site/demos/spur-gears/model.fcad | pinion | CaptureFailed (Empty) | 10, 11, 12, 15, 16 |
-| site/demos/spur-gears/model.fcad | wheel | CaptureFailed (Empty) | 1, 2, 8, 9, 10, 13, 14, 15, 16 |
+| site/demos/spur-gears/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 |
+| site/demos/spur-gears/model.fcad | frame | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 15, 16, 17, 18 |
+| site/demos/spur-gears/model.fcad | pinion | CaptureFailed (Empty) | 10, 11, 12, 15, 16, 17, 18 |
+| site/demos/spur-gears/model.fcad | wheel | CaptureFailed (Empty) | 1, 2, 8, 9, 10, 13, 14, 15, 16, 17, 18 |
 | site/demos/wall-bracket/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | site/demos/wall-bracket/model.fcad | bracket | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 
@@ -1547,8 +1547,10 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 12  L34  sketches  unsupported  "small.solid().moved(up)"
 13  L35  features  unsupported  "part(\"wheel\", wheel.moved(up)?)"
 14  L35  sketches  unsupported  "wheel.moved(up)"
-15  L36  requirements  unsupported  "rests_on(pinion, frame)"
-16  L36  requirements  unsupported  "rests_on(wheel, frame)"
+15  L43  requirements  unsupported  "assembly_order(\n        base: [frame],\n        steps: [\n            insert_step(pinion, -Z, thickness + 15mm)?,\n            insert_step(wheel, -Z, thickness + 15mm)?,\n        ],\n    )"
+16  L52  requirements  unsupported  "rests_on(pinion, frame)"
+17  L52  requirements  unsupported  "rests_on(wheel, frame)"
+18  L53  requirements  unsupported  "spin.keeps_clear(0.05mm)"
 ```
 
 ### `site/demos/wall-bracket/model.fcad`

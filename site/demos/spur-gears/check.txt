@@ -43,4 +43,4 @@ holds assembly-order:frame+pinion+wheel: nothing is in the way of its 2 steps [e
 note nobody has measured these values of the printer, so they are defaults: bed_mm.width, bed_mm.depth, bed_mm.height, fits_mm.press, fits_mm.snug, fits_mm.sliding, fits_mm.loose, hole_allowance_mm, first_layer.relief_mm, first_layer.height_mm [evidence: none]
 digest 98a8d5245bbde47dd9160ff537582802bd85e08a3c0495a24a7f5e378859be55
 37 hold
-ok, checked in 5.8 ms, built in 75 ms, verified in 1591 ms
+ok, checked in 23 ms, built in 333 ms, verified in 2777 ms

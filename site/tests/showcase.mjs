@@ -399,10 +399,16 @@ try {
       }
     }
 
-    // verify Stage 2 FERUSCAD_SHOWCASE hook slug-guarding & atomic download validation
+    // verify Stage 2 FERUSCAD_SHOWCASE hook slug-guarding, atomic validation, and happy-path updates
     const hookChecks = await page.evaluate(() => {
       const api = window.FERUSCAD_SHOWCASE;
       const active = api.getActiveSlug();
+      const origCmd = document.getElementById("demo-export").textContent;
+      const orig3mf = document.getElementById("demo-3mf").getAttribute("href");
+      const origFcad = document.getElementById("demo-get").getAttribute("href");
+      const origSrc = document.getElementById("demo-source").textContent;
+      const origChk = document.getElementById("demo-check").textContent;
+
       const wrongSlugIgnored =
         api.setExportCommand("wrong-slug", "bad") === false &&
         api.setSourceText("wrong-slug", "bad") === false &&
@@ -414,10 +420,62 @@ try {
       } catch (err) {
         partialRejected = err instanceof TypeError;
       }
-      return { wrongSlugIgnored, partialRejected };
+
+      // happy-path overrides + blob URL lifecycle (keep unchanged URL, revoke replaced URL, restore defaults)
+      const revoked = [];
+      const realRevoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = (url) => {
+        revoked.push(url);
+        realRevoke(url);
+      };
+      try {
+        const blob3mfA = URL.createObjectURL(new Blob(["a"]));
+        const blobFcadA = URL.createObjectURL(new Blob(["b"]));
+        const blob3mfB = URL.createObjectURL(new Blob(["c"]));
+
+        const dlSetA = api.setDownloads(active, { threemfUrl: blob3mfA, fcadUrl: blobFcadA });
+        const href3mfA = document.getElementById("demo-3mf").getAttribute("href");
+        const hrefFcadA = document.getElementById("demo-get").getAttribute("href");
+
+        // replacing only 3mf revokes old 3mf blob but preserves unchanged fcad blob
+        const dlSetB = api.setDownloads(active, { threemfUrl: blob3mfB, fcadUrl: blobFcadA });
+        const keptUnchanged = revoked.includes(blob3mfA) && !revoked.includes(blobFcadA);
+
+        // clearing downloads revokes remaining blobs and restores static paths
+        const dlCleared = api.setDownloads(active, null);
+        const clearedRevoked = revoked.includes(blob3mfB) && revoked.includes(blobFcadA);
+        const restoredHrefs =
+          document.getElementById("demo-3mf").getAttribute("href") === orig3mf &&
+          document.getElementById("demo-get").getAttribute("href") === origFcad;
+
+        const cmdOk = api.setExportCommand(active, "feruscad export custom.fcad teeth=54") &&
+          document.getElementById("demo-export").textContent === "feruscad export custom.fcad teeth=54";
+        const srcOk = api.setSourceText(active, "// custom\ninput teeth: Int = 54 in 24..=60\n") &&
+          document.getElementById("demo-source").textContent.includes("teeth: Int = 54");
+        const chkOk = api.setCheckText(active, "holds custom: 0\nok, checked in 1 ms\n") &&
+          document.getElementById("demo-check").textContent.includes("holds custom: 0");
+
+        // restore original text
+        api.setExportCommand(active, origCmd);
+        api.setSourceText(active, origSrc);
+        api.setCheckText(active, origChk);
+
+        return {
+          wrongSlugIgnored,
+          partialRejected,
+          happyPath:
+            dlSetA && dlSetB && dlCleared &&
+            href3mfA === blob3mfA && hrefFcadA === blobFcadA &&
+            keptUnchanged && clearedRevoked && restoredHrefs &&
+            cmdOk && srcOk && chkOk,
+        };
+      } finally {
+        URL.revokeObjectURL = realRevoke;
+      }
     });
     assert.equal(hookChecks.wrongSlugIgnored, true, "stale slug hook calls must be ignored");
     assert.equal(hookChecks.partialRejected, true, "partial setDownloads overrides must throw TypeError");
+    assert.equal(hookChecks.happyPath, true, "happy-path Stage 2 hooks and blob URL cleanup must succeed");
 
     assert.deepEqual(errors, [], `${vp.name} browser/network errors: ${errors.join("; ")}`);
     await context.close();

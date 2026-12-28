@@ -55,7 +55,7 @@ const PARTS = {
   },
   "spur-gears": {
     about: "Pin spacing updates from the tooth count. Press Play to run the 2:1 gear mesh or assembly order, or drag Explode and click Reassemble to return.",
-    parameter: "teeth=48",
+    parameter: "teeth=54",
     promptLabel: "Sample prompt",
     prompt: "Create a meshing 18-tooth involute pinion and parametric wheel (24–60 teeth, module 2 mm, 0.2 mm backlash, 5–15 mm thickness, 8 mm bore) mounted on a two-pin base frame with chamfered pins, lightening cutouts in the wheel, and verified 360° counter-rotating gear mesh and drop-in assembly order.",
     guide: {

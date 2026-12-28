@@ -122,9 +122,10 @@ gets into the page: it has the axes, the ways and the steps as data.
 
 Other controls help to look into a mechanism:
 
+- **Reassemble** beside the **Explode** slider returns exploded parts to `0%` and rewinds any active motion or assembly track back to its assembled place
 - **Z up** changes to **Y up** for something that hangs on a wall
 - **Ghost** beside a part makes it a faint skin with its edges, so that gears, slides and springs inside show. **Only** hides all others
-- The page fits a frame of any size, such as an `<iframe>` in a page of yours
+- The page fits a frame of any size, such as an `<iframe>` in a page of yours. A same-origin host page can drive it with `postMessage({ type: "fcad:viewer", action })`, where `action` is `"assemble"`, `"explode"` (with optional `percent` clamped to `0..100`), `"play"`, `"pause"`, or `"rewind"`
 
 ## A link to a view
 

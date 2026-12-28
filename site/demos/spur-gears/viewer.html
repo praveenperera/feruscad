@@ -203,7 +203,8 @@ input[type="range"]::-moz-range-thumb {
 .play input[type="range"] { flex: 1 1 140px; width: auto; min-width: 90px; max-width: 420px; }
 .play .ctrl-val { min-width: 74px; text-align: left; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
 .play button { min-width: 48px; }
-#btnAssemble:not(:disabled) { border: 1px solid var(--border); }
+#btnAssemble { border: 1px solid transparent; }
+#btnAssemble:not(:disabled) { border-color: var(--border); }
 select {
   font: inherit; font-weight: 500; color: var(--text); background: var(--surface-solid);
   border: 1px solid var(--border); border-radius: 7px; padding: 4px 6px; max-width: 210px;
@@ -1482,10 +1483,10 @@ select {
       resetCamera();
       updateModeUI();
     }
+    setExplode(0);
     if (tracks.length > 0 && (state.playing || state.trackOn)) {
       rewind();
     }
-    setExplode(0);
     changed();
   }
 

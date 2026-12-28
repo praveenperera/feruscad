@@ -1282,6 +1282,7 @@ mod tests {
         assert!(!html.contains("__FCAD_"));
         for control in [
             "btnUp",
+            "btnAssemble",
             "trackSelect",
             "btnPlay",
             "playRange",
