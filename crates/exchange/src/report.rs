@@ -220,7 +220,14 @@ impl Serialize for Target {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("format", self.format().name())?;
-        map.serialize_entry("unit", if matches!(self, Self::Glb) { "m" } else { "mm" })?;
+        map.serialize_entry(
+            "unit",
+            if matches!(self, Self::Glb | Self::Xt | Self::Xb) {
+                "m"
+            } else {
+                "mm"
+            },
+        )?;
         match self {
             Self::Step => map.serialize_entry("schema", "AP242")?,
             Self::Xt | Self::Xb => {

@@ -37,6 +37,12 @@ fn subset(id: &str) -> Selection {
 fn convert(session: &Session, selection: Selection, target: Target) -> (Vec<u8>, Value) {
     let selected = session.select(selection).unwrap();
     let plan = session.plan(selected, target, Policy::Standard).unwrap();
+    let planned = serde_json::to_value(plan.report()).unwrap();
+    let expected_unit = match target {
+        Target::Glb | Target::Xt | Target::Xb => "m",
+        _ => "mm",
+    };
+    assert_eq!(planned["target"]["unit"], expected_unit, "{target:?}");
     let mut bytes = Vec::new();
     let done = plan
         .execute(&mut bytes, |_| {})
@@ -44,6 +50,7 @@ fn convert(session: &Session, selection: Selection, target: Target) -> (Vec<u8>,
     let report = serde_json::to_value(done.report()).unwrap();
     assert_eq!(report["schema"], "feruscad.exchange");
     assert_eq!(report["status"], "written");
+    assert_eq!(report["target"]["unit"], expected_unit, "{target:?}");
     assert_eq!(report["checks"]["output_readback"], "passed");
     assert_eq!(report["artifact"]["bytes"], bytes.len());
     (bytes, report)
