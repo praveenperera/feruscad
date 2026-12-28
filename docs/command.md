@@ -673,7 +673,8 @@ somebody changed. Such a file has the parts as they lay before, so do not use it
 `--anew` its part numbers do not fit either.
 
 `--viewer-only` checks the model as always and then writes only `viewer.html` and `report.json`, without files for a slicer and without
-pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`, `--history`, `--glb`, `--dxf`, `--svg`
+pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`,
+`--ipt`, `--sldprt`, `--f3d`, `--cad-part`, `--cad-history`, `--history`, `--glb`, `--dxf`, `--svg`
 or `--certificate`. `is_preview` in `report.json`
 is true then, and `check` calls older files in the folder stale until the next export, or changed where somebody changed them. More is in
 [motion.md](motion.md#a-quick-look).
@@ -690,11 +691,11 @@ compact, the command reports `file_too_large`.
 `--history FILE.json` writes the steps that made each part, with their sizes, sketches and faces, and what nobody knows, such as the steps of
 an imported solid. [history.md](history.md) says what is in it. With `--json`, `export.history` has `bodies`, `steps` and `faces_without_a_step`.
 
-When the design reads a STEP file with a body that nobody can read, `--step`, `--fcstd` and `--history` warn that no file from it is whole, and
+When the design reads a STEP file with a body that nobody can read, `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d` and `--history` warn that no file from it is whole, and
 `export.bought` has the names and reasons.
 
 `--glb FILE.glb` writes the finished object as binary glTF 2.0, for a web page, a phone or a renderer, with every part where it goes,
-its name and filament color, and also the [reference parts](reference-parts.md). One export takes `--step`, `--fcstd`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
+its name and filament color, and also the [reference parts](reference-parts.md). One export takes `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
 They work on one build, so choose a `--variant` where there are several. The folders for those files must exist. Give each file a
 separate path. The command follows links, and refuses the export if any path leads to another one, to a file that this export or an earlier
 one wrote into the output folder, or to a file that the design is made from: the model, its sizes, its printer or a file that it reads. The
@@ -706,6 +707,36 @@ triangles, and [files.md](files.md#a-glb-file-for-a-page-or-a-phone) says what i
 
 In the JSON, `step` in `export` has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
 `AP214` or `AP242`. `glb` in `export` has `file`, `parts`, `shapes`, `triangles` and `colors`, or is `null` without the option.
+
+## Editable parts for Inventor, SOLIDWORKS and Fusion
+
+Use `--ipt FILE.ipt` for an Autodesk Inventor part, `--sldprt FILE.sldprt` for a SOLIDWORKS part and
+`--f3d FILE.f3d` for an Autodesk Fusion archive. File extensions can use upper or lower case.
+
+```sh
+feruscad export plate.fcad width=72mm --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --fcstd plate.FCStd
+feruscad export plate.fcad --file sizes.json --variant wide --sldprt wide.sldprt --cad-history strict --json
+feruscad export models/starter.fcad --cad-part base --ipt base.ipt --cad-history allow-fixed
+```
+
+For a model with one part, the command selects that part. For several parts, use `--cad-part PART`.
+If you omit the name, the command lists the available parts and stops. Each of the three files gets
+the same part in its own coordinates. The FreeCAD document and the print files still include the full design.
+Use `--cad-part` and `--cad-history` only with at least one of the three part files.
+
+The command rebuilds the history with the selected sizes and compares the bounding box and volume
+with the verified part. With `--cad-history strict`, a missing step, a different solid or a writer that
+cannot keep the construction editable stops the export before it replaces any file.
+
+The default, `--cad-history allow-fixed`, lets a writer keep a checked fixed base and editable later steps.
+If the command cannot capture the complete model or the rebuild differs, it uses the verified part as a
+fixed solid. If the writer cannot check the result, the export stops.
+
+With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
+The transfers explain which steps and sizes you can change and what was lost.
+`editable_history` means editable construction, `checked_intermediate_solid` means a fixed base with
+editable steps, and `fixed_solid` means only the final shape. All checks are offline.
+`native_verified` is false. There were 0 native Inventor/SOLIDWORKS/Fusion runs.
 
 ## Flat drawings for a laser cutter
 

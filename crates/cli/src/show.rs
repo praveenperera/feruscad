@@ -19,13 +19,14 @@ use feruscad_lang::{
 
 use crate::blame::Blame;
 use crate::bought::Bought;
+use crate::cad_export::CadFile;
 use crate::certificate::Certified;
 use crate::features;
 use crate::growth::{delta_json, mass_field, total_json, total_text};
 use crate::list::shell_word;
 use crate::model::{
     Build, Compared, Done, EndsTried, FcstdWritten, Files, FilesThere, FlatWritten, GlbWritten,
-    HistoryWritten, Judged, Misnamed, Results, StepWritten, Written,
+    HistoryWritten, Judged, Misnamed, Results, Sidecar, StepWritten, Written,
 };
 use crate::printer::Chosen;
 use crate::values::Values;
@@ -415,6 +416,7 @@ impl Shown<'_> {
                 export,
                 step,
                 fcstd,
+                cad,
                 history,
                 glb,
                 dxf,
@@ -461,6 +463,7 @@ impl Shown<'_> {
                 ),
                 ("step", step.as_ref().map_or(Json::Null, step_json)),
                 ("fcstd", fcstd.as_ref().map_or(Json::Null, fcstd_json)),
+                ("cad", Json::List(cad.iter().map(cad_json).collect())),
                 ("history", history.as_ref().map_or(Json::Null, history_json)),
                 ("glb", glb.as_ref().map_or(Json::Null, glb_json)),
                 ("dxf", dxf.as_ref().map_or(Json::Null, flat_json)),
@@ -536,6 +539,32 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
     }
     if let Some(fcstd) = &files.fcstd {
         fcstd_text(out, fcstd);
+    }
+    for file in &files.cad {
+        let cad = &file.contents;
+        let _ = writeln!(
+            out,
+            "{} {} (part {}): {}, 0 native {} runs",
+            cad.format.extension(),
+            file.path.display(),
+            cad.part,
+            cad.editability.as_str(),
+            cad.format.application()
+        );
+        for t in &cad.transfers {
+            let _ = write!(
+                out,
+                "  {} {} {:?}: {}",
+                t.item, t.property, t.outcome, t.reason
+            );
+            if let Some(detail) = &t.consequence {
+                let _ = write!(out, " ({detail})");
+            }
+            if let Some(remedy) = t.remedy {
+                let _ = write!(out, " {remedy}");
+            }
+            out.push('\n');
+        }
     }
     if let Some(history) = &files.history {
         history_text(out, history);
@@ -811,6 +840,46 @@ fn form_word(form: FcstdForm) -> &'static str {
         FcstdForm::Mixed => "mixed",
         FcstdForm::Fixed => "fixed",
     }
+}
+
+fn cad_json(file: &Sidecar<CadFile>) -> Json {
+    use feruscad_exchange::{Origin, Outcome};
+
+    let cad = &file.contents;
+    let transfers = cad.transfers.iter().map(|t| {
+        let origin = match t.origin {
+            Origin::Authored => "authored",
+            Origin::Imported => "imported",
+            Origin::Inferred => "inferred",
+            Origin::Generated => "generated",
+        };
+        let outcome = match t.outcome {
+            Outcome::Preserved => "preserved",
+            Outcome::Translated => "translated",
+            Outcome::Approximated => "approximated",
+            Outcome::Fixed => "fixed",
+            Outcome::Unsupported => "unsupported",
+            Outcome::Missing => "missing",
+            Outcome::Invalidated => "invalidated",
+        };
+        Json::Object(vec![
+            ("item", t.item.clone().into()),
+            ("property", t.property.into()),
+            ("origin", origin.into()),
+            ("outcome", outcome.into()),
+            ("reason", t.reason.into()),
+            ("consequence", Json::text_or_null(t.consequence.as_deref())),
+            ("remedy", Json::text_or_null(t.remedy)),
+        ])
+    });
+    Json::Object(vec![
+        ("path", file.path.display().to_string().into()),
+        ("format", cad.format.extension().into()),
+        ("part", cad.part.clone().into()),
+        ("editability", cad.editability.as_str().into()),
+        ("transfers", Json::List(transfers.collect())),
+        ("native_verified", Json::Bool(false)),
+    ])
 }
 
 /// What a person can change in a FreeCAD document, and why the rest stays as it is

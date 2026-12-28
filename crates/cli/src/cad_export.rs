@@ -1,0 +1,439 @@
+//! One verified part, with as much of its construction as each CAD writer can retain
+
+use std::path::PathBuf;
+
+use feruscad::{Design, Fault, FaultCode, InputValue, Part, Verified};
+use feruscad_exchange::{
+    Exchange, FusionEditability, FusionExportError, Inputs, InventorEditability,
+    InventorExportError, Limits, Origin, Outcome, Policy, Selection, SolidworksEditability,
+    SolidworksExportError, Target, Transfer, export_inventor, write_fusion, write_fusion_fixed,
+    write_solidworks, write_solidworks_fixed,
+};
+use feruscad_files::parametric::{self, Formula, HistoryMode, Key, Rebuilt};
+use feruscad_files::{RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step};
+use feruscad_kernel::{Placement, Solid};
+use feruscad_lang::parametric::{Capture, Error, lower};
+use feruscad_lang::source::Source;
+
+use crate::args::{CadArgs, CadHistoryMode};
+
+#[derive(Clone, Copy)]
+pub enum CadFormat {
+    Ipt,
+    Sldprt,
+    F3d,
+}
+
+#[derive(Clone)]
+pub struct CadOutput {
+    pub format: CadFormat,
+    pub path: PathBuf,
+}
+
+impl CadFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Ipt => "ipt",
+            Self::Sldprt => "sldprt",
+            Self::F3d => "f3d",
+        }
+    }
+
+    pub fn application(self) -> &'static str {
+        match self {
+            Self::Ipt => "Inventor",
+            Self::Sldprt => "SOLIDWORKS",
+            Self::F3d => "Fusion",
+        }
+    }
+
+    pub fn output(self, text: &str) -> Result<CadOutput, String> {
+        let path = PathBuf::from(text);
+        let ext = self.extension();
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        {
+            Ok(CadOutput { format: self, path })
+        } else {
+            Err(format!("a {} file ends in .{ext}", self.application()))
+        }
+    }
+}
+
+pub struct CadExportWanted<'a> {
+    source: &'a Source,
+    part: Option<&'a str>,
+    mode: HistoryMode,
+    pub first: &'a CadOutput,
+    rest: Vec<&'a CadOutput>,
+}
+
+impl<'a> CadExportWanted<'a> {
+    pub fn of(args: &'a CadArgs, source: &'a Source) -> Option<Self> {
+        let mut outputs = [&args.ipt, &args.sldprt, &args.f3d].into_iter().flatten();
+        Some(Self {
+            first: outputs.next()?,
+            rest: outputs.collect(),
+            source,
+            part: args.cad_part.as_deref(),
+            mode: match args.cad_history {
+                CadHistoryMode::AllowFixed => HistoryMode::AllowFixed,
+                CadHistoryMode::Strict => HistoryMode::Strict,
+            },
+        })
+    }
+
+    pub fn outputs(&self) -> impl Iterator<Item = &'a CadOutput> + '_ {
+        std::iter::once(self.first).chain(self.rest.iter().copied())
+    }
+
+    fn select<'d>(&self, design: &'d Design) -> Result<&'d Part, Fault> {
+        let parts = design.parts();
+        let selected = match (self.part, parts) {
+            (None, [part]) => return Ok(part),
+            (None, _) => "select one part with --cad-part".to_owned(),
+            (Some(name), _) => {
+                if let Some(part) = parts.iter().find(|p| p.name().as_str() == name) {
+                    return Ok(part);
+                }
+                format!("no part named {name:?}")
+            }
+        };
+        let names: Vec<_> = parts.iter().map(|p| p.name().as_str()).collect();
+        Err(fault(format!(
+            "{selected}. Available parts: {}",
+            names.join(", ")
+        )))
+    }
+
+    pub fn prepare(&self, verified: &Verified) -> Result<CadPart, Fault> {
+        let design = verified.design();
+        let part = self.select(design)?;
+        let name = part.name().as_str();
+        // part writers use definition coordinates, before assembly and print placement
+        let bodies = part.bodies();
+        let solids: Vec<_> = bodies.iter().map(|b| b.solid().kernel()).collect();
+        let solid = Solid::join_all(&solids).map_err(|e| fault(e.to_string()))?;
+        let construction = match rebuild(self.source, design, name, &solid) {
+            Ok((model, key)) => Construction::History {
+                model: Box::new(model),
+                key,
+                mode: self.mode,
+            },
+            Err(losses) if self.mode == HistoryMode::Strict => {
+                return Err(fault(refusal("strict CAD history refused", &losses)));
+            }
+            Err(losses) => Construction::Fixed {
+                solid: Box::new(solid),
+                losses,
+            },
+        };
+        Ok(CadPart {
+            name: name.into(),
+            construction,
+        })
+    }
+}
+
+fn fault(reason: String) -> Fault {
+    Fault::new(FaultCode::File, "CAD export", reason)
+}
+
+fn refusal(message: &str, reasons: &[Transfer]) -> String {
+    let mut text = message.to_owned();
+    for reason in reasons {
+        text.push_str(&format!(
+            "\n  {} {}: {}",
+            reason.item, reason.property, reason.reason
+        ));
+        if let Some(detail) = &reason.consequence {
+            text.push_str(&format!(" ({detail})"));
+        }
+    }
+    text
+}
+
+fn omission(t: &parametric::Transfer) -> Transfer {
+    Transfer {
+        item: t.of.to_string(),
+        property: t.what.as_str(),
+        origin: match t.origin {
+            parametric::Origin::Authored => Origin::Authored,
+            parametric::Origin::Generated => Origin::Generated,
+            parametric::Origin::Imported => Origin::Imported,
+            parametric::Origin::Inferred => Origin::Inferred,
+        },
+        outcome: match t.outcome {
+            parametric::Outcome::Unsupported => Outcome::Unsupported,
+            parametric::Outcome::Missing => Outcome::Missing,
+            parametric::Outcome::Fixed => Outcome::Fixed,
+            parametric::Outcome::Approximated => Outcome::Approximated,
+            parametric::Outcome::Invalidated => Outcome::Invalidated,
+            parametric::Outcome::Translated => Outcome::Translated,
+            parametric::Outcome::Preserved => Outcome::Preserved,
+        },
+        reason: "capture_omission",
+        consequence: Some(t.why.clone()),
+        remedy: None,
+    }
+}
+
+fn rebuild(
+    source: &Source,
+    design: &Design,
+    name: &str,
+    verified: &Solid,
+) -> Result<(Rebuilt, Key), Vec<Transfer>> {
+    let loss = |reason, detail| {
+        vec![Transfer {
+            item: name.into(),
+            property: "history",
+            origin: Origin::Generated,
+            outcome: Outcome::Unsupported,
+            reason,
+            consequence: Some(detail),
+            remedy: None,
+        }]
+    };
+    let failed = |detail| loss("rebuild_failed", detail);
+    let model_key = design
+        .name()
+        .as_str()
+        .replace('-', "_")
+        .parse::<Key>()
+        .map_err(|e| failed(e.to_string()))?;
+    let mut model = match lower(source, model_key) {
+        Ok(Capture::Complete(model)) => model,
+        Ok(Capture::Partial(partial)) => {
+            return Err(partial.omissions().iter().map(omission).collect());
+        }
+        Err(Error::Model(error, notes)) => {
+            let mut losses = loss("capture_failed", error.to_string());
+            losses.extend(notes.iter().map(omission));
+            return Err(losses);
+        }
+        Err(Error::Language(errors)) => {
+            let why = errors
+                .iter()
+                .map(|d| d.render(source))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(loss("capture_failed", why));
+        }
+        Err(Error::Formula(error)) => return Err(loss("capture_failed", error.to_string())),
+    };
+    // the verified build has already resolved precedence and converted units
+    for input in design.inputs().iter().filter(|input| !input.is_default()) {
+        let key = input
+            .name()
+            .parse::<Key>()
+            .map_err(|e| failed(e.to_string()))?;
+        let InputValue::Quantity(value) = input.value() else {
+            return Err(failed(format!("no numeric CAD parameter for {key}")));
+        };
+        model = model
+            .with_parameter(&key, Formula::value(*value))
+            .map_err(|e| failed(e.to_string()))?;
+    }
+    let rebuilt = model.rebuild().map_err(|e| failed(e.to_string()))?;
+    let key = name.parse::<Key>().map_err(|e| failed(e.to_string()))?;
+    let part = rebuilt
+        .part(&key)
+        .ok_or_else(|| failed(format!("no rebuilt part named {name}")))?;
+    let actual = &part.solid;
+    let (a, b) = (actual.bounds(), verified.bounds());
+    let (v, expected) = (actual.volume(), verified.volume());
+    // compare both corners in mm, and allow rounding in the sum of facet volumes
+    if !(a.low.distance_to(b.low) <= 1e-6
+        && a.high.distance_to(b.high) <= 1e-6
+        && (v - expected).abs() <= 1e-6 * expected.max(1.0))
+    {
+        return Err(loss(
+            "geometry_mismatch",
+            format!(
+                "rebuilt bounds {a:?}, volume {v} mm³ differ from verified bounds {b:?}, volume {expected} mm³"
+            ),
+        ));
+    }
+    Ok((rebuilt, key))
+}
+
+pub struct CadPart {
+    name: String,
+    construction: Construction,
+}
+
+enum Construction {
+    History {
+        model: Box<Rebuilt>,
+        key: Key,
+        mode: HistoryMode,
+    },
+    Fixed {
+        solid: Box<Solid>,
+        losses: Vec<Transfer>,
+    },
+}
+
+pub struct CadFile {
+    pub format: CadFormat,
+    pub part: String,
+    pub bytes: Vec<u8>,
+    pub editability: Editability,
+    pub transfers: Vec<Transfer>,
+}
+
+pub enum Editability {
+    EditableHistory,
+    CheckedIntermediateSolid,
+    FixedSolid,
+}
+
+impl Editability {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::EditableHistory => "editable_history",
+            Self::CheckedIntermediateSolid => "checked_intermediate_solid",
+            Self::FixedSolid => "fixed_solid",
+        }
+    }
+}
+
+impl CadPart {
+    pub fn write(&self, format: CadFormat) -> Result<CadFile, Fault> {
+        let part = &self.name;
+        let error = |why: String| fault(format!("{} part {part}: {why}", format.application()));
+        let (bytes, editability, transfers) = match &self.construction {
+            Construction::History { model, key, mode } => match format {
+                CadFormat::Ipt => {
+                    let out = export_inventor(model, key, *mode).map_err(|e| match &e {
+                        InventorExportError::StrictHistoryRefused { reasons, .. } => {
+                            error(refusal(&e.to_string(), reasons))
+                        }
+                        _ => error(e.to_string()),
+                    })?;
+                    let editability = match out.editability {
+                        InventorEditability::EditableHistory => Editability::EditableHistory,
+                        InventorEditability::CheckedIntermediateSolid => {
+                            Editability::CheckedIntermediateSolid
+                        }
+                        InventorEditability::CheckedFixedSolid => Editability::FixedSolid,
+                    };
+                    (out.bytes, editability, out.transfers)
+                }
+                CadFormat::Sldprt => {
+                    let out = write_solidworks(model, key, *mode).map_err(|e| match &e {
+                        SolidworksExportError::StrictHistoryRefused { reasons, .. } => {
+                            error(refusal(&e.to_string(), reasons))
+                        }
+                        _ => error(e.to_string()),
+                    })?;
+                    let editability = match out.editability {
+                        SolidworksEditability::EditableHistory => Editability::EditableHistory,
+                        SolidworksEditability::CheckedIntermediateSolid => {
+                            Editability::CheckedIntermediateSolid
+                        }
+                        SolidworksEditability::CheckedFixedSolid => Editability::FixedSolid,
+                    };
+                    (out.bytes, editability, out.transfers)
+                }
+                CadFormat::F3d => {
+                    let out = write_fusion(model, key, *mode).map_err(|e| match &e {
+                        FusionExportError::StrictHistoryRefused { reasons, .. } => {
+                            error(refusal(&e.to_string(), reasons))
+                        }
+                        _ => error(e.to_string()),
+                    })?;
+                    let editability = match out.editability {
+                        FusionEditability::EditableHistory => Editability::EditableHistory,
+                        FusionEditability::CheckedIntermediateSolid => {
+                            Editability::CheckedIntermediateSolid
+                        }
+                        FusionEditability::CheckedFixedSolid => Editability::FixedSolid,
+                    };
+                    (out.bytes, editability, out.transfers)
+                }
+            },
+            Construction::Fixed { solid, losses } => {
+                let (bytes, mut transfers) = match format {
+                    CadFormat::Ipt => {
+                        fixed_inventor(part, solid).map_err(|e| error(e.to_string()))?
+                    }
+                    CadFormat::Sldprt => {
+                        let out = write_solidworks_fixed(part, solid, Placement::STILL)
+                            .map_err(|e| error(e.to_string()))?;
+                        (out.bytes, out.transfers)
+                    }
+                    CadFormat::F3d => {
+                        let out = write_fusion_fixed(part, solid, Placement::STILL)
+                            .map_err(|e| error(e.to_string()))?;
+                        (out.bytes, out.transfers)
+                    }
+                };
+                transfers.extend_from_slice(losses);
+                (bytes, Editability::FixedSolid, transfers)
+            }
+        };
+        Ok(CadFile {
+            format,
+            part: part.clone(),
+            bytes,
+            editability,
+            transfers,
+        })
+    }
+}
+
+fn fixed_inventor(
+    name: &str,
+    solid: &Solid,
+) -> Result<(Vec<u8>, Vec<Transfer>), Box<dyn std::error::Error>> {
+    // the exchange plan checks the finished IPT against the exact STEP body
+    let shape = solid.painted();
+    let group = StepGroup {
+        name: "assembly".parse()?,
+        children: vec![StepChild::Part(StepPart {
+            name: name.parse()?,
+            shape: &shape,
+            places: vec![Placement::STILL],
+        })],
+    };
+    let step = write_step(&group, RoundFaces::Exact, StepSchema::Ap242)?;
+    let session = Exchange::open(
+        Inputs::new("part.step", step.text().as_bytes()),
+        Limits::default(),
+    )?;
+    let selected = session.select(Selection::Whole)?;
+    let plan = session.plan(selected, Target::Ipt, Policy::Standard)?;
+    let mut bytes = Vec::new();
+    let artifact = plan.execute(&mut bytes, |_| {})?;
+    Ok((bytes, artifact.report().transfers().to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use feruscad::{Design, Part, Printer, Solid, mm};
+    use feruscad_lang::source::Source;
+
+    use super::rebuild;
+
+    #[test]
+    fn a_shift_or_a_missing_hole_invalidates_the_capture() {
+        let source = Source::new(
+            "test.fcad",
+            r#"//! Block
+fn build() -> Result<Design> {
+    design(parts: [part("piece", rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?)?])
+}"#,
+        );
+        let block = |x| Solid::block(mm(20.), mm(10.), mm(5.), (mm(x), mm(0.), mm(2.5))).unwrap();
+        let drill = Solid::cylinder(mm(1.), mm(7.), (mm(0.), mm(0.), mm(-1.))).unwrap();
+        for shape in [block(1.), block(0.).cut(&drill).unwrap()] {
+            let part = Part::new("piece", &shape).unwrap();
+            let design = Design::new(&Printer::unmeasured(), vec![part], vec![], vec![]).unwrap();
+            let losses = rebuild(&source, &design, "piece", shape.kernel()).unwrap_err();
+            assert_eq!(losses[0].reason, "geometry_mismatch", "{losses:?}");
+        }
+    }
+}

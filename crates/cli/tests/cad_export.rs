@@ -1,0 +1,366 @@
+//! Export the same verified geometry to the four CAD applications
+
+#[path = "shared/folder.rs"]
+mod folder;
+
+use std::f64::consts::PI;
+use std::fs;
+use std::io::{Cursor, Read as _};
+
+use cfb::CompoundFile;
+use feruscad_exchange::{Exchange, Inputs, Limits, Policy, Selection, Target};
+use feruscad_files::{FileUnit, parasolid::read_parasolid, read_fcstd, read_stl};
+use feruscad_kernel::Mesh;
+use flate2::read::ZlibDecoder;
+use folder::{Folder, assert_has};
+use serde_json::Value;
+use zip::ZipArchive;
+
+const PLATE: &str = include_str!("../../project/tests/fixtures/plate.fcad");
+const ALL: &[&str] = &[
+    "--fcstd",
+    "plate.FCStd",
+    "--ipt",
+    "plate.IPT",
+    "--sldprt",
+    "plate.SLDPRT",
+    "--f3d",
+    "plate.F3D",
+];
+
+fn export(folder: &Folder, args: &[&str]) -> Value {
+    let args = [&["export", "model.fcad", "--json"][..], args].concat();
+    let (exit, text) = folder.told(&args);
+    assert_eq!(exit, 0, "{text}");
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["ok"], true);
+    report
+}
+
+fn reopen(folder: &Folder, path: &str) -> Mesh {
+    let bytes = fs::read(folder.0.join(path)).unwrap();
+    if path.ends_with(".SLDPRT") {
+        // unwrap the single-body partition as a neutral Parasolid transmission
+        let mut file = CompoundFile::open_strict(Cursor::new(bytes)).unwrap();
+        let mut stream = file.open_stream("Contents/Config-0-Partition").unwrap();
+        let mut section = Vec::new();
+        stream.read_to_end(&mut section).unwrap();
+        let mut payload = Vec::new();
+        ZlibDecoder::new(&section[28..])
+            .read_to_end(&mut payload)
+            .unwrap();
+        let start = 6 + usize::from(u16::from_be_bytes(payload[4..6].try_into().unwrap()));
+        let mut xb = b"PS\0\0\0\x33: TRANSMIT FILE created by modeller version 1300000".to_vec();
+        xb.extend(&payload[start..start + 25]);
+        let records = &payload[start + 25..];
+        if records.starts_with(&[0, 101]) {
+            xb.extend([0, 74, 0, 0, 0, 1, 0, 2, 0, 0, 0, 1, 0, 1]);
+            xb.extend(&records[8..10]);
+            xb.extend(&records[29..]);
+        } else {
+            xb.extend(records);
+        }
+        let part = read_parasolid(&xb).unwrap();
+        assert_eq!(part.bodies.len(), 1);
+        return part.bodies[0].solid.to_mesh();
+    }
+    let session = Exchange::open(Inputs::new(path, &bytes), Limits::default()).unwrap();
+    assert_eq!(
+        session.inspect().definitions.known,
+        1,
+        "{path} {:?}",
+        session.inspect()
+    );
+    let selected = session.select(Selection::Whole).unwrap();
+    let mut stl = Vec::new();
+    session
+        .plan(selected, Target::StlBinary, Policy::Standard)
+        .unwrap()
+        .execute(&mut stl, |_| {})
+        .unwrap();
+    read_stl(&stl, FileUnit::Millimeter).unwrap()
+}
+
+fn check_files(
+    folder: &Folder,
+    report: &Value,
+    width: f64,
+    depth: f64,
+    inventor: &str,
+    fusion: &str,
+) {
+    let output = &report["export"];
+    assert_eq!(output["fcstd"]["file"], "plate.FCStd");
+    assert!(output["history"].is_null());
+    let cad = output["cad"].as_array().unwrap();
+    assert_eq!(cad.len(), 3);
+    for (entry, format, editability) in [
+        (&cad[0], "ipt", inventor),
+        (&cad[1], "sldprt", "editable_history"),
+        (&cad[2], "f3d", fusion),
+    ] {
+        assert_eq!(entry["format"], format);
+        assert_eq!(entry["path"], format!("plate.{}", format.to_uppercase()));
+        assert_eq!(entry["part"], "plate");
+        assert_eq!(entry["editability"], editability, "{entry}");
+        assert_eq!(entry["native_verified"], false);
+        assert!(!entry["transfers"].as_array().unwrap().is_empty());
+    }
+    let volume = width * 400. - 90. * (1. - PI / 4.) - PI * (9. * depth + 16.);
+    // the pad needs recomputation in FreeCAD, so check the saved sketch directly
+    let fcstd = fs::read(folder.0.join("plate.FCStd")).unwrap();
+    let document = read_fcstd(&fcstd).unwrap();
+    assert!(document.objects.iter().any(|o| o.kind == "PartDesign::Pad"));
+    let mut zip = ZipArchive::new(Cursor::new(fcstd)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("Document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(
+        xml.contains(&format!("EndX=\"{width}\"")),
+        "{}",
+        xml.lines()
+            .filter(|l| l.contains("LineSegment"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    for path in ["plate.IPT", "plate.SLDPRT", "plate.F3D"] {
+        let mesh = reopen(folder, path);
+        let size = mesh.bounds().unwrap().size();
+        assert!(
+            (size.x - width).abs() < 1e-4
+                && (size.y - 40.).abs() < 1e-4
+                && (size.z - 10.).abs() < 1e-4,
+            "{path} {size:?}"
+        );
+        // readers triangulate the two bores and the corner with different chord tolerances
+        assert!(
+            (mesh.volume() - volume).abs() < 3.,
+            "{path} {} vs {volume}",
+            mesh.volume()
+        );
+    }
+}
+
+#[test]
+fn checked_history_and_strict_refusal_for_the_top_blind_hole() {
+    let folder = Folder::new("cad-top", &[("model.fcad", PLATE), ("plate.IPT", "mine")]);
+    let (exit, text) = folder.told(
+        &[
+            &["export", "model.fcad", "--cad-history", "strict"][..],
+            ALL,
+        ]
+        .concat(),
+    );
+    assert_eq!(exit, 2, "{text}");
+    assert_has(
+        &text,
+        &[
+            "strict Inventor history refused",
+            "plate",
+            "zero dimension loses its parameter",
+        ],
+    );
+    assert_eq!(fs::read(folder.0.join("plate.IPT")).unwrap(), b"mine");
+    assert!(!folder.0.join("plate.FCStd").exists());
+    // a later refusal must also leave an earlier writer's destination untouched
+    fs::write(folder.0.join("plate.SLDPRT"), "old").unwrap();
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--cad-history",
+        "strict",
+        "--sldprt",
+        "plate.SLDPRT",
+        "--f3d",
+        "plate.F3D",
+        "--json",
+    ]);
+    assert_eq!(exit, 2, "{text}");
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_has(
+        report["export"]["problem"]["message"].as_str().unwrap(),
+        &["Fusion", "unsupported pocket support or direction"],
+    );
+    assert_eq!(fs::read(folder.0.join("plate.SLDPRT")).unwrap(), b"old");
+    assert!(!folder.0.join("plate.F3D").exists());
+    for (args, width) in [(&[][..], 60.), (&["width=72mm"][..], 72.)] {
+        let report = export(
+            &folder,
+            &[ALL, &["--cad-history", "allow-fixed"], args].concat(),
+        );
+        check_files(&folder, &report, width, 10., "fixed_solid", "fixed_solid");
+    }
+}
+
+#[test]
+fn strict_history_keeps_a_plate_with_both_cuts_from_the_xy_plane() {
+    // the Inventor writer needs a literal zero at the stock origin and sketches without offsets
+    let plate = PLATE
+        .replace(
+            "rectangle(width, height: 40mm, at: (half, 20mm))",
+            "rectangle(width: 60mm, height: 40mm, at: (30mm, 20mm))",
+        )
+        .replace(
+            "rounded.drill(at: (half, 20mm, thick), way: -Z, radius: 3mm)?",
+            "rounded.cut(circle(radius: 3mm, at: (half, 20mm))?.extrude(8mm)?)?",
+        )
+        .replace(
+            "bored.drill(at: (12mm, 20mm, thick), way: -Z, radius: 2mm, depth: 4mm)?",
+            "bored.cut(circle(radius: 2mm, at: (12mm, 20mm))?.extrude(4mm)?)?",
+        );
+    let folder = Folder::new("cad-bottom", &[("model.fcad", &plate)]);
+    let report = export(&folder, &[ALL, &["--cad-history", "strict"]].concat());
+    check_files(
+        &folder,
+        &report,
+        60.,
+        8.,
+        "editable_history",
+        "editable_history",
+    );
+}
+
+#[test]
+fn strict_history_uses_resolved_sizes() {
+    let sizes = r#"{"sizes":{"width":"61mm"},"variants":{"wide":{"width":"7cm"}}}"#;
+    let folder = Folder::new("cad-sizes", &[("model.fcad", PLATE), ("sizes.json", sizes)]);
+    let variant = &["--file", "sizes.json", "--variant", "wide"][..];
+    for (args, width) in [
+        (variant.to_vec(), 70.),
+        ([variant, &["width=72mm"]].concat(), 72.),
+    ] {
+        let report = export(
+            &folder,
+            &[
+                &["--sldprt", "plate.SLDPRT", "--cad-history", "strict"][..],
+                &args,
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            report["export"]["cad"][0]["editability"],
+            "editable_history"
+        );
+        assert!((reopen(&folder, "plate.SLDPRT").bounds().unwrap().size().x - width).abs() < 1e-4);
+    }
+}
+
+const PAIR: &str = r#"//! Two plates
+fn build() -> Result<Design> {
+    let base = rectangle(width: 20mm, height: 12mm)?.extrude(3mm)?
+    let top = rectangle(width: 10mm, height: 8mm, at: (30mm, 0mm))?.extrude(2mm)?
+    design(parts: [part("base", base)?, part("top", top)?])
+}
+"#;
+
+#[test]
+fn multiple_parts_need_one_explicit_selection() {
+    let folder = Folder::new("cad-pair", &[("model.fcad", PAIR), ("old.F3D", "mine")]);
+    for extra in [&[][..], &["--cad-part", "absent"][..]] {
+        let (exit, text) =
+            folder.told(&[&["export", "model.fcad", "--f3d", "old.F3D"][..], extra].concat());
+        assert_eq!(exit, 2, "{text}");
+        assert_has(&text, &["base", "top", "Available parts"]);
+        assert_eq!(fs::read(folder.0.join("old.F3D")).unwrap(), b"mine");
+    }
+    let report = export(&folder, &["--f3d", "old.F3D", "--cad-part", "top"]);
+    assert_eq!(report["export"]["cad"][0]["part"], "top");
+    assert!((reopen(&folder, "old.F3D").volume() - 160.).abs() < 0.01);
+}
+
+#[test]
+fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
+    let partial = PAIR.replace(
+        "let top = rectangle(width: 10mm, height: 8mm, at: (30mm, 0mm))?.extrude(2mm)?",
+        "let top = base.moved((30mm, 0mm, 0mm))?",
+    );
+    let folder = Folder::new(
+        "cad-partial",
+        &[("model.fcad", &partial), ("plate.IPT", "mine")],
+    );
+    let args = [
+        &["export", "model.fcad", "--cad-part", "base"][..],
+        &ALL[2..],
+    ]
+    .concat();
+    let (exit, text) = folder.told(&[&args[..], &["--cad-history", "strict"]].concat());
+    assert_eq!(exit, 2, "{text}");
+    assert_has(
+        &text,
+        &["strict CAD history refused", "capture_omission", "top"],
+    );
+    assert_eq!(fs::read(folder.0.join("plate.IPT")).unwrap(), b"mine");
+    let report = export(
+        &folder,
+        &[&args[2..], &["--cad-history", "allow-fixed"]].concat(),
+    );
+    let cad = report["export"]["cad"].as_array().unwrap();
+    assert_eq!(cad.len(), 3);
+    for entry in cad {
+        assert_eq!(entry["editability"], "fixed_solid");
+        assert_eq!(entry["native_verified"], false);
+        assert!(
+            entry["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["reason"] == "capture_omission"
+                    && t["consequence"].as_str().unwrap().contains("top")),
+            "{entry}"
+        );
+        assert!((reopen(&folder, entry["path"].as_str().unwrap()).volume() - 720.).abs() < 0.01);
+    }
+    let (exit, text) = folder.told(&args);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "fixed_solid",
+            "capture_omission",
+            "0 native Inventor runs",
+            "0 native SOLIDWORKS runs",
+            "0 native Fusion runs",
+        ],
+    );
+}
+
+#[test]
+fn invalid_options_and_colliding_destinations_leave_files_intact() {
+    let folder = Folder::new("cad-args", &[("model.fcad", PAIR), ("old.ipt", "mine")]);
+    for args in [
+        &["--ipt", "wrong.f3d"][..],
+        &["--sldprt", "wrong.ipt"],
+        &["--f3d", "wrong.ipt"],
+        &["--cad-part", "top"],
+        &["--cad-history", "strict"],
+        &["--cad-history", "allow-fixed"],
+        &["--viewer-only", "--ipt", "old.ipt"],
+        &["--viewer-only", "--f3d", "part.f3d"],
+        &["--viewer-only", "--sldprt", "part.sldprt"],
+        &["--ipt", "old.ipt", "--sldprt", "old.ipt"],
+    ] {
+        let (exit, text) = folder.told(&[&["export", "model.fcad", "--json"][..], args].concat());
+        assert_eq!(exit, 2, "{args:?}: {text}");
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["problems"][0]["code"], "bad_command", "{text}");
+    }
+    #[cfg(unix)]
+    {
+        fs::hard_link(folder.0.join("old.ipt"), folder.0.join("alias.sldprt")).unwrap();
+        let (exit, text) = folder.told(&[
+            "export",
+            "model.fcad",
+            "--cad-part",
+            "base",
+            "--ipt",
+            "old.ipt",
+            "--sldprt",
+            "alias.sldprt",
+        ]);
+        assert_eq!(exit, 2, "{text}");
+        assert_has(&text, &["already writes old.ipt"]);
+    }
+    assert_eq!(fs::read(folder.0.join("old.ipt")).unwrap(), b"mine");
+}

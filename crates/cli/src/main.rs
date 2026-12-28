@@ -3,6 +3,7 @@
 mod args;
 mod blame;
 mod bought;
+mod cad_export;
 mod calibrate;
 mod certificate;
 mod crash;

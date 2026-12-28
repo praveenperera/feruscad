@@ -24,6 +24,7 @@ use feruscad_lang::{
 use crate::args::{Axis, CheckArgs, CutAt, ExportArgs, FlatLook, ModelArgs, Side};
 use crate::blame::{AtDefault, Blame, Tried, blame, is_blamable};
 use crate::bought::Bought;
+use crate::cad_export::{CadExportWanted, CadFile};
 use crate::calibrate::PLATE;
 use crate::certificate::Certified;
 use crate::crash::will_write;
@@ -293,6 +294,7 @@ pub struct Files {
     pub step: Option<StepWritten>,
     /// For FreeCAD, if the caller wants one
     pub fcstd: Option<FcstdWritten>,
+    pub cad: Vec<Sidecar<CadFile>>,
     /// The steps that made it, if the caller wants them
     pub history: Option<HistoryWritten>,
     /// For a page or a renderer, if the caller wants one
@@ -355,6 +357,7 @@ pub struct Wanted<'a> {
     pub step: Option<StepWanted<'a>>,
     /// The FreeCAD document to write
     pub fcstd: Option<&'a Path>,
+    pub cad: Option<CadExportWanted<'a>>,
     pub history: Option<&'a Path>,
     /// The GLB file to write
     pub glb: Option<&'a Path>,
@@ -436,6 +439,7 @@ pub struct ReadyFiles {
     folder: PathBuf,
     step: Option<StepWritten>,
     fcstd: Option<FcstdWritten>,
+    cad: Vec<Sidecar<CadFile>>,
     history: Option<HistoryWritten>,
     glb: Option<GlbWritten>,
     dxf: Option<FlatWritten>,
@@ -488,6 +492,17 @@ impl ReadyFiles {
             }),
             None => None,
         };
+        let mut cad = Vec::new();
+        if let Some(wanted) = &wanted.cad {
+            let part = wanted.prepare(verified)?;
+            for output in wanted.outputs() {
+                cad.push(Sidecar {
+                    path: output.path.clone(),
+                    target: reserve(output.format.application(), &output.path)?,
+                    contents: part.write(output.format)?,
+                });
+            }
+        }
         let history = match wanted.history {
             Some(path) => Some(HistoryWritten {
                 path: path.into(),
@@ -530,7 +545,7 @@ impl ReadyFiles {
                 svg = Some(file(place, print.svg(look)?));
             }
         }
-        let bought = if step.is_some() || fcstd.is_some() || history.is_some() {
+        let bought = if step.is_some() || fcstd.is_some() || !cad.is_empty() || history.is_some() {
             Bought::among(inputs)?
         } else {
             Vec::new()
@@ -540,6 +555,7 @@ impl ReadyFiles {
             folder: folder.into(),
             step,
             fcstd,
+            cad,
             history,
             glb,
             dxf,
@@ -561,6 +577,7 @@ impl ReadyFiles {
             folder,
             step,
             fcstd,
+            cad,
             history,
             glb,
             dxf,
@@ -597,6 +614,14 @@ impl ReadyFiles {
                 &fcstd.path,
                 &fcstd.target,
                 fcstd.contents.bytes(),
+            )?;
+        }
+        for file in &cad {
+            beside(
+                file.contents.format.application(),
+                &file.path,
+                &file.target,
+                &file.contents.bytes,
             )?;
         }
         if let Some(history) = &history {
@@ -636,6 +661,7 @@ impl ReadyFiles {
             export,
             step,
             fcstd,
+            cad,
             history,
             glb,
             dxf,
@@ -1392,6 +1418,10 @@ pub fn export_of(
     if args.fcstd.is_some() {
         session.only_one("--fcstd", json)?;
     }
+    let cad = CadExportWanted::of(&args.cad, &session.source);
+    if let Some(cad) = &cad {
+        session.only_one(&format!("--{}", cad.first.format.extension()), json)?;
+    }
     if args.history.is_some() {
         session.only_one("--history", json)?;
     }
@@ -1418,6 +1448,7 @@ pub fn export_of(
         },
         step,
         fcstd: args.fcstd.as_deref(),
+        cad,
         history: args.history.as_deref(),
         glb: args.glb.as_deref(),
         flat: FlatWanted::of(args),
@@ -1590,6 +1621,7 @@ mod tests {
                 schema: StepSchema::default(),
             }),
             fcstd: None,
+            cad: None,
             history: None,
             glb: Some(&glb),
             flat: None,

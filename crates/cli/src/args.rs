@@ -7,6 +7,7 @@ use clap::{Args as ClapArgs, CommandFactory, Parser, Subcommand, ValueEnum, valu
 use feruscad::{BedMargin, LayoutPolicy, Length, StepSchema};
 use feruscad_lang::Limits;
 
+use crate::cad_export::{CadFormat, CadOutput};
 use crate::model::StepWanted;
 
 /// Checked models for a 3D printer, from text files that end in .fcad
@@ -42,7 +43,8 @@ pub enum Command {
     Test(TestArgs),
     /// The same, and write files for a slicer if all of it holds
     #[command(group(clap::ArgGroup::new("flat").args(["dxf", "svg"]).multiple(true)))]
-    Export(ExportArgs),
+    #[command(group(clap::ArgGroup::new("cad_files").args(["ipt", "sldprt", "f3d"]).multiple(true)))]
+    Export(Box<ExportArgs>),
     /// Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
     Ready(ReadyArgs),
     /// Estimate one verified build with local OrcaSlicer and three JSON profiles
@@ -532,6 +534,8 @@ pub struct ExportArgs {
     /// part, so that a person can change their sizes there. It replaces a file that is there
     #[arg(long, value_name = "FILE", value_parser = fcstd_file)]
     pub fcstd: Option<PathBuf>,
+    #[command(flatten)]
+    pub cad: CadArgs,
     /// Also write the steps that made each part into this JSON file, for a program or an agent that goes on working with them: their
     /// sizes, sketches and rules, which step made each face, and what nobody knows, such as the steps of an imported solid. It replaces
     /// a file that is there
@@ -567,8 +571,39 @@ pub struct ExportArgs {
     pub certificate: Option<PathBuf>,
     /// Write only `viewer.html` and `report.json`, for a quick look while a design still changes. There are no files for a slicer and
     /// no pictures, and places in the files of an earlier export do not count
-    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "history", "glb", "dxf", "svg", "certificate"])]
+    #[arg(long, conflicts_with_all = ["anew", "layout", "step", "fcstd", "ipt", "sldprt", "f3d", "cad_part", "cad_history", "history", "glb", "dxf", "svg", "certificate"])]
     pub viewer_only: bool,
+}
+
+#[derive(ClapArgs, Default)]
+pub struct CadArgs {
+    /// Write an editable Autodesk Inventor part
+    #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::Ipt.output(s))]
+    pub ipt: Option<CadOutput>,
+    /// Write an editable SOLIDWORKS part
+    #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::Sldprt.output(s))]
+    pub sldprt: Option<CadOutput>,
+    /// Write an editable Autodesk Fusion archive
+    #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::F3d.output(s))]
+    pub f3d: Option<CadOutput>,
+    /// Select one part for the CAD files. Required for a model with several parts
+    #[arg(long, value_name = "PART", requires = "cad_files")]
+    pub cad_part: Option<String>,
+    /// Allow checked fixed solids or require editable construction in all CAD files
+    #[arg(
+        long,
+        value_enum,
+        default_value = "allow-fixed",
+        requires = "cad_files"
+    )]
+    pub cad_history: CadHistoryMode,
+}
+
+#[derive(Clone, Copy, Default, ValueEnum)]
+pub enum CadHistoryMode {
+    #[default]
+    AllowFixed,
+    Strict,
 }
 
 /// The STEP file beside an export
