@@ -2,7 +2,7 @@
 
 use super::{
     InventorHistory, Reader, assembly,
-    history::ParameterLayout,
+    history::DesignLayout,
     segment::{Registry, Segment},
     text,
 };
@@ -217,14 +217,9 @@ pub(super) fn read(
             Segment::PartGeometry => {
                 let start = bodies.len();
                 records(version, &tables, &data, |_, kind, payload| {
-                    if kind == class::KERNEL {
-                        let sab = payload
-                            .get(14..payload.len().saturating_sub(18))
-                            .ok_or_else(|| eyre!("short SAB carrier"))?;
+                    if let Some(sab) = kernel(version, kind, payload)? {
                         ensure!(!sab.is_empty(), "empty SAB carrier");
                         readback::import(sab, &mut bodies)?;
-                    } else if payload.starts_with(readback::MAGIC) {
-                        readback::import(payload, &mut bodies)?;
                     }
                     Ok(())
                 })
@@ -244,8 +239,13 @@ pub(super) fn read(
                 ),
             ),
             Segment::AssemblyGeometry => {
-                records(version, &tables, &data, |_, _, _| {
-                    bail!("unsupported assembly-level B-Rep records (possible cuts or welds)")
+                records(version, &tables, &data, |_, kind, payload| {
+                    if kind == class::KERNEL_LINK {
+                        assembly::check_descriptor(payload)?;
+                    } else if let Some(sab) = kernel(version, kind, payload)? {
+                        readback::require_no_bodies(sab)?;
+                    }
+                    Ok(())
                 })
                 .wrap_err("assembly-level B-Rep")?;
             }
@@ -270,6 +270,18 @@ pub(super) fn read(
     Ok(File::Assembly(assembly::read(&links, &graphics)?))
 }
 
+fn kernel(version: Version, kind: Id, payload: &[u8]) -> Result<Option<&[u8]>> {
+    if kind != class::KERNEL {
+        return Ok(payload.starts_with(readback::MAGIC).then_some(payload));
+    }
+    // the plain carrier gained a reserved footer byte in version 23
+    let footer = if version.major() >= 23 { 18 } else { 17 };
+    let stream = payload
+        .get(14..payload.len().saturating_sub(footer))
+        .ok_or_else(|| eyre!("short SAB carrier"))?;
+    Ok(Some(stream))
+}
+
 fn inventory(
     inv: &mut Inventory,
     label: &str,
@@ -281,24 +293,49 @@ fn inventory(
         document: label.to_owned(),
         ..Default::default()
     };
-    let result = ParameterLayout::for_version(version.major()).and_then(|layout| {
+    let mut first_loss = None;
+    let mut skipped = 0;
+    let result = DesignLayout::for_version(version.major()).and_then(|layout| {
         records(version, tables, data, |index, kind, payload| {
-            history.record(index, kind, payload, layout)
+            // each payload has its own frame, so a bad list cannot hide later parameters
+            if let Err(error) = history.record(index, kind, payload, layout) {
+                if error.is::<Refusal>() {
+                    return Err(error);
+                }
+                skipped += 1;
+                first_loss.get_or_insert_with(|| format!("record {index} ({error:#})"));
+            }
+            Ok(())
         })
     });
-    if let Err(error) = result {
-        if error.is::<Refusal>() || error.is::<feruscad_kernel::ShapeError>() {
+    let loss = match result {
+        Err(error) if error.is::<Refusal>() || error.is::<feruscad_kernel::ShapeError>() => {
             return Err(error);
         }
+        Err(error) => Some(format!(
+            "Could not finish reading design records. {error:#}"
+        )),
+        Ok(()) => first_loss.map(|first| match skipped {
+            1 => format!("Skipped {first}."),
+            _ => format!("Skipped {skipped} design records, starting with {first}."),
+        }),
+    };
+    if let Some(detail) = loss {
+        let empty = history.parameters.is_empty()
+            && history.sketches.is_empty()
+            && history.features.is_empty();
+        let (reason, status) = if empty {
+            ("inventor_inventory_unavailable", "unavailable")
+        } else {
+            ("inventor_inventory_incomplete", "incomplete")
+        };
         inv.transfers.push(
-            Transfer::imported(
-                label,
-                "inventory",
-                Outcome::Unsupported,
-                "inventor_inventory_unavailable",
-            )
-            .detail(format!("Read-only design inventory unavailable. {error:#}")),
+            Transfer::imported(label, "inventory", Outcome::Unsupported, reason)
+                .detail(format!("Read-only design inventory {status}. {detail}")),
         );
+        if empty {
+            return Ok(());
+        }
     } else {
         inv.transfers.push(
             Transfer::imported(label, "inventory", Outcome::Preserved, "inventor_inventory")
@@ -309,8 +346,8 @@ fn inventory(
                     history.features.len()
                 )),
         );
-        inv.inventor_history.push(history);
     }
+    inv.inventor_history.push(history);
     Ok(())
 }
 

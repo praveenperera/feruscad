@@ -139,9 +139,12 @@ feruscad convert stack.iam --to step
 Inventor input uses saved solids from IPT parts and rigid placements from IAM
 assemblies. Put all referenced IPT and IAM files beside the top assembly.
 The CLI uses regular files only and ignores directories in saved paths.
-Missing files, cycles, invalid placements and stored assembly B-Rep edits
-stop import. Use `inspect --json` for the read-only part inventory of
-parameters, sketches and features. The report lists unavailable inventories.
+Only IAM link schema 12 is supported. Missing files, cycles and invalid
+placements stop import. So does an assembly that names or contains a
+changed body, such as a cut part or a weld bead. Empty assembly geometry
+records are allowed. Use `inspect --json` for the read-only part inventory
+of parameters, sketches and features. The report lists incomplete or
+unavailable inventories.
 Assembly parameters, mates, appearance and the editable design history do
 not transfer. IAM tests used synthetic files only. **0 native Inventor runs**.
 

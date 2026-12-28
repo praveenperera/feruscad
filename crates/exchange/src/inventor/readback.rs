@@ -676,13 +676,30 @@ impl Graph {
     }
 }
 
-/// Decode the active bodies only, retaining the original curve and surface records
-pub(super) fn import(mut streams: &[u8], bodies: &mut Vec<ExactBody>) -> Result<()> {
+fn active_graphs(mut streams: &[u8], mut visit: impl FnMut(Graph) -> Result<()>) -> Result<()> {
     while !streams.is_empty() {
         // individual flags and record terminators occupy only one byte on disk
         let (archive, tail) = Archive::prefix(streams, 4_194_304).wrap_err("invalid SAB stream")?;
         streams = tail;
-        let graph = archive.active;
+        visit(archive.active)?;
+    }
+    Ok(())
+}
+
+/// An assembly can store an empty kernel even when only its parts have geometry
+pub(super) fn require_no_bodies(streams: &[u8]) -> Result<()> {
+    active_graphs(streams, |graph| {
+        ensure!(
+            !graph.0.iter().any(|record| record.kind == "body"),
+            "assembly kernel contains a body (possible cut or weld)"
+        );
+        Ok(())
+    })
+}
+
+/// Decode the active bodies only, retaining the original curve and surface records
+pub(super) fn import(streams: &[u8], bodies: &mut Vec<ExactBody>) -> Result<()> {
+    active_graphs(streams, |graph| {
         let mut used = HashSet::new();
         let start = bodies.len();
         for body in graph.0.iter().filter(|record| record.kind == "body") {
@@ -707,8 +724,8 @@ pub(super) fn import(mut streams: &[u8], bodies: &mut Vec<ExactBody>) -> Result<
             }),
             "unlinked or suppressed SAB topology"
         );
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Reopen only the finished CFB bytes, using the separate Inventor SAB reader

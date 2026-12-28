@@ -75,8 +75,29 @@ fn placements(data: &[u8]) -> Result<HashMap<u32, Placement>> {
     Ok(places)
 }
 
+pub(super) fn check_descriptor(payload: &[u8]) -> Result<()> {
+    let mut r = Reader::new(payload);
+    r.take(10)?;
+    let state = r.u8()?;
+    let carrier = r.u32()? & 0x7fff_ffff;
+    let key = i32::from_le_bytes(r.array()?);
+    r.u32()?;
+    r.finish()?;
+    // state 4 denotes cosmetic welds. Body keys, including zero, are local to a carrier
+    ensure!(
+        state == 4 || carrier == 0 || key < 0,
+        "assembly descriptor names body {key} in carrier {carrier} (possible cut or weld)"
+    );
+    Ok(())
+}
+
 pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, String>> {
-    ensure!(r.take(4)? == [12, 0, 24, 0], "expected UFRxDoc schema 12");
+    let schema = r.u16()?;
+    ensure!(
+        schema == 12,
+        "unsupported UFRxDoc schema {schema}. Only schema 12 is supported. Inventor 2022 and later assemblies with schema 15 are not supported yet."
+    );
+    ensure!(r.u16()? == 24, "expected 24 UFRxDoc schema 12 sections");
     r.take(80)?;
     text(r)?;
     r.take(68)?;

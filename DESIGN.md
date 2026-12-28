@@ -437,14 +437,16 @@ sibling files. The reader matches the last component of each saved path against
 members, cycles and unsupported placements. It composes rigid transforms in mm and
 shares each decoded body across its world placements. Occurrence IDs retain the path.
 
-The reader matches RSe segment identifiers to registry types. It refuses assembly
-B-Rep records that could change the child solids. RSe version 8 metadata and bulk
+The reader matches RSe segment identifiers to registry types. It accepts assembly
+bookkeeping records and empty carriers. It refuses a body named by an assembly
+descriptor or present in the active assembly kernel. RSe version 8 metadata and bulk
 streams use zlib or Zstd. Raw stream reads and expanded bytes share the smaller
 of `Limits.input_bytes` and 128 MiB. The Zstd window is at
 most 16 MiB. The SAB reader shares the writer's boundary decoder. It imports the
 active solids, including analytic surfaces and supported cubic intersection trims.
 The inventory records part parameter values, sketch IDs and feature IDs as read-only
-evidence. Transfers identify unknown layouts and omitted assembly design records.
+evidence. Each framed record is independent. Transfers identify partial inventories,
+unknown layouts and omitted assembly design records.
 The fixed solids carry no feature replay, mates, appearance or design
 verdicts. IAM placement tests use synthetic files. **0 native Inventor runs**.
 

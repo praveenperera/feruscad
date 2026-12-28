@@ -219,12 +219,17 @@ fn replace(bytes: Vec<u8>, path: &str, edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u
 }
 const BREP: &str = "/RSeStorage/Bbrep";
 
-fn zstd_metadata(data: &mut Vec<u8>) {
+fn metadata_offset(data: &[u8]) -> usize {
     let count = |offset| u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
     let mut offset = 51 + 2 * count(47) + 28;
     for _ in 0..2 {
         offset += 4 + count(offset);
     }
+    offset
+}
+
+fn zstd_metadata(data: &mut Vec<u8>) {
+    let offset = metadata_offset(data);
     assert_eq!(data[offset], 1);
     let mut raw = vec![];
     ZlibDecoder::new(&data[offset + 1..])
@@ -500,7 +505,7 @@ fn utf16(s: &str) -> Vec<u8> {
 }
 
 #[test]
-fn registry_identifies_unnamed_documents_and_refuses_assembly_edits() {
+fn registry_identifies_unnamed_documents_despite_renamed_segments() {
     let part = fixed(0.);
     let stack = assembly(&[
         ("plate.ipt", "lower", IDENTITY),
@@ -536,7 +541,74 @@ fn registry_identifies_unnamed_documents_and_refuses_assembly_edits() {
         let mesh = read_stl(&stl, FileUnit::Millimeter).unwrap();
         assert_eq!(mesh.bounds().unwrap().high, v3(20., 20., 22.));
     }
-    let edited = replace(stack, "/RSeStorage/RSeSegInfo", |registry| {
+}
+
+fn with_records(
+    bytes: Vec<u8>,
+    token: &str,
+    major: u8,
+    records: &[([u8; 16], Vec<u8>)],
+) -> Vec<u8> {
+    let mut table = vec![0; 14];
+    let mut bulk = vec![];
+    let count = records.len() as u32;
+    table.extend(count.to_le_bytes());
+    for (index, (_, payload)) in records.iter().enumerate() {
+        let len = payload.len() as u32;
+        table.extend((0x8000_0000 | len).to_le_bytes());
+        bulk.extend((256 + index as u32).to_le_bytes());
+        bulk.extend(payload);
+        bulk.extend(len.to_le_bytes());
+        if major > 18 {
+            bulk.push(0);
+        }
+    }
+    bulk.extend([255; 4]);
+    for n in [4 + 4 * count, 0, 4, 0, 4, count] {
+        table.extend(n.to_le_bytes());
+    }
+    for (id, _) in records {
+        table.extend(id);
+        table.extend([0; 12]);
+    }
+    let bytes = replace(bytes, &format!("/RSeStorage/M{token}"), |data| {
+        data[41] = major;
+        data.truncate(metadata_offset(data));
+        let mut encoder = ZlibEncoder::new(vec![1], Compression::fast());
+        encoder.write_all(&table).unwrap();
+        data.extend(encoder.finish().unwrap());
+    });
+    replace(bytes, &format!("/RSeStorage/B{token}"), |data| {
+        repack(data, major == 30, |raw| *raw = bulk);
+    })
+}
+
+fn part_carriers(part: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut file = CompoundFile::open(Cursor::new(part.to_vec())).unwrap();
+    let mut bulk = vec![];
+    let mut meta = vec![];
+    let raw = stream(&mut file, BREP);
+    ZlibDecoder::new(&raw[18..]).read_to_end(&mut bulk).unwrap();
+    let raw = stream(&mut file, "/RSeStorage/Mbrep");
+    ZlibDecoder::new(&raw[metadata_offset(&raw) + 1..])
+        .read_to_end(&mut meta)
+        .unwrap();
+    let size = u32::from_le_bytes(meta[18..22].try_into().unwrap()) & 0x7fff_ffff;
+    let carrier = bulk[4..4 + size as usize].to_vec();
+    assert!(carrier[14..].starts_with(b"ASM BinaryFile4"));
+    let mut empty = carrier.clone();
+    let body = empty.windows(6).position(|s| s == b"\x0d\x04body").unwrap();
+    let end = empty.windows(5).rposition(|s| s == b"\x0e\x03End").unwrap();
+    empty.drain(body..end);
+    (carrier, empty)
+}
+
+#[test]
+fn assembly_bookkeeping_is_allowed_but_named_or_embedded_bodies_are_refused() {
+    const LINK: [u8; 16] = 0x21750fccd1112780e38619962259017au128.to_be_bytes();
+    const KERNEL: [u8; 16] = 0x5c5945f6d5113313100060a6bba647b5u128.to_be_bytes();
+    let stack = assembly(&[("plate.ipt", "lower", IDENTITY)]);
+    let stack = replace(stack, "/RSeStorage/RSeSegInfo", |registry| {
         let old = utf16("AmDcSegmentType");
         let pos = registry.windows(old.len()).position(|s| s == old).unwrap();
         registry.splice(
@@ -547,79 +619,122 @@ fn registry_identifies_unnamed_documents_and_refuses_assembly_edits() {
                 .chain(utf16("AmBREPSegmentType")),
         );
     });
-    let error = open("edited.iam", &edited, &deps, Limits::default()).unwrap_err();
+    let part = fixed(0.);
+    let (carrier, empty) = part_carriers(&part);
+    let run = |bytes: &[u8]| {
+        open(
+            "stack.iam",
+            bytes,
+            &[("plate.ipt", &part)],
+            Limits::default(),
+        )
+    };
+    let mut records = vec![
+        (KERNEL, vec![]),
+        (LINK, vec![0; 23]),
+        ([3; 16], vec![0; 24]),
+        ([4; 16], vec![0; 24]),
+        ([5; 16], vec![0; 24]),
+        ([6; 16], vec![0; 24]),
+    ];
+    for major in [22, 25] {
+        let mut blank = empty.clone();
+        if major == 22 {
+            blank.remove(blank.len() - 9);
+        }
+        for stream in [blank, vec![0; if major == 22 { 31 } else { 32 }]] {
+            records[0].1 = stream;
+            let bytes = with_records(stack.clone(), "1", major, &records);
+            let session = run(&bytes).unwrap();
+            assert_eq!(session.inspect().occurrences.known, 1);
+        }
+    }
+    let empty_table = with_records(stack.clone(), "1", 25, &[]);
+    assert_eq!(run(&empty_table).unwrap().inspect().occurrences.known, 1);
+    records[1].1[11..15].copy_from_slice(&0x8000_0001u32.to_le_bytes());
+    let named = with_records(stack.clone(), "1", 25, &records);
+    let error = run(&named).unwrap_err();
     assert!(
-        error.to_string().contains("assembly-level B-Rep"),
+        error.to_string().contains("descriptor names body 0"),
         "{error}"
     );
-    // an unpopulated assembly geometry table has no stored blocks
-    let empty = replace(edited, "/RSeStorage/M1", |meta| {
-        let codec = 51 + 2 * "AmDcSegment".len() + 36;
-        let mut table = vec![];
-        ZlibDecoder::new(&meta[codec + 1..])
-            .read_to_end(&mut table)
-            .unwrap();
-        table[18..22].fill(0);
-        meta.truncate(codec + 1);
-        let mut encoder = ZlibEncoder::new(meta, Compression::fast());
-        encoder.write_all(&table).unwrap();
-        encoder.finish().unwrap();
-    });
-    let empty = replace(empty, "/RSeStorage/B1", |bulk| {
-        repack(bulk, false, |raw| *raw = vec![255; 4]);
-    });
-    let session = open("empty.iam", &empty, &deps, Limits::default()).unwrap();
-    assert_eq!(session.inspect().occurrences.known, 2);
+    records[1].1[10] = 4;
+    let cosmetic = with_records(stack.clone(), "1", 25, &records);
+    assert_eq!(run(&cosmetic).unwrap().inspect().occurrences.known, 1);
+    records[1].1.fill(0);
+    records[0].1 = carrier;
+    let solid = with_records(stack.clone(), "1", 25, &records);
+    let error = run(&solid).unwrap_err();
+    assert!(
+        error.to_string().contains("kernel contains a body"),
+        "{error}"
+    );
+    records[0].1[14] ^= 1;
+    let bad = with_records(stack, "1", 25, &records);
+    let error = run(&bad).unwrap_err();
+    assert!(error.to_string().contains("invalid SAB stream"), "{error}");
 }
 
-fn design(major: u8, header: usize, sketch_marker: u32) -> Vec<u8> {
+#[test]
+fn assembly_refusal_names_the_link_schema() {
+    for schema in [11u16, 15] {
+        let root = replace(
+            assembly(&[("plate.ipt", "lower", IDENTITY)]),
+            "/UFRxDoc",
+            |links| {
+                links[..2].copy_from_slice(&schema.to_le_bytes());
+            },
+        );
+        let error = open("stack.iam", &root, &[], Limits::default()).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("unsupported UFRxDoc schema {schema}")),
+            "{message}"
+        );
+        assert!(
+            message.contains("Inventor 2022") && message.contains("schema 15"),
+            "{message}"
+        );
+    }
+}
+
+const SKETCH: u32 = 0x3000_0008;
+const FEATURE: u32 = 0x3000_0002;
+
+fn design(major: u8, header: usize, sketch_marker: u32, feature_marker: u32) -> Vec<u8> {
     let mut parameter = vec![0; header];
     parameter.extend(6u32.to_le_bytes());
     parameter.extend(utf16("height"));
     parameter.extend([0; 12]);
     parameter.extend(1.25f64.to_le_bytes().repeat(2));
-    let mut sketch = vec![0; 30];
-    sketch.extend(sketch_marker.to_le_bytes());
-    sketch.extend([0; 4]);
-    let mut table = vec![0; 14];
-    let mut bulk = vec![];
-    table.extend(2u32.to_le_bytes());
-    for (index, payload) in [(256u32, parameter), (257, sketch)] {
-        let len = payload.len() as u32;
-        table.extend((0x8000_0000 | len).to_le_bytes());
-        bulk.extend(index.to_le_bytes());
-        bulk.extend(payload);
-        bulk.extend(len.to_le_bytes());
-        if major > 18 {
-            bulk.push(0);
-        }
+    let prefix = if major >= 28 { 34 } else { 30 };
+    let mut sketch = vec![0; prefix];
+    let mut feature = vec![0; prefix];
+    for word in [sketch_marker, 1, 0, 0x8000_0002] {
+        sketch.extend(word.to_le_bytes());
     }
-    bulk.extend([255; 4]);
-    for n in [12u32, 0, 4, 0, 4, 2] {
-        table.extend(n.to_le_bytes());
+    for word in [feature_marker, 2, 2, 0, 1, 0] {
+        feature.extend(word.to_le_bytes());
     }
-    for id in [0x26, 0x11] {
-        table.extend([
-            id, 0x4d, 0x87, 0x90, 0xd0, 0x11, 0xf8, 0xd1, 0, 8, 0xca, 0xbc, 6, 0x63, 0xdc, 9,
-        ]);
-        table.extend([0; 12]);
-    }
-    let bytes = replace(fixed(0.), "/RSeStorage/Mdesign", |data| {
-        data[41] = major;
-        data.truncate(51 + 2 * "PmDCSegment".len() + 28);
-        data.extend([0; 8]);
-        let mut encoder = ZlibEncoder::new(vec![1], Compression::fast());
-        encoder.write_all(&table).unwrap();
-        data.extend(encoder.finish().unwrap());
-    });
-    replace(bytes, "/RSeStorage/Bdesign", |data| {
-        repack(data, major == 30, |raw| *raw = bulk);
-    })
+    let id = |first| {
+        [
+            first, 0x4d, 0x87, 0x90, 0xd0, 0x11, 0xf8, 0xd1, 0, 8, 0xca, 0xbc, 6, 0x63, 0xdc, 9,
+        ]
+    };
+    with_records(
+        fixed(0.),
+        "design",
+        major,
+        &[
+            (id(0x11), sketch),
+            (id(0x26), parameter),
+            (id(0x91), feature),
+        ],
+    )
 }
 
 #[test]
-fn parameter_layout_follows_the_segment_version_and_history_is_optional() {
-    const SKETCH: u32 = 0x3000_0008;
+fn parameters_sketches_and_features_follow_the_segment_version() {
     for (major, header) in [
         (15, 22),
         (22, 22),
@@ -628,19 +743,51 @@ fn parameter_layout_follows_the_segment_version_and_history_is_optional() {
         (25, 30),
         (27, 30),
         (28, 34),
+        (29, 34),
         (30, 34),
     ] {
-        let bytes = design(major, header, SKETCH);
+        let bytes = design(major, header, SKETCH, FEATURE);
         let session = open("plate.ipt", &bytes, &[], Limits::default()).unwrap();
-        let history = &session.inspect().inventor_history[0];
+        let inv = session.inspect();
+        assert!(
+            inv.transfers
+                .iter()
+                .any(|t| t.reason == "inventor_inventory"),
+            "version {major}"
+        );
+        let history = &inv.inventor_history[0];
         assert_eq!(history.parameters[0].name, "height");
         assert_eq!(history.parameters[0].stored_values, [1.25; 2]);
-        assert_eq!(history.sketches.len(), 1);
+        assert_eq!(history.sketches[&1], [2]);
+        assert_eq!(history.features[&3], [1, 0]);
+    }
+}
+
+#[test]
+fn unreadable_records_leave_the_other_inventory_entries_intact() {
+    for (sketch, feature) in [(SKETCH ^ 1, FEATURE), (SKETCH, FEATURE ^ 1)] {
+        let bytes = design(30, 34, sketch, feature);
+        let session = open("partial.ipt", &bytes, &[], Limits::default()).unwrap();
+        let inv = session.inspect();
+        assert!(
+            inv.transfers
+                .iter()
+                .any(|t| t.reason == "inventor_inventory_incomplete")
+        );
+        assert!(
+            !inv.transfers
+                .iter()
+                .any(|t| t.reason == "inventor_inventory")
+        );
+        let history = &inv.inventor_history[0];
+        assert_eq!(history.parameters[0].name, "height");
+        assert_eq!(history.parameters[0].stored_values, [1.25; 2]);
+        assert_eq!(history.sketches.contains_key(&1), sketch == SKETCH);
+        assert_eq!(history.features.contains_key(&3), feature == FEATURE);
     }
     for bytes in [
-        design(31, 38, SKETCH),
-        design(25, 30, SKETCH ^ 1),
-        design(30, 38, SKETCH),
+        design(31, 38, SKETCH, FEATURE),
+        design(30, 38, SKETCH ^ 1, FEATURE ^ 1),
     ] {
         let session = open("future.ipt", &bytes, &[], Limits::default()).unwrap();
         let inv = session.inspect();

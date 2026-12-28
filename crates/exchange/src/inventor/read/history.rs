@@ -35,14 +35,14 @@ pub struct InventorParameter {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ParameterLayout {
+pub(super) enum DesignLayout {
     V15,
     V23,
     V25,
     V28,
 }
 
-impl ParameterLayout {
+impl DesignLayout {
     pub fn for_version(major: u8) -> Result<Self> {
         match major {
             15..=22 => Ok(Self::V15),
@@ -53,11 +53,18 @@ impl ParameterLayout {
         }
     }
 
-    fn header(self) -> usize {
+    fn parameter_header(self) -> usize {
         match self {
             Self::V15 => 22,
             Self::V23 => 26,
             Self::V25 => 30,
+            Self::V28 => 34,
+        }
+    }
+
+    fn sketch_feature_prefix(self) -> usize {
+        match self {
+            Self::V15 | Self::V23 | Self::V25 => 30,
             Self::V28 => 34,
         }
     }
@@ -69,12 +76,12 @@ impl InventorHistory {
         record: usize,
         class: Id,
         data: &[u8],
-        layout: ParameterLayout,
+        layout: DesignLayout,
     ) -> Result<()> {
         match class {
             class::PARAMETER => {
                 let mut r = Reader::new(data);
-                r.take(layout.header())?;
+                r.take(layout.parameter_header())?;
                 let name = text(&mut r)?;
                 ensure!(
                     !name.is_empty() && !name.chars().any(char::is_control),
@@ -101,7 +108,7 @@ impl InventorHistory {
             }
             class::SKETCH | class::FEATURE => {
                 let mut r = Reader::new(data);
-                r.take(30)?;
+                r.take(layout.sketch_feature_prefix())?;
                 let marker = r.u32()?;
                 let n = r.count()?;
                 let slots = if class == class::FEATURE {
