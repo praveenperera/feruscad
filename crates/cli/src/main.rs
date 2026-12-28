@@ -31,6 +31,7 @@ mod ranges;
 mod ready;
 mod show;
 mod slice;
+mod toolpath;
 mod values;
 
 use std::io::{self, Write as _};
@@ -58,7 +59,7 @@ pub(crate) struct Answer {
 pub(crate) enum End {
     /// It is done
     Done = 0,
-    /// The model, its sizes or its design are refused
+    /// The model, its sizes, its design or the sliced toolpaths are refused
     Refused = 1,
     /// A file cannot be read or written, or a name is unknown
     Failed = 2,
@@ -118,6 +119,7 @@ fn answer(command: Command) -> Answer {
         Command::Convert(job) => exchange::convert(&job),
         Command::CertifyMotion { file, .. } => motion::standalone(&file),
         Command::Check(job) => model::check(&job),
+        Command::CheckToolpath(job) => toolpath::run(&job),
         Command::Test(job) => model_tests::test(&job),
         Command::Export(job) => model::export(&job),
         Command::Look(job) => picture::look(&job),

@@ -49,6 +49,8 @@ pub enum Command {
     Ready(ReadyArgs),
     /// Estimate one verified build with local OrcaSlicer and three JSON profiles
     Slice(SliceArgs),
+    /// Check bores, walls, gaps or support access in sliced G-code
+    CheckToolpath(ToolpathArgs),
     /// Draw a picture of a model, from any side, cut open or with its parts apart. It looks at nothing that `check` does
     Look(LookArgs),
     /// Search declared input ranges for the best design found that passes verification
@@ -114,6 +116,10 @@ impl Command {
                 vec![source.file.clone()]
             }
             Self::Check(own) => vec![own.model.file.clone()],
+            Self::CheckToolpath(own) => std::iter::once(&own.gcode)
+                .chain(&own.expect)
+                .cloned()
+                .collect(),
             Self::Test(own) => vec![own.file.clone()],
             Self::Export(own) => vec![own.model.file.clone()],
             Self::Ready(ReadyArgs { model: own, .. })
@@ -141,6 +147,7 @@ impl Command {
             Self::Inspect(source) | Self::Convert(ConvertArgs { source, .. }) => source.json,
             Self::CertifyMotion { .. } => true,
             Self::Check(own) => own.model.json,
+            Self::CheckToolpath(own) => own.json,
             Self::Test(own) => own.json,
             Self::Export(own) => own.model.json,
             Self::Ready(ReadyArgs { model: own, .. })
@@ -266,6 +273,24 @@ pub enum Goal {
     Cost,
     Height,
     PrintTime,
+}
+
+#[derive(ClapArgs)]
+pub struct ToolpathArgs {
+    /// Sliced G-code with the slicer's comments
+    pub gcode: PathBuf,
+    /// JSON checks in printer coordinates. Required unless you use --support
+    #[arg(long, value_name = "FILE")]
+    pub expect: Option<PathBuf>,
+    /// Check for trapped support, also when the JSON omits this check
+    #[arg(long)]
+    pub support: bool,
+    /// Width when the slicer gives none. Overrides the JSON value (default 0.42 mm)
+    #[arg(long, value_name = "MM", allow_negative_numbers = true)]
+    pub fallback_width: Option<f64>,
+    /// Print one JSON object
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// One build to estimate with OrcaSlicer
@@ -942,6 +967,28 @@ fn size(text: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolpath_inputs_and_output_mode_reach_the_crash_report() {
+        let parse = |extra: &[&str]| {
+            Args::try_parse_from(
+                ["feruscad", "check-toolpath", "plate.gcode"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            )
+            .unwrap()
+            .command
+        };
+        let support = parse(&["--support"]);
+        assert_eq!(support.files(), [PathBuf::from("plate.gcode")]);
+        assert!(!support.is_json());
+        let checks = parse(&["--expect", "checks.json", "--json"]);
+        assert_eq!(
+            checks.files(),
+            ["plate.gcode", "checks.json"].map(PathBuf::from)
+        );
+        assert!(checks.is_json());
+    }
 
     #[test]
     fn command_overview_lists_every_subcommand() {

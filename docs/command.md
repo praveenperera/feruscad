@@ -14,6 +14,7 @@ feruscad check models/starter.fcad --all-sizes --seconds 30         # check decl
 feruscad export models/starter.fcad width=80mm --out out/starter    # the same, then write the files
 feruscad slice models/starter.fcad --printer-profile machine.json \
   --filament-profile pla.json --process-profile fine.json           # estimate material and time with local OrcaSlicer
+feruscad check-toolpath plate.gcode --expect checks.json --support  # check sliced features and access to support
 feruscad optimize models/starter.fcad --goal mass --orientations    # find a lighter verified design within a budget
 feruscad ready models/starter.fcad                                   # everything before a print, with OrcaSlicer. Only then the files
 feruscad export models/starter.fcad --step starter.step               # also a STEP file of the finished object, for a CAD program
@@ -487,6 +488,26 @@ can supply warnings. The answer identifies the `slicer`, its `version` when repo
 name, path and SHA-256 of each of the three `profiles`. In JSON, `slice` and `optimize`
 show invalid UTF-8 in paths as `�`. The digest still identifies the exact file contents.
 
+## Check sliced toolpaths
+
+```sh
+feruscad check-toolpath plate.gcode --support
+feruscad check-toolpath plate.gcode --expect checks.json --fallback-width 0.45 --json
+```
+
+Use the G-code you will send to the printer. Keep the slicer's comments.
+Give [expectations](toolpath-check.md#expectations) for bores, wall lines,
+gaps between labeled objects or support access. Use `--support` alone or
+with `--expect` to check for trapped support. At least one check is required.
+If the slicer gives no width, `--fallback-width` overrides `fallback_width_mm`
+in the file. The default is 0.42 mm.
+
+With `--json`, `ok` and `passed` are true only if both `findings` and
+`uncheckable` are empty (exit 0). Either list with entries means exit 1.
+`coverage` shows how much of the print the reader could reconstruct.
+Bad arguments, unreadable files or invalid input give `ok: false` and
+`problems` (exit 2).
+
 ## Optimize a design
 
 ```sh
@@ -655,7 +676,7 @@ exit codes are the same with and without it:
 | Code | Meaning |
 | --- | --- |
 | 0 | all is well |
-| 1 | the model, its sizes or its design are refused |
+| 1 | the model, its sizes or its design are refused, or a toolpath check failed or could not finish |
 | 2 | an argument is wrong, a name is unknown, or a file cannot be read or written |
 | 3 | feruscad itself failed |
 

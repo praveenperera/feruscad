@@ -1,10 +1,76 @@
 # Check the sliced toolpaths
 
-These checks read the G-code that goes to the printer. They tell whether the
-slicer kept a bore, a thin wall or a gap, and whether support can come out. They
-are in the Rust crate `feruscad-files`. No command runs them yet.
+Check the G-code that goes to the printer. The checks tell whether the
+slicer kept a bore, a thin wall or a gap, and whether support has a path out.
 
-Give all dimensions in mm in printer coordinates, after placement on the plate.
+```sh
+feruscad check-toolpath plate.gcode --support
+feruscad check-toolpath plate.gcode --expect checks.json --json
+feruscad check-toolpath plate.gcode --expect checks.json --support --fallback-width 0.45
+```
+
+Use `--support` alone to check the whole print for trapped support. It also
+turns on this check if the file omits it or sets `support` to `false`.
+
+## Expectations
+
+Save a JSON object like this as `checks.json`. Give all dimensions in mm
+in printer coordinates, after placement on the plate.
+
+```json
+{
+  "bores": [
+    {"name": "pin", "center_xy": [104, 104], "nominal_diameter_mm": 4,
+     "min_clear_diameter_mm": 3.4, "z_range": [0.2, 1.2]}
+  ],
+  "walls": [
+    {"name": "fin", "probe": {"segment": [[110, 103], [113, 103]]},
+     "min_wall_lines": 2, "z_range": [0.2, 1.2]}
+  ],
+  "clearances": [
+    {"name": "slide", "object_a": "tiny_part.stl id:0 copy 0",
+     "object_b": "tiny_fin.stl id:2 copy 0", "min_gap_mm": 2,
+     "z_range": [0.2, 1.2]}
+  ],
+  "support": true,
+  "fallback_width_mm": 0.42
+}
+```
+
+All top-level fields are optional. Request at least one check in the file
+or use `--support`. Each list entry needs all the fields shown for it.
+Unknown fields are errors.
+
+- Give each check a name and a `z_range` of `[low, high]`. Use equal limits
+  for a single height.
+- Both bore diameters must be positive. The minimum must not exceed the nominal diameter.
+- For a wall, give a positive whole line count. Use two distinct ends for a
+  section or use `"probe": {"point": [110, 103]}` to count tracks at one point.
+- For a positive gap, copy two different object labels exactly from the G-code.
+- If the slicer gives no width, the reader uses `--fallback-width`, then
+  `fallback_width_mm`, then 0.42 mm. Give a width above 0 and at most 100 mm.
+
+## Results
+
+With `--json`, the command prints one object on one line.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All checks passed. Both `ok` and `passed` are true. |
+| 1 | A check found a problem or could not give an answer. Both `ok` and `passed` are false. |
+| 2 | No checks were requested, an argument or input was invalid, or a file could not be read. See `problems` for the error and hint. |
+
+For exits 0 and 1, `coverage` gives layer and segment counts, missing metadata,
+and the first line with uncertain extrusion (`uncertain_extrusion`, otherwise
+`null`). Each entry in `findings` gives `kind`, `feature_name`, one-based
+`layer_index`, `z_mm`, `location_xy`, `measured_mm` and `required_mm`. Wall
+line failures also give `measured_lines` and `required_lines`. Each entry in
+`uncheckable` gives a `kind`, a `message` and the feature, layer or source
+line when known. Both lists must be empty for a pass.
+
+## From Rust
+
+Use the same checks in `feruscad-files`.
 
 ```rust
 use feruscad_files::gcode::*;
@@ -161,6 +227,7 @@ Nothing here simulates flow, strength, sagging or warping.
 
 | Limit | Answer |
 | --- | --- |
+| 64 MiB per input file in the CLI | Exit 2 |
 | 5 million segments, or 100,000 and 200 for each line in short files | `ParseError` |
 | 16 million cells for a layer, or 2 billion for the print | `Uncheckable::GridLimit` |
 | Work of one check, which grows with the number of segments | `Uncheckable::WorkLimit` |
