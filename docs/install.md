@@ -1,23 +1,25 @@
 # Install FerusCAD
 
-The programs run without anything else to install, and without a network. They are in one folder of yours, together with their licences,
-and nothing outside of it changes.
+FerusCAD installs self-contained binaries with their licenses into one folder and runs offline with no runtime dependencies.
 
-| System | Processor |
+| System | Architecture |
 | --- | --- |
-| Linux, any distribution, also one without glibc | x86_64, arm64 |
-| macOS 11 or newer | chips of Apple, Intel |
-| Windows 10 or newer | x86_64 |
+| Linux (any distro, glibc or musl) | `x86_64`, `arm64` |
+| macOS 11 or newer | Apple Silicon (`arm64`), Intel (`x86_64`) |
+| Windows 10 or newer | `x86_64` |
 
-There are three ways to get them. Each gives the same command `feruscad`:
+Choose any install method below. All of them provide the `feruscad` command:
 
-| Way | Line | Needs |
+| Method | Command | Requires |
 | --- | --- | --- |
-| a script | `curl ... \| bash` or `irm ... \| iex`, as below | nothing else |
+| Installer script | `curl ... \| bash` or `irm ... \| iex` | Nothing else |
 | [Cargo](#with-cargo) | `cargo binstall feruscad-cli` or `cargo install --locked feruscad-cli` | Rust |
 | [npm](#with-npm) | `npm i -g feruscad` or `npx feruscad` | Node 18 or newer |
+| [Build from source](#build-from-source) | `cargo install --locked --git ...` | Rust and Git |
 
-To use FerusCAD on another system or try unreleased changes, [build from source](../README.md#build).
+Prebuilt installers, Cargo, and npm install the latest published release on [GitHub Releases](https://github.com/praveenperera/feruscad/releases), crates.io, and npm. To run unreleased features from `master` (such as CAD conversion and editable commercial CAD export before the next release) or build for another target, [build from source](#build-from-source).
+
+If you only need to convert an existing CAD file without installing anything, open [feruscad.com/convert](https://feruscad.com/convert/). Conversion runs locally in your browser with zero uploads ([convert.md](convert.md)).
 
 ## Linux and macOS
 
@@ -25,91 +27,95 @@ To use FerusCAD on another system or try unreleased changes, [build from source]
 curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash
 ```
 
-This takes the newest release into `~/.feruscad`. The [script](../release/install.sh) is short, so read it first if you like. It finds your
-system, downloads one archive, compares its checksum, and tries the program before it puts anything in place. If one of these fails it says
-why, and an earlier version stays as it was. It never asks for the password of an administrator, and refuses to run with `sudo`.
+This installs the latest published release into `~/.feruscad`. You can read the [install script](../release/install.sh) before running it. It detects your system, downloads the archive, verifies its SHA-256 checksum, and runs `feruscad --version` before replacing any files. If any step fails, it exits without touching an existing install. It does not require root and refuses to run under `sudo`.
 
-At the end it prints the line that makes your shell find the programs by their names. Add that line to the start file of your shell yourself.
+At the end, the script prints the `export PATH=...` line to add to your shell startup file (`~/.profile`, `~/.zshrc`, or `~/.bashrc`).
 
-Another version or folder goes at the end of the command:
+Pass `--version` or `--to` to pin a published release or pick another directory:
 
 ```sh
-curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash -s -- --version 0.1.0 --to ~/tools/cad
+curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash -s -- --version 0.2.0 --to ~/tools/cad
 ```
 
-The folder has to be new or empty, or have an earlier version in it.
+The target folder must be new, empty, or contain an earlier FerusCAD install.
 
 ## Windows
 
-Paste this into PowerShell:
+Run this in PowerShell:
 
 ```powershell
 irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1 | iex
 ```
 
-The [script](../release/install.ps1) does the same as the one above, into `.feruscad` in your home, and keeps to the same rules. At the end it
-prints the line that adds the folder to the search path of your account. Another version or folder goes at the end of this one:
+The [PowerShell script](../release/install.ps1) installs into `%USERPROFILE%\.feruscad` with the same checksum and smoke-test checks, then prints the command to add that folder to your user `Path`. Pass `-Version` or `-To` to pin a release or choose another directory:
 
 ```powershell
-& ([scriptblock]::Create((irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1))) -Version 0.1.0 -To C:\tools\cad
+& ([scriptblock]::Create((irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1))) -Version 0.2.0 -To C:\tools\cad
 ```
 
 ## With Cargo
 
 ```sh
-cargo binstall feruscad-cli          # takes the program out of the release
-cargo install --locked feruscad-cli  # builds it from its source
+cargo binstall feruscad-cli          # downloads the prebuilt release binary
+cargo install --locked feruscad-cli  # compiles from crates.io source
 ```
 
-The first one needs [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) and installs the prebuilt release binary without
-compiling on Linux (`x86_64`, `arm64`), macOS (`arm64`, `x86_64`), and Windows (`x86_64`). The second one builds from source on any system
-that Rust builds for. The compiler takes up to 6 GB for it, so add `-j 2` with little memory. The crates `feruscad-check` and
-`feruscad-view` have the programs that judge and draw finished files.
+`cargo binstall` uses [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) to fetch the prebuilt release archive without compiling on Linux (`x86_64`, `arm64`), macOS (`arm64`, `x86_64`), and Windows (`x86_64`). `cargo install` compiles from source on any platform Rust supports. Building `feruscad-lang` can use up to 6 GB of RAM; pass `-j 2` on memory-constrained machines. The separate crates `feruscad-check` and `feruscad-view` install the standalone checker and viewer binaries.
 
 ## With npm
 
 ```sh
 npm i -g feruscad
-npx feruscad check starter.fcad  # or without an install
+npx feruscad --version  # or run without a global install
 ```
 
-npm takes the program for your system out of a package of its own, such as `@feruscad/linux-x64`. That is an optional dependency, so it is missing
-after an install with `--omit=optional`. No script runs at the install, so `--ignore-scripts`, `pnpm` and `bun` work too.
+npm installs the platform binary through an optional dependency (such as `@feruscad/linux-x64`), so do not pass `--omit=optional`. No postinstall scripts run, so `--ignore-scripts`, `pnpm`, and `bun` work as well.
+
+## Build from source
+
+To build unreleased changes from `master` (or compile for an unsupported target), install stable Rust via [rustup](https://rustup.rs):
+
+```sh
+cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-cli
+```
+
+Or build from a local checkout as described in [README.md](../README.md#build). Pass `-j 2` if RAM is tight.
 
 ## Try it
 
-A box with a lid is a good first model. This gets it, checks it, and writes files for a slicer:
+Run the built-in demo to build a parametric tube clamp, verify it, export 3MF/STL/STEP files, and open the offline 3D viewer:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/praveenperera/feruscad/master/models/starter.fcad
+feruscad demo --to demo
+```
+
+Or initialize a folder for your printer and export the starter box:
+
+```sh
+feruscad init --printer bambu-p1s
 feruscad check starter.fcad width=80mm
 feruscad export starter.fcad width=80mm --out box
 ```
 
-Look at `box/pictures/overview.png`, also open `box/viewer.html` in a browser, and then open `box/starter.3mf` in OrcaSlicer. [language.md](language.md) goes on from there.
+Inspect `box/pictures/overview.png`, open `box/viewer.html` in a browser, and open `box/starter.3mf` in OrcaSlicer. Continue with [start.md](start.md) or [quick.md](quick.md).
 
-## By hand
+## Manual download
 
-Each [release](https://github.com/praveenperera/feruscad/releases) has an archive for each system, and `SHA256SUMS` with their checksums. Put
-both into one folder and compare them, on Linux with `sha256sum --check --ignore-missing SHA256SUMS`, and on macOS with
-`shasum -a 256 --check --ignore-missing SHA256SUMS`. Then unpack the archive wherever you want it.
+Each [GitHub release](https://github.com/praveenperera/feruscad/releases) includes one archive per platform plus `SHA256SUMS`. Put both in one folder, verify the checksum, and extract the archive:
 
-An archive has four programs: `feruscad`, and three more that judge, compare and draw finished files. The scripts put all of them into the folder.
-Cargo and npm only bring the first one.
+- Linux: `sha256sum --check --ignore-missing SHA256SUMS`
+- macOS: `shasum -a 256 --check --ignore-missing SHA256SUMS`
 
-The programs are not signed. A browser marks what it downloads, and then macOS and Windows refuse to start them. After you compared the
-checksum, take the mark away with `xattr -dr com.apple.quarantine FOLDER` on macOS, or with `Unblock-File` for the archive on Windows before
-you unpack it. The ways above leave no such mark.
+Release archives bundle four binaries: `feruscad`, `feruscad-check`, `feruscad-compare`, and `feruscad-view`. The installer scripts install all four; Cargo (`feruscad-cli`) and npm install `feruscad`.
 
-A checksum that agrees tells that nothing broke on the way. It comes from the same place as the archive, so it does not tell who made it.
+The binaries are unsigned. Browser downloads add a quarantine mark on macOS and Windows. After verifying the checksum, remove it with `xattr -dr com.apple.quarantine FOLDER` on macOS, or run `Unblock-File` on the `.zip` archive on Windows before extracting. The installer scripts, Cargo, and npm do not add quarantine marks.
+
+Note that `SHA256SUMS` is hosted beside the archive, so it checks download integrity rather than publisher identity.
 
 ## Update and remove
 
-Run the script again for the newest release. The files that you put into the folder yourself stay there. To remove it all, delete the folder,
-and the line in the start file of your shell or the folder in the search path of your account.
+Re-run the installer script to update to the latest release; any files you placed in the folder yourself stay untouched. To uninstall, delete the install folder and remove it from your shell `PATH` (or Windows user `Path`).
 
-`cargo install` and `cargo binstall` update it when they run again, and `cargo uninstall feruscad-cli` removes it. For npm these are
-`npm i -g feruscad@latest` and `npm rm -g feruscad`.
+With Cargo, re-run `cargo binstall feruscad-cli` or `cargo install --locked feruscad-cli` to update, and `cargo uninstall feruscad-cli` to remove. With npm, run `npm i -g feruscad@latest` to update and `npm rm -g feruscad` to remove.
 
-On Windows an export also leaves an empty file in the temporary folder, whose name begins with `feruscad-` and ends with `.lock`. You can delete it
-while no export runs.
+On Windows, an export may leave an empty `feruscad-*.lock` file in the temp directory. You can delete it when no export is running.

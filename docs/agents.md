@@ -1,29 +1,24 @@
 # Guide for coding assistants
 
-FerusCAD makes parts for a 3D printer. A part is one text file that ends in `.fcad`. The command `feruscad` checks it, builds it and
-writes the files for the slicer. If the command is missing, [install it](start.md#install).
+FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](install.md) for prebuilt releases or [start.md](start.md#install) to build `master` from source.
 
-1. **Read [quick.md](quick.md) as a whole.** It has a complete model, the usual traps and the calls that most parts need. Write your
-   first model right after it.
-2. **Look up the rest, instead of reading the other pages.** Never guess a call:
+1. **Read [quick.md](quick.md) once.** It has a complete model, common traps, and the calls most parts use.
+2. **Look up calls and docs from the CLI instead of guessing:**
 
    ```sh
-   feruscad guide round edges       # what the pages say about a task, with a program to copy
-   feruscad calls thread            # every call with this word in its name, and then those that tell of it
-   feruscad calls Drawing           # what makes a drawing, and what works on one
-   feruscad explain missing_unit    # the code of an error, with a wrong and a right program
+   feruscad guide round edges       # task guide with a complete program to copy
+   feruscad calls thread            # matching calls with signatures and docs
+   feruscad calls Drawing           # constructors and methods for a type
+   feruscad explain missing_unit    # error code with wrong and right examples
    ```
 
-   Ask `guide` for a task, and `calls` for a word: alone it prints more than 1700 lines. The list at the top of
-   [recipes.md](recipes.md) has the names of all short programs.
-3. **Go on in small steps.** `feruscad new clip` writes a box with a lid to begin with, and `feruscad init --list` shows the printers that `init --printer` writes a profile for. Make the main body, `check` it, then add one feature after the other.
-4. **Fix the model, never the check.** The hint of an error is mostly the line to write. `--except` goes on without an answer that you
-   could not get. Use it only when the person agrees.
+   Pass a topic to `guide` and a word or type to `calls`; bare `calls` prints more than 1,700 lines. The index at the top of [recipes.md](recipes.md) lists all 35 short programs.
+3. **Iterate in small steps.** `feruscad new clip` creates a starter box-with-lid in `clip.fcad`, and `feruscad init --list` lists built-in printer presets for `init --printer`. Build the main body, run `check`, then add features one at a time.
+4. **Fix the model, never the check.** Diagnostic hints usually give the exact fix. `--except` skips a named check and records the exception in the report; use it only when the user agrees.
 
 ## Read every answer to its end
 
-**The exit code 0 does not mean that there are no warnings.** A warning is a line that starts with `warns`, and the last line counts them.
-Save this as `ledge.fcad`:
+**Exit code 0 does not guarantee zero warnings.** Warnings start with `warns`, and the final line counts them. Save this as `ledge.fcad`:
 
 ```fcad ledge.fcad
 //! A ledge that is screwed to a wall
@@ -49,7 +44,7 @@ test "default ledge" {
 }
 ```
 
-This shows only the lines that matter:
+Filter to the diagnostic lines:
 
 ```sh
 feruscad check ledge.fcad | grep -E '^(dbg|part|reference|warns|error|fails|not_|refused|ok)'
@@ -63,48 +58,55 @@ warns overhang:ledge: 1529.4314mm2 (should be at most 1mm2) warning: faces down 
 ok, with 2 warnings, ..
 ```
 
-Both warnings go away when the ledge prints upside down, with `part("ledge", body, print: turn(180deg, around: X))?`. The exit code is 0
-when all holds, 1 when the model is refused, 2 for a wrong command or a file that cannot be read, and 3 for a mistake in feruscad itself.
-`--json` prints everything as one object. There a warning has `is_warning`, and `counts` has their number. After an export,
-`out/ledge/report.json` has the same answers.
+Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all holds, `1` model refused, `2` bad command or unreadable file, `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
 
-`dbg(value)` prints a value and gives it back. `volume()`, `bounds()` and `find_features(..)` measure a part from inside of the model, and
-`ensure(what, "why not")?` keeps what the request says true at every size. Where inputs alone decide it, write `require what, "why not"` beside them:
-`feruscad list ledge.fcad` shows it, and sizes that break it are refused before anything is built.
+Use `dbg(value)` to print and return intermediate values, `volume()`, `bounds()`, and `find_features(..)` to inspect geometry inside the model, `ensure(cond, "why")?` for runtime invariants, and `require cond, "why"` beside `input` declarations so invalid input combinations are refused before building (`feruscad list ledge.fcad` prints them).
 
 ## Look while you work
 
-Numbers do not show a hole on the wrong side. This draws one PNG without a browser or an export, also while `check` still refuses the
-design:
+Numbers cannot catch a hole on the wrong face. Render a PNG without a browser or full export, even while `check` still refuses the model:
 
 ```sh
 feruscad look ledge.fcad --view iso --cut x=0
 ```
 
-`--view` takes `front`, `back`, `left`, `right`, `top`, `bottom`, `iso` or `sheet`, which has six views and is the default. `--explode 0.5`
-moves parts apart and `--hide NAME` leaves one out. `--json` has the path in `picture`. It checks nothing, so the numbers are still those of `check`.
+`--view` accepts `front`, `back`, `left`, `right`, `top`, `bottom`, `iso`, or `sheet` (six views, default). Add `--explode 0.5` to separate parts and `--hide NAME` to hide one. `--json` returns the output path in `picture`. `look` skips verification, so always rely on `check` for measurements and verdicts.
+
+## Export editable CAD and convert files
+
+`export` can write CAD files alongside slicer output: `--step` (AP214 default, or `--step-schema ap242`), `--fcstd` (FreeCAD), `--ipt` (Inventor), `--sldprt` (SOLIDWORKS), and `--f3d` (Fusion 360).
+
+```sh
+feruscad export ledge.fcad --step ledge.step --step-schema ap242 --fcstd ledge.FCStd --json
+```
+
+- **Part selection:** `--fcstd` exports the whole design by default. Pass `--cad-part NAME` to export one part in its own coordinates; `--ipt`, `--sldprt`, and `--f3d` require `--cad-part` whenever a design has multiple parts.
+- **History policy:** default `--cad-history allow-fixed` preserves editable parameters, sketches, and features where supported, and falls back to checked numeric features or fixed solids when needed, recording every loss in `transfers`. Pass `--cad-history strict` to fail before touching any file if editable history cannot be preserved.
+- **Inspect JSON editability:** check `export.fcstd_history.editability` (`editable_history`, `numeric_features`, `numeric_and_fixed`, `fixed_solid`) and `export.cad[].editability` (`editable_history`, `checked_intermediate_solid`, `fixed_solid`), plus `transfers`. All checks run offline (`native_verified: false`).
+
+To inspect or convert existing CAD, mesh, or drawing files, use `formats`, `inspect`, and `convert` (`--dry-run --json` checks the plan without writing geometry):
+
+```sh
+feruscad formats --json
+feruscad inspect motor.step --json
+feruscad convert motor.step --to glb --dry-run --json
+```
+
+See [convert.md](convert.md) for the full format matrix, browser vs. CLI limits, and common refusal fixes.
 
 ## Before you hand it over
 
-- Add [model tests](language.md#tests-inside-a-model) for named sizes, assembled dimensions, gaps and expected refusals. Run them with
-  `feruscad test ledge.fcad`
-- `feruscad check ledge.fcad --ends` passes: the part works with each size at both ends of its range
-- The sizes, the volume and the number of holes are those that you worked out yourself from the request
-- Every warning has an answer: another way up, `supports:`, a `brim:`, or a reason that you tell the person
-- `feruscad export ledge.fcad` wrote the files after your last change, with the same sizes as in your last check. The first line of both
-  names the printer: a `printer.json` beside the model is used by itself
-- `feruscad slice --help` lists the three OrcaSlicer profiles needed to [estimate material and print time](command.md#slice-a-verified-design)
-- `feruscad ready ledge.fcad` runs all checks, including declared model tests, and slices the file with OrcaSlicer if Docker is there. Only then it says `READY`
-- You looked at `pictures/overview.png` in `out/ledge`. Each feature of the request is there, on the right side, and open where it should be
-- Every export also writes a self-contained, offline `viewer.html` alongside `pictures/`. Show `viewer.html` inline when your interface supports HTML preview, or point the person to open `out/ledge/viewer.html` in any desktop or mobile browser so they can orbit, explode, and cross-section the 3D design interactively. [A link](pictures.md#links-into-the-viewer) such as `viewer.html#view=front&cut=z:12` opens it at the place that you talk about
-- Tell the person which sizes you chose yourself, which side lies on the bed, and which file to open. Say what
-  [no check can know](limits.md#what-no-check-tells-you), and that fits are guesses until
-  [their printer is measured](start.md#measure-your-printer). `feruscad calibrate` writes the plate for that. Record each [source](printers.md#where-each-value-comes-from). A bare number is an estimate
+- Add [model tests](language.md#tests-inside-a-model) for named sizes, dimensions, clearances, and expected refusals, and run `feruscad test ledge.fcad`
+- Verify range bounds with `feruscad check ledge.fcad --ends` (or `--all-sizes` for proof-backed range checks)
+- Compare reported sizes, volume, and hole counts against your own calculations from the request
+- Resolve every warning with a print orientation, `supports:`, `brim:`, or a clear explanation to the user
+- Run `feruscad export ledge.fcad` after the final edit with the intended sizes. The first output line names the active printer (`printer.json` beside the model is picked up automatically)
+- Two OrcaSlicer modes exist: `feruscad ready ledge.fcad` runs design checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings (`--no-slicer` skips Docker slicing, and never reports `READY`); `slice` and `optimize` run a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help` and [command.md](command.md#slice-a-verified-design))
+- Use `check-toolpath` to verify sliced G-code for closed bores, missing walls, fused gaps, and trapped support ([toolpath-check.md](toolpath-check.md))
+- Open `out/ledge/pictures/overview.png` and verify every requested feature is present, on the right side, and clear
+- Share `out/ledge/viewer.html` (inline if your interface supports HTML preview, or as a file to open in any desktop/mobile browser). [Viewer links](pictures.md#links-into-the-viewer) such as `viewer.html#view=front&cut=z:12` open at a specific view and cut
+- Report which sizes you chose, which face sits on the bed, which file to open, what [no check can catch](limits.md#what-no-check-tells-you), and that fits remain unmeasured defaults until the user prints the `feruscad calibrate` plate and records measured values with `{ "value": ..., "source": "measured" }` ([printers.md](printers.md#where-each-value-comes-from))
 
 ## Search for a smaller design
 
-Declare explicit bounds on the dimensions you want to vary and put hard requirements in the model,
-such as `least_width`, a `clearance` fit, and `most_overhang`. Run
-`feruscad optimize ledge.fcad --goal mass --orientations --evaluations 8 --json`. Use the `best` index to read the winning
-entry in `evaluations`, then use `replay` to repeat its verification. Check the objective basis,
-printer defaults, warnings, and stop reason before using the result. See [Optimize a design](command.md#optimize-a-design).
+Declare explicit input ranges and hard requirements (`least_width`, `clearance`, `most_overhang`), then run `feruscad optimize ledge.fcad --goal mass --orientations --evaluations 8 --json`. Read the winning candidate at `evaluations[best]` and use `replay` to re-verify it. Always check the objective basis, printer defaults, warnings, and `stop_reason` before adopting the result ([Optimize a design](command.md#optimize-a-design)).

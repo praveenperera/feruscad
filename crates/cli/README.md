@@ -1,49 +1,65 @@
 # feruscad
 
-The command of [FerusCAD](https://github.com/praveenperera/feruscad), a parametric CAD tool for 3D printing. It checks a model that is
-written in the `.fcad` language, builds it, and writes 3MF and STL files for a slicer only if everything that the model asks for holds.
+The CLI for [FerusCAD](https://github.com/praveenperera/feruscad), a parametric CAD tool for 3D printing and CAD interoperability. It checks `.fcad` models for printability and clearances before writing 3MF, STL, STEP, and editable CAD files, checks sliced G-code toolpaths, and converts existing CAD, mesh, and drawing files offline.
 
 ```sh
-cargo install --locked feruscad-cli   # builds it. The compiler takes up to 6 GB for it
-cargo binstall feruscad-cli           # or takes the finished program of the release
+cargo binstall feruscad-cli           # downloads the prebuilt release binary
+cargo install --locked feruscad-cli   # or builds from source (up to 6 GB RAM; use -j 2 if tight)
 
-feruscad new cable-box                # a box with a lid, to start from
-feruscad check cable-box.fcad
-feruscad export cable-box.fcad --out out/cable-box
-feruscad slice cable-box.fcad --printer-profile machine.json \
-  --filament-profile pla.json --process-profile fine.json
+feruscad demo                         # verified tube clamp with 3MF, STL, STEP, PNGs, and viewer.html
+feruscad new cable-box                # starter box with lid
+feruscad check cable-box.fcad --ends
+feruscad test cable-box.fcad
+feruscad export cable-box.fcad --out out/cable-box --step cable-box.step --step-schema ap242
 ```
 
-Use `feruscad formats` to list file conversions and `feruscad inspect motor.step`
-to see the available parts. `feruscad convert motor.step --to glb` makes a
-scene for viewing. Add `--report motor.json` to see any changes to part names.
-Use `feruscad convert motor.step --to 3mf` for a nominal assembly with
-shared meshes and colors. It has no printer settings or bed layout.
-STEP, 3MF, GLB, STL and OBJ can each convert to 3MF, GLB, binary STL or OBJ.
-Fusion F3D and F3Z files also convert to those mesh formats or STEP.
-Use `feruscad convert plate.f3d --to ipt` for a fixed imported solid from Fusion.
-STEP input also works. For multiple placements, use `feruscad inspect` and
-pass one occurrence ID with `--select`. The IPT file has no editable timeline.
-It has had no native Autodesk Inventor validation.
-For STL and OBJ input, specify the unit, as in
-`feruscad convert plate.stl --unit mm --to obj`.
-For drawings, the report lists renamed layers and changes to display settings
-such as dashed lines and transparency.
-Conversion checks the output file and leaves design requirements unchecked.
+Prebuilt installers (Bash, PowerShell, npm) and source-build instructions are in [docs/install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md).
 
-For [slicing](https://github.com/praveenperera/feruscad/blob/master/docs/command.md#slice-a-verified-design),
-install OrcaSlicer and supply three flattened presets with a name, type and origin.
-The machine's `printable_area` must match the rectangular printer bed with origin
-(0, 0). Give its four corners as an array or a comma-separated string.
-The filament preset must give a positive, finite `filament_density`.
-Keep object labels on in the process preset (`"gcode_label_objects": "1"`).
-Ctrl-C stops the model build or the running slicer. On Unix a terminal hangup
-also stops the command unless you ignore it with `nohup` or your shell.
-FerusCAD stops the slicer's Unix process group after
-each run and reports the path of any run directory it cannot remove.
+## Editable CAD export
 
-`feruscad guide` has all pages of the manual in it, and `feruscad --help` lists the commands. The same pages are
-[on GitHub](https://github.com/praveenperera/feruscad/tree/master/docs), with [other ways to install
-it](https://github.com/praveenperera/feruscad/blob/master/docs/install.md).
+`feruscad export` writes verified FreeCAD (`.FCStd`), Autodesk Inventor (`.ipt`), SOLIDWORKS (`.sldprt`), and Fusion 360 (`.f3d`) files alongside slicer output:
 
-It is early. Names still change, so look at every part in your slicer before you print it.
+```sh
+feruscad export part.fcad --fcstd part.FCStd --cad-history strict
+feruscad export box.fcad --cad-part base --ipt base.ipt --sldprt base.sldprt --f3d base.f3d
+```
+
+- `--cad-part NAME` selects one part in its own coordinates (required for multi-part `--ipt`, `--sldprt`, and `--f3d`; optional for `--fcstd`).
+- `--cad-history allow-fixed` (default) preserves editable parameters, constrained sketches, and features where supported, and falls back to checked numeric features or fixed solids while reporting every loss in `transfers`.
+- `--cad-history strict` stops before replacing any file if editable history cannot be kept.
+- All export verification runs offline (`native_verified: false`). See [docs/freecad.md](https://github.com/praveenperera/feruscad/blob/master/docs/freecad.md) and [docs/convert.md](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md).
+
+## CAD inspection and conversion
+
+Use `feruscad formats`, `feruscad inspect`, and `feruscad convert` to inspect and convert existing CAD files offline (or use [feruscad.com/convert](https://feruscad.com/convert/) locally in your browser with zero uploads):
+
+```sh
+feruscad formats --json
+feruscad inspect motor.step --json
+feruscad convert motor.step --to glb -o motor.glb --report motor.json
+feruscad convert plate.f3d --to step -o plate.step
+feruscad convert frame.iam --to step -o frame.step
+feruscad convert plate.sldprt --to fcstd -o plate.FCStd
+feruscad convert plate.stl --unit mm --to obj -o plate.obj
+feruscad convert drawing.dxf --to svg --svg-look cut -o drawing.svg
+```
+
+Supported inputs include Fusion 360 (`.f3d`, `.f3z`), Autodesk Inventor (`.ipt`, `.iam`), SOLIDWORKS (`.sldprt`, `.sldasm`), STEP (`.step`/`.stp`), Parasolid (`.x_t`/`.x_b`), IGES (`.igs`/`.iges`), FreeCAD (`.FCStd`), 3MF, GLB, STL, OBJ, DXF, and SVG. Pass `--dry-run --json` to inspect the conversion plan first, `--select ID` for subsets (required for multi-body `--to ipt`), `--unit mm|in|...` for STL/OBJ/scaleless drawings, and `--allow-repairs` to accept listed STEP repairs. Conversion verifies readback of the output and writes fixed solids without editable history.
+
+## Slicing, optimization, and toolpath checks
+
+- `feruscad ready model.fcad` runs verification checks, declared model tests, range ends, and OrcaSlicer inside **Docker** (pass `--no-slicer` without Docker).
+- `feruscad slice` and `feruscad optimize` run a **local `orca-slicer`** binary with three flattened JSON presets (`--printer-profile`, `--filament-profile`, `--process-profile`):
+
+```sh
+feruscad slice cable-box.fcad --printer-profile machine.json \
+  --filament-profile pla.json --process-profile fine.json
+feruscad optimize cable-box.fcad --goal mass --orientations --evaluations 32 --json
+feruscad check-toolpath plate.gcode --expect checks.json --support
+```
+
+For [slicing](https://github.com/praveenperera/feruscad/blob/master/docs/command.md#slice-a-verified-design), each preset needs a `name`, `type`, and `from`, the machine `printable_area` must match the rectangular printer bed with origin `(0, 0)`, the filament preset must give a positive finite `filament_density`, and the process preset must keep `"gcode_label_objects": "1"`.
+
+`feruscad guide` includes the full manual offline, and `feruscad --help` lists every subcommand. All docs are also [on GitHub](https://github.com/praveenperera/feruscad/tree/master/docs).
+
+FerusCAD is early software and names may still change; inspect exported parts in your slicer or CAD application before printing or machining.

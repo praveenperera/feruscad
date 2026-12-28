@@ -5,21 +5,20 @@ Change the model below: this page is enough for most parts. Look up the rest onl
 
 ## From nothing to a file
 
-Install the command once, as [start.md](start.md#install) shows: `cargo install --locked --path crates/cli`, in a clone of this
-repository. Then save the model below as `sensorbox.fcad`, in any folder, and type there:
+Install `feruscad` with a prebuilt installer from [install.md](install.md) (Linux, macOS, or Windows; [build from source](install.md#build-from-source) for unreleased `master` changes). Save the model below as `sensorbox.fcad` in any folder and run:
 
 ```sh
-feruscad check sensorbox.fcad                    # builds it, and tells what is wrong. It writes no part
-feruscad check sensorbox.fcad width=90mm vents=5 # the same in other sizes, without a change of the file
-feruscad check sensorbox.fcad --ends             # also with each size at both ends of its range
-feruscad export sensorbox.fcad                   # the same as `check`, and then writes the files
+feruscad check sensorbox.fcad                    # builds and checks it without writing files
+feruscad check sensorbox.fcad width=90mm vents=5 # test other sizes without editing the file
+feruscad check sensorbox.fcad --ends             # test every input at both ends of its range
+feruscad export sensorbox.fcad                   # run all checks, then write slicer and viewer files
 ```
 
-The files are in `out/sensorbox`. Look at `pictures/overview.png` first (it marks overhangs and problems), also open `viewer.html` in a browser for an interactive offline 3D preview
-(orbit, build plate view, explode, cross-section), and open `sensorbox.3mf` in OrcaSlicer. For another slicer, take
-`plate-1.3mf`, or the parts one by one from `parts/`. A model with a fault writes no files.
-For a quick look between two checks, `feruscad look sensorbox.fcad --view iso --cut y=0` draws one picture.
-After a change `check` calls the old files stale, so `export` again before you print.
+The files go to `out/sensorbox`. Look at `pictures/overview.png` first (it marks overhangs and problems), open `viewer.html` in a browser for an offline 3D preview (orbit, build plate view, explode, cross-section), and open `sensorbox.3mf` in OrcaSlicer. For another slicer, use `plate-1.3mf` or individual STLs from `parts/`. A model with a failing check writes nothing.
+For a quick look between edits, `feruscad look sensorbox.fcad --view iso --cut y=0` writes one PNG.
+After any edit, `check` marks earlier exports stale, so `export` again before printing.
+
+To also write CAD files from `export`, add `--step` (`--step-schema ap242` for AP242), `--fcstd`, `--ipt`, `--sldprt`, or `--f3d` with `--cad-part NAME` for multi-part models. Default `--cad-history allow-fixed` keeps editable history where supported and falls back with a loss report; `--cad-history strict` refuses any fallback. To convert existing CAD files locally in your browser or CLI, see [convert.md](convert.md) or [feruscad.com/convert](https://feruscad.com/convert/).
 
 ## A whole model
 

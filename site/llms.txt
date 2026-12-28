@@ -1,8 +1,8 @@
 # FerusCAD
 
-> Define a part in a `.fcad` file. Use `feruscad check` to check printability and fit, then `feruscad export` to write 3MF and STL files. Add `--step part.step` for STEP.
+> Define parametric parts in `.fcad` files, check printability and clearances with `feruscad check`, export 3MF/STL/STEP or editable CAD (`--fcstd`, `--ipt`, `--sldprt`, `--f3d`) with `feruscad export`, check sliced G-code with `feruscad check-toolpath`, and convert CAD files locally in the CLI or browser at `https://feruscad.com/convert/`.
 
-Start with [the modeling guide](https://feruscad.com/llms-full.txt). Look up calls with `feruscad guide`, `feruscad calls` and `feruscad explain`.
+Start with [the modeling guide](https://feruscad.com/llms-full.txt). Look up docs, calls, and errors offline with `feruscad guide`, `feruscad calls`, and `feruscad explain`.
 
 **[Install a release](https://github.com/praveenperera/feruscad/releases)**
 
@@ -10,11 +10,11 @@ Start with [the modeling guide](https://feruscad.com/llms-full.txt). Look up cal
 curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash   # Linux and macOS
 cargo binstall feruscad-cli                                                                      # prebuilt binary via Cargo
 npm i -g feruscad
-cargo install --locked feruscad-cli                                                              # build from source
-irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1 | iex        # PowerShell
+cargo install --locked feruscad-cli                                                              # build from crates.io source
+irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1 | iex        # Windows PowerShell
 ```
 
-**Install from git:**
+**Install unreleased `master` from git:**
 
 ```sh
 cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-cli
@@ -29,23 +29,33 @@ npx skills add praveenperera/feruscad --skill feruscad
 **Commands:**
 
 ```sh
+feruscad demo                        # verified tube clamp with 3MF, STL, STEP, PNGs, and viewer.html
 feruscad new clip                    # create a starter box with a lid (clip.fcad)
 feruscad check part.fcad             # build and check without writing output files
 feruscad check part.fcad width=80mm  # check with an overridden input
 feruscad check part.fcad --ends      # also check each input at its min and max bounds
-feruscad export part.fcad            # check and write 3MF, STL, drawings, and viewer.html to out/part
-feruscad export part.fcad --step part.step   # also export STEP
-feruscad export part.fcad --fcstd part.FCStd # also export a FreeCAD document
+feruscad test part.fcad              # run model tests declared inside the .fcad file
+feruscad look part.fcad --view iso --cut y=0  # render a PNG without a full export
+feruscad export part.fcad            # check and write 3MF, STL, PNGs, and viewer.html to out/part
+feruscad export part.fcad --step part.step --step-schema ap242     # also export STEP AP242 (default ap214)
+feruscad export part.fcad --fcstd part.FCStd --cad-history strict  # editable FreeCAD document (default allow-fixed)
+feruscad export part.fcad --cad-part base --ipt base.ipt --sldprt base.sldprt --f3d base.f3d  # editable CAD part
 feruscad export part.fcad --glb part.glb     # also export GLB
 feruscad export part.fcad --dxf part.dxf     # also export a 2D drawing (or --svg part.svg)
-feruscad ready part.fcad             # run checks, tests, and OrcaSlicer (via Docker)
+feruscad ready part.fcad             # run checks, model tests, range ends, and OrcaSlicer (via Docker)
+feruscad slice part.fcad --printer-profile m.json --filament-profile f.json --process-profile p.json  # local orca-slicer
+feruscad optimize part.fcad --goal mass --orientations --json      # search declared ranges for a better verified design
+feruscad check-toolpath plate.gcode --expect checks.json --support # verify sliced G-code bores, walls, gaps, and support
+feruscad formats --json              # list supported CAD conversion pairs
+feruscad inspect motor.step --json   # inspect parts, units, targets, selection IDs, and commercial history
+feruscad convert motor.step --to glb -o motor.glb --report report.json  # convert F3D/F3Z/IPT/IAM/SLDPRT/SLDASM/STEP/XT/XB/IGES/FCStd/meshes/DXF/SVG
 feruscad guide round edges           # search docs for a topic
 feruscad calls Solid                 # list constructors and methods for Solid
 feruscad explain missing_unit        # explain an error code
 feruscad fmt part.fcad               # format in place
 ```
 
-Exit codes: 0 pass (including warnings), 1 model failed checks, 2 invalid arguments or unreadable file, 3 internal error. Pass `--json` for structured output. Always inspect `warns` lines even when exit code is 0.
+Exit codes: `0` pass (including warnings), `1` model/toolpath/conversion refused, `2` invalid arguments or unreadable file, `3` internal error. Pass `--json` for structured output. Always inspect `warns` lines even when exit code is `0`.
 
 **Example model:**
 
@@ -77,11 +87,15 @@ fn build() -> Result<Design> {
 ## Docs
 
 - [llms-full.txt](https://feruscad.com/llms-full.txt): quick start, recipes, agent guide, install instructions, and CLI reference in one file
+- [Browser converter](https://feruscad.com/convert/): 100% local WebAssembly CAD/mesh/drawing converter (zero uploads)
+- [Convert and editable CAD](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md): browser vs. CLI converter, editable CAD export (`--cad-history strict|allow-fixed`, `--cad-part`), and troubleshooting
 - [Quick start](https://github.com/praveenperera/feruscad/blob/master/docs/quick.md): single-page introduction covering most parts
 - [Recipes](https://github.com/praveenperera/feruscad/blob/master/docs/recipes.md): complete examples for lids, screws, hinges, gears, and signs
 - [Guide for coding assistants](https://github.com/praveenperera/feruscad/blob/master/docs/agents.md): workflow for writing, checking, and verifying parts
 - [Installation](https://github.com/praveenperera/feruscad/blob/master/docs/install.md): supported platforms, install paths, updating, and uninstalling
 - [Command line](https://github.com/praveenperera/feruscad/blob/master/docs/command.md): all subcommands, JSON schemas, and exit codes
+- [FreeCAD export](https://github.com/praveenperera/feruscad/blob/master/docs/freecad.md): editable parameters, sketches, features, and fallbacks
+- [Toolpath checks](https://github.com/praveenperera/feruscad/blob/master/docs/toolpath-check.md): checking sliced G-code bores, walls, gaps, and trapped support
 - [Language](https://github.com/praveenperera/feruscad/blob/master/docs/language.md): full `.fcad` language reference
 - [Limits](https://github.com/praveenperera/feruscad/blob/master/docs/limits.md): printer settings and check coverage
 

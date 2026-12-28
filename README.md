@@ -7,17 +7,17 @@ FerusCAD is a parametric CAD tool for AI agents designing parts for 3D printing.
 You declare the parameters and fit rules in your model. Before writing 3MF or STL files for a slicer, `feruscad` checks that each part is closed, sits on the print bed, clears its neighbors, and passes the printability checks.
 
 ```sh
-# install the prebuilt command on Linux or macOS (also available via npm, cargo binstall, and PowerShell below)
+# install the latest published release on Linux or macOS (also available via npm, cargo binstall, and PowerShell below)
 curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash
-# the skill for Claude Code, Cursor, Codex and other agents
+# install the agent skill for Claude Code, Cursor, Codex, and other coding agents
 npx skills add praveenperera/feruscad --skill feruscad
-# a finished clamp with its checks, STL, 3MF and STEP files, and a 3D viewer
+# build a finished clamp with checks, STL, 3MF, STEP files, and an offline 3D viewer
 feruscad demo
 ```
 
-FerusCAD ships in small releases (`0.1.0`, `0.2.0`, `0.3.0`, and so on). It’s still early. There are known bugs and missing features, and names may change. Nobody has printed a part made with FerusCAD yet.
+FerusCAD is early software shipped in small releases. Known bugs and missing features remain, names may change, and nobody has printed a part made with FerusCAD yet. Prebuilt installers pull the latest published release from [GitHub Releases](https://github.com/praveenperera/feruscad/releases), crates.io, and npm; [build from source](#build) to try unreleased changes on `master`.
 
-[Inspect and convert CAD files](docs/command.md#inspect-and-convert-cad-files) with `feruscad inspect` and `feruscad convert`. Use `feruscad formats` to list the supported pairs. Conversion checks that the output can be read. Use `feruscad export` for a verified print project.
+Convert CAD files locally in your browser at [feruscad.com/convert](https://feruscad.com/convert/) (zero uploads) or on the command line with `feruscad inspect`, `feruscad convert`, and `feruscad formats` ([docs/convert.md](docs/convert.md)). Conversion reads back the output to verify it. Use `feruscad export` when you want a verified 3D-print project or editable CAD files.
 
 ## A part in `.fcad`
 
@@ -101,9 +101,9 @@ The bed and nozzle dimensions come from the manufacturer. FerusCAD uses defaults
 
 ## Check and export a model
 
-`check` builds the parts and reports sizes, volumes, clearances, and printability warnings. [`check --all-sizes`](docs/command.md#all-sizes-at-once) can prove dimensional limits across input ranges and show which checks rely on samples.
+`check` builds the parts and reports sizes, volumes, clearances, and printability warnings. [`check --all-sizes`](docs/command.md#all-sizes-at-once) proves dimensional limits across input ranges and marks which checks rely on samples. `test` runs declared model tests, `ready` runs full pre-print verification (checks, tests, range ends, and OrcaSlicer in Docker), `slice` estimates print time and filament with local OrcaSlicer profiles, and `optimize` searches declared input ranges for lighter or faster verified designs.
 
-`export` writes 3MF and STL files for a slicer, a JSON report, six-view inspection PNGs (`pictures/overview.png`), and an offline 3D viewer (`viewer.html`). To open the viewer at a particular cut, use a link like `viewer.html#view=front&cut=z:12`.
+`export` writes 3MF and STL files for a slicer, a JSON report, six-view inspection PNGs (`pictures/overview.png`), and an offline 3D viewer (`viewer.html`, supporting links like `viewer.html#view=front&cut=z:12`). Add `--step` (`--step-schema ap214|ap242`), `--glb`, `--dxf`, `--svg`, or editable CAD outputs (`--fcstd`, `--ipt`, `--sldprt`, `--f3d` with `--cad-part NAME` and `--cad-history strict|allow-fixed`).
 
 Existing `.bcad` models still work alongside `.fcad` models.
 
@@ -122,13 +122,14 @@ If you don’t use the skill, paste these instructions into `AGENTS.md` or a rul
 - Model parts for 3D printing as `.fcad` files with FerusCAD. Before the first one, run `feruscad guide agents.md`
 - Never guess a call: `feruscad guide <task>`, `feruscad calls <word>` and `feruscad explain <code>` look things up
 - After each change run `feruscad check part.fcad --json`, and fix the model until no problem and no warning is left
-- To see it, run `feruscad look part.fcad --view iso --cut y=0` and open the PNG
-- Run `feruscad ready part.fcad` to check the design, declared model tests, range ends and slicing before export. Say which fits are not measured
+- To inspect geometry visually, run `feruscad look part.fcad --view iso --cut y=0` and open the PNG
+- Run `feruscad ready part.fcad` to run design checks, declared model tests, range ends, and slicing before export. State which fits are not measured
+- For editable CAD export (`--fcstd`, `--ipt`, `--sldprt`, `--f3d`), pass `--cad-part NAME` for multi-part models and use `--cad-history strict` when fixed-solid fallback is unacceptable
 ```
 
 - Start with [docs/agents.md](docs/agents.md). The skill is in [skills/feruscad/SKILL.md](skills/feruscad/SKILL.md)
 - [docs/quick.md](docs/quick.md) is a one-page guide to writing most parts. Copy common patterns from [docs/recipes.md](docs/recipes.md)
-- Look up calls and errors from the CLI with `feruscad calls <word>` and `feruscad explain <code>`
+- Look up calls and errors from the CLI with `feruscad guide`, `feruscad calls <word>`, and `feruscad explain <code>`
 - See [docs/limits.md](docs/limits.md) for what the checks catch and what you still need to inspect yourself
 
 ## Examples and editor support
@@ -154,22 +155,24 @@ Field and lattice tools support signed-distance blends, gyroid and strut lattice
 
 FerusCAD checks bed contact, first-layer stability, overhangs, thin walls, narrow gaps, split bodies, and clearances. It renders annotated PNGs with six views for inspection.
 
-You can import STL, OBJ, 3MF, GLB, DXF, and SVG files. FerusCAD exports checked 3MF, STL, OBJ, STEP, FreeCAD, and GLB files. It also writes true-scale DXF and SVG drawings for laser cutters and routers.
+You can import STL, OBJ, 3MF, GLB, DXF, SVG, and STEP files in `.fcad` models, and inspect or convert Fusion 360 (`f3d`/`f3z`), Inventor (`ipt`/`iam`), SOLIDWORKS (`sldprt`/`sldasm`), STEP, Parasolid (`x_t`/`x_b`), IGES, FreeCAD (`FCStd`), 3MF, GLB, STL, OBJ, DXF, and SVG files via [feruscad.com/convert](https://feruscad.com/convert/) or `feruscad convert` ([docs/convert.md](docs/convert.md)). FerusCAD exports checked 3MF, STL, STEP, FreeCAD, Inventor, SOLIDWORKS, Fusion 360, GLB, DXF, and SVG files.
 
-- [STEP export](docs/step.md) preserves the corners of edge-to-edge ruled lofts and uses spline surfaces for round spring wire and involute worm flanks.
-- [IGES import and export](docs/iges.md) in the Rust library `feruscad_files` reads and writes closed solids with face colors, part names and placed copies. The reader can join trimmed surfaces into solids and reports skipped or ambiguous parts.
-- [Parasolid XT and XB](docs/parasolid.md) in `feruscad_files` reads and writes solids and assemblies. Output is unverified by a licensed Parasolid kernel.
-- [FreeCAD export](docs/freecad.md) keeps shared parameters, constrained sketches and features for supported steps, and falls back to numeric features or fixed surfaces otherwise. Use `--fcstd part.FCStd --cad-history strict` to require editable history, or add `--cad-part NAME` to select one part.
+- [Editable CAD export](docs/command.md#editable-freecad-documents-and-cad-parts) (`--fcstd`, `--ipt`, `--sldprt`, `--f3d`) keeps shared parameters, constrained sketches, and features for supported steps. The default `--cad-history allow-fixed` falls back to numeric features or checked fixed solids when needed and reports every loss; `--cad-history strict` stops before replacing any file if editable history would be lost. Pass `--cad-part NAME` to select one part (required for multi-part `--ipt`, `--sldprt`, and `--f3d`). See [docs/freecad.md](docs/freecad.md) and [docs/convert.md](docs/convert.md).
+- [STEP export](docs/step.md) defaults to AP214 and supports `--step-schema ap242`. It preserves the corners of edge-to-edge ruled lofts and uses spline surfaces for round spring wire and involute worm flanks.
+- [IGES import and export](docs/iges.md) in `feruscad_files` and `feruscad convert` reads and writes closed solids with face colors, part names, and placed copies. The reader joins trimmed surfaces into solids and reports skipped or ambiguous parts.
+- [Parasolid XT and XB](docs/parasolid.md) in `feruscad_files` and `feruscad convert` reads and writes solids and assemblies. Output is unverified by a licensed Parasolid kernel.
 - [GLB export](docs/files.md#a-glb-file-for-a-page-or-a-phone) rounds coordinates to 32 bits, then checks that each part is still closed and within range.
-- [Drawing export](docs/command.md#flat-drawings-for-a-laser-cutter) preserves round holes and corners as true circles and arcs. It reports how many curves it represents with short line segments.
+- [Drawing export](docs/command.md#flat-drawings-for-a-laser-cutter) preserves round holes and corners as true circles and arcs, and reports how many curves use line segments.
 
 ## Documentation
 
 | To | Read |
 | --- | --- |
-| install FerusCAD and make a first part | [docs/start.md](docs/start.md) |
+| install FerusCAD on Linux, macOS, or Windows | [docs/install.md](docs/install.md) |
+| make a first part and calibrate your printer | [docs/start.md](docs/start.md) |
 | write most parts with a one-page guide | [docs/quick.md](docs/quick.md) |
-| copy a short program for a lid, a hinge, a sign or a gear | [docs/recipes.md](docs/recipes.md) |
+| copy a short program for a lid, a hinge, a sign, or a gear | [docs/recipes.md](docs/recipes.md) |
+| convert CAD files in the browser or CLI, or export editable CAD | [docs/convert.md](docs/convert.md) |
 | understand printer limits and what checks can’t tell you | [docs/limits.md](docs/limits.md) |
 | make parts as a coding assistant | [docs/agents.md](docs/agents.md) |
 | consult the full language reference | [docs/language.md](docs/language.md), and the models in `models/` |

@@ -1,65 +1,83 @@
-# Convert CAD files in your browser
+# Convert CAD files and export editable CAD
 
-Open [the converter](https://feruscad.com/convert/) and choose one file, or drop it anywhere on the page.
-Dropping another file replaces the current job and its downloads.
-You can also try the sample drawing without a file.
+Use FerusCAD to convert existing CAD, mesh, and drawing files either in your browser at [feruscad.com/convert](https://feruscad.com/convert/) or locally with `feruscad convert`, or use `feruscad export` to generate editable parametric CAD directly from a `.fcad` model.
 
-The browser reads **Fusion 360 F3D** documents, **F3Z** packages with all referenced documents inside,
-and single **Inventor IPT** and **SOLIDWORKS SLDPRT** parts.
-Fusion conversion uses the saved solids. Check the report for changes to colors, joints and feature history.
-Other solid CAD inputs are STEP (STP), Parasolid XT/XB, IGES (IGS) and FreeCAD FCStd.
+## Browser vs. local CLI
+
+Both the browser converter and the local CLI run the same offline engine with zero server uploads. Choose whichever fits your file size and workflow:
+
+| Feature | Browser ([feruscad.com/convert](https://feruscad.com/convert/)) | Local CLI (`feruscad convert` / `inspect`) |
+| --- | --- | --- |
+| Install required | None | [Install FerusCAD](install.md) |
+| Execution | 100% local in a Web Worker (zero uploads) | 100% offline local process |
+| WebAssembly download | Core WASM for neutral/mesh/SLDPRT formats; extended WASM loads on demand only for Fusion (`.f3d`/`.f3z`) or Inventor (`.ipt`/`.iam`) | Native binary (all formats included) |
+| Max input file size | 25 MiB (up to 128 MiB unpacked compound streams) | 64 MiB (up to 128 MiB unpacked compound streams) |
+| Triangle budget | 500,000 placed and 500,000 encoded triangles | Engine limits (see [command.md](command.md#inspect-and-convert-cad-files)) |
+| Multi-file assemblies (`IAM`, `SLDASM`) | Lists missing sibling files and prints the CLI command to copy | Supported when all referenced parts sit in the same folder |
+| Editable parametric CAD output | No (fixed solids only) | Use `feruscad export` on a `.fcad` model (see below) |
+
+## Convert in your browser
+
+Open [feruscad.com/convert](https://feruscad.com/convert/) and choose one file, or drop it anywhere on the page. Dropping another file replaces the current job and its downloads. You can also try the built-in sample drawing without a file.
+
+The browser reads **Fusion 360 F3D** documents, self-contained **F3Z** packages, single **Inventor IPT** and **SOLIDWORKS SLDPRT** parts, and neutral solid CAD (**STEP/STP**, **Parasolid XT/XB**, **IGES/IGS**, **FreeCAD FCStd**), plus **3MF**, **GLB**, **STL**, **OBJ**, **DXF**, and **SVG**. Fusion conversion uses the saved solids; check the report for changes to colors, joints, and feature history.
 
 | Input | Output | What changes |
 | --- | --- | --- |
-| Solid CAD, including IPT and SLDPRT | STEP, Parasolid XT/XB, IGES or FCStd | Exact solid transfer with placements and colors where supported. Parasolid output is unverified in licensed Parasolid software, and FCStd writes fixed solids without editable feature history. |
-| STEP, STP, F3D, F3Z, IPT or SLDPRT | Inventor IPT | Select one placement of one closed solid with supported analytic faces and no facets. The part has fixed geometry and no editable feature history. |
-| Solid CAD, 3MF, GLB, STL or OBJ | Core 3MF | Shared meshes, placements and plain colors in millimeters with Z up. No printer settings, bed layout or compensation. |
-| Solid CAD, 3MF, GLB, STL or OBJ | GLB | Shared meshes, rigid placements and plain colors in meters with Y up. |
-| Solid CAD, 3MF, GLB, STL or OBJ | Binary STL | One file with all placed triangles. No names, colors or units. Read the coordinates as millimeters with Z up. |
-| Solid CAD, 3MF, GLB, STL or OBJ | OBJ | One object per placed solid in millimeters with Z up. No material library or unit record. |
-| DXF | SVG | Choose **Cut** for paths or **Picture** for display. The page origin and direction of the Y axis change. |
-| SVG | DXF | The writer uses millimeters. Styles can change and some elements can be omitted. |
+| Solid CAD, including IPT and SLDPRT | STEP, Parasolid XT/XB, IGES, or FCStd | Exact solid transfer with placements and colors where supported. Parasolid output is unverified in licensed Parasolid software, and FCStd writes fixed solids without editable feature history. |
+| STEP, STP, F3D, F3Z, IPT, or SLDPRT | Inventor IPT | Select one placement of one closed solid with supported analytic faces and no facets. Output has fixed geometry and no editable feature history. |
+| Solid CAD, 3MF, GLB, STL, or OBJ | Core 3MF | Shared meshes, placements, and plain colors in millimeters with Z up. No printer settings, bed layout, or compensation. |
+| Solid CAD, 3MF, GLB, STL, or OBJ | GLB | Shared meshes, rigid placements, and plain colors in meters with Y up. |
+| Solid CAD, 3MF, GLB, STL, or OBJ | Binary STL | One file with all placed triangles in millimeters with Z up. No names, colors, or units. |
+| Solid CAD, 3MF, GLB, STL, or OBJ | OBJ | One object per placed solid in millimeters with Z up. No material library or unit record. |
+| DXF | SVG | Choose **Cut** for hairlines or **Picture** for display. Page origin and Y direction change. |
+| SVG | DXF | Written in millimeters. Styles can change and unsupported elements may be omitted. |
 
-## Check the plan
+## Check the browser plan
 
-1. Check the scale. Solid CAD files, 3MF and GLB supply their own units. Choose **Source unit** for STL, OBJ or a drawing without a scale. For example, choose **in** if a distance of 1 means one inch.
-2. Check the counts. A part can have several placements. **Incomplete** means the reader found an item it cannot use. **Unknown** means the reader could not determine the contents. Missing references stay unresolved.
-3. Choose a target. To export a subset, select parts, individual placements or layers. If a whole assembly is incomplete, use **Use all available items** to leave out the missing items. Review any STEP repairs before you accept them.
-4. Read the plan. It lists where each property came from, what will change, and any available remedy. Select **Convert** to write and check the result.
-5. Drag to turn a mesh or move a drawing. Use the wheel or the zoom buttons to change the view. Download the file and **report.json** separately.
+1. Check the scale. Solid CAD, 3MF, and GLB carry units. Set **Source unit** for STL, OBJ, or scaleless drawings (for example, **in** if `1` means one inch).
+2. Check the counts. A part can have multiple placements. **Incomplete** means an item could not be used; **Unknown** means its contents could not be identified. Missing references stay unresolved.
+3. Choose a target and optional selection. Select specific parts, placements, or layers to export a subset. For an incomplete assembly, click **Use all available items** to omit missing members. Review any STEP repairs before accepting them.
+4. Read the plan. It lists property origins, changes, and remedies. Select **Convert** to write and read-back-check the output.
+5. Orbit a 3D preview or pan/zoom a 2D drawing, then download the converted file and **report.json**.
 
-The report uses `feruscad.exchange` version 1. A plan has no output. A written report includes the result of reading the output back. This check does not verify design requirements or printability. STEP, Parasolid, IGES, FCStd, IPT and 3MF previews use a local GLB copy made from the output. The OBJ preview uses a local binary STL copy. For DXF the preview is an SVG made from the output. A preview error leaves the checked download available. The drawing preview darkens the lines for visibility. The downloaded SVG keeps the original stroke widths and colors.
+Reports use `feruscad.exchange` version 1. A plan has no output; a written report includes read-back verification of the output (not printability or design checks). Previews use local GLB (for solid CAD and 3MF), local binary STL (for OBJ), or local SVG (for DXF). A preview error never blocks the checked download.
 
-When converting exact CAD to meshes, curved surfaces become triangles. Mesh conversion requires closed solids and does no Boolean union or hole filling. Nested groups become placed parts. A shared 3MF mesh uses one name for all copies. Check the report for changes to labels, gradients, material names and transparency.
+Converting exact solids to meshes tessellates curved faces into triangles. Mesh export requires closed solids and does no Boolean union or hole filling. Nested groups flatten to placed parts, and shared 3MF meshes share one name across copies.
 
-## Privacy and limits
+## Privacy and browser limits
 
-The browser requests the page, fonts, scripts and WebAssembly modules from the same site.
-It loads extra support when you open an Inventor or Fusion file or choose Inventor IPT as the output.
-Conversion runs in a local worker. The converter sends no file contents, names, previews or analytics.
-It does not fetch external parts. The report can include file and part names. The command you copy includes the file name.
+The page loads HTML, scripts, styles, fonts, and WebAssembly modules only from the same origin (`default-src 'self'; connect-src 'self'`). The core WebAssembly module loads first; the extended module loads on demand only when you open a Fusion or Inventor file or export to Inventor IPT. All conversion runs inside a local Web Worker. No file contents, filenames, previews, or analytics leave your browser, and the converter never fetches external references.
 
-Use the [local command](#use-the-local-command) for multi-file Inventor IAM and SOLIDWORKS SLDASM assemblies.
-When the browser reads one of these assemblies with external references,
-it lists the missing files and shows a command you can copy. It does not export a partial assembly.
+Browser limits: 25 MiB per file (128 MiB unpacked compound stream data for Inventor and SOLIDWORKS), 500,000 placed triangles, and 500,000 encoded output triangles (shared meshes count once for GLB/3MF and once per placed copy for STL/OBJ). Fusion limits unpacked structural data to 8 MiB per member and 32 MiB total (including embedded documents) in both browser and CLI. Direct WASM callers can pass `"preview": "none"` to skip building a preview mesh.
 
-The browser accepts files up to 25 MiB (up to 128 MiB of unpacked stream data inside compound Inventor and SOLIDWORKS files), 500,000 placed triangles, and 500,000 encoded output triangles (shared meshes count once for GLB and 3MF, and once per placed copy for STL and OBJ).
-Fusion limits unpacked structural data to 8 MiB per member and 32 MiB in total, including embedded documents.
-The local command has the same archive and assembly limits.
-WASM callers that embed the module directly can pass `"preview": "none"` to skip building a separate preview mesh.
-For an STL or OBJ file above 25 MiB and up to 64 MiB, choose **Source unit**
-to show the local command with the correct scale.
-A complex file can exhaust browser memory before either limit. During a job, **Cancel** stops the worker and clears the job.
-If the worker stops unexpectedly, you can still copy the local command.
-The local CLI accepts files up to 64 MiB. For larger files, export a smaller selection from the source application first.
-There is no server fallback.
+For STL or OBJ files between 25 MiB and 64 MiB, choose **Source unit** to generate the matching local CLI command. Click **Cancel** during a job to terminate the worker and clear state; if the worker runs out of memory, the copyable CLI command stays available. Files over 64 MiB must be split or reduced in the source CAD application first. There is no server fallback.
 
-## Use the local command
+## Editable CAD export from `.fcad`
 
-With [FerusCAD installed](install.md), open a shell in the folder with the file.
-Copy the command on the page or use these examples.
+`feruscad convert` converts existing files into fixed solids. When you author a model in `.fcad`, use `feruscad export` to write **editable parametric CAD** alongside your slicer files:
 
 ```sh
+feruscad export examples/bracket.fcad --step bracket.step --step-schema ap242 --fcstd bracket.FCStd
+feruscad export examples/starter.fcad --cad-part base --ipt base.ipt --sldprt base.sldprt --f3d base.f3d
+feruscad export part.fcad --cad-part body --fcstd body.FCStd --cad-history strict --json
+```
+
+| Format flag | Target app | Multi-part support | Default (`--cad-history allow-fixed`) | Strict (`--cad-history strict`) |
+| --- | --- | --- | --- | --- |
+| `--fcstd FILE.FCStd` | FreeCAD 1.0+ | Whole design by default, or one part with `--cad-part` | Keeps shared `Parameters`, constrained sketches, and features where supported; falls back to numeric features or fixed surfaces | Stops without replacing any file if any part loses editable history |
+| `--ipt FILE.ipt` | Autodesk Inventor | Single part only (`--cad-part` required on multi-part designs) | Keeps editable sketches/features or checked intermediate base; falls back to checked fixed solid and records losses in `transfers` | Stops without replacing any file if full editable history cannot be kept |
+| `--sldprt FILE.sldprt` | SOLIDWORKS | Single part only (`--cad-part` required on multi-part designs) | Keeps editable history where supported (requires rectangular first boss at origin); otherwise falls back to checked fixed solid | Stops without replacing any file if editable history cannot be kept |
+| `--f3d FILE.f3d` | Autodesk Fusion 360 | Single part only (`--cad-part` required on multi-part designs) | Keeps editable sketches/features or checked intermediate base; falls back to checked fixed solid and records losses in `transfers` | Stops without replacing any file if editable history cannot be kept |
+
+Every editable export rebuilds the captured history with your active input values and verifies that the rebuilt solid matches the verified part in bounds, volume, center of mass, and symmetric difference. All checks run offline (`native_verified: false`). Inspect `export.fcstd_history.editability` or `export.cad[].editability` (`editable_history`, `checked_intermediate_solid`, `numeric_features`, `numeric_and_fixed`, `fixed_solid`) and `transfers` in `--json` output. See [freecad.md](freecad.md) and [command.md](command.md#editable-freecad-documents-and-cad-parts).
+
+## Use the local CLI
+
+With [FerusCAD installed](install.md), run `formats`, `inspect`, and `convert` from the folder containing your CAD files:
+
+```sh
+feruscad formats --json
 feruscad inspect motor.step --json
 feruscad convert motor.step --to glb -o motor.glb
 feruscad convert motor.glb --to 3mf -o motor.3mf
@@ -70,53 +88,11 @@ feruscad convert plate.dxf --to svg -o plate.svg --unit mm --svg-look cut
 feruscad convert plate.svg --to dxf -o plate.dxf
 ```
 
-Use `--dry-run --json` to read the plan first. The CLI has its own limits.
-It cannot recover a missing part.
-
-The CLI reads [Fusion and Inventor files](command.md#fusion-and-inventor-solids)
-and [SOLIDWORKS parts and assemblies](command.md#solidworks-parts-and-assemblies).
-For an assembly, put all parts and subassemblies in the same folder as the top assembly.
+Pass `--dry-run --json` to inspect the conversion plan and transfer log without writing geometry. For multi-file Inventor (`.iam`) and SOLIDWORKS (`.sldasm`) assemblies, put all referenced parts and subassemblies in the same folder as the top-level assembly.
 
 ```sh
 feruscad inspect plate.f3d --json
 feruscad inspect frame.f3z --json
-```
-
-Read `fusion_history` to inspect the saved Fusion design. It lists parameters,
-literal values, formulas, planar sketches, 3D `spatial_sketches`, sketch entities,
-constraints with typed operands (`entity`, `frame`, `model`), distance axes and
-centerline `linear_diameter` flags, angle sectors, sketch pattern layouts and
-instances, native relation values, features, joints with their connected
-targets (`occurrence`, `in_context` with its enclosing `assembly`, `definition`,
-`owner` when resolved to the owning definition, and `unresolved` with any stored
-native name, without motion limits or offsets) and articulation roots. Each product definition has its own timeline with rollback flags and any
-problems with the step order. A dependency goes from the reader to its target.
-An `imported` reference comes from the file. An `inferred` state dependency points
-to the earlier model state of the referenced scope (`state`) instead of repeating
-every preceding feature. In a translated formula, `$0` names the first entry in
-`references`. Cached lengths use mm and angles use radians. The declared unit can
-differ from the cache unit.
-
-The reader keeps hidden parts in their saved positions. It excludes suppressed,
-inactive and rolled-back occurrences. A missing linked file or placement stops
-the import. Conversion omits the design history. It does not evaluate formulas,
-rebuild sketches or solve joints.
-
-History inspection allows up to 512 features and 2,048 parameters per scope, and up
-to 2,048 features, 8,192 parameters, 32,768 design records including articulations,
-and 32,768 direct dependencies across an archive or package. If only the dependency
-graph exceeds its limit or cannot be read, `dependencies` is `null` and the transfer
-log records `fusion_dependencies_unavailable` while keeping the rest of
-`fusion_history`. If another history limit prevents extraction, the reader omits
-`fusion_history` and records `fusion_history_unavailable` while still importing the
-saved solids. A timeline that exceeds the [assembly traversal limits](../DESIGN.md#fusion-parts-and-assemblies)
-records `fusion_timeline_limit` and stops the import because rollback can change
-which parts are present.
-Verification used offline readers only. **0 native Fusion runs**.
-
-For Inventor parts and assemblies, use these commands.
-
-```sh
 feruscad inspect plate.ipt --json
 feruscad inspect frame.iam
 feruscad convert frame.iam -o frame.step
@@ -128,97 +104,48 @@ feruscad inspect frame.sldasm
 feruscad convert frame.sldasm --to glb -o frame.glb
 ```
 
+See [command.md](command.md#inspect-and-convert-cad-files) for every CLI conversion flag.
+
+## Common refusals and fixes
+
+| Refusal or symptom | Why it happens | How to fix it |
+| --- | --- | --- |
+| `select one part with --cad-part` (`export`) | `--ipt`, `--sldprt`, or `--f3d` was requested on a multi-part `.fcad` design | Pass `--cad-part NAME` using one of the part names printed in the error |
+| `strict CAD history refused` / `strict FreeCAD history refused` (`export --cad-history strict`) | A part uses features outside shared editable history (for example lofts, sweeps, threads, `common`, `part_of_bodies`, or a SOLIDWORKS first boss not starting at the origin) | Check the listed `transfers` reasons; isolate an editable part with `--cad-part NAME`, use default `--cad-history allow-fixed` for a checked fallback, or export exact B-Rep with `--step --step-schema ap242` |
+| `needs one connected solid` or curved-face faceting refusal (`export --ipt` / `--sldprt`) | `--ipt` and `--sldprt` require a single connected solid and never substitute flat facets for unsupported curved faces | Omit `--ipt` / `--sldprt` for that part and export `--step` or `--fcstd` instead |
+| `one_solid_required` (`convert --to ipt`) | Inventor IPT output requires exactly one placement of one closed solid | Run `feruscad inspect FILE` and pass `--select body-1.1` (one occurrence ID) |
+| Missing assembly members (`IAM` or `SLDASM`) | Referenced parts or subassemblies are missing from the folder, or the file was opened in the browser | Put all referenced files in the same folder as the top assembly and run `feruscad convert` locally |
+| Incomplete assembly refusal (`convert`) | Some assembly members could not be resolved | Run `feruscad inspect FILE` and pass `--select` for available IDs (or click **Use all available items** in the browser) |
+| File size or triangle limit exceeded | Exceeds browser 25 MiB / 500,000-triangle limit or CLI 64 MiB limit | Use the local CLI for 25–64 MiB files or large triangle counts, narrow with `--select`, or export a smaller selection from the source CAD app if over 64 MiB |
+| Unspecified units on STL, OBJ, or DXF/SVG | Format does not store scale metadata | Pass `--unit mm` (or `um`, `cm`, `m`, `in`, `ft`) on the CLI, or set **Source unit** in the browser |
+| STEP boundary or outline repair required | Source STEP has open edges or reversed outlines | Review with `--dry-run --json` and add `--allow-repairs` if the repair is acceptable |
+
+## Fusion 360 F3D and F3Z notes
+
+`feruscad inspect plate.f3d --json` and `feruscad inspect frame.f3z --json` expose saved design metadata under `fusion_history`: parameters, literal values, formulas, planar and 3D `spatial_sketches`, sketch entities, typed constraints (`entity`, `frame`, `model`), distance axes, centerline `linear_diameter` flags, angle sectors, sketch patterns, native relations, features, joints (`occurrence`, `in_context` with enclosing `assembly`, `definition`, `owner`, or `unresolved`, without motion limits or offsets), and articulation roots. Each product definition carries its own timeline with rollback flags and step-order notes.
+
+In translated formulas, `$0` names the first entry in `references`. Cached lengths are in millimeters and angles in radians (the declared unit may differ). The reader keeps hidden parts at their saved placements, excludes suppressed, inactive, and rolled-back occurrences, and stops on missing linked files or placements. Conversion uses the saved solids and does not evaluate formulas, rebuild sketches, or solve joints.
+
+History inspection allows up to 512 features and 2,048 parameters per scope, and up to 2,048 features, 8,192 parameters, 32,768 design records, and 32,768 direct dependencies across an archive or package. Exceeding only the dependency limit sets `dependencies: null` and logs `fusion_dependencies_unavailable`; exceeding another history limit omits `fusion_history` with `fusion_history_unavailable` while still importing saved solids. Exceeding the [assembly traversal limits](../DESIGN.md#fusion-parts-and-assemblies) logs `fusion_timeline_limit` and stops import because rollback can change which parts exist. Validation uses offline readers only without running native Fusion 360.
+
 ## Inventor parts and assemblies
 
-The reader supports RSe metadata version 8 with zlib or Zstd compression,
-including Zstd streams used by Inventor 2026. It reads part parameter headers
-for segment versions 15–22, 23–24, 25–27 and 28–30 (Inventor 2011–2026).
-IAM import supports only link schema 12, typical of Inventor 2021 and earlier.
-The reader refuses schema 15 assemblies from Inventor 2022 and later.
-Offline checks used a NIST Inventor 2021 part and synthetic files.
-All IAM tests used synthetic assemblies.
+The reader supports RSe metadata version 8 with zlib or Zstd compression (including Inventor 2026 Zstd streams) and part parameter headers for segment versions 15–30 (Inventor 2011–2026). IAM import supports link schema 12 (typical of Inventor 2021 and earlier) and refuses schema 15 assemblies (Inventor 2022+).
 
-Put all referenced IPT and IAM files in the same folder as the top assembly.
-The CLI matches filenames without regard to ASCII case. It ignores folders in saved
-paths and skips symbolic links. Missing or ambiguous files (including two distinct
-parts sharing a filename under different document IDs), cycles, missing placements
-and non-rigid transforms stop the import. The reader accepts empty assembly
-geometry records and omits wire-only cosmetic welds. It stops if the assembly names
-or contains a changed solid body, such as a part with an assembly cut or a weld bead.
-In parts with body kind descriptors, the reader imports finished solid bodies and
-reports skipped construction, mould, surface or source bodies. Suppressed assembly
-occurrences flagged in `AmDc` are omitted and reported in the transfer log.
-Use an occurrence ID from `inspect` with
-`--select` to export one placed body.
+Put all referenced IPT and IAM files in the same folder as the top assembly. Filenames match ASCII case-insensitively; saved directory paths are ignored and symlinks are skipped. Missing or ambiguous files, cycles, missing placements, non-rigid transforms, and assembly-level solid edits (such as assembly cuts or weld beads) stop import. Construction, mould, surface, and source bodies are skipped and reported; suppressed occurrences in `AmDc` are omitted and logged. Use an occurrence ID from `inspect` with `--select` to export one placed body.
 
-The reader imports the saved solids and rigid placements. It flattens nested groups.
-Use `inspect --json` to see read-only part parameter values in source units and sketch and
-feature record numbers, members and input slots under `inventor_history`. The report
-identifies omitted assembly design records and incomplete or unavailable part
-inventories. If a sketch or feature list is unreadable, the reader keeps the
-parameters it can read. Equations, constraints, mates, model
-states, colors, materials and annotations do not transfer. Check the report for any
-curved faces that became facets. Available outputs include STEP, IGES, Parasolid XT
-and XB, FCStd, GLB, 3MF, STL and OBJ. IPT output requires one supported solid and
-has no editable timeline. Validation is offline only. **0 native Inventor runs**.
+`inspect --json` exposes read-only part parameter values (in source units) and sketch/feature record inventories under `inventor_history`. Equations, constraints, mates, model states, colors, materials, and annotations do not transfer. Available outputs include STEP, IGES, Parasolid XT/XB, FCStd, GLB, 3MF, STL, OBJ, and single-solid fixed IPT. Offline checks used a NIST Inventor 2021 part and synthetic files without running native Inventor.
 
 ## SOLIDWORKS parts and assemblies
 
-Use `feruscad inspect` or `feruscad convert` for `.sldprt` and `.sldasm` files.
-In the Rust library, enable `solidworks` in `feruscad-exchange`. Use `solidworks_format` to identify
-SLDPRT parts and SLDASM assemblies by their contents. Use `solidworks_members`
-for one assembly. For nested assemblies, set `remaining` to `limits.expanded_bytes`
-once and pass `&mut remaining` to `solidworks_members_within` for every lookup,
-starting with the top assembly. Stop lookups on `Refusal::LimitExceeded` or
-when no bytes remain. Supply the files, including any that failed lookup, to `Exchange::open`
-in `Inputs.dependencies`. The reader uses only the last name in each path and
-ignores ASCII case. It never opens paths from the assembly.
-If two saved paths end in the same filename, the reader uses the same supplied
-file for both and reports the match. Check that the two paths refer to the
-same component. Conflicting creation times or two supplied files with the
-same name stop import.
+Use `feruscad inspect` or `feruscad convert` for `.sldprt` and `.sldasm` files. In Rust, enable the `solidworks` feature on `feruscad-exchange` and use `solidworks_format`, `solidworks_members`, or `solidworks_members_within` (passing a shared `remaining` budget initialized from `limits.expanded_bytes` across nested assemblies, stopping on `Refusal::LimitExceeded` or zero bytes remaining), then supply discovered files in `Inputs.dependencies` to `Exchange::open`. Matching uses only the final filename component, ignores ASCII case, and never reads saved paths directly. Duplicate names with conflicting `swCreationTime` values stop import.
 
-The reader imports saved solids in mm, with supported analytic surfaces,
-names and face colors. It skips non-solid bodies and suppressed occurrences
-and lists them in the report. Hidden active components become visible and
-the report identifies them. The reader requires at least one solid. It uses saved
-rigid placements and flattens nested assemblies. You can select each copy
-separately. Components must use the default configuration. Missing or ambiguous
-files, cycles, mirrors, scale changes, virtual parts and flexible components
-stop import. If the parent lists the contents of a subassembly, its members,
-suppression states and placements must agree with the supplied file.
-The reader allows small rounding differences and a fully suppressed
-subassembly if another component supplies a solid. A component with an
-unreadable Features index stops import. Without this index, a part must
-have only configuration 0.
+The reader imports saved solids in millimeters with supported analytic surfaces, names, and face colors, skipping non-solid bodies and suppressed occurrences (listed in the report). Hidden active components become visible and are flagged. Components must use the default configuration; missing or ambiguous files, cycles, mirrors, scale changes, virtual parts, flexible components, and unreadable Features indexes stop import.
 
-The reader checks plain and compressed `__ZLB` streams. It scans document
-settings in `Config-N`, feature indexes and `ResolvedFeatures`, and refuses
-assembly solids, non-empty `Config-N-FeatureBodies` streams, detected cuts or
-welds, unknown feature classes and unreadable assembly indexes. Only the active
-configuration's `ResolvedFeatures` archive or a populated `KeyWords` index
-clears the cut check; otherwise the report includes
-`solidworks_assembly_features_unchecked` to warn that assembly cuts could not
-be ruled out. The reader skips an empty ghost partition, checks a nonempty one
-for solids and reports any non-solid bodies it omits. It also checks recorded
-`swCreationTime` values against supplied components when both are present.
+The reader scans plain and compressed `__ZLB` streams (`Config-N`, feature indexes, `ResolvedFeatures`) and refuses assembly solids, non-empty `Config-N-FeatureBodies` streams, detected cuts or welds, and unknown feature classes. When neither the active `ResolvedFeatures` archive nor a populated `KeyWords` index can confirm the absence of assembly cuts, the report logs `solidworks_assembly_features_unchecked`.
 
-Check `solidworks_history` for feature names, displayed dimensions and equation
-text. Missing, unreadable or oversized indexes can leave this list incomplete
-when you open a part on its own.
-The total byte limit still applies. No feature replay, mates,
-materials or annotations transfer. Outputs include STEP, IGES, Parasolid XT
-and XB, FCStd, GLB, 3MF, STL and OBJ. With `inventor` enabled, one supported
-solid can also become a fixed IPT part.
-
-Supported saved partition schemas are `SCH_1300000_13006` and embedded
-`*_32001_13006`; newer partition schemas (such as 36001 and 37102) and parts
-with non-empty imported `Config-N-FeatureBodies` streams are refused. Offline
-checks used generated parts, a CC0 blind-cut part and synthetic assemblies.
-**0 native SOLIDWORKS runs**.
+`solidworks_history` lists feature names, displayed dimensions, and equation text (subject to the total byte limit). No feature replay, mates, materials, or annotations transfer. Supported saved partition schemas are `SCH_1300000_13006` and embedded `*_32001_13006`; newer schemas (such as 36001 and 37102) are refused. Offline checks used generated parts, a CC0 blind-cut part, and synthetic assemblies without running native SOLIDWORKS.
 
 ## Run the converter locally
 
-To serve a local copy, install the Rust target with `rustup target add wasm32-unknown-unknown`
-and run `site/build-convert.sh` from the repository root. Serve the whole `site/` folder over HTTP.
-The generated modules are excluded from Git. See [the site instructions](../site/README.md).
+To serve a local copy of the web converter, install the WebAssembly target (`rustup target add wasm32-unknown-unknown`) and run `site/build-convert.sh` from the repository root, then serve `site/` over HTTP. Generated `.wasm` modules are excluded from Git. See [site/README.md](../site/README.md).

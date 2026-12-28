@@ -108,3 +108,52 @@ fn a_new_page_is_found_by_its_titles_and_by_the_calls_in_it() {
     let told = asked(&guide, "taper_by");
     assert_eq!(names(&told[0])[0], "clips.md#a-clip-for-a-cable");
 }
+
+#[test]
+fn start_lists_current_cli_subcommands_and_cad_flags() {
+    let guide = guide(&[]);
+    let answer = guide.start(false);
+    for expected in [
+        "feruscad check part.fcad",
+        "feruscad test part.fcad",
+        "feruscad look part.fcad",
+        "feruscad export part.fcad",
+        "--step-schema ap242",
+        "--cad-part NAME",
+        "--cad-history strict|allow-fixed",
+        "feruscad ready part.fcad",
+        "feruscad slice part.fcad",
+        "feruscad optimize part.fcad",
+        "feruscad formats | inspect FILE | convert FILE",
+    ] {
+        assert!(
+            answer.text.contains(expected),
+            "missing {expected:?} in start guide:\n{}",
+            answer.text
+        );
+    }
+}
+
+#[test]
+fn guide_finds_onboarding_conversion_and_cad_export_topics() {
+    let guide = guide(&[]);
+    for (query, expected_section) in [
+        ("editable cad", "convert.md#editable-cad-export-from-fcad"),
+        ("browser vs local cli", "convert.md#browser-vs-local-cli"),
+        ("common refusals", "convert.md#common-refusals-and-fixes"),
+        ("optimize a design", "command.md#optimize-a-design"),
+        (
+            "slice a verified design",
+            "command.md#slice-a-verified-design",
+        ),
+        ("agents.md", "agents.md"),
+    ] {
+        let told = asked(&guide, query);
+        assert!(!told.is_empty(), "no answer for {query:?}");
+        let all = names(&told[0]);
+        assert!(
+            all.iter().any(|name| name == expected_section),
+            "{query:?} did not include {expected_section:?}: {all:?}"
+        );
+    }
+}

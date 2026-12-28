@@ -1,24 +1,18 @@
 # Your first part
 
-From an empty machine to a file that your slicer opens. You need a computer with Linux or macOS, and a terminal. For Windows,
-[install.md](install.md#windows) has the lines that install a release.
+Go from a fresh machine to a verified 3MF file ready for your slicer.
 
 ## Install
 
-[install.md](install.md) installs a finished release. Until the first one is out, the command `feruscad` is built from its source.
-You do this once:
-
-1. Install Rust with [rustup](https://rustup.rs), and `git` if you do not have it
-2. Type:
+Install a prebuilt binary on Linux, macOS, or Windows (pick one):
 
 ```sh
-git clone https://github.com/praveenperera/feruscad
-cd feruscad
-cargo install --locked --path crates/cli
+curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash
+cargo binstall feruscad-cli
+npm i -g feruscad
 ```
 
-This took more than six minutes on a machine with four cores. It needs up to 6 GB of memory. With less, add `-j 2` to the last line,
-and close other programs. Then `feruscad --version` works in every folder.
+For Windows PowerShell, pinning a version, or building unreleased `master` changes from source (needs stable Rust and up to 6 GB RAM; use `-j 2` when memory is tight), see [install.md](install.md). Once installed, `feruscad --version` works from any folder.
 
 ## See what comes out
 
@@ -246,8 +240,21 @@ The stand got narrower, since the holes need less room now. So the files from be
 the profile stays a default, and the note names it. Every command uses this file by itself for the models beside it, and says so in the first
 line. For another printer, nozzle or material make another file, and name it with `--printer other.json`.
 
+## Export editable CAD or convert files
+
+`export` can also write CAD files beside the slicer output: `--step` (AP214 by default, or `--step-schema ap242`), `--fcstd` (FreeCAD), `--ipt` (Inventor), `--sldprt` (SOLIDWORKS), and `--f3d` (Fusion 360).
+
+```sh
+feruscad export bitstand.fcad --step bitstand.step --step-schema ap242 --fcstd bitstand.FCStd
+```
+
+By default, `--cad-history allow-fixed` keeps editable parameters, sketches, and features where supported and falls back to checked numeric features or fixed geometry when a step is unsupported, reporting every loss. Pass `--cad-history strict` to stop instead of falling back, and `--cad-part NAME` to select one part in a multi-part model (required for `--ipt`, `--sldprt`, and `--f3d` when a design has multiple parts). See [freecad.md](freecad.md) and [convert.md](convert.md#editable-cad-export-from-fcad).
+
+To convert existing CAD, mesh, or drawing files without writing `.fcad`, open [feruscad.com/convert](https://feruscad.com/convert/) (100% local in your browser) or use `formats`, `inspect`, and `convert` ([convert.md](convert.md)).
+
 ## Go on
 
 - [quick.md](quick.md) explains a larger part line by line, with the usual traps and the calls that most parts need
 - [recipes.md](recipes.md) has short programs to copy: lids, screw holes, hinges, letters, gears
+- [convert.md](convert.md) covers browser and CLI CAD conversion, editable CAD export, and troubleshooting
 - [language.md](language.md) has the whole language

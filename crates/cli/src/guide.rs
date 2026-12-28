@@ -414,6 +414,17 @@ impl Guide {
   a type       feruscad guide Solid
   an error     feruscad guide too_thin, or its whole text in quotes
   a section    feruscad guide faces.md#names
+
+Common commands:
+  check        feruscad check part.fcad [--json] [--ends | --all-sizes]
+  test         feruscad test part.fcad
+  look         feruscad look part.fcad --view iso --cut y=0
+  export       feruscad export part.fcad [--step out.step --step-schema ap242]
+  editable CAD feruscad export part.fcad --fcstd|--ipt|--sldprt|--f3d OUT [--cad-part NAME] [--cad-history strict|allow-fixed]
+  ready        feruscad ready part.fcad [--no-slicer]
+  slice        feruscad slice part.fcad --printer-profile M --filament-profile F --process-profile P
+  optimize     feruscad optimize part.fcad --goal mass --orientations --json
+  convert      feruscad formats | inspect FILE | convert FILE --to FORMAT [-o OUT]
 ",
             );
             for (about, heading) in [

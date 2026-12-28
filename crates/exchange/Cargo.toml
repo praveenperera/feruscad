@@ -3,13 +3,14 @@ name = "feruscad-exchange"
 description = "Portable inspection and conversion of CAD files"
 keywords = ["cad", "step", "stl", "dxf", "svg"]
 categories = ["encoding", "graphics"]
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = true
 # the integration tests share the SDK's STEP samples in the workspace
-include = ["/src/**", "/LICENSE", "/NOTICES.md"]
+include = ["/src/**", "/README.md", "/LICENSE", "/NOTICES.md"]
 
 [dependencies]
 feruscad-kernel.workspace = true

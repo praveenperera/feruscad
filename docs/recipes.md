@@ -1,18 +1,15 @@
 # Recipes
 
-35 things that parts often need, each with a short program that is complete. Copy the one that comes closest, and change it.
-If you have not made a part yet, begin with [quick.md](quick.md).
+35 complete `.fcad` programs for common 3D-printed features. Copy the closest one and adapt it. If you are new to FerusCAD, start with [quick.md](quick.md).
 
-Save a program under the name of its part, and run it:
+Save any program below under its filename and check or export it:
 
 ```sh
 feruscad check tray.fcad
 feruscad export tray.fcad
 ```
 
-`feruscad calls shell` shows what a call takes, here for `shell`.
-The numbers for screws and magnets are the usual ones: measure yours first.
-A program with `input file`, `font` or `logo` reads a file that lies beside it. Put yours there, and its name into the program.
+Use `feruscad calls shell` to inspect any call's signature and arguments, or `feruscad guide round edges` to search from the terminal. Hardware dimensions for screws and magnets are common defaults—measure your parts first. Programs with `input file`, `font`, or `logo` read that asset from the same folder as the `.fcad` file.
 
 - **Boxes and lids:** [a tray with round corners](#a-tray-with-round-corners), [a round box with a lid](#a-round-box-with-a-lid), [a lid that clicks](#a-lid-that-clicks), [a lid that screws on](#a-lid-that-screws-on)
 - **Screws, nuts and magnets:** [a hole for a flat head screw](#a-hole-for-a-flat-head-screw), [a hole for a cap screw](#a-hole-for-a-cap-screw), [pockets for a magnet and a nut](#pockets-for-a-magnet-and-a-nut), [a bolt and a nut](#a-bolt-and-a-nut), [hang it on a screw](#hang-it-on-a-screw), [a plate for a motor](#a-plate-for-a-motor)
