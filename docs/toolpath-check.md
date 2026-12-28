@@ -38,7 +38,7 @@ in printer coordinates, after placement on the plate.
 ```
 
 All top-level fields are optional. Request at least one check in the file
-or use `--support`. Each list entry needs all the fields shown for it.
+or use `--support`. Each list entry must be an object with all the named fields shown.
 Unknown fields are errors.
 
 - Give each check a name and a `z_range` of `[low, high]`. Use equal limits

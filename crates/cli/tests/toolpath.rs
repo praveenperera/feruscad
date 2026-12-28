@@ -170,6 +170,33 @@ fn the_signed_gap_distinguishes_a_narrow_gap_from_fused_parts() {
 }
 
 #[test]
+fn missing_object_labels_do_not_hide_measured_failures() {
+    let code = PLATE.replace("printing object part_b", "printing object other");
+    let checks = CHECKS
+        .replace("\"min_wall_lines\":1", "\"min_wall_lines\":2")
+        .replace("\"center_xy\":[0,0]", "\"center_xy\":[30,0]");
+    let folder = plate("toolpath-mixed", &code, &checks);
+    let result = answer(&folder, &EXPECT, 1);
+    assert_eq!(result["findings"][0]["kind"], "missing_bore_wall");
+    assert_eq!(result["findings"][1]["kind"], "too_few_wall_lines");
+    let reason = &result["uncheckable"][0];
+    assert_eq!(reason["kind"], "object_labels");
+    assert_eq!(reason["feature_name"], "slide");
+    assert_eq!(reason["layer_index"], 1);
+    let (exit, text) = folder.told(&["check-toolpath", "plate.gcode", "--expect", "checks.json"]);
+    assert_eq!(exit, 1);
+    assert_has(
+        &text,
+        &[
+            "findings: 2, uncheckable: 1",
+            "missing_bore_wall for axle",
+            "too_few_wall_lines for fin",
+            "uncheckable object_labels: slide, layer 1",
+        ],
+    );
+}
+
+#[test]
 fn support_inside_a_sealed_box_fails_alone_or_with_a_wall_check() {
     let mut code = String::from("M83\n; line_width = 0.45\n");
     for z in ["0.2", "0.4", "0.6"] {
@@ -251,6 +278,11 @@ fn empty_or_invalid_checks_are_bad_commands() {
             "no toolpath checks",
         ),
         (r#"{"support":true,"gap":0.2}"#.to_owned(), "unknown field"),
+        ("[[],[],[],true]".to_owned(), "named fields"),
+        (
+            r#"{"bores":[["axle",[0,0],4,3.5,[0.2,0.2]]]}"#.to_owned(),
+            "named fields",
+        ),
         (
             CHECKS.replace("\"axle\"", "\"axle\",\"extra\":1"),
             "unknown field",

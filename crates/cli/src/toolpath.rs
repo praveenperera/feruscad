@@ -1,6 +1,7 @@
 //! Check deposited tracks against features in printer coordinates
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
+use std::marker::PhantomData;
 use std::path::Path;
 
 use feruscad::FaultCode;
@@ -12,16 +13,39 @@ use feruscad_files::gcode::{
 use feruscad_lang::diagnostic::Code;
 use feruscad_lang::json::Json;
 use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Deserializer, MapAccess, Visitor};
 
 use crate::args::ToolpathArgs;
 use crate::{Answer, End, file, show};
 
+/// Require named fields because Serde also accepts a positional array for a struct
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Named<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Named<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object with named fields")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        input.deserialize_map(Named(PhantomData))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Expectations {
-    bores: Vec<Bore>,
-    walls: Vec<Wall>,
-    clearances: Vec<Clearance>,
+    bores: Vec<Object<Bore>>,
+    walls: Vec<Object<Wall>>,
+    clearances: Vec<Object<Clearance>>,
     support: bool,
     fallback_width_mm: f64,
 }
@@ -116,7 +140,7 @@ impl Expectations {
             support,
             ..Default::default()
         };
-        for b in self.bores {
+        for Object(b) in self.bores {
             let z = range(&b.name, b.z_range)?;
             let bore = BoreSpec::new(
                 &b.name,
@@ -128,7 +152,7 @@ impl Expectations {
             .map_err(|e| invalid(&b.name, e))?;
             checks.bores.push(bore);
         }
-        for w in self.walls {
+        for Object(w) in self.walls {
             let probe = match w.probe {
                 WallProbe::Point(p) => Probe::Point(p),
                 WallProbe::Segment([a, b]) => Probe::Segment(a, b),
@@ -138,7 +162,7 @@ impl Expectations {
                 .map_err(|e| invalid(&w.name, e))?;
             checks.walls.push(wall);
         }
-        for c in self.clearances {
+        for Object(c) in self.clearances {
             let z = range(&c.name, c.z_range)?;
             let gap = ClearanceSpec::new(&c.name, &c.object_a, &c.object_b, c.min_gap_mm, z)
                 .map_err(|e| invalid(&c.name, e))?;
@@ -161,14 +185,15 @@ fn read(path: &Path, json: bool) -> Result<Vec<u8>, Answer> {
 
 fn inputs(args: &ToolpathArgs) -> Result<(Toolpath, ToolpathExpectations), Answer> {
     let spec = if let Some(path) = &args.expect {
-        serde_json::from_slice::<Expectations>(&read(path, args.json)?).map_err(|error| {
+        let Object(spec) = serde_json::from_slice(&read(path, args.json)?).map_err(|error| {
             show::failure(
                 Code::BadCommand,
                 &format!("{}: {error}", path.display()),
                 "use the JSON format in `feruscad guide toolpath-check.md#expectations`",
                 args.json,
             )
-        })?
+        })?;
+        spec
     } else {
         Expectations::default()
     };
