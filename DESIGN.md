@@ -283,6 +283,9 @@ Inputs (declared sizes with ranges) + Printer
 
 - `files::history` holds one model of how parts were made, and every writer reads that. `History` is what a `Solid` of the SDK records. `ParametricModel`
   adds parameters with equations, sketches with rules, faces by name, mates, requirements and outputs. It can rebuild the full model
+- `lang::parametric::lower_part` follows the checked declarations that the selected solid reads, including through aliases and shadowed names.
+  It keeps those equations and input bounds. A missing step in another named part stays with that part. A loss with no known owner applies to all parts
+- A box or cylinder starts on the XY plane if its base offset evaluates to exactly zero without any parameters. A zero default keeps its formula
 - `FeatureGraph` is a report about either, as JSON with `"purpose": "report"`. It has no reader and no way back to a model, because it can lack what a
   step needs. Whoever wants the part again takes the model or the CAD file
 - `Key` is a name that a person reads and may change. `ParamId`, `FeatureId`, `BodyId` and the others are types of their own that stay through a new name

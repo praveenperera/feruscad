@@ -10,7 +10,7 @@ use std::io::{Cursor, Read as _};
 use cfb::CompoundFile;
 use feruscad_exchange::{Exchange, Inputs, Limits, Policy, Selection, Target};
 use feruscad_files::{FileUnit, parasolid::read_parasolid, read_fcstd, read_stl};
-use feruscad_kernel::Mesh;
+use feruscad_kernel::{Mesh, Surface, Tolerance};
 use flate2::read::ZlibDecoder;
 use folder::{Folder, assert_has};
 use serde_json::Value;
@@ -276,16 +276,21 @@ fn multiple_parts_need_one_explicit_selection() {
 
 #[test]
 fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
-    let partial = PAIR.replace(
-        "let top = rectangle(width: 10mm, height: 8mm, at: (30mm, 0mm))?.extrude(2mm)?",
-        "let top = base.moved((30mm, 0mm, 0mm))?",
-    );
+    let partial = PAIR
+        .replace(
+            "width: 20mm, height: 12mm",
+            "width: 20mm, height: 12mm, at: (10mm, 6mm)",
+        )
+        .replace(
+            "let top = rectangle(width: 10mm, height: 8mm, at: (30mm, 0mm))?.extrude(2mm)?",
+            "let top = base.moved((30mm, 0mm, 0mm))?",
+        );
     let folder = Folder::new(
         "cad-partial",
         &[("model.fcad", &partial), ("plate.IPT", "mine")],
     );
     let args = [
-        &["export", "model.fcad", "--cad-part", "base"][..],
+        &["export", "model.fcad", "--cad-part", "top"][..],
         &ALL[2..],
     ]
     .concat();
@@ -293,7 +298,12 @@ fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
     assert_eq!(exit, 2, "{text}");
     assert_has(
         &text,
-        &["strict CAD history refused", "capture_omission", "top"],
+        &[
+            "strict CAD history refused",
+            "capture_omission",
+            "top",
+            "base.moved(",
+        ],
     );
     assert_eq!(fs::read(folder.0.join("plate.IPT")).unwrap(), b"mine");
     let report = export(
@@ -340,6 +350,20 @@ fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
             .any(|t| t["reason"] == "fusion_encoder_notice"),
         "JSON output should keep full encoder notices: {f3d_transfers:?}"
     );
+    let report = export(
+        &folder,
+        &[
+            &ALL[2..],
+            &["--cad-part", "base", "--cad-history", "strict"],
+        ]
+        .concat(),
+    );
+    let cad = report["export"]["cad"].as_array().unwrap();
+    assert_eq!(cad.len(), 3);
+    for entry in cad {
+        assert_eq!(entry["part"], "base");
+        assert_eq!(entry["editability"], "editable_history", "{entry}");
+    }
 }
 
 #[test]
@@ -715,5 +739,207 @@ fn build() -> Result<Design> {
             "{entry}"
         );
         assert!((reopen(&folder, entry["path"].as_str().unwrap()).volume() - 864.).abs() < 0.01);
+    }
+}
+
+const STRICT_PIN: &[&str] = &["--cad-part", "pin", "--cad-history", "strict"];
+
+fn strict_refusal(folder: &Folder, flag: &str, file: &str, why: &str) -> String {
+    let path = folder.0.join(file);
+    fs::write(&path, "previous").unwrap();
+    let (exit, text) = folder.told(&[&["export", "model.fcad", flag, file], STRICT_PIN].concat());
+    assert_eq!(exit, 2, "{text}");
+    assert_has(&text, &[why]);
+    assert_eq!(fs::read(path).unwrap(), b"previous");
+    text
+}
+
+fn check_pin(folder: &Folder, sizes: &[&str]) {
+    let report = export(
+        folder,
+        &[STRICT_PIN, &["--ipt", "pin.IPT", "--f3d", "pin.F3D"], sizes].concat(),
+    );
+    let cad = report["export"]["cad"].as_array().unwrap();
+    assert_eq!(cad.len(), 2);
+    for (entry, path) in cad.iter().zip(["pin.IPT", "pin.F3D"]) {
+        assert_eq!(entry["part"], "pin");
+        assert_eq!(entry["path"], path);
+        assert_eq!(entry["editability"], "editable_history", "{entry}");
+        assert_eq!(entry["native_verified"], false);
+        let bytes = fs::read(folder.0.join(path)).unwrap();
+        let session = Exchange::open(Inputs::new(path, &bytes), Limits::default()).unwrap();
+        let plan = session
+            .plan(
+                session.select(Selection::Whole).unwrap(),
+                Target::Step,
+                Policy::Standard,
+            )
+            .unwrap();
+        let mut step = vec![];
+        plan.execute(&mut step, |_| {}).unwrap();
+        let model = feruscad_files::read_step(&step, Tolerance::new(0.001, 3.).unwrap()).unwrap();
+        let solids = model.solids().unwrap();
+        assert_eq!(solids.len(), 1);
+        let solid = &solids[0];
+        assert!(
+            solid.topology().unwrap().faces().iter().any(|face| {
+                matches!(face.surface(), Surface::Cylinder { axis, radius, hollow: false }
+                if axis.through.x.abs() < 1e-6
+                    && (axis.through.y + 60.).abs() < 1e-6
+                    && (radius - 2.5).abs() < 1e-6
+                    && (face.bounds().size().z - 16.).abs() < 1e-6)
+            }),
+            "{path}"
+        );
+        assert!(solid.bounds().low.z.abs() < 1e-6);
+        // STEP readback measures the triangulated cylinder at a three-degree chord angle
+        assert!(
+            (solid.volume() - 100. * PI).abs() < 0.2,
+            "{path}: {}",
+            solid.volume()
+        );
+    }
+}
+
+fn check_boss_refusal(folder: &Folder) {
+    let text = strict_refusal(folder, "--sldprt", "pin.SLDPRT", "offset boss");
+    assert!(
+        !text.contains("offset pad") && !text.contains("capture_omission"),
+        "{text}"
+    );
+}
+
+#[test]
+fn constant_ground_primitives_match_extrusions() {
+    for shape in [
+        "box(width: 30mm, depth: 20mm, height: 6mm, center: (15mm, 10mm, 3mm))?",
+        "rectangle(width: 30mm, height: 20mm, at: (15mm, 10mm))?.extrude(6mm)?",
+    ] {
+        let model = format!(
+            "//! Block\nfn build() -> Result<Design> {{\n    design(parts: [part(\"pin\", {shape})?])\n}}"
+        );
+        let folder = Folder::new("cad-block", &[("model.fcad", &model)]);
+        let report = export(&folder, &[&ALL[2..], STRICT_PIN].concat());
+        let cad = report["export"]["cad"].as_array().unwrap();
+        assert_eq!(cad.len(), 3);
+        for entry in cad {
+            assert_eq!(entry["editability"], "editable_history", "{entry}");
+            let mesh = reopen(&folder, entry["path"].as_str().unwrap());
+            assert!((mesh.volume() - 3600.).abs() < 1e-4);
+        }
+    }
+    for shape in [
+        "cylinder(radius: 2.5mm, height: 16mm, at: (0mm, -60mm, 0mm))?",
+        "circle(radius: 2.5mm, at: (0mm, -60mm))?.extrude(16mm)?",
+    ] {
+        let model = format!(
+            "//! Pin\nfn build() -> Result<Design> {{\n    design(parts: [part(\"pin\", {shape})?])\n}}"
+        );
+        let folder = Folder::new("cad-cylinder", &[("model.fcad", &model)]);
+        check_pin(&folder, &[]);
+        check_boss_refusal(&folder);
+    }
+}
+
+#[test]
+fn marble_track_pin_is_independent_of_track_height() {
+    let track = include_str!("../../../models/ladder/marble-track.fcad");
+    let folder = Folder::new("cad-track", &[("model.fcad", track)]);
+    check_pin(&folder, &[]);
+    check_pin(&folder, &["high=65mm"]);
+    check_boss_refusal(&folder);
+}
+
+#[test]
+fn live_ground_offset_reaches_all_three_writers() {
+    let model = r#"//! Adjustable block
+/// Base height
+input z0: Length = 0mm in 0mm..=5mm
+fn build() -> Result<Design> {
+    let stock = box(width: 30mm, depth: 20mm, height: 6mm, center: (15mm, 10mm, 3mm + z0))?
+    design(parts: [part("pin", stock)?])
+}"#;
+    let folder = Folder::new("cad-live", &[("model.fcad", model)]);
+    for (flag, file, why) in [
+        ("--ipt", "pin.IPT", "offset sketch plane"),
+        ("--sldprt", "pin.SLDPRT", "offset pad"),
+        ("--f3d", "pin.F3D", "offset base"),
+    ] {
+        strict_refusal(&folder, flag, file, why);
+    }
+}
+
+#[test]
+fn overriding_a_sibling_input_cannot_replace_a_local_of_the_same_name() {
+    let model = r#"//! Two heights
+/// Height of the stock
+input height: Int = 3 in 1..=6
+fn build() -> Result<Design> {
+    let other = rectangle(width: 12mm, height: 10mm, at: (24mm, 0mm))?.extrude(height * 1mm)?
+    let height = 5mm
+    let pin = rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(height)?
+    design(parts: [part("other", other)?, part("pin", pin)?])
+}"#;
+    let folder = Folder::new("cad-shadow", &[("model.fcad", model)]);
+    let report = export(
+        &folder,
+        &[STRICT_PIN, &["height=4", "--ipt", "pin.IPT"]].concat(),
+    );
+    assert_eq!(
+        report["export"]["cad"][0]["editability"],
+        "editable_history"
+    );
+    assert_eq!(reopen(&folder, "pin.IPT").bounds().unwrap().size().z, 5.);
+}
+
+#[test]
+fn omitted_drivers_and_unknown_design_changes_block_strict_history() {
+    for (global, binding, why) in [
+        (
+            "let arc = 4mm * 90deg.radians()",
+            "let h = arc / 2",
+            "line 2: 4mm * 90deg.radians()",
+        ),
+        (
+            "fn size_of_pin() -> Length { 5mm }",
+            "let h = size_of_pin()",
+            "size_of_pin()",
+        ),
+        (
+            "/// Pin length\ninput count: Int = 3 in 1..=5",
+            "let h = count * 2mm",
+            "line 3: count",
+        ),
+        (
+            "let _stock_height = 5mm",
+            "let h = _stock_height",
+            "line 2: 5mm",
+        ),
+        (
+            "/// Select an alternate design\ninput alternate: Bool = false",
+            "if alternate { return design(parts: [other]) }\n    let h = 4mm",
+            "if alternate",
+        ),
+    ] {
+        let model = format!(
+            r#"//! Two parts
+{global}
+fn build() -> Result<Design> {{
+    let other = part("stock", rectangle(width: 12mm, height: 10mm, at: (24mm, 0mm))?.extrude(2mm)?)?
+    {binding}
+    let height = h + 1mm
+    let stock = rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(height)?
+    design(parts: [other, part("pin", stock)?])
+}}"#
+        );
+        let folder = Folder::new("cad-reach", &[("model.fcad", &model)]);
+        let text = strict_refusal(&folder, "--ipt", "pin.IPT", why);
+        assert_has(
+            &text,
+            &[
+                "strict CAD history refused for part pin",
+                "capture_omission",
+            ],
+        );
     }
 }

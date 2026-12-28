@@ -30,6 +30,7 @@ pub(crate) struct ScalarSyntax {
     calls: BTreeMap<Span, Call>,
     // Capture uses the same overload and argument resolution as interval evaluation.
     pub capture: Option<BTreeMap<Span, ResolvedCall>>,
+    pub reads: BTreeMap<u32, Span>,
     pub rules: Vec<Expr>,
     pub zeros: BTreeMap<Span, feruscad_units::Quantity>,
     pub build: Option<Rc<Function>>,
@@ -47,6 +48,12 @@ pub(crate) enum Math {
 }
 
 impl ScalarSyntax {
+    pub(crate) fn read(&mut self, use_site: Span, declaration: Span) {
+        if self.capture.is_some() {
+            self.reads.insert(use_site.start, declaration);
+        }
+    }
+
     pub(crate) fn for_capture() -> Self {
         Self {
             capture: Some(Default::default()),

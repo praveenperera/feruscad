@@ -5,7 +5,7 @@ use feruscad_files::parametric::{
     StepOrigin, Work,
 };
 use feruscad_kernel::FaceName;
-use feruscad_lang::parametric::{Capture, Error, lower};
+use feruscad_lang::parametric::{Capture, Error, lower, lower_part};
 use feruscad_lang::source::Source;
 use feruscad_lang::{Job, run};
 
@@ -769,4 +769,82 @@ fn build() -> Result<Design> {
         .unwrap();
     assert_eq!(changed.parts()[0].solid.bounds().size().x, 9.);
     assert_eq!(changed.model().open_requirements().count(), 1);
+}
+
+#[test]
+fn zero_default_plane_keeps_its_driver_through_rebuilds() {
+    let source = Source::new(
+        "raised.fcad",
+        r#"//! Raised pin
+/// Base height
+input z0: Length = 0mm in 0mm..=5mm
+fn build() -> Result<Design> {
+    let base = z0 + 3mm
+    let stock = box(width: 30mm, depth: 20mm, height: 6mm, center: (15mm, 10mm, base))?
+    design(parts: [part("pin", stock)?])
+}"#,
+    );
+    let plan = lower_part(&source, k("raised"), k("pin"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let FirstWork::Pad { sketch, .. } = &plan.parts()[0].first.work else {
+        panic!()
+    };
+    let offset = sketch.offset().unwrap();
+    assert_eq!(offset.parameters(), [k("base")].into());
+    assert!(
+        plan.affected_by(&k("z0"))
+            .unwrap()
+            .features
+            .contains(&(k("pin"), k("base")))
+    );
+    let mut current = plan;
+    for z in [0., 2., 0.] {
+        current = current.with_parameter(&k("z0"), Formula::mm(z)).unwrap();
+        let built = current.rebuild().unwrap();
+        let bounds = built.part(&k("pin")).unwrap().solid.bounds();
+        assert_eq!((bounds.low.z, bounds.high.z), (z, z + 6.));
+    }
+}
+
+#[test]
+fn selected_definition_excludes_track_and_shadowed_equations() {
+    let track = Source::new(
+        "marble-track.fcad",
+        include_str!("../../../../models/ladder/marble-track.fcad"),
+    );
+    let pin = lower_part(&track, k("track"), k("pin"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert!(pin.parameters().formulas().is_empty());
+    assert_eq!(pin.parts().len(), 1);
+    let rebuilt = pin.rebuild().unwrap();
+    assert_eq!(rebuilt.part(&k("pin")).unwrap().solid.bounds().high.z, 16.);
+
+    let source = Source::new(
+        "siblings.fcad",
+        r#"//! Pin and stock
+/// Stock thickness
+input thick: Length = 2mm in 1mm..=5mm
+fn build() -> Result<Design> {
+    let width = 4mm * 90deg.radians()
+    let stock = rectangle(width, height: 5mm)?.extrude(2mm)?
+    let width = thick * 3
+    let pin = rectangle(width, height: 8mm)?.extrude(4mm)?
+    design(parts: [part("stock", stock)?, part("pin", pin)?])
+}"#,
+    );
+    let pin = lower_part(&source, k("siblings"), k("pin"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(pin.parameters().formulas().len(), 2);
+    let built = pin
+        .with_parameter(&k("thick"), Formula::mm(3.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    assert_eq!(built.part(&k("pin")).unwrap().solid.bounds().size().x, 9.);
 }

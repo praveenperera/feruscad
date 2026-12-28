@@ -103,11 +103,54 @@ pub fn part_key(name: &str) -> Result<Key, KeyError> {
 
 /// Capture the default configuration and report any losses before the model is used
 pub fn lower(source: &Source, name: Key) -> Result<Capture, Error> {
+    capture_scope(source, name, Scope::Design)
+}
+
+/// Capture one part in definition coordinates and only the equations it reads
+///
+/// Losses with no known owner still apply. Assembly relationships and checks
+/// outside this definition are reported separately from shape losses
+pub fn lower_part(source: &Source, name: Key, part: Key) -> Result<Capture, Error> {
+    capture_scope(
+        source,
+        name,
+        Scope::Part {
+            part,
+            reached: BTreeSet::new(),
+        },
+    )
+}
+
+enum Scope {
+    Design,
+    Part { part: Key, reached: BTreeSet<Span> },
+}
+
+#[derive(Clone)]
+enum Owner {
+    Global,
+    Binding(Span),
+    Part(Key),
+}
+
+impl Scope {
+    fn includes(&self, owner: &Owner) -> bool {
+        match (self, owner) {
+            (Self::Design, _) | (_, Owner::Global) => true,
+            (Self::Part { part, .. }, Owner::Part(name)) => part == name,
+            (Self::Part { reached, .. }, Owner::Binding(span)) => reached.contains(span),
+        }
+    }
+}
+
+fn capture_scope(source: &Source, name: Key, scope: Scope) -> Result<Capture, Error> {
     capture::with_syntax(source, |syntax| {
         let mut state = Lower {
             source,
             syntax: &syntax,
-            names: BTreeMap::new(),
+            scope,
+            definitions: BTreeMap::new(),
+            parameter_names: BTreeSet::new(),
             formulas: vec![],
             parts: ModelParts::default(),
             notes: vec![],
@@ -115,9 +158,15 @@ pub fn lower(source: &Source, name: Key) -> Result<Capture, Error> {
             guards: vec![],
         };
         state.build()?;
-        let mut model = ParametricModel::new(name, state.parts)
-            .map_err(|e| Error::Model(e, state.notes.clone()))?;
-        for note in state.notes {
+        let notes: Vec<_> = state
+            .notes
+            .into_iter()
+            .filter(|(owner, _)| state.scope.includes(owner))
+            .map(|(_, note)| note)
+            .collect();
+        let mut model =
+            ParametricModel::new(name, state.parts).map_err(|e| Error::Model(e, notes.clone()))?;
+        for note in notes {
             model = model.with_note(note).map_err(|e| Error::Model(e, vec![]))?;
         }
         Ok(Capture::from_model(model))
@@ -128,11 +177,13 @@ pub fn lower(source: &Source, name: Key) -> Result<Capture, Error> {
 struct Lower<'a> {
     source: &'a Source,
     syntax: &'a Syntax<'a>,
-    names: BTreeMap<String, Value>,
-    formulas: Vec<(Key, Formula)>,
+    scope: Scope,
+    definitions: BTreeMap<Span, Resolved>,
+    parameter_names: BTreeSet<Key>,
+    formulas: Vec<(Span, Key, Formula)>,
     parts: ModelParts,
-    notes: Vec<Transfer>,
-    calls: BTreeMap<Span, &'static str>,
+    notes: Vec<(Owner, Transfer)>,
+    calls: BTreeMap<Span, (&'static str, Owner)>,
     guards: Vec<Guard>,
 }
 
@@ -191,19 +242,40 @@ enum Kind {
     Extent(Span, Measurement),
     Text(String),
     Items(Vec<Value>),
-    Call(&'static str, Vec<Option<Value>>),
+    Call(&'static str, Vec<Option<Resolved>>),
     Up,
     Down,
     Unknown,
 }
 
+// an alias reads the expression at its own site but keeps the original call identity
+struct Resolved {
+    written: Span,
+    value: Value,
+}
+
+impl Resolved {
+    fn unknown(span: Span) -> Self {
+        Self {
+            written: span,
+            value: Rc::new(Node {
+                span,
+                kind: Kind::Unknown,
+            }),
+        }
+    }
+}
+
 impl Node {
-    fn calls(&self, seen: &mut BTreeMap<Span, &'static str>) {
+    fn calls(&self, seen: &mut BTreeMap<Span, (&'static str, Owner)>, owner: &Owner) {
         match &self.kind {
-            Kind::Call(call, args) if seen.insert(self.span, call).is_none() => {
-                args.iter().flatten().for_each(|arg| arg.calls(seen));
+            Kind::Call(call, args) if !seen.contains_key(&self.span) => {
+                seen.insert(self.span, (call, owner.clone()));
+                args.iter()
+                    .flatten()
+                    .for_each(|arg| arg.value.calls(seen, owner));
             }
-            Kind::Items(items) => items.iter().for_each(|item| item.calls(seen)),
+            Kind::Items(items) => items.iter().for_each(|item| item.calls(seen, owner)),
             _ => {}
         }
     }
@@ -215,10 +287,13 @@ impl Node {
         }
     }
     fn arg(&self, n: usize) -> Option<&Node> {
+        Some(&self.argument(n)?.value)
+    }
+    fn argument(&self, n: usize) -> Option<&Resolved> {
         let Kind::Call(_, args) = &self.kind else {
             return None;
         };
-        args.get(n)?.as_deref()
+        args.get(n)?.as_ref()
     }
     fn extra(&self, from: usize) -> bool {
         matches!(&self.kind, Kind::Call(_, args) if args.iter().skip(from).any(Option::is_some))
@@ -308,35 +383,64 @@ fn bare(mut e: &Expr) -> &Expr {
 }
 
 impl Lower<'_> {
-    fn loss(&mut self, what: IntentKind, span: Span) {
-        self.loss_why(
-            what,
-            format!(
-                "line {}: {}",
-                self.source.place(span.start).line,
-                self.source.slice(span)
-            ),
-        );
+    fn reach(&mut self, body: Span) {
+        let Scope::Part { reached, .. } = &mut self.scope else {
+            return;
+        };
+        // follow checked declaration sites even through expressions that failed to lower
+        let mut pending = vec![body];
+        while let Some(span) = pending.pop() {
+            for declaration in self.syntax.reads(span) {
+                if let Some(definition) = self.definitions.get(&declaration)
+                    && reached.insert(definition.written)
+                {
+                    pending.push(definition.written);
+                }
+            }
+        }
     }
 
-    fn loss_why(&mut self, what: IntentKind, why: String) {
-        self.notes.push(Transfer {
-            what,
-            of: ItemId::Model,
-            origin: Origin::Authored,
-            outcome: Outcome::Unsupported,
-            why,
-        });
+    fn loss(&mut self, what: IntentKind, span: Span) {
+        self.omitted(Owner::Global, what, span);
+    }
+
+    fn omitted(&mut self, owner: Owner, what: IntentKind, span: Span) {
+        let why = format!(
+            "line {}: {}",
+            self.source.place(span.start).line,
+            self.source.slice(span)
+        );
+        self.loss_why(owner, what, why);
+    }
+
+    fn loss_why(&mut self, owner: Owner, what: IntentKind, why: String) {
+        self.notes.push((
+            owner,
+            Transfer {
+                what,
+                of: ItemId::Model,
+                origin: Origin::Authored,
+                outcome: Outcome::Unsupported,
+                why,
+            },
+        ));
     }
 
     fn expr(&self, expr: &Expr) -> Value {
         let e = bare(expr);
         let kind = match &e.kind {
-            ExprKind::Name(n) if self.names.contains_key(&*n.text) => {
-                return self.names[&*n.text].clone();
+            ExprKind::Name(n) => {
+                if let Some(declaration) = self.syntax.declaration(n.span)
+                    && let Some(definition) = self.definitions.get(&declaration)
+                {
+                    return definition.value.clone();
+                }
+                match n.text.as_ref() {
+                    "Z" => Kind::Up,
+                    "GROUND" => Kind::Call("GROUND", vec![]),
+                    _ => Kind::Unknown,
+                }
             }
-            ExprKind::Name(n) if &*n.text == "Z" => Kind::Up,
-            ExprKind::Name(n) if &*n.text == "GROUND" => Kind::Call("GROUND", vec![]),
             ExprKind::Real(q) => Kind::Scalar(Formula::fixed(*q)),
             ExprKind::Whole(0) => self
                 .syntax
@@ -379,7 +483,15 @@ impl Lower<'_> {
                 if let Some((name, slots)) = self.syntax.call(e) {
                     Kind::Call(
                         name,
-                        slots.into_iter().map(|s| s.map(|v| self.expr(v))).collect(),
+                        slots
+                            .into_iter()
+                            .map(|s| {
+                                s.map(|v| Resolved {
+                                    written: v.span,
+                                    value: self.expr(v),
+                                })
+                            })
+                            .collect(),
                     )
                 } else if let Some(of) = self.syntax.absolute(e.span) {
                     let x = self.expr(of);
@@ -400,47 +512,56 @@ impl Lower<'_> {
     }
 
     fn bind(&mut self, b: &Binding) {
+        let span = b.value.span;
         let name = match &b.target {
             Target::Name(name) => name,
             Target::Parts(names, _) => {
-                // even an unsupported binding hides every earlier value of its names
+                let mut owner = Owner::Global;
                 for name in names.iter().filter(|name| !name.is_nothing()) {
-                    let unknown = Node {
-                        span: name.span,
-                        kind: Kind::Unknown,
-                    };
-                    self.names.insert(name.text.to_string(), Rc::new(unknown));
+                    owner = Owner::Binding(span);
+                    self.definitions.insert(name.span, Resolved::unknown(span));
                 }
-                self.loss(IntentKind::Equations, b.value.span);
+                self.omitted(owner, IntentKind::Equations, span);
                 return;
             }
+        };
+        let owner = if name.is_nothing() {
+            Owner::Global
+        } else {
+            Owner::Binding(span)
         };
         let mut v = self.expr(&b.value);
         // an extent needs the finished solid, so it cannot be a parameter equation
         if self.syntax.real(&b.value) && !matches!(v.kind, Kind::Extent(..)) {
-            if let (Ok(k), Some(f)) = (name.text.parse::<Key>(), v.scalar()) {
-                let k = if self.formulas.iter().any(|(old, _)| old == &k) {
-                    key(&format!("local_{}", name.span.start))
-                } else {
-                    k
-                };
-                self.formulas.push((k.clone(), f));
+            if let (Ok(mut k), Some(f)) = (name.text.parse::<Key>(), v.scalar()) {
+                let mut suffix = name.span.start;
+                while !self.parameter_names.insert(k.clone()) {
+                    k = key(&format!("local_{suffix}"));
+                    suffix += 1;
+                }
+                self.formulas.push((span, k.clone(), f));
                 v = Rc::new(Node {
                     span: b.value.span,
                     kind: Kind::Scalar(Formula::of(&k)),
                 });
             } else {
-                self.loss(IntentKind::Equations, b.value.span);
+                self.omitted(owner.clone(), IntentKind::Equations, span);
             }
         } else if matches!(v.kind, Kind::Unknown) {
-            self.loss(IntentKind::Features, b.value.span);
+            self.omitted(owner.clone(), IntentKind::Features, span);
         }
         // keep the effects of a binding even after its name is shadowed
-        v.calls(&mut self.calls);
-        self.names.insert(name.text.to_string(), v);
+        v.calls(&mut self.calls, &owner);
+        self.definitions.insert(
+            name.span,
+            Resolved {
+                written: span,
+                value: v,
+            },
+        );
     }
 
-    fn discarded(&mut self, represented: &BTreeMap<Span, &'static str>) {
+    fn discarded(&mut self, represented: &BTreeMap<Span, (&'static str, Owner)>) {
         // a result can be discarded without a question mark. The SDK also checks
         // side indices immediately, before it returns the face name
         static FALLIBLE: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
@@ -452,7 +573,7 @@ impl Lower<'_> {
                 .chain(["side"])
                 .collect()
         });
-        for (span, call) in std::mem::take(&mut self.calls) {
+        for (span, (call, owner)) in std::mem::take(&mut self.calls) {
             if !represented.contains_key(&span) && FALLIBLE.contains(call) {
                 let kind = match call {
                     "mated" => IntentKind::Mates,
@@ -461,7 +582,7 @@ impl Lower<'_> {
                     }
                     _ => IntentKind::Features,
                 };
-                self.loss(kind, span);
+                self.omitted(owner, kind, span);
             }
         }
     }
@@ -479,6 +600,10 @@ impl Lower<'_> {
     }
 
     fn guard(&mut self, e: &Expr, reason: Option<&str>) {
+        if matches!(self.scope, Scope::Part { .. }) {
+            self.loss(IntentKind::Requirements, e.span);
+            return;
+        }
         // Keep the dependencies of the two bounds separate.
         if let ExprKind::Binary {
             left,
@@ -531,29 +656,41 @@ impl Lower<'_> {
 
     fn build(&mut self) -> Result<(), Error> {
         let syntax = self.syntax;
+        let mut bounds = vec![];
         for (name, span, values) in syntax.inputs() {
-            let (Ok(k), Some([value, lo, hi])) = (name.parse::<Key>(), values) else {
-                self.loss(IntentKind::Equations, span);
+            // an override must never address a local that shadows an unsupported input
+            let key = name.parse::<Key>();
+            if let Ok(k) = &key {
+                self.parameter_names.insert(k.clone());
+            }
+            let (Ok(k), Some([value, lo, hi])) = (key, values) else {
+                self.omitted(Owner::Binding(span), IntentKind::Equations, span);
+                self.definitions.insert(span, Resolved::unknown(span));
                 continue;
             };
-            self.formulas.push((k.clone(), Formula::fixed(value)));
+            self.formulas.push((span, k.clone(), Formula::fixed(value)));
             let left = Formula::of(&k);
-            self.names.insert(
-                name.to_owned(),
-                Rc::new(Node {
-                    span,
-                    kind: Kind::Scalar(left.clone()),
-                }),
+            self.definitions.insert(
+                span,
+                Resolved {
+                    written: span,
+                    value: Rc::new(Node {
+                        span,
+                        kind: Kind::Scalar(left.clone()),
+                    }),
+                },
             );
             for (limit, end) in [(Limit::GreaterOrEqual, lo), (Limit::LessOrEqual, hi)] {
-                self.require(
-                    format!("{name} {} {end}", limit.as_str()),
-                    Check::Formula {
-                        left: left.clone(),
-                        limit,
-                        right: Formula::fixed(end),
-                    },
-                );
+                let reason = format!("{name} {} {end}", limit.as_str());
+                let check = Check::Formula {
+                    left: left.clone(),
+                    limit,
+                    right: Formula::fixed(end),
+                };
+                match self.scope {
+                    Scope::Design => self.require(reason, check),
+                    Scope::Part { .. } => bounds.push((span, reason, check)),
+                }
             }
         }
         for (expr, reason) in syntax.rules() {
@@ -583,23 +720,24 @@ impl Lower<'_> {
                             _ => None,
                         };
                         self.guard(guard, message.as_deref());
+                    } else if matches!(call.kind, ExprKind::If { .. } | ExprKind::Return(_)) {
+                        // an early return can replace the entire design
+                        self.loss(IntentKind::Features, e.span);
                     } else {
                         self.loss(IntentKind::Requirements, e.span);
                     }
                 }
             }
         }
-        self.parts.parameters =
-            Parameters::new(std::mem::take(&mut self.formulas)).map_err(Error::Formula)?;
         if let Some(e) = result {
             let design = self.expr(e);
             let mut seen = BTreeMap::new();
-            design.calls(&mut seen);
+            design.calls(&mut seen, &Owner::Global);
             let captured = self.design(&design);
             for guard in std::mem::take(&mut self.guards) {
                 if let Some(check) = guard.check(&captured) {
-                    guard.left.calls(&mut seen);
-                    guard.right.calls(&mut seen);
+                    guard.left.calls(&mut seen, &Owner::Global);
+                    guard.right.calls(&mut seen, &Owner::Global);
                     self.require(guard.reason, check);
                 } else {
                     self.loss(IntentKind::Requirements, guard.span);
@@ -608,6 +746,17 @@ impl Lower<'_> {
             }
             self.discarded(&seen);
         }
+        for (span, reason, check) in bounds {
+            if self.scope.includes(&Owner::Binding(span)) {
+                self.require(reason, check);
+            }
+        }
+        let formulas = std::mem::take(&mut self.formulas)
+            .into_iter()
+            .filter(|(span, ..)| self.scope.includes(&Owner::Binding(*span)))
+            .map(|(_, key, formula)| (key, formula))
+            .collect();
+        self.parts.parameters = Parameters::new(formulas).map_err(Error::Formula)?;
         Ok(())
     }
 }

@@ -13,7 +13,7 @@ use feruscad_exchange::{
 use feruscad_files::parametric::{self, Formula, HistoryMode, IntentKind, Key, Rebuilt};
 use feruscad_files::{RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step};
 use feruscad_kernel::{Placement, ShapeErrorKind, Solid};
-use feruscad_lang::parametric::{Capture, Error, lower, part_key};
+use feruscad_lang::parametric::{Capture, Error, lower_part, part_key};
 use feruscad_lang::source::Source;
 
 use crate::args::{CadArgs, CadHistoryMode};
@@ -133,7 +133,10 @@ impl<'a> CadExportWanted<'a> {
                     notes,
                 },
                 Err(losses) if self.mode == HistoryMode::Strict => {
-                    return Err(fault(refusal("strict CAD history refused", &losses)));
+                    return Err(fault(refusal(
+                        &format!("strict CAD history refused for part {name}"),
+                        &losses,
+                    )));
                 }
                 Err(losses) => Construction::Fixed { losses },
             }
@@ -277,7 +280,8 @@ fn rebuild(
         }
     }
     let model_key = part_key(design.name().as_str()).map_err(|e| failed(e.to_string()))?;
-    let (mut model, notes) = match lower(source, model_key) {
+    let key = part_key(name).map_err(|e| failed(e.to_string()))?;
+    let (mut model, notes) = match lower_part(source, model_key, key.clone()) {
         Ok(Capture::Complete(model)) => (model, Vec::new()),
         Ok(Capture::Partial(partial)) => {
             // part files export one solid in local coordinates, so omitted
@@ -311,19 +315,22 @@ fn rebuild(
     };
     // the verified build has already resolved precedence and converted units
     for input in design.inputs().iter().filter(|input| !input.is_default()) {
-        let key = input
-            .name()
-            .parse::<Key>()
-            .map_err(|e| failed(e.to_string()))?;
+        let Some((key, _)) = model
+            .parameters()
+            .formulas()
+            .iter()
+            .find(|(key, _)| key.as_str() == input.name())
+        else {
+            continue;
+        };
         let InputValue::Quantity(value) = input.value() else {
             return Err(failed(format!("no numeric CAD parameter for {key}")));
         };
         model = model
-            .with_parameter(&key, Formula::value(*value))
+            .with_parameter(key, Formula::value(*value))
             .map_err(|e| failed(e.to_string()))?;
     }
     let rebuilt = model.rebuild().map_err(|e| failed(e.to_string()))?;
-    let key = part_key(name).map_err(|e| failed(e.to_string()))?;
     let part = rebuilt
         .part(&key)
         .ok_or_else(|| failed(format!("no rebuilt part named {name}")))?;

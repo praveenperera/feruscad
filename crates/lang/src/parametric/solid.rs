@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Lower, Node, key};
+use super::{Lower, Node, Owner, Scope, key};
 use crate::source::Span;
 use feruscad_files::parametric::{
     Check, Depth, EdgeName, FirstFeature, FirstWork, IntentKind, Key, Limit, Measurement,
@@ -199,6 +199,10 @@ impl Lower<'_> {
             self.loss(IntentKind::Features, design.span);
         }
         for list in [design.arg(1), design.arg(2)].into_iter().flatten() {
+            if matches!(self.scope, Scope::Part { .. }) {
+                self.loss(IntentKind::Requirements, list.span);
+                continue;
+            }
             let Some(items) = list.items() else {
                 self.outside(list);
                 continue;
@@ -272,9 +276,12 @@ impl Lower<'_> {
         }
         let mut raw_parts: BTreeMap<Key, &str> = BTreeMap::new();
         for item in parts.items()? {
+            let mut owner = Owner::Global;
             if let Some((raw, name)) = item.part_raw_and_key() {
-                if let Some(&prev) = raw_parts.get(&name) {
+                owner = Owner::Part(name.clone());
+                if let Some(prev) = raw_parts.insert(name.clone(), raw) {
                     self.loss_why(
+                        Owner::Global,
                         IntentKind::Features,
                         format!(
                             "line {}: part name {raw:?} collides with {prev:?} as key {name}",
@@ -284,13 +291,17 @@ impl Lower<'_> {
                     self.loss(IntentKind::Sketches, item.span);
                     continue;
                 }
-                if let Some(part) = item.arg(1).and_then(|body| body.body(name.clone())) {
-                    raw_parts.insert(name, raw);
+                if !self.scope.includes(&owner) {
+                    continue;
+                }
+                let body = item.argument(1)?;
+                self.reach(body.written);
+                if let Some(part) = body.value.body(name) {
                     if item.extra(2) {
-                        self.loss(IntentKind::Places, item.span);
+                        self.omitted(owner, IntentKind::Places, item.span);
                     } else {
                         captured.insert(item.span, part.name.clone());
-                        let mut body = item.arg(1)?;
+                        let mut body = body.value.as_ref();
                         captured.insert(body.span, part.name.clone());
                         while body.call() == "named" {
                             body = body.arg(0)?;
@@ -309,15 +320,24 @@ impl Lower<'_> {
                     self.parts.parts.push(part);
                     continue;
                 }
+                // report the operation behind a name as well as the failed part
+                self.omitted(owner.clone(), IntentKind::Features, item.span);
+                self.omitted(owner, IntentKind::Sketches, body.value.span);
+                continue;
+            } else if matches!(item.call(), "reference" | "part_of_bodies")
+                && let Some((_, name)) = item.arg(0).and_then(Node::text_part_key)
+            {
+                owner = Owner::Part(name);
             }
-            self.loss(IntentKind::Features, item.span);
-            self.loss(IntentKind::Sketches, item.span);
+            self.omitted(owner.clone(), IntentKind::Features, item.span);
+            self.omitted(owner, IntentKind::Sketches, item.span);
         }
         for (key, held_raw, span) in &held {
             if let Some(&part_raw) = raw_parts.get(key)
                 && part_raw != *held_raw
             {
                 self.loss_why(
+                    Owner::Global,
                     IntentKind::Mates,
                     format!(
                         "line {}: held name {held_raw:?} collides with part {part_raw:?} as key {key}",
@@ -327,6 +347,10 @@ impl Lower<'_> {
             }
         }
         if let Some(mates) = mates {
+            if matches!(self.scope, Scope::Part { .. }) {
+                self.loss(IntentKind::Mates, mates.span);
+                return Some(());
+            }
             let Some(all) = mates.items() else {
                 self.loss(IntentKind::Mates, mates.span);
                 return Some(());

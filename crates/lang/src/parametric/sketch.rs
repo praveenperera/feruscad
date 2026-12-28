@@ -244,7 +244,12 @@ impl Node {
             .map(|hole| plan.profile(hole))
             .collect::<Option<_>>()?;
         let mut sketch = PlannedSketch::new(plan.points, plan.rules, outline, holes).ok()?;
-        if let Some(offset) = offset {
+        // an empty environment can only evaluate expressions without drivers
+        if let Some(offset) = offset
+            && !Parameters::default()
+                .value_of(&offset)
+                .is_ok_and(|q| q.value == 0.)
+        {
             sketch = sketch.with_offset(offset);
         }
         Some((sketch, height))

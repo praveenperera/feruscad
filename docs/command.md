@@ -790,8 +790,14 @@ Use `--cad-part` and `--cad-history` only with at least one of the three part fi
 The command rebuilds the history with the selected sizes and checks that the rebuilt solid matches the
 verified part in bounds, volume, center of mass and symmetric difference. Omitted filaments, print turns,
 assembly placements, mates and verification requirements do not prevent editable single-part history; they
-are recorded in `transfers`. With `--cad-history strict`, a missing shape step or equation, a different
-solid or a writer that cannot keep the construction editable stops the export before it replaces any file.
+are recorded in `transfers`. The history includes only the inputs and equations that the selected solid uses.
+For example, you can export the pin in `models/ladder/marble-track.fcad` to Inventor or Fusion even though
+the writers cannot keep the track sweeps editable. A box or cylinder with a constant zero base offset uses
+the XY plane. An offset driven by an input stays editable in the model even when its default is zero.
+
+With `--cad-history strict`, export stops before it replaces any file if the selected shape lacks a step
+or equation, if a missing step could affect any part, if the rebuilt solid differs, or if the writer cannot
+keep the construction editable.
 
 The default, `--cad-history allow-fixed`, lets a writer keep a checked fixed base and editable later steps.
 If the command cannot capture the complete shape, the rebuild differs, or the history writer fails, it

@@ -632,6 +632,9 @@ impl Checker<'_> {
         {
             let own = &mut self.body.locals[at];
             own.used = true;
+            if let Some(ranges) = &mut self.ranges {
+                ranges.read(name.span, own.span);
+            }
             let (ty, variable) = own.value.clone().ok_or(Told)?;
             return Ok(Typed {
                 ty,
@@ -649,7 +652,10 @@ impl Checker<'_> {
         if self.globals.contains(&name.text) || &*name.text == "printer" {
             self.reads(&name.text, name.span)?;
         }
-        if self.globals.contains(&name.text) {
+        if let Some(global) = self.globals.get(&name.text) {
+            if let Some(ranges) = &mut self.ranges {
+                ranges.read(name.span, global.span);
+            }
             let ready = self.global_item(&name.text, name.span, true)?;
             self.needs(ready.calls, &name.text, name.span)?;
             return Ok(Typed {

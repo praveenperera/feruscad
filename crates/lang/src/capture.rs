@@ -52,6 +52,19 @@ pub fn with_syntax<T: Send>(
 }
 
 impl Syntax<'_> {
+    /// Declaration of a variable or input at this name
+    pub(crate) fn declaration(&self, name: Span) -> Option<Span> {
+        self.syntax.reads.get(&name.start).copied()
+    }
+
+    /// Declaration sites read by this expression, including inside unsupported calls
+    pub(crate) fn reads(&self, span: Span) -> impl Iterator<Item = Span> {
+        self.syntax
+            .reads
+            .range(span.start..span.end)
+            .map(|(_, declaration)| *declaration)
+    }
+
     /// Input name, declaration, and, for quantities, default and inclusive endpoints.
     pub fn inputs(&self) -> impl Iterator<Item = (&str, Span, Option<[Quantity; 3]>)> {
         self.inputs.iter().map(|input| {
