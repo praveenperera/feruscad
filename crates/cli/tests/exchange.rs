@@ -701,6 +701,12 @@ fn inventor_files_use_only_regular_siblings_and_protect_members() {
     fs::write(dir.0.join("root.IAM"), parent).unwrap();
     let inv = run(&dir, &["inspect", "root.IAM"], 0);
     assert_eq!(inv["format"], "iam");
+    for (file, alias, format) in [("box.ipt", "part", "ipt"), ("root.IAM", "noext", "iam")] {
+        fs::copy(dir.0.join(file), dir.0.join(alias)).unwrap();
+        let detected = run(&dir, &["inspect", alias], 0);
+        assert_eq!(detected["format"], format);
+        assert_eq!(detected["occurrences"]["known"], 1);
+    }
     let id = inv["items"][0]["occurrences"][0].as_str().unwrap();
     assert!(id.contains("base[1]/bracket[1]"));
     let made = run(
@@ -724,5 +730,39 @@ fn inventor_files_use_only_regular_siblings_and_protect_members() {
     std::os::unix::fs::symlink("hidden.ipt", dir.0.join("box.ipt")).unwrap();
     let refused = run(&dir, &["convert", "root.IAM", "-o", "absent.step"], 1);
     assert_eq!(refused["code"], "invalid_input");
+    #[cfg(unix)]
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("box.ipt (symbolic link)")
+    );
     assert!(!dir.0.join("absent.step").exists());
+}
+
+#[test]
+fn inventor_reports_missing_files_and_skipped_siblings_together() {
+    use inventor::{IDENTITY, assembly};
+    let root = assembly(&[
+        ("z.ipt", "pin", IDENTITY),
+        ("A.ipt", "link", IDENTITY),
+        ("z.ipt", "other", IDENTITY),
+        ("frame.iam", "frame", IDENTITY),
+    ]);
+    let dir = Folder::new("inventor-skips", &[]);
+    fs::write(dir.0.join("stack.iam"), root).unwrap();
+    fs::create_dir(dir.0.join("frame.iam")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("stack.iam", dir.0.join("a.ipt")).unwrap();
+    let refused = run(&dir, &["inspect", "stack.iam"], 1);
+    let message = refused["message"].as_str().unwrap();
+    assert_has(
+        message,
+        &[
+            "missing supplied members a.ipt, frame.iam, z.ipt",
+            "frame.iam (not a regular file)",
+        ],
+    );
+    #[cfg(unix)]
+    assert_has(message, &["a.ipt (symbolic link)"]);
 }

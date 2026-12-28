@@ -2,7 +2,7 @@
 
 use super::{Reader, text};
 use crate::inventor::{bytes::Id, class};
-use eyre::{Result, ensure};
+use eyre::{Result, bail, ensure};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -34,12 +34,47 @@ pub struct InventorParameter {
     pub stored_values: [f64; 2],
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ParameterLayout {
+    V15,
+    V23,
+    V25,
+    V28,
+}
+
+impl ParameterLayout {
+    pub fn for_version(major: u8) -> Result<Self> {
+        match major {
+            15..=22 => Ok(Self::V15),
+            23..=24 => Ok(Self::V23),
+            25..=27 => Ok(Self::V25),
+            28..=30 => Ok(Self::V28),
+            _ => bail!("unknown design segment version {major}"),
+        }
+    }
+
+    fn header(self) -> usize {
+        match self {
+            Self::V15 => 22,
+            Self::V23 => 26,
+            Self::V25 => 30,
+            Self::V28 => 34,
+        }
+    }
+}
+
 impl InventorHistory {
-    pub(super) fn record(&mut self, record: usize, class: Id, data: &[u8]) -> Result<()> {
+    pub(super) fn record(
+        &mut self,
+        record: usize,
+        class: Id,
+        data: &[u8],
+        layout: ParameterLayout,
+    ) -> Result<()> {
         match class {
             class::PARAMETER => {
                 let mut r = Reader::new(data);
-                r.take(30)?;
+                r.take(layout.header())?;
                 let name = text(&mut r)?;
                 ensure!(
                     !name.is_empty() && !name.chars().any(char::is_control),

@@ -1,8 +1,13 @@
 //! Bounded RSe metadata and bulk streams from an in-memory compound file
 
-use super::{InventorHistory, Reader, assembly, text};
-use crate::inventor::{bytes::Id, class, readback};
-use crate::{ExactBody, Inventory, Outcome, Refusal, Transfer};
+use super::{
+    InventorHistory, Reader, assembly,
+    history::ParameterLayout,
+    segment::{Registry, Segment},
+    text,
+};
+use crate::inventor::{bytes::Id, class, readback, rse::Version};
+use crate::{ExactBody, Format, Inventory, Outcome, Refusal, Transfer};
 use cfb::CompoundFile;
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use feruscad_kernel::check_budget;
@@ -18,11 +23,16 @@ pub(super) enum File {
     Assembly(Vec<assembly::Occurrence>),
 }
 
-pub(super) struct Expansion(usize);
+pub(super) struct Allowance(usize);
 
-impl Expansion {
+impl Allowance {
     pub fn new(input_limit: usize) -> Self {
         Self(input_limit.min(128 << 20))
+    }
+
+    fn charge(&mut self, amount: usize) -> Result<()> {
+        self.0 = self.0.checked_sub(amount).ok_or(Refusal::LimitExceeded)?;
+        Ok(())
     }
 
     fn unpack(&mut self, data: &[u8]) -> Result<Vec<u8>> {
@@ -33,10 +43,7 @@ impl Expansion {
         let mut buffer = [0; 16384];
         let window = self.0.min(16 << 20) as u64;
         let mut append = |bytes: &[u8]| -> Result<()> {
-            self.0 = self
-                .0
-                .checked_sub(bytes.len())
-                .ok_or(Refusal::LimitExceeded)?;
+            self.charge(bytes.len())?;
             out.extend_from_slice(bytes);
             Ok(())
         };
@@ -106,23 +113,66 @@ fn compound(bytes: &[u8]) -> Result<CompoundFile<Cursor<&[u8]>>> {
     Ok(CompoundFile::open(Cursor::new(bytes))?)
 }
 
-fn stream(file: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> Result<Vec<u8>> {
+type Compound<'a> = CompoundFile<Cursor<&'a [u8]>>;
+
+fn stream(file: &mut Compound<'_>, path: &str, allowance: &mut Allowance) -> Result<Vec<u8>> {
     let mut stream = file.open_stream(path)?;
     let len = stream.len();
-    ensure!(len <= 128 << 20, Refusal::LimitExceeded);
+    allowance.charge(usize::try_from(len).map_err(|_| Refusal::LimitExceeded)?)?;
     let mut data = vec![];
     stream.read_to_end(&mut data)?;
     ensure!(data.len() as u64 == len, "short compound stream");
     Ok(data)
 }
 
+fn registry(file: &mut Compound<'_>, allowance: &mut Allowance) -> Result<Option<Registry>> {
+    let path = "/RSeStorage/RSeSegInfo";
+    if !file.exists(path) {
+        return Ok(None);
+    }
+    Ok(Some(Registry::read(&stream(file, path, allowance)?)?))
+}
+
+fn metadata(r: &mut Reader<'_>) -> Result<(Version, String, Id)> {
+    let size = r.count()?;
+    ensure!(
+        r.take(size)? == b"RSe Meta Stream Version 8",
+        "unknown RSe metadata"
+    );
+    r.take(10)?;
+    Ok((Version(r.array()?), text(r)?, r.id()?))
+}
+
+pub(super) fn identify(bytes: &[u8], allowance: &mut Allowance) -> Result<Option<Format>> {
+    let mut file = compound(bytes)?;
+    if let Some(registry) = registry(&mut file, allowance)? {
+        return Ok(registry.format());
+    }
+    let names = file
+        .read_storage("/RSeStorage")?
+        .filter(|e| e.is_stream() && e.name().starts_with('M'))
+        .map(|e| e.name().to_owned())
+        .collect::<Vec<_>>();
+    for name in names {
+        check_budget()?;
+        let raw = stream(&mut file, &format!("/RSeStorage/{name}"), allowance)?;
+        let (_, name, _) = metadata(&mut Reader::new(&raw))?;
+        if let Some(format) = Segment::from_name(&name).format() {
+            return Ok(Some(format));
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn read(
     bytes: &[u8],
-    expansion: &mut Expansion,
+    allowance: &mut Allowance,
     inv: &mut Inventory,
     label: &str,
+    format: Format,
 ) -> Result<File> {
     let mut file = compound(bytes)?;
+    let mut registry = registry(&mut file, allowance)?;
     let mut meta = BTreeSet::new();
     let mut bulk = BTreeSet::new();
     for entry in file.read_storage("/RSeStorage")?.filter(|e| e.is_stream()) {
@@ -140,31 +190,33 @@ pub(super) fn read(
     let mut graphics = None;
     for token in meta {
         check_budget()?;
-        let raw = stream(&mut file, &format!("/RSeStorage/M{token}"))?;
+        let raw = stream(&mut file, &format!("/RSeStorage/M{token}"), allowance)?;
         let mut header = Reader::new(&raw);
-        let size = header.count()?;
+        let (version, name, id) = metadata(&mut header)?;
+        let segment = match &mut registry {
+            Some(index) => index.take(id)?,
+            None => Segment::from_name(&name),
+        };
         ensure!(
-            header.take(size)? == b"RSe Meta Stream Version 8",
-            "unknown RSe metadata"
+            segment.format().is_none_or(|f| f == format),
+            "wrong Inventor document type for {label}"
         );
-        header.take(18)?;
-        let name = text(&mut header)?;
-        header.take(28)?;
+        header.take(12)?;
         for _ in 0..2 {
             let len = header.count()?;
             header.take(len)?;
         }
-        let tables = expansion
+        let tables = allowance
             .unpack(header.rest())
             .wrap_err_with(|| format!("{name} metadata"))?;
-        let raw = stream(&mut file, &format!("/RSeStorage/B{token}"))?;
-        let data = expansion
+        let raw = stream(&mut file, &format!("/RSeStorage/B{token}"), allowance)?;
+        let data = allowance
             .unpack(raw.get(17..).ok_or_else(|| eyre!("short bulk header"))?)
             .wrap_err_with(|| format!("{name} bulk"))?;
-        match name.as_str() {
-            "PmBRepSegment" => {
+        match segment {
+            Segment::PartGeometry => {
                 let start = bodies.len();
-                records(&tables, &data, |_, kind, payload| {
+                records(version, &tables, &data, |_, kind, payload| {
                     if kind == class::KERNEL {
                         let sab = payload
                             .get(14..payload.len().saturating_sub(18))
@@ -179,46 +231,87 @@ pub(super) fn read(
                 .wrap_err("B-Rep records")?;
                 ensure!(bodies.len() > start, "empty or suppressed B-Rep segment");
             }
-            "PmDCSegment" => {
-                let mut history = InventorHistory {
-                    document: label.to_owned(),
-                    ..Default::default()
-                };
-                records(&tables, &data, |index, kind, payload| {
-                    history.record(index, kind, payload)
+            Segment::PartDesign => inventory(inv, label, version, &tables, &data)?,
+            Segment::AssemblyDesign => inv.transfers.push(
+                Transfer::imported(
+                    label,
+                    "inventory",
+                    Outcome::Unsupported,
+                    "inventor_assembly_design_omitted",
+                )
+                .detail(
+                    "Assembly parameters, sketches and features are omitted from the inventory.",
+                ),
+            ),
+            Segment::AssemblyGeometry => {
+                records(version, &tables, &data, |_, _, _| {
+                    bail!("unsupported assembly-level B-Rep records (possible cuts or welds)")
                 })
-                .wrap_err("design records")?;
-                inv.transfers.push(
-                    Transfer::imported(
-                        label,
-                        "inventory",
-                        Outcome::Preserved,
-                        "inventor_inventory",
-                    )
-                    .detail(format!(
-                        "Read-only inventory of {} parameters, {} sketches and {} features",
-                        history.parameters.len(),
-                        history.sketches.len(),
-                        history.features.len()
-                    )),
-                );
-                inv.inventor_history.push(history);
+                .wrap_err("assembly-level B-Rep")?;
             }
-            "PmGraphicsSegment" => {
+            Segment::AssemblyGraphics => {
                 ensure!(
                     graphics.replace(data).is_none(),
                     "multiple graphics segments"
                 );
             }
-            _ => {}
+            Segment::PartGraphics | Segment::Other => {}
         }
     }
-    if !bodies.is_empty() {
+    if let Some(registry) = registry {
+        registry.finish()?;
+    }
+    if format == Format::Ipt {
+        ensure!(!bodies.is_empty(), "no active solid");
         return Ok(File::Part(bodies));
     }
-    let graphics = graphics.ok_or_else(|| eyre!("no active solid or assembly graphics"))?;
-    let links = stream(&mut file, "/UFRxDoc")?;
+    let graphics = graphics.ok_or_else(|| eyre!("no assembly graphics"))?;
+    let links = stream(&mut file, "/UFRxDoc", allowance)?;
     Ok(File::Assembly(assembly::read(&links, &graphics)?))
+}
+
+fn inventory(
+    inv: &mut Inventory,
+    label: &str,
+    version: Version,
+    tables: &[u8],
+    data: &[u8],
+) -> Result<()> {
+    let mut history = InventorHistory {
+        document: label.to_owned(),
+        ..Default::default()
+    };
+    let result = ParameterLayout::for_version(version.major()).and_then(|layout| {
+        records(version, tables, data, |index, kind, payload| {
+            history.record(index, kind, payload, layout)
+        })
+    });
+    if let Err(error) = result {
+        if error.is::<Refusal>() || error.is::<feruscad_kernel::ShapeError>() {
+            return Err(error);
+        }
+        inv.transfers.push(
+            Transfer::imported(
+                label,
+                "inventory",
+                Outcome::Unsupported,
+                "inventor_inventory_unavailable",
+            )
+            .detail(format!("Read-only design inventory unavailable. {error:#}")),
+        );
+    } else {
+        inv.transfers.push(
+            Transfer::imported(label, "inventory", Outcome::Preserved, "inventor_inventory")
+                .detail(format!(
+                    "Read-only inventory of {} parameters, {} sketches and {} features",
+                    history.parameters.len(),
+                    history.sketches.len(),
+                    history.features.len()
+                )),
+        );
+        inv.inventor_history.push(history);
+    }
+    Ok(())
 }
 
 fn table<'a>(r: &mut Reader<'a>, width: usize) -> Result<&'a [u8]> {
@@ -232,6 +325,7 @@ fn table<'a>(r: &mut Reader<'a>, width: usize) -> Result<&'a [u8]> {
 }
 
 fn records(
+    version: Version,
     tables: &[u8],
     data: &[u8],
     mut record: impl FnMut(usize, Id, &[u8]) -> Result<()>,
@@ -266,7 +360,9 @@ fn records(
         let payload = r.take(size)?;
         let repeated = r.count()?;
         ensure!(repeated == 0 || repeated == size, "record length mismatch");
-        trailer(&mut r)?;
+        if version.major() > 18 {
+            trailer(&mut r)?;
+        }
         record(i + 1, Id(class[..16].try_into()?), payload)?;
     }
     ensure!(r.u32()? == u32::MAX, "missing end of RSe records");
@@ -319,7 +415,7 @@ fn trailer(r: &mut Reader<'_>) -> Result<()> {
 pub fn inventor_members(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
     let list = || -> Result<_> {
         let mut file = compound(bytes)?;
-        let links = stream(&mut file, "/UFRxDoc")?;
+        let links = stream(&mut file, "/UFRxDoc", &mut Allowance::new(bytes.len()))?;
         let targets = assembly::targets(&mut Reader::new(&links))?;
         Ok(targets
             .into_values()
@@ -327,7 +423,11 @@ pub fn inventor_members(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
             .into_iter()
             .collect())
     };
-    list().map_err(|e| Refusal::InvalidInput {
-        message: format!("Inventor links: {e:#}"),
+    list().map_err(|e| {
+        e.downcast_ref::<Refusal>()
+            .cloned()
+            .unwrap_or_else(|| Refusal::InvalidInput {
+                message: format!("Inventor links: {e:#}"),
+            })
     })
 }

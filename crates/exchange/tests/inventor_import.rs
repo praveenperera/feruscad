@@ -311,6 +311,7 @@ fn nested_rotation_moves_the_child_origin_and_multi_body_parts_keep_both_solids(
             .write_all(&stream(&mut other, &path))
             .unwrap();
     }
+    file.remove_stream("/RSeStorage/RSeSegInfo").unwrap();
     let pair = file.into_inner().into_inner();
     let inside = assembly(&[(
         "pair.ipt",
@@ -492,4 +493,245 @@ fn admission_expansion_placed_encoded_and_stop_limits_are_independent() {
         }),
         Err(ExchangeError::Budget(feruscad_kernel::Limit::Stopped))
     ));
+}
+
+fn utf16(s: &str) -> Vec<u8> {
+    s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn registry_identifies_unnamed_documents_and_refuses_assembly_edits() {
+    let part = fixed(0.);
+    let stack = assembly(&[
+        ("plate.ipt", "lower", IDENTITY),
+        (
+            "plate.ipt",
+            "upper",
+            [IDENTITY[0], IDENTITY[1], [0., 0., 1., 1.2]],
+        ),
+    ]);
+    let part = replace(part, "/RSeStorage/Mbrep", |bytes| {
+        bytes[51..55].copy_from_slice(&utf16("XX"));
+    });
+    let part_session = open("noext", &part, &[], Limits::default()).unwrap();
+    assert_eq!(part_session.inspect().format, Format::Ipt);
+    let stack = replace(stack, "/RSeStorage/M0", |bytes| {
+        bytes[51..55].copy_from_slice(&utf16("XX"));
+    });
+    let deps = [("plate.ipt", part.as_slice())];
+    for name in ["noext", "stack.unknown"] {
+        let session = open(name, &stack, &deps, Limits::default()).unwrap();
+        let inv = session.inspect();
+        assert_eq!(inv.format, Format::Iam);
+        assert_eq!(
+            inv.items[0].occurrences,
+            ["body1@lower[1]", "body1@upper[2]"]
+        );
+        assert!(
+            inv.transfers
+                .iter()
+                .any(|t| t.reason == "inventor_assembly_design_omitted")
+        );
+        let stl = convert(&session, Selection::Whole, Target::StlBinary);
+        let mesh = read_stl(&stl, FileUnit::Millimeter).unwrap();
+        assert_eq!(mesh.bounds().unwrap().high, v3(20., 20., 22.));
+    }
+    let edited = replace(stack, "/RSeStorage/RSeSegInfo", |registry| {
+        let old = utf16("AmDcSegmentType");
+        let pos = registry.windows(old.len()).position(|s| s == old).unwrap();
+        registry.splice(
+            pos - 4..pos + old.len(),
+            17u32
+                .to_le_bytes()
+                .into_iter()
+                .chain(utf16("AmBREPSegmentType")),
+        );
+    });
+    let error = open("edited.iam", &edited, &deps, Limits::default()).unwrap_err();
+    assert!(
+        error.to_string().contains("assembly-level B-Rep"),
+        "{error}"
+    );
+    // an unpopulated assembly geometry table has no stored blocks
+    let empty = replace(edited, "/RSeStorage/M1", |meta| {
+        let codec = 51 + 2 * "AmDcSegment".len() + 36;
+        let mut table = vec![];
+        ZlibDecoder::new(&meta[codec + 1..])
+            .read_to_end(&mut table)
+            .unwrap();
+        table[18..22].fill(0);
+        meta.truncate(codec + 1);
+        let mut encoder = ZlibEncoder::new(meta, Compression::fast());
+        encoder.write_all(&table).unwrap();
+        encoder.finish().unwrap();
+    });
+    let empty = replace(empty, "/RSeStorage/B1", |bulk| {
+        repack(bulk, false, |raw| *raw = vec![255; 4]);
+    });
+    let session = open("empty.iam", &empty, &deps, Limits::default()).unwrap();
+    assert_eq!(session.inspect().occurrences.known, 2);
+}
+
+fn design(major: u8, header: usize, sketch_marker: u32) -> Vec<u8> {
+    let mut parameter = vec![0; header];
+    parameter.extend(6u32.to_le_bytes());
+    parameter.extend(utf16("height"));
+    parameter.extend([0; 12]);
+    parameter.extend(1.25f64.to_le_bytes().repeat(2));
+    let mut sketch = vec![0; 30];
+    sketch.extend(sketch_marker.to_le_bytes());
+    sketch.extend([0; 4]);
+    let mut table = vec![0; 14];
+    let mut bulk = vec![];
+    table.extend(2u32.to_le_bytes());
+    for (index, payload) in [(256u32, parameter), (257, sketch)] {
+        let len = payload.len() as u32;
+        table.extend((0x8000_0000 | len).to_le_bytes());
+        bulk.extend(index.to_le_bytes());
+        bulk.extend(payload);
+        bulk.extend(len.to_le_bytes());
+        if major > 18 {
+            bulk.push(0);
+        }
+    }
+    bulk.extend([255; 4]);
+    for n in [12u32, 0, 4, 0, 4, 2] {
+        table.extend(n.to_le_bytes());
+    }
+    for id in [0x26, 0x11] {
+        table.extend([
+            id, 0x4d, 0x87, 0x90, 0xd0, 0x11, 0xf8, 0xd1, 0, 8, 0xca, 0xbc, 6, 0x63, 0xdc, 9,
+        ]);
+        table.extend([0; 12]);
+    }
+    let bytes = replace(fixed(0.), "/RSeStorage/Mdesign", |data| {
+        data[41] = major;
+        data.truncate(51 + 2 * "PmDCSegment".len() + 28);
+        data.extend([0; 8]);
+        let mut encoder = ZlibEncoder::new(vec![1], Compression::fast());
+        encoder.write_all(&table).unwrap();
+        data.extend(encoder.finish().unwrap());
+    });
+    replace(bytes, "/RSeStorage/Bdesign", |data| {
+        repack(data, major == 30, |raw| *raw = bulk);
+    })
+}
+
+#[test]
+fn parameter_layout_follows_the_segment_version_and_history_is_optional() {
+    const SKETCH: u32 = 0x3000_0008;
+    for (major, header) in [
+        (15, 22),
+        (22, 22),
+        (23, 26),
+        (24, 26),
+        (25, 30),
+        (27, 30),
+        (28, 34),
+        (30, 34),
+    ] {
+        let bytes = design(major, header, SKETCH);
+        let session = open("plate.ipt", &bytes, &[], Limits::default()).unwrap();
+        let history = &session.inspect().inventor_history[0];
+        assert_eq!(history.parameters[0].name, "height");
+        assert_eq!(history.parameters[0].stored_values, [1.25; 2]);
+        assert_eq!(history.sketches.len(), 1);
+    }
+    for bytes in [
+        design(31, 38, SKETCH),
+        design(25, 30, SKETCH ^ 1),
+        design(30, 38, SKETCH),
+    ] {
+        let session = open("future.ipt", &bytes, &[], Limits::default()).unwrap();
+        let inv = session.inspect();
+        assert!(inv.inventor_history.is_empty());
+        assert!(
+            inv.transfers
+                .iter()
+                .any(|t| t.reason == "inventor_inventory_unavailable")
+        );
+        let stl = convert(&session, Selection::Whole, Target::StlBinary);
+        assert!((read_stl(&stl, FileUnit::Millimeter).unwrap().volume() - 4000.).abs() < 0.01);
+    }
+}
+
+#[test]
+fn shared_compound_sector_chains_consume_the_allowance_on_every_read() {
+    let root = assembly(&[("plate.ipt", "lower", IDENTITY)]);
+    let root = replace(root, "/RSeStorage/M1", |meta| {
+        let time = 51 + 2 * "AmDcSegment".len() + 28;
+        meta.splice(
+            time..time + 4,
+            32768u32.to_le_bytes().into_iter().chain([0; 32768]),
+        );
+    });
+    let mut file = CompoundFile::open(Cursor::new(root)).unwrap();
+    file.remove_stream("/RSeStorage/RSeSegInfo").unwrap();
+    let bulk = stream(&mut file, "/RSeStorage/B1");
+    for i in 2..6 {
+        file.create_stream(format!("/RSeStorage/M{i}")).unwrap();
+        file.create_stream(format!("/RSeStorage/B{i}"))
+            .unwrap()
+            .write_all(&bulk)
+            .unwrap();
+    }
+    let mut bytes = file.into_inner().into_inner();
+    // reuse the starting sector and size of M1 for four more directory entries
+    let entry = |data: &[u8], id| {
+        data.as_chunks::<128>()
+            .0
+            .iter()
+            .position(|row| row[66] == 2 && row[..6] == [b'M', 0, id, 0, 0, 0])
+            .unwrap()
+            * 128
+    };
+    let at = entry(&bytes, b'1');
+    for id in b'2'..=b'5' {
+        let dest = entry(&bytes, id);
+        bytes.copy_within(at + 116..at + 128, dest + 116);
+    }
+    let part = fixed(0.);
+    let run = |input_bytes| {
+        open(
+            "stack.iam",
+            &bytes,
+            &[("plate.ipt", &part)],
+            Limits {
+                input_bytes,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(run(256 << 10).unwrap().inspect().occurrences.known, 1);
+    assert!(bytes.len() + part.len() < 96 << 10);
+    assert!(matches!(
+        run(96 << 10),
+        Err(ExchangeError::InvalidSource {
+            reason: Refusal::LimitExceeded,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn all_missing_members_are_listed_once_including_nested_references() {
+    let frame = assembly(&[("B.ipt", "base", IDENTITY), ("a.ipt", "pin", IDENTITY)]);
+    let root = assembly(&[
+        ("z.iam", "extra", IDENTITY),
+        ("frame.iam", "frame", IDENTITY),
+        ("b.IPT", "base", IDENTITY),
+    ]);
+    let error = open(
+        "root.iam",
+        &root,
+        &[("frame.iam", &frame)],
+        Limits::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .ends_with("missing supplied members a.ipt, b.ipt, z.iam"),
+        "{error}"
+    );
 }

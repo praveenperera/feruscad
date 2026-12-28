@@ -2,6 +2,7 @@
 
 mod assembly;
 mod history;
+mod segment;
 mod storage;
 
 pub use history::{InventorHistory, InventorParameter};
@@ -9,22 +10,53 @@ pub use storage::inventor_members;
 
 use super::bytes::Reader;
 use crate::{
-    ExactBody, ExchangeError, Format, Input, Inventory, Item, Limits, Model, Outcome, Refusal,
-    Transfer, exact::ExactAssembly,
+    ExactBody, ExchangeError, Format, Input, Inventory, Item, Model, Outcome, Refusal, Transfer,
+    exact::ExactAssembly,
 };
 use eyre::{Result, WrapErr, ensure, eyre};
 use feruscad_kernel::{Placement, check_budget};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     rc::Rc,
 };
 
-pub(crate) fn detect(name: &str) -> Option<Format> {
+fn extension(name: &str) -> Option<Format> {
     match Format::from_extension(name.rsplit_once('.')?.1)? {
         format @ (Format::Ipt | Format::Iam) => Some(format),
         _ => None,
     }
+}
+
+/// Identify an Inventor input for dependency discovery, including unnamed compound files
+pub fn inventor_format(name: &str, bytes: &[u8]) -> Option<Format> {
+    detect(name, bytes, bytes.len())
+        .ok()
+        .flatten()
+        .map(|source| source.format)
+}
+
+pub(crate) struct Detected {
+    format: Format,
+    allowance: storage::Allowance,
+}
+
+pub(crate) fn detect(name: &str, bytes: &[u8], limit: usize) -> Result<Option<Detected>, Refusal> {
+    let mut allowance = storage::Allowance::new(limit);
+    let format = if let Some(format) = extension(name) {
+        Some(format)
+    } else if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+        match storage::identify(bytes, &mut allowance) {
+            Ok(format) => format,
+            Err(error) => match error.downcast::<Refusal>() {
+                Ok(reason) => return Err(reason),
+                Err(_) => None,
+            },
+        }
+    } else {
+        None
+    };
+    Ok(format.map(|format| Detected { format, allowance }))
 }
 
 fn basename(name: &str) -> &str {
@@ -60,21 +92,19 @@ struct Import<'a> {
     decoded: HashMap<String, Document>,
     active: HashSet<String>,
     definitions: Vec<Definition>,
-    expansion: storage::Expansion,
+    allowance: storage::Allowance,
+    missing: BTreeSet<String>,
     visits: usize,
 }
 
 impl<'a> Import<'a> {
-    fn load(&mut self, name: &str, inv: &mut Inventory) -> Result<Document> {
+    fn load(&mut self, name: &str, input: Input<'a>, inv: &mut Inventory) -> Result<Document> {
         if let Some(doc) = self.decoded.get(name) {
             return Ok(doc.clone());
         }
-        let input = self
-            .supplied
-            .get(name)
-            .ok_or_else(|| eyre!("missing supplied member {name}"))?;
         let label = basename(input.name);
-        let file = storage::read(input.bytes, &mut self.expansion, inv, label)
+        let format = extension(name).unwrap_or(inv.format);
+        let file = storage::read(input.bytes, &mut self.allowance, inv, label, format)
             .wrap_err_with(|| format!("reading {label}"))?;
         let doc = match file {
             storage::File::Assembly(members) => Document::Assembly(members.into()),
@@ -96,13 +126,6 @@ impl<'a> Import<'a> {
                 Document::Part(start..self.definitions.len())
             }
         };
-        ensure!(
-            matches!(
-                (&doc, detect(name)),
-                (Document::Assembly(_), Some(Format::Iam)) | (Document::Part(_), Some(Format::Ipt))
-            ),
-            "wrong Inventor document type for {label}"
-        );
         self.decoded.insert(name.to_owned(), doc.clone());
         Ok(doc)
     }
@@ -120,8 +143,12 @@ impl<'a> Import<'a> {
             self.visits <= 16384 && self.active.len() < 32 && path.len() <= 4096,
             Refusal::LimitExceeded
         );
+        let Some(&input) = self.supplied.get(name) else {
+            self.missing.insert(name.to_owned());
+            return Ok(());
+        };
         ensure!(self.active.insert(name.into()), "cyclic assembly at {name}");
-        match self.load(name, inv)? {
+        match self.load(name, input, inv)? {
             Document::Part(range) => {
                 for index in range {
                     ensure!(inv.occurrences.known < 16384, Refusal::LimitExceeded);
@@ -171,6 +198,11 @@ impl<'a> Import<'a> {
             "",
             inv,
         )?;
+        if !self.missing.is_empty() {
+            let plural = if self.missing.len() > 1 { "s" } else { "" };
+            let names = self.missing.into_iter().collect::<Vec<_>>().join(", ");
+            return Err(eyre!("missing supplied member{plural} {names}"));
+        }
         let mut model = ExactAssembly::new()?;
         for (item, def) in inv.items.iter().zip(self.definitions) {
             check_budget()?;
@@ -184,8 +216,7 @@ impl<'a> Import<'a> {
 pub(crate) fn open(
     primary: Input<'_>,
     dependencies: &[Input<'_>],
-    format: Format,
-    limits: &Limits,
+    Detected { format, allowance }: Detected,
 ) -> Result<(Inventory, Model), ExchangeError> {
     let mut inv = Inventory::new(primary.name, format, Some(10.));
     let mut notice = |property, outcome, reason, text: &str| {
@@ -229,7 +260,8 @@ pub(crate) fn open(
         decoded: HashMap::new(),
         active: HashSet::new(),
         definitions: vec![],
-        expansion: storage::Expansion::new(limits.input_bytes),
+        allowance,
+        missing: BTreeSet::new(),
         visits: 0,
     };
     match import.resolve(primary, dependencies, &mut inv) {

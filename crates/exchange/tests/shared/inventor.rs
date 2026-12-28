@@ -33,13 +33,19 @@ pub fn assembly(parts: &[(&str, &str, Matrix)]) -> Vec<u8> {
     let mut asm = Bytes::default();
     let mut links = Bytes(vec![12, 0, 24, 0]);
     links.put([0; 232]);
-    links.int(parts.len());
+    let mut targets = vec![];
+    for &(file, _, _) in parts {
+        if !targets.contains(&file) {
+            targets.push(file);
+        }
+    }
+    links.int(targets.len());
     links.put([0; 8]);
-    for (i, (file, _, _)) in parts.iter().enumerate() {
+    for (i, file) in targets.iter().enumerate() {
         links.text(file);
         links.put([0; 54]);
         links.int(i + 1);
-        links.int(1);
+        links.int(parts.iter().filter(|p| p.0 == *file).count());
         links.int(1);
         links.int(1);
     }
@@ -47,12 +53,13 @@ pub fn assembly(parts: &[(&str, &str, Matrix)]) -> Vec<u8> {
     links.int(parts.len());
     for (i, (file, name, rows)) in parts.iter().enumerate() {
         let id = i + 1;
-        for value in [0, id, id, id, 1] {
+        let target = targets.iter().position(|t| t == file).unwrap() + 1;
+        for value in [0, target, id, id, 1] {
             links.int(value)
         }
         links.text(name);
         links.put([0; 76]);
-        links.text(file);
+        links.text(file.rsplit_once('.').unwrap().0);
         links.put([0; 27]);
         asm.put([0; 14]);
         asm.put([1]);
@@ -81,33 +88,55 @@ pub fn assembly(parts: &[(&str, &str, Matrix)]) -> Vec<u8> {
         asm.int(0);
         asm.int(id);
     }
-    let mut meta = Bytes::default();
-    meta.int(25);
-    meta.put(b"RSe Meta Stream Version 8");
-    meta.put([0; 18]);
-    meta.text("PmGraphicsSegment");
-    meta.put([0; 36]);
-    let mut table = Bytes(vec![0; 14]);
-    for n in [1, asm.0.len() | 0x80000000, 8, 0, 4, 0, 4, 1] {
-        table.int(n);
-    }
-    table.put([0; 28]);
-    meta.packed(&table.0);
-    let mut bulk = Bytes(vec![0; 17]);
-    let mut record = Bytes::default();
-    record.int(256);
-    record.put(&asm.0);
-    record.int(asm.0.len());
-    record.put([0, 255, 255, 255, 255]);
-    bulk.packed(&record.0);
     let mut file =
         cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(vec![])).unwrap();
     file.create_storage("/RSeStorage").unwrap();
-    for (path, bytes) in [
-        ("/UFRxDoc", links),
-        ("/RSeStorage/M0", meta),
-        ("/RSeStorage/B0", bulk),
+    let mut registry = Bytes::default();
+    registry.int(2);
+    for (token, name, kind, payload) in [
+        (0, "AmGraphicsSegment", "AmGRxSegmentType", asm.0),
+        (1, "AmDcSegment", "AmDcSegmentType", vec![0; 16]),
     ] {
+        let id = [token + 1; 16];
+        let version = [0, 0, 25, 0, 0, 0, 0, 0];
+        registry.text(name);
+        registry.put(id);
+        registry.put([0; 48]);
+        registry.text(kind);
+        registry.put([0; 8]);
+        registry.put(version);
+        registry.int(0);
+
+        let mut meta = Bytes::default();
+        meta.int(25);
+        meta.put(b"RSe Meta Stream Version 8");
+        meta.put([0; 10]);
+        meta.put(version);
+        meta.text(name);
+        meta.put(id);
+        meta.put([0; 20]);
+        let mut table = Bytes(vec![0; 14]);
+        for n in [1, payload.len() | 0x80000000, 8, 0, 4, 0, 4, 1] {
+            table.int(n);
+        }
+        table.put([0; 28]);
+        meta.packed(&table.0);
+        let mut bulk = Bytes(vec![0; 17]);
+        let mut record = Bytes::default();
+        record.int(256);
+        record.put(&payload);
+        record.int(payload.len());
+        record.put([0, 255, 255, 255, 255]);
+        bulk.packed(&record.0);
+        for (prefix, bytes) in [("M", meta), ("B", bulk)] {
+            file.create_stream(format!("/RSeStorage/{prefix}{token}"))
+                .unwrap()
+                .write_all(&bytes.0)
+                .unwrap();
+        }
+    }
+    registry.put([0; 12]);
+    for (path, bytes) in [("/UFRxDoc", links), ("/RSeStorage/RSeSegInfo", registry)] {
         file.create_stream(path)
             .unwrap()
             .write_all(&bytes.0)

@@ -54,16 +54,17 @@ feruscad convert paths.svg --unit in --to dxf --dry-run --json
 
 Use `formats` to list the conversion pairs in this build. Use `inspect FILE` to
 see what the reader found, including names, missing parts, units, available
-targets and selection IDs. The reader uses file contents. If they show no
-known format, the extension of a Parasolid, IGES or FreeCAD file selects the reader.
+targets and selection IDs. The reader can identify an Inventor part or assembly
+from its contents even without a file extension. For Parasolid, IGES and FreeCAD,
+the extension selects the reader if the contents show no known format.
 All three commands accept `--json` for one JSON object on standard output.
 
-In the table, *solids* means F3D, F3Z, STEP, Parasolid (`.x_t` and `.x_b`),
+In the table, *solids* means F3D, F3Z, IPT, IAM, STEP, Parasolid (`.x_t` and `.x_b`),
 IGES (`.iges` and `.igs`) or FreeCAD (`.fcstd`). *Meshes* means 3MF, GLB, STL or OBJ.
 
 | Input | Output | What changes |
 | --- | --- | --- |
-| F3D, F3Z or STEP | `--to ipt` | One fixed Inventor solid in world coordinates |
+| F3D, F3Z, IPT, IAM or STEP | `--to ipt` | One fixed Inventor solid in world coordinates |
 | Solids | `--to step` | AP242 solids with their placements. Check the report for curved faces written as facets |
 | Solids | `--to xt` or `--to xb` | Parasolid text or neutral binary with names, colors, shared solids and placements. No licensed Parasolid program or SOLIDWORKS has opened the output |
 | Solids | `--to iges` | IGES 5.3 with a separate solid for every copy. Face colors transfer. Names become ASCII |
@@ -130,9 +131,21 @@ feruscad convert bracket.f3z --select body-1.2 --to ipt --out copy.ipt
 feruscad convert plate.f3d --to ipt --report plate.json
 feruscad convert plate.f3d --to step
 feruscad convert plate.step --to ipt --out imported.ipt
+feruscad inspect plate.ipt --json
+feruscad inspect stack.iam
+feruscad convert stack.iam --to step
 ```
 
-An IPT file holds **one fixed imported B-Rep solid** in its assembly position.
+Inventor input uses saved solids from IPT parts and rigid placements from IAM
+assemblies. Put all referenced IPT and IAM files beside the top assembly.
+The CLI uses regular files only and ignores directories in saved paths.
+Missing files, cycles, invalid placements and stored assembly B-Rep edits
+stop import. Use `inspect --json` for the read-only part inventory of
+parameters, sketches and features. The report lists unavailable inventories.
+Assembly parameters, mates, appearance and the editable design history do
+not transfer. IAM tests used synthetic files only. **0 native Inventor runs**.
+
+IPT output holds **one fixed imported B-Rep solid** in its assembly position.
 If there is more than one placement, use `inspect` and select one occurrence.
 Use the ID from your file in place of `body-1.2`. The part has no editable
 feature timeline. FerusCAD reads the output back. No native Autodesk

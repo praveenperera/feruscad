@@ -70,15 +70,25 @@ feruscad convert frame.iam -o frame.step
 feruscad convert plate.ipt -o plate.FCStd
 ```
 
+The reader supports RSe metadata version 8 with zlib or Zstd compression,
+including Zstd streams used by Inventor 2026. It reads part parameter headers
+for segment versions 15–22, 23–24, 25–27 and 28–30 (Inventor 2011–2026).
+The offline checks used a NIST Inventor 2021 part and synthetic files.
+Tests of IAM import used synthetic assemblies only, with schema 12 links.
+
 Put all referenced IPT and IAM files in the same folder as the top assembly.
 The CLI matches filenames without regard to ASCII case. It ignores folders in saved
 paths and skips symbolic links. Missing or ambiguous files, cycles, missing placements
-and non-rigid transforms stop the import. Use an occurrence ID from `inspect` with
+and non-rigid transforms stop the import. The reader refuses stored assembly
+B-Rep records because they can contain cuts or welds that change the parts.
+Use an occurrence ID from `inspect` with
 `--select` to export one placed body.
 
 The reader imports the saved solids and rigid placements. It flattens nested groups.
-Use `inspect --json` to see read-only parameter values in source units and sketch and
-feature record numbers, members and input slots under `inventor_history`. Equations, constraints, mates, model
+Use `inspect --json` to see read-only part parameter values in source units and sketch and
+feature record numbers, members and input slots under `inventor_history`. The report
+identifies omitted assembly design records and unavailable part inventories.
+An unknown design record layout does not prevent solid import. Equations, constraints, mates, model
 states, colors, materials and annotations do not transfer. Check the report for any
 curved faces that became facets. Available outputs include STEP, IGES, Parasolid XT
 and XB, FCStd, GLB, 3MF, STL and OBJ. IPT output requires one supported solid and

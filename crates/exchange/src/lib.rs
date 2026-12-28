@@ -39,7 +39,7 @@ pub use fusion::{
     FusionEditability, FusionExport, FusionExportError, write_fusion, write_fusion_fixed,
 };
 #[cfg(feature = "inventor")]
-pub use inventor::read::{InventorHistory, InventorParameter, inventor_members};
+pub use inventor::read::{InventorHistory, InventorParameter, inventor_format, inventor_members};
 /// Inventor part export supports XY sketches, equations, pads, pockets,
 /// through holes and selected upright edge rounds and chamfers.
 /// Top-face bosses, blind cuts and through cuts over other editable pads
@@ -509,14 +509,14 @@ impl Exchange {
         let (mut inventory, model) = limits.budget.run(|| {
             let bytes = source.as_ref();
             #[cfg(feature = "inventor")]
-            if let Some(format) = inventor::read::detect(name) {
+            if let Some(source) = inventor::read::detect(name, bytes, limits.input_bytes)? {
                 if unit.is_some() {
                     return Err(Refusal::InvalidInput {
                         message: "Inventor units come from the file".into(),
                     }
                     .into());
                 }
-                return inventor::read::open(Input { name, bytes }, _dependencies, format, &limits);
+                return inventor::read::open(Input { name, bytes }, _dependencies, source);
             }
             let data = bytes
                 .strip_prefix(b"\xef\xbb\xbf")

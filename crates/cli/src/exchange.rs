@@ -3,11 +3,15 @@
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::{collections::HashMap, fs};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+};
 
 use feruscad_exchange::{
     Exchange, ExchangeError, FileUnit, Format, Input, Inputs, Inventory, Limits, Policy, Refusal,
-    Report, Selection, Session, SvgLook, Target, inventor_members, supported_formats,
+    Report, Selection, Session, SvgLook, Target, inventor_format, inventor_members,
+    supported_formats,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -101,6 +105,25 @@ fn refused(
     }
 }
 
+fn read_sibling(path: &Path, remaining: usize) -> io::Result<Vec<u8>> {
+    let metadata = path.symlink_metadata()?;
+    let kind = metadata.file_type();
+    if kind.is_symlink() {
+        return Err(io::Error::other("symbolic link"));
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::FileTypeExt::is_fifo(&kind) {
+        return Err(io::Error::other("named pipe"));
+    }
+    if !kind.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    if metadata.len() > remaining as u64 {
+        return Err(io::Error::other("exceeds the assembly input size limit"));
+    }
+    file::read(path)
+}
+
 fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathBuf>), Answer> {
     let bytes = file::read(&args.file).map_err(|e| file_failure(&args.file, e, args.json))?;
     let name = args.file.file_name().unwrap_or_default().to_string_lossy();
@@ -114,11 +137,7 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathB
     });
     let limits = Limits::default();
     let reject = |e| refused(e, args.json, None, None, target);
-    if !args
-        .file
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("iam"))
-    {
+    if inventor_format(&name, &bytes) != Some(Format::Iam) {
         return Exchange::open_owned(&name, bytes, unit, limits)
             .map(|session| (session, vec![]))
             .map_err(reject);
@@ -137,8 +156,7 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathB
         let Ok(label) = entry.file_name().into_string() else {
             continue;
         };
-        if entry.file_type().map_err(failure)?.is_file()
-            && entry.file_name() != args.file.file_name().unwrap_or_default()
+        if entry.file_name() != args.file.file_name().unwrap_or_default()
             && entry.path().extension().is_some_and(|ext| {
                 ext.eq_ignore_ascii_case("ipt") || ext.eq_ignore_ascii_case("iam")
             })
@@ -152,9 +170,16 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathB
     let mut members = vec![];
     let mut paths = vec![];
     let mut total = bytes.len();
+    let mut skipped = BTreeSet::new();
     while let Some(key) = pending.pop() {
         for (label, path) in siblings.remove(&key).unwrap_or_default() {
-            let data = file::read(&path).map_err(|e| file_failure(&path, e, args.json))?;
+            let data = match read_sibling(&path, limits.input_bytes.saturating_sub(total)) {
+                Ok(data) => data,
+                Err(error) => {
+                    skipped.insert(format!("{label} ({error})"));
+                    continue;
+                }
+            };
             total = total.saturating_add(data.len());
             if total > limits.input_bytes {
                 return Err(reject(Refusal::LimitExceeded.into()));
@@ -174,7 +199,18 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathB
         .collect();
     Exchange::open(inputs, limits)
         .map(|session| (session, paths))
-        .map_err(reject)
+        .map_err(|mut error| {
+            if !skipped.is_empty()
+                && let ExchangeError::InvalidSource {
+                    reason: Refusal::InvalidInput { message },
+                    ..
+                } = &mut error
+            {
+                message.push_str(". Skipped ");
+                message.push_str(&skipped.into_iter().collect::<Vec<_>>().join(", "));
+            }
+            reject(error)
+        })
 }
 
 fn file_failure(path: &Path, error: io::Error, json: bool) -> Answer {

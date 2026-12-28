@@ -94,7 +94,9 @@ pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, String>> {
         let path = text(r)?;
         let member = basename(&path).to_ascii_lowercase();
         ensure!(
-            super::detect(&member).is_some() && member.len() <= 255,
+            super::extension(&member).is_some()
+                && member.len() <= 255
+                && !member.chars().any(char::is_control),
             "invalid assembly member"
         );
         r.take(4)?;
@@ -139,8 +141,12 @@ pub(super) fn read(links: &[u8], graphics: &[u8]) -> Result<Vec<Occurrence>> {
         let member = targets
             .get(&target)
             .ok_or_else(|| eyre!("unknown target {target}"))?;
+        let repeated = basename(&repeated);
+        let stem = member.rsplit_once('.').map(|(s, _)| s);
         ensure!(
-            repeated.is_empty() || basename(&repeated).eq_ignore_ascii_case(member),
+            repeated.is_empty()
+                || repeated.eq_ignore_ascii_case(member)
+                || stem.is_some_and(|s| repeated.eq_ignore_ascii_case(s)),
             "conflicting member for occurrence {id}"
         );
         let local = places
