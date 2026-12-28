@@ -23,6 +23,7 @@ $inputFile = Join-Path $folder "input.$extension"
 $reportFile = Join-Path $folder 'native.json'
 $progressFile = Join-Path $folder 'progress.json'
 $wrapperError = $null
+$skippedProgressWrites = 0
 $report = [ordered]@{
     schema         = 2
     app            = $App
@@ -42,16 +43,51 @@ function Write-PlateProgress([string]$Stage) {
         native_version = $report.version
     } | ConvertTo-Json -Compress
     # keep the previous complete snapshot if the worker is killed during a write
-    # ignore transient antivirus or indexer locks so progress logging cannot fail a healthy run
-    try {
-        [IO.File]::WriteAllText("$progressFile.tmp", $snapshot)
-        if ([IO.File]::Exists($progressFile)) {
-            [IO.File]::Replace("$progressFile.tmp", $progressFile, [System.Management.Automation.Language.NullString]::Value)
+    # retry briefly and ignore transient antivirus or indexer locks so progress logging cannot fail a healthy run
+    $encoding = [Text.UTF8Encoding]::new($false)
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            [IO.File]::WriteAllText("$progressFile.tmp", $snapshot, $encoding)
+            if ([IO.File]::Exists($progressFile)) {
+                [IO.File]::Replace("$progressFile.tmp", $progressFile, [System.Management.Automation.Language.NullString]::Value)
+            }
+            else { [IO.File]::Move("$progressFile.tmp", $progressFile) }
+            return
         }
-        else { [IO.File]::Move("$progressFile.tmp", $progressFile) }
+        catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($attempt -lt 3) {
+                Start-Sleep -Milliseconds 25
+                continue
+            }
+            $script:skippedProgressWrites++
+            Write-Verbose "Skipped progress update for ${Stage}: $($_.Exception.Message)"
+        }
+    }
+}
+
+function Read-PlateProgress {
+    # fall back to the temp snapshot if File.Replace failed after removing progress.json
+    foreach ($candidate in @($progressFile, "$progressFile.tmp")) {
+        if (![IO.File]::Exists($candidate)) { continue }
+        try {
+            $parsed = [IO.File]::ReadAllText($candidate) | ConvertFrom-Json
+            if ($parsed -and $parsed.PSObject.Properties['stage']) {
+                return $parsed
+            }
+        }
+        catch {
+            Write-Verbose "Skipped unreadable progress file ${candidate}: $($_.Exception.Message)"
+        }
+    }
+    return $null
+}
+
+function Clear-PlateProgressFile([string]$Path) {
+    try {
+        [IO.File]::Delete($Path)
     }
     catch [IO.IOException], [UnauthorizedAccessException] {
-        Write-Verbose "Skipped progress update for ${Stage}: $($_.Exception.Message)"
+        Write-Verbose "Skipped progress cleanup for ${Path}: $($_.Exception.Message)"
     }
 }
 
@@ -297,19 +333,24 @@ if ([IO.File]::Exists($reportFile)) {
 }
 else {
     if (!$Worker -and !$Mock -and !$wrapperError) { $wrapperError = 'PowerShell worker produced no report' }
-    if ($wrapperError -and [IO.File]::Exists($progressFile)) {
-        $last = [IO.File]::ReadAllText($progressFile) | ConvertFrom-Json
-        $report.stage = $last.stage
-        $report.native_app_run = $last.native_app_run
-        $report.version = $last.native_version
+    if ($wrapperError) {
+        $last = Read-PlateProgress
+        if ($last) {
+            $report.stage = $last.stage
+            $report.native_app_run = [bool]$last.native_app_run
+            $report.version = $last.native_version
+        }
+        $report.error = "$($report.stage) - $wrapperError"
     }
-    if ($wrapperError) { $report.error = "$($report.stage) - $wrapperError" }
+    if ($skippedProgressWrites -gt 0) {
+        $report.progress_writes_skipped = $skippedProgressWrites
+    }
     $json = $report | ConvertTo-Json -Depth 6
     [IO.File]::WriteAllText("$reportFile.tmp", $json, [Text.UTF8Encoding]::new($false))
     [IO.File]::Move("$reportFile.tmp", $reportFile)
 }
-[IO.File]::Delete($progressFile)
-[IO.File]::Delete("$progressFile.tmp")
+Clear-PlateProgressFile $progressFile
+Clear-PlateProgressFile "$progressFile.tmp"
 if ($Worker) { return }
 if (!$report.ok) { $json; exit 1 }
 if ($Verifier) {

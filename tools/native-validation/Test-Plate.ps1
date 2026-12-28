@@ -48,6 +48,7 @@ class InventorMock {
     [int]$Opens
     [int]$Closes
     [int]$FailAt
+    [bool]$BlockProgress
     [hashtable]$Values = @{}
 
     InventorMock([int]$failAt) {
@@ -60,6 +61,9 @@ class InventorMock {
     [object]Open([string]$file, [bool]$visible) {
         $this.Opens++
         if (!$this.SilentOperation -or ![IO.File]::Exists($file)) { throw 'Bad Inventor open' }
+        if ($this.BlockProgress -and $this.Opens -eq 1) {
+            $null = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetDirectoryName($file)) 'progress.json.tmp'))
+        }
         return $this
     }
     [bool]Rebuild2([bool]$accept) { return !$accept }
@@ -145,12 +149,17 @@ class SolidWorksMock {
     }
 }
 
-function Test-MockRun($Cad, [string]$App, [string]$Case, [string]$Expected) {
+function Test-MockRun($Cad, [string]$App, [string]$Case, [string]$Expected, [switch]$AllowProgressRemnants) {
     $folder = Join-Path $root $Case
     $null = & "$PSScriptRoot/Validate-Plate.ps1" -Mock -MockCad $Cad -App $App -Pack $root -OutputDirectory $folder
     $result = Get-Content -Raw -LiteralPath (Join-Path $folder 'native.json') | ConvertFrom-Json
     if ($result.native_app_run -ne $false -or $result.schema -ne 2) { throw "Invalid provenance in $Case" }
-    if (Get-ChildItem -LiteralPath $folder -Filter 'progress.json*') { throw "Stale progress in $Case" }
+    if (!$AllowProgressRemnants -and (Get-ChildItem -LiteralPath $folder -Filter 'progress.json*')) { throw "Stale progress in $Case" }
+    if ($AllowProgressRemnants) {
+        if (!$result.PSObject.Properties['progress_writes_skipped'] -or $result.progress_writes_skipped -le 0) {
+            throw "Expected skipped progress write count in $Case"
+        }
+    }
     if ($App -eq 'inventor') {
         if ($Cad.SilentOperation -or $Cad.Closes -ne $Cad.Opens) { throw "Inventor cleanup failed in $Case" }
     }
@@ -192,6 +201,9 @@ function Test-MockRun($Cad, [string]$App, [string]$Case, [string]$Expected) {
         '"width" = 60mm', '"depth" = 40mm', '"thickness" = 10mm', '"fillet" = 3mm',
         '"half" = "width" / 2', '"rounding" = "fillet"'))
 Test-MockRun -Cad ([InventorMock]::new(0)) -App inventor -Case complete -Expected ''
+$blocked = [InventorMock]::new(0)
+$blocked.BlockProgress = $true
+Test-MockRun -Cad $blocked -App inventor -Case blocked-progress -Expected '' -AllowProgressRemnants
 Test-MockRun -Cad ([InventorMock]::new(8)) -App inventor -Case cut -Expected 'thickness reopen - BlindCut HealthStatus 11780'
 $complete = [SolidWorksMock]::new()
 Test-MockRun -Cad $complete -App solidworks -Case solidworks -Expected ''
@@ -218,10 +230,15 @@ function Get-PlateTestProcess {
             native_app_run = $true
             native_version = $complete.LastProgress.native_version
         }
-        [IO.File]::WriteAllText((Join-Path $destination 'progress.json'), ($progress | ConvertTo-Json -Compress))
+        $progressName = if ($testProcess.ProgressTmpOnly) { 'progress.json.tmp' } else { 'progress.json' }
+        [IO.File]::WriteAllText((Join-Path $destination $progressName), ($progress | ConvertTo-Json -Compress))
     }
     else {
         Copy-Item -LiteralPath $workerEvidence -Destination (Join-Path $destination 'native.json')
+        if ($testProcess.LockCleanup) {
+            $null = [IO.Directory]::CreateDirectory((Join-Path $destination 'progress.json'))
+            $null = [IO.Directory]::CreateDirectory((Join-Path $destination 'progress.json.tmp'))
+        }
     }
     return $testProcess
 }
@@ -230,12 +247,14 @@ function Test-Wrapper([string]$Case, $Code, [string]$Expected) {
     $workerEvidence = Join-Path $root 'solidworks/native.json'
     $folder = Join-Path $root $Case
     $testProcess = [pscustomobject]@{
-        Cached   = $false
-        Waited   = $false
-        Killed   = $false
-        Disposed = $false
-        Timeout  = $Case -eq 'timeout'
-        ExitCode = $Code
+        Cached          = $false
+        Waited          = $false
+        Killed          = $false
+        Disposed        = $false
+        Timeout         = $Case -like 'timeout*'
+        ProgressTmpOnly = $Case -eq 'timeout-tmp'
+        LockCleanup     = $Case -eq 'cleanup-locked'
+        ExitCode        = $Code
     }
     $testProcess | Add-Member ScriptProperty Handle {
         $this.Cached = $true
@@ -283,6 +302,8 @@ function Test-Wrapper([string]$Case, $Code, [string]$Expected) {
 }
 
 Test-Wrapper -Case success -Code 0 -Expected ''
+Test-Wrapper -Case cleanup-locked -Code 0 -Expected ''
 Test-Wrapper -Case missing-code -Code $null -Expected 'no exit code'
 Test-Wrapper -Case nonzero-code -Code 8 -Expected 'exited with code 8'
 Test-Wrapper -Case timeout -Code $null -Expected 'accepted reopen - COM timed out'
+Test-Wrapper -Case timeout-tmp -Code $null -Expected 'accepted reopen - COM timed out'
