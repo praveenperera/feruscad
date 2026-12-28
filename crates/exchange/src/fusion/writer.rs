@@ -21,11 +21,11 @@ use eyre::{Result, ensure};
 use feruscad_files::{
     RoundFaces,
     parametric::{
-        Check, Depth, FirstWork, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart,
-        Rebuilt, RebuiltPart, Status, Support, Work,
+        Check, FirstWork, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart,
+        Rebuilt, RebuiltPart, Status, Work,
     },
 };
-use feruscad_kernel::{Placement, PlaneName, Solid};
+use feruscad_kernel::{Placement, Solid};
 use recipe::{From, Recipe, Step};
 use std::collections::BTreeSet;
 use structure::{package::Package, plain, segment::Segment};
@@ -308,64 +308,49 @@ pub fn write_fusion(
             .ok_or_else(unknown)?,
         built: rebuilt.part(key).ok_or_else(unknown)?,
     };
-    // a stored prefix must include the last feature that cannot be replayed
-    let barrier = part
-        .plan
-        .then
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(i, step)| {
-            let reason = match &step.work {
-                Work::Pad { .. } => "additional pad",
-                Work::Pocket { sketch, .. } if sketch.offset().is_some() => "offset pocket",
-                Work::Pocket { sketch, .. } if !sketch.holes().is_empty() => "pocket with islands",
-                Work::Pocket {
-                    on: Support::Plane(PlaneName::Xy),
-                    depth: Depth::AlongNormal(_),
-                    ..
-                } => return None,
-                Work::Pocket {
-                    depth: Depth::AlongNormal(_),
-                    ..
-                } => "unsupported cut along the normal",
-                Work::Pocket {
-                    on: Support::Face(_),
-                    ..
-                }
-                | Work::Round { .. }
-                | Work::Chamfer { .. } => return None,
-                Work::Pocket { .. } => "pocket without a face reference",
-            };
-            Some((
-                i + 2,
-                format!("{}: {reason} requires stored geometry", step.name),
-            ))
-        });
-    let attempt = match &barrier {
-        Some((_, why)) => Err(eyre::eyre!(why.clone())),
-        None => part.history(0, ""),
+    let (first, attempt) = match model::preflight(model, part.plan, part.built) {
+        Ok(()) => (1, part.history(0, "")),
+        Err((prefix, why)) => (prefix, Err(why)),
     };
     let mut out = match attempt {
         Ok(out) => out,
         Err(error) => {
             let why = format!("{error:#}");
+            let invalid_name = error.downcast_ref::<formula::NameError>().map(|failure| {
+                use formula::NameError::{Conflict, Invalid, Reserved};
+                let (item, reason) = match failure {
+                    Reserved(name) => (name, "reserved_parameter_name"),
+                    Invalid(name) => (name, "invalid_parameter_name"),
+                    Conflict(name, _) => (name, "case_insensitive_parameter_conflict"),
+                };
+                evidence(
+                    item,
+                    "parameter",
+                    Origin::Authored,
+                    Outcome::Unsupported,
+                    reason,
+                )
+                .detail(failure.to_string())
+            });
             if mode == HistoryMode::Strict {
+                let mut reasons = part.items(None, &why)?;
+                reasons.extend(invalid_name);
                 return Err(Error::StrictHistoryRefused {
                     part: key.clone(),
-                    reasons: part.items(None, &why)?,
+                    reasons,
                 });
             }
-            let first = barrier.map_or(1, |(count, _)| count);
             let replay = (first..part.built.stage_count()).find_map(|n| part.history(n, &why).ok());
-            if let Some(out) = replay {
+            let mut out = if let Some(out) = replay {
                 out
             } else {
                 let mut out =
                     write_fusion_fixed(key.as_str(), &part.built.solid, Placement::STILL)?;
                 out.transfers.extend(part.items(None, &why)?);
                 out
-            }
+            };
+            out.transfers.extend(invalid_name);
+            out
         }
     };
     for other in model.parts().iter().filter(|other| other.name != *key) {
@@ -414,10 +399,10 @@ pub fn write_fusion(
 
 impl Part<'_> {
     fn history(&self, prefix: usize, why: &str) -> Result<FusionExport> {
-        let recipe = model::translate(self.model, self.plan, self.built, prefix)
-            .map_err(|e| eyre::eyre!(e))?;
+        let (recipe, assumptions) = model::translate(self.model, self.plan, self.built, prefix)?;
         let written = write::write(&recipe, self.built, prefix.saturating_sub(1))?;
         let mut items = self.items(Some((&recipe, prefix)), why)?;
+        items.extend(assumptions);
         for (id, size) in recipe.sizes() {
             if size.origin() == Source::Generated || !size.formula().is_fixed() {
                 items.push(

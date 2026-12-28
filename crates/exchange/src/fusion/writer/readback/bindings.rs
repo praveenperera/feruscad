@@ -1,0 +1,212 @@
+//! Follow the links in the saved Design segment. A decoder may reconstruct a
+//! feature from parameter roles even when the feature names the wrong owner
+
+use super::super::{
+    formula::Kind,
+    recipe::{From, Recipe, Rule, SizeId, Sketch, Step},
+    structure::{
+        bytes::Reader,
+        design::CONTAINER,
+        item,
+        parameter::Parameter,
+        segment::{Record, Segment},
+    },
+};
+use eyre::{OptionExt, Result, WrapErr, ensure};
+
+fn link(reader: &mut Reader<'_>) -> Result<u64> {
+    reader
+        .reference()?
+        .ok_or_eyre("missing dimension reference")
+}
+
+fn at(record: &Record, offset: usize) -> Result<u64> {
+    link(&mut Reader::at(&record.body, offset))
+}
+
+struct Scope<'a> {
+    recipe: &'a Recipe,
+    segment: &'a Segment,
+    feature: &'a Record,
+}
+
+impl<'a> Scope<'a> {
+    fn record(&self, id: u64, guid: &str) -> Result<&'a Record> {
+        let record = self.segment.get(id)?;
+        ensure!(
+            self.segment.type_of(record).guid.eq_ignore_ascii_case(guid),
+            "unexpected type at dimension record {id}"
+        );
+        Ok(record)
+    }
+
+    // the owner stores its scope before the local index and cached value
+    fn parameter(&self, owner: u64, role: &str) -> Result<Parameter> {
+        let record = self.record(owner, item::OWNER.guid())?;
+        ensure!(
+            at(record, 13)? == self.feature.id,
+            "dimension belongs to another feature"
+        );
+        let size = Parameter::read(self.segment, at(record, 37)?)?;
+        ensure!(
+            size.owner == Some(owner),
+            "parameter {} names another owner",
+            size.name
+        );
+        ensure!(
+            size.role.split('-').next() == Some(role),
+            "expected {role}, got {}",
+            size.role
+        );
+        Ok(size)
+    }
+
+    fn driver(&self, owner: u64, role: &str, wanted: SizeId) -> Result<()> {
+        let found = self.parameter(owner, role)?;
+        let size = self.recipe.named(wanted);
+        let name = size.name();
+        // a shared size gets a local model parameter whose sole expression is its name
+        let alias = self.recipe.find(&found.name).is_none() && found.equation == name;
+        ensure!(
+            found.name == name || alias,
+            "{role} must use {name}, got {} = {}",
+            found.name,
+            found.equation
+        );
+        let (unit, value) = match size.kind() {
+            Kind::Length => ("mm", found.value * 10.),
+            Kind::Angle => ("deg", found.value.to_degrees()),
+            Kind::Number => ("", found.value),
+        };
+        ensure!(
+            found.unit == unit && (value - size.value()).abs() < super::SPECK,
+            "wrong unit or value for {role} driven by {name}"
+        );
+        Ok(())
+    }
+
+    fn extrusion(&self, offset: Option<SizeId>, depth: SizeId) -> Result<()> {
+        // the first reference after the extent flags and direction is the optional offset
+        let mut reader = Reader::at(&self.feature.body, 59);
+        let stored = reader.reference()?;
+        ensure!(
+            stored.is_some() == offset.is_some(),
+            "wrong extrusion start"
+        );
+        if let (Some(owner), Some(height)) = (stored, offset) {
+            let start = self.parameter(owner, "ProfileOffset")?;
+            let (top, deep) = (self.recipe.named(height), self.recipe.named(depth));
+            ensure!(
+                start.equation == format!("{} - {}", top.name(), deep.name())
+                    && start.unit == "mm"
+                    && (start.value * 10. - (top.value() - deep.value())).abs() < super::SPECK,
+                "incorrect cut start equation or value"
+            );
+        }
+        ensure!(reader.reference()?.is_none(), "unexpected second offset");
+        self.driver(link(&mut reader)?, "AlongDistance", depth)
+    }
+
+    fn sketch(&self, sketch: &Sketch) -> Result<()> {
+        let mut scope = Reader::at(&self.feature.body, 11);
+        let count = scope.count(11)?;
+        let owners = (0..count)
+            .map(|_| link(&mut scope))
+            .collect::<Result<Vec<_>>>()?;
+        scope.take(5)?;
+        let container = self.record(link(&mut scope)?, CONTAINER)?;
+        let mut frames = Reader::at(&container.body, 14);
+        ensure!(
+            frames.ascii()? == "EntityGenesis" && frames.ascii()? == "IntrinsicMetaTypeuint64",
+            "unknown sketch container"
+        );
+        frames.u64()?;
+        frames.utf16()?;
+        frames.take(9)?;
+        let relations = frames.count(11)?;
+        frames.take(relations * 11)?;
+        ensure!(
+            frames.u8()? == 1 && frames.count(11)? == count,
+            "wrong sketch dimension count"
+        );
+        let dimensions = sketch
+            .all_rules()
+            .iter()
+            .filter_map(|rule| rule.size().map(|size| (rule, size)));
+        ensure!(
+            dimensions.clone().count() == count,
+            "wrong number of driving dimensions"
+        );
+        for (owner, (rule, size)) in owners.into_iter().zip(dimensions) {
+            let (guid, role, members) = match rule {
+                Rule::Distance(..) => (
+                    "8C780195-72C0-4a56-A911-E43AB14357F2",
+                    "Linear Dimension",
+                    2,
+                ),
+                Rule::Radius(..) => (
+                    "8EDAC24D-35D4-4591-B8E7-B3EA081C9DF0",
+                    "Radial Dimension",
+                    1,
+                ),
+                Rule::Angle(..) => (
+                    "6EEAFDE5-59C4-424D-8EBE-77CDBC562017",
+                    "Angular Dimension",
+                    2,
+                ),
+                _ => unreachable!("only driving rules have sizes"),
+            };
+            let frame = self.record(link(&mut frames)?, guid)?;
+            // the text has variable length. The frame ends with owner, member list and null
+            let end = frame
+                .paired
+                .ok_or_eyre("dimension frame has no inner header")?;
+            let start = end
+                .checked_sub(11 + 4 + members * 11 + 1)
+                .ok_or_eyre("short dimension frame")?;
+            let mut tail = Reader::at(&frame.body, start);
+            ensure!(
+                link(&mut tail)? == owner && tail.count(11)? == members,
+                "dimension frame names another owner"
+            );
+            self.driver(owner, role, size)?;
+        }
+        Ok(())
+    }
+
+    fn check(&self, step: &Step) -> Result<()> {
+        match *step {
+            Step::Sketch(id) => self.sketch(self.recipe.sketch_of(id)),
+            Step::Extrude { height, .. } => self.extrusion(None, height),
+            Step::Pocket {
+                body, from, depth, ..
+            } => {
+                let offset = (from == From::Top).then(|| self.recipe.body(body).1);
+                self.extrusion(offset, depth)
+            }
+            Step::Hole { diameter, .. } => {
+                // the writer emits a simple through drill with no thread or counterbore
+                self.driver(at(self.feature, 182)?, "HoleDiameter", diameter)
+            }
+            Step::Fillet { radius, .. } => {
+                let set = self.record(at(self.feature, 14)?, item::FILLET_SET.guid())?;
+                self.driver(at(set, 52)?, "Radius", radius)
+            }
+            Step::Chamfer { size, .. } => {
+                let set = self.record(at(self.feature, 34)?, item::CHAMFER_SET.guid())?;
+                self.driver(at(set, 13)?, "Distance", size)
+            }
+        }
+    }
+}
+
+/// Check the dimensions of one entry after the timeline kinds match
+pub(crate) fn check(recipe: &Recipe, segment: &Segment, id: u64, step: &Step) -> Result<()> {
+    Scope {
+        recipe,
+        segment,
+        feature: segment.get(id)?,
+    }
+    .check(step)
+    .wrap_err_with(|| format!("parameter binding of feature {id}"))
+}

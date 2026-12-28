@@ -20,106 +20,79 @@ pub enum Kind {
     Number,
 }
 
-/// A unit that a formula may name
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    /// Millimeters
-    Mm,
-    /// Centimeters
-    Cm,
-    /// Meters
-    M,
-    /// Inches
-    In,
-    /// Degrees
-    Deg,
-    /// Radians
-    Rad,
-    /// No unit
-    Plain,
+/// A name that cannot be confused with a constant, operator or unit in Fusion
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParameterName(String);
+
+/// Why a parameter cannot be referenced unambiguously
+#[derive(Debug, thiserror::Error)]
+pub enum NameError {
+    #[error("Fusion reserves {0:?} for a constant, function, operator or unit")]
+    Reserved(String),
+    #[error("{0:?} cannot stand in a Fusion formula")]
+    Invalid(String),
+    #[error("Fusion parameter names are case-insensitive, so {0:?} and {1:?} conflict")]
+    Conflict(String, String),
 }
 
-impl Unit {
-    const ALL: [Self; 7] = [
-        Self::Mm,
-        Self::Cm,
-        Self::M,
-        Self::In,
-        Self::Deg,
-        Self::Rad,
-        Self::Plain,
-    ];
-
-    /// Its symbol, which is empty for a plain number
-    pub fn symbol(self) -> &'static str {
-        match self {
-            Self::Mm => "mm",
-            Self::Cm => "cm",
-            Self::M => "m",
-            Self::In => "in",
-            Self::Deg => "deg",
-            Self::Rad => "rad",
-            Self::Plain => "",
-        }
-    }
-
-    /// The unit with a symbol
-    pub fn find(symbol: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|unit| unit.symbol() == symbol)
-    }
-
-    fn kind(self) -> Kind {
-        match self {
-            Self::Mm | Self::Cm | Self::M | Self::In => Kind::Length,
-            Self::Deg | Self::Rad => Kind::Angle,
-            Self::Plain => Kind::Number,
-        }
-    }
-
-    /// How many mm, degrees or ones it is
-    fn factor(self) -> f64 {
-        match self {
-            Self::Mm | Self::Deg | Self::Plain => 1.0,
-            Self::Cm => 10.0,
-            Self::M => 1000.0,
-            Self::In => 25.4,
-            Self::Rad => 180.0 / std::f64::consts::PI,
-        }
+impl fmt::Display for ParameterName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
-/// A number with its unit, as somebody wrote it. It is finite and never below 0, as a sign stands in
-/// front of it
+impl ParameterName {
+    /// Original spelling for display and equations
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::str::FromStr for ParameterName {
+    type Err = NameError;
+
+    fn from_str(name: &str) -> Result<Self, NameError> {
+        // reserve unit tokens even when the writer only emits mm and deg
+        const RESERVED: &str = "
+            PI E Gravity SpeedOfLight
+            if and or not true false max min abs sin cos tan asin acos atan atan2
+            sinh cosh tanh asinh acosh atanh sqrt pow floor ceil round ln log log10
+            exp sign random mod truncate trunc isolate unitless ul
+            mm cm dm m km um micron nm in inch ft yd mi mil nauticalMile
+            deg rad grad rev rpm gon g kg mg lb lbm oz slug ton tonne
+            s ms sec h hr day L mL gal qt pt N kN lbf Pa kPa MPa GPa bar psi ksi
+            J kJ W kW hp Hz kHz K degC degF degR A V Ohm
+        ";
+        if RESERVED
+            .split_ascii_whitespace()
+            .any(|word| word.eq_ignore_ascii_case(name))
+        {
+            return Err(NameError::Reserved(name.to_owned()));
+        }
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(NameError::Invalid(name.to_owned()));
+        }
+        Ok(Self(name.to_owned()))
+    }
+}
+
+/// A nonnegative literal in mm, degrees or scalar units
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Amount {
     number: f64,
-    unit: Unit,
-}
-
-impl Amount {
-    /// Fails for a number below 0 or one that is not finite
-    pub fn new(number: f64, unit: Unit) -> Result<Self> {
-        ensure!(number.is_finite() && number >= 0.0, "{number} is no amount");
-        Ok(Self { number, unit })
-    }
-
-    /// An amount in the unit that this crate counts a kind in
-    pub fn of(number: f64, kind: Kind) -> Result<Self> {
-        let unit = match kind {
-            Kind::Length => Unit::Mm,
-            Kind::Angle => Unit::Deg,
-            Kind::Number => Unit::Plain,
-        };
-        Self::new(number, unit)
-    }
+    kind: Kind,
 }
 
 impl fmt::Display for Amount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.unit {
-            Unit::Plain => write!(f, "{}", self.number),
-            unit => write!(f, "{} {}", self.number, unit.symbol()),
-        }
+        let unit = match self.kind {
+            Kind::Length => " mm",
+            Kind::Angle => " deg",
+            Kind::Number => "",
+        };
+        write!(f, "{}{unit}", self.number)
     }
 }
 
@@ -179,7 +152,8 @@ struct Quantity {
 impl Formula {
     /// A number of mm, degrees or ones
     pub fn amount(number: f64, kind: Kind) -> Result<Self> {
-        Ok(Self::Amount(Amount::of(number, kind)?))
+        ensure!(number.is_finite() && number >= 0.0, "{number} is no amount");
+        Ok(Self::Amount(Amount { number, kind }))
     }
 
     /// Two parts with an operation between them
@@ -210,7 +184,7 @@ impl Formula {
             },
         };
         Ok(match self {
-            Self::Amount(own) => of_kind(own.number * own.unit.factor(), own.unit.kind()),
+            Self::Amount(own) => of_kind(own.number, own.kind),
             Self::Size(id) => {
                 let (value, kind) = of(*id);
                 of_kind(value, kind)
@@ -297,8 +271,4 @@ impl Formula {
             Self::Amount(_) | Self::Size(_) => 3,
         }
     }
-}
-/// Whether a letter may stand in the name of a size
-pub(crate) fn is_of_name(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
 }

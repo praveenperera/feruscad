@@ -1,5 +1,7 @@
 //! Check the operations and edge selections returned by the independent decoder
 
+pub(super) mod bindings;
+
 use super::{
     build::{Corner, Reach},
     recipe::{BodyId, PointId, Recipe, Step},

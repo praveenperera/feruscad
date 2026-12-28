@@ -106,7 +106,6 @@ pub fn write(
     built: &feruscad_files::parametric::RebuiltPart,
     start: usize,
 ) -> Result<Written> {
-    let split = Split::of(recipe)?;
     let shapes = states(recipe, Tolerance::STANDARD)?;
     ensure!(
         shapes.len() + start == built.stage_count(),
@@ -118,6 +117,11 @@ pub fn write(
             .ok_or_eyre("missing stage")?;
         super::verify::same(stage, &state[0])?;
     }
+    encode(recipe, &shapes)
+}
+
+pub(super) fn encode(recipe: &Recipe, shapes: &[Vec<Shape>]) -> Result<Written> {
+    let split = Split::of(recipe)?;
     let bodies = recipe.bodies().len();
     let (base, later) = shapes.split_at(bodies);
     let first = base.last().ok_or_eyre("no step makes a body")?;
@@ -125,6 +129,9 @@ pub fn write(
         .sizes()
         .map(|(id, _)| id)
         .filter(|id| !split.own.contains(id));
+    for (now, start) in later.iter().flat_map(|state| state.iter().zip(first)) {
+        check_room(start.bounds(), now.bounds())?;
+    }
     let ir = lower(recipe, &split.base, &sizes.collect(), first)?;
     let (bytes, losses) = archive::library_file(&ir)?;
 
@@ -135,9 +142,6 @@ pub fn write(
     set_equations(&mut segment, equation)?;
 
     if !split.items.is_empty() {
-        for (now, start) in later.iter().flat_map(|state| state.iter().zip(first)) {
-            check_room(start.bounds(), now.bounds())?;
-        }
         let mut work = Work::open(recipe, &split, segment, &package)?;
         for (step, state) in split.items.iter().zip(later) {
             work.add(step, state)?;

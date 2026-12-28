@@ -18,7 +18,7 @@ use super::tables::{Context, Identities, Need, Needs, Ordered, Owned, Table, Tim
 
 /// The type of the item of a sketch
 pub const SKETCH: &str = "8DA771B7-52ED-42FC-94E2-2353FE141373";
-const CONTAINER: &str = "44A64366-4BD3-4B24-881A-F94C206E8F2D";
+pub(crate) const CONTAINER: &str = "44A64366-4BD3-4B24-881A-F94C206E8F2D";
 const POINT: &str = "C2CEDAE7-1716-47C1-B7B1-07B70081D0FB";
 const LINE: &str = "DCA267ED-D615-4934-B64F-AD805E8003E2";
 const CIRCLE: &str = "F0130424-8B7E-4092-93C9-1CA807482534";

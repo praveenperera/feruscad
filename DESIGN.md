@@ -378,15 +378,19 @@ The optional `fusion` feature of `feruscad-exchange` writes F3D parts.
   driving equations, constrained XY polygons and circles, a pad, through and
   blind cuts from either cap, blind cuts along the XY plane normal, and
   vertical corner fillets and even chamfers.
-  Rows keep separate features and their position formulas, including negative spacing
+  Rows keep separate features and their position formulas, including negative spacing.
+  The writer checks cut outlines before writing the step records. Fusion names
+  ignore case and cannot use reserved constants, functions, operators or units.
+  Transfers identify signed coordinates that must stay on the same side of zero
 - `HistoryMode::Strict` requires `EditableHistory`. With `AllowFixed`, a checked
   intermediate block at the origin can become a constant pad with later steps
   on unique supports (`CheckedIntermediateSolid`). Otherwise the writer stores
   the exact final bodies (`CheckedFixedSolid`). Transfers record lost dependencies,
   inferred rules, sketch freedom and invalidated checks
 - `write_fusion_fixed` stores the exact bodies at the requested placement.
-  Both writers check the saved geometry. History checks also cover the timeline,
-  equations, sketch rules and references
+  Both writers check the saved geometry. History readback checks the timeline,
+  equations, sketch constraint count and selected edges. It follows each sketch
+  dimension and feature size to its driving parameter in the saved records
 - The record writer adapts the [cadmpeg contributors' format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)
   (CC BY 4.0) and measurements of their CC0 Fusion files. The audit in
   `fusion/writer/structure/held.tsv` and `plain.rs` retains 127 unexplained

@@ -4,8 +4,9 @@
 
 FerusCAD uses [cadmpeg 0.7.17](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42)
 by the cadmpeg contributors under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
-The Inventor record layouts adapt the contributors’ [format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)
+The Inventor and Fusion record layouts adapt the contributors’ [format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)
 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The Fusion layouts also use measurements of the contributors’ CC0 Fusion corpus.
 FerusCAD uses fewer record types and generates new topology, placement,
 browser and result records for fixed solids.
 

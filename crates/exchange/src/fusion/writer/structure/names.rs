@@ -2,7 +2,8 @@
 //!
 //! Each list of parameters has a companion record with the same parameters by name
 
-use std::collections::{BTreeMap, BTreeSet};
+use super::super::formula::NameError;
+use std::collections::BTreeMap;
 
 use eyre::{OptionExt, Result, ensure};
 
@@ -116,13 +117,12 @@ pub fn fill(segment: &mut Segment) -> Result<usize> {
     let mut bound = 0;
     for of in collections(segment)? {
         let mut names = BTreeMap::new();
-        let mut taken = BTreeSet::new();
+        let mut taken = BTreeMap::new();
         for &id in &of.members {
             let name = Parameter::read(segment, id)?.name;
-            ensure!(
-                taken.insert(name.to_lowercase()),
-                "two parameters are named {name}"
-            );
+            if let Some(first) = taken.insert(name.to_ascii_lowercase(), name.clone()) {
+                return Err(NameError::Conflict(first, name).into());
+            }
             ensure!(id != of.id && id != of.companion, "the list holds itself");
             ensure!(
                 names.insert(id, name).is_none(),

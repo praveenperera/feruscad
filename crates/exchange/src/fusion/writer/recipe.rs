@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::Origin;
 
-use super::formula::{Formula, Kind, Unit, is_of_name};
+use super::formula::{Formula, Kind, NameError, ParameterName};
 use super::solve::solved;
 
 /// A size in mm above 0 and finite
@@ -36,7 +36,7 @@ impl Size {
 /// A size that a person changes by its name, or that follows others
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedSize {
-    name: String,
+    name: ParameterName,
     value: f64,
     kind: Kind,
     formula: Formula,
@@ -46,7 +46,7 @@ pub struct NamedSize {
 impl NamedSize {
     /// The name that the parameter list shows
     pub fn name(&self) -> &str {
-        &self.name
+        self.name.as_str()
     }
 
     /// The value now, in mm or degrees
@@ -428,14 +428,17 @@ pub struct Recipe {
 impl Recipe {
     /// Adds a size with a formula of sizes that this recipe has
     pub fn add_size(&mut self, name: &str, formula: Formula) -> Result<SizeId> {
-        let is_word = name.starts_with(|c: char| c.is_ascii_alphabetic())
-            && name.chars().all(is_of_name)
-            && Unit::find(name).is_none();
-        ensure!(is_word, "{name:?} cannot stand in a formula");
-        ensure!(self.find(name).is_none(), "two sizes are called {name}");
-        let (value, kind) = self.value(name, &formula)?;
+        let name = name.parse::<ParameterName>()?;
+        if let Some(s) = self
+            .sizes
+            .iter()
+            .find(|s| s.name().eq_ignore_ascii_case(name.as_str()))
+        {
+            return Err(NameError::Conflict(s.name().into(), name.as_str().into()).into());
+        }
+        let (value, kind) = self.value(name.as_str(), &formula)?;
         self.sizes.push(NamedSize {
-            name: name.to_owned(),
+            name,
             value,
             kind,
             formula,
@@ -561,7 +564,9 @@ impl Recipe {
 
     /// The size with a name
     pub fn find(&self, name: &str) -> Option<SizeId> {
-        self.sizes().find(|(_, s)| s.name == name).map(|(id, _)| id)
+        self.sizes()
+            .find(|(_, s)| s.name() == name)
+            .map(|(id, _)| id)
     }
 
     /// The named size with an id
@@ -599,7 +604,7 @@ impl Recipe {
 
     /// A formula in the words that a person would type
     pub fn words(&self, formula: &Formula) -> String {
-        formula.text(&|id| self.sizes[id.0].name.clone())
+        formula.text(&|id| self.sizes[id.0].name().to_owned())
     }
 
     /// The sketch with an id

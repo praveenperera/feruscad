@@ -166,9 +166,13 @@ fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
 }
 
 fn timeline(recipe: &Recipe, segment: &Segment) -> Result<()> {
-    let found: Vec<_> = items(segment)?.into_iter().map(|(_, kind)| kind).collect();
+    let timeline = items(segment)?;
+    let found: Vec<_> = timeline.iter().map(|&(_, kind)| kind).collect();
     let wanted: Vec<_> = recipe.steps().map(kind).collect();
     ensure!(found == wanted, "the timeline is {found:?}");
+    for ((id, _), step) in timeline.into_iter().zip(recipe.steps()) {
+        super::readback::bindings::check(recipe, segment, id, step)?;
+    }
     Ok(())
 }
 
@@ -253,3 +257,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod faults;

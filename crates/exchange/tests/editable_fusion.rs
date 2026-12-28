@@ -543,6 +543,7 @@ fn unused_parameters_do_not_enter_the_file() {
         vec![],
         vec![
             (key("draft"), Formula::degrees(3.)),
+            (key("SpeedOfLight"), Formula::mm(1.)),
             (key("area"), of("width") * of("depth")),
             (key("largest"), of("width").max(of("depth"))),
         ],
@@ -551,7 +552,7 @@ fn unused_parameters_do_not_enter_the_file() {
     .unwrap();
     let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
     assert_eq!(out.editability, EditableHistory);
-    for name in ["draft", "area", "largest", "half"] {
+    for name in ["draft", "area", "largest", "half", "SpeedOfLight"] {
         assert!(
             out.transfers
                 .iter()
@@ -762,5 +763,147 @@ fn equal_spacing_at_one_value_does_not_create_a_pattern() {
             3
         );
         assert!((got.volume() - (width * 40. - 12. * PI) * 10.).abs() < 1.);
+    }
+}
+
+#[test]
+fn open_slot_after_eighty_holes_skips_replay() {
+    let mut steps = (0..80)
+        .map(|i| {
+            pocket(
+                &format!("hole{i}"),
+                circle(
+                    Formula::mm(3. + 5. * f64::from(i % 10)),
+                    Formula::mm(3. + 4. * f64::from(i / 10)),
+                    Formula::mm(0.8),
+                ),
+                Depth::Through,
+            )
+        })
+        .collect::<Vec<_>>();
+    steps.push(pocket(
+        "open",
+        rectangle(Formula::mm(4.), Formula::mm(6.), 57., 20.),
+        Depth::Blind(Formula::mm(4.)),
+    ));
+    let built = model(stock(), steps).rebuild().unwrap();
+    let start = std::time::Instant::now();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    eprintln!("80 holes and open slot export took {:?}", start.elapsed());
+    assert_eq!(out.editability, CheckedFixedSolid);
+    assert!(out.transfers.iter().any(|t| {
+        t.item == "open"
+            && t.consequence
+                .as_deref()
+                .is_some_and(|why| why.contains("cut outside the base outline"))
+    }));
+    let got = body(&out);
+    assert!(!got.contains(v3(59., 23., 8.)));
+    assert!(got.contains(v3(59., 23., 5.)));
+    assert!(!got.contains(v3(48., 31., 5.)));
+}
+
+#[test]
+fn reserved_parameter_names_cannot_drive_history() {
+    for name in [
+        "E",
+        "e",
+        "Gravity",
+        "SpeedOfLight",
+        "PI",
+        "if",
+        "yd",
+        "MIL",
+        "Sin",
+        "kg",
+        "nauticalMile",
+    ] {
+        let hole = pocket(
+            "bore",
+            circle(of(name) * 2., Formula::mm(20.), Formula::mm(2.)),
+            Depth::Through,
+        );
+        let built = with_parameters(stock(), vec![hole], vec![(key(name), Formula::mm(10.))])
+            .rebuild()
+            .unwrap();
+        let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) =
+            write_fusion(&built, &key("plate"), HistoryMode::Strict)
+        else {
+            panic!("expected refusal for {name}")
+        };
+        assert!(
+            reasons
+                .iter()
+                .any(|t| t.reason == "reserved_parameter_name" && t.item == name)
+        );
+        let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(out.editability, CheckedFixedSolid);
+        assert!(
+            out.transfers
+                .iter()
+                .any(|t| t.reason == "reserved_parameter_name" && t.item == name)
+        );
+    }
+}
+
+#[test]
+fn case_collision_identifies_both_names() {
+    let hole = pocket(
+        "bore",
+        circle(of("X"), of("x"), Formula::mm(2.)),
+        Depth::Through,
+    );
+    let built = with_parameters(
+        stock(),
+        vec![hole],
+        vec![(key("X"), Formula::mm(30.)), (key("x"), Formula::mm(20.))],
+    )
+    .rebuild()
+    .unwrap();
+    let Err(FusionExportError::StrictHistoryRefused { reasons, .. }) =
+        write_fusion(&built, &key("plate"), HistoryMode::Strict)
+    else {
+        panic!("expected conflicting names")
+    };
+    assert!(reasons.iter().any(|t| {
+        t.reason == "case_insensitive_parameter_conflict"
+            && t.consequence.as_deref().is_some_and(|s| {
+                s.contains("case-insensitive") && s.contains("\"X\"") && s.contains("\"x\"")
+            })
+    }));
+}
+
+#[test]
+fn unsigned_dimensions_report_the_current_side_of_zero() {
+    for (offset, side) in [(5., "positive"), (-5., "negative")] {
+        let base = pad(
+            "stock",
+            rectangle(of("width"), of("depth"), -30., -20.),
+            of("thick"),
+        );
+        let hole = pocket(
+            "bore",
+            circle(of("offset"), Formula::mm(5.), Formula::mm(2.)),
+            Depth::Through,
+        );
+        let built = with_parameters(base, vec![hole], vec![(key("offset"), Formula::mm(offset))])
+            .rebuild()
+            .unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        let mut sides = out
+            .transfers
+            .iter()
+            .filter(|t| t.reason == "signed_distance_side");
+        let assumption = sides.next().unwrap();
+        assert_eq!(assumption.origin, Origin::Inferred);
+        assert_eq!(assumption.item, "bore_m_x");
+        assert!(
+            assumption
+                .consequence
+                .as_deref()
+                .is_some_and(|s| s.contains(side) && s.contains("zero"))
+        );
+        assert!(sides.next().is_none());
+        assert!(!body(&out).contains(v3(offset, 5., 5.)));
     }
 }
