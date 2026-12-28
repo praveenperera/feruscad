@@ -90,7 +90,7 @@ impl Fidelity {
         counts
     }
 
-    fn json(&self) -> Json {
+    pub(super) fn json(&self) -> Json {
         let error = match self {
             Self::CaptureFailed(error, _) => Json::from(error.to_string()),
             _ => Json::Null,
@@ -103,8 +103,16 @@ impl Fidelity {
                     ("kind", gap.kind.as_str().into()),
                     ("outcome", gap.outcome.as_str().into()),
                     ("line", gap.line.into()),
-                    ("start_byte", (gap.span.start as usize).into()),
-                    ("end_byte", (gap.span.end as usize).into()),
+                    (
+                        "start_byte",
+                        gap.span
+                            .map_or(Json::Null, |span| (span.start as usize).into()),
+                    ),
+                    (
+                        "end_byte",
+                        gap.span
+                            .map_or(Json::Null, |span| (span.end as usize).into()),
+                    ),
                     ("source", gap.text.as_str().into()),
                 ])
             })

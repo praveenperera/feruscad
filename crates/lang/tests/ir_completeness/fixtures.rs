@@ -1,19 +1,22 @@
 //! A gap must fail for its recorded reason until it earns an edit and replay test
+use std::collections::BTreeMap;
+
 use feruscad::{
     Assembly, FileUnit, Mate, MeshFile, Move, Part, Plane, Point3, Seat, Solid, mm, write_stl_text,
 };
 use feruscad_files::parametric::{
-    Depth, FirstFeature, FirstWork, IntentKind, ModelError, ModelParts, Origin, ParametricModel,
-    PlannedMateRule, PlannedPart, Rebuilt, Status, Work,
+    Depth, FirstFeature, FirstWork, Formula, IntentKind, ModelError, ModelParts, Origin,
+    ParametricModel, PlannedLoop, PlannedMateRule, PlannedPart, PlannedRule, Rebuilt, Status, Work,
 };
 use feruscad_files::{FixedReason, Step};
 use feruscad_lang::{
+    calls,
     parametric::{Capture, Error, lower, lower_part},
     source::Source,
 };
 
 use super::{Replay, check_edit, compare, edit, evaluate, key, replay, same_placement, selected};
-use feruscad_kernel::FaceName;
+use feruscad_kernel::{FaceName, Placement, v3};
 
 fn strict(source: &Source, name: &str) -> Rebuilt {
     let design = evaluate(source, &[]);
@@ -73,21 +76,86 @@ pub(super) fn plate() -> Source {
     source
 }
 
+pub(super) fn bore() -> Source {
+    let source = Source::new(
+        "holes.fcad",
+        r#"//! Independently sized holes
+/// Stock width
+input width: Length = 60mm in 50mm..=70mm
+/// Stock depth
+input depth: Length = 40mm in 35mm..=45mm
+/// Stock height
+input thick: Length = 10mm in 8mm..=12mm
+/// Horizontal center
+input cx: Length = 0mm in -3mm..=3mm
+/// Vertical center
+input cy: Length = 0mm in -3mm..=3mm
+/// Through hole radius
+input bore: Length = 3mm in 2mm..=4mm
+/// Blind hole radius
+input recess: Length = 2mm in 1mm..=3mm
+/// Blind hole depth
+input plunge: Length = 4mm in 2mm..=6mm
+/// Horizontal distance
+input dx: Length = 10mm in 8mm..=12mm
+/// Vertical distance
+input dy: Length = 3mm in 1mm..=5mm
+fn build() -> Result<Design> {
+    let stock = rectangle(width, height: depth, at: (cx,cy))?.extrude(thick)?
+    let drilled = stock.drill(at: (dx,dy,thick), way: -Z, radius: bore)?
+    let result = drilled.drill(at: (-dx,-dy,thick), way: -Z, radius: recess, depth: plunge)?
+    design(parts: [part("block",result)?])
+}"#,
+    );
+    let initial = strict(&source, "block");
+    super::verify_edits(&source, &initial);
+    source
+}
+
+#[test]
+fn a_constant_zero_offset_is_elided() {
+    let source = Source::new(
+        "zero.fcad",
+        r#"//! Grounded block
+fn build() -> Result<Design> {
+    let solid = box(width: 30mm, depth: 20mm, height: 6mm, center: (15mm,10mm,3mm))?
+    design(parts: [part("block",solid)?])
+}"#,
+    );
+    let plan = strict(&source, "block");
+    assert!(
+        matches!(&plan.model().parts()[0].first.work, FirstWork::Pad {sketch,..} if sketch.offset().is_none())
+    );
+}
+
 pub(super) fn bevel() -> Source {
     let source = Source::new(
         "edge.fcad",
         r#"//! Beveled block
 /// Bevel width
 input bevel: Length = 1mm in 0.5mm..=2mm
+/// Stock width
+input width: Length = 30mm in 25mm..=35mm
+/// Stock depth
+input depth: Length = 20mm in 15mm..=25mm
+/// Stock height
+input height: Length = 6mm in 5mm..=8mm
+/// Stock center along X
+input cx: Length = 15mm in 14mm..=16mm
+/// Stock center along Y
+input cy: Length = 10mm in 9mm..=11mm
+/// Stock center along Z
+input cz: Length = 3mm in 2mm..=4mm
 fn build() -> Result<Design> {
-    let stock = box(width: 30mm, depth: 20mm, height: 6mm, center: (15mm,10mm,3mm))?.named("stock")?
+    let stock = box(width, depth, height, center: (cx,cy,cz))?.named("stock")?
     let edge = stock.named_edges("stock".side(1, of: 4), "stock".side(2, of: 4))?
     design(parts: [part("block", stock.chamfer(edge, size: bevel)?)?])
 }"#,
     );
     let first = strict(&source, "block");
     let block = &first.model().parts()[0];
-    assert!(matches!(&block.first.work, FirstWork::Pad {sketch,..} if sketch.offset().is_none()));
+    assert!(matches!(&block.first.work, FirstWork::Pad {sketch,..} if sketch.offset().is_some()));
+    super::verify_edits(&source, &first);
     assert!(
         matches!(&block.then[0].work, Work::Chamfer {size,..} if size.parameters().contains("bevel"))
     );
@@ -103,8 +171,16 @@ fn pin_with(sibling: &str) -> Source {
             r#"//! Pin
 /// Height above ground
 input lift: Length = 0mm in 0mm..=4mm
+/// Pin radius
+input radius: Length = 2.5mm in 1mm..=4mm
+/// Pin length
+input height: Length = 16mm in 10mm..=20mm
+/// Position along X
+input cx: Length = 0mm in -4mm..=4mm
+/// Position along Y
+input cy: Length = 60mm in 55mm..=65mm
 fn build() -> Result<Design> {{
-    let pin = cylinder(radius: 2.5mm, height: 16mm, at: (0mm, -60mm, lift))?
+    let pin = cylinder(radius, height, at: (cx, -cy, lift))?
     design(parts: [{sibling}part("pin", pin)?])
 }}"#
         ),
@@ -129,6 +205,7 @@ pub(super) fn pin() -> Source {
 
 fn check_lift(source: &Source) {
     let original = strict(source, "pin");
+    super::verify_edits(source, &original);
     let FirstWork::Pad { sketch, .. } = &original.model().parts()[0].first.work else {
         panic!("pin lost its pad")
     };
@@ -370,19 +447,81 @@ fn build() -> Result<Design> {{
 }
 
 #[test]
-fn manufacturing_settings_are_missing_from_the_plan() {
-    for setting in ["supports: .Everywhere", "brim: .Off", "relief: .ByPrinter"] {
+fn every_optional_part_argument_discloses_its_loss() {
+    use IntentKind::{Places, Requirements};
+    let mut cases = BTreeMap::from([
+        ("print", ("turn(180deg, around: X)", Requirements)),
+        ("bed", (r#""stock".end()"#, Requirements)),
+        ("place", ("(7mm,0mm,0mm)", Places)),
+        ("plate", ("2", Requirements)),
+        // a spot is only legal on a specified plate
+        ("spot", ("(10mm,20mm), plate: 1", Requirements)),
+        ("pieces", ("2", Requirements)),
+        ("least_contact", ("12mm2", Requirements)),
+        ("most_overhang", ("2mm2", Requirements)),
+        ("most_reach", ("2mm", Requirements)),
+        ("most_mid_air", ("2", Requirements)),
+        ("least_width", ("1mm", Requirements)),
+        ("supports", (".Everywhere", Requirements)),
+        ("brim", (".Off", Requirements)),
+        ("body_gap", (".Loose", Requirements)),
+        ("relief", (".ByPrinter", Requirements)),
+        (
+            "filament",
+            (
+                r#"filament(slot: 1, name: "blue", color: rgb(10,20,30))?"#,
+                Requirements,
+            ),
+        ),
+    ]);
+    let live = calls(None);
+    let signature = live
+        .iter()
+        .find_map(|call| {
+            call.signature
+                .strip_prefix("part(name: Text, solid: Solid, ")?
+                .strip_suffix(") -> Result<Part>")
+        })
+        .unwrap();
+    for parameter in signature.split(", ") {
+        let (name, ty) = parameter.split_once(": ").unwrap();
+        assert!(
+            ty.starts_with("Option<") && ty.ends_with('>'),
+            "{parameter}"
+        );
+        let (value, expected) = cases
+            .remove(name)
+            .unwrap_or_else(|| panic!("missing part option test for {name}"));
+        let setting = format!("{name}: {value}");
         let source = Source::new(
             "settings.fcad",
             format!(
                 r#"//! Print settings
 fn build() -> Result<Design> {{
-    design(parts: [part("sample", circle(radius: 5mm)?.extrude(6mm)?, {setting})?])
+    let stock = rectangle(width: 20mm, height: 10mm)?.extrude(6mm)?.named("stock")?
+    design(parts: [part("sample", stock, {setting})?])
 }}"#
             ),
         );
-        gap(7, &source, Gap::Partial(IntentKind::Requirements), setting);
+        let design = evaluate(&source, &[]);
+        for result in [
+            lower(&source, key("model")),
+            lower_part(&source, key("model"), key("sample")),
+        ] {
+            let super::Fidelity::PartialEditableIr(losses) =
+                super::measure(&source, design.parts(), result)
+            else {
+                panic!("rank 7: verify capture of {setting} before promoting it")
+            };
+            assert!(
+                losses.iter().any(|loss| loss.kind == expected
+                    && loss.outcome.is_loss()
+                    && loss.text.contains(&setting)),
+                "missing {expected:?} loss for {setting}"
+            );
+        }
     }
+    assert!(cases.is_empty(), "stale part option fixtures: {cases:?}");
 }
 
 #[test]
@@ -571,24 +710,109 @@ fn off_axis_and_countersunk_drills_need_more_than_a_pocket() {
     );
 }
 
-pub(super) fn square() -> Source {
-    let source = Source::new(
+fn square_source() -> Source {
+    Source::new(
         "square.fcad",
         r#"//! Constrained square
 /// Side length
 input run: Length = 10mm in 8mm..=15mm
+/// Anchor along X
+input anchor_x: Length = 0mm in -1mm..=1mm
+/// Anchor along Y
+input anchor_y: Length = 0mm in -1mm..=1mm
 fn build() -> Result<Design> {
     let profile = sketch_polygon(
         near: [(0mm,0mm),(10mm,0mm),(10mm,10mm),(0mm,10mm),(5mm,5mm),(0mm,0mm)],
-        rules: [pin_at(0,(0mm,0mm)), horizontal(0,1), vertical(1,2), parallel(0,1,3,2),
+        rules: [pin_at(0,(anchor_x,anchor_y)), horizontal(0,1), vertical(1,2), parallel(0,1,3,2),
             perpendicular(0,1,0,3), equal_length(0,1,1,2), sketch_distance(0,1,run),
-            symmetric(0,2,4), tangent(0,1,2), coincident(0,5), sketch_angle(0,1,1,2,90deg)],
+            symmetric(0,2,4), tangent(0,1,2), coincident(0,5), sketch_angle(1,2,2,3,90deg)],
         outline: [0,1,2,3])?
     design(parts: [part("square",profile.extrude(2mm)?)?])
 }"#,
+    )
+}
+
+fn square_rules(plan: &Rebuilt) -> &[PlannedRule] {
+    let FirstWork::Pad { sketch, .. } = &plan.model().parts()[0].first.work else {
+        panic!("missing square profile")
+    };
+    assert_eq!(
+        sketch.outline(),
+        &PlannedLoop::UnorientedPolygon(["p0", "p1", "p2", "p3"].map(key).into())
     );
+    sketch.rules()
+}
+
+fn check_square_rules(actual: &[PlannedRule]) {
+    use PlannedRule::{Angle, At, Distance, EqualLength, Horizontal, Vertical};
+    let angle = |a, b, c, d, value| Angle {
+        a: key(a),
+        b: key(b),
+        c: key(c),
+        d: key(d),
+        angle: Formula::degrees(value),
+    };
+    let equal = |a, b, c, d| EqualLength {
+        a: key(a),
+        b: key(b),
+        c: key(c),
+        d: key(d),
+    };
+    let expected = [
+        At {
+            point: key("p0"),
+            x: Formula::parameter(key("anchor_x")),
+            y: Formula::parameter(key("anchor_y")),
+        },
+        Horizontal {
+            a: key("p0"),
+            b: key("p1"),
+        },
+        Vertical {
+            a: key("p1"),
+            b: key("p2"),
+        },
+        angle("p0", "p1", "p3", "p2", 0.),
+        angle("p0", "p1", "p0", "p3", 90.),
+        equal("p0", "p1", "p1", "p2"),
+        Distance {
+            a: key("p0"),
+            b: key("p1"),
+            length: Formula::parameter(key("run")),
+        },
+        // symmetry requires both equal distances from the center and opposing rays
+        equal("p4", "p0", "p4", "p2"),
+        angle("p4", "p0", "p4", "p2", 180.),
+        angle("p0", "p1", "p1", "p2", 90.),
+        Distance {
+            a: key("p0"),
+            b: key("p5"),
+            length: Formula::mm(0.),
+        },
+        angle("p1", "p2", "p2", "p3", 90.),
+    ];
+    assert_eq!(actual, expected, "square constraint mismatch");
+}
+
+#[test]
+#[should_panic(expected = "square constraint mismatch")]
+fn even_a_redundant_tangent_must_survive() {
+    let initial = strict(&square_source(), "square");
+    let mut rules = square_rules(&initial).to_vec();
+    rules.remove(9);
+    check_square_rules(&rules);
+}
+
+pub(super) fn square() -> Source {
+    let source = square_source();
     let initial = strict(&source, "square");
+    check_square_rules(square_rules(&initial));
+    for name in ["anchor_x", "anchor_y"] {
+        let moved = check_edit(&source, &initial, name, mm(0.5).into());
+        check_square_rules(square_rules(&moved));
+    }
     let edited = check_edit(&source, &initial, "run", mm(12.).into());
+    check_square_rules(square_rules(&edited));
     let sketch = &edited.parts()[0].sketches[0];
     assert!((sketch.places[4].1.x - 6.).abs() < 1e-5);
     assert!((edited.parts()[0].solid.bounds().high.y - 12.).abs() < 1e-5);
@@ -601,15 +825,45 @@ pub(super) fn washer() -> Source {
         r#"//! Ring
 /// Outer radius
 input radius: Length = 12mm in 5mm..=20mm
+/// Radius of the cutout
+input inside: Length = 3mm in 2mm..=4mm
+/// Offset of the cutout along X
+input dx: Length = 0mm in -1mm..=1mm
+/// Offset of the cutout along Y
+input dy: Length = 0mm in -1mm..=1mm
+/// Ring height
+input thick: Length = 2mm in 1mm..=3mm
+/// Available width
+input room_x: Length = 30mm in 20mm..=35mm
+/// Available depth
+input room_y: Length = 30mm in 20mm..=35mm
+/// Available height
+input room_z: Length = 3mm in 1mm..=4mm
 fn build() -> Result<Design> {
     let outline = circle(radius)?
-    let hole = circle(radius: radius / 4)?
-    let ring = outline.with_holes([hole])?.extrude(2mm)?
+    let hole = circle(radius: inside, at: (dx,dy))?
+    let ring = outline.with_holes([hole])?.extrude(thick)?
     let washer = part("washer",ring)?
-    design(parts: [washer], requirements: [washer.fits_in((30mm,30mm,3mm))?])
+    design(parts: [washer], requirements: [washer.fits_in((room_x,room_y,room_z))?])
 }"#,
     );
-    let initial = strict(&source, "washer");
+    // the three limits are design inputs independent of the selected solid
+    let design = evaluate(&source, &[]);
+    let model = lower(&source, key("model"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let Replay::Editable(initial) = replay(&model, design.parts()) else {
+        panic!("washer was frozen")
+    };
+    super::verify_edits(&source, &initial);
+    for (axis, limit) in [("room_x", 20.), ("room_y", 20.), ("room_z", 1.)] {
+        let too_small = edit(&initial, &key(axis), mm(limit).into());
+        let open: Vec<_> = too_small.model().open_requirements().collect();
+        assert_eq!(open.len(), 1, "{axis}");
+        assert!(matches!(open[0].1, Status::Failed { .. }));
+        assert!(open[0].0.reason.contains("fits_in"));
+    }
     check_edit(&source, &initial, "radius", mm(14.).into());
     let failed = edit(&initial, &key("radius"), mm(16.).into());
     assert_eq!(failed.model().open_requirements().count(), 2);
@@ -661,7 +915,7 @@ fn symmetric_hole_moves_fail_even_with_unchanged_centroid() {
 }
 
 #[test]
-fn repeated_failures_on_one_line_get_distinct_spans() {
+fn repeated_failures_on_one_line_do_not_guess_a_byte_range() {
     let expression = "sphere(radius: 2mm, center: (0mm,0mm,0mm))?";
     let source = Source::new(
         "repeat.fcad",
@@ -678,14 +932,73 @@ fn build() -> Result<Design> {{
     else {
         panic!("expected two missing spheres")
     };
-    let spans: Vec<_> = losses
+    let spheres: Vec<_> = losses
         .iter()
         .filter(|loss| loss.kind == IntentKind::Sketches)
-        .map(|loss| loss.span)
         .collect();
-    assert_eq!(spans.len(), 2);
-    assert!(spans[0].end <= spans[1].start);
-    for span in spans {
-        assert!(source.slice(span).starts_with("sphere("));
+    assert_eq!(spheres.len(), 2);
+    for loss in spheres {
+        assert!(loss.text.starts_with("sphere("));
+        assert_eq!(loss.span, None);
     }
+    let selected_part = super::measure(
+        &source,
+        std::slice::from_ref(selected(&design, "second")),
+        lower_part(&source, key("model"), key("second")),
+    );
+    assert!(
+        selected_part
+            .json()
+            .to_string()
+            .contains(r#""start_byte":null,"end_byte":null,"source":"sphere("#)
+    );
+    let super::Fidelity::CaptureFailed(ModelError::Empty, losses) = selected_part else {
+        panic!("expected a missing sphere")
+    };
+    let sphere = losses
+        .iter()
+        .find(|loss| loss.kind == IntentKind::Sketches)
+        .unwrap();
+    assert_eq!(sphere.line, 3);
+    assert_eq!(sphere.span, None);
+    let part = losses
+        .iter()
+        .find(|loss| loss.text.contains("\"second\""))
+        .unwrap();
+    assert!(source.slice(part.span.unwrap()).contains("\"second\""));
+}
+
+#[test]
+#[should_panic(expected = "pin: placement changed")]
+fn a_siblings_placement_loss_cannot_hide_a_shifted_pin() {
+    let source = pin_with(
+        r#"part("other", rectangle(width: 8mm, height: 6mm)?.extrude(3mm)?, place: (15mm,0mm,0mm))?, "#,
+    );
+    let design = evaluate(&source, &[]);
+    let Capture::Partial(partial) = lower(&source, key("model")).unwrap() else {
+        panic!("expected the sibling's placement loss")
+    };
+    let notes = partial.omissions().to_vec();
+    assert!(notes.iter().any(|loss| loss.what == IntentKind::Places));
+    let plan = partial.into_partial_model();
+    super::compare_retained(&source, design.parts(), &plan.rebuild().unwrap(), &notes);
+    let mut occurrences = plan.occurrences().to_vec();
+    let pin = occurrences
+        .iter_mut()
+        .find(|item| item.name == key("pin"))
+        .unwrap();
+    pin.place = Placement::shift(v3(7., 0., 0.)).unwrap();
+    let shifted = ParametricModel::new(
+        key("model"),
+        ModelParts {
+            parameters: plan.parameters().clone(),
+            parts: plan.parts().to_vec(),
+            occurrences,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .rebuild()
+    .unwrap();
+    super::compare_retained(&source, design.parts(), &shifted, &notes);
 }

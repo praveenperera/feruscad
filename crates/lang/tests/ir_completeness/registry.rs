@@ -11,6 +11,7 @@ use feruscad_lang::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Fixture {
     Plate,
+    Bore,
     Pin,
     Bevel,
     Mate,
@@ -22,6 +23,7 @@ impl Fixture {
     fn verify(self) -> Source {
         match self {
             Self::Plate => fixtures::plate(),
+            Self::Bore => fixtures::bore(),
             Self::Pin => fixtures::pin(),
             Self::Bevel => fixtures::bevel(),
             Self::Mate => fixtures::mated(),
@@ -108,7 +110,7 @@ enum IrStatus {
     Captured(Fixture),
     TrackedGap { rank: u8, reason: &'static str },
     GenuineFixedInput,
-    PureOrMetadata,
+    PureOrMetadata { reason: &'static str },
 }
 
 fn require_evidence(fixture: Fixture, signature: &str, exercised: &BTreeSet<String>) {
@@ -137,6 +139,9 @@ fn all_live_signatures_have_exactly_one_disposition() {
     for &(status, signatures) in CLASSIFIED {
         if let IrStatus::TrackedGap { rank, reason } = status {
             assert!((2..=11).contains(&rank) && !reason.trim().is_empty());
+        }
+        if let IrStatus::PureOrMetadata { reason } = status {
+            assert!(!reason.trim().is_empty(), "justify {signatures:?}");
         }
         for &signature in signatures {
             assert!(
@@ -175,7 +180,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         "removed operations still classified: {table:#?}"
     );
     assert_eq!(counts, (1131, 12));
-    assert_eq!(verified.len(), 6);
+    assert_eq!(verified.len(), 7);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -189,16 +194,21 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
         &["cylinder(radius: Length, height: Length, at: Point3) -> Result<Solid>"],
     ),
     (
+        Captured(Fixture::Bore),
+        &[
+            "drill(solid: Solid, at: Point3, way: Direction, radius: Length, depth: Option<Length>, head: Option<DrillHead>) -> Result<Solid>",
+            "extrude(drawing: Drawing, height: Length, on: Option<Plane>) -> Result<Solid>",
+            "rectangle(width: Length, height: Length, at: Option<Point2>) -> Result<Loop>",
+        ],
+    ),
+    (
         Captured(Fixture::Plate),
         &[
             "Z: Direction",
             "design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List<Requirement>>) -> Result<Design>",
-            "drill(solid: Solid, at: Point3, way: Direction, radius: Length, depth: Option<Length>, head: Option<DrillHead>) -> Result<Solid>",
-            "extrude(drawing: Drawing, height: Length, on: Option<Plane>) -> Result<Solid>",
             "fillet(solid: Solid, edges: EdgeChoice, radius: Length) -> Result<Solid>",
             "named_edges(solid: Solid, one: FaceName, other: FaceName) -> Result<Edges>",
             "part(name: Text, solid: Solid, print: Option<Move>, bed: Option<FaceName>, place: Option<Move>, plate: Option<Int>, spot: Option<Point2>, pieces: Option<Int>, least_contact: Option<Area>, most_overhang: Option<Area>, most_reach: Option<Length>, most_mid_air: Option<Int>, least_width: Option<Length>, supports: Option<Supports>, brim: Option<Brim>, body_gap: Option<Gap>, relief: Option<Relief>, filament: Option<Filament>) -> Result<Part>",
-            "rectangle(width: Length, height: Length, at: Option<Point2>) -> Result<Loop>",
             "side(name: FaceName, number: Int, of: Int) -> FaceName",
         ],
     ),
@@ -1369,42 +1379,80 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
         ],
     ),
     (
-        PureOrMetadata,
+        TrackedGap {
+            rank: 8,
+            reason: "text layout, contour and thin stroke choices need editable profile construction",
+        },
         &[
             "DrawnWidth.at: Point2",
             "DrawnWidth.width: Length",
-            "DroppedPiece.center: Point3",
-            "DroppedPiece.triangles: Int",
-            "DroppedPiece.volume: Volume",
-            "FewerTriangles.farthest: Length",
-            "FewerTriangles.removed: Int",
+            "RoundLetters.AsDrawn",
+            "RoundLetters.Level",
+            "TextAlign.Center",
+            "TextAlign.Left",
+            "TextAlign.Right",
+            "TextRoom.above: Length",
+            "TextRoom.below: Length",
+            "TextRoom.height: Length",
+            "TextRoom.width: Length",
+            "ThinParts.LeaveOut",
+            "ThinParts.Refuse",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 6,
+            reason: "text expressions can drive labels or dimensions and need live input dependencies",
+        },
+        &[
+            "chars(text: Text) -> List<Text>",
+            "lower(text: Text) -> Text",
+            "upper(text: Text) -> Text",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 6,
+            reason: "import scale and unit choices must remain linked to the source dimensions",
+        },
+        &[
             "FileUnit.Centimeter",
             "FileUnit.Foot",
             "FileUnit.Inch",
             "FileUnit.Meter",
             "FileUnit.Micron",
             "FileUnit.Millimeter",
-            "FilledHole.area: Area",
-            "FilledHole.center: Point3",
-            "FilledHole.volume_doubt: Volume",
-            "FilledHole.width: Length",
-            "GripPrint.depth_left: Length",
-            "GripPrint.holds: Bool",
-            "GripPrint.overhang: Angle",
-            "InnerFacing.Outward",
-            "InnerFacing.Unclear",
-            "InnerSurface.center: Point3",
-            "InnerSurface.facing: InnerFacing",
-            "InnerSurface.volume: Volume",
-            "Legibility.gaps_hold: Bool",
-            "Legibility.narrowest_gap: Option<DrawnWidth>",
-            "Legibility.smallest_opening: Option<DrawnWidth>",
-            "Legibility.strokes_hold: Bool",
-            "Legibility.thinnest_stroke: DrawnWidth",
-            "MeshFaults.collapsed: Int",
-            "MeshFaults.crowded_edges: Int",
-            "MeshFaults.open_edges: Int",
-            "MeshFaults.turned_edges: Int",
+            "ScaleSource.Assumed",
+            "ScaleSource.Caller",
+            "ScaleSource.File",
+            "scale_source(file: DrawingFile) -> ScaleSource",
+            "unit(file: StepFile) -> Option<Length>",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 3,
+            reason: "STEP occurrence transforms need a shared placement graph",
+        },
+        &["places(body: StepBody) -> List<Move>"],
+    ),
+    (
+        TrackedGap {
+            rank: 7,
+            reason: "color and material assignments need shared appearance and filament records",
+        },
+        &[
+            "color(part: ScannedPart) -> Option<Color>",
+            "material(part: ScannedPart) -> Option<Text>",
+            "rgb(red: Int, green: Int, blue: Int) -> Color",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 7,
+            reason: "print orientation, layout goals and nozzle choices need shared manufacturing settings",
+        },
+        &[
             "PrintDirection.bed_turn: Option<Angle>",
             "PrintDirection.contact: Area",
             "PrintDirection.fits: Bool",
@@ -1431,8 +1479,56 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "PrintGoal.MostContact",
             "PrintedFace.Up",
             "PrintedFace.Upright",
+            "STANDARD_NOZZLE: Nozzle",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 7,
+            reason: "printability measurements and limits need shared checks after edits",
+        },
+        &[
+            "GripPrint.depth_left: Length",
+            "GripPrint.holds: Bool",
+            "GripPrint.overhang: Angle",
+            "Legibility.gaps_hold: Bool",
+            "Legibility.narrowest_gap: Option<DrawnWidth>",
+            "Legibility.smallest_opening: Option<DrawnWidth>",
+            "Legibility.strokes_hold: Bool",
+            "Legibility.thinnest_stroke: DrawnWidth",
             "ReliefPrint.depth_shows: Bool",
             "ReliefPrint.ledges_hold: Bool",
+            "TexturePrint.depth_left: Length",
+            "TexturePrint.depth_shows: Bool",
+            "TexturePrint.detail_left: Number",
+            "TexturePrint.holds: Bool",
+            "TexturePrint.overhang: Angle",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 2,
+            reason: "mesh repair measurements and topology reports need links to their source bodies",
+        },
+        &[
+            "DroppedPiece.center: Point3",
+            "DroppedPiece.triangles: Int",
+            "DroppedPiece.volume: Volume",
+            "FewerTriangles.farthest: Length",
+            "FewerTriangles.removed: Int",
+            "FilledHole.area: Area",
+            "FilledHole.center: Point3",
+            "FilledHole.volume_doubt: Volume",
+            "FilledHole.width: Length",
+            "InnerFacing.Outward",
+            "InnerFacing.Unclear",
+            "InnerSurface.center: Point3",
+            "InnerSurface.facing: InnerFacing",
+            "InnerSurface.volume: Volume",
+            "MeshFaults.collapsed: Int",
+            "MeshFaults.crowded_edges: Int",
+            "MeshFaults.open_edges: Int",
+            "MeshFaults.turned_edges: Int",
             "RepairReport.cut: Option<Area>",
             "RepairReport.dropped: List<DroppedPiece>",
             "RepairReport.farthest_move: Length",
@@ -1447,51 +1543,42 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "RepairReport.volume_doubt: Volume",
             "RepairReport.welded: Int",
             "Repaired.report: RepairReport",
-            "RoundLetters.AsDrawn",
-            "RoundLetters.Level",
-            "STANDARD_NOZZLE: Nozzle",
-            "ScaleSource.Assumed",
-            "ScaleSource.Caller",
-            "ScaleSource.File",
-            "TextAlign.Center",
-            "TextAlign.Left",
-            "TextAlign.Right",
-            "TextRoom.above: Length",
-            "TextRoom.below: Length",
-            "TextRoom.height: Length",
-            "TextRoom.width: Length",
-            "TexturePrint.depth_left: Length",
-            "TexturePrint.depth_shows: Bool",
-            "TexturePrint.detail_left: Number",
-            "TexturePrint.holds: Bool",
-            "TexturePrint.overhang: Angle",
-            "ThinParts.LeaveOut",
-            "ThinParts.Refuse",
-            "bounds(part: ScannedPart) -> Result<Bounds3>",
-            "chars(text: Text) -> List<Text>",
-            "code(fault: Fault) -> FaultCode",
-            "color(part: ScannedPart) -> Option<Color>",
-            "dbg(value: T) -> T",
-            "fault(reason: Text) -> Fault",
             "faults(part: ScannedPart) -> MeshFaults",
+            "triangle_count(part: ScannedPart) -> Int",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 2,
+            reason: "imported extents, body identity and file contents need shared source references",
+        },
+        &[
+            "bounds(part: ScannedPart) -> Result<Bounds3>",
             "height(outline: FileOutline) -> Length",
             "listing(file: StepFile, body: Option<Text>) -> Result<Text>",
-            "lower(text: Text) -> Text",
-            "material(part: ScannedPart) -> Option<Text>",
             "name(body: StepBody) -> Text",
             "name(outline: FileOutline) -> Text",
             "name(part: ScannedPart) -> Text",
             "off(body: StepBody) -> Result<Length>",
-            "places(body: StepBody) -> List<Move>",
-            "reason(fault: Fault) -> Text",
-            "rgb(red: Int, green: Int, blue: Int) -> Color",
-            "scale_source(file: DrawingFile) -> ScaleSource",
             "skipped(file: DrawingFile) -> List<(Text, Int)>",
             "skipped(mesh: MeshFile) -> Int",
             "span(body: StepBody) -> Option<Bounds3>",
-            "triangle_count(part: ScannedPart) -> Int",
-            "unit(file: StepFile) -> Option<Length>",
-            "upper(text: Text) -> Text",
         ],
+    ),
+    (
+        PureOrMetadata {
+            reason: "fault reporting exposes diagnostics without constructing a shape or assigning settings",
+        },
+        &[
+            "code(fault: Fault) -> FaultCode",
+            "fault(reason: Text) -> Fault",
+            "reason(fault: Fault) -> Text",
+        ],
+    ),
+    (
+        PureOrMetadata {
+            reason: "debug output returns its argument unchanged and does not replace its construction",
+        },
+        &["dbg(value: T) -> T"],
     ),
 ];

@@ -6,7 +6,7 @@ mod fixtures;
 #[path = "ir_completeness/registry.rs"]
 mod registry;
 
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use feruscad::{ConstructionClass, Design, Part, Point3, PointIn, Printer, mm};
 use feruscad_files::parametric::{
@@ -162,13 +162,13 @@ fn compare_at(source: &Source, plan: &Rebuilt, input: &str, value: Quantity) {
 struct Omission {
     kind: IntentKind,
     outcome: Outcome,
-    span: Span,
+    span: Option<Span>,
     line: usize,
     text: String,
 }
 
 impl Omission {
-    fn parse(source: &Source, transfer: &Transfer, occurrence: usize) -> Self {
+    fn parse(source: &Source, transfer: &Transfer) -> Self {
         // lower exposes the line and verbatim fragment, without byte offsets
         let (line, text) = transfer
             .why
@@ -189,7 +189,7 @@ impl Omission {
             .collect();
         let span = match candidates.as_slice() {
             [] => panic!("{}: unmatched {transfer:?}", source.name()),
-            [only] => *only,
+            [only] => Some(*only),
             // an input name can also appear in its default file path
             _ => capture::with_syntax(source, |syntax| {
                 syntax
@@ -197,11 +197,8 @@ impl Omission {
                     .find(|(name, span, _)| *name == text && candidates.contains(span))
                     .map(|(_, span, _)| span)
             })
-            .unwrap()
-            // repeated identical diagnostics have no columns, so assign them in source order
-            .unwrap_or_else(|| candidates[occurrence.min(candidates.len() - 1)]),
+            .unwrap(),
         };
-        assert_eq!(source.slice(span), text);
         Self {
             kind: transfer.what,
             outcome: transfer.outcome,
@@ -291,19 +288,43 @@ fn verify_edits(source: &Source, rebuilt: &Rebuilt) {
     }
 }
 
+fn compare_retained(source: &Source, expected: &[Part], plan: &Rebuilt, notes: &[Transfer]) {
+    assert!(!plan.parts().is_empty());
+    for retained in plan.parts() {
+        let part = expected
+            .iter()
+            .find(|part| key(part.name().as_str()) == retained.name)
+            .unwrap();
+        // lowering tags source losses as model-wide even for one part. Reuse its
+        // selection filter before granting any exception for lost placement
+        let mut placement = notes
+            .iter()
+            .filter(|note| {
+                matches!(note.what, IntentKind::Places | IntentKind::Mates)
+                    && note.outcome.is_loss()
+            })
+            .peekable();
+        let disclosed = placement.peek().is_some()
+            && match lower_part(source, key("model"), retained.name.clone()) {
+                Ok(Capture::Partial(scoped)) => {
+                    placement.any(|note| scoped.omissions().contains(note))
+                }
+                Ok(Capture::Complete(_)) => false,
+                Err(error) => panic!("cannot check placement of {}: {error:?}", retained.name),
+            };
+        if disclosed {
+            compare_shape(plan, part);
+        } else {
+            compare(plan, part);
+        }
+    }
+}
+
 fn measure(source: &Source, expected: &[Part], capture: Result<Capture, Error>) -> Fidelity {
     let losses = |notes: &[Transfer]| {
-        let mut seen = BTreeMap::new();
         notes
             .iter()
-            .map(|note| {
-                let n = seen
-                    .entry((note.what, note.outcome, &note.why))
-                    .or_default();
-                let loss = Omission::parse(source, note, *n);
-                *n += 1;
-                loss
-            })
+            .map(|note| Omission::parse(source, note))
             .collect()
     };
     match capture {
@@ -315,18 +336,10 @@ fn measure(source: &Source, expected: &[Part], capture: Result<Capture, Error>) 
             Replay::FixedOnly(_) => Fidelity::GenuineFixedOnly,
         },
         Ok(Capture::Partial(partial)) => {
-            let missing = losses(partial.omissions());
+            let notes = partial.omissions().to_vec();
             let rebuilt = partial.into_partial_model().rebuild().unwrap();
-            assert!(!rebuilt.parts().is_empty());
-            for retained in rebuilt.parts() {
-                let part = expected
-                    .iter()
-                    .find(|part| key(part.name().as_str()) == retained.name)
-                    .unwrap();
-                // a partial model can explicitly omit placement while keeping nominal geometry
-                compare_shape(&rebuilt, part);
-            }
-            Fidelity::PartialEditableIr(missing)
+            compare_retained(source, expected, &rebuilt, &notes);
+            Fidelity::PartialEditableIr(losses(&notes))
         }
         Err(Error::Model(error, notes)) => Fidelity::CaptureFailed(error, losses(&notes)),
         Err(error) => panic!("{}: {error:?}", source.name()),

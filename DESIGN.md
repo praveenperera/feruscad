@@ -26,12 +26,17 @@ Check three questions separately.
 ### Shared IR regression tests
 
 Run `cargo test --locked -p feruscad-lang --test ir_completeness` and
-`cargo test --locked -p feruscad --test ir_completeness`. Classify each new language signature,
-including overloads and sketch operations. Each captured signature must identify an edit and
+`cargo test --locked -p feruscad --test ir_completeness`. Run the companion suite with
+`cargo test --locked -p feruscad-lang --test parametric` for additional lowering and replay
+cases. Classify each new language signature, including overloads and sketch operations.
+Each captured signature must identify an edit and
 replay fixture. Trace the returned design to the checked calls that built it. Keep a rank and a
-reason for signatures without unique fixture evidence. A working argument combination does not
-prove all optional arguments survive. Open gaps include extra arguments to pad construction,
-assembly names, file imports and print settings.
+reason for signatures without unique fixture evidence. Explain why each pure or metadata
+entry cannot lose intent. Edit the dimensions independently and compare the planned sketch
+rules, including their references and formulas, before and after each edit. Test every optional
+`part` argument from the live registry. A working argument combination does not prove all
+optional arguments survive. Open gaps include extra arguments to pad construction, assembly
+names, file imports and print settings.
 
 The SDK gate matches all 102 solid `OperationKind` values. SDK replay alone does not establish
 a shared IR path. It also matches mate geometry, pairs and rules, fit classes, gaps, sides,
@@ -39,8 +44,16 @@ part roles, supports, brims, relief and material families. It checks the fields 
 `BodyIntent`, `RestOptions` and `Color`. For private and non-exhaustive types the test compares
 declarations. These cover seats and mates, requirement kinds and part rules, check subjects and
 questions, fit rules and sides, part construction and placement options, printing and reference
-stock, filament fields and input kinds. New methods that reuse existing kinds, nested motion
-and hardware payloads, printer calibration fields and slicer internals still need separate coverage.
+stock, filament fields and input kinds. The gate covers rigid group members, the recursive
+assembly tree, seams, pin and dovetail options, split joints, joint pairs and travel, lean,
+extra parts, holds, bends, hinge pins, nut shapes and insertion choices. It checks face and
+triangle paint assignments, colors, tag notes and the main filament.
+
+This inventory covers the named types and their immediate fields. It does not follow all
+payloads recursively. Open areas include methods that reuse existing kinds, nested motion
+and hardware parameters, joint swing and the dimensions and options of individual hinges,
+slides, latches, pockets and snaps, printer calibration fields, slicer internals and the
+internal geometry, solver and paint algorithms.
 
 The [baseline](crates/lang/tests/ir_completeness/baseline.md) covers 87 paths under `examples/`,
 `models/` and `site/demos/`. Evaluate each file with its own assets. Count all 177 selectable
@@ -49,15 +62,17 @@ parts, including references, separately from the 87 whole designs. Of 15 files u
 distinct pairs of file contents and part name. The project fixture
 `crates/project/tests/fixtures/plate.fcad` is an additional edit control. A partial result has
 a plan and reported omissions. Rebuild every retained part and compare bounds, volume,
-centroid and symmetric difference with the evaluated solid. Complete plans must also preserve
-placement through edits. The assembly fixture checks mate references, distance and degrees
-of freedom before and after an edit. A failed capture has no valid plan.
+centroid and symmetric difference with the evaluated solid. Check each retained placement
+unless a reported placement or mate loss applies to that part or the entire model. Complete
+plans must preserve placement through edits. The assembly fixture checks mate references,
+distance and degrees of freedom before and after an edit. A failed capture has no valid plan.
 
 Set `FERUSCAD_IR_REPORT_OUT` to an absolute JSON file path for the language test. It also writes
 a Markdown file with the same stem before comparing results. Review changes by path, part,
-error, intent kind, outcome, line and source excerpt. Replace the baseline only after checking
-the difference. When a gap closes, replace its expected loss with a test of an edit, replay,
-geometry and check invalidation.
+error, intent kind, outcome, line and source excerpt. JSON byte offsets are null when the same
+excerpt occurs on one line more than once and the location is ambiguous. Replace the baseline
+only after checking the difference. When a gap closes, replace its expected loss with a test
+of an edit, replay, geometry and check invalidation.
 
 ## Crates
 

@@ -510,3 +510,158 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
         Quantity(Quantity), Count(i64), Switch(bool), Choice(String), Text(String), File(InputFile)",
         SdkStatus::TrackedSdkGap {rank: 6, reason: "evaluated SDK inputs need live parameter dependencies"});
 }
+
+#[test]
+fn assembly_members_and_paint_assignments_need_shared_records() {
+    let groups = include_str!("../src/group.rs");
+    declaration(
+        groups,
+        "struct RigidGroup",
+        "name: Name, members: Vec<Member>, place: Placement",
+        ASSEMBLY,
+    );
+    declaration(
+        groups,
+        "enum Member",
+        "Part(Part, Placement), Group(RigidGroup)",
+        ASSEMBLY,
+    );
+    declaration(
+        include_str!("../src/assembly.rs"),
+        "struct Assembly",
+        "tree: kernel::Assembly, parts: Vec<Part>, rigid: Vec<RigidGroup>",
+        ASSEMBLY,
+    );
+    // the SDK stores the hierarchy in the kernel tree, outside its flat part list
+    declaration(
+        include_str!("../../kernel/src/assembly.rs"),
+        "struct Assembly",
+        "name: String, shape: Option<Arc<Solid>>, placement: Placement, on_plate: Placement,
+        notes: Vec<(String, String)>, is_rigid: bool, children: Vec<Self>",
+        ASSEMBLY,
+    );
+    declaration(
+        include_str!("../src/part/paint.rs"),
+        "struct Paint",
+        "shape: kernel::Painted, filaments: Arc<[Filament]>, main: usize, of: Arc<[usize]>",
+        PRINT,
+    );
+    let paint = include_str!("../../kernel/src/paint.rs");
+    declaration(
+        paint,
+        "struct Painted",
+        "solid: Solid, base: Option<Color>,
+        colors: Table<FaceNumber, Option<Color>>, notes: Vec<TagNote>, unsure: f64",
+        PRINT,
+    );
+    declaration(
+        paint,
+        "struct TagNote",
+        "tag: Arc<str>, key: Arc<str>, value: Arc<str>",
+        PRINT,
+    );
+    declaration(
+        paint,
+        "struct Color",
+        "pub red: u8, pub green: u8, pub blue: u8",
+        PRINT,
+    );
+}
+
+#[test]
+fn seams_and_joint_choices_require_a_disposition() {
+    use feruscad::{Dovetails, Joint, Pins, Plane, Seam};
+    for joint in [
+        Joint::Flat,
+        Joint::Pins(Pins::default()),
+        Joint::Dovetails(Dovetails::along(Direction::X)),
+    ] {
+        let seam = Seam::new(Plane::ground(), joint).unwrap();
+        assert_eq!(seam.joint(), &joint);
+        let status = match seam.joint() {
+            Joint::Flat
+            | Joint::Pins(Pins {
+                diameter: _,
+                depth: _,
+                count: _,
+                wall: _,
+                gap: _,
+                upright_holes: _,
+                fixed: _,
+            })
+            | Joint::Dovetails(Dovetails {
+                slide: _,
+                width: _,
+                depth: _,
+                count: _,
+                wall: _,
+                gap: _,
+            }) => PRINT,
+        };
+        assert_eq!(status, PRINT);
+    }
+    declaration(
+        include_str!("../src/joint.rs"),
+        "struct Seam",
+        "at: Plane, joint: Joint",
+        PRINT,
+    );
+    declaration(
+        include_str!("../src/split.rs"),
+        "enum Joints",
+        "Flat, Pins(PinTool, Vec<Pin>), Tails(TailTool, Vec<Tail>)",
+        PRINT,
+    );
+    let joints = include_str!("../src/joints.rs");
+    declaration(
+        joints,
+        "struct JointPair",
+        "kind: &'static str, made: kernel::Joint, first: Solid, second: Solid",
+        ASSEMBLY,
+    );
+    declaration(
+        joints,
+        "enum JointTravel",
+        "Turns(JointWay<Angle>), Slides(JointWay<Length>)",
+        ASSEMBLY,
+    );
+    declaration(
+        joints,
+        "struct JointWay<D: Drive>",
+        "range: [D; 2], made: kernel::JointTravel",
+        ASSEMBLY,
+    );
+    declaration(
+        joints,
+        "struct JointLean",
+        "pub lean: Angle, pub toward: Angle, pub turned: Angle",
+        ASSEMBLY,
+    );
+    declaration(
+        joints,
+        "struct JointExtra",
+        "pub solid: Solid, pub place: Move, pub way_in: Option<JointTravel>",
+        ASSEMBLY,
+    );
+    declaration(
+        joints,
+        "struct JointHold",
+        "pub along: Direction, pub play: Length",
+        ASSEMBLY,
+    );
+    declaration(
+        joints,
+        "struct JointBend",
+        "pub by: Length, pub strain: f64",
+        ASSEMBLY,
+    );
+    declaration(
+        include_str!("../src/joints/hinges.rs"),
+        "enum HingePin",
+        "Snaps { allowed_strain: f64 }, Filament, Pressed { by: Length }, Screw { hole: Length }",
+        ASSEMBLY,
+    );
+    let pockets = include_str!("../src/joints/pockets.rs");
+    declaration(pockets, "enum NutShape", "Hex, Square", ASSEMBLY);
+    declaration(pockets, "enum NutWay", "Across, Along", ASSEMBLY);
+}
