@@ -109,7 +109,7 @@ remain, conversion stops.
 Run `inspect` to see which bodies are available. If a body has an open
 shell, an unsupported curve or an edge shared by more than two faces,
 select a different body with `--select`. A whole assembly must be complete.
-A conflicting local placement or an unknown decoder warning stops import.
+A conflicting local placement or an unknown geometry or placement warning stops import.
 
 The Fusion reader limits expanded structural data to 8 MiB per member
 and 32 MiB in total, including embedded documents. STEP export reports

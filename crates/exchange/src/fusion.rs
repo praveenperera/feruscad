@@ -24,6 +24,29 @@ enum Loss {
 }
 
 impl Loss {
+    fn is_omitted_history(code: &str) -> bool {
+        [
+            "constraint.",
+            "dimension.",
+            "feature.",
+            "history.",
+            "material.",
+            "parameter.",
+            "sketch.",
+            "timeline.",
+            "work-plane.",
+        ]
+        .iter()
+        .any(|prefix| code.starts_with(prefix))
+    }
+
+    fn is_harmless_operation_table(code: &str, message: &str) -> bool {
+        code == "assembly.operation-table-pose-native"
+            && message.ends_with(
+                "operation table(s) have no unique admitted direct occurrence frame; they stay native",
+            )
+    }
+
     fn from_code(code: &str) -> Self {
         match code {
             "geometry.brep-blob-undecoded"
@@ -34,7 +57,7 @@ impl Loss {
             | "mesh.body-unjoined"
             | "mesh.container-unjoined"
             | "mesh.record-unjoined" => Self::MissingBody,
-            // allow only known history, display and resolved placement notices
+            // allow only known display, supported spline carrier and resolved placement notices
             "assembly.joint-activation-assumed"
             | "assembly.joint-motion-record-assumed"
             | "assembly.local-occurrence-current-pose"
@@ -52,32 +75,8 @@ impl Loss {
             | "design.sketch-derivation-source-native"
             | "design.sketch-relation-native"
             | "design.sketch-relation-single-point"
-            | "feature.base-feature-null-flag-assumed"
-            | "feature.construction-name-composed"
-            | "feature.coordinate-system-construction-native"
-            | "feature.datum-element-unresolved"
-            | "feature.definition-incomplete"
-            | "feature.design-operand-native"
-            | "feature.design-operand-omitted"
-            | "feature.extrude-extent-native"
-            | "feature.extrude-face-recipe-every-name-assumed"
-            | "feature.extrude-prologue-unparsed"
-            | "feature.extrude-target-direction-assumed"
-            | "feature.extrude-target-word-assumed"
-            | "feature.extrude-tool-taper-assumed"
-            | "feature.face-recipe-feature-side-assumed"
-            | "feature.native-value-omitted"
-            | "feature.output-body-unbound"
-            | "feature.profile-coincident-direction-assumed"
-            | "feature.profile-piece-partition-assumed"
-            | "feature.profile-region-unresolved"
-            | "feature.profile-whole-sketch-assumed"
             | "geometry.nurbs-curve-carrier"
-            | "history.state-held"
-            | "history.state-poses-assumed"
-            | "history.states-unread"
-            | "material.body-appearance-unread"
-            | "material.not-transferred"
+            | "geometry.nurbs-surface-carrier"
             | "mesh.attribute-not-transferred"
             | "mesh.body-bytes-uninterpreted"
             | "mesh.body-words-native"
@@ -93,22 +92,14 @@ impl Loss {
             | "mesh.texture-unresolved"
             | "mesh.vertex-precision-reduced"
             | "mesh.wrapper-bytes-uninterpreted"
-            | "parameter.trailer-flag-uninterpreted"
-            | "sketch.curve-region-boundary"
-            | "sketch.curve-tail-construction-assumed"
-            | "sketch.curve-unprofiled"
-            | "sketch.curve-unprofiled-selected"
-            | "sketch.derivation-undecoded"
-            | "sketch.name-composed-from-feature-ordinal"
-            | "sketch.relation-native"
             | "source.unindexed-records-retained"
-            | "work-plane.inferred-axis-assumed"
-            | "work-plane.input-roles-unchecked"
             | "xref.contained-pose"
             | "xref.owned-pose"
             | "xref.placement-current-pose"
             | "xref.placement-metadata-native" => Self::Notice,
-            // new diagnostics must be checked before trusting a saved placement
+            // solid-only Fusion import already omits edit history, sketches and appearance
+            code if Self::is_omitted_history(code) => Self::Notice,
+            // unknown geometry, placement, assembly, xref or container diagnostics stop import
             _ => Self::MissingPlacement,
         }
     }
@@ -214,7 +205,7 @@ fn inspect(bytes: &[u8], inv: &mut Inventory) -> Result<ExactAssembly> {
     let mut refused = Vec::new();
     for loss in &decoded.report().losses {
         let code = loss.code.local_code();
-        if code == "assembly.operation-table-pose-native"
+        if Loss::is_harmless_operation_table(code, &loss.message)
             || (code == "mesh.container-missing" && !meshes.is_empty())
         {
             continue;
@@ -511,8 +502,14 @@ mod tests {
             "xref.placement-current-pose",
             "xref.contained-pose",
             "xref.owned-pose",
+            "feature.thread-detail-native",
+            "feature.profile-region-hole-inferred",
+            "history.future-step-omitted",
+            "sketch.unhandled-constraint",
+            "work-plane.offset-native",
+            "geometry.nurbs-surface-carrier",
         ] {
-            assert_eq!(Loss::from_code(code), Loss::Notice);
+            assert_eq!(Loss::from_code(code), Loss::Notice, "{code}");
         }
         for code in [
             "assembly.local-occurrence-unplaced",
@@ -520,13 +517,26 @@ mod tests {
             "assembly.local-occurrence-path-pose-disagrees",
             "assembly.local-occurrence-path-pose-unresolved",
             "assembly.operation-table-pose-disagrees",
+            "assembly.operation-table-pose-native",
+            "geometry.unknown-surface",
+            "topology.unknown-shell",
+            "design.unknown-reference",
+            "mesh.unknown-error",
             "unknown.diagnostic",
             "assembly.component-insert-order-unknown",
             "xref.member-missing",
             "xref.placement-identity-assumed",
         ] {
-            assert_eq!(Loss::from_code(code), Loss::MissingPlacement);
+            assert_eq!(Loss::from_code(code), Loss::MissingPlacement, "{code}");
         }
+        assert!(Loss::is_harmless_operation_table(
+            "assembly.operation-table-pose-native",
+            "2 operation table(s) have no unique admitted direct occurrence frame; they stay native",
+        ));
+        assert!(!Loss::is_harmless_operation_table(
+            "assembly.operation-table-pose-native",
+            "occurrence 1: the component-path record of its containing chain states another pose than its operation table and takes precedence",
+        ));
         assert_eq!(
             Loss::from_code("geometry.brep-blob-undecoded"),
             Loss::MissingBody

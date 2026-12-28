@@ -1325,6 +1325,21 @@ fn step_face_colors_in_the_glb_and_loss_report() {
                 "Could not apply the assigned color to 1 STEP face"
             );
         }
+        #[cfg(feature = "inventor")]
+        {
+            let (_, report) = convert(&session, Selection::Whole, Target::Ipt);
+            let loss = report["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["reason"] == "step_face_color_lost")
+                .expect("IPT report must preserve missing STEP face color");
+            assert_eq!(loss["outcome"], "missing");
+            assert_eq!(
+                loss["consequence"],
+                "Could not apply the assigned color to 1 STEP face"
+            );
+        }
     }
 }
 

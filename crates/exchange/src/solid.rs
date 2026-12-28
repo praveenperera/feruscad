@@ -46,6 +46,20 @@ impl<'a> Ipt<'a> {
             Outcome::Translated,
             "world_coordinates",
         ));
+        if let crate::select::Colors::MissingFaces(count) = part.colors {
+            let faces = if count.get() == 1 { "face" } else { "faces" };
+            transfers.push(
+                Transfer::imported(
+                    occurrence,
+                    "color",
+                    Outcome::Missing,
+                    "step_face_color_lost",
+                )
+                .detail(format!(
+                    "Could not apply the assigned color to {count} STEP {faces}"
+                )),
+            );
+        }
         if part.shape.triangle_colors().iter().any(Option::is_some) {
             transfers.push(Transfer::imported(
                 occurrence,

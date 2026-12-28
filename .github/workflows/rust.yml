@@ -28,7 +28,9 @@ jobs:
           # a new crate is in this part until somebody takes it out. All tests include those of the docs
           - part: engine
             jobs: 4
-            run: cargo test --locked --no-fail-fast --workspace --exclude feruscad-stress --exclude feruscad-lang --exclude feruscad-cli
+            run: >-
+              cargo test --locked --no-fail-fast --workspace --exclude feruscad-stress --exclude feruscad-lang --exclude feruscad-cli &&
+              cargo test --locked -p feruscad-exchange --features fusion,inventor
           - part: stress
             jobs: 4
             run: cargo test --locked --no-fail-fast --package feruscad-stress

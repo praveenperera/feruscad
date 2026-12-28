@@ -428,6 +428,39 @@ fn select_one_world_placement_for_each_part_file() {
                 .contains(&json!(ids[0]))
         );
     }
+    // verify the rotated and shifted Fusion occurrence lands at the exact world bounds in mm
+    let r = run(
+        &dir,
+        &[
+            "convert",
+            "placed.f3z",
+            "--to",
+            "stl",
+            "--select",
+            "body-2.1",
+            "--out",
+            "placed.stl",
+        ],
+        0,
+    );
+    assert_eq!(r["status"], "written");
+    let placed = read_stl(
+        &fs::read(dir.0.join("placed.stl")).unwrap(),
+        FileUnit::Millimeter,
+    )
+    .unwrap()
+    .bounds()
+    .unwrap();
+    for (got, want) in [
+        (placed.low.x, 190.),
+        (placed.high.x, 200.),
+        (placed.low.y, 20.),
+        (placed.high.y, 30.),
+        (placed.low.z, 30.),
+        (placed.high.z, 40.),
+    ] {
+        assert!((got - want).abs() < 1e-3, "bounds={placed:?}");
+    }
 }
 
 #[test]
