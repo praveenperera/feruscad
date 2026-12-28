@@ -1,14 +1,134 @@
 //! Each overload has its own disposition, including constructors and case payloads
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use feruscad_lang::{CallInfo, calls};
+use super::fixtures;
+use feruscad_lang::{
+    CallInfo, calls,
+    capture::{self, ExprKind, Statement, Target},
+    source::Source,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fixture {
+    Plate,
+    Pin,
+    Bevel,
+    Mate,
+    Washer,
+    Square,
+}
+
+impl Fixture {
+    fn verify(self) -> Source {
+        match self {
+            Self::Plate => fixtures::plate(),
+            Self::Pin => fixtures::pin(),
+            Self::Bevel => fixtures::bevel(),
+            Self::Mate => fixtures::mated(),
+            Self::Washer => fixtures::washer(),
+            Self::Square => fixtures::square(),
+        }
+    }
+}
+
+// the checker exposes the resolved name and full slot count. Never guess between
+// overloads with the same pair, even if one of them would have the right type
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Operation<'a> {
+    Call(&'a str, usize),
+    Constant(&'a str),
+}
+
+fn operation(signature: &str) -> Operation<'_> {
+    match signature.split_once('(') {
+        Some((name, parameters)) => Operation::Call(name, parameters.matches(": ").count()),
+        None => Operation::Constant(signature.split(':').next().unwrap()),
+    }
+}
+
+fn evidence(source: &Source, live: &[String]) -> BTreeSet<String> {
+    // follow only dependencies of the returned design in straight-line fixtures
+    capture::with_syntax(source, |syntax| {
+        let (steps, result) = syntax.build();
+        let mut bindings = BTreeMap::new();
+        for step in steps {
+            if let Statement::Let(binding) = step {
+                let Target::Name(name) = &binding.target else {
+                    panic!("expected a named binding")
+                };
+                assert!(
+                    bindings
+                        .insert(name.text.as_ref(), &binding.value)
+                        .is_none()
+                );
+            }
+        }
+        let mut exercised = BTreeSet::new();
+        let mut todo = vec![result.unwrap()];
+        while let Some(expr) = todo.pop() {
+            match &expr.kind {
+                ExprKind::Name(name) => {
+                    if let Some(value) = bindings.remove(name.text.as_ref()) {
+                        todo.push(value);
+                    } else if name.text.as_ref() == "Z" {
+                        exercised.insert(Operation::Constant("Z"));
+                    }
+                }
+                ExprKind::Try { value, .. } | ExprKind::Unary(_, value) => todo.push(value),
+                ExprKind::List(items) | ExprKind::Tuple(items) => todo.extend(items),
+                ExprKind::Binary { left, right, .. } => {
+                    todo.push(left);
+                    todo.push(right);
+                }
+                ExprKind::Call { .. } | ExprKind::Method { .. } => {
+                    let (name, args) = syntax.call(expr).expect("expected resolved SDK call");
+                    exercised.insert(Operation::Call(name, args.len()));
+                    todo.extend(args.into_iter().flatten());
+                }
+                ExprKind::Real(_) | ExprKind::Whole(_) | ExprKind::Text(_) => {}
+                _ => panic!("unsupported fixture expression {expr:?}"),
+            }
+        }
+        let mut signatures = BTreeSet::new();
+        for op in exercised {
+            let mut candidates = live.iter().filter(|signature| operation(signature) == op);
+            if let Some(unique) = candidates.next()
+                && candidates.next().is_none()
+            {
+                signatures.insert(unique.clone());
+            }
+        }
+        signatures
+    })
+    .unwrap()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IrStatus {
-    Captured,
+    Captured(Fixture),
     TrackedGap { rank: u8, reason: &'static str },
     GenuineFixedInput,
     PureOrMetadata,
+}
+
+fn require_evidence(fixture: Fixture, signature: &str, exercised: &BTreeSet<String>) {
+    assert!(
+        exercised.contains(signature),
+        "{fixture:?} does not exercise {signature}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "Plate does not exercise gear(")]
+fn a_gear_cannot_claim_the_plate_fixture() {
+    let live: Vec<_> = calls(None)
+        .into_iter()
+        .map(|call| call.signature)
+        .chain(CallInfo::sketch_signatures())
+        .collect();
+    let gear = live.iter().find(|s| s.starts_with("gear(")).unwrap();
+    let plate = evidence(&Fixture::Plate.verify(), &live);
+    require_evidence(Fixture::Plate, gear, &plate);
 }
 
 #[test]
@@ -28,14 +148,26 @@ fn all_live_signatures_have_exactly_one_disposition() {
     let ordinary = calls(None);
     let sketch = CallInfo::sketch_signatures();
     let counts = (ordinary.len(), sketch.len());
-    for signature in ordinary
+    let live: Vec<_> = ordinary
         .into_iter()
         .map(|call| call.signature)
         .chain(sketch)
-    {
-        assert!(
-            table.remove(signature.as_str()).is_some(),
-            "unclassified or duplicate live operation {signature}"
+        .collect();
+    let mut verified = BTreeMap::new();
+    for signature in &live {
+        let status = table
+            .remove(signature.as_str())
+            .unwrap_or_else(|| panic!("unclassified or duplicate live operation {signature}"));
+        if let Captured(fixture) = status {
+            let exercised = verified
+                .entry(fixture)
+                .or_insert_with(|| evidence(&fixture.verify(), &live));
+            require_evidence(fixture, signature, exercised);
+        }
+        assert_ne!(
+            status,
+            IrStatus::GenuineFixedInput,
+            "supply a fixed capture fixture for {signature}"
         );
     }
     assert!(
@@ -43,74 +175,138 @@ fn all_live_signatures_have_exactly_one_disposition() {
         "removed operations still classified: {table:#?}"
     );
     assert_eq!(counts, (1131, 12));
+    assert_eq!(verified.len(), 6);
+    let plate = &verified[&Fixture::Plate];
+    assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
 
-use IrStatus::{Captured, GenuineFixedInput, PureOrMetadata, TrackedGap};
+use IrStatus::{Captured, PureOrMetadata, TrackedGap};
 
 // captured means a typed path exists. Restricted argument forms have separate gap fixtures
 const CLASSIFIED: &[(IrStatus, &[&str])] = &[
     (
-        Captured,
+        Captured(Fixture::Pin),
+        &["cylinder(radius: Length, height: Length, at: Point3) -> Result<Solid>"],
+    ),
+    (
+        Captured(Fixture::Plate),
         &[
-            "GROUND: Plane",
             "Z: Direction",
-            "abs(x: Q) -> Q",
-            "angle(stays: Seat, moves: Seat, angle: Angle) -> Result<Mate>",
-            "assembly(name: Text, parts: List<Part>, groups: Option<List<Subassembly>>, place: Option<Move>) -> Result<Assembly>",
-            "bounds(part: Part) -> Bounds3",
-            "bounds(solid: Solid) -> Bounds3",
-            "box(width: Length, depth: Length, height: Length, center: Point3) -> Result<Solid>",
-            "box_gap(first: Part, second: Part) -> Result<Length>",
-            "chamfer(solid: Solid, edges: EdgeChoice, size: Length) -> Result<Solid>",
-            "circle(radius: Length, at: Option<Point2>) -> Result<Loop>",
-            "coincident(a: Int, b: Int) -> SketchConstraint",
-            "coincident(stays: Seat, moves: Seat) -> Result<Mate>",
-            "concentric(stays: Seat, moves: Seat) -> Result<Mate>",
-            "cut(solid: Solid, other: Solid) -> Result<Solid>",
-            "cylinder(radius: Length, height: Length, at: Point3) -> Result<Solid>",
             "design(parts: List<Part>, fits: Option<List<PartFit>>, requirements: Option<List<Requirement>>) -> Result<Design>",
-            "distance(stays: Seat, moves: Seat, gap: Length) -> Result<Mate>",
             "drill(solid: Solid, at: Point3, way: Direction, radius: Length, depth: Option<Length>, head: Option<DrillHead>) -> Result<Solid>",
-            "end(name: FaceName) -> FaceName",
-            "ensure(condition: Bool, reason: Text) -> Result<()>",
-            "equal_length(a: Int, b: Int, c: Int, d: Int) -> SketchConstraint",
             "extrude(drawing: Drawing, height: Length, on: Option<Plane>) -> Result<Solid>",
             "fillet(solid: Solid, edges: EdgeChoice, radius: Length) -> Result<Solid>",
-            "fits_in(part: Part, size: Point3) -> Result<Requirement>",
-            "high(bounds: Bounds3) -> Point3",
-            "horizontal(a: Int, b: Int) -> SketchConstraint",
-            "join(solid: Solid, other: Solid) -> Result<Solid>",
-            "low(bounds: Bounds3) -> Point3",
-            "mated(assembly: Assembly, mates: List<Mate>, held: Option<List<Member>>) -> Result<Mated>",
-            "named(solid: Solid, name: Text) -> Result<Solid>",
             "named_edges(solid: Solid, one: FaceName, other: FaceName) -> Result<Edges>",
-            "named_face(solid: Solid, name: FaceName) -> Result<Face>",
-            "parallel(a: Int, b: Int, c: Int, d: Int) -> SketchConstraint",
             "part(name: Text, solid: Solid, print: Option<Move>, bed: Option<FaceName>, place: Option<Move>, plate: Option<Int>, spot: Option<Point2>, pieces: Option<Int>, least_contact: Option<Area>, most_overhang: Option<Area>, most_reach: Option<Length>, most_mid_air: Option<Int>, least_width: Option<Length>, supports: Option<Supports>, brim: Option<Brim>, body_gap: Option<Gap>, relief: Option<Relief>, filament: Option<Filament>) -> Result<Part>",
-            "parts(assembly: Assembly) -> Result<List<Part>>",
-            "parts(mated: Mated) -> Result<List<Part>>",
+            "rectangle(width: Length, height: Length, at: Option<Point2>) -> Result<Loop>",
+            "side(name: FaceName, number: Int, of: Int) -> FaceName",
+        ],
+    ),
+    (
+        Captured(Fixture::Bevel),
+        &[
+            "box(width: Length, depth: Length, height: Length, center: Point3) -> Result<Solid>",
+            "chamfer(solid: Solid, edges: EdgeChoice, size: Length) -> Result<Solid>",
+        ],
+    ),
+    (
+        Captured(Fixture::Mate),
+        &[
+            "distance(stays: Seat, moves: Seat, gap: Length) -> Result<Mate>",
+            "mated(assembly: Assembly, mates: List<Mate>, held: Option<List<Member>>) -> Result<Mated>",
+            "named_face(solid: Solid, name: FaceName) -> Result<Face>",
+        ],
+    ),
+    (
+        Captured(Fixture::Washer),
+        &[
+            "circle(radius: Length, at: Option<Point2>) -> Result<Loop>",
+            "fits_in(part: Part, size: Point3) -> Result<Requirement>",
+            "with_holes(drawing: Drawing, holes: List<Drawing>) -> Result<Drawing>",
+        ],
+    ),
+    (
+        Captured(Fixture::Square),
+        &[
+            "equal_length(a: Int, b: Int, c: Int, d: Int) -> SketchConstraint",
+            "horizontal(a: Int, b: Int) -> SketchConstraint",
+            "parallel(a: Int, b: Int, c: Int, d: Int) -> SketchConstraint",
             "perpendicular(a: Int, b: Int, c: Int, d: Int) -> SketchConstraint",
             "pin_at(point: Int, at: Point2) -> SketchConstraint",
-            "polygon(corners: List<Point2>) -> Result<Loop>",
-            "rectangle(width: Length, height: Length, at: Option<Point2>) -> Result<Loop>",
-            "seat(face: Face, of: Part) -> Result<Seat>",
-            "side(name: FaceName, number: Int, of: Int) -> FaceName",
-            "size(bounds: Bounds3) -> Point3",
-            "size(part: Part) -> Point3",
-            "size(solid: Solid) -> Point3",
             "sketch_angle(a: Int, b: Int, c: Int, d: Int, angle: Angle) -> SketchConstraint",
             "sketch_distance(a: Int, b: Int, length: Length) -> SketchConstraint",
             "sketch_polygon(near: List<Point2>, rules: List<SketchConstraint>, outline: List<Int>) -> Result<Loop>",
-            "squared(x: Q) -> Q^2",
-            "start(name: FaceName) -> FaceName",
             "symmetric(a: Int, b: Int, center: Int) -> SketchConstraint",
             "tangent(center: Int, contact: Int, to: Int) -> SketchConstraint",
             "vertical(a: Int, b: Int) -> SketchConstraint",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 7,
+            reason: "assembly name is discarded during lowering",
+        },
+        &[
+            "assembly(name: Text, parts: List<Part>, groups: Option<List<Subassembly>>, place: Option<Move>) -> Result<Assembly>",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 8,
+            reason: "no unambiguous sketch or profile edit fixture",
+        },
+        &[
+            "coincident(a: Int, b: Int) -> SketchConstraint",
+            "polygon(corners: List<Point2>) -> Result<Loop>",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 2,
+            reason: "no signature-specific stock or tool edit fixture",
+        },
+        &[
+            "cut(solid: Solid, other: Solid) -> Result<Solid>",
+            "join(solid: Solid, other: Solid) -> Result<Solid>",
+            "named(solid: Solid, name: Text) -> Result<Solid>",
+        ],
+    ),
+    (
+        TrackedGap {
+            rank: 3,
+            reason: "plane constant lacks a frame edit fixture",
+        },
+        &["GROUND: Plane"],
+    ),
+    (
+        TrackedGap {
+            rank: 7,
+            reason: "no unambiguous measurement, guard or mate edit fixture",
+        },
+        &[
+            "abs(x: Q) -> Q",
+            "angle(stays: Seat, moves: Seat, angle: Angle) -> Result<Mate>",
+            "bounds(part: Part) -> Bounds3",
+            "bounds(solid: Solid) -> Bounds3",
+            "box_gap(first: Part, second: Part) -> Result<Length>",
+            "coincident(stays: Seat, moves: Seat) -> Result<Mate>",
+            "concentric(stays: Seat, moves: Seat) -> Result<Mate>",
+            "end(name: FaceName) -> FaceName",
+            "ensure(condition: Bool, reason: Text) -> Result<()>",
+            "high(bounds: Bounds3) -> Point3",
+            "low(bounds: Bounds3) -> Point3",
+            "parts(assembly: Assembly) -> Result<List<Part>>",
+            "parts(mated: Mated) -> Result<List<Part>>",
+            "seat(face: Face, of: Part) -> Result<Seat>",
+            "size(bounds: Bounds3) -> Point3",
+            "size(part: Part) -> Point3",
+            "size(solid: Solid) -> Point3",
+            "squared(x: Q) -> Q^2",
+            "start(name: FaceName) -> FaceName",
             "volume(part: Part) -> Volume",
             "volume(solid: Solid) -> Volume",
             "volume_at_least(part: Part, limit: Volume) -> Result<Requirement>",
             "volume_at_most(part: Part, limit: Volume) -> Result<Requirement>",
-            "with_holes(drawing: Drawing, holes: List<Drawing>) -> Result<Drawing>",
         ],
     ),
     (
@@ -1126,7 +1322,10 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
         ],
     ),
     (
-        GenuineFixedInput,
+        TrackedGap {
+            rank: 2,
+            reason: "file inputs still lack shared fixed seeds in language capture",
+        },
         &[
             "bodies(file: StepFile) -> List<StepBody>",
             "body(file: StepFile, name: Text) -> Result<StepBody>",
@@ -1154,11 +1353,24 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
         ],
     ),
     (
-        PureOrMetadata,
+        TrackedGap {
+            rank: 7,
+            reason: "manufacturing settings are lost during capture",
+        },
         &[
             "Brim.Auto",
             "Brim.Off",
             "Brim.Width(width: Length)",
+            "Relief.By(width: Length)",
+            "Relief.ByPrinter",
+            "Supports.Everywhere",
+            "Supports.FromBed",
+            "Supports.Off",
+        ],
+    ),
+    (
+        PureOrMetadata,
+        &[
             "DrawnWidth.at: Point2",
             "DrawnWidth.width: Length",
             "DroppedPiece.center: Point3",
@@ -1219,8 +1431,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "PrintGoal.MostContact",
             "PrintedFace.Up",
             "PrintedFace.Upright",
-            "Relief.By(width: Length)",
-            "Relief.ByPrinter",
             "ReliefPrint.depth_shows: Bool",
             "ReliefPrint.ledges_hold: Bool",
             "RepairReport.cut: Option<Area>",
@@ -1243,9 +1453,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "ScaleSource.Assumed",
             "ScaleSource.Caller",
             "ScaleSource.File",
-            "Supports.Everywhere",
-            "Supports.FromBed",
-            "Supports.Off",
             "TextAlign.Center",
             "TextAlign.Left",
             "TextAlign.Right",

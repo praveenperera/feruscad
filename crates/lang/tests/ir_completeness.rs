@@ -6,9 +6,9 @@ mod fixtures;
 #[path = "ir_completeness/registry.rs"]
 mod registry;
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
-use feruscad::{ConstructionClass, Design, Part, Printer};
+use feruscad::{ConstructionClass, Design, Part, Point3, PointIn, Printer, mm};
 use feruscad_files::parametric::{
     FirstWork, Formula, IntentKind, Key, ModelError, Outcome, ParametricModel, Rebuilt, Status,
     StepOrigin, Transfer, Work,
@@ -56,6 +56,30 @@ fn selected<'a>(design: &'a Design, name: &str) -> &'a Part {
 }
 
 fn compare(plan: &Rebuilt, expected: &Part) {
+    compare_shape(plan, expected);
+    assert!(
+        same_placement(plan, expected),
+        "{}: placement changed",
+        expected.name()
+    );
+}
+
+fn same_placement(plan: &Rebuilt, expected: &Part) -> bool {
+    let name = key(expected.name().as_str());
+    let occurrence = plan.placed().iter().find(|p| p.name == name).unwrap();
+    assert_eq!(plan.parts()[occurrence.part].name, name);
+    // four independent points distinguish every rigid transform, even on a sphere
+    let frame = expected.to_assembly_frame();
+    [(0., 0., 0.), (1., 0., 0.), (0., 1., 0.), (0., 0., 1.)]
+        .into_iter()
+        .all(|(x, y, z)| {
+            let p = Point3::new(mm(x), mm(y), mm(z));
+            let target = frame.apply_point(PointIn::new(p)).point();
+            occurrence.place.point(p.into()).distance_to(target.into()) < 1e-6
+        })
+}
+
+fn compare_shape(plan: &Rebuilt, expected: &Part) {
     let name = expected.name().as_str();
     let part = plan
         .part(&key(name))
@@ -79,6 +103,8 @@ fn compare(plan: &Rebuilt, expected: &Part) {
         target > 0. && (actual - target).abs() < 1e-5,
         "{name}: volume {actual} vs {target}"
     );
+    // matches_solid also checks centroid and both directions of the solid difference
+    assert!(part.matches_solid(solid.kernel()), "{name}: solid mismatch");
 }
 
 fn edit(plan: &Rebuilt, input: &Key, value: Quantity) -> Rebuilt {
@@ -142,7 +168,7 @@ struct Omission {
 }
 
 impl Omission {
-    fn parse(source: &Source, transfer: &Transfer) -> Self {
+    fn parse(source: &Source, transfer: &Transfer, occurrence: usize) -> Self {
         // lower exposes the line and verbatim fragment, without byte offsets
         let (line, text) = transfer
             .why
@@ -155,26 +181,26 @@ impl Omission {
                 )
             });
         let line = line.parse().unwrap();
-        let mut candidates = source
+        let candidates: Vec<_> = source
             .text()
             .match_indices(text)
             .map(|(start, _)| Span::new(start, start + text.len()))
-            .filter(|span| source.place(span.start).line == line);
-        let mut span = candidates
-            .next()
-            .unwrap_or_else(|| panic!("{}: unmatched {transfer:?}", source.name()));
-        if candidates.next().is_some() {
+            .filter(|span| source.place(span.start).line == line)
+            .collect();
+        let span = match candidates.as_slice() {
+            [] => panic!("{}: unmatched {transfer:?}", source.name()),
+            [only] => *only,
             // an input name can also appear in its default file path
-            span = capture::with_syntax(source, |syntax| {
+            _ => capture::with_syntax(source, |syntax| {
                 syntax
                     .inputs()
-                    .find(|(name, _, _)| *name == text)
+                    .find(|(name, span, _)| *name == text && candidates.contains(span))
                     .map(|(_, span, _)| span)
             })
             .unwrap()
-            .unwrap_or_else(|| panic!("{}: ambiguous {transfer:?}", source.name()));
-            assert_eq!(source.place(span.start).line, line);
-        }
+            // repeated identical diagnostics have no columns, so assign them in source order
+            .unwrap_or_else(|| candidates[occurrence.min(candidates.len() - 1)]),
+        };
         assert_eq!(source.slice(span), text);
         Self {
             kind: transfer.what,
@@ -201,6 +227,7 @@ enum Replay {
 fn replay(model: &ParametricModel, expected: &[Part]) -> Replay {
     let rebuilt = model.rebuild().unwrap();
     assert_eq!(model.parts().len(), expected.len());
+    assert_eq!(rebuilt.placed().len(), expected.len());
     assert!(!expected.is_empty());
     let mut editable = false;
     for part in expected {
@@ -266,9 +293,17 @@ fn verify_edits(source: &Source, rebuilt: &Rebuilt) {
 
 fn measure(source: &Source, expected: &[Part], capture: Result<Capture, Error>) -> Fidelity {
     let losses = |notes: &[Transfer]| {
+        let mut seen = BTreeMap::new();
         notes
             .iter()
-            .map(|note| Omission::parse(source, note))
+            .map(|note| {
+                let n = seen
+                    .entry((note.what, note.outcome, &note.why))
+                    .or_default();
+                let loss = Omission::parse(source, note, *n);
+                *n += 1;
+                loss
+            })
             .collect()
     };
     match capture {
@@ -279,7 +314,20 @@ fn measure(source: &Source, expected: &[Part], capture: Result<Capture, Error>) 
             }
             Replay::FixedOnly(_) => Fidelity::GenuineFixedOnly,
         },
-        Ok(Capture::Partial(partial)) => Fidelity::PartialEditableIr(losses(partial.omissions())),
+        Ok(Capture::Partial(partial)) => {
+            let missing = losses(partial.omissions());
+            let rebuilt = partial.into_partial_model().rebuild().unwrap();
+            assert!(!rebuilt.parts().is_empty());
+            for retained in rebuilt.parts() {
+                let part = expected
+                    .iter()
+                    .find(|part| key(part.name().as_str()) == retained.name)
+                    .unwrap();
+                // a partial model can explicitly omit placement while keeping nominal geometry
+                compare_shape(&rebuilt, part);
+            }
+            Fidelity::PartialEditableIr(missing)
+        }
         Err(Error::Model(error, notes)) => Fidelity::CaptureFailed(error, losses(&notes)),
         Err(error) => panic!("{}: {error:?}", source.name()),
     }

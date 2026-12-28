@@ -5,10 +5,19 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::{env, fs, slice, thread};
 
-use feruscad_files::parametric::IntentKind;
+use feruscad_files::parametric::{IntentKind, Outcome};
 use feruscad_lang::{json::Json, source::Source};
 
 use super::{Fidelity, Omission, evaluate, key, lower, lower_part, measure, root};
+
+// byte positions move with unrelated edits above the loss
+type Loss<'a> = (usize, IntentKind, Outcome, &'a str);
+
+impl Omission {
+    fn identity(&self) -> Loss<'_> {
+        (self.line, self.kind, self.outcome, &self.text)
+    }
+}
 
 struct Model {
     path: String,
@@ -107,16 +116,25 @@ impl Fidelity {
         ])
     }
 
-    fn row(&self, md: &mut String, path: &str, selection: &str) {
-        let counts = self
-            .counts()
+    fn row(&self, md: &mut String, path: &str, selection: &str, index: &BTreeMap<Loss<'_>, usize>) {
+        let mut ids: Vec<_> = self
+            .gaps()
             .iter()
-            .map(|(kind, n)| format!("{} × {n}", kind.as_str()))
+            .map(|gap| index[&gap.identity()])
+            .collect();
+        ids.sort_unstable();
+        let omissions = ids
+            .iter()
+            .map(usize::to_string)
             .collect::<Vec<_>>()
             .join(", ");
+        let error = match self {
+            Self::CaptureFailed(error, _) => format!(" ({error:?})"),
+            _ => String::new(),
+        };
         writeln!(
             md,
-            "| {path} | {selection} | {} | {counts} |",
+            "| {path} | {selection} | {}{error} | {omissions} |",
             self.status()
         )
         .unwrap();
@@ -194,6 +212,7 @@ fn report(models: &[Model]) -> String {
     );
     whole.row(&mut md, "Whole models");
     parts.row(&mut md, "Part selections");
+    md.push_str("\n14 of 15 files under `examples/` are byte-identical to files under `models/`. The 87 paths and 177 selections cover 73 distinct file contents and 155 distinct content and part pairs.\n");
     md.push_str("\nEach case counts once per missing intent kind. Categories overlap.\n\n| Missing intent | Models | Selections |\n|---|---:|---:|\n");
     for kind in whole
         .gaps
@@ -210,13 +229,38 @@ fn report(models: &[Model]) -> String {
         )
         .unwrap();
     }
-    md.push_str("\n| Model | Selection | Result | Reported omissions |\n|---|---|---|---|\n");
+    md.push_str("\nOmission numbers refer to the list for each file below. Repeated numbers retain multiplicity.\n\n| Model | Selection | Result | Reported omissions |\n|---|---|---|---|\n");
+    let mut details = String::from("\n## Omissions by file\n");
     for model in models {
-        model.whole.row(&mut md, &model.path, "(whole)");
+        let index: BTreeMap<_, _> = std::iter::once(&model.whole)
+            .chain(model.parts.values())
+            .flat_map(Fidelity::gaps)
+            .map(Omission::identity)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(i, gap)| (gap, i + 1))
+            .collect();
+        model.whole.row(&mut md, &model.path, "(whole)", &index);
         for (name, result) in &model.parts {
-            result.row(&mut md, &model.path, name);
+            result.row(&mut md, &model.path, name, &index);
+        }
+        if !index.is_empty() {
+            writeln!(details, "\n### `{}`\n\n```text", model.path).unwrap();
+            for ((line, kind, outcome, excerpt), id) in index {
+                writeln!(
+                    details,
+                    "{id}  L{line}  {}  {}  {}",
+                    kind.as_str(),
+                    outcome.as_str(),
+                    Json::from(excerpt)
+                )
+                .unwrap();
+            }
+            details.push_str("```\n");
         }
     }
+    md.push_str(&details);
     if let Some(path) = env::var_os("FERUSCAD_IR_REPORT_OUT") {
         let path = Path::new(&path);
         let rows = models
@@ -278,6 +322,26 @@ fn every_model_and_selection_matches_the_reviewed_baseline() {
         models
     });
     models.sort_by(|a, b| a.path.cmp(&b.path));
+    let content: Vec<_> = models
+        .iter()
+        .map(|m| fs::read(root().join(&m.path)).unwrap())
+        .collect();
+    let mut unique = BTreeSet::new();
+    let mut selections = BTreeSet::new();
+    let mut duplicates = 0;
+    for (m, bytes) in models.iter().zip(&content) {
+        unique.insert(bytes);
+        selections.extend(m.parts.keys().map(|name| (bytes, name)));
+        if m.path.starts_with("examples/")
+            && models
+                .iter()
+                .zip(&content)
+                .any(|(other, data)| other.path.starts_with("models/") && data == bytes)
+        {
+            duplicates += 1;
+        }
+    }
+    assert_eq!((unique.len(), selections.len(), duplicates), (73, 155, 14));
     let actual = report(&models);
     let expected = include_str!("baseline.md");
     if actual != expected {

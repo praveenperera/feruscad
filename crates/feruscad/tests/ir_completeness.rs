@@ -189,3 +189,324 @@ fn imported_mesh_retains_its_fixed_origin() {
         }
     ));
 }
+
+use feruscad::{
+    BodyIntent, Brim, Color, Filament, Fit, Gap, Intent, Material, PartFit, PartRole, Relief,
+    Requirement, RestOptions, Sides, Supports,
+};
+use feruscad_kernel::{MateGeometry, MatePair, MateRule, ORIGIN};
+
+// these SDK choices still have no route from the evaluated document to shared intent
+const ASSEMBLY: SdkStatus = SdkStatus::TrackedSdkGap {
+    rank: 7,
+    reason: "solved placements lack the authored mate graph",
+};
+const CHECK: SdkStatus = SdkStatus::TrackedSdkGap {
+    rank: 7,
+    reason: "SDK fits and checks need shared requirements and invalidation",
+};
+const PRINT: SdkStatus = SdkStatus::TrackedSdkGap {
+    rank: 7,
+    reason: "print preparation choices need shared manufacturing intent",
+};
+
+#[test]
+fn non_solid_choices_require_explicit_shared_ir_dispositions() {
+    let point = MateGeometry::Point(ORIGIN);
+    let pair = MatePair::new(point, point).unwrap();
+    let geometry = match point {
+        MateGeometry::Flat(_) | MateGeometry::Line(_) | MateGeometry::Point(_) => ASSEMBLY,
+    };
+    let seats = match pair {
+        MatePair::PlanePlane { stays: _, moves: _ }
+        | MatePair::PlanePoint { stays: _, moves: _ }
+        | MatePair::PointPlane { stays: _, moves: _ }
+        | MatePair::PointPoint { stays: _, moves: _ }
+        | MatePair::AxisAxis { stays: _, moves: _ }
+        | MatePair::AxisPoint { stays: _, moves: _ }
+        | MatePair::PointAxis { stays: _, moves: _ } => ASSEMBLY,
+    };
+    let mate = match MateRule::Coincident(pair) {
+        MateRule::Coincident(_)
+        | MateRule::Concentric { stays: _, moves: _ }
+        | MateRule::Distance { pair: _, gap: _ }
+        | MateRule::Angle {
+            stays: _,
+            moves: _,
+            degrees: _,
+        } => ASSEMBLY,
+    };
+    let sides = match Sides::Around(Direction::Z) {
+        Sides::Closest | Sides::Along(_) | Sides::Around(_) => CHECK,
+    };
+    let gap = Gap::Fit(Fit::Sliding);
+    let fit = match gap {
+        Gap::Fit(Fit::Press | Fit::Snug | Fit::Sliding | Fit::Loose) | Gap::Exact(_) => CHECK,
+    };
+    let RestOptions { down, within } = RestOptions::default();
+    assert_eq!((down, within), (-Direction::Z, mm(0.05)));
+
+    let supports = Supports::FromBed;
+    let brim = Brim::Width(mm(2.));
+    let relief = Relief::By(mm(0.1));
+    let support_rule = match supports {
+        Supports::Everywhere | Supports::FromBed | Supports::Off => PRINT,
+    };
+    let brim_rule = match brim {
+        Brim::Auto | Brim::Width(_) | Brim::Off => PRINT,
+    };
+    let relief_rule = match relief {
+        Relief::ByPrinter | Relief::By(_) => PRINT,
+    };
+    let filament = Filament::new(1, "Blue PLA", Color::rgb(12, 34, 56)).unwrap();
+    let stock = Solid::block(mm(5.), mm(5.), mm(5.), Point3::ORIGIN).unwrap();
+    let base = Part::new("base", &stock)
+        .unwrap()
+        .with_supports(supports)
+        .unwrap()
+        .with_brim(brim)
+        .unwrap()
+        .with_relief(relief)
+        .unwrap()
+        .with_filament(&filament)
+        .unwrap();
+    let cover = Part::new("cover", &stock)
+        .unwrap()
+        .with_place((mm(0.), mm(0.), mm(6.)))
+        .unwrap();
+    let clearance = PartFit::clearance(&base, &cover, gap).unwrap();
+    let limit = Requirement::fits_in(&base, (mm(6.), mm(6.), mm(6.))).unwrap();
+    let design = Design::new(
+        &Printer::unmeasured(),
+        vec![base, cover],
+        vec![clearance.clone()],
+        vec![limit.clone()],
+    )
+    .unwrap();
+    let document = design.document();
+    let Intent {
+        name: _,
+        inputs,
+        fits,
+        requirements,
+        printer: _,
+        bodies,
+        rigid_groups,
+    } = document.intent();
+    assert!(inputs.is_empty() && rigid_groups.is_empty());
+    assert_eq!(fits.as_slice(), &[clearance]);
+    assert_eq!(requirements.as_slice(), &[limit]);
+    let [
+        BodyIntent {
+            key,
+            role,
+            filaments,
+            interior,
+        },
+        _,
+    ] = bodies.as_slice()
+    else {
+        panic!("expected the two authored bodies")
+    };
+    assert_eq!(key.part.as_str(), "base");
+    assert_eq!(*role, PartRole::Printed);
+    let role_rule = match role {
+        PartRole::Printed | PartRole::Reference => PRINT,
+    };
+    assert_eq!(filaments.as_slice(), std::slice::from_ref(&filament));
+    assert_eq!(interior.as_ref(), Some(&filament));
+    let Color { red, green, blue } = filament.color();
+    assert_eq!(
+        (filament.slot(), filament.name(), red, green, blue),
+        (1, "Blue PLA", 12, 34, 56)
+    );
+    let material = match filament.material().unwrap() {
+        Material::Pla | Material::Petg | Material::Abs | Material::Asa => PRINT,
+    };
+    for status in [
+        geometry,
+        seats,
+        mate,
+        sides,
+        fit,
+        support_rule,
+        brim_rule,
+        relief_rule,
+        role_rule,
+        material,
+    ] {
+        assert!(matches!(status, SdkStatus::TrackedSdkGap {rank: 7, reason} if !reason.is_empty()));
+    }
+}
+
+// private enums and #[non_exhaustive] types cannot be matched exhaustively from
+// an integration test. Pin the complete declarations, including payloads, so a
+// new option cannot bypass the inventory by sharing an existing wrapper
+fn declaration(source: &str, name: &str, expected: &str, status: SdkStatus) {
+    let (_, rest) = source
+        .split_once(&format!("{name} {{"))
+        .unwrap_or_else(|| panic!("missing {name}"));
+    let (fields, _) = rest.split_once("\n}").unwrap();
+    let normalized = |s: &str| {
+        s.lines()
+            .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+            .flat_map(str::split_whitespace)
+            .collect::<String>()
+            .replace("pub(crate)", "")
+            .replace("pub(super)", "")
+            .replace(",}", "}")
+            .trim_end_matches(',')
+            .to_owned()
+    };
+    assert_eq!(
+        normalized(fields),
+        normalized(expected),
+        "classify changes to {name}"
+    );
+    assert!(matches!(status, SdkStatus::TrackedSdkGap {rank: 6 | 7, reason} if !reason.is_empty()));
+}
+
+#[test]
+fn private_and_open_sdk_intent_kinds_are_exhaustive() {
+    let assembly = include_str!("../src/assembly.rs");
+    declaration(
+        assembly,
+        "struct Seat",
+        "part: String, geometry: MateGeometry",
+        ASSEMBLY,
+    );
+    declaration(
+        assembly,
+        "struct Mate",
+        "stays: String, moves: String, rule: MateRule",
+        ASSEMBLY,
+    );
+    let requirements = include_str!("../src/require.rs");
+    declaration(
+        requirements,
+        "enum Asked",
+        "
+        Part(PartRule), Motion(Box<MotionRule>), Play(PartPlay), Order(AssemblyOrder),
+        Latch(LatchRule), Still(Box<StillRule>), Fastener(Box<FastenerInstall>),
+        Spring(Box<SpringInstall>), Stack(Box<ToleranceStack>)",
+        CHECK,
+    );
+    declaration(
+        requirements,
+        "struct PartRule",
+        "part: Name, rule: Rule",
+        CHECK,
+    );
+    declaration(
+        requirements,
+        "enum Rule",
+        "
+        VolumeAtMost(Positive<Volume>), VolumeAtLeast(Positive<Volume>),
+        MassAtMost { limit: Positive<Mass>, density: MaterialDensity },
+        FitsIn([Positive<Length>; 3])",
+        CHECK,
+    );
+    declaration(
+        requirements,
+        "struct Question",
+        "subject: Subject, parts: Vec<(Name, Option<usize>)>, detail: String",
+        CHECK,
+    );
+    declaration(
+        include_str!("../src/report.rs"),
+        "enum Subject",
+        "
+        Closed, Crossing, Pieces, Bed, Plates, PlateGap, Bodies, BodyGap, FirstLayer,
+        Hollows, Contact, Overhang, Reach, MidAir, Foot, BodyWidth, Overlap, Clearance,
+        SideGap, RestsOn, Slide, Fill, VolumeAtMost, VolumeAtLeast, MassAtMost, Size,
+        Motion, Rest, Play, AssemblyOrder, Latch, PlayClearance, Fastener, ToolAccess,
+        Spring, ToleranceStack",
+        CHECK,
+    );
+    declaration(
+        requirements,
+        "struct PartFit",
+        "first: FitSide, second: FitSide, rule: FitRule",
+        CHECK,
+    );
+    declaration(
+        requirements,
+        "enum FitRule",
+        "
+        Clearance { gap: Gap, within: Clearance, pull: Point3, in_round_hole: bool, sides: Sides },
+        Press { in_round_hole: bool, pull: Point3 },
+        PressBy { overlap: Positive<Length>, within: Clearance, in_round_hole: bool },
+        RestsOn(RestOptions), Seats",
+        CHECK,
+    );
+    declaration(
+        include_str!("../src/require/side.rs"),
+        "struct FitSide",
+        "item: PartItem, body: Option<BodyPoint>",
+        CHECK,
+    );
+    declaration(
+        include_str!("../src/item.rs"),
+        "enum Which",
+        "Whole, Piece(usize), Pin(usize)",
+        CHECK,
+    );
+    let part = include_str!("../src/part.rs");
+    declaration(part, "struct PartData", "name: Name, stock: Stock", PRINT);
+    declaration(
+        part,
+        "struct Body",
+        "name: Name, solid: Solid, filament: Option<Filament>, paint: Option<paint::Paint>",
+        PRINT,
+    );
+    declaration(
+        part,
+        "enum Make",
+        "Bodies(Vec<Body>), Split { whole: Solid, seams: Vec<Seam>, prints: Vec<Move> }",
+        PRINT,
+    );
+    declaration(
+        part,
+        "enum Berth",
+        "Anywhere, On(usize), At { plate: usize, spot: Point2 }",
+        PRINT,
+    );
+    declaration(
+        part,
+        "struct PartOptions",
+        "
+        print: Move, bed: Option<FaceName>, place: Move, berth: Berth, pieces: usize,
+        body_gap: Gap, least_contact: Area, most_overhang: Option<Area>,
+        most_reach: Option<Length>, most_mid_air: Option<usize>, least_width: Option<Length>,
+        supports: Option<Supports>, brim: Option<Brim>, relief: Option<Relief>",
+        PRINT,
+    );
+    let role = include_str!("../src/part/role.rs");
+    declaration(
+        role,
+        "enum Stock",
+        "Printed(Box<Printing>), Reference(Hardware)",
+        PRINT,
+    );
+    declaration(
+        role,
+        "struct Printing",
+        "make: Make, filament: Option<Filament>, options: PartOptions",
+        PRINT,
+    );
+    declaration(
+        role,
+        "struct Hardware",
+        "bodies: Vec<Body>, place: Move, color: Option<Color>",
+        PRINT,
+    );
+    declaration(
+        include_str!("../src/filament.rs"),
+        "struct Filament",
+        "slot: u32, name: String, color: Color",
+        PRINT,
+    );
+    declaration(include_str!("../src/input.rs"), "enum InputValue", "
+        Quantity(Quantity), Count(i64), Switch(bool), Choice(String), Text(String), File(InputFile)",
+        SdkStatus::TrackedSdkGap {rank: 6, reason: "evaluated SDK inputs need live parameter dependencies"});
+}
