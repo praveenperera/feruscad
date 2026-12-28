@@ -10,10 +10,12 @@ use feruscad_files::parametric::{
 };
 use std::collections::BTreeMap;
 
-/// Words that Inventor reads as a unit or as a number, so that no parameter can have them as a name
+/// Known unit symbols and constants in Inventor expressions
 const TAKEN: &[&str] = &[
-    "mm", "cm", "m", "um", "in", "ft", "mil", "deg", "rad", "grad", "ul", "PI", "E", "g", "kg",
-    "s", "N", "J", "W", "V", "A", "K", "C", "F", "l",
+    "mm", "cm", "m", "um", "nm", "km", "in", "ft", "yd", "mi", "mil", "deg", "rad", "grad", "ul",
+    "PI", "E", "g", "kg", "mg", "lb", "lbm", "oz", "s", "ms", "min", "hr", "Hz", "rpm", "N", "kN",
+    "lbf", "J", "W", "kW", "hp", "Pa", "kPa", "MPa", "GPa", "psi", "ksi", "bar", "V", "A", "K",
+    "C", "F", "T", "H", "S", "Wb", "Ohm", "cd", "mol", "lm", "lx", "l", "L",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -23,6 +25,8 @@ pub struct UnsupportedParameter(pub Key);
 pub struct Sizes<'a> {
     pub source: &'a SharedParameters,
     pub own: Parameters,
+    // reserve all source names even when their equations are never needed
+    formulas: BTreeMap<&'a str, &'a Formula>,
     links: BTreeMap<Key, ParameterId>,
 }
 
@@ -31,6 +35,11 @@ impl<'a> Sizes<'a> {
         Self {
             source,
             own: Parameters::default(),
+            formulas: source
+                .formulas()
+                .iter()
+                .map(|(key, f)| (key.as_str(), f))
+                .collect(),
             links: BTreeMap::new(),
         }
     }
@@ -42,14 +51,21 @@ impl<'a> Sizes<'a> {
         if let Some(id) = self.links.get(key) {
             return Ok(*id);
         }
-        let (_, formula) = self
-            .source
-            .formulas()
-            .iter()
-            .find(|(k, _)| k == key)
+        let name = key.as_str();
+        let formula = self
+            .formulas
+            .get(name)
+            .copied()
             .ok_or_else(|| eyre!("missing {key}"))?;
         let id = self
-            .size(key.as_str(), formula, |term| term)
+            .expression(formula.view())
+            .and_then(|term| {
+                if TAKEN.contains(&name) {
+                    self.add(name, term)
+                } else {
+                    self.own.add(name, term)
+                }
+            })
             .map_err(|error| {
                 if error.is::<UnsupportedParameter>() {
                     error
@@ -107,7 +123,10 @@ impl<'a> Sizes<'a> {
     pub fn add(&mut self, wish: &str, term: Expression) -> Result<ParameterId> {
         let mut name = wish.to_owned();
         let mut number = 1;
-        while TAKEN.contains(&name.as_str()) || self.own.find(&name).is_ok() {
+        while self.formulas.contains_key(name.as_str())
+            || TAKEN.contains(&name.as_str())
+            || self.own.find(&name).is_ok()
+        {
             number += 1;
             name = format!("{wish}_{number}");
         }

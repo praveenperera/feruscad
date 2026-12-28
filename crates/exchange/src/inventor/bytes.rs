@@ -154,6 +154,13 @@ impl<'a> Reader<'a> {
 pub struct Writer(Vec<u8>);
 
 impl Writer {
+    /// Leave room for an identifier derived from the completed records
+    pub fn reserve_id(&mut self) -> std::ops::Range<usize> {
+        let start = self.0.len();
+        self.put(&[0; 16]);
+        start..self.0.len()
+    }
+
     /// Appends bytes as they are
     pub fn put(&mut self, bytes: &[u8]) -> &mut Self {
         self.0.extend_from_slice(bytes);

@@ -33,6 +33,11 @@ use feruscad_kernel::{Budget, Tolerance};
 use serde::Serialize;
 
 pub use feruscad_files::{FileUnit, SvgLook};
+/// Inventor part export supports XY sketches, equations, pads, pockets,
+/// through holes and selected upright edge rounds and chamfers.
+/// Top-face bosses, blind cuts and through cuts over other editable pads
+/// require fixed steps below them. Full-round ends and ambiguous multi-loop
+/// first sketches also need fallback. 0 native Autodesk Inventor runs
 #[cfg(feature = "inventor")]
 pub use inventor::{InventorEditability, InventorExport, InventorExportError, export_inventor};
 pub use plan::{Artifact, Plan, Progress};

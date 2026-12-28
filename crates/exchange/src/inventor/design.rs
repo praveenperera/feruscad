@@ -26,16 +26,30 @@ const HOLE: Id = Id::hex("1a7d751fd2119c54a00020803603c8c9");
 const FILLET: Id = Id::hex("dc15f7f1d1114205000830b00524dc09");
 const CHAMFER: Id = Id::hex("3f7100f9d2118b6f6000f0a89dccefb0");
 
-/// The finished design records, and what other segments need to know of them
+/// Design records before the part has a document identifier
 pub struct Design {
-    /// Records of the design segment
-    pub drawn: Drawn,
+    drawn: Drawn,
+    document: std::ops::Range<usize>,
     /// Number that the body record goes by in the solid's segment
     pub body_source: u32,
     /// Numbers that the names in the solid repeat
     pub sources: Sources,
     /// What the browser shows
     pub shown: Shown,
+}
+
+impl Design {
+    /// Canonical records for the content digest, with the document field blank
+    pub fn records(&self) -> &[(Id, Vec<u8>)] {
+        &self.drawn.records
+    }
+
+    /// Bind the root to the same identifier as the database and property sets
+    pub fn finish(mut self, document: Id) -> Drawn {
+        let root = self.shown.root.record as usize - 1;
+        self.drawn.records[root].1[self.document].copy_from_slice(&document.0);
+        self.drawn
+    }
 }
 
 /// A record by its own number and its class, as other segments name it
@@ -81,7 +95,7 @@ pub struct Shown {
 const CONSTRUCTION: u32 = 0x8_0000;
 
 /// Writes all records of a graph
-pub fn write(graph: &Graph, document: Id, brep_segment: &str, solid: Foreign) -> Result<Design> {
+pub fn write(graph: &Graph, brep_segment: &str, solid: Foreign) -> Result<Design> {
     let mut arena = Arena::default();
     let [root, root_label, table, body] =
         [class::ROOT, class::LABEL, class::TABLE, class::BODY].map(|class| arena.reserve(class));
@@ -145,9 +159,9 @@ pub fn write(graph: &Graph, document: Id, brep_segment: &str, solid: Foreign) ->
     w.u32(0)
         .u16(root.number() as u16)
         .u32(root_label.stored())
-        .u32(0x40)
-        .put(&document.0)
-        .text("FerusCAD");
+        .u32(0x40);
+    let document = w.reserve_id();
+    w.text("FerusCAD");
     refs(&mut w, LIST, &[]);
     for value in 0..15 {
         w.u32(match value {
@@ -188,6 +202,7 @@ pub fn write(graph: &Graph, document: Id, brep_segment: &str, solid: Foreign) ->
         origin: std::array::from_fn(|at| operand(Item::ALL[at].class())(origin[at])),
     };
     Ok(Design {
+        document,
         shown,
         drawn: d.out.finish(root),
         body_source: body.number(),

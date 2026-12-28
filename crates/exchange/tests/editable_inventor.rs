@@ -173,11 +173,13 @@ mod inventor {
         );
         assert!(!out.lengths_mm.contains_key("stock_height"));
         assert!(!out.lengths_mm.contains_key("blind_floor_height"));
-        assert!(
-            out.transfers
-                .iter()
-                .any(|t| t.item == name && t.reason == "unique_replay")
-        );
+        let supports: Vec<_> = out
+            .transfers
+            .iter()
+            .filter(|t| t.item == name && t.property == "support")
+            .map(|t| (t.outcome, t.reason))
+            .collect();
+        assert_eq!(supports, [(Outcome::Translated, "unique_replay")]);
         out
     }
 
@@ -468,6 +470,65 @@ mod inventor {
         assert!((out.solid.volume() - 23647.677013353066).abs() < 0.3);
     }
 
+    fn hole_grid(n: u32) {
+        let mut parts = plate();
+        parts.parts[0].first.work = FirstWork::Pad {
+            on: PlaneName::Xy,
+            sketch: box_sketch(0., 0., 100., 100.),
+            height: Formula::mm(10.),
+            origin: Default::default(),
+        };
+        parts.parts[0].then = (0..n)
+            .map(|i| {
+                let x = Formula::mm(4. + 4. * f64::from(i % 20));
+                let y = Formula::mm(4. + 4. * f64::from(i / 20));
+                feature(
+                    &format!("h{i}"),
+                    Work::Pocket {
+                        on: Support::Face(FaceName::feature("stock").end()),
+                        sketch: sketch(
+                            vec![("center", x, y)],
+                            PlannedLoop::Circle {
+                                center: key("center"),
+                                radius: Formula::mm(1.),
+                            },
+                        ),
+                        depth: Depth::Through,
+                    },
+                )
+            })
+            .collect();
+        let rebuilt = model(parts).rebuild().unwrap();
+        let start = std::time::Instant::now();
+        let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("{n} editable holes took {elapsed:?}");
+        assert_eq!(out.editability, InventorEditability::EditableHistory);
+        assert_eq!(
+            out.transfers
+                .iter()
+                .filter(|t| t.reason == "through_all")
+                .count(),
+            n as usize
+        );
+        assert!(
+            (out.solid.volume() - (100000. - 10. * PI * f64::from(n))).abs() < 0.005 * f64::from(n)
+        );
+        sample(&format!("grid_{n}"), &out);
+    }
+
+    #[test]
+    fn editable_hole_grid() {
+        hole_grid(50);
+    }
+
+    #[test]
+    #[ignore = "additional sizes for timing full history"]
+    fn editable_hole_grid_scaling() {
+        hole_grid(25);
+        hole_grid(100);
+    }
+
     #[test]
     fn late_top_round() {
         let mut parts = plate();
@@ -508,6 +569,182 @@ mod inventor {
             Formula::mm(width),
             Formula::mm(height),
         )
+    }
+
+    fn stock(width: f64, parameters: Vec<(Key, Formula)>, then: Vec<PlannedFeature>) -> ModelParts {
+        ModelParts {
+            parameters: Parameters::new(parameters).unwrap(),
+            parts: vec![PlannedPart {
+                name: key("plate"),
+                first: FirstFeature {
+                    name: key("stock"),
+                    work: FirstWork::Pad {
+                        on: PlaneName::Xy,
+                        sketch: box_sketch(0., 0., width, 40.),
+                        height: Formula::mm(10.),
+                        origin: Default::default(),
+                    },
+                },
+                then,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn through_slot_cannot_cut_above_its_support_after_a_rib_edit() {
+        let rib = Work::Pad {
+            on: Support::Plane(PlaneName::Xy),
+            sketch: box_sketch(50., 5., 30., 30.),
+            height: size("rib_h"),
+        };
+        let slot = Work::Pocket {
+            on: Support::Face(FaceName::feature("stock").end()),
+            sketch: box_sketch(40., 15., 30., 6.),
+            depth: Depth::Through,
+        };
+        let design = model(stock(
+            60.,
+            vec![(key("rib_h"), Formula::mm(8.))],
+            vec![feature("rib", rib), feature("slot", slot)],
+        ));
+        let rebuilt = design.rebuild().unwrap();
+        let strict = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict);
+        let Err(InventorExportError::StrictHistoryRefused { reasons, .. }) = strict else {
+            panic!("expected refusal for a moving rib")
+        };
+        assert!(reasons.iter().any(|t| {
+            t.item == "slot"
+                && t.reason == "moving_plane_required"
+                && t.consequence
+                    .as_deref()
+                    .unwrap()
+                    .contains("above the support face")
+        }));
+        let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(
+            out.editability,
+            InventorEditability::CheckedIntermediateSolid
+        );
+        for name in ["stock", "rib"] {
+            assert!(out.transfers.iter().any(|t| t.item == name
+                && t.property == "feature"
+                && t.reason == "fixed_construction"));
+        }
+        assert!(!out.lengths_mm.contains_key("rib_h"));
+        assert!(!out.lengths_mm.contains_key("rib_height"));
+        assert!(
+            out.transfers
+                .iter()
+                .any(|t| t.item == "slot" && t.reason == "through_all")
+        );
+        assert!(
+            !out.transfers
+                .iter()
+                .any(|t| t.outcome == Outcome::Approximated)
+        );
+        near(
+            out.solid.volume(),
+            24000. + 20. * 30. * 8. - 20. * 6. * 10. - 10. * 6. * 8.,
+        );
+        sample("rib_slot", &out);
+
+        let raised = design
+            .with_parameter(&key("rib_h"), Formula::mm(15.))
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        near(raised.parts()[0].solid.volume(), 32700.);
+        assert!(matches!(
+            export_inventor(&raised, &key("plate"), HistoryMode::Strict),
+            Err(InventorExportError::StrictHistoryRefused { .. })
+        ));
+    }
+
+    #[test]
+    fn generated_height_respects_used_and_unused_source_names() {
+        for used in [false, true] {
+            let mut steps = vec![];
+            if used {
+                steps.push(feature(
+                    "cut",
+                    Work::Pocket {
+                        on: Support::Plane(PlaneName::Xy),
+                        sketch: box_sketch(5., 5., 6., 6.),
+                        depth: Depth::AlongNormal(size("stock_height") / Formula::number(2.)),
+                    },
+                ));
+            }
+            let rebuilt = model(stock(
+                60.,
+                vec![(key("stock_height"), Formula::mm(7.))],
+                steps,
+            ))
+            .rebuild()
+            .unwrap();
+            let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+            near(out.lengths_mm["stock_height_2"], 10.);
+            if used {
+                near(out.lengths_mm["stock_height"], 7.);
+                near(out.lengths_mm["cut_depth"], 3.5);
+            } else {
+                assert!(!out.lengths_mm.contains_key("stock_height"));
+                assert!(
+                    out.transfers
+                        .iter()
+                        .any(|t| t.item == "stock_height" && t.reason == "unused_parameter")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unit_names_avoid_other_source_names_when_escaped() {
+        let params = ["min", "yd", "T", "H", "S", "min_2"].map(|name| (key(name), Formula::mm(1.)));
+        let cut = Work::Pocket {
+            on: Support::Plane(PlaneName::Xy),
+            sketch: box_sketch(5., 5., 6., 6.),
+            depth: Depth::AlongNormal(size("min") + size("yd") + size("T") + size("H") + size("S")),
+        };
+        let rebuilt = model(stock(60., params.into(), vec![feature("cut", cut)]))
+            .rebuild()
+            .unwrap();
+        let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+        for name in ["min", "yd", "T", "H", "S", "min_2"] {
+            assert!(!out.lengths_mm.contains_key(name));
+        }
+        for name in ["min_3", "yd_2", "T_2", "H_2", "S_2"] {
+            near(out.lengths_mm[name], 1.);
+        }
+        near(out.lengths_mm["cut_depth"], 5.);
+    }
+
+    #[test]
+    fn document_identity_includes_the_model_and_part_content() {
+        use std::io::{Cursor, Read};
+        let export = |name, width| {
+            let rebuilt = ParametricModel::new(key(name), stock(width, vec![], vec![]))
+                .unwrap()
+                .rebuild()
+                .unwrap();
+            export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict)
+                .unwrap()
+                .bytes
+        };
+        let id = |bytes: &[u8]| {
+            let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+            let mut id = [0; 16];
+            file.open_stream("/RSeStorage/V1/RSeDb")
+                .unwrap()
+                .read_exact(&mut id)
+                .unwrap();
+            id
+        };
+        let first = export("one", 60.);
+        assert_eq!(first, export("one", 60.));
+        assert_ne!(id(&first), id(&export("two", 33.)));
+        assert_ne!(id(&first), id(&export("one", 33.)));
+        assert_ne!(id(&first), id(&export("two", 60.)));
     }
 
     fn boss(sketch: PlannedSketch) -> Work {

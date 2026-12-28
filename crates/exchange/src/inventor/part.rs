@@ -19,16 +19,50 @@ pub const NAMING: u32 = 43;
 pub const BODY_KEY: i32 = 1;
 
 pub fn write(kernel: Kernel, name: &str, subject: &str) -> Result<Vec<u8>> {
-    assemble(&Graph::default(), name, subject, |_| Ok(kernel))
+    assemble(
+        &Graph::default(),
+        name,
+        subject,
+        |_| Ok(kernel),
+        |_, _| Identity::named(name),
+    )
 }
 
-pub fn assemble(
+pub fn editable(
+    graph: &Graph,
+    model: &str,
+    name: &str,
+    encode: impl FnOnce(&kernel::Sources) -> Result<Kernel>,
+) -> Result<Vec<u8>> {
+    assemble(
+        graph,
+        name,
+        "FerusCAD feature history",
+        encode,
+        |kernel, design| {
+            // include equations even when they yield identical geometry
+            let mut hash = Sha256::new();
+            for field in [model.as_bytes(), name.as_bytes(), &kernel.stream] {
+                hash.update((field.len() as u64).to_le_bytes());
+                hash.update(field);
+            }
+            for (class, record) in design.records() {
+                hash.update(class.0);
+                hash.update((record.len() as u64).to_le_bytes());
+                hash.update(record);
+            }
+            Identity::from_digest(hash.finalize().into())
+        },
+    )
+}
+
+fn assemble(
     graph: &Graph,
     name: &str,
     subject: &str,
     encode: impl FnOnce(&kernel::Sources) -> Result<Kernel>,
+    identify: impl FnOnce(&Kernel, &design::Design) -> Identity,
 ) -> Result<Vec<u8>> {
-    let mut identity = Identity::named(name);
     let mut arena = Arena::default();
     let [stream, link] = [class::KERNEL, class::KERNEL_LINK].map(|id| arena.reserve(id));
     let body = Foreign {
@@ -37,20 +71,9 @@ pub fn assemble(
         class: class::KERNEL_LINK,
         holder: class::BODY,
     };
-    let design = design::write(graph, identity.document, "PmBRepSegment", body)?;
+    let design = design::write(graph, "PmBRepSegment", body)?;
     let kernel = encode(&design.sources)?;
-    if !graph.features.is_empty() {
-        // edits keep the document id but change the revision even if two
-        // different equations happen to produce the same geometry
-        let mut hash = Sha256::new();
-        hash.update(&kernel.stream);
-        for (class, record) in &design.drawn.records {
-            hash.update(class.0);
-            hash.update((record.len() as u64).to_le_bytes());
-            hash.update(record);
-        }
-        identity.revision.0.copy_from_slice(&hash.finalize()[..16]);
-    }
+    let identity = identify(&kernel, &design);
     let state = (!graph.features.is_empty()).then(|| {
         let end = 2 + graph.features.len() as i32 + i32::from(graph.has_base());
         (end, history(&mut arena, stream, link, &(2..=end)))
@@ -69,6 +92,8 @@ pub fn assemble(
         token,
         drawn,
     };
+    let browser = browser::write(graph, &design.shown, 2);
+    let results = results::write(graph, kernel.bounds, &design.shown);
     let drafts = vec![
         draft(
             "PmGraphicsSegment",
@@ -77,7 +102,12 @@ pub fn assemble(
             display::graphics(&kernel),
         ),
         draft("PmBRepSegment", "PmBrepSegmentType", "brep", arena.finish()),
-        draft("PmDCSegment", "PmDcSegmentType", "design", design.drawn),
+        draft(
+            "PmDCSegment",
+            "PmDcSegmentType",
+            "design",
+            design.finish(identity.document),
+        ),
         draft("PmAppSegment", "PmAppSegmentType", "app", display::app()),
         draft(
             "DesignViewSegment",
@@ -85,18 +115,8 @@ pub fn assemble(
             "views",
             display::views(),
         ),
-        draft(
-            "PmBrowserSegment",
-            "PmBRxSegmentType",
-            "browser",
-            browser::write(graph, &design.shown, 2),
-        ),
-        draft(
-            "PmResultSegment",
-            "PmResultSegmentType",
-            "results",
-            results::write(graph, kernel.bounds, &design.shown),
-        ),
+        draft("PmBrowserSegment", "PmBRxSegmentType", "browser", browser),
+        draft("PmResultSegment", "PmResultSegmentType", "results", results),
     ];
     package::write(Kind::Part, identity, name, subject, drafts)
 }

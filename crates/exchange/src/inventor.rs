@@ -25,6 +25,12 @@ mod results;
 mod rse;
 mod sab;
 
+/// Export and read back an IPT with equations, XY sketches, pads, pockets,
+/// through holes and selected upright rounds and chamfers. Strict mode
+/// refuses steps that need a fixed base. AllowFixed freezes the steps
+/// below top-face bosses, blind cuts and through cuts over other editable
+/// pads. Full-round ends and ambiguous multi-loop first sketches can fall
+/// back to a fixed solid. 0 native Autodesk Inventor runs
 pub use history::{InventorEditability, InventorExport, InventorExportError, export_inventor};
 
 use crate::{ExactBody, Origin, Outcome, Transfer};
@@ -183,7 +189,7 @@ mod tests {
         assert!((part.solid.volume() - 6.).abs() < 1e-8);
     }
 
-    fn round_trip(shape: feruscad_kernel::Solid) -> crate::ExactBody {
+    pub(super) fn round_trip(shape: feruscad_kernel::Solid) -> crate::ExactBody {
         let shape = shape.painted();
         let group = StepGroup {
             name: "round".parse().unwrap(),

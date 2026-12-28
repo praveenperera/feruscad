@@ -65,7 +65,7 @@ pub enum InventorExportError {
     StrictHistoryRefused {
         /// Selected definition
         part: Key,
-        /// Affected items and causes
+        /// Blocking reasons found before export stopped at the first failure
         reasons: Vec<Transfer>,
     },
     /// Exact encoding or verification failed
@@ -134,11 +134,22 @@ struct Plan<'a> {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error(
-    "A grounded XY column could fill overlapping cuts after a size edit. The sketch needs a fixed support plane"
-)]
+enum PlaneUse {
+    #[error(
+        "A grounded XY column could fill overlapping cuts after a size edit. The sketch needs a fixed support plane"
+    )]
+    Sketch,
+    #[error(
+        "A through cut from XY could remove material above the support face after a pad height edit"
+    )]
+    Through,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{usage}")]
 struct MovingPlane {
     through: usize,
+    usage: PlaneUse,
 }
 
 struct Refusal {
@@ -335,15 +346,34 @@ impl Plan<'_> {
         );
         Ok("new_extrusion")
     }
-    fn require_fixed(&self, face: &FaceName) -> Result<()> {
-        if let Some(maker) = self
-            .graph
-            .features
-            .iter()
-            .position(|f| f.name == face.feature_name())
-        {
+    fn require_fixed(&self, face: &FaceName, usage: PlaneUse) -> Result<()> {
+        let features = &self.graph.features;
+        let maker = features.iter().position(|f| f.name == face.feature_name());
+        let last = match usage {
+            PlaneUse::Sketch => maker,
+            PlaneUse::Through => {
+                // a cut from XY follows a single pad's top, but another pad
+                // can grow above it even when the support itself is fixed
+                let other = features.iter().rposition(|f| {
+                    f.name != face.feature_name()
+                        && matches!(
+                            f.operation,
+                            Operation::Extrude {
+                                body: Body::New(_) | Body::Join(_),
+                                ..
+                            }
+                        )
+                });
+                if other.is_none() {
+                    return Ok(());
+                }
+                maker.max(other)
+            }
+        };
+        if let Some(index) = last {
             bail!(MovingPlane {
-                through: self.graph.fixed_steps + maker + 1
+                through: self.graph.fixed_steps + index + 1,
+                usage,
             });
         }
         ensure!(self.graph.has_base(), "missing support for {face}");
@@ -419,7 +449,7 @@ impl Plan<'_> {
             Work::Pad { on, sketch, height } => {
                 let (mut drawing, region) = self.draw(name, sketch)?;
                 if let Support::Face(face) = on {
-                    self.require_fixed(face)?;
+                    self.require_fixed(face, PlaneUse::Sketch)?;
                     drawing.z = self.fixed_level(name)?;
                 }
                 let h = self.sizes.size(&format!("{name}_height"), height, |v| v)?;
@@ -445,6 +475,9 @@ impl Plan<'_> {
                 if *depth == Depth::Through {
                     let travel = if up && (bounds.high.z - z).abs() < 1e-6 && bounds.low.z >= -1e-6
                     {
+                        if let Support::Face(face) = on {
+                            self.require_fixed(face, PlaneUse::Through)?;
+                        }
                         Travel::Up
                     } else if z == 0. {
                         travel
@@ -493,7 +526,7 @@ impl Plan<'_> {
                     && !(z == 0.
                         && face == &FaceName::feature(self.part.first.name.as_str()).start())
                 {
-                    self.require_fixed(face)?;
+                    self.require_fixed(face, PlaneUse::Sketch)?;
                 }
                 drawing.z = z;
                 self.extrude(
@@ -511,10 +544,10 @@ impl Plan<'_> {
 
 /// Export one rebuilt definition in part coordinates, without assembly placements
 ///
-/// Strict mode requires editable construction. AllowFixed tries progressively
-/// shorter histories and reports each lost dependency. A boss or blind cut
-/// on a moving face requires a fixed prefix through its support. The saved
-/// extrusion then starts at the actual face and uses the authored length.
+/// Strict mode requires editable construction. AllowFixed fixes the shortest
+/// verified prefix and reports lost dependencies. A top-face boss or blind cut
+/// fixes the support's maker. A through cut from that face also fixes any
+/// other pad that could rise above it. Later independent steps can stay editable.
 /// Requirements remain FerusCAD checks and cannot certify an Inventor rebuild
 pub fn export_inventor(
     rebuilt: &Rebuilt,
@@ -627,10 +660,10 @@ pub fn export_inventor(
             }
             InventorEditability::EditableHistory
             | InventorEditability::CheckedIntermediateSolid => {
-                let encoded = part::assemble(
+                let encoded = part::editable(
                     &plan.graph,
+                    rebuilt.model().name().as_str(),
                     key.as_str(),
-                    "FerusCAD feature history",
                     |sources| {
                         timeline = (fixed.saturating_sub(1)..built.stage_count())
                             .map(state)
@@ -685,11 +718,11 @@ pub fn export_inventor(
             }
         }
         for reason in reasons {
-            if !transfers.iter().any(|t| {
-                t.item == reason.item
-                    && t.property == reason.property
-                    && t.outcome == reason.outcome
-            }) {
+            // a successful replay supersedes the abandoned plan's refusal
+            if !transfers
+                .iter()
+                .any(|t| t.item == reason.item && t.property == reason.property)
+            {
                 transfers.push(reason);
             }
         }

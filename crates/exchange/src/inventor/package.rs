@@ -42,6 +42,15 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// Give each distinct export a document and first revision from its content digest
+    pub fn from_digest(digest: [u8; 32]) -> Self {
+        let (halves, _) = digest.as_chunks::<16>();
+        Self {
+            document: Id(halves[0]),
+            revision: Id(halves[1]),
+        }
+    }
+
     /// An identity that depends on nothing but the text, so that the same input writes the same file
     pub fn named(text: &str) -> Self {
         let id = |salt: u64| {

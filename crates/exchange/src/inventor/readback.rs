@@ -142,6 +142,77 @@ impl Record {
 
 struct Graph(Vec<Record>);
 
+struct Boundary {
+    trim: TrimmedBody,
+    tips: HashMap<usize, V3>,
+}
+
+impl Boundary {
+    // both readers number edges and vertices on first use in face order
+    // matching that order also ties each tag to its own oriented trims
+    fn check_against(&self, expected: &ExactBody) -> Result<()> {
+        let source = expected.boundary();
+        let saved = &self.trim;
+        ensure!(
+            source.faces.len() == saved.faces.len()
+                && source.edges.len() == saved.edges.len()
+                && source.corners.len() == saved.corners.len(),
+            "changed SAB boundary counts"
+        );
+        for (a, b) in source.faces.iter().zip(saved.faces.iter()) {
+            ensure!(a.outlines == b.outlines, "changed SAB face loops");
+            ensure!(
+                matches!((&a.surface, &b.surface),
+                    (TrimmedSurface::Plain(x), TrimmedSurface::Plain(y)) if x.is_flush_with(*y)),
+                "changed SAB face surface"
+            );
+        }
+        for (a, b) in source.edges.iter().zip(saved.edges.iter()) {
+            ensure!(a.from == b.from && a.to == b.to, "changed SAB edge ends");
+            let same = match (&a.curve, &b.curve) {
+                (EdgeCurve::Line, EdgeCurve::Line) => true,
+                (
+                    EdgeCurve::Ellipse { center, x, y },
+                    EdgeCurve::Ellipse {
+                        center: c,
+                        x: u,
+                        y: v,
+                    },
+                ) => {
+                    // the writer folds arc reversal into the second axis
+                    let y = if a.reversed == b.reversed { *y } else { -*y };
+                    center.distance_to(*c) < 1e-6
+                        && x.distance_to(*u) < 1e-6
+                        && y.distance_to(*v) < 1e-6
+                }
+                _ => false,
+            };
+            ensure!(same, "changed SAB edge curve");
+        }
+        ensure!(
+            source
+                .corners
+                .iter()
+                .zip(saved.corners.iter())
+                .all(|(a, b)| a.distance_to(*b) < 1e-6),
+            "changed SAB vertex"
+        );
+        ensure!(
+            self.tips.len() == expected.point_loops().len()
+                && self.tips.iter().all(|(i, p)| expected
+                    .point_loops()
+                    .get(i)
+                    .is_some_and(|q| p.distance_to(*q) < 1e-6)),
+            "changed SAB cone tip"
+        );
+        Ok(())
+    }
+
+    fn into_solid(self) -> Result<ExactBody> {
+        ExactBody::with_point_loops(self.trim, self.tips, Tolerance::new(0.001, 1.5)?)
+    }
+}
+
 struct Archive {
     active: Graph,
     versions: Vec<Record>,
@@ -341,13 +412,7 @@ impl Archive {
             let previous = Graph(next);
             if let Some(index) = revision.checked_sub(1) {
                 let feature = revision - usize::from(plan.has_base());
-                let mut bodies = previous.bodies();
-                let body = bodies
-                    .next()
-                    .ok_or_else(|| eyre!("missing prior solid"))?
-                    .1?;
-                ensure!(bodies.next().is_none(), "extra prior solid");
-                super::verify_body(states[index].body, &body, feruscad_kernel::Placement::STILL)?;
+                previous.boundary()?.check_against(states[index].body)?;
                 previous.check_faces(plan, &states[index].makers, audit)?;
                 previous.check_edges(plan, feature, &audit.selectors[feature])?;
             } else {
@@ -455,13 +520,6 @@ impl Graph {
             .filter(|(_, r)| matches!(r.kind.as_str(), "edge" | "face"))
             .map(|(i, r)| (i, r.kind.as_str(), r.name))
     }
-    fn bodies(&self) -> impl Iterator<Item = (usize, Result<ExactBody>)> {
-        self.0
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.kind == "body")
-            .map(|(i, r)| (i, self.build(r)))
-    }
     fn get(&self, i: i32) -> Result<&Record> {
         self.0
             .get(i as usize)
@@ -483,7 +541,10 @@ impl Graph {
         }
         Ok(out)
     }
-    fn build(&self, body: &Record) -> Result<ExactBody> {
+    fn boundary(&self) -> Result<Boundary> {
+        let mut bodies = self.0.iter().filter(|r| r.kind == "body");
+        let body = bodies.next().ok_or_else(|| eyre!("no body"))?;
+        ensure!(bodies.next().is_none(), "multiple bodies");
         ensure!(body.link(2)? == -1, "unsupported body transform");
         let mut b = TrimmedBody::default();
         let mut vertices = HashMap::new();
@@ -492,6 +553,10 @@ impl Graph {
         for lump in self.chain(body.link(0)?, "lump")? {
             for shell in self.chain(lump.link(1)?, "shell")? {
                 for face in self.chain(shell.link(2)?, "face")? {
+                    ensure!(
+                        face.name == b.faces.len() as i32 + 2,
+                        "wrong SAB face order"
+                    );
                     let surface =
                         TrimmedSurface::Plain(self.get(face.link(4)?)?.surface(face.flag(5)?)?);
                     let mut outlines = vec![];
@@ -553,8 +618,7 @@ impl Graph {
                 }
             }
         }
-        let tol = Tolerance::new(0.001, 1.5)?;
-        ExactBody::with_point_loops(b, tips, tol)
+        Ok(Boundary { trim: b, tips })
     }
 }
 
@@ -597,9 +661,7 @@ pub(super) fn checked(
     let selectors = super::audit::check(&segments, plan)?;
     archive.check(plan, states, &selectors)?;
     let graph = archive.active;
-    let mut bodies = graph.bodies();
-    let solid = bodies.next().ok_or_else(|| eyre!("no body"))?.1?;
-    ensure!(bodies.next().is_none(), "multiple bodies");
+    let solid = graph.boundary()?.into_solid()?;
     let result = segments
         .iter()
         .find(|s| s.kind == "PmResultSegmentType")
@@ -643,6 +705,36 @@ pub(super) fn checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_trims_reject_a_missing_face_or_changed_geometry() {
+        use crate::inventor::tests::round_trip;
+        use feruscad_kernel::cylinder;
+
+        let source = round_trip(cylinder(3., 10., Default::default()).unwrap());
+        let mut saved = Boundary {
+            trim: source.boundary().clone(),
+            tips: source.point_loops().clone(),
+        };
+        saved.check_against(&source).unwrap();
+        let reject = |body: &Boundary, reason| {
+            assert_eq!(body.check_against(&source).unwrap_err().to_string(), reason);
+        };
+        let first = saved
+            .trim
+            .edges
+            .iter_mut()
+            .find(|e| matches!(e.curve, EdgeCurve::Ellipse { .. }))
+            .unwrap();
+        first.reversed = !first.reversed;
+        reject(&saved, "changed SAB edge curve");
+        saved.trim.edges = source.boundary().edges.clone();
+        let face = saved.trim.faces.iter_mut().next().unwrap();
+        face.surface = TrimmedSurface::Plain(Surface::Free);
+        reject(&saved, "changed SAB face surface");
+        saved.trim.faces = Default::default();
+        reject(&saved, "changed SAB boundary counts");
+    }
 
     #[test]
     fn a_valid_tag_on_one_face_does_not_cover_another() {
