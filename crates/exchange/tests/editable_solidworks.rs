@@ -133,18 +133,27 @@ fn stock() -> FirstFeature {
 }
 
 fn model(first: FirstFeature, then: Vec<PlannedFeature>) -> ParametricModel {
+    with_parameters(first, then, vec![])
+}
+
+fn with_parameters(
+    first: FirstFeature,
+    then: Vec<PlannedFeature>,
+    extra: Vec<(Key, Formula)>,
+) -> ParametricModel {
+    let mut parameters = vec![
+        (key("width"), Formula::mm(60.)),
+        (key("half"), of("width") / 2.),
+        (key("depth"), Formula::mm(40.)),
+        (key("thick"), Formula::mm(10.)),
+        (key("fillet"), Formula::mm(3.)),
+        (key("pitch"), Formula::mm(14.)),
+    ];
+    parameters.extend(extra);
     ParametricModel::new(
         key("design"),
         ModelParts {
-            parameters: Parameters::new(vec![
-                (key("width"), Formula::mm(60.)),
-                (key("half"), of("width") / 2.),
-                (key("depth"), Formula::mm(40.)),
-                (key("thick"), Formula::mm(10.)),
-                (key("fillet"), Formula::mm(3.)),
-                (key("pitch"), Formula::mm(14.)),
-            ])
-            .unwrap(),
+            parameters: Parameters::new(parameters).unwrap(),
             parts: vec![PlannedPart {
                 name: key("plate"),
                 first,
@@ -511,6 +520,24 @@ fn store_unsupported_step_and_replay_only_on_a_unique_face() {
     let out = write_solidworks(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
     save("replay", &out);
     assert_eq!(out.editability, CheckedIntermediateSolid);
+    let config = stream(&out, "Contents/Config-0");
+    for (name, outcome) in [
+        ("width", Outcome::Translated),
+        ("half", Outcome::Translated),
+        ("depth", Outcome::Invalidated),
+        ("thick", Outcome::Invalidated),
+        ("pitch", Outcome::Unsupported),
+    ] {
+        assert!(
+            out.transfers
+                .iter()
+                .any(|t| t.item == name && t.property == "parameter" && t.outcome == outcome)
+        );
+        assert_eq!(
+            contains(&config, &wide(&format!("\"{name}\" = "))),
+            outcome == Outcome::Translated
+        );
+    }
     assert!(
         out.transfers
             .iter()
@@ -639,4 +666,223 @@ fn captured_coordinates_and_offset_follow_the_pad() {
     assert!(!got.contains(v3(48., 20., 5.01)));
     assert!(got.contains(v3(44., 20., 7.)));
     save("row", &out);
+}
+
+#[test]
+fn raised_pad_after_eighty_holes_skips_replay() {
+    let mut steps = Vec::new();
+    for i in 0..80 {
+        steps.push(pocket(
+            &format!("hole{i}"),
+            circle(
+                Formula::mm(3. + 5. * f64::from(i % 10)),
+                Formula::mm(3. + 4. * f64::from(i / 10)),
+                Formula::mm(0.8 + 0.002 * f64::from(i)),
+            ),
+            Depth::Through,
+        ));
+    }
+    steps.push(later(
+        "raised",
+        Work::Pad {
+            on: Support::Face(face("stock").end()),
+            sketch: rectangle(Formula::mm(6.), Formula::mm(8.), 52., 10.),
+            height: Formula::mm(5.),
+        },
+    ));
+    let built = model(stock(), steps).rebuild().unwrap();
+    let start = std::time::Instant::now();
+    let out = write_solidworks(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    let elapsed = start.elapsed();
+    eprintln!("80 holes and raised pad export took {elapsed:?}");
+    assert_eq!(out.editability, CheckedFixedSolid);
+    assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+    let got = body(&out);
+    assert!(got.contains(v3(55., 14., 12.)));
+    assert!(!got.contains(v3(48., 31., 5.)));
+}
+
+#[test]
+fn thin_walls_around_round_holes_keep_history() {
+    for (side, height, diameter) in [
+        (10., 10., 6.),
+        (10., 10., 8.),
+        (10., 10., 9.),
+        (10., 10., 9.6),
+        (10., 10., 9.9),
+        (4., 4., 3.8),
+        (60., 10., 58.),
+        (60., 10., 59.6),
+    ] {
+        let center = side / 2.;
+        let base = pad(
+            "stock",
+            rectangle(Formula::mm(side), Formula::mm(side), 0., 0.),
+            Formula::mm(height),
+        );
+        let hole = pocket(
+            "hole",
+            circle(
+                Formula::mm(center),
+                Formula::mm(center),
+                Formula::mm(diameter / 2.),
+            ),
+            Depth::Through,
+        );
+        let built = model(base, vec![hole]).rebuild().unwrap();
+        let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        if diameter == 6. {
+            save("small", &out);
+        }
+        let got = body(&out);
+        let topology = got.topology().unwrap();
+        assert!(topology.faces().iter().any(|f| {
+            matches!(f.surface(), Surface::Cylinder { axis, radius, hollow: true }
+                if (axis.through.x - center).abs() < 1e-8
+                    && (axis.through.y - center).abs() < 1e-8
+                    && (radius * 2. - diameter).abs() < 1e-8
+                    && (f.bounds().size().z - height).abs() < 1e-8)
+        }));
+    }
+}
+
+#[test]
+fn decreasing_spacing_keeps_separate_cuts() {
+    for (mut x, pitch, increment) in [
+        (Formula::mm(45.), 14., Formula::mm(-14.)),
+        (of("x"), 14., Formula::mm(-14.)),
+        (of("x"), -14., of("pitch")),
+        (of("x"), 14., -of("pitch")),
+    ] {
+        let mut steps = vec![];
+        for name in ["first", "second", "third"] {
+            steps.push(pocket(
+                name,
+                circle(x.clone(), Formula::mm(20.), Formula::mm(2.)),
+                Depth::Through,
+            ));
+            x = x + increment.clone();
+        }
+        let built = with_parameters(stock(), steps, vec![(key("x"), Formula::mm(45.))])
+            .with_parameter(&key("pitch"), Formula::mm(pitch))
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        let tree = stream(&out, "Contents/Config-0-ResolvedFeatures");
+        assert!(!contains(&tree, b"moLPattern_c"));
+        assert!(contains(&tree, &wide("Cut-Extrude3")));
+        let got = body(&out);
+        for x in [45., 31., 17.] {
+            assert!(!got.contains(v3(x, 20., 5.)));
+            assert!(got.contains(v3(x + 2.01, 20., 5.)));
+        }
+    }
+}
+
+#[test]
+fn decreasing_grid_height_keeps_both_positive_rows() {
+    let mut steps = vec![];
+    let start = Formula::mm(28.);
+    for y in [start.clone(), start + -of("pitch")] {
+        for x in [Formula::mm(10.), Formula::mm(10.) + of("pitch")] {
+            steps.push(pocket(
+                &format!("hole{}", steps.len()),
+                circle(x, y.clone(), Formula::mm(2.)),
+                Depth::Through,
+            ));
+        }
+    }
+    let built = model(stock(), steps).rebuild().unwrap();
+    let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    assert_eq!(
+        out.transfers
+            .iter()
+            .filter(|t| t.property == "pattern")
+            .count(),
+        2
+    );
+    let got = body(&out);
+    for x in [10., 24.] {
+        for y in [28., 14.] {
+            assert!(!got.contains(v3(x, y, 5.)));
+        }
+    }
+}
+
+#[test]
+fn only_reachable_parameters_become_equations() {
+    let base = pad(
+        "stock",
+        rectangle(of("width"), of("depth"), 0., 0.),
+        of("height"),
+    );
+    let built = with_parameters(
+        base,
+        vec![],
+        vec![
+            (key("draft"), Formula::degrees(3.)),
+            (key("area"), of("width") * of("depth")),
+            (key("big"), of("width").max(of("depth"))),
+            (key("unused"), Formula::number(2.).max(Formula::number(3.))),
+            (key("height"), of("unit") * of("factor")),
+            (key("unit"), Formula::mm(2.).max(Formula::mm(3.))),
+            (key("factor"), Formula::number(2.).max(Formula::number(3.))),
+        ],
+    )
+    .rebuild()
+    .unwrap();
+    let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    let config = stream(&out, "Contents/Config-0");
+    for name in ["draft", "area", "big", "unused", "half", "thick"] {
+        assert!(!contains(&config, &wide(&format!("\"{name}\" = "))));
+        assert!(out.transfers.iter().any(|t| t.item == name
+            && t.property == "parameter"
+            && t.outcome == Outcome::Unsupported
+            && t.reason == "not_used_by_part"));
+    }
+    let mut rest = config.as_slice();
+    for eq in [
+        "\"height\" = \"unit\" * \"factor\"",
+        "\"unit\" = 3mm",
+        "\"factor\" = 3",
+    ] {
+        let needle = wide(eq);
+        let at = rest
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .unwrap();
+        rest = &rest[at + needle.len()..];
+    }
+    assert!(!contains(&config, &wide("\"factor\" = 3mm")));
+    assert!((body(&out).volume() - 21600.).abs() < 1e-6);
+}
+
+#[test]
+fn rectangular_pocket_walls_follow_the_starting_cap() {
+    let slot = rectangle(Formula::mm(8.), Formula::mm(6.), 10., 9.);
+    let steps = vec![
+        pocket("through", slot, Depth::Through),
+        later(
+            "lower",
+            Work::Pocket {
+                on: Support::Plane(PlaneName::Xy),
+                sketch: rectangle(Formula::mm(8.), Formula::mm(6.), 30., 9.),
+                depth: Depth::AlongNormal(Formula::mm(4.)),
+            },
+        ),
+    ];
+    let built = model(stock(), steps).rebuild().unwrap();
+    let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    let got = body(&out);
+    assert!(!got.contains(v3(14., 12., 9.)));
+    assert!(!got.contains(v3(34., 12., 3.)));
+    assert!(got.contains(v3(34., 12., 5.)));
+    assert!((got.volume() - 23328.).abs() < 1e-6);
+    save("rectangles", &out);
 }

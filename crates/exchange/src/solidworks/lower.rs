@@ -7,32 +7,16 @@ use super::graph::{
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{
     Depth, EdgeName, FirstWork, Formula as Shared, FormulaExpr as Expr, FormulaOp as Op, Key,
-    ModelParts, Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart,
-    PlannedRule as Rule, PlannedSketch, RebuiltPart, Support, Work,
+    Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart, PlannedRule as Rule,
+    PlannedSketch, RebuiltPart, Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, ORIGIN, PlaneName, Solid, Surface};
 use feruscad_units::Dimension;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Plan {
     pub solved: Solved,
     pub copies: Vec<Key>,
-}
-
-/// The history stages are private to the shared rebuild. Rebuild the same prefix with the same parameters
-fn stage(part: &PlannedPart, parameters: &Parameters, count: usize) -> Result<Arc<Solid>> {
-    let mut prefix = part.clone();
-    prefix.then.truncate(count - 1);
-    let model = ParametricModel::new(
-        part.name.clone(),
-        ModelParts {
-            parameters: parameters.clone(),
-            parts: vec![prefix],
-            ..Default::default()
-        },
-    )?;
-    Ok(model.rebuild()?.parts()[0].solid.clone())
 }
 
 /// Only six distinct axis-aligned planes enclosing the entire box can seed this replay
@@ -74,32 +58,19 @@ pub(super) fn lower(
     let parameters = model.parameters();
     let mut compiler = Compiler {
         parameters,
-        globals: vec![],
+        intermediates: vec![],
+        referenced: BTreeSet::new(),
     };
     // bound the short object and text fields of the archive before allocating rollback states
-    ensure!(
-        part.then.len() <= 100 && parameters.formulas().len() <= 512,
-        "history exceeds archive limits"
-    );
-    for (name, f) in parameters.formulas() {
-        let dimension = parameters.value(name)?.dimension;
-        ensure!(
-            dimension == Dimension::LENGTH || dimension == Dimension::NONE,
-            "unsupported units for {name}"
-        );
-        let size = if dimension == Dimension::NONE {
-            Size::Driven(compiler.expression(f.view())?)
-        } else {
-            compiler.size(f)?
-        };
-        compiler.globals.push((name.clone(), size));
-    }
-    let seed = if prefix > 0 {
-        Some(stage(part, parameters, prefix)?)
-    } else {
-        None
+    ensure!(part.then.len() <= 100, "history exceeds archive limits");
+    let before = |index| {
+        built
+            .stage_solid(index)
+            .map(AsRef::as_ref)
+            .ok_or_eyre("missing rebuilt stage")
     };
-    let ([width, height, thickness], order) = if let Some(base) = &seed {
+    let ([width, height, thickness], order) = if prefix > 0 {
+        let base = before(prefix - 1)?;
         (checked_box(base)?, vec![Owner::Imported])
     } else {
         let FirstWork::Pad {
@@ -147,8 +118,8 @@ pub(super) fn lower(
             Work::Pocket { on, sketch, depth } => {
                 let top = match (on, sketch.offset()) {
                     (Support::Face(face), None) => {
-                        if seed.is_some() {
-                            let body = stage(part, parameters, index + 1)?;
+                        if prefix > 0 {
+                            let body = before(index)?;
                             let face = body.topology()?.named_face(face)?.surface();
                             let Surface::Flat { outward, .. } = face else {
                                 bail!("nonplanar support")
@@ -164,7 +135,7 @@ pub(super) fn lower(
                         }
                     }
                     (Support::Plane(PlaneName::Xy), Some(z))
-                        if seed.is_none()
+                        if prefix == 0
                             && matches!(&part.first.work, FirstWork::Pad{height,..} if height==z) =>
                     {
                         true
@@ -241,8 +212,7 @@ pub(super) fn lower(
                 }
             }
             Work::Round { edges, radius } if target.round.is_none() => {
-                let corners = corners(stage(part, parameters, index + 1)?.as_ref(), edges)
-                    .wrap_err_with(|| name.to_string())?;
+                let corners = corners(before(index)?, edges).wrap_err_with(|| name.to_string())?;
                 target.round = Some(Round {
                     corners,
                     radius: compiler.size(radius)?,
@@ -250,8 +220,7 @@ pub(super) fn lower(
                 target.order.push(Owner::Round);
             }
             Work::Chamfer { edges, size } if target.bevel.is_none() => {
-                let corners = corners(stage(part, parameters, index + 1)?.as_ref(), edges)
-                    .wrap_err_with(|| name.to_string())?;
+                let corners = corners(before(index)?, edges).wrap_err_with(|| name.to_string())?;
                 target.bevel = Some(Bevel {
                     corners,
                     size: compiler.size(size)?,
@@ -262,10 +231,9 @@ pub(super) fn lower(
         }
         index += 1;
     }
-    ensure!(compiler.globals.len() <= 768, "too many equation variables");
-    target.parameters = compiler.globals;
+    target.parameters = compiler.equations()?;
     let solved = target.solve()?;
-    for (name, _) in parameters.formulas() {
+    for name in &compiler.referenced {
         let actual = solved
             .value(&Name::Parameter(name.clone()))
             .ok_or_eyre("missing equation")?;
@@ -281,7 +249,8 @@ pub(super) fn lower(
         );
     }
     ensure!(
-        (solved.volume() - built.solid.volume()).abs() <= built.solid.volume() * 0.001,
+        (solved.volume() - built.solid.volume()).abs()
+            <= super::verify::volume_allowance(&built.solid)?,
         "rebuilt and analytic volumes differ"
     );
     Ok(Plan { solved, copies })
@@ -353,10 +322,48 @@ fn pin<'a>(s: &'a PlannedSketch, key: &Key) -> Option<(&'a Shared, &'a Shared)> 
 
 struct Compiler<'a> {
     parameters: &'a Parameters,
-    globals: Vec<(Key, Size)>,
+    intermediates: Vec<(Key, Size)>,
+    referenced: BTreeSet<Key>,
 }
 
 impl Compiler<'_> {
+    // start with the dimensions that survived lowering, including only the editable suffix on replay
+    fn equations(&mut self) -> Result<Vec<(Key, Size)>> {
+        let formulas = self.parameters.formulas();
+        let by_name: BTreeMap<_, _> = formulas.iter().map(|(k, f)| (k, f)).collect();
+        let mut pending: Vec<_> = self.referenced.iter().cloned().collect();
+        while let Some(name) = pending.pop() {
+            ensure!(self.referenced.len() <= 512, "too many input parameters");
+            for dependency in by_name[&name].parameters() {
+                if self.referenced.insert(dependency.clone()) {
+                    pending.push(dependency);
+                }
+            }
+        }
+        let mut equations = Vec::with_capacity(self.referenced.len());
+        for (name, f) in formulas {
+            if !self.referenced.contains(name) {
+                continue;
+            }
+            let q = self.parameters.value(name)?;
+            ensure!(
+                q.dimension == Dimension::LENGTH || q.dimension == Dimension::NONE,
+                "unsupported units for {name}"
+            );
+            let rhs = if !f.is_fixed() {
+                self.expression(f.view())?
+            } else if q.dimension == Dimension::LENGTH {
+                Formula::mm(q.value)
+            } else {
+                Term::Number(q.value).into()
+            };
+            equations.push((name.clone(), Size::Driven(rhs)));
+        }
+        equations.append(&mut self.intermediates);
+        ensure!(equations.len() <= 768, "too many equation variables");
+        Ok(equations)
+    }
+
     fn zero(&self, f: &Shared) -> Result<bool> {
         if f.is_fixed() {
             return Ok(self.parameters.value_of(f)?.value == 0.);
@@ -445,20 +452,30 @@ impl Compiler<'_> {
             Expr::Value(q) if q.dimension == Dimension::LENGTH => Term::Length(q.value),
             Expr::Value(q) if q.dimension == Dimension::NONE => Term::Number(q.value),
             Expr::Value(_) => bail!("unsupported literal"),
-            Expr::Parameter(k) => Term::parameter(k),
+            Expr::Parameter(k) => {
+                self.referenced.insert(k.clone());
+                Term::parameter(k)
+            }
             _ => {
                 let rhs = self.expression(e)?;
-                if let Some((key, _)) = self.globals.iter().find(|(key, s)| {
-                    matches!(s,Size::Driven(f) if *f==rhs) && self.parameters.value(key).is_err()
-                }) {
+                if let Some((key, _)) = self
+                    .intermediates
+                    .iter()
+                    .find(|(_, s)| matches!(s,Size::Driven(f) if *f==rhs))
+                {
                     return Ok(Term::parameter(key));
                 }
-                let key: Key = format!("Intermediate{}", self.globals.len()).parse()?;
-                ensure!(
-                    self.parameters.value(&key).is_err(),
-                    "reserved variable collision"
-                );
-                self.globals.push((key.clone(), Size::Driven(rhs)));
+                let mut index = self.intermediates.len();
+                let key = loop {
+                    let key: Key = format!("Intermediate{index}").parse()?;
+                    if self.parameters.value(&key).is_err()
+                        && !self.intermediates.iter().any(|(k, _)| k == &key)
+                    {
+                        break key;
+                    }
+                    index += 1;
+                };
+                self.intermediates.push((key.clone(), Size::Driven(rhs)));
                 Term::parameter(&key)
             }
         })
@@ -516,7 +533,7 @@ impl Compiler<'_> {
                     return None;
                 }
                 let (x, y) = anchor(other).ok()?;
-                Some([x.view(), y.view()])
+                Some([x, y])
             })
             .collect();
         let [first, next, ..] = centers.as_slice() else {
@@ -531,16 +548,29 @@ impl Compiler<'_> {
         };
         let a = axis as usize;
         let b = 1 - a;
-        let increment = |k: usize| match centers[k][if k == 1 { a } else { b }] {
-            Expr::Both(x, Op::Plus, d) if x.as_ref() == first[if k == 1 { a } else { b }] => {
-                Some(d.as_ref())
+        let increment = |k: usize, axis: usize| {
+            let start = first[axis];
+            let end = centers[k][axis];
+            let Expr::Both(x, Op::Plus, d) = end.view() else {
+                return None;
+            };
+            if x.as_ref() != start.view() {
+                return None;
             }
-            _ => None,
+            let spacing = self
+                .parameters
+                .value_of(end)
+                .ok()?
+                .minus(self.parameters.value_of(start).ok()?)
+                .ok()?
+                .expect(Dimension::LENGTH)
+                .ok()?;
+            (spacing > 0.).then_some(d.as_ref())
         };
-        let Some(dx) = increment(1) else {
+        let Some(dx) = increment(1, a) else {
             return Ok(None);
         };
-        let follows = |old: &Expr, new: &Expr, by: &Expr| matches!(new,Expr::Both(x,Op::Plus,d) if x.as_ref()==old && d.as_ref()==by);
+        let follows = |old: &Shared, new: &Shared, by: &Expr| matches!(new.view(), Expr::Both(x, Op::Plus, d) if x.as_ref() == old.view() && d.as_ref() == by);
         let mut width = 2;
         while width < centers.len()
             && centers[width][b] == first[b]
@@ -551,7 +581,7 @@ impl Compiler<'_> {
         let mut length = width;
         let mut second = None;
         if centers.len() >= 2 * width
-            && let Some(dy) = increment(width)
+            && let Some(dy) = increment(width, b)
         {
             while length + width <= centers.len()
                 && (length..length + width).all(|i| {

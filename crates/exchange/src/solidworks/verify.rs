@@ -11,7 +11,8 @@ use std::io::{Cursor, Read};
 use super::{
     Construction,
     author::{Stream, Tree},
-    graph::Solved,
+    feature::Maker,
+    graph::{Owner, Reach, Shape, Solved},
     kernel::{Names, SECTION},
     solid,
 };
@@ -136,6 +137,7 @@ pub(super) fn document(
         }
         dimensions(solved, &tree, &config)?;
         edge_names(solved, &tree)?;
+        pocket_walls(solved, &tree)?;
         for owner in solved.part().owners() {
             ensure!(text(&tree, &owner.name()), "missing {}", owner.name());
         }
@@ -166,10 +168,10 @@ pub(super) fn document(
         .faces()
         .iter()
         .any(|f| !matches!(f.surface(), Surface::Flat { .. }));
-    let tolerance = match (history, curved) {
-        (_, false) => 1e-8,
-        (Some(_), true) => 0.001,
-        (None, true) => 0.005,
+    let allowance = match (history, curved) {
+        (_, false) => source.volume() * 1e-8,
+        (Some(_), true) => volume_allowance(source)? + volume_allowance(got)?,
+        (None, true) => source.volume() * 0.005,
     };
     let delta = if history.is_none() && curved {
         0.04
@@ -180,14 +182,33 @@ pub(super) fn document(
         (a.low - b.low).len() < delta && (a.high - b.high).len() < delta,
         "partition bounds differ: {a:?} vs {b:?}"
     );
-    let volume = history.map_or_else(|| source.volume(), Solved::volume);
+    let volume = source.volume();
     // the kernel measures chordal approximations of the same analytic surfaces
     ensure!(
-        got.euler() == source.euler() && (got.volume() - volume).abs() < volume * tolerance,
+        got.euler() == source.euler() && (got.volume() - volume).abs() <= allowance,
         "partition volume {} vs {volume} or topology differs",
         got.volume()
     );
     Ok(())
+}
+
+// the kernel keeps the chord of Tolerance::STANDARD private. Imported faces can lack a chord bound
+const STANDARD_CHORD_MM: f64 = 0.01;
+
+/// Volume between cylindrical walls and their facets, plus roundoff on the rest of the solid
+pub(super) fn volume_allowance(mesh: &Solid) -> Result<f64> {
+    let topology = mesh.topology()?;
+    let walls = topology
+        .faces()
+        .iter()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder { .. }));
+    let chordal: f64 = walls
+        .map(|f| {
+            let chord = mesh.chord_bound(f.number()).unwrap_or(STANDARD_CHORD_MM);
+            f.area() * chord.min(STANDARD_CHORD_MM)
+        })
+        .sum();
+    Ok(mesh.volume() * 1e-8 + chordal)
 }
 
 /// Link each face in shell order to its attribute and then to its integer name
@@ -312,36 +333,75 @@ fn dimensions(solved: &Solved, features: &[u8], config: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn selections(features: &[u8], count: u32, kind: u32) -> impl Iterator<Item = &[u8]> + Clone {
+    let selector = [1_u32, 0, count, kind << 8, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    features
+        .windows(selector.len())
+        .enumerate()
+        .filter(move |(_, w)| *w == selector)
+        .filter_map(|(i, _)| features.get(i + 38..))
+}
+
 /// Check the two side names and both end names of each selected vertical edge
 fn edge_names(solved: &Solved, features: &[u8]) -> Result<()> {
     let part = solved.part();
     let fillets = part.round.iter().flat_map(|r| &r.corners);
     let bevels = part.bevel.iter().flat_map(|b| &b.corners);
     let base = Tree { solved }.base();
-    let selector = [1_u32, 0, 4, 2 << 8, 0]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect::<Vec<_>>();
-    let selections = features
-        .windows(selector.len())
-        .enumerate()
-        .filter(|(_, w)| *w == selector)
-        .filter_map(|(i, _)| features.get(i + 38..));
+    let edges = selections(features, 4, 2);
     for &corner in fillets.chain(bevels) {
         let sides = [corner as u32 + 1, (corner as u32 + 1) % 4 + 1];
         let names = [&sides[..1], &sides[1..], &[0, 0], &[1, 0]];
         ensure!(
-            selections
+            edges
                 .clone()
-                .any(|input| selected_edge(input, base, names).is_some()),
+                .any(|input| selected_faces(input, names.map(|name| (base, name))).is_some()),
             "missing edge name at corner {corner}"
         );
     }
     Ok(())
 }
 
-fn selected_edge(mut input: &[u8], base: super::feature::Maker, names: [&[u32]; 4]) -> Option<()> {
-    for own in names {
+/// Follow the four neighbours counter-clockwise around the first wall of each rectangular cut
+fn pocket_walls(solved: &Solved, features: &[u8]) -> Result<()> {
+    let part = solved.part();
+    let tree = Tree { solved };
+    let base = tree.base();
+    let rings = selections(features, 6, 3);
+    for (index, cut) in part.cuts.iter().enumerate() {
+        if matches!(cut.shape, Shape::Circle { .. }) {
+            continue;
+        }
+        let maker = tree.maker(Owner::Cut(index));
+        let upper = matches!(cut.reach, Reach::FromTop(_) | Reach::ThroughFromTop);
+        let top = (base, &[1, 0][..]);
+        let bottom = (base, &[0, 0][..]);
+        let floor = (maker, &[1, 0, 0][..]);
+        let blind = matches!(cut.reach, Reach::Blind(d) | Reach::FromTop(d) if d != part.thickness);
+        let first = (maker, &[1, u32::MAX, 0][..]);
+        let left = (maker, &[2, u32::MAX, 0][..]);
+        let right = (maker, &[4, u32::MAX, 0][..]);
+        let names = if upper {
+            [first, top, left, if blind { floor } else { bottom }, right]
+        } else {
+            [first, bottom, right, if blind { floor } else { top }, left]
+        };
+        ensure!(
+            rings
+                .clone()
+                .any(|input| selected_faces(input, names).is_some()),
+            "wrong wall neighbours for {}",
+            Owner::Cut(index).name()
+        );
+    }
+    Ok(())
+}
+
+fn selected_faces<const N: usize>(mut input: &[u8], names: [(Maker, &[u32]); N]) -> Option<()> {
+    for (base, own) in names {
         // first use of a surface class includes its schema and name
         let class = if input.starts_with(&[255; 2]) {
             let [_, _, _, _, lo, hi] = input.first_chunk::<6>()?;
@@ -356,4 +416,43 @@ fn selected_edge(mut input: &[u8], base: super::feature::Maker, names: [&[u32]; 
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STANDARD_CHORD_MM, compare_faces, volume_allowance};
+    use feruscad_kernel::{BoxPosition, ORIGIN, RoundOptions, Tolerance, block, cylinder, v3};
+
+    #[test]
+    fn chord_allowance_cannot_hide_a_changed_hole() {
+        assert_eq!(
+            Tolerance::new(STANDARD_CHORD_MM, 8.).unwrap(),
+            Tolerance::STANDARD
+        );
+        let stock = block(v3(10., 10., 10.), BoxPosition::Corner(ORIGIN)).unwrap();
+        let drill = |x, radius, depth| {
+            let tool = cylinder(
+                radius,
+                depth,
+                RoundOptions {
+                    at: v3(x, 5., 0.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            stock.cut(&tool).unwrap()
+        };
+        let source = drill(5., 3., 6.);
+        let allowance = volume_allowance(&source).unwrap();
+        assert!(allowance > 0.);
+        compare_faces(&source, &source).unwrap();
+        for other in [
+            drill(5.001, 3., 6.),
+            drill(5., 3.001, 6.),
+            drill(5., 3., 6.001),
+        ] {
+            assert!((source.volume() - other.volume()).abs() < allowance);
+            assert!(compare_faces(&source, &other).is_err());
+        }
+    }
 }

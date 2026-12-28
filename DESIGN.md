@@ -370,6 +370,24 @@ legacy `digest()`.
   and give different holes after a thickness change. Only the `Verified` value that owns the checked design can export
   that verification. A changed design needs a new check
 
+## SOLIDWORKS parts
+
+The `solidworks` feature of `feruscad-exchange` provides two SLDPRT writers.
+`write_solidworks` takes one rebuilt part in local coordinates. It supports a rectangular XY pad at the
+origin, separate circular or rectangular pockets (blind or through), rows and grids of equal holes
+with positive spacing, and rounds and chamfers on vertical corners. Only parameters that drive
+retained dimensions become global equations. The transfer report lists lost dependencies.
+
+- `EditableHistory` keeps all steps. `HistoryMode::Strict` refuses a part if any step would be lost
+- `HistoryMode::AllowFixed` can store the first steps as a checked block and keep later features
+  with unique supports (`CheckedIntermediateSolid`). If replay fails, it checks the final body
+  alone (`CheckedFixedSolid`)
+- `write_solidworks_fixed` writes one exact solid at the supplied placement without feature history
+
+The writer reads back the document and its embedded Parasolid body offline. There have been
+**0 native SOLIDWORKS runs**. Opening and rebuilding the files in SOLIDWORKS remain unverified.
+Equations that drive sketch sizes omit the dimension handle because its layout is unknown.
+
 ## FreeCAD documents
 
 `Rebuilt::write` exports a named FreeCAD output with shared parameters in an App::VarSet. Expressions use the model's

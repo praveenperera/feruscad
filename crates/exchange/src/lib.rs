@@ -36,6 +36,7 @@ pub use feruscad_files::{FileUnit, SvgLook};
 pub use plan::{Artifact, Plan, Progress};
 pub use report::{Coverage, ExchangeError, Origin, Outcome, Refusal, Report, Transfer};
 pub use select::{Selected, Selection};
+/// SLDPRT writers for rebuilt parts and placed fixed solids, with offline checks and transfer reports
 #[cfg(feature = "solidworks")]
 pub use solidworks::{
     SolidworksEditability, SolidworksExport, SolidworksExportError, write_solidworks,

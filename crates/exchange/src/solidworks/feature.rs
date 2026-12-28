@@ -616,9 +616,13 @@ pub fn cut(
         let loops: [&[Face]; 2] = [&[inner], &[start_face]];
         names.face_ref(archive, FaceUse::Face, wall(0), &loops);
     } else {
-        // the wall is seen from inside the cut, where the previous one is on the right
+        // reversing the starting cap also reverses which side comes next around the wall
         let previous = wall(sketch.curves.len() - 1);
-        let ring = [start_face, previous, inner, wall(1)];
+        let ring = if upper {
+            [start_face, wall(1), inner, previous]
+        } else {
+            [start_face, previous, inner, wall(1)]
+        };
         names.face_ref(archive, FaceUse::Face, wall(0), &[&ring]);
     }
     let (kept, around) = kept(boss, sides);

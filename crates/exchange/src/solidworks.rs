@@ -23,7 +23,8 @@ use cfb::{CompoundFile, Version};
 use eyre::{Result, ensure};
 use feruscad_files::{
     parametric::{
-        Check, FirstWork, HistoryMode, Key, Origin as Source, PlannedPart, Rebuilt, Status, Work,
+        Check, FirstWork, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart,
+        Rebuilt, Status, Work,
     },
     parasolid::{ParasolidAssembly, ParasolidSchema, intent::Kept, write_parasolid_xb},
 };
@@ -216,6 +217,64 @@ fn history_items(part: &PlannedPart, frozen: usize, copies: &[Key], why: &str) -
     items
 }
 
+fn parameter_items(
+    model: &ParametricModel,
+    part: &PlannedPart,
+    history: Option<(&graph::Solved, usize)>,
+) -> Result<Vec<Transfer>, Error> {
+    let frozen = history.map_or(part.then.len() + 1, |(_, prefix)| prefix);
+    let stored: BTreeSet<_> = std::iter::once(&part.first.name)
+        .chain(part.then.iter().map(|s| &s.name))
+        .take(frozen)
+        .collect();
+    let mut items = Vec::new();
+    for (name, _) in model.parameters().formulas() {
+        let mut fixed = false;
+        if !stored.is_empty() {
+            let affected = model
+                .affected_by(name)
+                .map_err(|e| Error::Encoding(e.to_string()))?;
+            for (owner, step) in affected.features {
+                if owner == part.name && stored.contains(&step) {
+                    fixed = true;
+                    if history.is_some() {
+                        items.push(
+                            evidence(
+                                name.as_str(),
+                                "dependency",
+                                Origin::Authored,
+                                Outcome::Invalidated,
+                                "stored_feature",
+                            )
+                            .detail(format!("No longer drives {step}")),
+                        );
+                    }
+                }
+            }
+        }
+        let translated = history.is_some_and(|(solved, _)| {
+            solved
+                .value(&formula::Name::Parameter(name.clone()))
+                .is_some()
+        });
+        let (outcome, reason) = if translated {
+            (Outcome::Translated, "global_equation")
+        } else if fixed {
+            (Outcome::Invalidated, "fixed_dimensions")
+        } else {
+            (Outcome::Unsupported, "not_used_by_part")
+        };
+        items.push(evidence(
+            name.as_str(),
+            "parameter",
+            Origin::Authored,
+            outcome,
+            reason,
+        ));
+    }
+    Ok(items)
+}
+
 /// Write one definition in local coordinates from this rebuild
 ///
 /// Strict mode refuses history loss. AllowFixed first tries to keep later features on
@@ -268,28 +327,8 @@ pub fn write_solidworks(
                 )
                 .detail(why),
             );
-            for (parameter, _) in model.parameters().formulas() {
-                let affected = model.affected_by(parameter)?;
-                for (owner, step) in affected.features {
-                    if owner == *key
-                        && items
-                            .iter()
-                            .any(|i| i.item == step.as_str() && i.outcome == Outcome::Unsupported)
-                    {
-                        items.push(
-                            evidence(
-                                parameter.as_str(),
-                                "dependency",
-                                Origin::Authored,
-                                Outcome::Invalidated,
-                                "stored_feature",
-                            )
-                            .detail(format!("No longer drives {step}")),
-                        );
-                    }
-                }
-            }
         }
+        items.extend(parameter_items(model, part, Some((&plan.solved, prefix)))?);
         Ok(finish(
             &built.solid,
             Construction::History(&plan.solved),
@@ -307,30 +346,23 @@ pub fn write_solidworks(
                     reasons: lost,
                 });
             }
-            let replay = (1..=part.then.len()).find_map(|n| write(n, &why).ok());
+            // a later pad must be inside the stored body, and replay needs at least one step after it
+            let first = part
+                .then
+                .iter()
+                .rposition(|s| matches!(s.work, Work::Pad { .. }))
+                .map_or(1, |index| index + 2);
+            let replay = (first..built.stage_count()).find_map(|n| write(n, &why).ok());
             if let Some(out) = replay {
                 out
             } else {
                 let mut out = write_solidworks_fixed(key.as_str(), &built.solid, Placement::STILL)?;
                 out.transfers.extend(lost);
+                out.transfers.extend(parameter_items(model, part, None)?);
                 out
             }
         }
     };
-    for (name, _) in model.parameters().formulas() {
-        let (result, reason) = if out.editability == CheckedFixedSolid {
-            (Outcome::Invalidated, "fixed_dimensions")
-        } else {
-            (Outcome::Translated, "global_equation")
-        };
-        out.transfers.push(evidence(
-            name.as_str(),
-            "parameter",
-            Origin::Authored,
-            result,
-            reason,
-        ));
-    }
     for (requirement, status) in model.requirements() {
         let mut item = evidence(
             requirement.name.as_str(),
