@@ -2,10 +2,10 @@
 
 | Scope | Total | Complete | Partial | Fixed only | Failed |
 |---|---:|---:|---:|---:|---:|
-| Whole models | 87 | 0 | 1 | 0 | 86 |
-| Part selections | 177 | 1 | 0 | 0 | 176 |
+| Whole models | 88 | 1 | 1 | 0 | 86 |
+| Part selections | 178 | 2 | 0 | 0 | 176 |
 
-14 of 15 files under `examples/` are byte-identical to files under `models/`. The 87 paths and 177 selections cover 73 distinct file contents and 155 distinct content and part pairs.
+14 of 16 files under `examples/` are byte-identical to files under `models/`. The 88 paths and 178 selections cover 74 distinct file contents and 156 distinct content and part pairs.
 
 Each case counts once per missing intent kind. Categories overlap.
 
@@ -48,6 +48,8 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | examples/measure.fcad | part | CaptureFailed (Empty) | 1, 3, 5, 6, 7, 8, 10, 12, 13 |
 | examples/nameplate.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 10 |
 | examples/nameplate.fcad | plate | CaptureFailed (Empty) | 9, 10 |
+| examples/plate.fcad | (whole) | CompleteEditableIr |  |
+| examples/plate.fcad | plate | CompleteEditableIr |  |
 | examples/screw.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
 | examples/screw.fcad | nut | CaptureFailed (Empty) | 2, 4, 5 |
 | examples/screw.fcad | screw | CaptureFailed (Empty) | 1, 3, 5 |
