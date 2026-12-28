@@ -1186,6 +1186,82 @@ fn every_mesh_target_checks_limits_and_cancellation_before_publication() {
     }
 }
 
+/// Whether each mesh target can be planned within these triangle limits
+fn admitted(source: &[u8], triangles: usize, encoded_triangles: usize) -> [bool; 4] {
+    let limits = Limits {
+        triangles,
+        encoded_triangles,
+        ..Limits::default()
+    };
+    let session = Exchange::open(Inputs::new("source", source), limits).unwrap();
+    MESH_TARGETS.map(|target| {
+        let selected = session.select(Selection::Whole).unwrap();
+        match session.plan(selected, target, Policy::Standard) {
+            Ok(_) => true,
+            Err(Refusal::LimitExceeded) => false,
+            Err(other) => panic!("{other}"),
+        }
+    })
+}
+
+#[test]
+fn shared_shapes_and_placed_copies_have_separate_triangle_limits() {
+    use feruscad_files::{ThreeMfObject, write_threemf};
+    use feruscad_kernel::{Affine, BoxPosition, ORIGIN, block};
+    // three copies of a box with 12 triangles. The order is 3MF, GLB, STL and OBJ
+    let boxes = step::boxes(3);
+    let boxes = boxes.as_bytes();
+    assert_eq!(admitted(boxes, 36, 36), [true; 4]);
+    assert_eq!(admitted(boxes, 36, 35), [true, true, false, false]);
+    assert_eq!(admitted(boxes, 36, 12), [true, true, false, false]);
+    assert_eq!(admitted(boxes, 36, 11), [false; 4]);
+    // sharing a shape does not lift the limit on placed work
+    assert_eq!(admitted(boxes, 35, 36), [false; 4]);
+
+    #[cfg(feature = "inventor")]
+    for (encoded_triangles, planned) in [(12, true), (11, false)] {
+        let limits = Limits {
+            encoded_triangles,
+            ..Limits::default()
+        };
+        let one = step::boxes(1);
+        let session = Exchange::open(Inputs::new("box", one.as_bytes()), limits).unwrap();
+        let selected = session.select(Selection::Whole).unwrap();
+        let plan = session.plan(selected, Target::Ipt, Policy::Standard);
+        assert_eq!(plan.is_ok(), planned);
+        assert!(planned || matches!(plan, Err(Refusal::LimitExceeded)));
+    }
+
+    // a stretched copy cannot share its GLB mesh, but a rounded rotation can
+    let shape = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .painted();
+    let stretch = Affine {
+        x: v3(2., 0., 0.),
+        ..Affine::shift(v3(9., 0., 0.))
+    };
+    // as a 3MF file with six decimal places has it
+    let c = (std::f64::consts::FRAC_1_SQRT_2 * 1e6).round() / 1e6;
+    let turn = Affine {
+        x: v3(c, c, 0.),
+        y: v3(-c, c, 0.),
+        ..Affine::shift(v3(9., 0., 0.))
+    };
+    for (place, glb) in [(stretch, 24), (turn, 12)] {
+        let file = write_threemf(&[ThreeMfObject {
+            name: "box",
+            shape: &shape,
+            places: &[Affine::IDENTITY, place],
+        }])
+        .unwrap();
+        assert_eq!(admitted(&file, 24, glb), [true, true, glb == 24, glb == 24]);
+        assert_eq!(
+            admitted(&file, 24, glb - 1),
+            [glb == 24, false, false, false]
+        );
+    }
+}
+
 #[test]
 fn rotated_shared_mesh_keeps_world_axes_through_glb() {
     use feruscad_files::{ThreeMfObject, read_threemf, write_threemf};

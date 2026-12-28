@@ -151,6 +151,28 @@ impl<'a> MeshJob<'a> {
             .fold(0, usize::saturating_add)
     }
 
+    /// Triangles that the file holds before rounding. GLB and 3MF store a shape once for all of
+    /// its copies, except a GLB copy that no rigid placement can express
+    pub(super) fn encoded_triangles(&self) -> usize {
+        let copies = |part: &Part<'_>| match self.writer {
+            Writer::Stl | Writer::Obj => part.places.len(),
+            Writer::Threemf => 1,
+            Writer::Glb => {
+                let baked = part.places.iter().filter(|p| Placement::new(p.at).is_err());
+                let baked = baked.count();
+                baked + usize::from(baked < part.places.len())
+            }
+        };
+        self.parts
+            .iter()
+            .flat_map(|part| {
+                let copies = copies(part);
+                let shapes = part.shapes.iter();
+                shapes.map(move |s| s.solid().triangle_count().saturating_mul(copies))
+            })
+            .fold(0, usize::saturating_add)
+    }
+
     pub(super) fn encode(&self, limit: usize) -> Result<Encoded, Refusal> {
         let exact = |bytes| Encoded {
             bytes,

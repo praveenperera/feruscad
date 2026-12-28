@@ -107,6 +107,7 @@ impl Bounds {
         let mut limits = Limits {
             input_bytes: self.input_bytes.unwrap_or(MAX_INPUT).min(MAX_INPUT),
             triangles: self.triangles.unwrap_or(MAX_TRIANGLES).min(MAX_TRIANGLES),
+            encoded_triangles: MAX_TRIANGLES,
             ..Limits::default()
         };
         limits.budget.triangles = Some(MAX_TRIANGLES);
@@ -410,8 +411,12 @@ mod tests {
         }
         .limits();
         assert_eq!(
-            (limits.input_bytes, limits.triangles),
-            (26_214_400, 500_000)
+            (
+                limits.input_bytes,
+                limits.triangles,
+                limits.encoded_triangles
+            ),
+            (26_214_400, 500_000, 500_000)
         );
         let mut worker = Worker::default();
         let request = json!({"op":"open","name":"test","limits":{"input_bytes":2}});

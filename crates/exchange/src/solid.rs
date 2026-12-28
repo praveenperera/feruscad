@@ -110,6 +110,20 @@ pub(super) fn step<'a>(
     }
 }
 
+/// Triangles of the shapes in a flat assembly, each counted once for all of its copies
+#[cfg(feature = "fusion")]
+pub(super) fn shared_triangles(group: &StepGroup<'_>) -> usize {
+    group
+        .children
+        .iter()
+        .map(|child| match child {
+            StepChild::Part(part) => part.shape.solid().triangle_count(),
+            StepChild::Kept(part) => part.shape.solid().triangle_count(),
+            StepChild::Group(inner, _) => shared_triangles(inner),
+        })
+        .fold(0, usize::saturating_add)
+}
+
 #[cfg(feature = "fusion")]
 pub(super) fn verify_step(
     group: &StepGroup<'_>,

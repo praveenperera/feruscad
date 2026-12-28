@@ -454,6 +454,41 @@ mod tests {
     }
 
     #[test]
+    fn a_step_plan_counts_a_shared_solid_once_against_the_encoded_limit() {
+        use crate::{
+            Limits, Model, Policy, Refusal, Selection, Session, Target, supported_formats,
+        };
+        let ir = unit_cube().unwrap();
+        let session = |encoded_triangles| {
+            let mut inventory = Inventory::new("cube", Format::F3d, Some(10.));
+            let assembly = assembly::Assembly::resolve(&ir).unwrap();
+            let model = active(&ir, assembly, 0, &mut inventory).unwrap();
+            inventory.targets = supported_formats()
+                .iter()
+                .find(|c| c.source == Format::F3d)
+                .unwrap()
+                .targets;
+            Session {
+                inventory,
+                model: Model::Fusion(Box::new(model)),
+                limits: Limits {
+                    encoded_triangles,
+                    ..Limits::default()
+                },
+            }
+        };
+        for (limit, admitted) in [(12, true), (11, false)] {
+            let session = session(limit);
+            let selected = session.select(Selection::Whole).unwrap();
+            let plan = session.plan(selected, Target::Step, Policy::Standard);
+            match plan {
+                Ok(_) => assert!(admitted),
+                Err(error) => assert_eq!((error, admitted), (Refusal::LimitExceeded, false)),
+            }
+        }
+    }
+
+    #[test]
     fn loose_wires_do_not_change_the_next_solids_selection_id() {
         let mut ir = unit_cube().unwrap();
         let mut wire = ir.geometry.bodies[0].clone();

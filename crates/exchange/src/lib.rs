@@ -71,8 +71,11 @@ pub struct Limits {
     pub input_bytes: usize,
     /// Maximum encoded artifact size
     pub output_bytes: usize,
-    /// Maximum triangles across selected occurrences
+    /// Maximum triangles across selected occurrences, however the target stores them
     pub triangles: usize,
+    /// Maximum triangles built for the output. A target with shared shapes counts each shape once,
+    /// and STL and OBJ count every placed copy
+    pub encoded_triangles: usize,
     /// Per-stage kernel limits and cancellation
     pub budget: Budget,
 }
@@ -83,6 +86,7 @@ impl Default for Limits {
             input_bytes: MOST_BYTES,
             output_bytes: MOST_BYTES,
             triangles: MOST_TRIANGLES,
+            encoded_triangles: MOST_TRIANGLES,
             budget: Budget::default(),
         }
     }

@@ -29,6 +29,20 @@ enum Job<'a> {
     Drawing(drawing::Drawing),
 }
 
+impl Job<'_> {
+    /// Triangles built for the output, with a shared shape counted once
+    fn encoded_triangles(&self) -> usize {
+        match self {
+            #[cfg(feature = "inventor")]
+            Self::Ipt(part) => part.body.solid.triangle_count(),
+            #[cfg(feature = "fusion")]
+            Self::Step(group) => crate::solid::shared_triangles(group),
+            Self::Mesh(job) => job.encoded_triangles(),
+            Self::Drawing(_) => 0,
+        }
+    }
+}
+
 /// Execution stages in order
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
@@ -145,6 +159,10 @@ impl Session {
             }
             _ => return Err(Refusal::UnsupportedPair),
         };
+        // placed work was checked above. This is only what the target has to build and store
+        if job.encoded_triangles() > self.limits.encoded_triangles {
+            return Err(Refusal::LimitExceeded);
+        }
         Ok(Plan {
             job,
             report: Report::planned(source, chosen, target, transfers),
