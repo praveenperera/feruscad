@@ -1364,3 +1364,50 @@ fn step_requires_the_inventor_feature_for_a_fixed_part() {
         assert!(matches!(plan(Target::Ipt), Err(Refusal::UnsupportedPair)));
     }
 }
+
+#[cfg(feature = "inventor")]
+#[test]
+fn obliquely_rotated_round_parts_write_valid_ipt_ellipses() {
+    use feruscad_files::{RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step};
+    use feruscad_kernel::{Affine, Axis, Direction, Placement, RoundOptions, cylinder};
+
+    let outer = cylinder(12., 18., RoundOptions::default()).unwrap();
+    let bore = cylinder(5., 24., RoundOptions::default())
+        .unwrap()
+        .moved(Affine::shift(v3(0., 0., -3.)))
+        .unwrap();
+    let ring = outer.cut(&bore).unwrap().painted();
+    let axes = [
+        v3(1., 2., 3.),
+        v3(-3., 1., 2.),
+        v3(2., -5., 1.),
+        v3(7., 3., -4.),
+        v3(-1., -4., 6.),
+        v3(5., 8., 11.),
+    ];
+    for (i, dir) in axes.into_iter().enumerate() {
+        let axis = Axis {
+            through: v3(0., 0., 0.),
+            direction: Direction::new(dir).unwrap(),
+        };
+        for angle in [17., 43., 71., 127.] {
+            let place = Placement::new(
+                Affine::turn(angle + i as f64, axis).then(Affine::shift(v3(15., -8., 22.))),
+            )
+            .unwrap();
+            let group = StepGroup {
+                name: "assembly".parse().unwrap(),
+                children: vec![StepChild::Part(StepPart {
+                    name: "ring".parse().unwrap(),
+                    shape: &ring,
+                    places: vec![place],
+                })],
+            };
+            let step = write_step(&group, RoundFaces::Exact, StepSchema::Ap242)
+                .unwrap()
+                .into_text();
+            let (bytes, _) = convert(&open(step.as_bytes()), Selection::Whole, Target::Ipt);
+            assert!(bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"));
+        }
+    }
+}

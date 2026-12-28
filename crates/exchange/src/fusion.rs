@@ -26,7 +26,9 @@ enum Loss {
 impl Loss {
     fn is_omitted_history(code: &str) -> bool {
         [
+            "appearance.",
             "constraint.",
+            "design.sketch-",
             "dimension.",
             "feature.",
             "history.",
@@ -71,10 +73,6 @@ impl Loss {
             | "design.bodyless-carrier"
             | "design.history-only-body-omitted"
             | "design.mesh-only-untransferred"
-            | "design.sketch-derivation-mode-native"
-            | "design.sketch-derivation-source-native"
-            | "design.sketch-relation-native"
-            | "design.sketch-relation-single-point"
             | "geometry.nurbs-curve-carrier"
             | "geometry.nurbs-surface-carrier"
             | "mesh.attribute-not-transferred"
@@ -228,7 +226,7 @@ fn inspect(bytes: &[u8], inv: &mut Inventory) -> Result<ExactAssembly> {
     );
     if !refused.is_empty() {
         eyre::bail!(
-            "incomplete Fusion geometry or references: {}",
+            "unsupported or incomplete Fusion data: {}",
             refused.join(", ")
         );
     }
@@ -505,6 +503,8 @@ mod tests {
             "feature.thread-detail-native",
             "feature.profile-region-hole-inferred",
             "history.future-step-omitted",
+            "appearance.body-opacity-native",
+            "design.sketch-derivation-source-assumed",
             "sketch.unhandled-constraint",
             "work-plane.offset-native",
             "geometry.nurbs-surface-carrier",

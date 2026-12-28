@@ -24,7 +24,11 @@ jobs:
         include:
           - part: lints
             jobs: 4
-            run: cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings
+            run: >-
+              cargo fmt --check &&
+              cargo clippy --locked --workspace --all-targets -- -D warnings &&
+              cargo check --locked -p feruscad-exchange --features fusion &&
+              cargo check --locked -p feruscad-exchange --features inventor
           # a new crate is in this part until somebody takes it out. All tests include those of the docs
           - part: engine
             jobs: 4

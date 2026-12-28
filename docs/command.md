@@ -94,8 +94,9 @@ Inventor validation has been done. The IPT writer generates a new part
 name and reports the original name.
 
 The experimental IPT writer accepts one closed shell with planes, cylinders,
-cones and tori. Its edges can be lines, circles or ellipses. It refuses
-splines, open shells and unsupported curves. It does not substitute triangles.
+cones and trimmed tori. Its edges can be lines, circles or ellipses. It refuses
+splines, complete untrimmed tori, open shells, sealed internal cavities and
+unsupported curves. It does not substitute triangles.
 The STEP input must have an exact boundary that matches the selected solid.
 
 Fusion input uses active solids, including hidden copies, in the local
@@ -107,7 +108,8 @@ The report lists inactive items and omitted mesh bodies. If only meshes
 remain, conversion stops.
 
 Run `inspect` to see which bodies are available. If a body has an open
-shell, an unsupported curve or an edge shared by more than two faces,
+shell, a sealed internal cavity (multiple shells), an unsupported curve
+or an edge shared by more than two faces,
 select a different body with `--select`. A whole assembly must be complete.
 A conflicting local placement or an unknown geometry or placement warning stops import.
 

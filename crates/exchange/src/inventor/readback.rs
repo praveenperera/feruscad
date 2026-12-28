@@ -121,11 +121,16 @@ impl Record {
         Ok(match self.kind.as_str() {
             "straight-curve" => EdgeCurve::Line,
             "ellipse-curve" => {
+                let ratio = self.num(3)?;
+                ensure!(
+                    ratio.is_finite() && ratio > 0. && ratio <= 1.,
+                    "invalid ellipse ratio {ratio}"
+                );
                 let x = self.vec(2)? * 10.;
                 EdgeCurve::Ellipse {
                     center: self.vec(0)? * 10.,
                     x,
-                    y: self.vec(1)?.cross(x) * self.num(3)?,
+                    y: self.vec(1)?.cross(x) * ratio,
                 }
             }
             k => bail!("unsupported curve {k}"),
@@ -371,4 +376,35 @@ pub fn solid(ipt: &[u8]) -> Result<ExactBody> {
         "invalid topology keys"
     );
     Ok(solid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ellipse_readback_rejects_ratio_above_one() {
+        let bad = Record {
+            kind: "ellipse-curve".into(),
+            fields: vec![
+                Value::Vec(v3(0., 0., 0.)),
+                Value::Vec(v3(0., 0., 1.)),
+                Value::Vec(v3(1., 0., 0.)),
+                Value::Real(1.0 + 4. * f64::EPSILON),
+            ],
+            name: 0,
+        };
+        assert!(bad.curve().unwrap_err().to_string().contains("ratio"));
+        let circle = Record {
+            kind: "ellipse-curve".into(),
+            fields: vec![
+                Value::Vec(v3(0., 0., 0.)),
+                Value::Vec(v3(0., 0., 1.)),
+                Value::Vec(v3(1., 0., 0.)),
+                Value::Real(1.),
+            ],
+            name: 0,
+        };
+        assert!(matches!(circle.curve().unwrap(), EdgeCurve::Ellipse { .. }));
+    }
 }

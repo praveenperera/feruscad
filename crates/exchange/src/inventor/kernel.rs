@@ -230,11 +230,25 @@ impl Rows {
                 let x = place.map().vector(x);
                 // choose an axis that traverses the trimmed arc from its first vertex
                 let y = place.map().vector(if reversed { -y } else { y });
-                let normal = x.cross(y).unit();
+                let (x_len, y_len) = (x.len(), y.len());
+                ensure!(
+                    x_len.is_finite() && y_len.is_finite() && x_len > 0. && y_len > 0.,
+                    "degenerate ellipse axis"
+                );
+                // rotation rounding can push a circle's y/x slightly above 1, and ASM requires major >= minor
+                let (major, minor, ratio) = if (y_len - x_len).abs() <= 1e-12 * x_len.max(y_len) {
+                    (x, y, 1.)
+                } else if y_len > x_len {
+                    // keep the same curve orientation and normal (y x -x == x x y)
+                    (y, -x, (x_len / y_len).min(1.))
+                } else {
+                    (x, y, (y_len / x_len).min(1.))
+                };
+                let normal = major.cross(minor).unit();
                 let parameter = |p: V3| {
                     feruscad_trig::atan2(
-                        (p - center).dot(y) / y.dot(y),
-                        (p - center).dot(x) / x.dot(x),
+                        (p - center).dot(minor) / minor.dot(minor),
+                        (p - center).dot(major) / major.dot(major),
                     )
                 };
                 let start = parameter(from);
@@ -242,11 +256,13 @@ impl Rows {
                 if end <= start {
                     end += TAU;
                 }
-                for (a, b) in xyz(x).into_iter().zip(xyz(y)) {
+                for (a, b) in xyz(major).into_iter().zip(xyz(minor)) {
                     for t in [feruscad_trig::atan2(b, a), feruscad_trig::atan2(b, a) + PI] {
                         let t = start + (t - start).rem_euclid(TAU);
                         if t < end {
-                            let p = center + x * feruscad_trig::cos(t) + y * feruscad_trig::sin(t);
+                            let p = center
+                                + major * feruscad_trig::cos(t)
+                                + minor * feruscad_trig::sin(t);
                             bounds = bounds.join(Bounds { low: p, high: p });
                         }
                     }
@@ -258,8 +274,8 @@ impl Rows {
                     [
                         position(center),
                         vector(normal),
-                        vector(x * (1. / CM)),
-                        Double(y.len() / x.len()),
+                        vector(major * (1. / CM)),
+                        Double(ratio),
                         OFF,
                         OFF,
                     ],

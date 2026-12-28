@@ -215,11 +215,19 @@ impl<'a> Plan<'a> {
                             )),
                         ]);
                     }
+                    let has_smooth = file
+                        .patch_exports
+                        .iter()
+                        .any(|patch| matches!(patch, feruscad_files::PatchExport::Smooth { .. }));
                     let smooth = file
                         .patch_exports
                         .iter()
                         .filter_map(|patch| match patch {
-                            feruscad_files::PatchExport::Smooth { max_error } => Some(*max_error),
+                            feruscad_files::PatchExport::Smooth { max_error }
+                                if *max_error > 0. =>
+                            {
+                                Some(*max_error)
+                            }
                             _ => None,
                         })
                         .reduce(f64::max);
@@ -234,7 +242,7 @@ impl<'a> Plan<'a> {
                             .detail(format!("Maximum STEP smooth patch fit error {error} mm")),
                         ]);
                     }
-                    let analytic = file.curved.facets == 0 && smooth.is_none();
+                    let analytic = file.curved.facets == 0 && !has_smooth;
                     let bytes = file.into_text().into_bytes();
                     ready(&bytes)?;
                     let model = read_step(&bytes, crate::fusion::tolerance()).map_err(readback)?;
