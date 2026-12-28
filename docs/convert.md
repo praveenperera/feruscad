@@ -132,14 +132,16 @@ subassembly if another component supplies a solid. A component with an
 unreadable Features index stops import. Without this index, a part must
 have only configuration 0.
 
-The reader checks plain and compressed `__ZLB` streams. It accepts document
-settings in `Config-N` and checks feature classes in `ResolvedFeatures`.
-Assembly solids, detected cuts or welds, unknown feature classes and unreadable
-assembly indexes stop import. If the assembly contains only a component tree,
-the report includes `solidworks_assembly_features_unchecked`. In that case,
-the reader cannot verify whether assembly cuts changed the parts.
-The reader skips an empty ghost partition. It checks a nonempty one for solids
-and reports any non-solid bodies it omits.
+The reader checks plain and compressed `__ZLB` streams. It scans document
+settings in `Config-N`, feature indexes and `ResolvedFeatures`, and refuses
+assembly solids, non-empty `Config-N-FeatureBodies` streams, detected cuts or
+welds, unknown feature classes and unreadable assembly indexes. Only the active
+configuration's `ResolvedFeatures` archive or a populated `KeyWords` index
+clears the cut check; otherwise the report includes
+`solidworks_assembly_features_unchecked` to warn that assembly cuts could not
+be ruled out. The reader skips an empty ghost partition, checks a nonempty one
+for solids and reports any non-solid bodies it omits. It also checks recorded
+`swCreationTime` values against supplied components when both are present.
 
 Check `solidworks_history` for feature names, displayed dimensions and equation
 text. Missing, unreadable or oversized indexes can leave this list incomplete
@@ -149,6 +151,8 @@ materials or annotations transfer. Outputs include STEP, IGES, Parasolid XT
 and XB, FCStd, GLB, 3MF, STL and OBJ. With `inventor` enabled, one supported
 solid can also become a fixed IPT part.
 
-Only a subset of saved partition layouts is supported. Offline checks used
-generated parts, a CC0 blind-cut part and synthetic assemblies.
+Supported saved partition schemas are `SCH_1300000_13006` and embedded
+`*_32001_13006`; newer partition schemas (such as 36001 and 37102) and parts
+with non-empty imported `Config-N-FeatureBodies` streams are refused. Offline
+checks used generated parts, a CC0 blind-cut part and synthetic assemblies.
 **0 native SOLIDWORKS runs**.

@@ -207,7 +207,7 @@ fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
     let dir = Folder::new("mesh-commands", &[("boxes.step", &step::boxes(2))]);
     let (code, text) = dir.told(&["formats"]);
     assert_eq!(code, 0);
-    assert_eq!(text.lines().count(), 104);
+    assert_eq!(text.lines().count(), 124);
     assert_has(
         &text,
         &[
@@ -215,6 +215,8 @@ fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
             "step -> ipt",
             "f3d -> step",
             "f3z -> ipt",
+            "sldprt -> step",
+            "sldasm -> ipt",
             "3mf -> glb",
             "obj -> stl",
             "glb -> obj",

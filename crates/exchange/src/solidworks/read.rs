@@ -282,6 +282,13 @@ impl<'a> Import<'a> {
                 !component || tree.configuration.eq_ignore_ascii_case("default"),
                 "non-default subassembly"
             );
+            if let (Some(a), Some(b)) = (tree.created, config.created) {
+                ensure!(a == b, "conflicting creation times for {label}");
+            }
+            if component {
+                self.references
+                    .record_supplied(label, tree.created.or(config.created))?;
+            }
             self.references.register(label, &tree, &mut self.inv)?;
             for (id, _) in tree.root.suppressed {
                 self.inv.transfers.push(
@@ -294,7 +301,19 @@ impl<'a> Import<'a> {
                     .detail(format!("Suppressed occurrence {id} omitted")),
                 );
             }
-            let ghosts = assembly::check_geometry(&mut file, &mut self.allowance, &mut check)?;
+            let resolved_ids = file
+                .names()
+                .filter_map(|p| p.strip_suffix("-resolvedfeatures").and_then(configuration))
+                .collect::<BTreeSet<_>>();
+            let active_config = config
+                .id
+                .or_else(|| (resolved_ids.len() == 1 && resolved_ids.contains(&0)).then_some(0));
+            let ghosts = assembly::check_geometry(
+                &mut file,
+                &mut self.allowance,
+                active_config,
+                &mut check,
+            )?;
             if matches!(check, features::Check::Unchecked) {
                 let missing = Transfer::imported(
                     label,
@@ -303,7 +322,7 @@ impl<'a> Import<'a> {
                     "solidworks_assembly_features_unchecked",
                 );
                 self.inv.transfers.push(missing.detail(
-                    "No feature archive or index is available to check for assembly cuts.",
+                    "No active resolved feature archive or populated keyword index is available to check for assembly cuts.",
                 ));
             }
             if ghosts != 0 {
@@ -320,6 +339,9 @@ impl<'a> Import<'a> {
             return Ok(Document::Assembly(tree.root.links.into()));
         }
         ensure!(!config.assembly, "missing assembly instance tree");
+        if component {
+            self.references.record_supplied(label, config.created)?;
+        }
         let ids = file
             .names()
             .filter_map(configuration)
@@ -337,16 +359,29 @@ impl<'a> Import<'a> {
         };
         let path = format!("contents/config-{id}");
         let partition = format!("{path}-partition");
-        if file.has(&partition) {
+        let doc = if file.has(&partition) {
             if file.has(&path) {
                 history::assignments(&mut self.inv, label, file.read(&path, &mut self.allowance))?;
             }
             let data = file.read(&partition, &mut self.allowance)?;
-            self.part(label, &data)
+            self.part(label, &data)?
         } else {
             let data = file.read(&path, &mut self.allowance)?;
-            self.part(label, &data)
+            self.part(label, &data)?
+        };
+        for fb in file
+            .names()
+            .filter(|p| storage::feature_bodies(p) == Some(id))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+        {
+            let fb_data = file.read(&fb, &mut self.allowance)?;
+            ensure!(
+                storage::empty_feature_bodies(&fb, &fb_data),
+                "imported feature bodies in {fb} are not supported"
+            );
         }
+        Ok(doc)
     }
 
     fn visit(

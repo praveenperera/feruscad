@@ -76,6 +76,8 @@ fn lists_losses(source: Format) -> bool {
             | Format::Fcstd
             | Format::Ipt
             | Format::Iam
+            | Format::Sldprt
+            | Format::Sldasm
     )
 }
 
@@ -337,6 +339,12 @@ fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
             return Err(bad_command(
                 "Fusion files can only be read",
                 "Run feruscad formats for the available outputs.",
+            ));
+        }
+        Format::Sldprt | Format::Sldasm => {
+            return Err(bad_command(
+                "SOLIDWORKS files can only be read by feruscad convert",
+                "Use feruscad export --sldprt for SOLIDWORKS parts, or run feruscad formats.",
             ));
         }
     };

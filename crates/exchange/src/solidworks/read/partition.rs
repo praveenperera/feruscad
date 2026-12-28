@@ -86,17 +86,19 @@ fn transmission(mut data: &[u8]) -> Result<Vec<u8>> {
     if embedded {
         short(&mut data)?;
     }
-    ensure!(
-        take(&mut data, 4)? == [0; 4],
-        "unsupported partition user fields"
-    );
+    if take(&mut data, 4)? != [0; 4] {
+        if !embedded && schema != "SCH_1300000_13006" {
+            bail!("unsupported partition schema {schema}");
+        }
+        bail!("unsupported partition user fields in schema {schema}");
+    }
     out.extend(&start[..start.len() - data.len()]);
     if !data.starts_with(&[0, 101]) {
         out.extend(data);
     } else {
         ensure!(
             embedded || schema == "SCH_1300000_13006",
-            "unsupported partition world {schema}"
+            "unsupported partition schema {schema}"
         );
         world(&data[2..], &mut out, embedded)?;
     }

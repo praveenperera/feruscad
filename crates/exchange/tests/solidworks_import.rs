@@ -1037,6 +1037,11 @@ fn document_records_and_component_patterns_can_coexist_with_mates() {
         "moMateWidth",
         "moMateSymmetric",
         "moMateLimitDistanceDim_c",
+        "moDisplayAngularDim_c",
+        "AngleDim_c",
+        "moAngleParameter_c",
+        "moConfigTableFolder_c",
+        "moNativeConfigurationTableFeature_c",
     ] {
         features.extend(declaration(name));
     }
@@ -1216,7 +1221,18 @@ fn creation_times_must_agree_for_all_references_to_a_basename() {
             .to_string()
             .contains("conflicting creation times")
     );
-    let same = read(&xml.replace("2222", "1111")).unwrap();
+    // parent references that agree with each other but disagree with the supplied file also fail
+    assert!(
+        read(&xml.replace("2222", "1111"))
+            .unwrap_err()
+            .to_string()
+            .contains("conflicting creation times")
+    );
+    let same = read(
+        &xml.replace("1111", "1735689600")
+            .replace("2222", "1735689600"),
+    )
+    .unwrap();
     assert_eq!(same.inspect().occurrences.known, 3);
     assert!(has(&same, "solidworks_distinct_paths"));
 }
@@ -1288,5 +1304,330 @@ fn suppression_is_checked_after_the_entire_assembly_is_resolved() {
             .unwrap_err()
             .to_string()
             .contains("no active occurrences")
+    );
+}
+
+fn nested_compound(storages: &[&str], streams: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut file = CompoundFile::create_with_version(Version::V3, Cursor::new(vec![])).unwrap();
+    for s in storages {
+        file.create_storage(s).unwrap();
+    }
+    for (name, bytes) in streams {
+        file.create_stream(name).unwrap().write_all(bytes).unwrap();
+    }
+    file.flush().unwrap();
+    file.into_inner().into_inner()
+}
+
+fn v4_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut dir = Vec::new();
+    for &(name, raw) in entries {
+        let offset = body.len() as u32;
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(raw).unwrap();
+        let packed = enc.finish().unwrap();
+        let mut crc = flate2::Crc::new();
+        crc.update(raw);
+        let swapped: Vec<u8> = name.bytes().map(|b| b.rotate_left(4)).collect();
+        let mut header = [0u8; 46];
+        header[6..12].copy_from_slice(&[20, 0, 6, 0, 8, 0]);
+        header[16..20].copy_from_slice(&crc.sum().to_le_bytes());
+        header[20..24].copy_from_slice(&(packed.len() as u32).to_le_bytes());
+        header[24..28].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        header[28..32].copy_from_slice(&(swapped.len() as u32).to_le_bytes());
+        header[42..46].copy_from_slice(&offset.to_le_bytes());
+        body.extend([0u8; 4]);
+        body.extend(&header[6..32]);
+        body.extend(&swapped);
+        body.extend(&packed);
+        dir.extend(&header);
+        dir.extend(&swapped);
+    }
+    let start = body.len() as u32;
+    let dir_size = dir.len() as u32;
+    let count = entries.len() as u16;
+    let mut out = vec![0, 0, 0, 0, 0, 0, 0, 4];
+    out.extend(&body);
+    out.extend(&dir);
+    let mut eocd = [0u8; 22];
+    eocd[8..10].copy_from_slice(&count.to_le_bytes());
+    eocd[10..12].copy_from_slice(&count.to_le_bytes());
+    eocd[12..16].copy_from_slice(&dir_size.to_le_bytes());
+    eocd[16..20].copy_from_slice(&start.to_le_bytes());
+    out.extend(&eocd);
+    out
+}
+
+#[test]
+fn feature_bodies_refused_in_cfb_and_v4_archive_for_parts_and_assemblies() {
+    let part = editable();
+    let partition = stream(&part, PARTITION);
+    let index = stream(&part, FEATURES);
+    let keys = stream(&part, KEYWORDS);
+    let xb = write_parasolid_xb(
+        &ParasolidAssembly::part("imported", &plate().painted()).unwrap(),
+        ParasolidSchema::V13006,
+    )
+    .unwrap()
+    .data;
+    let mut local_bodies = 1u32.to_le_bytes().to_vec();
+    local_bodies.extend(&xb);
+
+    // CFB root-level Config-0-FeatureBodies/LocalBodies refuses mixed part and component
+    let mixed_cfb = nested_compound(
+        &["Contents", "swXmlContents", "Config-0-FeatureBodies"],
+        &[
+            (PARTITION, &partition),
+            (FEATURES, &index),
+            (KEYWORDS, &keys),
+            ("Config-0-FeatureBodies/LocalBodies", &local_bodies),
+        ],
+    );
+    assert!(
+        Exchange::open(Inputs::new("mixed.sldprt", &mixed_cfb), Limits::default())
+            .unwrap_err()
+            .to_string()
+            .contains("imported feature bodies")
+    );
+    let t = tree(&[("mixed.sldprt", STILL, false)]);
+    assert!(
+        resolve(
+            &compound(&[(TREE, t.as_bytes())]),
+            &[("mixed.sldprt", &mixed_cfb)],
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("imported feature bodies")
+    );
+
+    // CFB Contents/Config-0-FeatureBodies/LocalBodies and Version 4 archive also refuse
+    let mixed_nested = nested_compound(
+        &[
+            "Contents",
+            "Contents/Config-0-FeatureBodies",
+            "swXmlContents",
+        ],
+        &[
+            (PARTITION, &partition),
+            ("Contents/Config-0-FeatureBodies/LocalBodies", &local_bodies),
+        ],
+    );
+    assert!(
+        Exchange::open(
+            Inputs::new("nested.sldprt", &mixed_nested),
+            Limits::default()
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("imported feature bodies")
+    );
+    let mixed_v4 = v4_archive(&[
+        (PARTITION, &partition),
+        ("Config-0-FeatureBodies/LocalBodies", &local_bodies),
+    ]);
+    assert!(
+        Exchange::open(Inputs::new("v4.sldprt", &mixed_v4), Limits::default())
+            .unwrap_err()
+            .to_string()
+            .contains("imported feature bodies")
+    );
+
+    // Empty or zero-entry LocalBodies remains valid
+    for empty in [&[][..], &[0, 0, 0, 0][..]] {
+        let clean = nested_compound(
+            &["Contents", "swXmlContents", "Config-0-FeatureBodies"],
+            &[
+                (PARTITION, &partition),
+                ("Config-0-FeatureBodies/LocalBodies", empty),
+            ],
+        );
+        assert!((measure(&open(&clean), Selection::Whole).0 - 3200.).abs() < 1e-5);
+    }
+
+    // Assembly with its own non-empty LocalBodies is refused
+    let asm_tree = tree(&[("plate.sldprt", STILL, false)]);
+    let asm_with_bodies = nested_compound(
+        &["Contents", "swXmlContents", "Config-0-FeatureBodies"],
+        &[
+            (TREE, asm_tree.as_bytes()),
+            (RESOLVED, &declaration("moReference_c")),
+            ("Config-0-FeatureBodies/LocalBodies", &local_bodies),
+        ],
+    );
+    assert!(
+        resolve(&asm_with_bodies, &[("plate.sldprt", &part)])
+            .unwrap_err()
+            .to_string()
+            .contains("assembly-level geometry stream")
+    );
+}
+
+#[test]
+fn assembly_cut_check_requires_active_resolved_features_or_populated_keywords() {
+    let part = editable();
+    let t = tree(&[("plate.sldprt", STILL, false)]);
+    let config = declaration("moAssembly_c");
+    let empty_features = br#"<swSolidWorks>
+        <swConfigurationList>
+            <swConfiguration swName="Default" swID="0" swMostRecentConfiguration="YES"/>
+        </swConfigurationList>
+        <swExtFeatureList swObjCount="0"/>
+    </swSolidWorks>"#;
+    let read = |extra: &[(&str, &[u8])]| {
+        let mut streams = vec![(TREE, t.as_bytes())];
+        streams.extend_from_slice(extra);
+        resolve(&compound(&streams), &[("plate.sldprt", &part)])
+    };
+    for (label, extra) in [
+        ("Config-0 alone", &[(CONFIG, config.as_slice())][..]),
+        (
+            "Features alone",
+            &[(FEATURES, empty_features.as_slice())][..],
+        ),
+        (
+            "Config-0 + Features",
+            &[
+                (CONFIG, config.as_slice()),
+                (FEATURES, empty_features.as_slice()),
+            ][..],
+        ),
+        (
+            "empty KeyWords",
+            &[(KEYWORDS, b"<Keywords/>".as_slice())][..],
+        ),
+        (
+            "inactive Config-1-ResolvedFeatures",
+            &[
+                (CONFIG, config.as_slice()),
+                (
+                    "Contents/Config-1-ResolvedFeatures",
+                    declaration("moReference_c").as_slice(),
+                ),
+            ][..],
+        ),
+    ] {
+        let session = read(extra).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(
+            has(&session, "solidworks_assembly_features_unchecked"),
+            "{label} must remain unchecked"
+        );
+    }
+
+    // swFeatureType="Cut" in Features index must refuse assembly import
+    let cut_features = br#"<swSolidWorks>
+        <swConfigurationList>
+            <swConfiguration swName="Default" swID="0" swMostRecentConfiguration="YES"/>
+        </swConfigurationList>
+        <swExtFeatureList>
+            <swExtFeature swName="Cut1" swFeatureType="Cut"/>
+        </swExtFeatureList>
+    </swSolidWorks>"#;
+    assert!(
+        read(&[(FEATURES, cut_features.as_slice())])
+            .unwrap_err()
+            .to_string()
+            .contains("assembly-level")
+    );
+
+    // Part history reads swFeatureType as feature kind
+    let mbimport = br#"<swSolidWorks>
+        <swConfigurationList>
+            <swConfiguration swName="Default" swID="0" swMostRecentConfiguration="YES"/>
+        </swConfigurationList>
+        <swExtFeatureList>
+            <swExtFeature swName="motor.step" swFeatureType="MBimport"/>
+        </swExtFeatureList>
+    </swSolidWorks>"#;
+    let session = open(&compound(&[
+        (PARTITION, &stream(&part, PARTITION)),
+        (FEATURES, mbimport),
+    ]));
+    assert_eq!(
+        session.inspect().solidworks_history[0].features[0].kind,
+        "MBimport"
+    );
+}
+
+#[test]
+fn adversarial_near_coincident_nested_copies_hit_limit_quickly() {
+    let part = editable();
+    let at = |x: f64| format!("1 0 0 0 0 1 0 0 0 0 1 0 {x:e} 0 0 1");
+    let (zero, mid, far) = (at(0.), at(0.8e-9), at(1.6e-9));
+    let n = 1024usize;
+    let (e, a) = (n / 4, n / 2);
+    let places: Vec<_> = (0..n).map(|i| if i < e { &mid } else { &zero }).collect();
+    let saved: Vec<_> = (0..n)
+        .map(|i| if i < e + a { &zero } else { &far })
+        .collect();
+    let build_sub = |coords: &[&String]| {
+        let refs: String = coords
+            .iter()
+            .enumerate()
+            .map(|(i, p)| format!(r#"<swReference id="{i}" swModelRef="m0" swTransform="{p}"/>"#))
+            .collect();
+        let base = tree(&[("plate.sldprt", STILL, false)]);
+        let (h, r) = base.split_once("<swReference").unwrap();
+        let r = r.split_once("/>").unwrap().1;
+        compound(&[(TREE, format!("{h}{refs}{r}").as_bytes())])
+    };
+    let build_root = |coords: &[&String]| {
+        let refs: String = coords
+            .iter()
+            .enumerate()
+            .map(|(i, p)| format!(r#"<swReference id="{i}" swModelRef="pin" swTransform="{p}"/>"#))
+            .collect();
+        let xml = tree(&[("sub.sldasm", STILL, false)])
+            .replace(
+                "</swHeader>",
+                r#"<swFile id="child" swDocType="PART" swPath="plate.sldprt"/></swHeader>"#,
+            )
+            .replace(
+                r#"swConfigurationName="Default"/>"#,
+                &format!(r#"swConfigurationName="Default">{refs}</swModel><swModel id="pin" swFileRef="child"/>"#),
+            );
+        compound(&[(TREE, xml.as_bytes())])
+    };
+    let sub = build_sub(&saved);
+    let root = build_root(&places);
+    let err = resolve(&root, &[("plate.sldprt", &part), ("sub.sldasm", &sub)]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ExchangeError::InvalidSource {
+                reason: Refusal::LimitExceeded,
+                ..
+            }
+        ),
+        "expected LimitExceeded, got {err}"
+    );
+
+    // Identical multisets of 1024 copies pass in linear time via the exact fast path
+    let exact_root = build_root(&saved);
+    let session = resolve(
+        &exact_root,
+        &[("plate.sldprt", &part), ("sub.sldasm", &sub)],
+    )
+    .unwrap();
+    assert_eq!(session.inspect().occurrences.known, n);
+}
+
+#[test]
+fn unsupported_partition_schema_names_the_schema() {
+    let mut header = b"PS\0\0".to_vec();
+    let title = b": TRANSMIT FILE (partition) created by modeller version 3700100";
+    header.extend((title.len() as u16).to_be_bytes());
+    header.extend(title);
+    let schema = b"SCH_3710200_37102_13006";
+    header.extend((schema.len() as u32).to_be_bytes());
+    header.extend(schema);
+    header.extend([0, 2, 0, 0, 0, 0]);
+    let bytes = compound(&[(PARTITION, &header)]);
+    let err = Exchange::open(Inputs::new("newer.sldprt", &bytes), Limits::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("unsupported partition schema SCH_3710200_37102_13006"),
+        "{err}"
     );
 }

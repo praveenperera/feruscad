@@ -30,6 +30,7 @@ pub(super) struct Tree {
     pub root: Instances,
     nested: Vec<(String, Instances)>,
     pub configuration: String,
+    pub created: Option<u64>,
 }
 
 fn placement(value: &str) -> Result<Placement> {
@@ -130,6 +131,7 @@ pub(super) fn tree(bytes: &[u8]) -> Result<Tree> {
         root: Instances::default(),
         nested: vec![],
         configuration: active.require("swName")?.into(),
+        created: root_file.1,
     };
     let mut paths: HashMap<&str, Rc<str>> = HashMap::new();
     let mut pending = vec![(root, String::new())];
@@ -250,8 +252,10 @@ impl From<&Instances> for Snapshot {
     }
 }
 
+const MAX_MATCH_COMPARISONS: usize = 500_000;
+
 impl Snapshot {
-    fn agrees(&self, other: &Self) -> Result<bool> {
+    fn agrees(&self, other: &Self, comparisons: &mut usize) -> Result<bool> {
         if self.suppressed != other.suppressed || self.active.len() != other.active.len() {
             return Ok(false);
         }
@@ -259,11 +263,43 @@ impl Snapshot {
             let Some(saved) = other.active.get(member) else {
                 return Ok(false);
             };
-            if !match_copies(places, saved)? {
+            if !match_copies(places, saved, comparisons)? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+}
+
+fn exact_key(p: Placement) -> [u64; 12] {
+    let m = p.map();
+    let k = |v: f64| if v == 0.0 { 0 } else { v.to_bits() };
+    [
+        k(m.x.x),
+        k(m.x.y),
+        k(m.x.z),
+        k(m.y.x),
+        k(m.y.y),
+        k(m.y.z),
+        k(m.z.x),
+        k(m.z.y),
+        k(m.z.z),
+        k(m.origin.x),
+        k(m.origin.y),
+        k(m.origin.z),
+    ]
+}
+
+fn cell(p: Placement) -> Option<(i64, i64, i64)> {
+    let o = p.map().origin;
+    if o.x.abs() <= 1e9 && o.y.abs() <= 1e9 && o.z.abs() <= 1e9 {
+        Some((
+            (o.x * 1e6).floor() as i64,
+            (o.y * 1e6).floor() as i64,
+            (o.z * 1e6).floor() as i64,
+        ))
+    } else {
+        None
     }
 }
 
@@ -277,10 +313,41 @@ fn close(a: Placement, b: Placement) -> bool {
 
 // a copy may have two candidates within rounding tolerance. Reassign its
 // match if another copy needs that position. Each saved copy can be used once
-fn match_copies(places: &[Placement], saved: &[Placement]) -> Result<bool> {
+fn match_copies(
+    places: &[Placement],
+    saved: &[Placement],
+    comparisons: &mut usize,
+) -> Result<bool> {
     if places.len() != saved.len() {
         return Ok(false);
     }
+    let mut exact: HashMap<[u64; 12], usize> = HashMap::with_capacity(saved.len());
+    for &p in saved {
+        *exact.entry(exact_key(p)).or_default() += 1;
+    }
+    let mut all_exact = true;
+    for &p in places {
+        if let Some(count) = exact.get_mut(&exact_key(p))
+            && *count > 0
+        {
+            *count -= 1;
+        } else {
+            all_exact = false;
+            break;
+        }
+    }
+    if all_exact {
+        return Ok(true);
+    }
+    let grid = if places.iter().chain(saved).all(|&p| cell(p).is_some()) {
+        let mut map: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::with_capacity(saved.len());
+        for (j, &p) in saved.iter().enumerate() {
+            map.entry(cell(p).unwrap()).or_default().push(j);
+        }
+        Some(map)
+    } else {
+        None
+    };
     let mut owner = vec![None; places.len()];
     let mut assigned = vec![None; places.len()];
     for start in 0..places.len() {
@@ -297,15 +364,49 @@ fn match_copies(places: &[Placement], saved: &[Placement]) -> Result<bool> {
                 return Ok(false);
             };
             check_budget()?;
-            for (j, &candidate) in saved.iter().enumerate() {
-                if via[j].is_some() || !close(places[i], candidate) {
-                    continue;
+            if let Some(map) = &grid {
+                let (cx, cy, cz) = cell(places[i]).unwrap();
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            let Some(bucket) = map.get(&(cx + dx, cy + dy, cz + dz)) else {
+                                continue;
+                            };
+                            for &j in bucket {
+                                *comparisons += 1;
+                                ensure!(
+                                    *comparisons <= MAX_MATCH_COMPARISONS,
+                                    Refusal::LimitExceeded
+                                );
+                                if via[j].is_some() || !close(places[i], saved[j]) {
+                                    continue;
+                                }
+                                via[j] = Some(i);
+                                if let Some(previous) = owner[j] {
+                                    pending.push(previous);
+                                } else {
+                                    break 'search j;
+                                }
+                            }
+                        }
+                    }
                 }
-                via[j] = Some(i);
-                if let Some(previous) = owner[j] {
-                    pending.push(previous);
-                } else {
-                    break 'search j;
+            } else {
+                for (j, &candidate) in saved.iter().enumerate() {
+                    *comparisons += 1;
+                    ensure!(
+                        *comparisons <= MAX_MATCH_COMPARISONS,
+                        Refusal::LimitExceeded
+                    );
+                    if via[j].is_some() || !close(places[i], candidate) {
+                        continue;
+                    }
+                    via[j] = Some(i);
+                    if let Some(previous) = owner[j] {
+                        pending.push(previous);
+                    } else {
+                        break 'search j;
+                    }
                 }
             }
         };
@@ -329,14 +430,37 @@ struct Source {
 #[derive(Default)]
 pub(super) struct References {
     supplied: HashMap<String, Snapshot>,
+    supplied_created: HashMap<String, u64>,
     nested: Vec<(String, Snapshot)>,
     sources: HashMap<String, Source>,
 }
 
 impl References {
+    pub fn record_supplied(&mut self, label: &str, created: Option<u64>) -> Result<()> {
+        if let Some(time) = created {
+            let key = label.to_ascii_lowercase();
+            ensure!(
+                *self.supplied_created.entry(key.clone()).or_insert(time) == time,
+                "conflicting creation times for {key}"
+            );
+        }
+        Ok(())
+    }
+
     // rounding tolerances are not transitive. Compare each parent's records
     // with the supplied subassembly, never with another parent
     pub fn verify(&self) -> Result<()> {
+        for (member, source) in &self.sources {
+            if let (Some(expected), Some(&actual)) =
+                (source.created, self.supplied_created.get(member))
+            {
+                ensure!(
+                    expected == actual,
+                    "conflicting creation times for {member}"
+                );
+            }
+        }
+        let mut comparisons = 0usize;
         for (name, reference) in &self.nested {
             check_budget()?;
             let saved = self
@@ -344,7 +468,7 @@ impl References {
                 .get(name)
                 .ok_or_else(|| eyre::eyre!("unresolved nested assembly {name}"))?;
             ensure!(
-                reference.agrees(saved)?,
+                reference.agrees(saved, &mut comparisons)?,
                 "nested references disagree for {name}"
             );
         }
@@ -420,8 +544,21 @@ impl References {
 pub(super) fn check_geometry(
     file: &mut super::Storage<'_>,
     allowance: &mut super::Allowance,
+    active_config: Option<u32>,
     check: &mut features::Check,
 ) -> Result<usize> {
+    for path in file
+        .names()
+        .filter(|p| super::storage::feature_bodies(p).is_some())
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+    {
+        let data = file.read(&path, allowance)?;
+        ensure!(
+            super::storage::empty_feature_bodies(&path, &data),
+            "assembly-level geometry stream {path}"
+        );
+    }
     let mut ghosts = 0;
     for path in file
         .names()
@@ -429,6 +566,9 @@ pub(super) fn check_geometry(
         .map(str::to_owned)
         .collect::<Vec<_>>()
     {
+        if super::storage::feature_bodies(&path).is_some() {
+            continue;
+        }
         if path
             .strip_suffix("-ghostpartition")
             .and_then(super::configuration)
@@ -460,14 +600,19 @@ pub(super) fn check_geometry(
                 && !path.contains("cut"),
             "assembly-level geometry stream {path}"
         );
-        let kind = if super::configuration(&path).is_some() {
-            features::Archive::Document
-        } else if path.ends_with("-resolvedfeatures") || path == "contents/resolvedfeatures" {
-            features::Archive::Resolved
+        let (kind, active) = if super::configuration(&path).is_some() {
+            (features::Archive::Document, false)
+        } else if path == "contents/resolvedfeatures" {
+            (features::Archive::Resolved, true)
+        } else if let Some(id) = path
+            .strip_suffix("-resolvedfeatures")
+            .and_then(super::configuration)
+        {
+            (features::Archive::Resolved, active_config == Some(id))
         } else {
             continue;
         };
-        check.archive(kind, &file.read(&path, allowance)?)?;
+        check.archive(kind, active, &file.read(&path, allowance)?)?;
     }
     Ok(ghosts)
 }

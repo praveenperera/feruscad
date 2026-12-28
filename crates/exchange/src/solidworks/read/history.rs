@@ -43,7 +43,11 @@ pub struct SolidworksDimension {
     pub value: String,
 }
 
-fn keywords(nodes: &[xml::Element<'_>]) -> Result<Vec<SolidworksFeature>> {
+fn keywords(nodes: &[xml::Element<'_>]) -> Result<(Option<u64>, Vec<SolidworksFeature>)> {
+    let created = nodes
+        .first()
+        .and_then(|node| node.get("id"))
+        .and_then(|id| id.parse::<u64>().ok());
     let mut features: Vec<SolidworksFeature> = vec![];
     let mut owner = None;
     for (i, node) in nodes.iter().enumerate().skip(1) {
@@ -74,7 +78,7 @@ fn keywords(nodes: &[xml::Element<'_>]) -> Result<Vec<SolidworksFeature>> {
             }
         }
     }
-    Ok(features)
+    Ok((created, features))
 }
 
 fn equations(data: &[u8]) -> Result<Vec<String>> {
@@ -123,19 +127,48 @@ fn optional<T>(result: Result<T>) -> Result<Option<T>> {
 pub(super) struct Configuration {
     pub id: Option<u32>,
     pub name: Option<String>,
+    pub created: Option<u64>,
     pub assembly: bool,
 }
 
 fn configuration(nodes: &[xml::Element<'_>]) -> Result<Configuration> {
     let mut active = None;
+    let mut files = std::collections::HashMap::new();
+    let mut models = std::collections::HashMap::new();
     for node in nodes {
-        if node.tag == "swConfiguration" && node.flag("swMostRecentConfiguration")? {
-            ensure!(
-                active.replace(node).is_none(),
-                "ambiguous active configuration"
-            );
+        match node.tag {
+            "swConfiguration" if node.flag("swMostRecentConfiguration")? => {
+                ensure!(
+                    active.replace(node).is_none(),
+                    "ambiguous active configuration"
+                );
+            }
+            "swFile" if node.parent.map(|p| nodes[p].tag) == Some("swHeader") => {
+                if let Some(id) = node.get("id") {
+                    let created = node
+                        .get("swCreationTime")
+                        .map(str::parse::<u64>)
+                        .transpose()?;
+                    files.insert(id, created);
+                }
+            }
+            "swModel" if node.parent.map(|p| nodes[p].tag) == Some("swModelList") => {
+                if let (Some(id), Some(file_ref)) = (node.get("id"), node.get("swFileRef")) {
+                    models.insert(id, file_ref);
+                }
+            }
+            _ => (),
         }
     }
+    let created = active
+        .and_then(|node| node.get("swModelRef"))
+        .and_then(|model| models.get(model))
+        .and_then(|file| files.get(file).copied().flatten())
+        .or_else(|| {
+            (files.len() == 1)
+                .then(|| files.values().copied().flatten().next())
+                .flatten()
+        });
     Ok(Configuration {
         id: active
             .and_then(|node| node.get("swID"))
@@ -144,6 +177,7 @@ fn configuration(nodes: &[xml::Element<'_>]) -> Result<Configuration> {
         name: active
             .and_then(|node| node.get("swName"))
             .map(str::to_owned),
+        created,
         assembly: nodes
             .iter()
             .any(|node| node.tag == "swFile" && node.get("swDocType") == Some("ASSEMBLY")),
@@ -189,7 +223,7 @@ impl Role<'_> {
             }
         };
         if let Self::Assembly(check) = self {
-            check.xml(&nodes)?;
+            check.xml(path == KEYWORDS, &nodes)?;
         }
         if required {
             parse(&nodes).map(Some)
@@ -220,7 +254,11 @@ fn saved_index(nodes: &[xml::Element<'_>]) -> Result<SavedIndex> {
         };
         features.push(SolidworksFeature {
             name: name.into(),
-            kind: node.get("swType").unwrap_or(node.tag).into(),
+            kind: node
+                .get("swType")
+                .or_else(|| node.get("swFeatureType"))
+                .unwrap_or(node.tag)
+                .into(),
             dimensions: vec![],
         });
     }
@@ -242,11 +280,16 @@ pub(super) fn inspect(
     let keywords = role.index(file, allowance, KEYWORDS, "Keywords", keywords)?;
     let incomplete = saved.as_ref().is_none_or(|saved| saved.incomplete) || keywords.is_none();
     let SavedIndex {
-        config,
+        mut config,
         mut features,
         ..
     } = saved.unwrap_or_default();
-    features.extend(keywords.unwrap_or_default());
+    if let Some((kw_created, kw_features)) = keywords {
+        if config.created.is_none() {
+            config.created = kw_created;
+        }
+        features.extend(kw_features);
+    }
     if incomplete {
         let reason = if !file.has(FEATURES) && !file.has(KEYWORDS) {
             "solidworks_inventory_unavailable"

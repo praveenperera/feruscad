@@ -15,6 +15,27 @@ pub(super) const TREE: &str = "swxmlcontents/compinstancetree";
 pub(super) const FEATURES: &str = "swxmlcontents/features";
 pub(super) const KEYWORDS: &str = "swxmlcontents/keywords";
 
+pub(super) fn feature_bodies_folder(name: &str) -> Option<u32> {
+    let number = name
+        .strip_prefix("config-")?
+        .strip_suffix("-featurebodies")?;
+    let id = number.parse::<u32>().ok()?;
+    (number == id.to_string()).then_some(id)
+}
+
+pub(super) fn feature_bodies(path: &str) -> Option<u32> {
+    let rest = path.strip_prefix("contents/").unwrap_or(path);
+    let (folder, leaf) = rest.split_once('/')?;
+    if leaf.is_empty() || leaf.contains('/') {
+        return None;
+    }
+    feature_bodies_folder(folder)
+}
+
+pub(super) fn empty_feature_bodies(path: &str, data: &[u8]) -> bool {
+    data.is_empty() || (path.ends_with("/localbodies") && data == [0; 4])
+}
+
 pub(super) struct Allowance(usize);
 
 impl Allowance {
@@ -148,15 +169,40 @@ impl<'a> Storage<'a> {
             };
             ensure!(bytes.len().is_multiple_of(sector), "truncated sector");
             let mut names = Vec::new();
-            for folder in ["contents", "swxmlcontents"] {
-                if !file.is_storage(folder) {
+            let mut folders = Vec::new();
+            for entry in file.read_root_storage() {
+                check_budget()?;
+                if !entry.is_storage() {
                     continue;
                 }
-                for entry in file.read_storage(folder)? {
+                let lower = entry.name().to_ascii_lowercase();
+                if matches!(lower.as_str(), "contents" | "swxmlcontents")
+                    || feature_bodies_folder(&lower).is_some()
+                {
+                    folders.push(lower);
+                }
+            }
+            for folder in folders {
+                for entry in file.read_storage(&folder)? {
                     check_budget()?;
                     ensure!(names.len() < 16384, Refusal::LimitExceeded);
                     if entry.is_stream() {
                         names.push(format!("{folder}/{}", entry.name().to_ascii_lowercase()));
+                    } else if folder == "contents" && entry.is_storage() {
+                        let sub = entry.name().to_ascii_lowercase();
+                        if feature_bodies_folder(&sub).is_some() {
+                            let nested = format!("{folder}/{sub}");
+                            for leaf in file.read_storage(&nested)? {
+                                check_budget()?;
+                                ensure!(names.len() < 16384, Refusal::LimitExceeded);
+                                if leaf.is_stream() {
+                                    names.push(format!(
+                                        "{nested}/{}",
+                                        leaf.name().to_ascii_lowercase()
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
             }

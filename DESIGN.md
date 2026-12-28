@@ -421,12 +421,14 @@ member. The allowance covers both stored and expanded bytes.
 The reader uses the saved configuration ID, or the only configuration if the
 index is unavailable. It reads raw or zlib-compressed transmissions and framed
 partitions. It checks the section length and marker first because the length
-can also be a zlib header. For supported 13006 and embedded 32001 partition worlds, it follows
-the body chain and supplies a root list to `feruscad_files::read_parasolid`.
-The embedded adapter adds absent mesh links as null references. It supports
-two-byte references and a subset of analytic and attribute records. Unknown
-layouts and incomplete solid bodies stop import. Non-solid bodies are reported
-and omitted. Rollback data never supplies the final shape.
+can also be a zlib header. For supported `SCH_1300000_13006` and embedded
+`*_32001_13006` partition worlds, it follows the body chain and supplies a root
+list to `feruscad_files::read_parasolid`. Newer partition schemas (such as 36001
+and 37102) and non-empty `Config-N-FeatureBodies` imported-body streams stop
+import. The embedded adapter adds absent mesh links as null references. It
+supports two-byte references and a subset of analytic and attribute records.
+Unknown layouts and incomplete solid bodies stop import. Non-solid bodies are
+reported and omitted. Rollback data never supplies the final shape.
 
 `solidworks_members` returns direct active basenames. The caller supplies the
 transitive set in `Inputs.dependencies`. The reader composes rigid placements,
@@ -438,21 +440,27 @@ configuration with ID 0. A subassembly supplies its active name in its tree.
 It refuses missing or ambiguous members, cycles and virtual or flexible components.
 When the parent includes nested records, the reader compares the local placements,
 member names and suppression states with the supplied subassembly. Reference IDs
-can differ between documents. Each copy must match a distinct placement within
-0.000001 mm in position and 0.000000001 in each rotation component. Only the
-fully resolved assembly needs an active solid. Hidden occurrences become visible.
-The report identifies them and warns when distinct paths resolve to one supplied
-file. Conflicting creation times for one basename stop import.
+can differ between documents. Exact multisets pass in linear time; otherwise a
+spatial grid and bounded bipartite search match each copy within 0.000001 mm in
+position and 0.000000001 in each rotation component (stopping with
+`LimitExceeded` if comparison work exceeds the cap). Only the fully resolved
+assembly needs an active solid. Hidden occurrences become visible. The report
+identifies them and warns when distinct paths resolve to one supplied file.
+Conflicting `swCreationTime` values across references or with the supplied file
+stop import.
 
-Assembly partitions stop import. A ghost partition is safe to omit only when
-empty or when the shared reader finds no solid or unresolved geometry. The reader
-requires the assembly header in each `Config-N` document archive. It accepts
-document records such as units, views and lights. Embedded Parasolid data or
-known geometry operations stop import. In `ResolvedFeatures`, unknown classes
-also stop import. The reader checks XML tags and type labels in Features and
-KeyWords. A damaged archive or unreadable index stops assembly import. If all
-four sources are absent, the reader reports `solidworks_assembly_features_unchecked`.
-It does not evaluate assembly features or solve mates. Assembly tests are synthetic.
+Assembly partitions and non-empty `Config-N-FeatureBodies` streams stop import.
+A ghost partition is safe to omit only when empty or when the shared reader
+finds no solid or unresolved geometry. The reader requires the assembly header
+in each `Config-N` document archive and scans it, `ResolvedFeatures`, `Features`
+and `KeyWords` for embedded Parasolid data, known geometry operations, `swType`
+or `swFeatureType` labels, and damaged or unreadable streams. In
+`ResolvedFeatures`, unknown classes also stop import. Only the active
+configuration's `ResolvedFeatures` archive or a populated `KeyWords` index marks
+the assembly checked clear; otherwise the report includes
+`solidworks_assembly_features_unchecked` (because `Config-N` and `Features` can
+omit cuts in saved files). It does not evaluate assembly features or solve
+mates. Assembly tests are synthetic.
 
 The optional inventory contains read-only index entries and quoted assignments.
 Local index limits can truncate the inventory. Shared stream limits stop import.

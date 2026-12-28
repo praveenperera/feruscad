@@ -111,9 +111,14 @@ impl Class {
             | "moCStringHandle_c"
             | "moFavoriteHandle_c"
             | "moLengthParameter_c"
+            | "moAngleParameter_c"
             | "moFeatureDimHandle_c"
             | "moDisplayDistanceDim_c"
+            | "moDisplayAngularDim_c"
+            | "AngleDim_c"
             | "ParallelPlaneDistanceDim_c"
+            | "moConfigTableFolder_c"
+            | "moNativeConfigurationTableFeature_c"
             | "moProfileFeature_c"
             | "moSketchChain_c"
             | "moSketchRegion_c"
@@ -167,7 +172,7 @@ fn declaration(data: &[u8]) -> Result<Option<&str>> {
 }
 
 impl Check {
-    pub fn archive(&mut self, kind: Archive, data: &[u8]) -> Result<()> {
+    pub fn archive(&mut self, kind: Archive, active: bool, data: &[u8]) -> Result<()> {
         if matches!(kind, Archive::Document) {
             ensure!(
                 declaration(data)? == Some("moAssembly_c"),
@@ -195,16 +200,25 @@ impl Check {
             }
         }
         ensure!(found, "unrecognized assembly-level feature archive");
-        *self = Self::CheckedClear;
+        // Config-N document archives omit cut/hole classes in saved files, so only
+        // the active configuration's ResolvedFeatures can mark the assembly clear
+        if matches!(kind, Archive::Resolved) && active {
+            *self = Self::CheckedClear;
+        }
         Ok(())
     }
 
-    pub fn xml(&mut self, nodes: &[super::xml::Element<'_>]) -> Result<()> {
+    pub fn xml(&mut self, authoritative: bool, nodes: &[super::xml::Element<'_>]) -> Result<()> {
         for node in nodes {
             check_budget()?;
-            for label in [Some(node.tag), node.get("Type"), node.get("swType")]
-                .into_iter()
-                .flatten()
+            for label in [
+                Some(node.tag),
+                node.get("Type"),
+                node.get("swType"),
+                node.get("swFeatureType"),
+            ]
+            .into_iter()
+            .flatten()
             {
                 let lower = label.to_ascii_lowercase();
                 ensure!(
@@ -231,7 +245,15 @@ impl Check {
                 );
             }
         }
-        *self = Self::CheckedClear;
+        // an empty KeyWords root or Features index without entries does not prove no cuts exist
+        if authoritative
+            && nodes
+                .iter()
+                .skip(1)
+                .any(|node| node.parent == Some(0) && node.tag != "Configuration")
+        {
+            *self = Self::CheckedClear;
+        }
         Ok(())
     }
 }
