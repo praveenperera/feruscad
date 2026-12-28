@@ -100,11 +100,7 @@ impl FacePaint {
     ) -> Result<(Painted, usize), TrimmedError> {
         self.infer_base(body);
         let painted = if self.overrides.is_empty() {
-            let mut plain = body.to_solid(tolerance)?.painted();
-            if let Some(base) = self.base {
-                plain = plain.with_color(base);
-            }
-            plain
+            body.to_solid(tolerance)?.into_painted(self.base)
         } else {
             body.to_painted(tolerance, self.base, |face| self.overrides.remove(&face))?
         };
