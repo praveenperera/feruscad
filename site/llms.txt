@@ -38,8 +38,8 @@ feruscad test part.fcad              # run model tests declared inside the .fcad
 feruscad look part.fcad --view iso --cut y=0  # render a PNG without a full export
 feruscad export part.fcad            # check and write 3MF, STL, PNGs, and viewer.html to out/part
 feruscad export part.fcad --step part.step --step-schema ap242     # also export STEP AP242 (default ap214)
-feruscad export examples/plate.fcad --fcstd plate.FCStd --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --cad-history strict --out out/plate  # strict editable CAD across all 4 formats
-feruscad export examples/starter.fcad --cad-part base --ipt base.ipt --fcstd starter.FCStd  # checked allow-fixed fallback for models outside shared history
+feruscad export plate.fcad --fcstd plate.FCStd --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --cad-history strict --out out/plate  # strict editable CAD across all 4 formats (save plate.fcad below)
+feruscad export clip.fcad --cad-part base --fcstd base.FCStd --ipt base.ipt  # checked allow-fixed fallback for models outside shared history (unsupported curved faces stop --ipt/--sldprt/--f3d with exit 2)
 feruscad export part.fcad --glb part.glb     # also export GLB
 feruscad export part.fcad --dxf part.dxf     # also export a 2D drawing (or --svg part.svg)
 feruscad ready part.fcad             # run checks, model tests, range ends, and OrcaSlicer (via Docker)
@@ -55,7 +55,30 @@ feruscad explain missing_unit        # explain an error code
 feruscad fmt part.fcad               # format in place
 ```
 
-Exit codes: `0` pass (including warnings), `1` model/toolpath/conversion refused, `2` invalid arguments or unreadable file, `3` internal error. Pass `--json` for structured output. Always inspect `warns` lines even when exit code is `0`.
+Exit codes: `0` pass (including warnings), `1` model/toolpath/conversion refused, `2` invalid arguments, unreadable file, or CAD export refusal (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`), `3` internal error. Pass `--json` for structured output. Always inspect `warns` lines even when exit code is `0`.
+
+**Self-contained strict 4-CAD export example (`plate.fcad`):**
+
+```fcad
+//! Plate with one through hole and one blind hole
+/// Width of the plate
+input width: Length = 60mm in 50mm..=90mm
+/// Thickness of the stock
+input thick: Length = 10mm in 6mm..=20mm
+/// Corner fillet radius
+input corner: Length = 3mm in 1mm..=3.5mm
+
+fn build() -> Result<Design> {
+    let half = width / 2
+    let rounding = corner
+    let stock = rectangle(width, height: 40mm, at: (half, 20mm))?.extrude(thick)?.named("stock")?
+    let edge = stock.named_edges("stock".side(1, of: 4), "stock".side(2, of: 4))?
+    let rounded = stock.fillet(edge, radius: rounding)?
+    let bored = rounded.drill(at: (half, 20mm, thick), way: -Z, radius: 3mm)?
+    let result = bored.drill(at: (12mm, 20mm, thick), way: -Z, radius: 2mm, depth: 4mm)?
+    design(parts: [part("plate", result)?])
+}
+```
 
 **Example model:**
 

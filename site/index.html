@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FerusCAD · Parametric CAD for 3D printing</title>
-<meta name="description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, STEP, or editable CAD (FreeCAD, Inventor, SOLIDWORKS, Fusion 360). Convert CAD files locally in your browser.">
+<meta name="description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, STEP, or CAD files (FreeCAD, Inventor, SOLIDWORKS, Fusion 360; editable where supported, otherwise fixed solid or refusal; offline checks only). Convert CAD files locally in your browser.">
 <link rel="canonical" href="https://feruscad.com/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://feruscad.com/">
 <meta property="og:title" content="FerusCAD · Parametric CAD for 3D printing">
-<meta property="og:description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, STEP, or editable CAD. Convert CAD files locally in your browser.">
+<meta property="og:description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, STEP, or CAD files (editable where supported, otherwise fixed solid or refusal; offline checks only). Convert CAD files locally in your browser.">
 <meta property="og:image" content="https://feruscad.com/demos/spur-gears/render.webp">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -38,7 +38,7 @@
     <div class="wrap">
       <div class="pitch">
         <h1>Parametric CAD<br>for 3D printing<span>.</span></h1>
-        <p>Write parts in code, by hand or with a coding agent. FerusCAD checks overhangs, thin walls, and clearances before exporting 3MF, STL, STEP, or editable CAD (FreeCAD, Inventor, SOLIDWORKS, and Fusion 360).</p>
+        <p>Write parts in code, by hand or with a coding agent. FerusCAD checks overhangs, thin walls, and clearances before exporting 3MF, STL, STEP, or CAD files for FreeCAD, Inventor, SOLIDWORKS, and Fusion 360 (0.3.0+; editable where supported, otherwise a fixed solid or refusal; native desktop app opening not yet verified).</p>
         <div class="actions">
           <a class="button primary" href="/convert/">Try the converter <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h15m-6-6 6 6-6 6"/></svg></a>
           <a class="button" href="#install"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="m2 4 6 6-6 6m8 0h8"/></svg>Install FerusCAD</a>
@@ -137,7 +137,7 @@
     <div class="install">
       <div class="installer">
         <h3>Command line</h3>
-        <p>For macOS, Linux, and Windows. <a href="https://github.com/praveenperera/feruscad/blob/master/docs/install.md">Installation guide ↗</a></p>
+        <p>For macOS, Linux, and Windows. CAD conversion and CAD export flags (<code>--ipt</code>, <code>--sldprt</code>, <code>--f3d</code>, <code>--cad-part</code>, <code>--cad-history</code>) require 0.3.0+ (use the Source tab until 0.3.0 publishes). <a href="https://github.com/praveenperera/feruscad/blob/master/docs/install.md">Installation guide ↗</a></p>
         <div class="tabs" role="tablist" aria-label="Installation method">
           <button type="button" role="tab" id="t-npm" aria-controls="p-npm" aria-selected="true">npm</button>
           <button type="button" role="tab" id="t-curl" aria-controls="p-curl" aria-selected="false" tabindex="-1">Bash</button>

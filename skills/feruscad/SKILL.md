@@ -25,11 +25,17 @@ cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-
 
 ## Before the first model
 
-Read these two built-in guides (~13 kB total)—they cover most parts:
+Read these two built-in guides (~10 kB total)—they cover most parts:
 
 ```sh
 feruscad guide agents.md
 feruscad guide quick.md#a-whole-model quick.md#traps quick.md#calls
+```
+
+`feruscad guide agents.md` prints the intro and lists its sections; to read the warning, CAD export, and handoff sections directly, run:
+
+```sh
+feruscad guide agents.md#read-every-answer-to-its-end agents.md#export-editable-cad-and-convert-files agents.md#before-you-hand-it-over
 ```
 
 ## Look up the rest
@@ -67,15 +73,37 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
    A picture proves nothing; take measurements and verdicts from `check`.
 4. **Export slicer files or editable CAD:**
 
-   ```sh
-   # strict editable CAD export across all four formats (requires a model within shared history such as examples/plate.fcad)
-   feruscad export examples/plate.fcad --fcstd plate.FCStd --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --cad-history strict --out out/plate
-   # models outside shared history (such as clip.fcad from `feruscad new`) export via default checked allow-fixed fallback:
-   feruscad export clip.fcad --step clip.step --step-schema ap242 --fcstd clip.FCStd --cad-part base --ipt base.ipt
+   To test strict editable export across all four CAD formats anywhere (even outside a repository checkout), save this self-contained `plate.fcad` and export it:
+
+   ```fcad
+   //! Plate with one through hole and one blind hole
+   /// Width of the plate
+   input width: Length = 60mm in 50mm..=90mm
+   /// Thickness of the stock
+   input thick: Length = 10mm in 6mm..=20mm
+   /// Corner fillet radius
+   input corner: Length = 3mm in 1mm..=3.5mm
+
+   fn build() -> Result<Design> {
+       let half = width / 2
+       let rounding = corner
+       let stock = rectangle(width, height: 40mm, at: (half, 20mm))?.extrude(thick)?.named("stock")?
+       let edge = stock.named_edges("stock".side(1, of: 4), "stock".side(2, of: 4))?
+       let rounded = stock.fillet(edge, radius: rounding)?
+       let bored = rounded.drill(at: (half, 20mm, thick), way: -Z, radius: 3mm)?
+       let result = bored.drill(at: (12mm, 20mm, thick), way: -Z, radius: 2mm, depth: 4mm)?
+       design(parts: [part("plate", result)?])
+   }
    ```
 
-   - `--cad-part NAME` selects one part (required for multi-part `--ipt`, `--sldprt`, and `--f3d`; optional for `--fcstd`).
-   - `--cad-history allow-fixed` (default) preserves editable sketches/features where supported and falls back to checked numeric/fixed geometry, recording every loss in `transfers`; `--cad-history strict` refuses any fallback. All checks run offline (`native_verified: false`).
+   ```sh
+   feruscad export plate.fcad --fcstd plate.FCStd --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --cad-history strict --out out/plate
+   # models outside shared history (such as clip.fcad from `feruscad new`) export via checked allow-fixed fallback:
+   feruscad export clip.fcad --step clip.step --step-schema ap242 --cad-part base --fcstd base.FCStd --ipt base.ipt
+   ```
+
+   - `--cad-part NAME` selects one part for all requested CAD files, including `--fcstd` (required for multi-part `--ipt`, `--sldprt`, and `--f3d`; optional for `--fcstd`).
+   - `--cad-history allow-fixed` (default) preserves editable sketches/features where supported, falling back to numeric features/fixed surfaces in `--fcstd` and to a checked fixed solid in `--ipt`/`--sldprt`/`--f3d` only when every curved face is supported. Unsupported curved faces stop `--ipt`, `--sldprt`, and `--f3d` export with exit code 2 without writing slicer or CAD files—omit those flags and use `--step` or `--fcstd`. `--cad-history strict` refuses any fallback. All checks run offline (`native_verified: false`).
 5. **Verify before printing (two OrcaSlicer modes + standalone optimize):**
    - **Pre-print gate (`ready`, Docker):** `feruscad ready clip.fcad` runs checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings before writing `out/clip`. Only `READY` means every step passed. Without Docker, run `feruscad ready clip.fcad --no-slicer` and tell the user the part was not sliced.
    - **Local slicing (`slice`) and optimization (`optimize`):** `feruscad slice` runs a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help`). `feruscad optimize` works **standalone** without OrcaSlicer or profiles for geometry, rough mass, cost, height, and orientation search, and optionally takes local `orca-slicer` profiles for sliced mass, cost, and print-time scoring. `feruscad check-toolpath plate.gcode --expect checks.json --support` verifies sliced G-code.
@@ -91,7 +119,7 @@ feruscad convert motor.step --to glb -o motor.glb --report report.json
 
 Supports Fusion 360 (`.f3d`/`.f3z`), Inventor (`.ipt`/`.iam`), SOLIDWORKS (`.sldprt`/`.sldasm`), STEP, Parasolid (`.x_t`/`.x_b`), IGES, FreeCAD (`.FCStd`), 3MF, GLB, STL, OBJ, DXF, and SVG (`--dry-run --json` checks the plan first; `--unit mm` for STL/OBJ; `--select ID` for subsets; `--allow-repairs` for repaired STEP). Browser conversion with zero uploads is also at `https://feruscad.com/convert/` (`feruscad guide convert.md`).
 
-Sizes go after the file with units (`feruscad check clip.fcad width=80mm`). Exit codes: `0` done, `1` model/toolpath/conversion refused, `2` bad command or unreadable file, `3` internal error in `feruscad`.
+Sizes go after the file with units (`feruscad check clip.fcad width=80mm`). Exit codes: `0` done, `1` model/toolpath/conversion refused, `2` bad command, unreadable file, or CAD export refusal (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`), `3` internal error in `feruscad`.
 
 ## Rules
 

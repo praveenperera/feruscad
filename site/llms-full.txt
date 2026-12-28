@@ -27,7 +27,7 @@ The files go to `out/sensorbox`. Look at `pictures/overview.png` first (it marks
 For a quick look between edits, `feruscad look sensorbox.fcad --view iso --cut y=0` writes one PNG.
 After any edit, `check` marks earlier exports stale, so `export` again before printing.
 
-To also write CAD files from `export`, add `--step` (`--step-schema ap242` for AP242), `--fcstd`, `--ipt`, `--sldprt`, or `--f3d` with `--cad-part NAME` for multi-part models. Default `--cad-history allow-fixed` keeps editable history where supported and falls back with a loss report; `--cad-history strict` refuses any fallback. To convert existing CAD files locally in your browser or CLI, see [convert.md](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md) or [feruscad.com/convert](https://feruscad.com/convert/).
+To also write CAD files from `export`, add `--step` (`--step-schema ap242` for AP242), `--fcstd`, `--ipt`, `--sldprt`, or `--f3d` with `--cad-part NAME` for multi-part models. Default `--cad-history allow-fixed` keeps editable history where supported and falls back to numeric/fixed geometry only for supported faces (unsupported curved faces stop `--ipt`/`--sldprt`/`--f3d` export without writing files—use `--step` or `--fcstd` instead); `--cad-history strict` refuses any fallback. To convert existing CAD files locally in your browser or CLI, see [convert.md](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md) or [feruscad.com/convert](https://feruscad.com/convert/).
 
 ## A whole model
 
@@ -1242,7 +1242,7 @@ warns overhang:ledge: 1529.4314mm2 (should be at most 1mm2) warning: faces down 
 ok, with 2 warnings, ..
 ```
 
-Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all holds, `1` model refused, `2` bad command or unreadable file, `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
+Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all holds, `1` model refused, `2` bad command, unreadable file, or CAD export refusal (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`), `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
 
 Use `dbg(value)` to print and return intermediate values, `volume()`, `bounds()`, and `find_features(..)` to inspect geometry inside the model, `ensure(cond, "why")?` for runtime invariants, and `require cond, "why"` beside `input` declarations so invalid input combinations are refused before building (`feruscad list ledge.fcad` prints them).
 
@@ -1265,7 +1265,7 @@ feruscad export ledge.fcad --step ledge.step --step-schema ap242 --fcstd ledge.F
 ```
 
 - **Part selection:** `--fcstd` exports the whole design by default. Pass `--cad-part NAME` to export one part in its own coordinates; `--ipt`, `--sldprt`, and `--f3d` require `--cad-part` whenever a design has multiple parts.
-- **History policy:** default `--cad-history allow-fixed` preserves editable parameters, sketches, and features where supported, and falls back to checked numeric features or fixed solids when needed, recording every loss in `transfers`. Pass `--cad-history strict` to fail before touching any file if editable history cannot be preserved.
+- **History policy:** default `--cad-history allow-fixed` preserves editable parameters, sketches, and features where supported, and falls back to numeric features/fixed surfaces in `--fcstd` or a checked fixed solid in `--ipt`/`--sldprt`/`--f3d` when every curved face is supported, recording losses in `transfers`. If a part has unsupported curved faces, `--ipt`, `--sldprt`, and `--f3d` stop the export with exit code 2 without writing slicer or CAD files (omit those flags and use `--step` or `--fcstd`). Pass `--cad-history strict` to fail before touching any file if editable history cannot be preserved.
 - **Inspect JSON editability:** check `export.fcstd_history.editability` (`editable_history`, `numeric_features`, `numeric_and_fixed`, `fixed_solid`) and `export.cad[].editability` (`editable_history`, `checked_intermediate_solid`, `fixed_solid`), plus `transfers`. All checks run offline (`native_verified: false`).
 
 To inspect or convert existing CAD, mesh, or drawing files, use `formats`, `inspect`, and `convert` (`--dry-run --json` checks the plan without writing geometry):

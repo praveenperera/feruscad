@@ -248,7 +248,7 @@ line. For another printer, nozzle or material make another file, and name it wit
 feruscad export bitstand.fcad --step bitstand.step --step-schema ap242 --fcstd bitstand.FCStd
 ```
 
-By default, `--cad-history allow-fixed` keeps editable parameters, sketches, and features where supported and falls back to checked numeric features or fixed geometry when a step is unsupported, reporting every loss. Pass `--cad-history strict` to stop instead of falling back, and `--cad-part NAME` to select one part in a multi-part model (required for `--ipt`, `--sldprt`, and `--f3d` when a design has multiple parts). See [freecad.md](freecad.md) and [convert.md](convert.md#editable-cad-export-from-fcad).
+By default, `--cad-history allow-fixed` keeps editable parameters, sketches, and features where supported and falls back to numeric features or fixed surfaces in `--fcstd`, or to a checked fixed solid in `--ipt`/`--sldprt`/`--f3d` when every curved face is supported, reporting every loss. Parts with unsupported curved faces stop `--ipt`, `--sldprt`, and `--f3d` export without writing slicer or CAD files—use `--step` or `--fcstd` for those parts. Pass `--cad-history strict` to stop instead of falling back, and `--cad-part NAME` to select one part in a multi-part model (required for `--ipt`, `--sldprt`, and `--f3d` when a design has multiple parts). See [freecad.md](freecad.md) and [convert.md](convert.md#editable-cad-export-from-fcad).
 
 To convert existing CAD, mesh, or drawing files without writing `.fcad`, open [feruscad.com/convert](https://feruscad.com/convert/) (100% local in your browser) or use `formats`, `inspect`, and `convert` ([convert.md](convert.md)).
 

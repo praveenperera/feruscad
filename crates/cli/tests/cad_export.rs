@@ -1982,3 +1982,22 @@ fn build() -> Result<Design> {
         }
     }
 }
+
+#[test]
+fn examples_plate_exports_strict_editable_history_in_all_four_cad_formats() {
+    const EXAMPLE_PLATE: &str = include_str!("../../../examples/plate.fcad");
+    let folder = Folder::new("cad-example-plate", &[("model.fcad", EXAMPLE_PLATE)]);
+    let (exit, text) = folder.told(&["check", "model.fcad", "--ends"]);
+    assert_eq!(exit, 0, "{text}");
+    let args = [&["--cad-history", "strict"][..], ALL].concat();
+    let report = export(&folder, &args);
+    assert_eq!(
+        report["export"]["fcstd_history"]["editability"], "editable_history",
+        "{report}"
+    );
+    let cad = report["export"]["cad"].as_array().unwrap();
+    assert_eq!(cad.len(), 3, "{report}");
+    for entry in cad {
+        assert_eq!(entry["editability"], "editable_history", "{entry}");
+    }
+}
