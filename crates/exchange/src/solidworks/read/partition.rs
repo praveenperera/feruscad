@@ -28,6 +28,12 @@ fn section(input: &mut &[u8], allowance: &mut Allowance) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn framed(mut bytes: &[u8]) -> bool {
+    // the low length bytes can also form a valid zlib header
+    length(&mut bytes).is_ok_and(|size| (SECTION.len() + 8..=bytes.len()).contains(&size))
+        && bytes.starts_with(&SECTION)
+}
+
 fn compressed(bytes: &[u8]) -> bool {
     matches!(bytes, [method, flag, ..] if method & 15 == 8 && method >> 4 <= 7
         && u16::from_be_bytes([*method, *flag]).is_multiple_of(31))
@@ -36,12 +42,12 @@ fn compressed(bytes: &[u8]) -> bool {
 pub(super) fn read(bytes: &[u8], allowance: &mut Allowance) -> Result<ParasolidModel> {
     let mut data = bytes;
     let mut inflated = Vec::new();
-    if compressed(data) {
+    if !framed(data) && compressed(data) {
         allowance.inflate(data, true, &mut inflated)?;
         data = &inflated;
     }
     let current;
-    if data.get(4..20) == Some(&SECTION) {
+    if framed(data) {
         current = section(&mut data, allowance)?;
         if !data.is_empty() {
             let delta = section(&mut data, allowance)?;

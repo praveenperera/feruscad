@@ -113,17 +113,27 @@ SLDPRT parts and SLDASM assemblies by their contents. Call `solidworks_members`
 for each assembly, including subassemblies. Supply the files to `Exchange::open`
 in `Inputs.dependencies`. The reader uses only the last name in each path and
 ignores ASCII case. It never opens paths from the assembly.
+If two saved paths end in the same filename, the reader uses the same supplied
+file for both and reports the match. Check that the two paths refer to the
+same component. Supplying two files with that name stops the import.
 
 The reader imports saved solids in mm, with supported analytic surfaces,
 names and face colors. It skips non-solid bodies and suppressed occurrences
-and lists them in the report. It requires at least one solid. It uses saved
+and lists them in the report. Hidden active components become visible and
+the report identifies them. The reader requires at least one solid. It uses saved
 rigid placements and flattens nested assemblies. You can select each copy
 separately. Components must use the default configuration. Missing or ambiguous
-files, cycles, mirrors, scale changes, virtual parts, assembly partitions and
-detected assembly cuts or welds stop import.
+files, cycles, mirrors, scale changes, virtual parts and flexible components
+stop import. If the parent lists the contents of a subassembly, its members,
+suppression states and placements must agree with the supplied file.
+
+Assembly solids, detected cuts or welds and unknown feature classes stop
+import. The reader skips an empty ghost partition. It checks a nonempty one
+for solids and reports any non-solid bodies it omits.
 
 Check `solidworks_history` for feature names, displayed dimensions and equation
-text. Missing indexes can leave this list incomplete. No feature replay, mates,
+text. Missing, unreadable or oversized indexes can leave this list incomplete.
+The total byte limit still applies. No feature replay, mates,
 materials or annotations transfer. Outputs include STEP, IGES, Parasolid XT
 and XB, FCStd, GLB, 3MF, STL and OBJ. With `inventor` enabled, one supported
 solid can also become a fixed IPT part.

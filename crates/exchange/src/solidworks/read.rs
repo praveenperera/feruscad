@@ -1,6 +1,7 @@
 //! Import saved SOLIDWORKS boundaries and rigid component placements
 
 mod assembly;
+mod features;
 mod history;
 mod partition;
 mod storage;
@@ -92,6 +93,7 @@ pub fn solidworks_members(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
         .map_err(failure)?;
     Ok(assembly::tree(&data)
         .map_err(failure)?
+        .root
         .links
         .into_iter()
         .map(|link| link.member)
@@ -169,6 +171,7 @@ struct Import<'a> {
     active: HashSet<String>,
     missing: BTreeSet<String>,
     definitions: Vec<Definition>,
+    references: assembly::References,
     visits: usize,
     allowance: Allowance,
     inv: Inventory,
@@ -271,7 +274,8 @@ impl<'a> Import<'a> {
                 !component || tree.configuration.eq_ignore_ascii_case("default"),
                 "non-default subassembly"
             );
-            for id in tree.suppressed {
+            self.references.register(label, &tree, &mut self.inv)?;
+            for (id, _) in tree.root.suppressed {
                 self.inv.transfers.push(
                     Transfer::imported(
                         label,
@@ -282,9 +286,20 @@ impl<'a> Import<'a> {
                     .detail(format!("Suppressed occurrence {id} omitted")),
                 );
             }
-            ensure!(!tree.links.is_empty(), "no active occurrences");
-            assembly::check_geometry(&mut file, &mut self.allowance)?;
-            return Ok(Document::Assembly(tree.links.into()));
+            ensure!(!tree.root.links.is_empty(), "no active occurrences");
+            let ghosts = assembly::check_geometry(&mut file, &mut self.allowance)?;
+            if ghosts != 0 {
+                self.inv.transfers.push(
+                    Transfer::imported(
+                        label,
+                        "geometry",
+                        Outcome::Unsupported,
+                        "solidworks_non_solid_body",
+                    )
+                    .detail(format!("Omitted {ghosts} non-solid ghost bodies")),
+                );
+            }
+            return Ok(Document::Assembly(tree.root.links.into()));
         }
         ensure!(!config.assembly, "missing assembly instance tree");
         let ids = file
@@ -479,6 +494,7 @@ pub(crate) fn open<'a>(
         active: HashSet::new(),
         missing: BTreeSet::new(),
         definitions: vec![],
+        references: Default::default(),
         visits: 0,
         allowance,
         inv,

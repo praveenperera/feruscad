@@ -42,8 +42,7 @@ pub struct SolidworksDimension {
     pub value: String,
 }
 
-fn keywords(bytes: &[u8]) -> Result<Vec<SolidworksFeature>> {
-    let nodes = xml::parse(bytes, "Keywords")?;
+fn keywords(nodes: &[xml::Element<'_>]) -> Result<Vec<SolidworksFeature>> {
     let mut features: Vec<SolidworksFeature> = vec![];
     let mut owner = None;
     for (i, node) in nodes.iter().enumerate().skip(1) {
@@ -101,7 +100,7 @@ fn equations(data: &[u8]) -> Result<Vec<String>> {
             && !value.trim().is_empty()
             && !text.chars().any(char::is_control)
         {
-            ensure!(entries.len() < 16384, Refusal::LimitExceeded);
+            ensure!(entries.len() < 16384, "too many equation entries");
             entries.push(text);
         }
     }
@@ -126,26 +125,17 @@ pub(super) struct Configuration {
     pub assembly: bool,
 }
 
-fn configuration(bytes: &[u8]) -> Result<(Configuration, Vec<SolidworksFeature>)> {
-    let nodes = xml::parse(bytes, "swSolidWorks")?;
+fn configuration(nodes: &[xml::Element<'_>]) -> Result<Configuration> {
     let mut active = None;
-    let mut features = Vec::new();
-    for node in &nodes {
+    for node in nodes {
         if node.tag == "swConfiguration" && node.flag("swMostRecentConfiguration")? {
             ensure!(
                 active.replace(node).is_none(),
                 "ambiguous active configuration"
             );
         }
-        if matches!(node.tag, "swFeature" | "swExtFeature") {
-            features.push(SolidworksFeature {
-                name: node.require("swName")?.into(),
-                kind: node.get("swType").unwrap_or(node.tag).into(),
-                dimensions: vec![],
-            });
-        }
     }
-    let config = Configuration {
+    Ok(Configuration {
         id: active
             .and_then(|node| node.get("swID"))
             .map(str::parse)
@@ -156,8 +146,54 @@ fn configuration(bytes: &[u8]) -> Result<(Configuration, Vec<SolidworksFeature>)
         assembly: nodes
             .iter()
             .any(|node| node.tag == "swFile" && node.get("swDocType") == Some("ASSEMBLY")),
+    })
+}
+
+// the XML limits bound one optional index. Stream charges and cancellation
+// still apply even if the index itself cannot be read
+fn index<'a>(
+    bytes: Option<&'a [u8]>,
+    root: &str,
+    assembly: bool,
+) -> Result<Option<Vec<xml::Element<'a>>>> {
+    let Some(bytes) = bytes else { return Ok(None) };
+    let Ok(nodes) = xml::parse(bytes, root) else {
+        check_budget()?;
+        return Ok(None);
     };
-    Ok((config, features))
+    if assembly {
+        for node in &nodes {
+            for label in [Some(node.tag), node.get("Type"), node.get("swType")]
+                .into_iter()
+                .flatten()
+            {
+                let lower = label.to_ascii_lowercase();
+                ensure!(
+                    ![
+                        "cut",
+                        "weld",
+                        "hole",
+                        "extrusion",
+                        "extrude",
+                        "boss",
+                        "cavity",
+                        "fillet",
+                        "chamfer",
+                        "revolution",
+                        "revolve",
+                        "sweep",
+                        "mirror",
+                        "shell",
+                        "combine"
+                    ]
+                    .iter()
+                    .any(|kind| lower.contains(kind)),
+                    "assembly-level {label} feature"
+                );
+            }
+        }
+    }
+    Ok(Some(nodes))
 }
 
 pub(super) fn inspect(
@@ -166,17 +202,38 @@ pub(super) fn inspect(
     allowance: &mut Allowance,
     inv: &mut Inventory,
 ) -> Result<Configuration> {
-    let config = optional(
-        file.read(FEATURES, allowance)
-            .and_then(|bytes| configuration(&bytes)),
-    )?;
-    let index = optional(
-        file.read(KEYWORDS, allowance)
-            .and_then(|bytes| keywords(&bytes)),
-    )?;
-    let (config, mut features) = config.unwrap_or_default();
-    if config.name.is_none() || index.is_none() {
-        let reason = if config.name.is_none() && index.is_none() && features.is_empty() {
+    let assembly = file.has(TREE);
+    let data = optional(file.read(FEATURES, allowance))?;
+    let nodes = index(data.as_deref(), "swSolidWorks", assembly)?;
+    let nodes = nodes.as_deref().unwrap_or_default();
+    let config = optional(configuration(nodes))?.unwrap_or_default();
+    let mut incomplete = config.name.is_none();
+    let mut features = Vec::new();
+    for node in nodes
+        .iter()
+        .filter(|n| matches!(n.tag, "swFeature" | "swExtFeature"))
+    {
+        let Some(name) = node.get("swName").filter(|s| !s.trim().is_empty()) else {
+            incomplete = true;
+            continue;
+        };
+        features.push(SolidworksFeature {
+            name: name.into(),
+            kind: node.get("swType").unwrap_or(node.tag).into(),
+            dimensions: vec![],
+        });
+    }
+    let data = optional(file.read(KEYWORDS, allowance))?;
+    let keywords = index(data.as_deref(), "Keywords", assembly)?
+        .map(|nodes| keywords(&nodes))
+        .transpose();
+    if let Some(entries) = optional(keywords)?.flatten() {
+        features.extend(entries);
+    } else {
+        incomplete = true;
+    }
+    if incomplete {
+        let reason = if !file.has(FEATURES) && !file.has(KEYWORDS) {
             "solidworks_inventory_unavailable"
         } else {
             "solidworks_inventory_incomplete"
@@ -185,28 +242,6 @@ pub(super) fn inspect(
             Transfer::imported(label, "history", Outcome::Missing, reason)
                 .detail("The saved feature or configuration index is absent or unreadable."),
         );
-    }
-    features.extend(index.unwrap_or_default());
-    if file.has(TREE) {
-        for feature in &features {
-            let kind = feature.kind.to_ascii_lowercase();
-            ensure!(
-                ![
-                    "cut",
-                    "weld",
-                    "hole",
-                    "extrusion",
-                    "boss",
-                    "cavity",
-                    "fillet",
-                    "chamfer"
-                ]
-                .iter()
-                .any(|s| kind.contains(s)),
-                "assembly-level {} feature",
-                feature.kind
-            );
-        }
     }
     if config.name.is_some() || !features.is_empty() {
         inv.solidworks_history.push(SolidworksHistory {
@@ -220,7 +255,16 @@ pub(super) fn inspect(
 }
 
 pub(super) fn assignments(inv: &mut Inventory, label: &str, data: Result<Vec<u8>>) -> Result<()> {
-    let Some(bytes) = optional(data)? else {
+    let Some(equations) = optional(data.and_then(|bytes| {
+        ensure!(
+            !bytes.windows(12).take(16).any(|w| w == b"moAssembly_c"),
+            Refusal::InvalidInput {
+                message: "missing assembly tree".into()
+            }
+        );
+        equations(&bytes)
+    }))?
+    else {
         inv.transfers.push(
             Transfer::imported(
                 label,
@@ -232,11 +276,7 @@ pub(super) fn assignments(inv: &mut Inventory, label: &str, data: Result<Vec<u8>
         );
         return Ok(());
     };
-    ensure!(
-        !bytes.windows(12).take(16).any(|w| w == b"moAssembly_c"),
-        "missing assembly tree"
-    );
-    let equations = equations(&bytes)?;
+
     if !equations.is_empty() {
         if inv
             .solidworks_history

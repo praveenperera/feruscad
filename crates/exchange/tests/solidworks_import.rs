@@ -692,3 +692,282 @@ fn non_solid_beside_a_ball_is_reported_but_a_broken_solid_stops_the_import() {
         );
     }
 }
+
+#[test]
+fn assembly_feature_declarations_and_localized_keywords_cannot_hide_cuts() {
+    let part = editable();
+    let xml = tree(&[("plate.sldprt", STILL, false)]);
+    let read = |path: &str, data: &[u8]| {
+        resolve(
+            &compound(&[(TREE, xml.as_bytes()), (path, data)]),
+            &[("plate.sldprt", &part)],
+        )
+    };
+    let declaration = |name: &str| {
+        let mut record = vec![255, 255, 2, 0];
+        record.extend((name.len() as u16).to_le_bytes());
+        record.extend(name.as_bytes());
+        record
+    };
+    let path = "Contents/Config-0-ResolvedFeatures";
+    let mut harmless = declaration("moFilletSurfIdRep_c");
+    harmless.extend(declaration("moWzdHoleSurfIdRep_c"));
+    harmless.extend(b"label moRevCut_c");
+    assert!((measure(&read(path, &harmless).unwrap(), Selection::Whole).0 - 3200.).abs() < 1e-5);
+    for name in [
+        "moICE_c",
+        "moRevCut_c",
+        "moRevCutThin_c",
+        "moRevolution_c",
+        "moSweep_c",
+        "moSurfCut_c",
+        "moCombineBodies_c",
+        "moMirrorSolid_c",
+        "moShell_c",
+        "Fillet_c",
+        "VarFillet_c",
+        "Chamfer_c",
+        "moExtrusion_c",
+        "moCut_c",
+        "moHoleWzd_c",
+        "moWeld_c",
+        "NewFeature_c",
+    ] {
+        let mut records = harmless.clone();
+        records.extend(declaration(name));
+        let error = read(path, &records).unwrap_err().to_string();
+        assert!(
+            error.contains("assembly-level") && error.contains(name),
+            "{name}: {error}"
+        );
+    }
+    for kind in [
+        "Extrusion",
+        "Revolution",
+        "Revolve",
+        "Sweep",
+        "Fillet",
+        "Chamfer",
+        "Cut",
+        "Hole",
+        "Weld",
+        "Mirror",
+        "Shell",
+        "Combine",
+    ] {
+        for (tag, ty) in [(kind, "Linear austragen"), ("Feature", kind)] {
+            let index = format!(r#"<Keywords><{tag} Name="Schnitt" Type="{ty}"/></Keywords>"#);
+            assert!(
+                read("swXmlContents/KeyWords", index.as_bytes())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("assembly-level"),
+                "{index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_components_must_match_their_supplied_assembly() {
+    let plate = editable();
+    let sub = assembly(&[("plate.sldprt", STILL, false)]);
+    let deps = [
+        ("plate.sldprt", plate.as_slice()),
+        ("sub.sldasm", sub.as_slice()),
+    ];
+    let child = r#"<swFile id="child" swDocType="PART" swPath="PLATE.sldprt"/>"#;
+    let model = format!(
+        r#"swConfigurationName="Default">
+        <swReference id="14" swModelRef="pin" swFlexible="NO" swSuppressed="NO" swTransform="{STILL}"/>
+        </swModel><swModel id="pin" swFileRef="child"/>"#
+    );
+    let xml = tree(&[("sub.sldasm", STILL, false)])
+        .replace("</swHeader>", &format!("{child}</swHeader>"))
+        .replace(r#"swConfigurationName="Default"/>"#, &model);
+    let read = |doc: &str| resolve(&compound(&[(TREE, doc.as_bytes())]), &deps);
+    let session = read(&xml).unwrap();
+    assert_eq!(session.inspect().occurrences.known, 1);
+    for doc in [
+        xml.replace("swFlexible=\"NO\"", "swFlexible=\"YES\""),
+        xml.replace("swModelRef=\"m0\"", "swModelRef=\"m0\" swFlexible=\"YES\""),
+    ] {
+        assert!(
+            read(&doc)
+                .unwrap_err()
+                .to_string()
+                .contains("flexible component")
+        );
+    }
+    for doc in [
+        xml.replace("PLATE.sldprt", "other.sldprt"),
+        xml.replace(
+            r#"swFlexible="NO" swSuppressed="NO""#,
+            r#"swSuppressed="YES""#,
+        ),
+        xml.replace(
+            &format!(r#"swFlexible="NO" swSuppressed="NO" swTransform="{STILL}""#),
+            r#"swTransform="1 0 0 0 0 1 0 0 0 0 1 0 0.5 0 0 1""#,
+        ),
+    ] {
+        assert!(
+            read(&doc)
+                .unwrap_err()
+                .to_string()
+                .contains("nested references disagree"),
+            "{doc}"
+        );
+    }
+}
+
+#[test]
+fn a_section_length_that_is_also_a_zlib_header_is_still_framed() {
+    let xb = write_parasolid_xb(
+        &ParasolidAssembly::part("p", &plate().painted()).unwrap(),
+        ParasolidSchema::V13006,
+    )
+    .unwrap()
+    .data;
+    let marker = &stream(&editable(), PARTITION)[4..20];
+    let mut framed = 2392u32.to_le_bytes().to_vec();
+    framed.extend(marker);
+    for piece in xb.chunks(338) {
+        let compressed = zlib(piece);
+        framed.extend((piece.len() as u32).to_le_bytes());
+        framed.extend((compressed.len() as u32).to_le_bytes());
+        framed.extend(compressed);
+    }
+    framed.extend([0; 8]);
+    assert_eq!(framed.len(), 2396);
+    assert_eq!(&framed[..2], &[0x58, 0x09]);
+    for bytes in [&framed, &zlib(&framed)] {
+        let part = open(&compound(&[(PARTITION, bytes)]));
+        assert!((measure(&part, Selection::Whole).0 - 3200.).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn oversized_indexes_and_unnamed_features_leave_the_active_solid_intact() {
+    let partition = stream(&editable(), PARTITION);
+    let features = br#"<swSolidWorks>
+        <swConfigurationList>
+            <swConfiguration swName="Default" swID="1" swMostRecentConfiguration="YES"/>
+        </swConfigurationList>
+        <swExtFeatureList>
+            <swExtFeature swName="" swType="x"/>
+            <swExtFeature swName="Sketch1" swType="Profile"/>
+        </swExtFeatureList>
+    </swSolidWorks>"#;
+    for index in [
+        "<Keywords/>".to_owned(),
+        format!(
+            "<Keywords>{}</Keywords>",
+            "<Feature Name=\"n\"/>".repeat(65536)
+        ),
+        format!(
+            "<Keywords>{}{}</Keywords>",
+            "<Group>".repeat(64),
+            "</Group>".repeat(64)
+        ),
+    ] {
+        let part = compound(&[
+            (PARTITION, b"other"),
+            ("Contents/Config-1-Partition", &partition),
+            ("swXmlContents/Features", features),
+            ("swXmlContents/KeyWords", index.as_bytes()),
+        ]);
+        let session = limited(&part, 64 << 20).unwrap();
+        let history = &session.inspect().solidworks_history[0];
+        assert_eq!(history.configuration.as_deref(), Some("Default"));
+        assert_eq!(history.features[0].name, "Sketch1");
+        assert!(has(&session, "solidworks_inventory_incomplete"));
+        assert!((measure(&session, Selection::Whole).0 - 3200.).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn hidden_occurrences_and_distinct_source_paths_are_reported() {
+    let part = editable();
+    let xml = tree(&[
+        ("a/plate.sldprt", STILL, false),
+        ("b/PLATE.SLDPRT", STILL, false),
+    ])
+    .replacen("swSuppressed=", r#"swHidden="YES" swSuppressed="#, 1);
+    let read = |s: &str| {
+        resolve(
+            &compound(&[(TREE, s.as_bytes())]),
+            &[("plate.sldprt", &part)],
+        )
+        .unwrap()
+    };
+    let session = read(&xml);
+    assert_eq!(session.inspect().occurrences.known, 2);
+    assert!(has(&session, "solidworks_hidden_occurrence"));
+    assert!(has(&session, "solidworks_distinct_paths"));
+    let same = read(&xml.replace("b/PLATE", r"A\PLATE"));
+    assert_eq!(same.inspect().occurrences.known, 2);
+    assert!(!has(&same, "solidworks_distinct_paths"));
+}
+
+#[test]
+fn only_empty_or_verified_non_solid_ghost_partitions_are_safe_to_omit() {
+    let plate = editable();
+    let xml = tree(&[("plate.sldprt", STILL, false)]);
+    let read = |ghost: &[u8]| {
+        resolve(
+            &compound(&[
+                (TREE, xml.as_bytes()),
+                ("Contents/Config-0-GhostPartition", ghost),
+            ]),
+            &[("plate.sldprt", &plate)],
+        )
+    };
+    assert_eq!(read(&[]).unwrap().inspect().occurrences.known, 1);
+    let wire=b"T51 : TRANSMIT FILE created by modeller version 130000017 SCH_1300000_130060 74 1 1 1 0 12 12 12 7 0 0 0 0 0 0 1e3 1e-8 0 0 0 1 0 6 1 0 0 0 0 0 0 0 1 0 ";
+    let session = read(wire).unwrap();
+    assert!(has(&session, "solidworks_non_solid_body"));
+    assert!((measure(&session, Selection::Whole).0 - 3200.).abs() < 1e-5);
+    assert!(
+        read(&stream(&plate, PARTITION))
+            .unwrap_err()
+            .to_string()
+            .contains("assembly-level solid")
+    );
+    assert!(
+        read(b"unknown")
+            .unwrap_err()
+            .to_string()
+            .contains("unreadable assembly ghost")
+    );
+}
+
+#[test]
+fn optional_equation_and_feature_limits_preserve_a_single_saved_partition() {
+    let part = editable();
+    let partition = stream(&part, PARTITION);
+    let keywords = stream(&part, "swXmlContents/KeyWords");
+    let features = stream(&part, "swXmlContents/Features");
+    let deep = format!(
+        "<swSolidWorks>{}{}</swSolidWorks>",
+        "<Group>".repeat(64),
+        "</Group>".repeat(64)
+    );
+    let mut assignment = vec![255, 254, 255, 5];
+    assignment.extend("\"x\"=1".encode_utf16().flat_map(u16::to_le_bytes));
+    let equations = assignment.repeat(16385);
+    for (index, archive) in [
+        (features.as_slice(), equations.as_slice()),
+        (deep.as_bytes(), &[][..]),
+    ] {
+        let bytes = compound(&[
+            (PARTITION, &partition),
+            ("Contents/Config-0", archive),
+            ("swXmlContents/Features", index),
+            ("swXmlContents/KeyWords", &keywords),
+        ]);
+        let session = open(&bytes);
+        assert!(has(&session, "solidworks_inventory_incomplete"));
+        assert!(session.inspect().solidworks_history[0].equations.is_empty());
+        assert!((measure(&session, Selection::Whole).0 - 3200.).abs() < 1e-5);
+    }
+}

@@ -417,7 +417,8 @@ of one sector chain consume the allowance on each read.
 
 The reader uses the saved configuration ID, or the only configuration if the
 index is unavailable. It reads raw or zlib-compressed transmissions and framed
-partitions. For supported 13006 and embedded 32001 partition worlds, it follows
+partitions. It checks the section length and marker first because the length
+can also be a zlib header. For supported 13006 and embedded 32001 partition worlds, it follows
 the body chain and supplies a root list to `feruscad_files::read_parasolid`.
 The embedded adapter adds absent mesh links as null references. It supports
 two-byte references and a subset of analytic and attribute records. Unknown
@@ -428,11 +429,21 @@ and omitted. Rollback data never supplies the final shape.
 transitive set in `Inputs.dependencies`. The reader composes rigid placements,
 shares definitions across copies and keeps each occurrence selectable in world
 coordinates. It accepts external components in their default configuration.
-It refuses missing or ambiguous members, cycles, virtual components and assembly
-partitions. It also checks for cuts and welds in known feature records. It does
+It refuses missing or ambiguous members, cycles and virtual or flexible components.
+When the parent includes nested records, the reader compares the local placements,
+member names and suppression states with the supplied subassembly. Reference IDs
+can differ between documents. Hidden occurrences become visible. The report
+identifies them and warns when distinct paths resolve to one supplied file.
+
+Assembly partitions stop import. A ghost partition is safe to omit only when
+empty or when the shared reader finds no solid or unresolved geometry. The reader
+checks declared archive classes and both XML tags and type labels. Operations
+that change geometry and unknown archive classes stop import. The reader does
 not evaluate assembly features or solve mates. Assembly tests are synthetic.
 
 The optional inventory contains read-only index entries and quoted assignments.
+Local index limits can truncate the inventory. Shared stream limits stop import.
+An unnamed feature does not affect the active configuration ID.
 Names and face colors come from Parasolid where available. IPT export recovers
 analytic trims on demand through the portable IGES writer and reader and checks
 topology and volume. The SOLIDWORKS reader has no native or cadmpeg dependency.
