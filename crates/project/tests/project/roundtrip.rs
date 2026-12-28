@@ -381,3 +381,106 @@ fn opening_a_large_ledger_does_not_clone_per_note() {
         start.elapsed()
     );
 }
+
+#[test]
+fn rechecked_and_with_verdict_preserve_model_item_ids_for_artifacts() {
+    use feruscad_files::parametric::{Depth, PlannedFeature, StepOrigin, Support, Work};
+    use feruscad_kernel::FaceName;
+    use feruscad_project::{ArtifactFormat, ArtifactRole};
+
+    let claimed = whole()
+        .model()
+        .with_claim(&key("holds_the_load"), "Ada", Ok(()))
+        .unwrap();
+    let extra = PlannedFeature {
+        name: key("second"),
+        origin: StepOrigin::Authored,
+        work: Work::Pocket {
+            on: Support::Face(FaceName::feature("base").end()),
+            sketch: crate::bracket::circle(Formula::mm(12.0), Formula::mm(12.0), Formula::mm(2.0)),
+            depth: Depth::Through,
+        },
+    };
+    let cases = [
+        (
+            "removed",
+            claimed
+                .without_feature(&key("plate"), &key("soft"))
+                .unwrap(),
+        ),
+        ("added", claimed.with_feature(&key("plate"), extra).unwrap()),
+    ];
+
+    for (label, edited) in cases {
+        for output in ["cad", "freecad"] {
+            let built = edited.rebuild().unwrap();
+            let written = built.write(&key(output)).unwrap();
+            let draft = || ArtifactDraft {
+                name: file("out.bin"),
+                format: if output == "cad" {
+                    ArtifactFormat::Step
+                } else {
+                    ArtifactFormat::FreeCad
+                },
+                role: ArtifactRole::Exchange,
+                contents: written.bytes.clone(),
+                transfers: written.transfers.clone(),
+            };
+            let plain = whole()
+                .with_model(built.model().clone(), BTreeMap::new())
+                .unwrap();
+            let expected = plain.clone().with_artifact(draft()).unwrap().artifacts()
+                [&file("out.bin")]
+                .losses()
+                .to_vec();
+
+            let after_rechecked = plain
+                .clone()
+                .rechecked()
+                .unwrap()
+                .with_artifact(draft())
+                .unwrap_or_else(|e| panic!("{label}/{output} rechecked: {e:?}"));
+            assert_eq!(
+                after_rechecked.artifacts()[&file("out.bin")].losses(),
+                expected.as_slice(),
+                "{label}/{output} rechecked shifted losses"
+            );
+
+            let mut verdict = bench();
+            verdict.artifacts.clear();
+            let after_verdict = plain
+                .with_verdict(verdict)
+                .unwrap()
+                .with_artifact(draft())
+                .unwrap_or_else(|e| panic!("{label}/{output} with_verdict: {e:?}"));
+            assert_eq!(
+                after_verdict.artifacts()[&file("out.bin")].losses(),
+                expected.as_slice(),
+                "{label}/{output} with_verdict shifted losses"
+            );
+        }
+    }
+}
+
+#[test]
+fn save_project_handles_existing_temp_file() {
+    let dir = std::env::temp_dir().join(format!(
+        "feruscad-disk-save-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("design.ferus");
+    // simulate leftover temp files from a crashed run with the same pid
+    for seq in 0..4 {
+        let stale = dir.join(format!(".design.ferus.{}.{seq}.part", std::process::id()));
+        std::fs::write(&stale, b"stale").unwrap();
+    }
+    let saved = feruscad_project::save_project(&whole(), &target).unwrap();
+    let reopened = feruscad_project::open_project(&target).unwrap();
+    assert_eq!(reopened.report.archive, saved);
+    let _ = std::fs::remove_dir_all(&dir);
+}

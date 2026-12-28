@@ -61,7 +61,9 @@ pub struct Sources {
 
 /// Finds two names that one folder cannot hold on every system, including a file and a folder with
 /// the same name
-fn check_names<'a>(names: impl IntoIterator<Item = &'a FileName>) -> Result<(), ProjectError> {
+pub(crate) fn check_names<'a>(
+    names: impl IntoIterator<Item = &'a FileName>,
+) -> Result<(), ProjectError> {
     let mut files: BTreeMap<String, &FileName> = BTreeMap::new();
     let mut folders: BTreeMap<String, &FileName> = BTreeMap::new();
     for own in names {
@@ -371,11 +373,21 @@ impl Project {
     /// look outside. Fails when the model cannot be built
     pub fn rechecked(self) -> Result<Self, ProjectError> {
         self.check_model()?;
+        let before = self.model_digest();
         let model = self.model.rebuild_clearing_verdict_notes()?;
         let mut made = Self {
             model: portable(model, self.model.imports().clone())?,
             ..self
         };
+        if made.model_digest() != before {
+            // canonicalizing altered model text must never revive an invalidated outside verdict
+            let mut old = std::mem::take(&mut made.verifications);
+            old.invalidate("model text altered", |own| {
+                matches!(own.by(), Checker::Outside(_))
+                    && matches!(&own.evidence, Evidence::Bound(bound) if bound.model != before)
+            });
+            made.verifications = old;
+        }
         for own in made.answers() {
             made.verifications.put_measured(own);
         }

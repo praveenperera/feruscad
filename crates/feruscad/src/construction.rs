@@ -6,7 +6,7 @@ use std::sync::Arc;
 pub use feruscad_files::parametric::Origin;
 
 use feruscad_kernel::{
-    FaceNumber, Id, ORIGIN, Surface, Triangle, V3, check_budget, closest_on_triangle,
+    FaceNumber, Id, ORIGIN, Plane, Surface, Triangle, V2, V3, check_budget, closest_on_triangle,
 };
 use feruscad_units::{Angle, Length, Volume};
 
@@ -294,6 +294,98 @@ pub struct DrillRecord {
     shaft_faces: Vec<FaceNumber>,
 }
 
+/// Whether the cylinder the drill sweeps in front of its mouth is clear of the parent solid
+fn approach_is_clear(
+    solid: &feruscad_kernel::Solid,
+    mouth: Plane,
+    tool: &feruscad_kernel::DrillTool,
+    drill: Drill,
+) -> bool {
+    let origin = mouth.origin();
+    let normal = mouth.normal().vector();
+    let head_radius = match drill.head {
+        DrillHead::Plain => 0.0,
+        DrillHead::Counterbore { radius, .. } | DrillHead::Countersink { radius, .. } => {
+            radius.in_mm()
+        }
+    };
+    let radius = tool
+        .rods
+        .iter()
+        .fold(drill.radius.in_mm().max(head_radius), |r, rod| {
+            r.max(rod.start_radius).max(rod.end_radius)
+        });
+    let limit = radius + PLANE_GAP;
+    let limit_sq = limit * limit;
+
+    for tri in solid.places() {
+        let depths = tri.map(|p| (p - origin).dot(normal));
+        if depths.iter().all(|&d| d >= -PLANE_GAP) {
+            continue;
+        }
+        // clip the triangle to the half-space in front of the mouth (`along <= -PLANE_GAP`)
+        let mut poly = [V2 { x: 0.0, y: 0.0 }; 4];
+        let mut len = 0;
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            let (p0, d0) = (tri[i], depths[i]);
+            let (p1, d1) = (tri[j], depths[j]);
+            let in0 = d0 <= -PLANE_GAP;
+            let in1 = d1 <= -PLANE_GAP;
+            if in0 {
+                poly[len] = mouth.to_local(p0);
+                len += 1;
+            }
+            if in0 != in1 {
+                let t = (-PLANE_GAP - d0) / (d1 - d0);
+                poly[len] = mouth.to_local(p0 + (p1 - p0) * t);
+                len += 1;
+            }
+        }
+        if polygon_hits_origin_disk(&poly[..len], limit_sq) {
+            return false;
+        }
+    }
+    true
+}
+
+fn polygon_hits_origin_disk(poly: &[V2], limit_sq: f64) -> bool {
+    if poly.is_empty() {
+        return false;
+    }
+    if poly.len() == 1 {
+        return poly[0].x * poly[0].x + poly[0].y * poly[0].y <= limit_sq;
+    }
+    let mut pos = false;
+    let mut neg = false;
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let seg_sq = dx * dx + dy * dy;
+        let dist_sq = if seg_sq == 0.0 {
+            a.x * a.x + a.y * a.y
+        } else {
+            let t = (-(a.x * dx + a.y * dy) / seg_sq).clamp(0.0, 1.0);
+            let px = a.x + dx * t;
+            let py = a.y + dy * t;
+            px * px + py * py
+        };
+        if dist_sq <= limit_sq {
+            return true;
+        }
+        // signed cross product of edge (b - a) with (-a)
+        let cross = dx * (-a.y) - dy * (-a.x);
+        if cross > 0.0 {
+            pos = true;
+        } else if cross < 0.0 {
+            neg = true;
+        }
+    }
+    poly.len() >= 3 && pos != neg
+}
+
 impl Drill {
     fn shaft(self) -> Surface {
         Surface::Cylinder {
@@ -337,9 +429,7 @@ impl DrillRecord {
             radius: drill.radius,
             depth: drill.depth,
             head: drill.head,
-            clear_approach: parent.kernel().points().iter().all(|&p| {
-                (p - tool.mouth.origin()).dot(tool.mouth.normal().vector()) >= -PLANE_GAP
-            }),
+            clear_approach: approach_is_clear(parent.kernel(), tool.mouth, &tool, drill),
             room: parent.kernel().bounds(),
             tool,
             parent: parent.construction().clone(),

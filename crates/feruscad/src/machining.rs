@@ -347,13 +347,14 @@ impl DrillRecord {
                 History::cut_through(base, vec![rod_of(&self.tool, shaft).ok()?], self.room, made)
             }
             DepthPolicy::Blind(depth) => {
-                if !self.clear_approach {
-                    return None;
-                }
-                let shaft = History::primitive(Primitive {
-                    kind: cone(self.radius.in_mm(), self.radius.in_mm(), depth.in_mm()),
-                    place: Placement::onto(self.tool.mouth),
-                });
+                let shaft = if self.clear_approach {
+                    History::primitive(Primitive {
+                        kind: cone(self.radius.in_mm(), self.radius.in_mm(), depth.in_mm()),
+                        place: Placement::onto(self.tool.mouth),
+                    })
+                } else {
+                    rod_of(&self.tool, shaft).ok()?
+                };
                 History::cut_blind(base, vec![shaft], self.room, made)
             }
         };

@@ -608,6 +608,22 @@ impl ParametricModel {
         Ok(self)
     }
 
+    /// Drops stored invalidation notes for the named requirements without changing item IDs
+    pub fn clear_verdict_notes(&mut self, requirements: &BTreeSet<Key>) {
+        if requirements.is_empty() {
+            return;
+        }
+        let cleared: BTreeSet<ItemId> = requirements
+            .iter()
+            .filter_map(|name| self.requirement_id(name).map(ItemId::Requirement))
+            .collect();
+        self.noted.retain(|note| {
+            !(note.what == IntentKind::Verdicts
+                && note.outcome == Outcome::Invalidated
+                && cleared.contains(&note.of))
+        });
+    }
+
     /// What did not get into this model as it was: all that an imported solid never had, the
     /// verdicts that a change took away, and the [notes](Self::with_note)
     pub fn transfers(&self) -> Vec<Transfer> {

@@ -332,54 +332,25 @@ impl PortableModel {
         (self, lost)
     }
 
-    /// Drops stored invalidation notes for requirements that now have fresh verdicts, keeping the
-    /// serialized model text and digest unchanged
+    /// Drops stored invalidation notes for requirements that now have fresh verdicts, keeping item
+    /// IDs, serialized model text, and digest unchanged
     pub(crate) fn drop_verdict_notes(&mut self, requirements: &BTreeSet<Key>) {
-        if requirements.is_empty() {
-            return;
-        }
-        let notes = notes_of(&self.model);
-        let kept: Vec<_> = notes
-            .into_iter()
-            .filter(|own| !is_cleared_verdict_note(own, requirements))
-            .collect();
-        if kept.len() == notes_of(&self.model).len() {
-            return;
-        }
-        if let Ok(fresh) = ParametricModel::new(self.model.name().clone(), parts_of(&self.model)) {
-            let (clean, _) = noted(fresh, kept);
-            self.model = clean;
-        }
+        self.model.clear_verdict_notes(requirements);
     }
 
     /// Rebuilds the model and drops stored invalidation notes for requirements that rebuild just
-    /// measured or failed
+    /// measured or failed, keeping item IDs unchanged
     pub(crate) fn rebuild_clearing_verdict_notes(
         &self,
     ) -> Result<ParametricModel, feruscad_files::parametric::RebuildError> {
-        let built = self.model.rebuild()?.model().clone();
+        let mut built = self.model.rebuild()?.model().clone();
         let checked: BTreeSet<Key> = built
             .requirements()
             .filter(|(_, status)| matches!(status, Status::Measured | Status::Failed { .. }))
             .map(|(req, _)| req.name.clone())
             .collect();
-        let notes = notes_of(&self.model);
-        if !notes
-            .iter()
-            .any(|own| is_cleared_verdict_note(own, &checked))
-        {
-            return Ok(built);
-        }
-        let kept: Vec<_> = notes
-            .into_iter()
-            .filter(|own| !is_cleared_verdict_note(own, &checked))
-            .collect();
-        let Ok(fresh) = ParametricModel::new(self.model.name().clone(), parts_of(&self.model))
-        else {
-            return Ok(built);
-        };
-        let (clean, _) = noted(fresh, kept);
-        Ok(clean.rebuild()?.model().clone())
+        built.clear_verdict_notes(&checked);
+        Ok(built)
     }
 
     /// What a verdict about some requirements is about, as text. None if one is not in the model

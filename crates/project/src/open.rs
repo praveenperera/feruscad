@@ -13,7 +13,7 @@ use crate::ledger::{LedgerText, Loss};
 use crate::limits::Limits;
 use crate::manifest::{FORMAT, Heading, Manifest, Member, Place, Role, VERSION};
 use crate::model::{ModelReadError, PortableModel, SolidFile};
-use crate::project::{Metadata, Project, ProjectError, ReadParts, Sources};
+use crate::project::{Metadata, Project, ProjectError, ReadParts, Sources, check_names};
 use crate::report::{AlteredMember, ArtifactState, ReopenReport, VerificationState};
 use crate::verification::{Revocation, VerificationsText};
 
@@ -120,6 +120,8 @@ pub fn open_project_bytes_within(bytes: &[u8], limits: &Limits) -> Result<Reopen
     if shelf.is_altered(&place) {
         verifications = verifications.revoked(&Revocation::RecordAltered);
     }
+    check_names(read.metadata.keys())?;
+    check_names(artifacts.keys())?;
     let project = Project::from(ReadParts {
         sources,
         model,

@@ -11,7 +11,7 @@ use feruscad::{
     InputValue, Lap, LapGaps, LatticeSurface, Loop, MeshFile, Move, OperationKind, Origin, Part,
     PartFit, Plane, Point2, Point3, Printer, Projection, PunchOptions, RadiusAt, ReferenceChange,
     Requirement, Resize, RigidGroup, Sampling, Solid, Texture, TextureSpan, Volume, degrees, edges,
-    faces, features, mm, write_stl_text,
+    faces, features, mm, write_fcstd, write_stl_text,
 };
 
 fn at(x: f64, y: f64, z: f64) -> Point3 {
@@ -859,4 +859,51 @@ fn pocket_boss_and_stretched_at_record_selections_and_drawings() {
     let stretch_top = block.stretched_at(&top, mm(2.)).unwrap();
     let stretch_side = block.stretched_at(&side, mm(2.)).unwrap();
     different_settings(&stretch_top, &stretch_side);
+}
+
+#[test]
+fn blind_hole_on_stepped_part_keeps_editable_history() {
+    use std::io::{Cursor, Read as _};
+
+    let pad = |x0, x1, h| {
+        let corners =
+            [[x0, 0.], [x1, 0.], [x1, 40.], [x0, 40.]].map(|[x, y]| Point2::new(mm(x), mm(y)));
+        Drawing::from(Loop::polygon(&corners).unwrap())
+            .extrude(mm(h))
+            .unwrap()
+    };
+    let object_counts = |solid: &Solid| {
+        let written = write_fcstd("part", solid).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(written.bytes())).unwrap();
+        let mut xml = String::new();
+        zip.by_name("Document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        let mut counts = std::collections::BTreeMap::new();
+        for tag in xml.split("<Object type=\"").skip(1) {
+            let kind = tag.split('"').next().unwrap().to_string();
+            *counts.entry(kind).or_insert(0usize) += 1;
+        }
+        (counts, written.bodies()[0].fixed.clone())
+    };
+
+    let step = pad(0., 60., 10.).join(&pad(40., 60., 25.)).unwrap();
+    let blind = Drill::blind(at(12., 20., 10.), -Direction::Z, mm(3.), mm(5.));
+    let stepped_blind = step.drill(blind).unwrap();
+    let (counts, fixed) = object_counts(&stepped_blind);
+    assert!(fixed.is_empty(), "stepped blind hole fell back: {fixed:?}");
+    assert_eq!(counts.get("PartDesign::Pad"), Some(&2));
+    assert_eq!(counts.get("PartDesign::Pocket"), Some(&1));
+
+    let both = stepped_blind
+        .drill(Drill::through(at(25., 20., 10.), -Direction::Z, mm(3.)))
+        .unwrap();
+    let (counts, fixed) = object_counts(&both);
+    assert!(
+        fixed.is_empty(),
+        "stepped blind+through fell back: {fixed:?}"
+    );
+    assert_eq!(counts.get("PartDesign::Pad"), Some(&2));
+    assert_eq!(counts.get("PartDesign::Pocket"), Some(&2));
 }

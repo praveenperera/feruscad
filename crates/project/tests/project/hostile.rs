@@ -277,3 +277,33 @@ fn a_very_long_row_of_parameters_is_refused_before_anybody_follows_it() {
     let why = open_project_bytes(&own.into_inner()).unwrap_err();
     assert!(why.to_string().contains("in a row"), "{why}");
 }
+
+#[test]
+fn metadata_file_and_folder_clash_is_refused_on_open() {
+    let mut files = unzipped(&saved());
+    let mut manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).unwrap();
+    let members = manifest["members"].as_array_mut().unwrap();
+    for path in ["metadata/a", "metadata/a/b"] {
+        let bytes = b"note".to_vec();
+        let digest = feruscad_project::Digest::of(&bytes).to_string();
+        files.insert(path.into(), bytes);
+        members.push(serde_json::json!({
+            "path": path,
+            "role": {"metadata": "note"},
+            "bytes": 4,
+            "sha256": digest,
+        }));
+    }
+    files.insert(
+        "manifest.json".into(),
+        serde_json::to_vec(&manifest).unwrap(),
+    );
+    let err = open_project_bytes(&zipped(&files)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            OpenError::Project(feruscad_project::ProjectError::Clash(_, _))
+        ),
+        "{err:?}"
+    );
+}

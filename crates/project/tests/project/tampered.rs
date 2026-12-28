@@ -171,3 +171,37 @@ fn a_design_without_one_of_its_own_files_is_refused() {
         );
     }
 }
+
+#[test]
+fn rechecked_never_revives_an_outside_verdict_after_model_text_change() {
+    for relisted in [false, true] {
+        let mut files = saved();
+        swap(
+            &mut files,
+            "model.json",
+            "\"amount\": 60.0",
+            "\"amount\":  60.0",
+        );
+        if relisted {
+            relist(&mut files, "model.json");
+        }
+        let reopened = opened(&files);
+        let outside = |project: &feruscad_project::Project| {
+            project
+                .verifications()
+                .find(|(v, _)| matches!(v.by(), feruscad_files::parametric::Checker::Outside(_)))
+                .unwrap()
+                .1
+        };
+        assert_eq!(
+            outside(&reopened.project),
+            Standing::Invalidated(vec![Cause::Model]),
+            "relisted={relisted}"
+        );
+        let checked = reopened.project.rechecked().unwrap();
+        assert!(
+            !outside(&checked).is_current(),
+            "rechecked revived an invalidated outside verdict (relisted={relisted})"
+        );
+    }
+}

@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
 
@@ -50,21 +51,31 @@ pub fn save_project(project: &Project, path: &Path) -> Result<Digest, DiskError>
     };
     let name = path.file_name();
     let name = name.ok_or_else(|| refused(io::ErrorKind::InvalidFilename.into()))?;
-    let mut beside = OsString::from(".");
-    beside.push(name);
-    beside.push(format!(".{}.part", std::process::id()));
-    let beside = path.with_file_name(beside);
-    let written = File::create_new(&beside).and_then(|mut file| {
-        let written = file
-            .write_all(&saved.bytes)
-            .and_then(|()| file.sync_all())
-            .and_then(|()| fs::rename(&beside, path));
-        if written.is_err() {
-            // the first fault is the one to tell about
-            let _ = fs::remove_file(&beside);
+    static NEXT_PART: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let mut attempt = 0u32;
+    let (beside, mut file) = loop {
+        let seq = NEXT_PART.fetch_add(1, Ordering::Relaxed);
+        let mut beside = OsString::from(".");
+        beside.push(name);
+        beside.push(format!(".{pid}.{seq}.part"));
+        let beside = path.with_file_name(beside);
+        match File::create_new(&beside) {
+            Ok(file) => break (beside, file),
+            Err(why) if why.kind() == io::ErrorKind::AlreadyExists && attempt < 64 => {
+                attempt += 1;
+            }
+            Err(why) => return Err(refused(why)),
         }
-        written
-    });
+    };
+    let written = file
+        .write_all(&saved.bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&beside, path));
+    if written.is_err() {
+        // the first fault is the one to tell about
+        let _ = fs::remove_file(&beside);
+    }
     written.map_err(refused)?;
     Ok(saved.digest)
 }
