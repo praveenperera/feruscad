@@ -139,37 +139,29 @@ pub struct GlbPlacement {
 
 /// Checks the scene as in [`read_glb`] and returns placed measurements and the skipped count
 ///
-/// Decodes each definition once. Measures every copy after the transform, including checks
-/// for points out of reach, coincident corners and surfaces that cover nothing
+/// Streams each placement directly from the binary buffer without retaining triangle arrays,
+/// applying the same quotas, transforms, reach checks, coincident-corner skips and cover checks
 pub fn read_glb_placements(
     data: &[u8],
     unit: FileUnit,
 ) -> Result<(Vec<GlbPlacement>, usize), ImportError> {
-    let mut definitions = HashMap::new();
     decode(data, unit, |visit, room| {
-        let local = visit.definition(&mut definitions, room, |room| {
-            let mut facets = Vec::new();
-            for group in &visit.mesh.groups {
-                visit.read_group(group, room, |points| {
-                    facets.push(points);
-                    Ok(())
-                })?;
-            }
-            Ok(facets)
-        })?;
         let mut triangles = 0;
         let mut bounds = Bounds::NONE;
         let mut covers = false;
-        for &facet in &local.value {
-            let [a, b, c] = transformed(facet, visit.at)?;
-            if a == b || b == c || c == a {
-                continue;
-            }
-            triangles += 1;
-            covers |= triangle_cover([a, b, c]).1;
-            for p in [a, b, c] {
-                bounds = bounds.join(Bounds { low: p, high: p });
-            }
+        for group in &visit.mesh.groups {
+            visit.read_group(group, room, |facet| {
+                let [a, b, c] = transformed(facet, visit.at)?;
+                if a == b || b == c || c == a {
+                    return Ok(());
+                }
+                triangles += 1;
+                covers |= triangle_cover([a, b, c]).1;
+                for p in [a, b, c] {
+                    bounds = bounds.join(Bounds { low: p, high: p });
+                }
+                Ok(())
+            })?;
         }
         Ok(covers.then(|| GlbPlacement {
             name: visit.name.into(),

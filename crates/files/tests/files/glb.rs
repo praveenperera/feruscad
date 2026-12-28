@@ -701,3 +701,36 @@ fn shared_meshes_keep_per_node_checks_and_world_bounds() {
         fault
     );
 }
+
+#[test]
+fn shared_mesh_copies_count_against_the_triangle_limit() {
+    // 5,000 triangles per copy * 801 copies = 4,005,000 triangles with only 801 groups
+    let tris = 5_000usize;
+    let corners: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.01, 0.0]];
+    let mut body: Vec<u8> = corners
+        .iter()
+        .flatten()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    let idx_offset = body.len();
+    for _ in 0..tris {
+        for i in [0_u16, 1, 2] {
+            body.extend_from_slice(&i.to_le_bytes());
+        }
+    }
+    let idx_len = tris * 3 * 2;
+    let total_len = body.len();
+    let nodes = [r#"{"mesh":0}"#; 801].join(",");
+    let idx_count = tris * 3;
+    let text = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{total_len}}}],"bufferViews":[{{"buffer":0,"byteLength":{idx_offset}}},{{"buffer":0,"byteOffset":{idx_offset},"byteLength":{idx_len}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},{{"bufferView":1,"componentType":5123,"count":{idx_count},"type":"SCALAR"}}],{MESH},"nodes":[{nodes}]}}"#,
+    );
+    let data = file(&text, &body);
+    let expected = Kind::TooMany { most: 4_000_000 }.at(Node, 800);
+    assert_eq!(read_glb_instances(&data).unwrap_err(), expected);
+    assert_eq!(
+        read_glb_placements(&data, FileUnit::Meter).unwrap_err(),
+        expected
+    );
+    assert_eq!(read(&data).unwrap_err(), expected);
+}

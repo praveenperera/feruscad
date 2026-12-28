@@ -78,11 +78,12 @@ The GLB and 3MF scene readers share the local mesh and colors of repeated parts.
 Each placement still counts against the file limits and has its own transform and reach check.
 The world-space readers return a separate mesh for each placement.
 
-For output checks, `read_glb_placements` decodes each definition once and measures
-the name, triangle count and bounds of each placed mesh. `StlWriter` accepts one
-checked `FileMesh` at a time and retains the binary output. `read_stl_bounds` checks
-the header and each facet against the emitted runs. The caller compares the returned
-bounds with the source placements. These checks do not establish that a mesh is closed.
+For bounded output checks, `feruscad-files` provides streaming building blocks:
+`read_glb_placements` measures the name, triangle count and bounds of each placed mesh
+without retaining triangle arrays, `StlWriter` accepts one checked `FileMesh` at a time
+and builds the binary output, and `read_stl_bounds` checks the header and each facet
+against the expected runs so callers can compare placement bounds without assembling an
+indexed mesh. These checks do not establish that a mesh is closed.
 
 ### What the SDK offers to a model
 

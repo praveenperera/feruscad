@@ -171,7 +171,9 @@ impl StlWriter {
 /// Checks binary STL in millimeters against the emitted facet counts in placement order
 ///
 /// Returns one box per placement without assembling an indexed mesh. Refuses a changed
-/// count, missing or extra bytes, out-of-reach coordinates and coincident corners
+/// count, missing or extra bytes, out-of-reach coordinates and coincident corners.
+/// `counts` must sum to the file's facet count (`Truncated` when the sum exceeds the file,
+/// `BadSyntax` when extra facets remain)
 pub fn read_stl_bounds(data: &[u8], counts: &[usize]) -> Result<Vec<Bounds>, ImportError> {
     check_length(data)?;
     let (head, body) = data
