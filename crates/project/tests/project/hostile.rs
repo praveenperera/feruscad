@@ -307,3 +307,65 @@ fn metadata_file_and_folder_clash_is_refused_on_open() {
         "{err:?}"
     );
 }
+
+#[test]
+fn many_face_names_on_a_portable_mesh_open_in_linear_time() {
+    use feruscad_files::parametric::{
+        FirstFeature, FirstWork, ModelParts, ParametricModel, PlannedPart,
+    };
+    use feruscad_kernel::{BoxPosition, FaceName, ORIGIN, block, v3};
+    use feruscad_project::{Project, ProjectParts, with_portable_solids};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let cube = block(v3(10.0, 10.0, 10.0), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .to_mesh()
+        .to_solid()
+        .unwrap();
+    let tris: Vec<_> = cube.triangles().collect();
+    let owned: Vec<FaceName> = (0..8_000)
+        .map(|i| FaceName::feature(&format!("n{i:05}")))
+        .collect();
+    let refs: Vec<(&FaceName, &[_])> = owned.iter().map(|n| (n, tris.as_slice())).collect();
+    let named = cube.with_named_parts(&refs).unwrap();
+
+    let model = ParametricModel::new(
+        crate::bracket::key("many"),
+        ModelParts {
+            parts: vec![PlannedPart {
+                name: crate::bracket::key("p"),
+                first: FirstFeature {
+                    name: crate::bracket::key("stock"),
+                    work: FirstWork::Imported(Arc::new(named)),
+                },
+                then: vec![],
+            }],
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    let (model, lost) = with_portable_solids(&model).unwrap();
+    assert!(lost.is_empty());
+    let project = Project::new(ProjectParts {
+        sources: crate::bracket::sources(crate::bracket::SOURCE),
+        model,
+        imports: BTreeMap::new(),
+        metadata: BTreeMap::new(),
+    })
+    .unwrap();
+    let saved = save_project_bytes(&project).unwrap();
+    let start = Instant::now();
+    let back = open_project_bytes(&saved.bytes).unwrap();
+    assert!(back.report.is_clean());
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed.as_secs_f64() < 2.0,
+        "opening 8,000 face names took {elapsed:?}"
+    );
+    let FirstWork::Imported(reopened) = &back.project.model().parts()[0].first.work else {
+        panic!("expected imported solid");
+    };
+    assert_eq!(reopened.face_names().len(), 8_000);
+}

@@ -414,6 +414,115 @@ impl Solid {
         Ok(self.tagged(triangles, &name.feature))
     }
 
+    /// Names faces and optional feature parts in one pass
+    pub fn with_named_parts(
+        &self,
+        entries: &[(&FaceName, &[Triangle])],
+    ) -> Result<Self, FaceNameError> {
+        if entries.is_empty() {
+            return Ok(self.clone());
+        }
+        let existing: HashSet<&str> = self.faces().names.iter().map(|r| &*r.feature).collect();
+        let mut seen_names: HashSet<(&str, FacePart)> = HashSet::with_capacity(entries.len());
+        let triangle_count = self.triangle_count();
+        for &(name, triangles) in entries {
+            if name.feature_name().trim().is_empty() {
+                return Err(name.fails(FaceNameErrorKind::Blank));
+            }
+            if let FacePart::Side { n, of } = name.selection()
+                && n >= of
+            {
+                return Err(name.fails(FaceNameErrorKind::BadSide));
+            }
+            if existing.contains(name.feature_name())
+                || !seen_names.insert((name.feature_name(), name.selection()))
+            {
+                return Err(name.fails(FaceNameErrorKind::Taken));
+            }
+            if triangles.is_empty() || triangles.iter().any(|t| t.row() >= triangle_count) {
+                return Err(name.fails(FaceNameErrorKind::Foreign));
+            }
+        }
+
+        let mut faces = self.faces().clone();
+        let mut tri_counts = vec![0usize; faces.face_count()];
+        for &f in &faces.of {
+            tri_counts[f.row()] += 1;
+        }
+        let mut tri_stamp = vec![0usize; triangle_count];
+        let mut face_slot = vec![usize::MAX; faces.face_count()];
+        let mut touched: Vec<(FaceNumber, Vec<Triangle>)> = Vec::new();
+        let mut splits: Vec<(FaceNumber, FaceNumber)> = Vec::new();
+
+        // apply all partial-face splits before emitting rows so every entry sees final faces
+        for (i, &(_, triangles)) in entries.iter().enumerate() {
+            let stamp = i + 1;
+            touched.clear();
+            for &t in triangles {
+                if tri_stamp[t.row()] == stamp {
+                    continue;
+                }
+                tri_stamp[t.row()] = stamp;
+                let f = faces.of[t];
+                let slot = face_slot[f.row()];
+                if slot == usize::MAX {
+                    face_slot[f.row()] = touched.len();
+                    touched.push((f, vec![t]));
+                } else {
+                    touched[slot].1.push(t);
+                }
+            }
+            for (f, picked) in &touched {
+                face_slot[f.row()] = usize::MAX;
+                if picked.len() < tri_counts[f.row()] {
+                    let now = faces.add_part_of(*f);
+                    faces.sides = None;
+                    for &t in picked {
+                        faces.give(t, now);
+                    }
+                    tri_counts[f.row()] -= picked.len();
+                    tri_counts.push(picked.len());
+                    face_slot.push(usize::MAX);
+                    splits.push((*f, now));
+                }
+            }
+        }
+
+        if !faces.names.is_empty() && !splits.is_empty() {
+            for (was, now) in splits {
+                let extra: Vec<NameRow> = faces
+                    .names
+                    .iter()
+                    .filter_map(|r| {
+                        let n = r.place.number()?;
+                        (n == was).then(|| r.at(r.place.on(now)))
+                    })
+                    .collect();
+                faces.names.extend(extra);
+            }
+        }
+
+        let mut face_stamp = vec![0usize; faces.face_count()];
+        for (i, &(name, triangles)) in entries.iter().enumerate() {
+            let stamp = i + 1;
+            let feature: Arc<str> = name.feature_name().into();
+            let part = name.selection();
+            for &t in triangles {
+                let f = faces.of[t];
+                if face_stamp[f.row()] != stamp {
+                    face_stamp[f.row()] = stamp;
+                    faces.names.push(NameRow {
+                        feature: feature.clone(),
+                        part,
+                        place: NamePlace::Whole(f),
+                    });
+                }
+            }
+        }
+
+        Ok(self.clone().with_faces(faces))
+    }
+
     /// The same without a look at the names that are there. More faces can join a name this way
     pub(crate) fn tagged(&self, triangles: &[Triangle], feature: &Arc<str>) -> Self {
         let mut faces = self.faces().clone();

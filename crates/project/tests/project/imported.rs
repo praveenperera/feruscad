@@ -187,3 +187,53 @@ fn a_changed_solid_gives_no_design() {
     let missing = open_project_bytes(&zipped(&files));
     assert!(matches!(missing, Err(OpenError::Missing(own)) if own == name));
 }
+
+#[test]
+fn portable_imported_solid_preserves_face_parts_for_subsequent_edits() {
+    use feruscad_files::parametric::EdgeName;
+
+    let solid = block(v3(20.0, 20.0, 20.0), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .named("a")
+        .unwrap();
+    let round = PlannedFeature {
+        name: key("round"),
+        origin: StepOrigin::Authored,
+        work: Work::Round {
+            edges: vec![EdgeName([
+                FaceName::feature("a").end(),
+                FaceName::feature("a").side(1, 4),
+            ])],
+            radius: Formula::mm(2.0),
+        },
+    };
+    let model = ParametricModel::new(
+        key("rounded"),
+        ModelParts {
+            parts: vec![PlannedPart {
+                name: key("p"),
+                first: FirstFeature {
+                    name: key("stock"),
+                    work: FirstWork::Imported(Arc::new(solid)),
+                },
+                then: vec![round],
+            }],
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    let before_vol = model.rebuild().unwrap().parts()[0].solid.volume();
+
+    let (portable, lost) = with_portable_solids(&model).unwrap();
+    assert_eq!(lost, [key("p")]);
+    let saved = save_project_bytes(&project(portable, BTreeMap::new()).unwrap()).unwrap();
+    let back = open_project_bytes(&saved.bytes).unwrap();
+    assert!(back.report.is_clean());
+    let after_vol = back.project.model().rebuild().unwrap().parts()[0]
+        .solid
+        .volume();
+    assert!(
+        (after_vol - before_vol).abs() < 1e-6,
+        "volume drifted: before={before_vol}, after={after_vol}"
+    );
+}

@@ -1,10 +1,11 @@
 //! Finished solids that a model starts from, as files from which the very same solid comes back
 
+use std::collections::HashSet;
 use std::fmt;
 
 use feruscad_files::parametric::Key;
 use feruscad_files::read_step;
-use feruscad_kernel::{Id, Mesh, Solid, Tolerance, Triangle, V3, v3};
+use feruscad_kernel::{FaceName, FacePart, Id, Mesh, Solid, Tolerance, Triangle, V3, v3};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -131,26 +132,53 @@ impl ImportedFile {
 /// The first bytes of a mesh in the archive
 const MESH: &[u8; 8] = b"FCMESH1\n";
 
+/// Maximum face-name entries accepted in one mesh
+const MAX_FACE_NAMES: usize = 65_536;
+
 /// The triangles of a solid and the names of its faces
 ///
 /// Counts are 32-bit numbers and coordinates 64-bit floats, the lowest byte first: the mark, the
 /// counts of points, triangles and names, the points, three point numbers for each triangle, and for
-/// each name its text and its triangles, both with their count in front
+/// each name its text, its part tag (`0` whole, `1` start, `2` end, `3` side with `n` and `of`), and
+/// its triangles, both with their count in front
 pub(super) fn mesh_of(solid: &Solid) -> Result<Blob, NoSolid> {
     let mut out = MESH.to_vec();
     let count = |own: usize| {
         let own = u32::try_from(own).map_err(|_| refused("it has too many triangles"))?;
         Ok::<_, NoSolid>(own.to_le_bytes())
     };
-    let names = solid.face_names();
-    let mut named = Vec::new();
-    for name in &names {
-        let feature = feruscad_kernel::FaceName::feature(name);
-        // a name whose faces are all gone names nothing that a later step could use
-        if let Ok(chosen) = solid.choose_named(&feature) {
-            let triangles = chosen.triangles_on(solid).map_err(refused)?;
-            named.push((name, triangles.to_vec()));
+    let all = solid.named_triangles();
+    let mut named: Vec<(FaceName, Vec<Triangle>)> = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        let feature = all[i].0.feature_name();
+        let start = i;
+        while i < all.len() && all[i].0.feature_name() == feature {
+            i += 1;
         }
+        let group = &all[start..i];
+        let mut covered = HashSet::new();
+        for (name, triangles) in group {
+            if name.selection() != FacePart::All && !triangles.is_empty() {
+                covered.extend(triangles.iter().copied());
+                named.push((name.clone(), triangles.clone()));
+            }
+        }
+        for (name, triangles) in group {
+            if name.selection() == FacePart::All {
+                let extra: Vec<Triangle> = triangles
+                    .iter()
+                    .copied()
+                    .filter(|t| !covered.contains(t))
+                    .collect();
+                if !extra.is_empty() {
+                    named.push((name.clone(), extra));
+                }
+            }
+        }
+    }
+    if named.len() > MAX_FACE_NAMES {
+        return Err(refused("it has too many face names"));
     }
     let corners = solid.corners().as_slice();
     for own in [solid.points().len(), corners.len() / 3, named.len()] {
@@ -163,8 +191,19 @@ pub(super) fn mesh_of(solid: &Solid) -> Result<Blob, NoSolid> {
         out.extend(count(corner.row())?);
     }
     for (name, triangles) in named {
-        out.extend(count(name.len())?);
-        out.extend(name.as_bytes());
+        let text = name.feature_name();
+        out.extend(count(text.len())?);
+        out.extend(text.as_bytes());
+        match name.selection() {
+            FacePart::All => out.push(0),
+            FacePart::Start => out.push(1),
+            FacePart::End => out.push(2),
+            FacePart::Side { n, of } => {
+                out.push(3);
+                out.extend(count(n)?);
+                out.extend(count(of)?);
+            }
+        }
         out.extend(count(triangles.len())?);
         for own in triangles {
             out.extend(count(own.row())?);
@@ -204,6 +243,9 @@ pub(super) fn solid_of(mesh: &[u8]) -> Result<Solid, NoSolid> {
         return Err(refused("this is no mesh of a project"));
     }
     let (points, triangles, names) = (rest.count()?, rest.count()?, rest.count()?);
+    if names > MAX_FACE_NAMES {
+        return Err(refused("the mesh has too many face names"));
+    }
     let numbers = points.checked_mul(3);
     let numbers = rest.rows::<8>(numbers.ok_or_else(|| refused("the mesh is too long"))?)?;
     let points = numbers.as_chunks::<3>().0.iter();
@@ -216,22 +258,40 @@ pub(super) fn solid_of(mesh: &[u8]) -> Result<Solid, NoSolid> {
     let corners = corners.as_chunks::<3>().0.iter();
     let corners = corners.map(|own| own.map(u32::from_le_bytes));
     let mesh = Mesh::new(points.collect(), corners.collect()).map_err(refused)?;
-    let mut solid = mesh.to_solid().map_err(refused)?;
+    let solid = mesh.to_solid().map_err(refused)?;
+    let mut entries = Vec::with_capacity(names);
     for _ in 0..names {
         let length = rest.count()?;
-        let name = std::str::from_utf8(rest.take(length)?).map_err(refused)?;
+        let text = std::str::from_utf8(rest.take(length)?).map_err(refused)?;
+        let [tag] = *rest.take(1)? else {
+            return Err(refused("the mesh is cut short"));
+        };
+        let base = FaceName::feature(text);
+        let name = match tag {
+            0 => base,
+            1 => base.start(),
+            2 => base.end(),
+            3 => {
+                let n = rest.count()?;
+                let of = rest.count()?;
+                base.side(n, of)
+            }
+            _ => return Err(refused("the mesh has an unknown face part")),
+        };
         let count = rest.count()?;
         let rows = rest.rows::<4>(count)?.iter();
         let rows = rows.map(|own| u32::from_le_bytes(*own) as usize);
         let named: Vec<Triangle> = rows.map(Triangle::new).collect();
-        let chosen = solid.choose_faces(&named).map_err(refused)?;
-        solid = solid.with_faces_named(name, &chosen).map_err(refused)?;
+        entries.push((name, named));
     }
-    if rest.0.is_empty() {
-        Ok(solid)
-    } else {
-        Err(refused("the mesh goes on behind its end"))
+    if !rest.0.is_empty() {
+        return Err(refused("the mesh goes on behind its end"));
     }
+    let refs: Vec<(&FaceName, &[Triangle])> = entries
+        .iter()
+        .map(|(name, tris)| (name, tris.as_slice()))
+        .collect();
+    solid.with_named_parts(&refs).map_err(refused)
 }
 
 /// The solid that stays when only its triangles and the names of its faces are kept

@@ -120,9 +120,10 @@ A part that starts from a finished solid needs something from which the very sam
 Any other solid is refused. `with_portable_solids` makes a model that keeps only triangles and names, and writes a note about the loss into
 it. It is another model, so its requirements are unchecked.
 
-A mesh starts with `FCMESH1` and a line feed. Then come the counts of points, triangles and names, three 64-bit floats for each point,
-three point numbers for each triangle, and for each name its text and its triangles with their counts in front. Counts and numbers have 32
-bits, and the lowest byte comes first.
+A mesh starts with `FCMESH1` and a line feed. Then come the counts of points, triangles and names (at most 65,536 names), three 64-bit
+floats for each point, three point numbers for each triangle, and for each name its text, its part tag (`0` whole feature, `1` start,
+`2` end, or `3` side followed by `n` and `of`), and its triangles with their counts in front. Counts and numbers have 32 bits, and the
+lowest byte comes first.
 
 ### The ledger
 
