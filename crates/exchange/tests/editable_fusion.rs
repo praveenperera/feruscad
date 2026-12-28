@@ -1119,3 +1119,264 @@ fn internal_dimensions_skip_user_names() {
         );
     }
 }
+
+#[test]
+fn nested_cuts_keep_editable_history() {
+    let round_cut = |name: &str, x: f64, y: f64, r: f64, depth: Depth| {
+        pocket(
+            name,
+            circle(Formula::mm(x), Formula::mm(y), Formula::mm(r)),
+            depth,
+        )
+    };
+    let rect_cut = |name: &str, w: f64, h: f64, x: f64, y: f64, depth: Depth| {
+        pocket(name, rectangle(Formula::mm(w), Formula::mm(h), x, y), depth)
+    };
+    let underside = |name: &str, x: f64, y: f64, r: f64, d: f64| {
+        later(
+            name,
+            Work::Pocket {
+                on: Support::Face(face("stock").start()),
+                sketch: circle(Formula::mm(x), Formula::mm(-y), Formula::mm(r)),
+                depth: Depth::Blind(Formula::mm(d)),
+            },
+        )
+    };
+    let cases: Vec<(&str, Vec<PlannedFeature>)> = vec![
+        (
+            "counterbore hole first",
+            vec![
+                round_cut("h", 30., 20., 3., Depth::Through),
+                round_cut("c", 30., 20., 6., Depth::Blind(Formula::mm(4.))),
+            ],
+        ),
+        (
+            "counterbore recess first",
+            vec![
+                round_cut("c", 30., 20., 6., Depth::Blind(Formula::mm(4.))),
+                round_cut("h", 30., 20., 3., Depth::Through),
+            ],
+        ),
+        (
+            "counterbore underside",
+            vec![
+                round_cut("h", 30., 20., 3., Depth::Through),
+                underside("c", 30., 20., 6., 4.),
+            ],
+        ),
+        (
+            "hole inside pocket",
+            vec![
+                rect_cut("s", 8., 6., 10., 10., Depth::Blind(Formula::mm(4.))),
+                round_cut("h", 14., 13., 2., Depth::Through),
+            ],
+        ),
+        (
+            "stepped pocket",
+            vec![
+                rect_cut("s", 20., 16., 10., 10., Depth::Blind(Formula::mm(3.))),
+                rect_cut("t", 8., 6., 14., 14., Depth::Blind(Formula::mm(6.))),
+            ],
+        ),
+        (
+            "four holes in pocket floor",
+            vec![
+                rect_cut("s", 40., 30., 10., 5., Depth::Blind(Formula::mm(4.))),
+                round_cut("a", 15., 10., 2., Depth::Through),
+                round_cut("b", 45., 10., 2., Depth::Through),
+                round_cut("c", 15., 30., 2., Depth::Through),
+                round_cut("d", 45., 30., 2., Depth::Through),
+            ],
+        ),
+    ];
+    for (label, steps) in cases {
+        let built = model(stock(), steps).rebuild().unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict)
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(out.editability, EditableHistory, "{label}");
+        let got = body(&out);
+        let expected = built.part(&key("plate")).unwrap().solid.volume();
+        assert!((got.volume() - expected).abs() < 1.5, "{label}");
+    }
+}
+
+#[test]
+fn non_constant_angles_report_assumed_side_of_zero() {
+    let at = |p: &str, x: f64, y: f64| PlannedRule::At {
+        point: key(p),
+        x: Formula::mm(x),
+        y: Formula::mm(y),
+    };
+    let polar = PlannedSketch::new(
+        vec![
+            point("o", 30., 20.),
+            point("x", 40., 20.),
+            point("m", 42., 21.),
+        ],
+        vec![
+            at("o", 30., 20.),
+            at("x", 40., 20.),
+            PlannedRule::Distance {
+                a: key("o"),
+                b: key("m"),
+                length: Formula::mm(12.),
+            },
+            PlannedRule::Angle {
+                a: key("o"),
+                b: key("x"),
+                c: key("o"),
+                d: key("m"),
+                angle: of("theta"),
+            },
+        ],
+        PlannedLoop::Circle {
+            center: key("m"),
+            radius: Formula::mm(3.),
+        },
+        vec![],
+    )
+    .unwrap();
+    for (deg, expected_range) in [(20., "0 and 180"), (-20., "-180 and 0")] {
+        let built = with_parameters(
+            stock(),
+            vec![pocket("bore", polar.clone(), Depth::Through)],
+            vec![(key("theta"), Formula::degrees(deg))],
+        )
+        .rebuild()
+        .unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        assert!(out.transfers.iter().any(|t| {
+            t.reason == "signed_angle_side"
+                && t.origin == Origin::Inferred
+                && t.consequence
+                    .as_deref()
+                    .is_some_and(|s| s.contains(expected_range))
+        }));
+    }
+}
+
+#[test]
+fn coincident_circle_centers_keep_editable_history() {
+    let ring = PlannedSketch::new(
+        vec![point("m", 0., 0.), point("n", 0.5, 0.)],
+        vec![
+            PlannedRule::At {
+                point: key("m"),
+                x: Formula::mm(20.),
+                y: Formula::mm(20.),
+            },
+            PlannedRule::At {
+                point: key("n"),
+                x: Formula::mm(20.),
+                y: Formula::mm(20.),
+            },
+        ],
+        PlannedLoop::Circle {
+            center: key("m"),
+            radius: Formula::mm(15.),
+        },
+        vec![PlannedLoop::Circle {
+            center: key("n"),
+            radius: Formula::mm(6.),
+        }],
+    )
+    .unwrap();
+    let built = model(pad("stock", ring, Formula::mm(10.)), vec![])
+        .rebuild()
+        .unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    let got = body(&out);
+    let expected = PI * (15. * 15. - 6. * 6.) * 10.;
+    assert!((got.volume() - expected).abs() < 1.5);
+}
+
+#[test]
+fn user_d_names_do_not_clash_with_library_parameters_in_later_features() {
+    let edge = |a: usize, b: usize| EdgeName([face("stock").side(a, 4), face("stock").side(b, 4)]);
+    for name in ["d1", "d7", "d8", "d9", "d10", "d12"] {
+        for role in 0..4 {
+            let pick = |slot: usize, fallback: f64| {
+                if slot == role {
+                    of(name)
+                } else {
+                    Formula::mm(fallback)
+                }
+            };
+            let steps = vec![
+                later(
+                    "r",
+                    Work::Round {
+                        edges: vec![edge(0, 1)],
+                        radius: pick(0, 3.),
+                    },
+                ),
+                later(
+                    "c",
+                    Work::Chamfer {
+                        edges: vec![edge(2, 3)],
+                        size: pick(1, 3.),
+                    },
+                ),
+                pocket(
+                    "h",
+                    circle(Formula::mm(20.), Formula::mm(20.), pick(2, 3.)),
+                    Depth::Through,
+                ),
+                pocket(
+                    "p",
+                    circle(Formula::mm(40.), Formula::mm(20.), Formula::mm(3.)),
+                    Depth::Blind(pick(3, 3.)),
+                ),
+            ];
+            let built = with_parameters(stock(), steps, vec![(key(name), Formula::mm(3.))])
+                .rebuild()
+                .unwrap();
+            let out = write_fusion(&built, &key("plate"), HistoryMode::Strict)
+                .unwrap_or_else(|e| panic!("{name} role {role}: {e}"));
+            assert_eq!(out.editability, EditableHistory);
+        }
+    }
+}
+
+#[test]
+fn replay_recovers_after_base_name_clash_and_avoids_duplicate_non_block_noise() {
+    // base pad uses `thick`, later bore uses `THICK`: storing the base block lets `ok` and `bore` replay
+    let steps = vec![
+        pocket(
+            "ok",
+            circle(Formula::mm(10.), Formula::mm(10.), Formula::mm(2.)),
+            Depth::Through,
+        ),
+        pocket(
+            "bore",
+            circle(of("THICK") * 2., Formula::mm(20.), Formula::mm(3.)),
+            Depth::Through,
+        ),
+    ];
+    let built = with_parameters(stock(), steps, vec![(key("THICK"), Formula::mm(10.))])
+        .rebuild()
+        .unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    assert_eq!(out.editability, CheckedIntermediateSolid);
+    assert!(!body(&out).contains(v3(20., 20., 5.)));
+
+    // open slot breaks block geometry once; 60 following holes must not generate 60 refusals
+    let mut noisy = vec![pocket(
+        "open",
+        rectangle(Formula::mm(8.), Formula::mm(6.), 55., 32.),
+        Depth::Blind(Formula::mm(4.)),
+    )];
+    noisy.extend(eighty_holes().into_iter().take(60));
+    let built = model(stock(), noisy).rebuild().unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    assert_eq!(out.editability, CheckedFixedSolid);
+    let replay_refusals: Vec<_> = out
+        .transfers
+        .iter()
+        .filter(|t| t.reason == "replay_refused")
+        .collect();
+    assert_eq!(replay_refusals.len(), 1);
+    assert_eq!(replay_refusals[0].item, "open");
+}

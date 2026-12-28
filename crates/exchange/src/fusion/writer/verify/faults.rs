@@ -179,3 +179,59 @@ fn equal_sides_cannot_exchange_measured_points() -> Result<()> {
 fn equal_coordinates_cannot_exchange_measured_axes() -> Result<()> {
     reject_wrong_measurement(Drawing::SwappedAxes, "bore_x")
 }
+
+fn levelled(wrong: bool) -> Result<Recipe> {
+    let mut recipe = Recipe::default();
+    let mut size = |name, mm| recipe.add_size(name, Formula::amount(mm, Kind::Length)?);
+    let width = size("width", 60.)?;
+    let tall = size("tall", 60.)?;
+    let height = size("thickness", 10.)?;
+    let diameter = size("diameter", 6.)?;
+    let left_y = size("left_y", 20.)?;
+    let right_y = size("right_y", 20.)?;
+    let left_x = size("left_x", 15.)?;
+    let right_x = size("right_x", 45.)?;
+    let bore_x = size("bore_x", 30.)?;
+    let mut base = Sketch::default();
+    let [a, b, c, d] = [[0., 0.], [60., 0.], [60., 60.], [0., 60.]].map(|[x, y]| base.point(x, y));
+    let [ab, bc, cd, da] = base.polygon([a, b, c, d]);
+    base.rules([
+        Rule::Coincident(Part::Origin, Part::Point(a)),
+        Rule::Horizontal(ab),
+        Rule::Vertical(bc),
+        Rule::Horizontal(cd),
+        Rule::Vertical(da),
+        Rule::Distance(Part::Point(a), Part::Point(b), Along::Shortest, width),
+        Rule::Distance(Part::Point(a), Part::Point(d), Along::Shortest, tall),
+    ]);
+    let base = recipe.sketch(base)?;
+    let body = recipe.extrude(base, height)?;
+    let mut s = Sketch::default();
+    let (l, r, p) = (s.point(15., 20.), s.point(45., 20.), s.point(30., 20.));
+    s.rules([
+        Rule::Distance(Part::Origin, Part::Point(l), Along::X, left_x),
+        Rule::Distance(Part::Origin, Part::Point(l), Along::Y, left_y),
+        Rule::Distance(Part::Origin, Part::Point(r), Along::X, right_x),
+        Rule::Distance(Part::Origin, Part::Point(r), Along::Y, right_y),
+        Rule::Distance(Part::Origin, Part::Point(p), Along::X, bore_x),
+        Rule::Level(Part::Point(if wrong { r } else { l }), Part::Point(p)),
+    ]);
+    let s = recipe.sketch(s)?;
+    recipe.hole(body, s, p, diameter)?;
+    Ok(recipe)
+}
+
+#[test]
+fn equal_height_points_cannot_swap_level_constraint() -> Result<()> {
+    let expected = levelled(false)?;
+    let shapes = states(&expected, Tolerance::STANDARD)?;
+    let good = encode(&expected, &shapes)?;
+    super::archive(&good.bytes, shapes.last().unwrap(), Some(&expected))?;
+    let bad = encode(&levelled(true)?, &shapes)?;
+    let error = super::archive(&bad.bytes, shapes.last().unwrap(), Some(&expected)).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("wrong geometric sketch constraints"),
+        "{error:#}"
+    );
+    Ok(())
+}

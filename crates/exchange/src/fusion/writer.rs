@@ -290,6 +290,14 @@ struct Part<'a> {
 // a replay replaces the stored prefix with one base extrusion. Advance
 // beyond any known failure, or try the next source stage for a file error
 fn next_prefix(error: &eyre::Report, prefix: usize) -> usize {
+    // a case-insensitive name clash may be between the base pad and a later step,
+    // so try storing the earlier prefix before skipping past the later step
+    if matches!(
+        error.downcast_ref::<formula::NameError>(),
+        Some(formula::NameError::Conflict(..))
+    ) {
+        return prefix + 1;
+    }
     if let Some(step) = error.downcast_ref::<model::FailedStep>() {
         return step.prefix;
     }
@@ -358,15 +366,43 @@ pub fn write_fusion(
             }
             let mut prefix = first.max(next_prefix(&error, 0));
             let mut replay = None;
+            let mut reported_non_block = false;
             while prefix < part.built.stage_count() {
-                match part.history(prefix, &why) {
+                let tried = prefix;
+                match part.history(tried, &why) {
                     Ok(history) => {
                         replay = Some(history);
                         break;
                     }
                     Err(failure) => {
-                        prefix = next_prefix(&failure, prefix);
-                        let item = &part.plan.then[prefix - 2];
+                        prefix = next_prefix(&failure, tried);
+                        if failure.downcast_ref::<model::NonBlockBase>().is_some() {
+                            if !reported_non_block {
+                                reported_non_block = true;
+                                let (name, origin) = if tried >= 2 {
+                                    let item = &part.plan.then[tried - 2];
+                                    (item.name.as_str(), item.origin.into())
+                                } else {
+                                    (part.plan.first.name.as_str(), part.plan.first.origin())
+                                };
+                                refusals.push(
+                                    evidence(
+                                        name,
+                                        "history",
+                                        source(origin),
+                                        Outcome::Unsupported,
+                                        "replay_refused",
+                                    )
+                                    .detail(format!("{failure:#}")),
+                                );
+                            }
+                            continue;
+                        }
+                        let blamed = failure
+                            .downcast_ref::<model::FailedStep>()
+                            .map(|step| step.prefix)
+                            .unwrap_or(prefix);
+                        let item = &part.plan.then[blamed - 2];
                         refusals.push(
                             evidence(
                                 item.name.as_str(),

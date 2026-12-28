@@ -4,7 +4,7 @@ pub(super) mod bindings;
 
 use super::{
     build::{Corner, Reach},
-    recipe::{Along, BodyId, Curve, Part, PointId, Recipe, Rule, Sketch, Step},
+    recipe::{Along, BodyId, Curve, Part, PointId, Recipe, Rule, Sketch, SketchId, Step},
 };
 use cadmpeg_ir::CadIr;
 use eyre::{OptionExt, Result, ensure};
@@ -17,8 +17,8 @@ use cadmpeg_ir::design::ids::{SketchEntityId, SketchId as DecodedId};
 use cadmpeg_ir::design::ops::dressup::FilletSet;
 use cadmpeg_ir::design::ops::shared::Limit;
 use cadmpeg_ir::design::ops::sketch::{
-    AngleOperands, AngleSector, DistanceAxis, EntityDefinition, Operand, Planar, PlanarCurve,
-    RadialMeasure, SketchRelation,
+    AngleOperands, AngleSector, DefiningRole, DistanceAxis, EntityDefinition, EntityRole, Operand,
+    Planar, PlanarCurve, RadialMeasure, SketchEntity, SketchRelation,
 };
 use cadmpeg_ir::design::ops::swept::ExtrudeOrigin;
 use cadmpeg_ir::design::options::{Boolean, BooleanOp};
@@ -139,47 +139,21 @@ fn decoded_steps(ir: &CadIr) -> Vec<ReadStep> {
 
 const SPECK: f64 = 1e-6;
 
-// match the decoded geometry in its own sketch. Equal lengths and equal X/Y
-// coordinates cannot identify what a particular parameter measures
-struct Measured<'a> {
-    ir: &'a CadIr,
-    id: &'a DecodedId,
-    sketch: &'a Sketch,
+// match the decoded geometry in its own sketch by both coordinates and curve
+// roles, so coincident centers of distinct curves remain distinguishable, then
+// verify both driving dimensions and geometric constraints
+struct SketchMap<'a> {
+    points: &'a [SketchEntityId],
+    curves: &'a [SketchEntityId],
 }
 
-impl Measured<'_> {
+impl SketchMap<'_> {
     fn entity(&self, part: Part, actual: &SketchEntityId) -> bool {
-        let near = |point, value: &FinitePoint2| {
-            let [x, y] = self.sketch.place(point);
-            let at = value.get();
-            (x - at.u).abs() < SPECK && (y - at.v).abs() < SPECK
-        };
-        let mut matching = self.ir.design.sketch_entities.iter().filter(|entity| {
-            if &entity.sketch != self.id {
-                return false;
-            }
-            let EntityDefinition::Free(geometry) = &entity.definition else {
-                return false;
-            };
-            match (part, geometry) {
-                (Part::Point(p), PlanarCurve::Point(pos)) => near(p, pos),
-                (Part::Curve(c), g) => match (self.sketch.curve_of(c), g) {
-                    (Curve::Line { start: a, end: b }, PlanarCurve::Line { start, end }) => {
-                        near(a, start) && near(b, end)
-                    }
-                    (
-                        Curve::Circle {
-                            center: p,
-                            radius: r,
-                        },
-                        PlanarCurve::Circle { center, radius },
-                    ) => near(p, center) && (r.mm() - radius.get()).abs() < SPECK,
-                    _ => false,
-                },
-                _ => false,
-            }
-        });
-        matching.next().is_some_and(|entity| &entity.id == actual) && matching.next().is_none()
+        match part {
+            Part::Point(p) => self.points.get(p.index()) == Some(actual),
+            Part::Curve(c) => self.curves.get(c.index()) == Some(actual),
+            Part::Origin => false,
+        }
     }
 
     fn operand(&self, expected: Part, actual: &Operand<Planar>) -> bool {
@@ -190,9 +164,7 @@ impl Measured<'_> {
         }
     }
 
-    // Fusion distances are unsigned. The decoder orders axial endpoints by
-    // coordinate, so a negative coordinate puts the origin second. A minor
-    // angle also measures the same two lines in either order
+    // Fusion distances are unsigned and geometric relations are symmetric in their two operands
     fn pair(&self, from: Part, to: Part, a: &Operand<Planar>, b: &Operand<Planar>) -> bool {
         (self.operand(from, a) && self.operand(to, b))
             || (self.operand(from, b) && self.operand(to, a))
@@ -233,9 +205,297 @@ impl Measured<'_> {
                     ..
                 },
             ) => self.pair(Part::Curve(from), Part::Curve(to), a, b),
+            (Rule::Coincident(from, to), SketchRelation::Coincident { a, b }) => {
+                self.pair(from, to, a, b)
+            }
+            (Rule::Horizontal(line), SketchRelation::Horizontal { a, b: None }) => {
+                self.operand(Part::Curve(line), a)
+            }
+            (Rule::Vertical(line), SketchRelation::Vertical { a, b: None }) => {
+                self.operand(Part::Curve(line), a)
+            }
+            (Rule::Level(from, to), SketchRelation::Horizontal { a, b: Some(b) }) => {
+                self.pair(from, to, a, b)
+            }
+            (Rule::Plumb(from, to), SketchRelation::Vertical { a, b: Some(b) }) => {
+                self.pair(from, to, a, b)
+            }
+            (Rule::Parallel(from, to), SketchRelation::Parallel { a, b }) => {
+                self.pair(Part::Curve(from), Part::Curve(to), a, b)
+            }
+            (Rule::Perpendicular(from, to), SketchRelation::Perpendicular { a, b }) => {
+                self.pair(Part::Curve(from), Part::Curve(to), a, b)
+            }
+            (Rule::SameLength(from, to), SketchRelation::Equal { members })
+                if members.len() == 2 =>
+            {
+                self.pair(Part::Curve(from), Part::Curve(to), &members[0], &members[1])
+            }
             _ => false,
         }
     }
+}
+
+fn near(sketch: &Sketch, point: PointId, value: &FinitePoint2) -> bool {
+    let [x, y] = sketch.place(point);
+    let at = value.get();
+    (x - at.u).abs() < SPECK && (y - at.v).abs() < SPECK
+}
+
+fn roles_match(
+    sketch: &Sketch,
+    point: PointId,
+    curves: &[SketchEntityId],
+    actual: &[EntityRole<Planar>],
+) -> bool {
+    let mut expected = Vec::new();
+    for (c, curve) in sketch.curves() {
+        let of = &curves[c.index()];
+        match curve {
+            Curve::Line { start, end } => {
+                if start == point {
+                    expected.push((of, DefiningRole::Start));
+                }
+                if end == point {
+                    expected.push((of, DefiningRole::End));
+                }
+            }
+            Curve::Circle { center, .. } if center == point => {
+                expected.push((of, DefiningRole::Center));
+            }
+            Curve::Circle { .. } => {}
+        }
+    }
+    if expected.len() != actual.len() {
+        return false;
+    }
+    let mut used = vec![false; actual.len()];
+    expected.into_iter().all(|(of, role)| {
+        actual
+            .iter()
+            .enumerate()
+            .position(|(i, got)| !used[i] && &got.of == of && got.role == role)
+            .is_some_and(|i| {
+                used[i] = true;
+                true
+            })
+    })
+}
+
+fn match_geometric(
+    map: &SketchMap<'_>,
+    expected: &[Rule],
+    actual: &[&SketchRelation<Planar>],
+    used: &mut [bool],
+) -> bool {
+    let Some((&first, rest)) = expected.split_first() else {
+        return true;
+    };
+    for (i, &relation) in actual.iter().enumerate() {
+        if !used[i] && map.matches(first, relation) {
+            used[i] = true;
+            if match_geometric(map, rest, actual, used) {
+                return true;
+            }
+            used[i] = false;
+        }
+    }
+    false
+}
+
+type DimCheck<'a> = (String, Rule, &'a SketchRelation<Planar>);
+
+fn verify_sketch(
+    sketch: &Sketch,
+    decoded_id: &DecodedId,
+    ir: &CadIr,
+    dims: &[DimCheck<'_>],
+    geom_actual: &[&SketchRelation<Planar>],
+) -> Result<()> {
+    let geom_expected: Vec<Rule> = sketch
+        .all_rules()
+        .iter()
+        .copied()
+        .filter(|rule| rule.size().is_none())
+        .collect();
+    ensure!(
+        geom_expected.len() == geom_actual.len(),
+        "geometric sketch constraint count changed"
+    );
+
+    let entities: Vec<&SketchEntity<Planar>> = ir
+        .design
+        .sketch_entities
+        .iter()
+        .filter(|e| &e.sketch == decoded_id)
+        .collect();
+    let decoded_points: Vec<&SketchEntity<Planar>> = entities
+        .iter()
+        .copied()
+        .filter(|e| matches!(e.definition, EntityDefinition::Free(PlanarCurve::Point(_))))
+        .collect();
+    let decoded_curves: Vec<&SketchEntity<Planar>> = entities
+        .iter()
+        .copied()
+        .filter(|e| {
+            matches!(
+                e.definition,
+                EntityDefinition::Free(PlanarCurve::Line { .. } | PlanarCurve::Circle { .. })
+            )
+        })
+        .collect();
+
+    let curve_candidates: Vec<Vec<usize>> = sketch
+        .curves()
+        .map(|(_, curve)| {
+            decoded_curves
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entity)| {
+                    let EntityDefinition::Free(geometry) = &entity.definition else {
+                        return None;
+                    };
+                    let ok = match (curve, geometry) {
+                        (Curve::Line { start: a, end: b }, PlanarCurve::Line { start, end }) => {
+                            near(sketch, a, start) && near(sketch, b, end)
+                        }
+                        (
+                            Curve::Circle {
+                                center: p,
+                                radius: r,
+                            },
+                            PlanarCurve::Circle { center, radius },
+                        ) => near(sketch, p, center) && (r.mm() - radius.get()).abs() < SPECK,
+                        _ => false,
+                    };
+                    ok.then_some(i)
+                })
+                .collect()
+        })
+        .collect();
+
+    let point_candidates: Vec<(PointId, Vec<usize>)> = sketch
+        .points()
+        .map(|(p, _)| {
+            let cands = decoded_points
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entity)| {
+                    let EntityDefinition::Free(PlanarCurve::Point(pos)) = &entity.definition else {
+                        return None;
+                    };
+                    near(sketch, p, pos).then_some(i)
+                })
+                .collect();
+            (p, cands)
+        })
+        .collect();
+
+    struct Search<'a> {
+        sketch: &'a Sketch,
+        decoded_points: &'a [&'a SketchEntity<Planar>],
+        decoded_curves: &'a [&'a SketchEntity<Planar>],
+        curve_candidates: &'a [Vec<usize>],
+        point_candidates: &'a [(PointId, Vec<usize>)],
+        dims: &'a [DimCheck<'a>],
+        geom_expected: &'a [Rule],
+        geom_actual: &'a [&'a SketchRelation<Planar>],
+        used_curves: Vec<bool>,
+        used_points: Vec<bool>,
+        curves: Vec<SketchEntityId>,
+        points: Vec<SketchEntityId>,
+        first_dim_error: Option<String>,
+        saw_mapping: bool,
+    }
+
+    impl Search<'_> {
+        fn assign_curves(&mut self, index: usize) -> bool {
+            if index == self.curve_candidates.len() {
+                return self.assign_points(0);
+            }
+            for &cand in &self.curve_candidates[index] {
+                if self.used_curves[cand] {
+                    continue;
+                }
+                self.used_curves[cand] = true;
+                self.curves.push(self.decoded_curves[cand].id.clone());
+                if self.assign_curves(index + 1) {
+                    return true;
+                }
+                self.curves.pop();
+                self.used_curves[cand] = false;
+            }
+            false
+        }
+
+        fn assign_points(&mut self, index: usize) -> bool {
+            if index == self.point_candidates.len() {
+                self.saw_mapping = true;
+                let map = SketchMap {
+                    points: &self.points,
+                    curves: &self.curves,
+                };
+                for (name, rule, relation) in self.dims {
+                    if !map.matches(*rule, relation) {
+                        if self.first_dim_error.is_none() {
+                            self.first_dim_error = Some(name.clone());
+                        }
+                        return false;
+                    }
+                }
+                let mut used = vec![false; self.geom_actual.len()];
+                return match_geometric(&map, self.geom_expected, self.geom_actual, &mut used);
+            }
+            let (point, cands) = &self.point_candidates[index];
+            for &cand in cands {
+                if self.used_points[cand] {
+                    continue;
+                }
+                let entity = self.decoded_points[cand];
+                if !roles_match(self.sketch, *point, &self.curves, &entity.roles) {
+                    continue;
+                }
+                self.used_points[cand] = true;
+                self.points.push(entity.id.clone());
+                if self.assign_points(index + 1) {
+                    return true;
+                }
+                self.points.pop();
+                self.used_points[cand] = false;
+            }
+            false
+        }
+    }
+
+    let mut search = Search {
+        sketch,
+        decoded_points: &decoded_points,
+        decoded_curves: &decoded_curves,
+        curve_candidates: &curve_candidates,
+        point_candidates: &point_candidates,
+        dims,
+        geom_expected: &geom_expected,
+        geom_actual,
+        used_curves: vec![false; decoded_curves.len()],
+        used_points: vec![false; decoded_points.len()],
+        curves: Vec::with_capacity(curve_candidates.len()),
+        points: Vec::with_capacity(point_candidates.len()),
+        first_dim_error: None,
+        saw_mapping: false,
+    };
+    if search.assign_curves(0) {
+        return Ok(());
+    }
+    if let Some(name) = search.first_dim_error {
+        eyre::bail!("wrong sketch members or direction for {name}");
+    }
+    if !search.saw_mapping {
+        if let Some((name, _, _)) = dims.first() {
+            eyre::bail!("wrong sketch members or direction for {name}");
+        }
+        eyre::bail!("could not match decoded sketch entities");
+    }
+    eyre::bail!("wrong geometric sketch constraints")
 }
 
 pub(super) fn features(
@@ -269,6 +529,10 @@ pub(super) fn features(
         ir.design.sketch_constraints.len() == rules,
         "sketch constraint count changed"
     );
+    let mut dims_by_sketch: std::collections::BTreeMap<SketchId, Vec<DimCheck<'_>>> =
+        std::collections::BTreeMap::new();
+    let mut geom_by_sketch: std::collections::BTreeMap<DecodedId, Vec<&SketchRelation<Planar>>> =
+        std::collections::BTreeMap::new();
     for constraint in &ir.design.sketch_constraints {
         let driver = match &constraint.relation {
             SketchRelation::Distance {
@@ -282,32 +546,44 @@ pub(super) fn features(
             | SketchRelation::Angle {
                 value: Dimension::Parameter(p),
                 ..
-            } => p,
-            _ => continue,
+            } => Some(p),
+            _ => None,
         };
-        let name = ir
-            .design
-            .parameters
-            .iter()
-            .find(|p| &p.id == driver)
-            .and_then(|p| p.name.as_ref())
-            .ok_or_eyre("missing decoded dimension name")?
-            .as_str();
-        let (id, rule) = targets
-            .remove(name)
-            .ok_or_eyre("unexpected decoded dimension")?;
-        let measured = Measured {
-            ir,
-            id: &constraint.sketch,
-            sketch: recipe.sketch_of(id),
-        };
-        ensure!(
-            sketches.get(&id) == Some(&constraint.sketch)
-                && measured.matches(rule, &constraint.relation),
-            "wrong sketch members or direction for {name}"
-        );
+        if let Some(driver) = driver {
+            let name = ir
+                .design
+                .parameters
+                .iter()
+                .find(|p| &p.id == driver)
+                .and_then(|p| p.name.as_ref())
+                .ok_or_eyre("missing decoded dimension name")?
+                .as_str();
+            let (id, rule) = targets
+                .remove(name)
+                .ok_or_eyre("unexpected decoded dimension")?;
+            ensure!(
+                sketches.get(&id) == Some(&constraint.sketch),
+                "wrong sketch members or direction for {name}"
+            );
+            dims_by_sketch.entry(id).or_default().push((
+                name.to_owned(),
+                rule,
+                &constraint.relation,
+            ));
+        } else {
+            geom_by_sketch
+                .entry(constraint.sketch.clone())
+                .or_default()
+                .push(&constraint.relation);
+        }
     }
     ensure!(targets.is_empty(), "missing decoded dimensions");
+    for (id, decoded_id) in &sketches {
+        let dims = dims_by_sketch.remove(id).unwrap_or_default();
+        let geom = geom_by_sketch.remove(decoded_id).unwrap_or_default();
+        verify_sketch(recipe.sketch_of(*id), decoded_id, ir, &dims, &geom)?;
+    }
+    ensure!(geom_by_sketch.is_empty(), "unexpected sketch constraints");
     Ok(())
 }
 

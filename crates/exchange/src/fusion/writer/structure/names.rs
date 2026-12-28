@@ -43,6 +43,36 @@ impl Taken {
     }
 }
 
+/// Rename library-generated parameters that collide with names reserved for later features
+pub fn free_reserved(
+    segment: &mut Segment,
+    keep: &BTreeSet<String>,
+    reserved: &BTreeSet<String>,
+) -> Result<()> {
+    let params = super::parameter::all(segment)?;
+    let mut taken: BTreeSet<String> = reserved.clone();
+    for (_, p) in &params {
+        taken.insert(p.name.to_ascii_lowercase());
+    }
+    let mut next = 1_u64;
+    for (id, mut p) in params {
+        let lower = p.name.to_ascii_lowercase();
+        if keep.contains(&lower) || !reserved.contains(&lower) {
+            continue;
+        }
+        let fresh = loop {
+            let candidate = format!("d{next}");
+            next += 1;
+            if taken.insert(candidate.clone()) {
+                break candidate;
+            }
+        };
+        p.name = fresh;
+        segment.get_mut(id)?.body = p.encode()?;
+    }
+    Ok(())
+}
+
 /// The type of the list
 pub const COLLECTION: &str = "B0556F58-EE09-46A7-B18F-E296F48E5B13";
 

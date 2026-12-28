@@ -379,11 +379,13 @@ The optional `fusion` feature of `feruscad-exchange` writes F3D parts.
   blind cuts from either cap, blind cuts along the XY plane normal, and
   vertical corner fillets and even chamfers.
   Rows keep separate features and their position formulas, including negative spacing.
-  The writer checks cut outlines and overlaps before writing the step records.
-  It supports a drill at the sketch origin and angles between lines up to half
-  a turn. As a precaution, it ignores case when comparing parameter names with
-  each other and with reserved constants, functions, operators and units.
-  Transfers identify signed coordinates that must stay on the same side of zero
+  The writer checks cut outlines and crossing overlaps before writing the step
+  records, while allowing strictly nested cuts such as counterbores and stepped
+  pockets. It supports a drill at the sketch origin and angles between lines up
+  to half a turn. As a precaution, it ignores case when comparing parameter
+  names with each other and with reserved constants, functions, operators and
+  units. Transfers identify signed distances and angles that must stay on the
+  same side of zero
 - `HistoryMode::Strict` requires `EditableHistory`. With `AllowFixed`, a checked
   intermediate block at the origin can become a constant pad with later steps
   on unique supports (`CheckedIntermediateSolid`). Otherwise the writer stores
@@ -391,8 +393,8 @@ The optional `fusion` feature of `feruscad-exchange` writes F3D parts.
   inferred rules, sketch freedom, replay refusals and invalidated checks
 - `write_fusion_fixed` stores the exact bodies at the requested placement.
   Both writers check the saved geometry. History readback checks the timeline,
-  equations, sketch constraint count and selected edges. It checks each
-  dimension's measured points or curves, direction and driving parameter.
+  equations, selected edges, driving dimensions (measured entities, direction
+  and parameter) and geometric sketch constraints (type and members).
   If a mesh corner differs from an analytic intersection, the writer checks
   the saved edges against the exact STEP trims
 - The record writer adapts the [cadmpeg contributors' format notes](https://github.com/cadmpeg/cadmpeg/tree/2b8884d9cf373f605963547cbb2cd374ba763e42/docs/formats)

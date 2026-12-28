@@ -42,6 +42,11 @@ pub(super) struct FailedStep {
     name: Key,
 }
 
+/// An intermediate solid that cannot be represented as a constant block at the origin
+#[derive(Debug, thiserror::Error)]
+#[error("intermediate solid cannot be stored as a block")]
+pub(super) struct NonBlockBase;
+
 struct Cut {
     index: usize,
     outline: Loop,
@@ -163,23 +168,38 @@ pub(super) fn preflight(
         Profile::with_holes(boundary.clone(), vec![cut.outline.clone()])
             .wrap_err_with(|| format!("{}: cut outside the base outline", step.name))
             .map_err(|e| (i + 2, e))?;
-        // touching or nested tools can change the faces named by the later cut
+        // crossing or touching tools can change the faces named by the later cut,
+        // while strictly nested cuts (counterbores, stepped pockets, holes in pockets) work
         let bounds = cut.outline.bounds();
         for other in &later {
             if cut.low <= other.high
                 && other.low <= cut.high
                 && bounds.meets(other.outline.bounds())
-                && Profile::with_holes(
+            {
+                let apart = Profile::with_holes(
                     boundary.clone(),
                     vec![cut.outline.clone(), other.outline.clone()],
                 )
-                .is_err()
-            {
-                let name = &part.then[other.index].name;
-                return Err((
-                    other.index + 2,
-                    eyre!("{name}: overlapping cuts with {}", step.name),
-                ));
+                .is_ok();
+                let nested = !apart && {
+                    let (a, b) = (cut.outline.area().abs(), other.outline.area().abs());
+                    (a >= b
+                        && Profile::with_holes(cut.outline.clone(), vec![other.outline.clone()])
+                            .is_ok())
+                        || (b >= a
+                            && Profile::with_holes(
+                                other.outline.clone(),
+                                vec![cut.outline.clone()],
+                            )
+                            .is_ok())
+                };
+                if !apart && !nested {
+                    let name = &part.then[other.index].name;
+                    return Err((
+                        other.index + 2,
+                        eyre!("{name}: overlapping cuts with {}", step.name),
+                    ));
+                }
             }
         }
         later.push(cut);
@@ -340,7 +360,8 @@ impl<'a> Translation<'a> {
             || base.euler() != 2
             || (base.volume() - size.x * size.y * size.z).abs() > 1e-9 * base.volume()
         {
-            bail!("intermediate solid is not a block at the origin");
+            return Err(eyre!("intermediate solid is not a block at the origin"))
+                .wrap_err(NonBlockBase);
         }
         for axis in [Direction::X, Direction::Y, Direction::Z] {
             for sign in [-1., 1.] {
@@ -358,7 +379,7 @@ impl<'a> Translation<'a> {
                     .count()
                     != 1
                 {
-                    bail!("ambiguous intermediate face");
+                    return Err(eyre!("ambiguous intermediate face")).wrap_err(NonBlockBase);
                 }
             }
         }
@@ -760,6 +781,25 @@ impl<'a> Translation<'a> {
         }
         if (stated - value).abs() > SPECK || is_near(0.0) || is_near(HALF) {
             bail!("{formula} is no angle between two lines");
+        }
+        if !formula.is_fixed() {
+            let range = if value > 0.0 {
+                "between 0 and 180 degrees"
+            } else {
+                "between -180 and 0 degrees"
+            };
+            self.assumptions.push(
+                super::evidence(
+                    name,
+                    "angle",
+                    crate::Origin::Inferred,
+                    Outcome::Translated,
+                    "signed_angle_side",
+                )
+                .detail(format!(
+                    "The unsigned minor angle assumes {formula} stays strictly {range}"
+                )),
+            );
         }
         let is_turned = is_from_turned != is_to_turned;
         let expr = self.expr(formula)?;

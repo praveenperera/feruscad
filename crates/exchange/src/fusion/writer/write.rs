@@ -125,20 +125,31 @@ pub(super) fn encode(recipe: &Recipe, shapes: &[Vec<Shape>]) -> Result<Written> 
     let bodies = recipe.bodies().len();
     let (base, later) = shapes.split_at(bodies);
     let first = base.last().ok_or_eyre("no step makes a body")?;
-    let sizes = recipe
+    let sizes: BTreeSet<SizeId> = recipe
         .sizes()
         .map(|(id, _)| id)
-        .filter(|id| !split.own.contains(id));
+        .filter(|id| !split.own.contains(id))
+        .collect();
+    let passed_names: BTreeSet<String> = sizes
+        .iter()
+        .map(|&id| recipe.named(id).name().to_ascii_lowercase())
+        .collect();
     for (now, start) in later.iter().flat_map(|state| state.iter().zip(first)) {
         check_room(start.bounds(), now.bounds())?;
     }
-    let ir = lower(recipe, &split.base, &sizes.collect(), first)?;
+    let ir = lower(recipe, &split.base, &sizes, first)?;
     let (bytes, losses) = archive::library_file(&ir)?;
 
     let mut package = Package::read(&bytes)?;
     let (path, mut segment) = Segment::of(&package, "Design")?;
     repair(&mut segment)?;
-    let equation = |name: &str| recipe.find(name).map(|id| recipe.equation(id));
+    names::free_reserved(&mut segment, &passed_names, recipe.taken())?;
+    let equation = |name: &str| {
+        recipe
+            .find(name)
+            .filter(|id| sizes.contains(id))
+            .map(|id| recipe.equation(id))
+    };
     set_equations(&mut segment, equation)?;
 
     if !split.items.is_empty() {
