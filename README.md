@@ -178,7 +178,7 @@ You can import STL, OBJ, 3MF, GLB, DXF, and SVG files. FerusCAD exports checked 
 | add up tolerances and distinguish proofs from sample checks | [docs/tolerance.md](docs/tolerance.md) |
 | look up commands, options, JSON output, and exit codes | [docs/command.md](docs/command.md) |
 | check which curves and corners a STEP file keeps | [docs/step.md](docs/step.md) |
-| use Rust to check that the slicer preserved bores, thin walls, and gaps | [docs/toolpath-check.md](docs/toolpath-check.md) |
+| check sliced G-code for bores, thin walls, gaps and trapped support (`feruscad check-toolpath`) | [docs/toolpath-check.md](docs/toolpath-check.md) |
 | edit a part’s sketches and features in FreeCAD | [docs/freecad.md](docs/freecad.md) |
 | get the steps, sketches, and face names of a design as JSON | [docs/history.md](docs/history.md) |
 | write a model in Rust | `cargo doc --open -p feruscad`, the pages in `docs/`, and the models in `crates/models` |

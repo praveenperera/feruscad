@@ -331,3 +331,48 @@ fn missing_oversized_and_malformed_files_fail_before_checks() {
         "line 2: unsupported motion",
     );
 }
+
+#[test]
+fn invalid_entries_name_their_slot_and_text_output_rounds_and_escapes_names() {
+    let folder = plate(
+        "toolpath-polish",
+        PLATE,
+        r#"{"walls":[{"name":"","probe":{"point":[0,0]},"min_wall_lines":0,"z_range":[0.2,0.2]}]}"#,
+    );
+    error(&folder, &EXPECT, "bad_command", "walls[0]");
+
+    let control_name = r#"{"walls":[{"name":"w\n\u001b[2JPASS","probe":{"point":[50,50]},"min_wall_lines":1,"z_range":[0.2,0.2]}]}"#;
+    fs::write(folder.0.join("checks.json"), control_name).unwrap();
+    let (exit, out) = folder.told(&["check-toolpath", "plate.gcode", "--expect", "checks.json"]);
+    assert_eq!(exit, 1);
+    assert!(!out.contains('\x1b'), "raw escape leaked: {out:?}");
+    assert_has(&out, &["missing_wall for \"w\\n\\u{1b}[2JPASS\""]);
+    let json = answer(&folder, &EXPECT, 1);
+    assert_eq!(json["findings"][0]["kind"], "missing_wall");
+    assert_eq!(json["findings"][0]["feature_name"], "w\n\x1b[2JPASS");
+
+    let extra = r#"{
+        "bores": [
+            {"name": "blocked", "center_xy": [2.2, 0], "nominal_diameter_mm": 4, "min_clear_diameter_mm": 3.5, "z_range": [0.2, 0.2]},
+            {"name": "high", "center_xy": [0, 0], "nominal_diameter_mm": 4, "min_clear_diameter_mm": 3.5, "z_range": [0.2, 1.0]},
+            {"name": "above", "center_xy": [0, 0], "nominal_diameter_mm": 4, "min_clear_diameter_mm": 3.5, "z_range": [2.0, 2.4]}
+        ]
+    }"#;
+    fs::write(folder.0.join("checks.json"), extra).unwrap();
+    let json = answer(&folder, &EXPECT, 1);
+    let finding_kinds: Vec<&str> = json["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    assert!(finding_kinds.contains(&"closed_bore"), "{json}");
+    assert!(finding_kinds.contains(&"unprinted_height"), "{json}");
+    let uncheckable_kinds: Vec<&str> = json["uncheckable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["kind"].as_str().unwrap())
+        .collect();
+    assert!(uncheckable_kinds.contains(&"no_layers"), "{json}");
+}

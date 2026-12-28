@@ -68,6 +68,33 @@ line failures also give `measured_lines` and `required_lines`. Each entry in
 `uncheckable` gives a `kind`, a `message` and the feature, layer or source
 line when known. Both lists must be empty for a pass.
 
+### Finding kinds
+
+| `kind` | Meaning | `measured_mm` | `required_mm` |
+| --- | --- | --- | --- |
+| `closed_bore` | Plastic blocks the bore center | Clear diameter (`0`) | Minimum clear diameter |
+| `shrunk_bore` | Bore opening is smaller than allowed | Measured clear diameter | Minimum clear diameter |
+| `missing_bore_wall` | Perimeter around the bore is incomplete or missing | Longest unbroken perimeter arc ratio or gap opening (`0` when no wall) | Required perimeter coverage |
+| `missing_wall` | No perimeter crosses the wall probe | Equivalent width (`0`) | Minimum lines × outer wall width |
+| `too_few_wall_lines` | Fewer wall lines than requested | Measured lines × outer wall width | Minimum lines × outer wall width |
+| `unprinted_height` | Part of the requested Z range has no plastic | Printed height across the range | Requested Z span |
+| `fused` | Two objects touch or overlap | Signed gap (`<= 0`) | Minimum gap |
+| `narrow_gap` | Gap between two objects is below the limit | Measured gap | Minimum gap |
+| `trapped_support` | Support has no 0.2 mm grid path to the outside | Available opening (`0`) | Grid cell size (`0.2`) |
+
+### Uncheckable kinds
+
+| `kind` | Meaning |
+| --- | --- |
+| `no_layers` | No printed layer overlaps the check's `z_range` |
+| `object_labels` | Missing object labels, or one of the two clearance objects has no plastic at that layer |
+| `feature_labels` | Missing slicer `TYPE` or `FEATURE` comments on plastic needed for the check |
+| `extrusion_mode` | Firmware extrusion mode (`G90`/`G91`/`M82`/`M83`) is ambiguous at `line` |
+| `layer_height` | Layer thickness above a gap could not be determined from comments |
+| `support_resolution` | Support feature is finer than the 0.2 mm escape grid |
+| `grid_limit` | Print bounding grid exceeds the support escape cell limit |
+| `work_limit` | A check hit its per-check segment work budget |
+
 ## From Rust
 
 Use the same checks in `feruscad-files`.
