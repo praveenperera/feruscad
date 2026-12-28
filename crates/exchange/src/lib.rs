@@ -63,7 +63,7 @@ pub use select::{Selected, Selection};
 #[cfg(feature = "solidworks")]
 pub use solidworks::read::{
     SolidworksDimension, SolidworksFeature, SolidworksHistory, solidworks_format,
-    solidworks_members,
+    solidworks_members, solidworks_members_within,
 };
 #[cfg(feature = "solidworks")]
 /// SLDPRT writers for rebuilt parts and placed fixed solids, with offline checks and transfer reports

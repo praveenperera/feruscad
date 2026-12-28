@@ -1140,6 +1140,41 @@ fn solidworks_unreadable_component_lists_keep_file_names_and_report() {
     .unwrap();
     let refused = run(&dir, &["inspect", "lfs.sldasm"], 1);
     assert_eq!(refused["code"], "invalid_input");
+    assert_eq!(refused["source"]["name"], "lfs.sldasm");
     assert_eq!(refused["source"]["format"], "sldasm");
-    assert!(!refused["transfers"].as_array().unwrap().is_empty());
+    assert_has(
+        refused["message"].as_str().unwrap(),
+        &["invalid supplied member old.sldasm"],
+    );
+    assert!(reasons(&refused).contains(&"solidworks_incomplete"));
+    assert!(reasons(&refused).contains(&"solidworks_saved_placements"));
+}
+
+#[test]
+fn solidworks_lookup_stops_at_the_shared_limit_and_keeps_the_refusal_report() {
+    use solidworks::{STILL, assembly, compressed_assembly};
+
+    let dir = Folder::new("solidworks-lookup-limit", &[("bad.sldprt", "pointer")]);
+    // lookup takes names from the end, but import visits the first link first.
+    // looking inside a.sldasm after the limit would supply bad.sldprt and mask the limit
+    let first = assembly(&[("bad.sldprt", STILL)]);
+    fs::write(dir.0.join("a.sldasm"), first).unwrap();
+    let large = compressed_assembly(16 << 20);
+    let mut links = vec![("a.sldasm", STILL)];
+    for name in [
+        "b.sldasm", "c.sldasm", "d.sldasm", "e.sldasm", "f.sldasm", "g.sldasm", "h.sldasm",
+        "i.sldasm",
+    ] {
+        fs::write(dir.0.join(name), &large).unwrap();
+        links.push((name, STILL));
+    }
+    fs::write(dir.0.join("top.sldasm"), assembly(&links)).unwrap();
+
+    let refused = run(&dir, &["convert", "top.sldasm", "-o", "absent.step"], 1);
+    assert_eq!(refused["code"], "limit_exceeded");
+    assert_eq!(refused["source"]["name"], "top.sldasm");
+    assert_eq!(refused["source"]["format"], "sldasm");
+    assert!(reasons(&refused).contains(&"solidworks_saved_placements"));
+    assert!(reasons(&refused).contains(&"solidworks_incomplete"));
+    assert!(!dir.0.join("absent.step").exists());
 }

@@ -166,8 +166,11 @@ has no editable timeline. Validation is offline only. **0 native Inventor runs**
 
 Use `feruscad inspect` or `feruscad convert` for `.sldprt` and `.sldasm` files.
 In the Rust library, enable `solidworks` in `feruscad-exchange`. Use `solidworks_format` to identify
-SLDPRT parts and SLDASM assemblies by their contents. Call `solidworks_members`
-for each assembly, including subassemblies. Supply the files to `Exchange::open`
+SLDPRT parts and SLDASM assemblies by their contents. Use `solidworks_members`
+for one assembly. For nested assemblies, set `remaining` to `limits.expanded_bytes`
+once and pass `&mut remaining` to `solidworks_members_within` for every lookup,
+starting with the top assembly. Stop lookups on `Refusal::LimitExceeded` or
+when no bytes remain. Supply the files, including any that failed lookup, to `Exchange::open`
 in `Inputs.dependencies`. The reader uses only the last name in each path and
 ignores ASCII case. It never opens paths from the assembly.
 If two saved paths end in the same filename, the reader uses the same supplied

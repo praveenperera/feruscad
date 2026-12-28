@@ -43,8 +43,16 @@ impl Allowance {
         Self(limit.min(128 << 20))
     }
 
+    pub fn remaining(&self) -> usize {
+        self.0
+    }
+
     fn charge(&mut self, n: usize) -> Result<()> {
-        self.0 = self.0.checked_sub(n).ok_or(Refusal::LimitExceeded)?;
+        let Some(left) = self.0.checked_sub(n) else {
+            self.0 = 0;
+            return Err(Refusal::LimitExceeded.into());
+        };
+        self.0 = left;
         Ok(())
     }
 
@@ -55,9 +63,13 @@ impl Allowance {
             check_budget()?;
             let start = decoder.total_in() as usize;
             let before = decoder.total_out();
-            let status = decoder.decompress(&data[start..], &mut buffer, FlushDecompress::None)?;
+            // one extra byte distinguishes overflow from an exact fit with a pending trailer
+            let size = buffer.len().min(self.0 + 1);
+            let status =
+                decoder.decompress(&data[start..], &mut buffer[..size], FlushDecompress::None);
             let n = (decoder.total_out() - before) as usize;
             self.charge(n)?;
+            let status = status?;
             out.extend_from_slice(&buffer[..n]);
             if status == Status::StreamEnd {
                 ensure!(

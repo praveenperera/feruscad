@@ -11,7 +11,7 @@ use std::{
 use feruscad_exchange::{
     Exchange, ExchangeError, FileUnit, Format, Input, Inputs, Inventory, Limits, Policy, Refusal,
     Report, Selection, Session, SvgLook, Target, inventor_format, inventor_members,
-    solidworks_format, solidworks_members, supported_formats,
+    solidworks_format, solidworks_members_within, supported_formats,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -142,10 +142,20 @@ impl Assembly {
         }
     }
 
-    fn members(self, bytes: &[u8]) -> Result<Vec<String>, Refusal> {
-        match self {
+    fn discover(self, bytes: &[u8], expanded: &mut usize, pending: &mut Vec<String>) {
+        if *expanded == 0 {
+            return;
+        }
+        let members = match self {
+            // Inventor links are an uncompressed stream bounded by the input size
             Self::Inventor => inventor_members(bytes),
-            Self::Solidworks => solidworks_members(bytes),
+            Self::Solidworks => solidworks_members_within(bytes, expanded),
+        };
+        // keep the file for Exchange::open to report the failure with source context
+        match members {
+            Ok(names) => pending.extend(names),
+            Err(Refusal::LimitExceeded) => *expanded = 0,
+            Err(_) => {}
         }
     }
 }
@@ -172,9 +182,10 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathB
         Assembly::Inventor => (Format::Ipt.extension(), Format::Iam.extension()),
         Assembly::Solidworks => (Format::Sldprt.extension(), Format::Sldasm.extension()),
     };
-    // only paths returned by the host directory listing can reach file::read;
-    // let Exchange::open report unreadable component trees with full source context
-    let mut pending = assembly.members(&bytes).unwrap_or_default();
+    let mut expanded = limits.expanded_bytes;
+    let mut pending = Vec::new();
+    assembly.discover(&bytes, &mut expanded, &mut pending);
+    // only paths returned by the host directory listing can reach file::read
     let dir = args
         .file
         .parent()
@@ -221,7 +232,7 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathB
                 return Err(reject(Refusal::LimitExceeded.into()));
             }
             if nested {
-                pending.extend(assembly.members(&data).unwrap_or_default());
+                assembly.discover(&data, &mut expanded, &mut pending);
             }
             members.push((label, data));
             paths.push(path);

@@ -4,8 +4,8 @@
 use cfb::{CompoundFile, Version};
 use feruscad_exchange::{
     Exchange, ExchangeError, Format, Input, Inputs, Limits, Origin, Outcome, Policy, Refusal,
-    Selection, Session, Target, solidworks_format, solidworks_members, write_solidworks,
-    write_solidworks_fixed,
+    Selection, Session, Target, solidworks_format, solidworks_members, solidworks_members_within,
+    write_solidworks, write_solidworks_fixed,
 };
 use feruscad_files::{
     FileUnit, ParasolidAssembly, ParasolidName, ParasolidSchema,
@@ -409,6 +409,99 @@ fn resolve(root: &[u8], deps: &[(&str, &[u8])]) -> Result<Session, ExchangeError
         .map(|&(name, bytes)| Input { name, bytes })
         .collect();
     Exchange::open(input, Limits::default())
+}
+
+#[test]
+fn invalid_supplied_files_keep_the_member_name_and_assembly_report() {
+    for (name, data, cause) in [
+        (
+            "sub.sldasm",
+            &b"version https://git-lfs.github.com/spec/v1\n"[..],
+            "invalid supplied member",
+        ),
+        (
+            "plate.sldprt",
+            &b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"[..],
+            "short compound sector",
+        ),
+    ] {
+        let root = assembly(&[(name, STILL, false)]);
+        let error = resolve(&root, &[(name, data)]).unwrap_err();
+        let ExchangeError::InvalidSource {
+            reason: Refusal::InvalidInput { message },
+            inventory,
+        } = error
+        else {
+            panic!("{error}");
+        };
+        assert!(
+            message.contains(name) && message.contains(cause),
+            "{message}"
+        );
+        assert_eq!(inventory.name, "Root.SLDASM");
+        assert_eq!(inventory.format, Format::Sldasm);
+        assert!(
+            inventory
+                .transfers
+                .iter()
+                .any(|t| t.reason == "solidworks_incomplete")
+        );
+    }
+}
+
+#[test]
+fn opening_an_oversized_member_directory_keeps_the_limit_refusal() {
+    let root = assembly(&[("sub.sldasm", STILL, false)]);
+    let sub = v4_archive(&vec![(TREE, &[][..]); 16385]);
+    assert!(matches!(
+        resolve(&root, &[("sub.sldasm", &sub)]),
+        Err(ExchangeError::InvalidSource {
+            reason: Refusal::LimitExceeded,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn member_discovery_charges_stored_and_inflated_bytes_across_assemblies() {
+    let root = tree(&[("sub.sldasm", STILL, false)]);
+    let xml = tree(&[("plate.sldprt", STILL, false)]);
+    let packed = zlib(xml.as_bytes());
+    let sub = compound(&[(&format!("{TREE}__ZLB"), &packed)]);
+    let cost = packed.len() + xml.len();
+    let mut left = root.len() + 2 * cost - 1;
+    assert_eq!(
+        solidworks_members_within(&compound(&[(TREE, root.as_bytes())]), &mut left).unwrap(),
+        ["sub.sldasm"]
+    );
+    assert_eq!(left, 2 * cost - 1);
+    assert_eq!(
+        solidworks_members_within(&sub, &mut left).unwrap(),
+        ["plate.sldprt"]
+    );
+    assert_eq!(left, cost - 1);
+    assert_eq!(
+        solidworks_members_within(&sub, &mut left),
+        Err(Refusal::LimitExceeded)
+    );
+    assert_eq!(left, 0);
+
+    let mut left = cost;
+    assert_eq!(
+        solidworks_members_within(&sub, &mut left).unwrap(),
+        ["plate.sldprt"]
+    );
+    assert_eq!(left, 0);
+
+    let mut trailing = packed;
+    trailing.push(0);
+    let broken = compound(&[(&format!("{TREE}__ZLB"), &trailing)]);
+    let mut left = cost + 10;
+    assert!(matches!(
+        solidworks_members_within(&broken, &mut left),
+        Err(Refusal::InvalidInput { .. })
+    ));
+    assert_eq!(left, 9);
 }
 
 #[test]

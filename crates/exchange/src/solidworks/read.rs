@@ -82,15 +82,28 @@ pub fn solidworks_format(_name: &str, bytes: &[u8]) -> Option<Format> {
 }
 
 /// Distinct active direct sibling basenames, in lowercase, without following saved paths
+///
+/// Use [`solidworks_members_within`] to share a byte limit across assemblies
 pub fn solidworks_members(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
-    let mut source = detect(bytes, MOST_BYTES)?.ok_or(Refusal::UnsupportedFormat)?;
+    let mut remaining = MOST_BYTES;
+    solidworks_members_within(bytes, &mut remaining)
+}
+
+/// List direct siblings as in [`solidworks_members`], charging stored and expanded
+/// component tree bytes to `remaining` even if the tree is invalid. Each lookup
+/// also has the reader's 128 MiB cap
+pub fn solidworks_members_within(
+    bytes: &[u8],
+    remaining: &mut usize,
+) -> Result<Vec<String>, Refusal> {
+    let mut source = detect(bytes, *remaining)?.ok_or(Refusal::UnsupportedFormat)?;
     if source.format == Format::Sldprt {
         return Ok(vec![]);
     }
-    let data = source
-        .file
-        .read(TREE, &mut source.allowance)
-        .map_err(failure)?;
+    let before = source.allowance.remaining();
+    let data = source.file.read(TREE, &mut source.allowance);
+    *remaining -= before - source.allowance.remaining();
+    let data = data.map_err(failure)?;
     Ok(assembly::tree(&data)
         .map_err(failure)?
         .root
@@ -409,7 +422,9 @@ impl<'a> Import<'a> {
             let component = source.is_none();
             let file = match source {
                 Some(file) => file,
-                None => Storage::open(input.bytes)?.ok_or_eyre("invalid supplied member")?,
+                None => Storage::open(input.bytes)
+                    .wrap_err_with(|| format!("opening {name}"))?
+                    .ok_or_else(|| eyre::eyre!("invalid supplied member {name}"))?,
             };
             ensure!(
                 identify(&file) == Some(format),
