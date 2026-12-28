@@ -242,6 +242,8 @@ line. For another printer, nozzle or material make another file, and name it wit
 
 ## Export editable CAD or convert files
 
+Editable CAD export (`--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--cad-part`, `--cad-history`) and CLI file conversion (`formats`, `inspect`, `convert`) require FerusCAD `0.3.0+` (check `feruscad --version`; if an older release is installed, [build from source](install.md#build-from-source)).
+
 `export` can also write CAD files beside the slicer output: `--step` (AP214 by default, or `--step-schema ap242`), `--fcstd` (FreeCAD), `--ipt` (Inventor), `--sldprt` (SOLIDWORKS), and `--f3d` (Fusion 360).
 
 ```sh

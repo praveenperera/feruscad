@@ -55,10 +55,10 @@ and hardware parameters, joint swing and the dimensions and options of individua
 slides, latches, pockets and snaps, printer calibration fields, slicer internals and the
 internal geometry, solver and paint algorithms.
 
-The [baseline](crates/lang/tests/ir_completeness/baseline.md) covers 87 paths under `examples/`,
-`models/` and `site/demos/`. Evaluate each file with its own assets. Count all 177 selectable
-parts, including references, separately from the 87 whole designs. Of 15 files under `examples/`,
-14 are byte-identical to files under `models/`. This gives 73 distinct file contents and 155
+The [baseline](crates/lang/tests/ir_completeness/baseline.md) covers 88 paths under `examples/`,
+`models/` and `site/demos/`. Evaluate each file with its own assets. Count all 178 selectable
+parts, including references, separately from the 88 whole designs. Of 16 files under `examples/`,
+14 are byte-identical to files under `models/`. This gives 74 distinct file contents and 156
 distinct pairs of file contents and part name. The project fixture
 `crates/project/tests/fixtures/plate.fcad` is an additional edit control. A partial result has
 a plan and reported omissions. Partial captures verify default-size geometry equivalence of

@@ -79,7 +79,7 @@ Every editable export rebuilds the captured history with your active input value
 
 ## Use the local CLI
 
-With [FerusCAD installed](install.md), run `formats`, `inspect`, and `convert` from the folder containing your CAD files:
+CLI conversion (`formats`, `inspect`, `convert`) requires FerusCAD `0.3.0+`. Check `feruscad --version` first; if an older release is installed, [build from source](install.md#build-from-source). Run these commands from the folder containing your CAD files:
 
 ```sh
 feruscad formats --json
@@ -116,7 +116,7 @@ See [command.md](command.md#inspect-and-convert-cad-files) for every CLI convers
 | Refusal or symptom | Why it happens | How to fix it |
 | --- | --- | --- |
 | `select one part with --cad-part` (`export`) | `--ipt`, `--sldprt`, or `--f3d` was requested on a multi-part `.fcad` design | Pass `--cad-part NAME` using one of the part names printed in the error |
-| `strict CAD history refused` / `strict FreeCAD history refused` (`export --cad-history strict`) | A part uses features outside shared editable history (for example lofts, sweeps, threads, `common`, `part_of_bodies`, or a SOLIDWORKS first boss not starting at the origin) | Check the listed `transfers` reasons; isolate an editable part with `--cad-part NAME`, use default `--cad-history allow-fixed` for a checked fallback, or export exact B-Rep with `--step --step-schema ap242` |
+| `strict CAD history refused` / `strict FreeCAD history refused` (`export --cad-history strict`) | A part uses features outside shared editable history (for example lofts, sweeps, threads, `common`, `part_of_bodies`, or a SOLIDWORKS first boss not starting at the origin) | Check the listed `transfers` reasons; isolate an editable part with `--cad-part NAME`, use default `--cad-history allow-fixed` for a checked fallback, or export exact B-Rep with `--step part.step --step-schema ap242` |
 | `F3D/IPT/SLDPRT encoding failed: missing exact face`, curved-face faceting refusal, or `needs one connected solid` (`export --ipt` / `--sldprt` / `--f3d`) | `--ipt`, `--sldprt`, and `--f3d` never substitute flat facets for unsupported curved faces (and `--ipt`/`--sldprt` require a single connected solid); when a part has unsupported curved faces, export stops with exit code 2 and writes no slicer or CAD files even under `--cad-history allow-fixed` | Omit `--ipt` / `--sldprt` / `--f3d` for that part and export `--step` or `--fcstd` instead |
 | `one_solid_required` (`convert --to ipt`) | Inventor IPT output requires exactly one placement of one closed solid | Run `feruscad inspect FILE` and pass `--select body-1.1` (one occurrence ID) |
 | Missing assembly members (`IAM` or `SLDASM`) | Referenced parts or subassemblies are missing from the folder, or the file was opened in the browser | Put all referenced files in the same folder as the top assembly and run `feruscad convert` locally |

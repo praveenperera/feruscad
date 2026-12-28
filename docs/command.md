@@ -687,7 +687,7 @@ exit codes are the same with and without it:
 | --- | --- |
 | 0 | all is well |
 | 1 | the model, its sizes or its design are refused, or a toolpath check failed or could not finish |
-| 2 | an argument is wrong, a name is unknown, or a file cannot be read or written |
+| 2 | an argument is wrong, a name is unknown, a file cannot be read or written, or CAD export is refused (`--cad-history strict` or unsupported curved faces on `--ipt`/`--sldprt`/`--f3d`) |
 | 3 | feruscad itself failed |
 
 Exit code 3 is a mistake in feruscad and says nothing about the model. The answer begins with `error[internal]`, and has the place in
