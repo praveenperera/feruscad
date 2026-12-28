@@ -191,34 +191,44 @@ impl Node {
 }
 
 impl Lower<'_> {
-    pub(super) fn design(&mut self, design: &Node) -> BTreeMap<Span, Key> {
+    pub(super) fn design_parts(&mut self, design: &Node) -> BTreeMap<Span, Key> {
         // Part names alone cannot distinguish an omitted body from a captured
         // one with the same name. Aliases retain the original call span.
         let mut captured = BTreeMap::new();
         if design.call() != "design" || self.assembly(design, &mut captured).is_none() {
             self.loss(IntentKind::Features, design.span);
         }
+        captured
+    }
+
+    pub(super) fn design_requirements(
+        &mut self,
+        design: &Node,
+        captured: &BTreeMap<Span, Key>,
+        kept_params: &std::collections::BTreeSet<Key>,
+    ) {
         for list in [design.arg(1), design.arg(2)].into_iter().flatten() {
-            if matches!(self.scope, Scope::Part { .. }) {
-                self.loss(IntentKind::Requirements, list.span);
-                continue;
-            }
             let Some(items) = list.items() else {
                 self.outside(list);
                 continue;
             };
             for item in items {
-                if self.measure(item, &captured).is_none() {
+                if self.measure(item, captured, kept_params).is_none() {
                     self.outside(item);
                 }
             }
         }
-        captured
     }
 
-    fn measure(&mut self, item: &Node, captured: &BTreeMap<Span, Key>) -> Option<()> {
+    fn measure(
+        &mut self,
+        item: &Node,
+        captured: &BTreeMap<Span, Key>,
+        kept_params: &std::collections::BTreeSet<Key>,
+    ) -> Option<()> {
         let part = captured.get(&item.arg(0)?.span)?;
         let bound = item.arg(1)?;
+        let part_scope = matches!(self.scope, Scope::Part { .. });
         let mut record = |measurement, limit, size| {
             self.require(
                 self.source.slice(item.span).into(),
@@ -232,14 +242,32 @@ impl Lower<'_> {
         };
         match item.call() {
             "fits_in" => {
+                let coords = bound.coords::<3>()?;
+                if part_scope
+                    && coords
+                        .iter()
+                        .any(|size| !size.parameters().is_subset(kept_params))
+                {
+                    return None;
+                }
                 let axes = [Measurement::SizeX, Measurement::SizeY, Measurement::SizeZ];
-                for (axis, size) in axes.into_iter().zip(bound.coords::<3>()?) {
+                for (axis, size) in axes.into_iter().zip(coords) {
                     record(axis, Limit::AtMost, size);
                 }
             }
-            "volume_at_most" => record(Measurement::Volume, Limit::LessOrEqual, bound.scalar()?),
+            "volume_at_most" => {
+                let size = bound.scalar()?;
+                if part_scope && !size.parameters().is_subset(kept_params) {
+                    return None;
+                }
+                record(Measurement::Volume, Limit::LessOrEqual, size);
+            }
             "volume_at_least" => {
-                record(Measurement::Volume, Limit::GreaterOrEqual, bound.scalar()?)
+                let size = bound.scalar()?;
+                if part_scope && !size.parameters().is_subset(kept_params) {
+                    return None;
+                }
+                record(Measurement::Volume, Limit::GreaterOrEqual, size);
             }
             _ => return None,
         }
@@ -248,7 +276,9 @@ impl Lower<'_> {
 
     fn outside(&mut self, node: &Node) {
         self.loss(IntentKind::Requirements, node.span);
-        self.require(self.source.slice(node.span).into(), Check::Outside);
+        if matches!(self.scope, Scope::Design) {
+            self.require(self.source.slice(node.span).into(), Check::Outside);
+        }
     }
 
     fn assembly(&mut self, design: &Node, captured: &mut BTreeMap<Span, Key>) -> Option<()> {
@@ -324,7 +354,7 @@ impl Lower<'_> {
                 self.omitted(owner.clone(), IntentKind::Features, item.span);
                 self.omitted(owner, IntentKind::Sketches, body.value.span);
                 continue;
-            } else if matches!(item.call(), "reference" | "part_of_bodies")
+            } else if matches!(item.call(), "reference" | "part_of_bodies" | "split")
                 && let Some((_, name)) = item.arg(0).and_then(Node::text_part_key)
             {
                 owner = Owner::Part(name);

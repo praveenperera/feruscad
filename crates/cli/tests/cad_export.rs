@@ -943,3 +943,50 @@ fn build() -> Result<Design> {{
         );
     }
 }
+
+#[test]
+fn non_returning_if_and_unrelated_split_preserve_strict_history() {
+    for body in [
+        r#"if tall > 8mm { return Err(fault("too tall")) }"#,
+        r#"if tall > 8mm { ensure(tall < 8mm, "too tall")? }"#,
+        "if tall > 8mm { dbg(tall) }",
+    ] {
+        let model = format!(
+            r#"//! Guarded pin
+/// Pin height
+input tall: Length = 5mm in 1mm..=9mm
+fn build() -> Result<Design> {{
+    let pin = rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(tall)?
+    {body}
+    design(parts: [part("pin", pin)?])
+}}"#
+        );
+        let folder = Folder::new("cad-guard-if", &[("model.fcad", &model)]);
+        let report = export(
+            &folder,
+            &[STRICT_PIN, &["--ipt", "pin.IPT", "--f3d", "pin.F3D"]].concat(),
+        );
+        let cad = report["export"]["cad"].as_array().unwrap();
+        assert_eq!(cad.len(), 2);
+        for entry in cad {
+            assert_eq!(entry["editability"], "editable_history", "{body}: {entry}");
+        }
+    }
+
+    let split_model = r#"//! Split sibling
+fn build() -> Result<Design> {
+    let other = box(width: 20mm, depth: 10mm, height: 4mm, center: (30mm, 0mm, 2mm))?
+    let cut = plane(at: (30mm, 0mm, 0mm), facing: direction((1mm, 0mm, 0mm))?)?
+    let piece = split("other", other, seams: [seam(cut, .Flat)?])?
+    let pin = rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(5mm)?
+    design(parts: [piece, part("pin", pin)?])
+}"#;
+    let folder = Folder::new("cad-split-sibling", &[("model.fcad", split_model)]);
+    let report = export(
+        &folder,
+        &[STRICT_PIN, &["--ipt", "pin.IPT", "--f3d", "pin.F3D"]].concat(),
+    );
+    for entry in report["export"]["cad"].as_array().unwrap() {
+        assert_eq!(entry["editability"], "editable_history", "{entry}");
+    }
+}

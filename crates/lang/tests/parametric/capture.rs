@@ -848,3 +848,70 @@ fn build() -> Result<Design> {
         .unwrap();
     assert_eq!(built.part(&k("pin")).unwrap().solid.bounds().size().x, 9.);
 }
+
+#[test]
+fn lower_part_keeps_own_checks_and_ignores_unrelated_split_parts() {
+    let source = Source::new(
+        "checked_pin.fcad",
+        r#"//! Checked pin
+/// Pin height
+input tall: Length = 5mm in 1mm..=9mm
+fn build() -> Result<Design> {
+    let pin = part("pin", rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(tall)?)?
+    ensure(tall < 8mm, "too tall")?
+    design(parts: [pin], requirements: [pin.fits_in((10mm, 10mm, 10mm))?])
+}"#,
+    );
+    let plan = lower_part(&source, k("checked_pin"), k("pin"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let built = plan.rebuild().unwrap();
+    assert_eq!(built.model().open_requirements().count(), 0);
+    let too_tall = built
+        .model()
+        .with_parameter(&k("tall"), Formula::mm(9.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    assert_eq!(too_tall.model().open_requirements().count(), 1);
+
+    let split_source = Source::new(
+        "with_split.fcad",
+        r#"//! Pin next to split part
+/// Pin height
+input tall: Length = 5mm in 1mm..=9mm
+/// Other width
+input wide: Length = 20mm in 10mm..=30mm
+fn build() -> Result<Design> {
+    let other = box(width: wide, depth: 10mm, height: 4mm, center: (30mm, 0mm, 2mm))?
+    let cut = plane(at: (30mm, 0mm, 0mm), facing: direction((1mm, 0mm, 0mm))?)?
+    let piece = split("other", other, seams: [seam(cut, .Flat)?])?
+    let pin = part("pin", rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(tall)?)?
+    ensure(tall < 8mm, "too tall")?
+    ensure(wide < 25mm, "other too wide")?
+    design(parts: [piece, pin], requirements: [pin.fits_in((10mm, 10mm, 10mm))?])
+}"#,
+    );
+    let partial = lower_part(&split_source, k("with_split"), k("pin"))
+        .unwrap()
+        .into_complete()
+        .unwrap_err();
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .all(|t| t.what == IntentKind::Requirements),
+        "{:?}",
+        partial.omissions()
+    );
+    let model = partial.into_partial_model();
+    assert_eq!(model.parts().len(), 1);
+    assert_eq!(model.parts()[0].name, k("pin"));
+    let too_tall = model
+        .with_parameter(&k("tall"), Formula::mm(9.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    assert_eq!(too_tall.model().open_requirements().count(), 1);
+}

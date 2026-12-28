@@ -12,6 +12,7 @@ use crate::capture::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::source::{Source, Span};
+use crate::syntax::{Block, Series};
 use feruscad_files::parametric::{
     Check, Formula, FormulaError, IntentKind, ItemId, Key, KeyError, Limit, Measurement,
     ModelError, ModelParts, Origin, Outcome, Parameters, ParametricModel, PlannedRequirement,
@@ -106,7 +107,8 @@ pub fn lower(source: &Source, name: Key) -> Result<Capture, Error> {
     capture_scope(source, name, Scope::Design)
 }
 
-/// Capture one part in definition coordinates and only the equations it reads
+/// Capture one part in definition coordinates with only the equations, bounds,
+/// and checks it depends on
 ///
 /// Losses with no known owner still apply. Assembly relationships and checks
 /// outside this definition are reported separately from shape losses
@@ -382,6 +384,82 @@ fn bare(mut e: &Expr) -> &Expr {
     e
 }
 
+fn block_may_return_design(block: &Block) -> bool {
+    block.statements.iter().any(|step| match step {
+        Statement::Let(binding) => may_return_design(&binding.value),
+        Statement::Do(expr) => may_return_design(expr),
+    }) || block.result.as_deref().is_some_and(may_return_design)
+}
+
+fn may_return_design(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Real(_)
+        | ExprKind::Whole(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Name(_)
+        | ExprKind::Broken => false,
+        ExprKind::Return(None) => true,
+        ExprKind::Return(Some(value)) => match &bare(value).kind {
+            ExprKind::Call { name, arguments } if &*name.text == "Err" => {
+                arguments.iter().any(|arg| may_return_design(&arg.value))
+            }
+            _ => true,
+        },
+        ExprKind::Text(pieces) => pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Value(value) if may_return_design(value))),
+        ExprKind::Case { arguments, .. } | ExprKind::Call { arguments, .. } => {
+            arguments.iter().any(|arg| may_return_design(&arg.value))
+        }
+        ExprKind::Method {
+            target, arguments, ..
+        } => may_return_design(target) || arguments.iter().any(|arg| may_return_design(&arg.value)),
+        ExprKind::Field { target, .. } => may_return_design(target),
+        ExprKind::Index { target, index } => may_return_design(target) || may_return_design(index),
+        ExprKind::Unary(_, value) | ExprKind::Try { value, .. } => may_return_design(value),
+        ExprKind::Binary { left, right, .. } => may_return_design(left) || may_return_design(right),
+        ExprKind::If {
+            condition,
+            then,
+            otherwise,
+        } => {
+            may_return_design(condition)
+                || block_may_return_design(then)
+                || otherwise.as_ref().is_some_and(block_may_return_design)
+        }
+        ExprKind::Match { value, arms } => {
+            may_return_design(value) || arms.iter().any(|arm| may_return_design(&arm.value))
+        }
+        ExprKind::For(step) => {
+            let source = match &step.source {
+                Series::Range { from, to, .. } => may_return_design(from) || may_return_design(to),
+                Series::List(list) => may_return_design(list),
+            };
+            source
+                || step.guard.as_ref().is_some_and(may_return_design)
+                || step
+                    .state
+                    .as_ref()
+                    .is_some_and(|(_, start)| may_return_design(start))
+                || block_may_return_design(&step.body)
+        }
+        ExprKind::Block(block) => block_may_return_design(block),
+        ExprKind::List(parts) | ExprKind::Tuple(parts) => parts.iter().any(may_return_design),
+    }
+}
+
+fn check_uses_only(check: &Check, kept_params: &BTreeSet<Key>) -> bool {
+    match check {
+        Check::Formula { left, right, .. } => {
+            left.parameters().is_subset(kept_params) && right.parameters().is_subset(kept_params)
+        }
+        Check::Measured { size, .. }
+        | Check::Diameter { size, .. }
+        | Check::Distance { size, .. } => size.parameters().is_subset(kept_params),
+        Check::Outside => true,
+    }
+}
+
 impl Lower<'_> {
     fn reach(&mut self, body: Span) {
         let Scope::Part { reached, .. } = &mut self.scope else {
@@ -600,10 +678,6 @@ impl Lower<'_> {
     }
 
     fn guard(&mut self, e: &Expr, reason: Option<&str>) {
-        if matches!(self.scope, Scope::Part { .. }) {
-            self.loss(IntentKind::Requirements, e.span);
-            return;
-        }
         // Keep the dependencies of the two bounds separate.
         if let ExprKind::Binary {
             left,
@@ -650,7 +724,9 @@ impl Lower<'_> {
             });
         } else {
             self.loss(IntentKind::Requirements, e.span);
-            self.require(text, Check::Outside);
+            if matches!(self.scope, Scope::Design) {
+                self.require(text, Check::Outside);
+            }
         }
     }
 
@@ -720,8 +796,8 @@ impl Lower<'_> {
                             _ => None,
                         };
                         self.guard(guard, message.as_deref());
-                    } else if matches!(call.kind, ExprKind::If { .. } | ExprKind::Return(_)) {
-                        // an early return can replace the entire design
+                    } else if may_return_design(e) {
+                        // an early return of a design can replace the returned shape
                         self.loss(IntentKind::Features, e.span);
                     } else {
                         self.loss(IntentKind::Requirements, e.span);
@@ -729,19 +805,35 @@ impl Lower<'_> {
                 }
             }
         }
-        if let Some(e) = result {
-            let design = self.expr(e);
-            let mut seen = BTreeMap::new();
+        let design = result.map(|e| self.expr(e));
+        let mut seen = BTreeMap::new();
+        let captured = if let Some(design) = &design {
             design.calls(&mut seen, &Owner::Global);
-            let captured = self.design(&design);
+            self.design_parts(design)
+        } else {
+            BTreeMap::new()
+        };
+        let formulas: Vec<(Key, Formula)> = std::mem::take(&mut self.formulas)
+            .into_iter()
+            .filter(|(span, ..)| self.scope.includes(&Owner::Binding(*span)))
+            .map(|(_, key, formula)| (key, formula))
+            .collect();
+        let kept_params: BTreeSet<Key> = formulas.iter().map(|(key, _)| key.clone()).collect();
+        if let Some(design) = &design {
+            self.design_requirements(design, &captured, &kept_params);
             for guard in std::mem::take(&mut self.guards) {
-                if let Some(check) = guard.check(&captured) {
+                if let Some(check) = guard.check(&captured)
+                    && (matches!(self.scope, Scope::Design)
+                        || check_uses_only(&check, &kept_params))
+                {
                     guard.left.calls(&mut seen, &Owner::Global);
                     guard.right.calls(&mut seen, &Owner::Global);
                     self.require(guard.reason, check);
                 } else {
                     self.loss(IntentKind::Requirements, guard.span);
-                    self.require(guard.reason, Check::Outside);
+                    if matches!(self.scope, Scope::Design) {
+                        self.require(guard.reason, Check::Outside);
+                    }
                 }
             }
             self.discarded(&seen);
@@ -751,11 +843,6 @@ impl Lower<'_> {
                 self.require(reason, check);
             }
         }
-        let formulas = std::mem::take(&mut self.formulas)
-            .into_iter()
-            .filter(|(span, ..)| self.scope.includes(&Owner::Binding(*span)))
-            .map(|(_, key, formula)| (key, formula))
-            .collect();
         self.parts.parameters = Parameters::new(formulas).map_err(Error::Formula)?;
         Ok(())
     }

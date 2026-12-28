@@ -54,8 +54,10 @@ be `parallel` in the same direction or `perpendicular` by a counterclockwise qua
 `symmetric(a, b, center)` puts the center halfway between distinct points.
 
 In Rust, `feruscad_lang::parametric::lower(&source, name)` checks the program and captures
-straight-line builds at the default sizes. For a complete export, call
-`into_complete()` on the returned capture.
+straight-line builds at the default sizes, while
+`feruscad_lang::parametric::lower_part(&source, name, part)` captures one named part in
+definition coordinates with only the equations, bounds, and checks it depends on. For a
+complete export, call `into_complete()` on the returned capture.
 
 - `Capture::Complete(model)` means that no transfer lost information.
   `into_complete()` returns `Ok(model)`.
