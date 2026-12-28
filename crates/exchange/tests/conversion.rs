@@ -1420,7 +1420,7 @@ fn step_face_colors_in_the_glb_and_loss_report() {
 }
 
 #[test]
-fn step_requires_the_inventor_feature_for_a_fixed_part() {
+fn a_fixed_inventor_part_requires_the_inventor_feature() {
     let session = open(step::boxes(1).as_bytes());
     let plan = |target| {
         session.plan(
@@ -1429,7 +1429,7 @@ fn step_requires_the_inventor_feature_for_a_fixed_part() {
             Policy::default(),
         )
     };
-    assert!(matches!(plan(Target::Step), Err(Refusal::UnsupportedPair)));
+    assert!(plan(Target::Step).is_ok());
     assert!(plan(Target::Glb).is_ok());
     if cfg!(feature = "inventor") {
         let (bytes, report) = convert(&session, Selection::Whole, Target::Ipt);

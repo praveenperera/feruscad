@@ -3,6 +3,7 @@
 //! A session owns the decoded geometry. Only a selection checked against that session can
 //! become a plan. Execution publishes bytes to the caller after target readback succeeds
 
+mod brep;
 mod drawing;
 #[cfg(any(feature = "fusion", feature = "inventor"))]
 mod exact;
@@ -15,11 +16,12 @@ mod geometry;
 #[cfg(feature = "inventor")]
 mod inventor;
 mod mesh;
+mod neutral;
 mod output;
 mod plan;
 mod report;
 mod select;
-#[cfg(any(feature = "fusion", feature = "inventor"))]
+#[cfg(feature = "inventor")]
 mod solid;
 #[cfg(feature = "inventor")]
 mod step;
@@ -104,6 +106,14 @@ pub enum Format {
     Ipt,
     /// STEP solids and assemblies
     Step,
+    /// Parasolid text transmission
+    Xt,
+    /// Parasolid neutral binary transmission
+    Xb,
+    /// IGES 5.3 solids
+    Iges,
+    /// FreeCAD document
+    Fcstd,
     /// 3MF Core
     #[serde(rename = "3mf")]
     Threemf,
@@ -120,13 +130,17 @@ pub enum Format {
 }
 
 impl Format {
-    /// File extension and command name
+    /// Name in commands and reports
     pub fn name(self) -> &'static str {
         match self {
             Self::F3d => "f3d",
             Self::F3z => "f3z",
             Self::Ipt => "ipt",
             Self::Step => "step",
+            Self::Xt => "xt",
+            Self::Xb => "xb",
+            Self::Iges => "iges",
+            Self::Fcstd => "fcstd",
             Self::Glb => "glb",
             Self::Threemf => "3mf",
             Self::Stl => "stl",
@@ -134,6 +148,52 @@ impl Format {
             Self::Svg => "svg",
             Self::Dxf => "dxf",
         }
+    }
+
+    /// Whether the reader gives solids with surfaces instead of triangles
+    pub(crate) fn has_exact_solids(self) -> bool {
+        match self {
+            Self::F3d | Self::F3z | Self::Step | Self::Xt | Self::Xb | Self::Iges | Self::Fcstd => {
+                true
+            }
+            Self::Ipt
+            | Self::Threemf
+            | Self::Obj
+            | Self::Glb
+            | Self::Stl
+            | Self::Svg
+            | Self::Dxf => false,
+        }
+    }
+
+    /// Usual file extension without the dot
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Xt => "x_t",
+            Self::Xb => "x_b",
+            other => other.name(),
+        }
+    }
+
+    /// The format that a file extension stands for, in upper or lower case and without the dot
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        Some(match extension.to_ascii_lowercase().as_str() {
+            "f3d" => Self::F3d,
+            "f3z" => Self::F3z,
+            "ipt" => Self::Ipt,
+            "step" | "stp" => Self::Step,
+            "x_t" => Self::Xt,
+            "x_b" => Self::Xb,
+            "iges" | "igs" => Self::Iges,
+            "fcstd" => Self::Fcstd,
+            "3mf" => Self::Threemf,
+            "obj" => Self::Obj,
+            "glb" => Self::Glb,
+            "stl" => Self::Stl,
+            "svg" => Self::Svg,
+            "dxf" => Self::Dxf,
+            _ => return None,
+        })
     }
 }
 
@@ -148,15 +208,20 @@ pub struct Capability {
 
 /// All implemented pairs, also used by planning
 pub fn supported_formats() -> &'static [Capability] {
-    use Format::{Dxf, Glb, Obj, Step, Stl, Svg, Threemf};
+    use Format::{Dxf, Fcstd, Glb, Iges, Obj, Step, Stl, Svg, Threemf, Xb, Xt};
     const MESH: &[Format] = &[Glb, Stl, Threemf, Obj];
-    #[cfg(feature = "fusion")]
-    const FUSION: &[Format] = &[
+    const SOLID: &[Format] = &[Glb, Stl, Threemf, Obj, Step, Xt, Xb, Iges, Fcstd];
+    #[cfg(any(feature = "fusion", feature = "inventor"))]
+    const FIXED_PART: &[Format] = &[
         Glb,
         Stl,
         Threemf,
         Obj,
         Step,
+        Xt,
+        Xb,
+        Iges,
+        Fcstd,
         #[cfg(feature = "inventor")]
         Format::Ipt,
     ];
@@ -164,19 +229,35 @@ pub fn supported_formats() -> &'static [Capability] {
         Capability {
             source: Step,
             #[cfg(feature = "inventor")]
-            targets: &[Glb, Stl, Threemf, Obj, Format::Ipt],
+            targets: FIXED_PART,
             #[cfg(not(feature = "inventor"))]
-            targets: MESH,
+            targets: SOLID,
+        },
+        Capability {
+            source: Xt,
+            targets: SOLID,
+        },
+        Capability {
+            source: Xb,
+            targets: SOLID,
+        },
+        Capability {
+            source: Iges,
+            targets: SOLID,
+        },
+        Capability {
+            source: Fcstd,
+            targets: SOLID,
         },
         #[cfg(feature = "fusion")]
         Capability {
             source: Format::F3d,
-            targets: FUSION,
+            targets: FIXED_PART,
         },
         #[cfg(feature = "fusion")]
         Capability {
             source: Format::F3z,
-            targets: FUSION,
+            targets: FIXED_PART,
         },
         Capability {
             source: Threemf,
@@ -212,6 +293,14 @@ pub enum Target {
     Ipt,
     /// AP242 solids and placements
     Step,
+    /// Parasolid text solids and placements, not verified by a licensed program
+    Xt,
+    /// The same Parasolid model in neutral binary form
+    Xb,
+    /// IGES 5.3 solids in millimeters, one for each placed copy
+    Iges,
+    /// FreeCAD document with fixed solids and no editable features
+    Fcstd,
     /// Shared meshes in meters with Y up
     Glb,
     /// Placed triangles in millimeters
@@ -231,6 +320,10 @@ impl Target {
     pub fn format(self) -> Format {
         match self {
             Self::Step => Format::Step,
+            Self::Xt => Format::Xt,
+            Self::Xb => Format::Xb,
+            Self::Iges => Format::Iges,
+            Self::Fcstd => Format::Fcstd,
             Self::Ipt => Format::Ipt,
             Self::Glb => Format::Glb,
             Self::StlBinary => Format::Stl,
@@ -325,6 +418,7 @@ enum Model {
     },
     #[cfg(feature = "fusion")]
     Fusion(Box<exact::ExactAssembly>),
+    Neutral(Vec<Option<neutral::Definition>>),
     Meshes(Vec<Option<mesh::Definition>>),
     Drawing(Vec<drawing::SourceLayer>),
 }
@@ -369,6 +463,9 @@ impl Exchange {
                 .strip_prefix(b"\xef\xbb\xbf")
                 .unwrap_or(bytes)
                 .trim_ascii_start();
+            if let Some(format) = neutral::detect(bytes) {
+                return neutral::open(name, bytes, format, unit);
+            }
             #[cfg(feature = "fusion")]
             if let Some(format) = fusion::detect(name, bytes) {
                 if unit.is_some() {
@@ -378,6 +475,12 @@ impl Exchange {
                     .into());
                 }
                 return fusion::open(name, bytes, format);
+            }
+            // an unreadable archive says nothing else about itself
+            if bytes.starts_with(b"PK")
+                && let Some(format) = neutral::claimed(name, bytes)
+            {
+                return neutral::open(name, bytes, format, unit);
             }
             if let Some(format) = mesh::detect(name, bytes, data) {
                 mesh::open(name, bytes, format, unit)
@@ -394,11 +497,13 @@ impl Exchange {
                 drawing::svg(name, bytes, unit)
             } else if data.starts_with(b"0") || data.starts_with(b"999") {
                 drawing::dxf(name, bytes, unit)
+            } else if let Some(format) = neutral::claimed(name, bytes) {
+                neutral::open(name, bytes, format, unit)
             } else {
                 Err(Refusal::UnsupportedFormat.into())
             }
         })??;
-        if inventory.definitions.known > 0 {
+        if inventory.items.iter().any(|item| item.missing.is_none()) {
             inventory.targets = supported_formats()
                 .iter()
                 .find(|c| c.source == inventory.format)

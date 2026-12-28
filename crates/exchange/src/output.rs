@@ -439,19 +439,11 @@ impl Writer {
     fn describe(self, part: &Part<'_>, source: Format, transfers: &mut Vec<Transfer>) {
         use crate::select::Colors;
         use Outcome::{Approximated, Preserved, Translated, Unsupported};
-        if let Colors::MissingFaces(count) = part.colors {
-            let faces = if count.get() == 1 { "face" } else { "faces" };
-            transfers.push(
-                Transfer::imported(part.id, "color", Outcome::Missing, "step_face_color_lost")
-                    .detail(format!(
-                        "Could not apply the assigned color to {count} STEP {faces}"
-                    )),
-            );
-        }
+        transfers.extend(part.colors.loss(part.id));
         let mut add = |property, outcome, reason| {
             transfers.push(Transfer::imported(part.id, property, outcome, reason));
         };
-        if matches!(source, Format::Step | Format::F3d | Format::F3z) {
+        if source.has_exact_solids() {
             add(
                 "surface_geometry",
                 Approximated,

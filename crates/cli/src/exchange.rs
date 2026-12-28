@@ -40,6 +40,33 @@ pub fn formats(json: bool) -> Answer {
     }
 }
 
+impl From<OutputFormat> for Format {
+    fn from(format: OutputFormat) -> Self {
+        match format {
+            OutputFormat::Step => Self::Step,
+            OutputFormat::Xt => Self::Xt,
+            OutputFormat::Xb => Self::Xb,
+            OutputFormat::Iges => Self::Iges,
+            OutputFormat::Fcstd => Self::Fcstd,
+            OutputFormat::Ipt => Self::Ipt,
+            OutputFormat::Threemf => Self::Threemf,
+            OutputFormat::Obj => Self::Obj,
+            OutputFormat::Glb => Self::Glb,
+            OutputFormat::Stl => Self::Stl,
+            OutputFormat::Dxf => Self::Dxf,
+            OutputFormat::Svg => Self::Svg,
+        }
+    }
+}
+
+/// Whether a refusal has to name what the reader could not use
+fn lists_losses(source: Format) -> bool {
+    matches!(
+        source,
+        Format::F3d | Format::F3z | Format::Xt | Format::Xb | Format::Iges | Format::Fcstd
+    )
+}
+
 fn refused(
     error: ExchangeError,
     json: bool,
@@ -52,8 +79,8 @@ fn refused(
     } else {
         let mut text = format!("Conversion refused. {error}\n");
         if matches!(target, Some(Target::Ipt))
-            || source.is_some_and(|s| matches!(s.format, Format::F3d | Format::F3z))
-            || matches!(error, ExchangeError::InvalidArchive { .. })
+            || source.is_some_and(|s| lists_losses(s.format))
+            || matches!(error, ExchangeError::InvalidSource { .. })
         {
             let report = Report::refused(source, request, target, error);
             write_transfers(&mut text, &report);
@@ -158,29 +185,49 @@ pub fn convert(args: &ConvertArgs) -> Answer {
 
 fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
     let json = args.source.json;
-    let (target, extension) = match (args.to, args.svg_look) {
-        (OutputFormat::Svg, look) => (
-            Target::Svg(match look.unwrap_or(SvgStyle::Cut) {
-                SvgStyle::Cut => SvgLook::Cut,
-                SvgStyle::Picture => SvgLook::Picture,
-            }),
-            "svg",
-        ),
-        (_, Some(_)) => {
-            return Err(show::failure_of(
-                "bad_command",
-                "--svg-look requires --to svg",
-                "Remove --svg-look or use --to svg.",
-                json,
+    let bad_command =
+        |problem: &str, hint: &str| show::failure_of("bad_command", problem, hint, json);
+    let format = match (args.to, &args.out) {
+        (Some(format), _) => format.into(),
+        (None, out) => out
+            .as_deref()
+            .and_then(Path::extension)
+            .and_then(|extension| Format::from_extension(&extension.to_string_lossy()))
+            .ok_or_else(|| {
+                bad_command(
+                    "the output extension names no known format",
+                    "Give the format with --to.",
+                )
+            })?,
+    };
+    if args.svg_look.is_some() && format != Format::Svg {
+        return Err(bad_command(
+            "--svg-look requires --to svg",
+            "Remove --svg-look or use --to svg.",
+        ));
+    }
+    let target = match format {
+        Format::Svg => Target::Svg(match args.svg_look.unwrap_or(SvgStyle::Cut) {
+            SvgStyle::Cut => SvgLook::Cut,
+            SvgStyle::Picture => SvgLook::Picture,
+        }),
+        Format::Ipt => Target::Ipt,
+        Format::Step => Target::Step,
+        Format::Xt => Target::Xt,
+        Format::Xb => Target::Xb,
+        Format::Iges => Target::Iges,
+        Format::Fcstd => Target::Fcstd,
+        Format::Threemf => Target::Threemf,
+        Format::Obj => Target::Obj,
+        Format::Glb => Target::Glb,
+        Format::Stl => Target::StlBinary,
+        Format::Dxf => Target::Dxf,
+        Format::F3d | Format::F3z => {
+            return Err(bad_command(
+                "Fusion files can only be read",
+                "Run feruscad formats for the available outputs.",
             ));
         }
-        (OutputFormat::Ipt, None) => (Target::Ipt, "ipt"),
-        (OutputFormat::Step, None) => (Target::Step, "step"),
-        (OutputFormat::Threemf, None) => (Target::Threemf, "3mf"),
-        (OutputFormat::Obj, None) => (Target::Obj, "obj"),
-        (OutputFormat::Glb, None) => (Target::Glb, "glb"),
-        (OutputFormat::Stl, None) => (Target::StlBinary, "stl"),
-        (OutputFormat::Dxf, None) => (Target::Dxf, "dxf"),
     };
     let session = open(&args.source, Some(target))?;
     let request = if args.select.is_empty() {
@@ -211,7 +258,7 @@ fn run(args: &ConvertArgs) -> Result<Answer, Answer> {
     let out = args
         .out
         .clone()
-        .unwrap_or_else(|| input.with_extension(extension));
+        .unwrap_or_else(|| input.with_extension(format.extension()));
     let mut destinations = Destinations::default();
     destinations.protect(Taken::Read, [input.clone()]);
     let output = destinations

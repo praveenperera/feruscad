@@ -25,7 +25,7 @@ fn inspect_plan_and_write_a_single_placement() {
     let formats = run(&dir, &["formats"], 0);
     assert_eq!(
         formats["formats"][0],
-        json!({"source":"step","targets":["glb","stl","3mf","obj","ipt"]})
+        json!({"source":"step","targets":["glb","stl","3mf","obj","step","xt","xb","iges","fcstd","ipt"]})
     );
     let inventory = run(&dir, &["inspect", "boxes.stp"], 0);
     assert_eq!(inventory["occurrences"]["known"], 3);
@@ -207,7 +207,7 @@ fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
     let dir = Folder::new("mesh-commands", &[("boxes.step", &step::boxes(2))]);
     let (code, text) = dir.told(&["formats"]);
     assert_eq!(code, 0);
-    assert_eq!(text.lines().count(), 35);
+    assert_eq!(text.lines().count(), 84);
     assert_has(
         &text,
         &[
@@ -219,6 +219,11 @@ fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
             "obj -> stl",
             "glb -> obj",
             "3mf -> 3mf",
+            "step -> xt",
+            "f3d -> fcstd",
+            "xb -> iges",
+            "iges -> step",
+            "fcstd -> glb",
         ],
     );
     for format in ["3mf", "glb", "obj", "stl"] {
@@ -268,6 +273,141 @@ fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
         plan
     );
     assert!(!dir.0.join("copy.obj").exists());
+}
+
+/// Writes two placed boxes as `boxes.` with the extension of each exact format
+fn solid_files(name: &str) -> Folder {
+    let dir = Folder::new(name, &[("boxes.stp", &step::boxes(2))]);
+    for (to, extension, name) in SOLIDS {
+        let file = format!("boxes.{extension}");
+        // the default path has the usual extension of the format
+        let made = run(&dir, &["convert", "boxes.stp", "--to", to], 0);
+        assert_eq!(made["target"]["format"], name);
+        assert_eq!(made["checks"]["output_readback"], "passed");
+        let bytes = fs::read(dir.0.join(&file)).unwrap();
+        assert_eq!(made["artifact"]["bytes"], bytes.len());
+    }
+    dir
+}
+
+/// A value of `--to`, the extension that it writes and the name of the format in a report
+const SOLIDS: [(&str, &str, &str); 4] = [
+    ("x_t", "x_t", "xt"),
+    ("xb", "x_b", "xb"),
+    ("igs", "iges", "iges"),
+    ("fcstd", "fcstd", "fcstd"),
+];
+
+fn reasons(report: &Value) -> Vec<&str> {
+    let transfers = report["transfers"].as_array().unwrap();
+    transfers
+        .iter()
+        .map(|t| t["reason"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn solid_files_go_both_ways_with_their_losses() {
+    let dir = solid_files("solid-files");
+    for (to, extension, name) in SOLIDS {
+        let file = format!("boxes.{extension}");
+        let inventory = run(&dir, &["inspect", &file], 0);
+        assert_eq!(inventory["format"], name);
+        assert_eq!(inventory["unit"], "mm");
+        assert_eq!(inventory["occurrences"]["known"], 2);
+        assert_eq!(inventory["items"][0]["name"], "block");
+        assert_eq!(
+            inventory["targets"],
+            json!([
+                "glb", "stl", "3mf", "obj", "step", "xt", "xb", "iges", "fcstd"
+            ])
+        );
+
+        let plan = ["convert", &file, "--to", "step", "--dry-run"];
+        let plan = run(&dir, &plan, 0);
+        assert_eq!(plan["status"], "planned");
+        assert_eq!(plan["checks"]["output_readback"], "not_run");
+        assert!(!dir.0.join("boxes.step").exists());
+
+        // shared copies have an ID for each placement, and independent ones a body each
+        let second = if matches!(name, "xt" | "xb") {
+            "body-1.2"
+        } else {
+            "body-2"
+        };
+        let out = format!("{name}.stl");
+        let report = format!("{name}.json");
+        let arguments = ["convert", &file, "--select", second, "-o", &out];
+        let made = run(&dir, &[&arguments[..], &["--report", &report]].concat(), 0);
+        assert_eq!(made["selection"]["occurrences"], 1);
+        let saved = fs::read(dir.0.join(report)).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), made);
+        let stl = fs::read(dir.0.join(out)).unwrap();
+        let mesh = read_stl(&stl, FileUnit::Millimeter).unwrap();
+        assert!((mesh.volume() - 6.).abs() < 1e-5);
+        assert!((mesh.bounds().unwrap().low.x - 10.).abs() < 1e-5);
+
+        let same = run(&dir, &["convert", &file, "--to", to], 2);
+        assert_eq!(same["ok"], false);
+    }
+    let losses = |arguments: &[&str]| run(&dir, arguments, 0);
+    let made = losses(&["convert", "boxes.iges", "-o", "copy.X_T"]);
+    assert!(reasons(&made).contains(&"parasolid_unverified"));
+    assert_eq!(made["target"]["licensed_parasolid_runs"], 0);
+    let made = losses(&["convert", "boxes.x_b", "-o", "copy.FCStd"]);
+    assert!(reasons(&made).contains(&"fcstd_fixed_brep"));
+    assert_eq!(made["target"]["editable_history"], false);
+    let made = losses(&["convert", "boxes.fcstd", "-o", "copy.igs"]);
+    assert!(reasons(&made).contains(&"fcstd_history_omitted"));
+    assert!(reasons(&made).contains(&"fixed_brep"));
+    let (code, text) = dir.told(&["convert", "boxes.x_t", "-o", "text.fcstd"]);
+    assert_eq!(code, 0);
+    assert_has(&text, &["FreeCAD gets no sketches", "fcstd_fixed_brep"]);
+}
+
+#[test]
+fn an_incomplete_solid_file_requires_an_explicit_subset() {
+    let dir = solid_files("solid-half");
+    // the first two digits of the status hide one of the two solids
+    let iges = fs::read_to_string(dir.0.join("boxes.iges")).unwrap();
+    let mut is_hidden = false;
+    let lines = iges.lines().map(|line| {
+        if line.starts_with("     186") && line.as_bytes()[72] == b'D' && !is_hidden {
+            is_hidden = true;
+            return format!("{}01{}\n", &line[..64], &line[66..]);
+        }
+        format!("{line}\n")
+    });
+    fs::write(dir.0.join("half.igs"), lines.collect::<String>()).unwrap();
+    fs::write(dir.0.join("old.step"), "old").unwrap();
+    let whole = ["convert", "half.igs", "-o", "old.step"];
+    let refusal = run(&dir, &whole, 1);
+    assert_eq!(refusal["code"], "incomplete_assembly");
+    assert_eq!(refusal["definitions"], json!({"expected":2,"available":1}));
+    let (code, text) = dir.told(&whole);
+    assert_eq!(code, 1);
+    assert_has(&text, &["Conversion refused", "unavailable_body"]);
+    assert_eq!(fs::read(dir.0.join("old.step")).unwrap(), b"old");
+    let made = run(&dir, &[&whole[..], &["--select", "body-1"]].concat(), 0);
+    assert_eq!(made["selection"]["occurrences"], 1);
+    assert!(reasons(&made).contains(&"unavailable_body"));
+
+    // a mesh never becomes an exact solid, and a damaged file gives nothing at all
+    run(&dir, &["convert", "boxes.stp", "--to", "glb"], 0);
+    for (to, extension, _) in SOLIDS {
+        let refusal = run(&dir, &["convert", "boxes.glb", "--to", to, "-o", "none"], 1);
+        assert_eq!(refusal["code"], "unsupported_pair");
+        let mut bytes = fs::read(dir.0.join(format!("boxes.{extension}"))).unwrap();
+        bytes.truncate(bytes.len() / 2);
+        let file = format!("cut.{extension}");
+        fs::write(dir.0.join(&file), bytes).unwrap();
+        let refusal = run(&dir, &["convert", &file, "-o", "none.glb"], 1);
+        assert_eq!(refusal["code"], "invalid_input");
+        assert!(!dir.0.join("none.glb").exists());
+    }
+    assert!(!dir.0.join("none").exists());
+    let unknown = run(&dir, &["convert", "boxes.x_t", "-o", "copy.unknown"], 2);
+    assert_eq!(unknown["ok"], false);
 }
 
 #[path = "shared/fusion.rs"]
@@ -358,7 +498,7 @@ fn fusion_document_exports_solids_and_meshes_with_losses() {
                 .any(|t| t["property"] == property && t["outcome"] == "unsupported")
         );
     }
-    for target in ["step", "glb", "stl", "3mf", "obj"] {
+    for target in ["step", "glb", "stl", "3mf", "obj", "iges", "fcstd"] {
         let r = run(&dir, &["convert", "cube.f3d", "--to", target], 0);
         assert_eq!(r["checks"]["output_readback"], "passed");
         assert_eq!(r["target"]["format"], target);

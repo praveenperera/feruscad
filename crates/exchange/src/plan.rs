@@ -3,6 +3,7 @@
 use std::fmt::Display;
 use std::ptr;
 
+use crate::brep::{self, BrepJob};
 use crate::output::{MeshJob, Writer};
 use crate::select::Geometry;
 use crate::{
@@ -23,8 +24,7 @@ pub struct Plan<'a> {
 enum Job<'a> {
     #[cfg(feature = "inventor")]
     Ipt(crate::solid::Ipt<'a>),
-    #[cfg(feature = "fusion")]
-    Step(feruscad_files::StepGroup<'a>),
+    Brep(BrepJob<'a>),
     Mesh(MeshJob<'a>),
     Drawing(drawing::Drawing),
 }
@@ -35,8 +35,7 @@ impl Job<'_> {
         match self {
             #[cfg(feature = "inventor")]
             Self::Ipt(part) => part.body.solid.triangle_count(),
-            #[cfg(feature = "fusion")]
-            Self::Step(group) => crate::solid::shared_triangles(group),
+            Self::Brep(job) => job.encoded_triangles(),
             Self::Mesh(job) => job.encoded_triangles(),
             Self::Drawing(_) => 0,
         }
@@ -95,16 +94,11 @@ impl Session {
         }
         if !source.targets.contains(&target.format()) {
             return Err(match (source.format, target) {
-                (
-                    Format::Step
-                    | Format::F3d
-                    | Format::F3z
-                    | Format::Stl
-                    | Format::Obj
-                    | Format::Glb
-                    | Format::Threemf,
-                    Target::Svg(_) | Target::Dxf,
-                ) => Refusal::ProjectionRequired,
+                (format, Target::Svg(_) | Target::Dxf)
+                    if !matches!(format, Format::Svg | Format::Dxf) =>
+                {
+                    Refusal::ProjectionRequired
+                }
                 (_, Target::Glb | Target::StlBinary | Target::Obj | Target::Threemf) => {
                     Refusal::SolidRequired
                 }
@@ -121,9 +115,18 @@ impl Session {
             (Geometry::Solids(parts), Target::Ipt) => {
                 Job::Ipt(crate::solid::Ipt::new(&parts, &mut transfers)?)
             }
-            #[cfg(feature = "fusion")]
-            (Geometry::Solids(parts), Target::Step) => {
-                Job::Step(crate::solid::step(parts, &mut transfers))
+            (
+                Geometry::Solids(parts),
+                Target::Step | Target::Xt | Target::Xb | Target::Iges | Target::Fcstd,
+            ) => {
+                let writer = match target {
+                    Target::Xt => brep::Writer::Xt,
+                    Target::Xb => brep::Writer::Xb,
+                    Target::Iges => brep::Writer::Iges,
+                    Target::Fcstd => brep::Writer::Fcstd,
+                    _ => brep::Writer::Step,
+                };
+                Job::Brep(BrepJob::new(parts, source.format, writer, &mut transfers))
             }
             (geometry, Target::Glb | Target::Obj | Target::Threemf | Target::StlBinary) => {
                 let parts = match geometry {
@@ -214,58 +217,12 @@ impl<'a> Plan<'a> {
                     crate::inventor::verify(&bytes, part.body, part.world).map_err(readback)?;
                     Ok(bytes)
                 }
-                #[cfg(feature = "fusion")]
-                Job::Step(group) => {
-                    use feruscad_files::{RoundFaces, StepSchema, read_step, write_step};
-                    let file = write_step(&group, RoundFaces::Exact, StepSchema::Ap242)
-                        .map_err(encoding)?;
-                    if file.curved.facets > 0 {
-                        report.record(vec![
-                            Transfer::imported(
-                                "document",
-                                "surface_geometry",
-                                Outcome::Approximated,
-                                "step_facets",
-                            )
-                            .detail(format!(
-                                "{} curved patches became facets",
-                                file.curved.facets
-                            )),
-                        ]);
-                    }
-                    let has_smooth = file
-                        .patch_exports
-                        .iter()
-                        .any(|patch| matches!(patch, feruscad_files::PatchExport::Smooth { .. }));
-                    let smooth = file
-                        .patch_exports
-                        .iter()
-                        .filter_map(|patch| match patch {
-                            feruscad_files::PatchExport::Smooth { max_error }
-                                if *max_error > 0. =>
-                            {
-                                Some(*max_error)
-                            }
-                            _ => None,
-                        })
-                        .reduce(f64::max);
-                    if let Some(error) = smooth {
-                        report.record(vec![
-                            Transfer::imported(
-                                "document",
-                                "surface_geometry",
-                                Outcome::Approximated,
-                                "step_smooth_fit",
-                            )
-                            .detail(format!("Maximum STEP smooth patch fit error {error} mm")),
-                        ]);
-                    }
-                    let analytic = file.curved.facets == 0 && !has_smooth;
-                    let bytes = file.into_text().into_bytes();
-                    ready(&bytes)?;
-                    let model = read_step(&bytes, crate::fusion::tolerance()).map_err(readback)?;
-                    crate::solid::verify_step(&group, &model, analytic).map_err(readback)?;
-                    Ok(bytes)
+                Job::Brep(job) => {
+                    let mut file = job.encode()?;
+                    ready(&file.bytes)?;
+                    job.check(&file)?;
+                    report.record(std::mem::take(&mut file.changes));
+                    Ok(file.bytes)
                 }
                 Job::Mesh(job) => {
                     let file = job.encode(self.limits.output_bytes)?;

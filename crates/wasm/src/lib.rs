@@ -42,6 +42,11 @@ enum Output {
     Obj,
     Glb,
     Stl,
+    Step,
+    Xt,
+    Xb,
+    Iges,
+    Fcstd,
     Dxf,
     Svg {
         #[serde(default)]
@@ -64,6 +69,11 @@ impl From<Output> for Target {
             Output::Obj => Self::Obj,
             Output::Glb => Self::Glb,
             Output::Stl => Self::StlBinary,
+            Output::Step => Self::Step,
+            Output::Xt => Self::Xt,
+            Output::Xb => Self::Xb,
+            Output::Iges => Self::Iges,
+            Output::Fcstd => Self::Fcstd,
             Output::Dxf => Self::Dxf,
             Output::Svg { look: Look::Cut } => Self::Svg(SvgLook::Cut),
             Output::Svg {
@@ -281,9 +291,12 @@ fn preview(output: Target, bytes: &[u8]) -> Result<Option<(Target, Vec<u8>)>, Ex
         Target::Dxf => ("preview.dxf", None, Target::Svg(SvgLook::Picture)),
         Target::Threemf => ("preview.3mf", None, Target::Glb),
         Target::Obj => ("preview.obj", Some(FileUnit::Millimeter), Target::StlBinary),
-        Target::Glb | Target::StlBinary | Target::Svg(_) | Target::Step | Target::Ipt => {
-            return Ok(None);
-        }
+        Target::Step => ("preview.step", None, Target::Glb),
+        Target::Xt => ("preview.x_t", None, Target::Glb),
+        Target::Xb => ("preview.x_b", None, Target::Glb),
+        Target::Iges => ("preview.iges", None, Target::Glb),
+        Target::Fcstd => ("preview.fcstd", None, Target::Glb),
+        Target::Glb | Target::StlBinary | Target::Svg(_) | Target::Ipt => return Ok(None),
     };
     let mut inputs = Inputs::new(file, bytes);
     inputs.unit = unit;
@@ -417,6 +430,26 @@ mod tests {
                 assert!(faces > 0);
                 assert_eq!(count as usize, faces);
             }
+        }
+    }
+
+    #[test]
+    fn solid_formats_open_again_and_show_a_scene_of_the_download() {
+        let mut worker = Worker::default();
+        let motor = include_bytes!("../../feruscad/tests/samples/motor.step");
+        for target in ["step", "xt", "xb", "iges", "fcstd"] {
+            let file = call(&mut worker, json!({"op":"open","name":"motor.step"}), motor);
+            let request = json!({"op":"convert","handle":file["handle"],
+                "selection":{"kind":"whole"},"target":{"format":target}});
+            let reply = worker.dispatch(&serde_json::to_vec(&request).unwrap(), &[]);
+            let data: Value = serde_json::from_slice(&reply.json).unwrap();
+            assert_eq!(data["report"]["status"], "written", "{data}");
+            assert_eq!(data["preview_format"], "glb", "{data}");
+            assert!(reply.preview.starts_with(b"glTF"));
+            let open = json!({"op":"open","name":"download"});
+            let again = call(&mut worker, open, &reply.artifact);
+            assert_eq!(again["inventory"]["format"], target);
+            assert_eq!(again["inventory"]["occurrences"]["known"], 2);
         }
     }
 

@@ -47,34 +47,80 @@ feruscad formats --json
 feruscad inspect motor.step --json
 feruscad convert motor.step --to glb -o motor.glb --report motor.json
 feruscad convert motor.step --select body-2 --to stl
+feruscad convert motor.x_t -o motor.fcstd
 feruscad convert plate.dxf --to svg --svg-look picture
 feruscad convert paths.svg --unit in --to dxf --dry-run --json
 ```
 
 Use `formats` to list the conversion pairs in this build. Use `inspect FILE` to
 see what the reader found, including names, missing parts, units, available
-targets and selection IDs. The reader uses file contents. All three commands
-accept `--json` for one JSON object on standard output.
+targets and selection IDs. The reader uses file contents. If they show no
+known format, the extension of a Parasolid, IGES or FreeCAD file selects the reader.
+All three commands accept `--json` for one JSON object on standard output.
+
+In the table, *solids* means F3D, F3Z, STEP, Parasolid (`.x_t` and `.x_b`),
+IGES (`.iges` and `.igs`) or FreeCAD (`.fcstd`). *Meshes* means 3MF, GLB, STL or OBJ.
 
 | Input | Output | What changes |
 | --- | --- | --- |
 | F3D, F3Z or STEP | `--to ipt` | One fixed Inventor solid in world coordinates |
-| F3D or F3Z | `--to step` | AP242 solids with their placements. Check the report for curved faces written as facets |
-| F3D, F3Z, STEP, 3MF, GLB, STL or OBJ | `--to 3mf` | Core 3MF keeps names and shared meshes at their nominal placements in millimeters with Z up. Display colors transfer except from Fusion |
-| F3D, F3Z, STEP, 3MF, GLB, STL or OBJ | `--to glb` | GLB keeps names and rigid placements in meters with Y up. Plain colors transfer except from Fusion |
-| F3D, F3Z, STEP, 3MF, GLB, STL or OBJ | `--to obj` | One named object per placed solid. The coordinates use millimeters. There is no material library |
-| F3D, F3Z, STEP, 3MF, GLB, STL or OBJ | `--to stl` | Binary STL combines placed triangles in one file. Read the coordinates as millimeters. STL has no unit, color, part name or assembly information |
+| Solids | `--to step` | AP242 solids with their placements. Check the report for curved faces written as facets |
+| Solids | `--to xt` or `--to xb` | Parasolid text or neutral binary with names, colors, shared solids and placements. No licensed Parasolid program or SOLIDWORKS has opened the output |
+| Solids | `--to iges` | IGES 5.3 with a separate solid for every copy. Face colors transfer. Names become ASCII |
+| Solids | `--to fcstd` | A FreeCAD document with one fixed solid for every copy. It has no sketches, features or sizes to edit |
+| Solids or meshes | `--to 3mf` | Core 3MF keeps names and shared meshes at their nominal placements in millimeters with Z up. Display colors transfer except from Fusion and FreeCAD |
+| Solids or meshes | `--to glb` | GLB keeps names and rigid placements in meters with Y up. Plain colors transfer except from Fusion and FreeCAD |
+| Solids or meshes | `--to obj` | One named object per placed solid. The coordinates use millimeters. There is no material library |
+| Solids or meshes | `--to stl` | Binary STL combines placed triangles in one file. Read the coordinates as millimeters. STL has no unit, color, part name or assembly information |
 | Text DXF | `--to svg` | Use `--svg-look cut` (the default) for thin lines or `--svg-look picture` for a page with margins and filled areas |
 | SVG | `--to dxf` | Named groups become layers. Coordinates use the page corner as the origin. DXF uses millimeters with Y up |
 
-By default `convert` writes beside the input with the target extension. Use
-`-o OUT` to choose another path. Give a different path when the input and
-output formats are the same. Select one or more IDs after `--select`.
+By default `convert` writes beside the input with the target extension, which
+is `.x_t` for `xt` and `.x_b` for `xb`. Use `-o OUT` to choose another path.
+Without `--to`, the extension of `OUT` sets the format, in upper or lower case.
+`--to` also accepts `stp`, `x_t`, `x_b` and `igs`. Give a different path when the
+input and output formats are the same. Select one or more IDs after `--select`.
 For example, `body-1` includes every copy and `body-1.2` includes only the
 second copy. Mesh files use `mesh-1` and `mesh-1.2`. Drawings use IDs such as `layer-1`. An incomplete assembly
 requires an explicit selection. Every selected item must be available. The
 report lists all excluded items. Use `--allow-repairs` to accept STEP edges
 sewn by the reader or outlines it had to reverse.
+
+### Parasolid, IGES and FreeCAD solids
+
+```sh
+feruscad inspect housing.x_b
+feruscad convert housing.x_b --to step --report housing.json
+feruscad convert bracket.igs --select body-1 --to fcstd
+```
+
+Conversion between solid formats keeps planes, cylinders, cones, spheres, tori and splines
+wherever the target can hold them. Meshes cannot become exact solids. FerusCAD reads each
+output back and compares the number of solids, volume and bounds with the source
+before it writes the file. For STEP and Parasolid it also compares each placement.
+
+- **Parasolid** files keep shared solids, so `body-1.2` selects the second copy.
+  A sheet, wire or damaged body appears as a missing item. The reader
+  accepts streams up to 32 MiB. It refuses files whose schema or header it does not know.
+- **IGES** files need closed solids or trimmed surfaces that the reader can join. Each placed copy is
+  its own item, such as `body-2`. A hidden or unreadable solid appears as a missing item.
+  Curves, text and drawing entities are omitted.
+- **FreeCAD** files supply the shapes that FreeCAD last saved. FerusCAD
+  recomputes nothing, and sketches, features, sizes and colors do not transfer. A
+  PartDesign body counts once, without its inner steps. The document does not tell
+  the reader which solids a Part boolean, fillet or script uses. If it has such a result
+  next to other solids, those are `unknown` and you select what you want.
+  Links and shapes without a saved result are missing items. Save the document in FreeCAD
+  after a recompute if a shape is out of date.
+
+Parasolid and IGES output never uses facets. If a curved face does not fit, conversion
+stops. STEP and FreeCAD output can use facets instead, which the report shows as
+`step_facets` or `fcstd_facets`. An open or hidden item stops a conversion of the whole file.
+Select the items that you want with `--select`.
+
+The FreeCAD reader limits a document to 64 MiB and a B-Rep shape to a fixed number
+of records. A large assembly can exceed this limit when FerusCAD reads its own FreeCAD output back.
+Conversion then stops with `readback_failed`, and STEP is the better target.
 
 ### Fusion and Inventor solids
 
@@ -122,7 +168,7 @@ from the source by up to 0.025 mm.
 
 STL and OBJ require `--unit um|mm|cm|m|in|ft` for inspection and conversion.
 For example, `feruscad convert frame.obj --unit in --to 3mf` reads each
-unit as 25.4 mm. Fusion, STEP, GLB and 3MF supply their own units. For mesh output, solid surfaces
+unit as 25.4 mm. All other solid and mesh formats supply their own units. For mesh output, solid surfaces
 become triangles. 3MF and GLB retain shared definitions in a flat assembly.
 OBJ and STL apply each placement to the triangle coordinates. GLB does
 the same for non-rigid transforms. Only plain display colors transfer.

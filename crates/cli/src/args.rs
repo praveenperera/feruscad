@@ -26,7 +26,7 @@ pub enum Command {
     },
     /// List available and missing parts or layers
     Inspect(SourceArgs),
-    /// Convert a Fusion archive, STEP assembly, mesh or flat drawing
+    /// Convert a CAD solid or assembly, mesh or flat drawing
     Convert(ConvertArgs),
     /// Check a model, build it, and look at everything that it has to hold
     #[command(group(clap::ArgGroup::new("range_mode").args(["ends", "all_sizes"])))]
@@ -184,7 +184,18 @@ pub enum SourceUnit {
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum OutputFormat {
+    #[value(alias = "stp")]
     Step,
+    /// Parasolid text
+    #[value(alias = "x_t")]
+    Xt,
+    /// Parasolid neutral binary
+    #[value(alias = "x_b")]
+    Xb,
+    #[value(alias = "igs")]
+    Iges,
+    /// FreeCAD document with fixed solids
+    Fcstd,
     Ipt,
     #[value(name = "3mf")]
     Threemf,
@@ -205,8 +216,9 @@ pub enum SvgStyle {
 pub struct ConvertArgs {
     #[command(flatten)]
     pub source: SourceArgs,
-    #[arg(long)]
-    pub to: OutputFormat,
+    /// Output format, by default from the extension of --out
+    #[arg(long, required_unless_present = "out")]
+    pub to: Option<OutputFormat>,
     /// Output path, by default beside the source
     #[arg(short, long)]
     pub out: Option<PathBuf>,

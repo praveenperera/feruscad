@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::mesh::Occurrence;
 use crate::report::Chosen;
-use crate::{Coverage, Inventory, Item, Model, Policy, Refusal, Session};
+use crate::{Coverage, Inventory, Item, Model, Outcome, Policy, Refusal, Session, Transfer};
 
 /// Desired scope, with IDs from the inspected inventory
 #[derive(Clone, Debug, Serialize)]
@@ -40,7 +40,24 @@ pub(crate) enum Geometry<'a> {
 pub(crate) enum Colors {
     Exact,
     Approximated,
+    /// Lost colors are already in the inventory
+    Incomplete,
     MissingFaces(NonZeroUsize),
+}
+
+impl Colors {
+    /// The loss that a plan has to add to those of the inventory
+    pub fn loss(&self, id: &str) -> Option<Transfer> {
+        let Self::MissingFaces(count) = self else {
+            return None;
+        };
+        let faces = if count.get() == 1 { "face" } else { "faces" };
+        Some(
+            Transfer::imported(id, "color", Outcome::Missing, "step_face_color_lost").detail(
+                format!("Could not apply the assigned color to {count} STEP {faces}"),
+            ),
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -56,6 +73,8 @@ pub(crate) struct Part<'a> {
 #[derive(Debug)]
 pub(super) enum Boundary<'a> {
     Step(&'a crate::step::Boundaries),
+    /// The IPT writer has no original trims for these sources
+    Unavailable,
     #[cfg(feature = "fusion")]
     Fusion(&'a crate::ExactBody),
 }
@@ -181,6 +200,32 @@ impl Session {
                         boundary: Boundary::Fusion(_body),
                     });
                 }
+                Model::Neutral(definitions) => {
+                    let own =
+                        definitions[index]
+                            .as_ref()
+                            .ok_or_else(|| Refusal::UnavailableItem {
+                                id: item.id.clone(),
+                            })?;
+                    occurrences += positions.len();
+                    let places = positions
+                        .into_iter()
+                        .map(|i| (item.occurrences[i].as_str(), own.places[i]))
+                        .collect();
+                    solids.push(SolidPart {
+                        item,
+                        shape: &own.shape,
+                        repair: StepRepair::None,
+                        colors: if own.lost_colors {
+                            Colors::Incomplete
+                        } else {
+                            Colors::Exact
+                        },
+                        places,
+                        #[cfg(feature = "inventor")]
+                        boundary: Boundary::Unavailable,
+                    });
+                }
                 Model::Meshes(meshes) => {
                     let mesh = meshes[index]
                         .as_ref()
@@ -219,7 +264,7 @@ impl Session {
             return Err(Refusal::EmptySelection);
         }
         let geometry = match self.model {
-            Model::Step { .. } => Geometry::Solids(solids),
+            Model::Step { .. } | Model::Neutral(_) => Geometry::Solids(solids),
             #[cfg(feature = "fusion")]
             Model::Fusion(_) => Geometry::Solids(solids),
             Model::Meshes(_) => Geometry::Meshes(parts),

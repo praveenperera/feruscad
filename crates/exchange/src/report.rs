@@ -191,10 +191,10 @@ pub struct Coverage {
 /// A failed import, conversion or output check
 #[derive(Debug, Error)]
 pub enum ExchangeError {
-    /// A refused archive with evidence collected before the failure
+    /// A refused file with evidence collected before the failure
     #[error("{reason}")]
-    InvalidArchive {
-        /// Reason the archive could not be admitted
+    InvalidSource {
+        /// Reason the file could not be admitted
         reason: Refusal,
         /// Readable source information, with no available targets
         inventory: Box<Inventory>,
@@ -223,6 +223,19 @@ impl Serialize for Target {
         map.serialize_entry("unit", if matches!(self, Self::Glb) { "m" } else { "mm" })?;
         match self {
             Self::Step => map.serialize_entry("schema", "AP242")?,
+            Self::Xt | Self::Xb => {
+                map.serialize_entry("schema", "SCH_1300000_13006")?;
+                map.serialize_entry("geometry", "fixed_brep")?;
+                map.serialize_entry("licensed_parasolid_runs", &0)?;
+            }
+            Self::Iges => {
+                map.serialize_entry("schema", "IGES 5.3")?;
+                map.serialize_entry("geometry", "fixed_brep")?;
+            }
+            Self::Fcstd => {
+                map.serialize_entry("geometry", "fixed_brep")?;
+                map.serialize_entry("editable_history", &false)?;
+            }
             Self::Ipt => {
                 map.serialize_entry("geometry", "fixed_imported_brep")?;
                 map.serialize_entry("editable_timeline", &false)?;
@@ -365,7 +378,7 @@ impl<'a> Report<'a> {
         let (source, refusal) = match error {
             ExchangeError::Refused(reason) => (source.map(Source::Session), reason),
             ExchangeError::Budget(limit) => (source.map(Source::Session), limit.into()),
-            ExchangeError::InvalidArchive { reason, inventory } => {
+            ExchangeError::InvalidSource { reason, inventory } => {
                 (Some(Source::Refused(inventory)), reason)
             }
         };

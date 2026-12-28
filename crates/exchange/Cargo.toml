@@ -32,6 +32,10 @@ flate2 = { version = "1.1", optional = true }
 uuid = { version = "1", optional = true }
 web-time = { version = "1", optional = true }
 
+[dev-dependencies]
+# the tests build damaged and hand-made FreeCAD documents
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
 [features]
 fusion = [
     "dep:feruscad-trig", "dep:eyre", "dep:cadmpeg-ir", "dep:cadmpeg-codec-f3d",

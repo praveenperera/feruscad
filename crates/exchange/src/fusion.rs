@@ -150,7 +150,7 @@ pub(super) fn open(
     );
     match inspect(bytes, &mut inv) {
         Ok(model) => Ok((inv, Model::Fusion(Box::new(model)))),
-        Err(error) => Err(ExchangeError::InvalidArchive {
+        Err(error) => Err(ExchangeError::InvalidSource {
             reason: if error.is::<archive::ExpansionLimit>() {
                 crate::Refusal::LimitExceeded
             } else {
