@@ -430,6 +430,7 @@ pub(crate) struct Bed {
 
 impl Bed {
     /// Width and depth in mm
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn dimensions(self) -> [f64; 2] {
         [self.width, self.depth]
     }

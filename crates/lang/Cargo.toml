@@ -16,6 +16,8 @@ feruscad-files = { workspace = true }
 feruscad-kernel = { workspace = true }
 feruscad-trig = { workspace = true }
 feruscad-units = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 memory-stats = { workspace = true }
 
 [dev-dependencies]

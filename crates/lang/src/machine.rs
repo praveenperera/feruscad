@@ -4,12 +4,15 @@ mod made;
 mod raised;
 mod real;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 use feruscad::Printer;
 
 use crate::asks::Asks;
 use crate::diagnostic::{Code as ErrorCode, Diagnostic};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::hint::said_here;
 use crate::kinds::Banks;
 use crate::place::Places;
@@ -78,6 +81,7 @@ pub struct Machine {
     log: Vec<(Span, String)>,
     limits: Limits,
     left: Limits,
+    #[cfg(not(target_arch = "wasm32"))]
     end: Instant,
     memory: Memory,
 }
@@ -93,18 +97,23 @@ pub struct Marks {
 struct Memory {
     before: u64,
     most: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     next_look: Instant,
 }
 
 impl Memory {
     /// A look takes some microseconds, so there is some time between two of them
+    #[cfg(not(target_arch = "wasm32"))]
     const LONGEST: Duration = Duration::from_millis(10);
     /// Less than this would cost more than it tells
+    #[cfg(not(target_arch = "wasm32"))]
     const SHORTEST: Duration = Duration::from_micros(100);
     /// Bytes in a millisecond, more than one thread can fill anew. So the steps up to the next look cannot fill what is left, other than
     /// one that makes more by itself, or what fits in the shortest time
+    #[cfg(not(target_arch = "wasm32"))]
     const FASTEST: u64 = 20_000_000;
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn new(now: Instant, most: u64) -> Self {
         Self {
             before: Self::taken(),
@@ -113,16 +122,32 @@ impl Memory {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn new(most: u64) -> Self {
+        Self {
+            before: Self::taken(),
+            most,
+        }
+    }
+
     /// How long a run may go on before the next look, with so much left
+    #[cfg(not(target_arch = "wasm32"))]
     fn until_next(left: u64) -> Duration {
         Duration::from_micros(left / (Self::FASTEST / 1000)).clamp(Self::SHORTEST, Self::LONGEST)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn taken() -> u64 {
         memory_stats::memory_stats().map_or(0, |own| own.physical_mem as u64)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn taken() -> u64 {
+        0
+    }
+
     /// Whether it is time for a look and more came since the start than the run may take
+    #[cfg(not(target_arch = "wasm32"))]
     fn is_over(&mut self, now: Instant) -> bool {
         if now < self.next_look {
             return false;
@@ -131,11 +156,17 @@ impl Memory {
         self.next_look = now + Self::until_next(self.most.saturating_sub(taken));
         taken > self.most
     }
+
+    #[cfg(target_arch = "wasm32")]
+    fn is_over(&mut self) -> bool {
+        Self::taken().saturating_sub(self.before) > self.most
+    }
 }
 
 impl Machine {
     /// Before its first step
     pub fn new(limits: Limits, globals: &Places, printer: Option<Printer>) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let now = Instant::now();
         Self {
             frame: Banks::default(),
@@ -146,8 +177,12 @@ impl Machine {
             log: Vec::new(),
             limits,
             left: limits,
+            #[cfg(not(target_arch = "wasm32"))]
             end: now + limits.time,
+            #[cfg(not(target_arch = "wasm32"))]
             memory: Memory::new(now, limits.memory),
+            #[cfg(target_arch = "wasm32")]
+            memory: Memory::new(limits.memory),
         }
     }
 
@@ -227,16 +262,22 @@ impl Machine {
 
     /// Ends the run if its time or its memory is used up
     pub fn look(&mut self, span: Span) -> Flow<()> {
-        let now = Instant::now();
-        if now > self.end {
-            let message = format!("the model takes more than {} s", self.limits.time.as_secs());
-            // the start is the one that the SDK has, so both name the same way to ask for more
-            let hint = said_here(
-                "give the run more time, or make the ranges of the loops around this place smaller",
-            );
-            return halt(Diagnostic::new(ErrorCode::TooManySteps, span, message).hint(hint));
-        }
-        if self.memory.is_over(now) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let is_over = {
+            let now = Instant::now();
+            if now > self.end {
+                let message = format!("the model takes more than {} s", self.limits.time.as_secs());
+                // the start is the one that the SDK has, so both name the same way to ask for more
+                let hint = said_here(
+                    "give the run more time, or make the ranges of the loops around this place smaller",
+                );
+                return halt(Diagnostic::new(ErrorCode::TooManySteps, span, message).hint(hint));
+            }
+            self.memory.is_over(now)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let is_over = self.memory.is_over();
+        if is_over {
             let message = format!(
                 "the model takes more than {} MB of memory",
                 self.limits.memory / 1_000_000

@@ -1,14 +1,22 @@
 //! Frozen inputs for every evaluation of a search
 
-use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
+use serde::Deserialize;
+use serde::Serialize;
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Map, Value};
+#[cfg(not(target_arch = "wasm32"))]
 use sha2::{Digest, Sha256};
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::Error;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::print::Bed;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
@@ -17,6 +25,7 @@ enum Kind {
     Process,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 enum Origin {
     #[serde(alias = "user")]
@@ -25,6 +34,7 @@ enum Origin {
     System,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 struct Preset {
     name: String,
@@ -38,6 +48,7 @@ struct Preset {
     settings: Map<String, Value>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Loaded {
     profile: Profile,
     bytes: Vec<u8>,
@@ -73,6 +84,7 @@ pub struct Profiles {
     pub process: Profile,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub(super) struct Inputs {
     pub profiles: Profiles,
@@ -82,6 +94,7 @@ pub(super) struct Inputs {
     pub currency: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Inputs {
     pub fn read(printer: &Path, filament: &Path, process: &Path) -> Result<Self, Error> {
         let machine = read(printer, Kind::Machine)?;
@@ -153,6 +166,7 @@ impl Inputs {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn printable_area(value: &Value) -> Option<Bed> {
     match value {
         Value::Array(points) => rectangular_bed(points.iter().map(Value::as_str)),
@@ -161,6 +175,7 @@ fn printable_area(value: &Value) -> Option<Bed> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn rectangular_bed<'a>(mut points: impl Iterator<Item = Option<&'a str>>) -> Option<Bed> {
     let mut corners = [[0.0; 2]; 4];
     for corner in &mut corners {
@@ -182,6 +197,7 @@ fn rectangular_bed<'a>(mut points: impl Iterator<Item = Option<&'a str>>) -> Opt
 }
 
 // orca stores filament settings as single-element arrays of strings
+#[cfg(not(target_arch = "wasm32"))]
 fn plain(value: &Value) -> Option<&Value> {
     match value {
         Value::Array(items) => match items.as_slice() {
@@ -192,6 +208,7 @@ fn plain(value: &Value) -> Option<&Value> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn number(value: &Value) -> Option<f64> {
     let value = plain(value)?;
     value
@@ -200,6 +217,7 @@ fn number(value: &Value) -> Option<f64> {
         .filter(|n| n.is_finite())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read(path: &Path, kind: Kind) -> Result<Loaded, Error> {
     let invalid = |why: String| Error::Profile(path.into(), why);
     if !fs::metadata(path)

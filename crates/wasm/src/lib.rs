@@ -1,20 +1,37 @@
 //! One decoded file per worker, with versioned JSON messages and separate binary buffers
 
+#[cfg(feature = "model")]
+mod model;
+
+// keep feruscad-exchange non-optional so `site/build-convert.sh --no-default-features` stays unchanged
+#[cfg(all(feature = "model", not(feature = "cadmpeg")))]
+use feruscad_exchange as _;
+
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 use feruscad_exchange::{
     Exchange, ExchangeError, FileUnit, Inputs, Limits, Policy, Refusal, Report, Selection, Session,
     SvgLook, Target, supported_formats,
 };
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 use feruscad_kernel::Limit;
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 use serde::{Deserialize, Serialize};
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 use serde_json::json;
 
 // the CLI file reader caps each file before exchange sees it
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 const CLI_INPUT: usize = 64 << 20;
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 const MAX_INPUT: usize = 25 * 1024 * 1024;
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 const MAX_EXPANDED: usize = 128 * 1024 * 1024;
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 const MAX_OUTPUT: usize = 64 * 1024 * 1024;
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 const MAX_TRIANGLES: usize = 500_000;
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Unit {
@@ -26,6 +43,7 @@ enum Unit {
     Ft,
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 impl From<Unit> for FileUnit {
     fn from(unit: Unit) -> Self {
         match unit {
@@ -40,6 +58,7 @@ impl From<Unit> for FileUnit {
 }
 
 // internally tagged unit variants silently ignore extra fields, so use empty structs
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Deserialize)]
 #[serde(tag = "format", rename_all = "lowercase", deny_unknown_fields)]
 enum Output {
@@ -61,6 +80,7 @@ enum Output {
     },
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Look {
@@ -69,6 +89,7 @@ enum Look {
     Picture,
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 impl From<Output> for Target {
     fn from(output: Output) -> Self {
         match output {
@@ -91,6 +112,7 @@ impl From<Output> for Target {
     }
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Deserialize)]
 #[serde(
     tag = "kind",
@@ -104,6 +126,7 @@ enum Scope {
 }
 
 /// What a written conversion returns next to the download
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Preview {
@@ -114,6 +137,7 @@ enum Preview {
     None,
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Job {
@@ -126,6 +150,7 @@ struct Job {
     preview: Preview,
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Bounds {
@@ -134,6 +159,7 @@ struct Bounds {
     triangles: Option<usize>,
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 impl Bounds {
     fn limits(self) -> Limits {
         let triangles = self.triangles.unwrap_or(MAX_TRIANGLES).min(MAX_TRIANGLES);
@@ -153,6 +179,7 @@ impl Bounds {
     }
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
@@ -170,6 +197,7 @@ enum Request {
     },
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum OpenLimit {
@@ -178,6 +206,7 @@ enum OpenLimit {
     Shared,
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 impl OpenLimit {
     fn classify(error: &ExchangeError, bytes: usize, input_limit: usize) -> Option<Self> {
         match error {
@@ -197,6 +226,7 @@ impl OpenLimit {
     }
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Default)]
 struct Reply {
     json: Vec<u8>,
@@ -204,6 +234,7 @@ struct Reply {
     preview: Vec<u8>,
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 impl Reply {
     fn open_refused(error: ExchangeError, bytes: usize, input_limit: usize) -> Self {
         let limit = OpenLimit::classify(&error, bytes, input_limit);
@@ -231,12 +262,14 @@ impl Reply {
     }
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[derive(Default)]
 struct Worker {
     generation: u32,
     session: Option<Session>,
 }
 
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 impl Worker {
     fn dispatch(&mut self, request: &[u8], input: &[u8]) -> Reply {
         let request = match serde_json::from_slice(request) {
@@ -341,6 +374,7 @@ impl Worker {
 }
 
 // derive the preview from the checked output so it includes only exported geometry
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 fn preview(output: Target, bytes: &[u8]) -> Result<Option<(Target, Vec<u8>)>, ExchangeError> {
     let (file, unit, target) = match output {
         Target::Dxf => ("preview.dxf", None, Target::Svg(SvgLook::Picture)),
@@ -372,6 +406,7 @@ fn preview(output: Target, bytes: &[u8]) -> Result<Option<(Target, Vec<u8>)>, Ex
 }
 
 // only the three exported symbol names need the unsafe attribute
+#[cfg(any(not(feature = "model"), feature = "cadmpeg"))]
 #[allow(unsafe_code)]
 mod abi {
     use super::{Reply, Worker};
@@ -423,10 +458,10 @@ mod abi {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(not(feature = "model"), feature = "cadmpeg")))]
 mod test_support;
 
-#[cfg(test)]
+#[cfg(all(test, any(not(feature = "model"), feature = "cadmpeg")))]
 mod tests {
     #[cfg(feature = "cadmpeg")]
     use super::test_support::inventor;

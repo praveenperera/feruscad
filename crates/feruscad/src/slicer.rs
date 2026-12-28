@@ -1,25 +1,42 @@
 //! Headless slicing of verified designs with explicit OrcaSlicer profiles
 
+#[cfg(not(target_arch = "wasm32"))]
 mod coverage;
+#[cfg(not(target_arch = "wasm32"))]
 mod parse;
 mod profile;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
-use feruscad_kernel::{Budget, Limit, limit_now};
+use feruscad_kernel::Limit;
+#[cfg(not(target_arch = "wasm32"))]
+use feruscad_kernel::{Budget, limit_now};
 #[cfg(unix)]
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde::Serialize;
+#[cfg(not(target_arch = "wasm32"))]
 use tempfile::TempDir;
 use thiserror::Error;
 
+use crate::Fault;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::optimize::{Slice, SlicerCheck};
-use crate::{Basis, Fault, Verdict, Verified};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{Basis, Verdict, Verified};
+#[cfg(not(target_arch = "wasm32"))]
 use coverage::PackedPlate;
+#[cfg(not(target_arch = "wasm32"))]
 pub use parse::PlateStatistics;
+#[cfg(not(target_arch = "wasm32"))]
 use profile::Inputs;
 pub use profile::{Profile, Profiles};
 
@@ -145,12 +162,14 @@ fn seconds<S: serde::Serializer>(time: &Duration, s: S) -> Result<S::Ok, S::Erro
 }
 
 /// Local OrcaSlicer installation with immutable profile inputs
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct OrcaSlicer {
     program: PathBuf,
     inputs: Inputs,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl OrcaSlicer {
     /// Read machine, filament and process presets once for the entire search
     pub fn new(
@@ -262,6 +281,7 @@ impl OrcaSlicer {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cleanup(temp: TempDir) -> Result<(), Error> {
     // an AppImage mount under TMPDIR can outlive the slicer while FUSE unmounts it
     let dir = temp.keep();
@@ -283,11 +303,13 @@ fn cleanup(temp: TempDir) -> Result<(), Error> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Deadline {
     start: Instant,
     timeout: Duration,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Deadline {
     fn wait(&self, mut child: Child) -> Result<ExitStatus, Error> {
         let observed = self.wait_for_exit(&mut child);
@@ -340,6 +362,7 @@ impl Deadline {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SlicerCheck for OrcaSlicer {
     fn check(&self, design: &Verified, remaining: Duration) -> Slice {
         self.check_with_estimate(design, remaining).0

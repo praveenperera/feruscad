@@ -2,10 +2,14 @@
 
 use std::fmt;
 use std::io;
+#[cfg(not(target_arch = "wasm32"))]
 use std::panic::resume_unwind;
 use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 use feruscad::{Budget, Design, FaultCode, Input, InputFile, InputValue, Printer};
 
@@ -24,6 +28,7 @@ pub use optimize::{OptimizeError, optimize};
 
 /// The code of a checked program lies in itself as deep as its expressions, and so do its steps while it runs. The system only
 /// hands out what is used
+#[cfg(not(target_arch = "wasm32"))]
 const STACK: usize = 512 << 20;
 
 /// A path of a file that an input names
@@ -293,9 +298,13 @@ pub fn check_sizes(source: &Source, sizes: &[(String, String)], read: ReadFile<'
 /// Checks a model, and runs it if nothing is wrong
 pub fn run(job: &Job<'_>) -> Outcome {
     on_big_stack(|| {
+        #[cfg(not(target_arch = "wasm32"))]
         let start = Instant::now();
         let report = check(job.source, &sdk::registry());
+        #[cfg(not(target_arch = "wasm32"))]
         let duration = start.elapsed();
+        #[cfg(target_arch = "wasm32")]
+        let duration = Duration::ZERO;
         let checked = checked(report.program.as_ref(), report.problems);
         let mut outcome = match report.program {
             Some(program) => evaluate(&program, job, checked, OverrideFiles::Caller),
@@ -323,13 +332,18 @@ pub(crate) fn evaluate(
     checked: Checked,
     files: OverrideFiles,
 ) -> Outcome {
+    #[cfg(not(target_arch = "wasm32"))]
     let start = Instant::now();
     let mut outcome = empty(checked);
     match sizes(program, &program.rules, job, files) {
         Ok((values, inputs, machine)) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            let elapsed = start.elapsed();
+            #[cfg(target_arch = "wasm32")]
+            let elapsed = Duration::ZERO;
             let remaining = Job {
                 limits: Limits {
-                    time: job.limits.time.saturating_sub(start.elapsed()),
+                    time: job.limits.time.saturating_sub(elapsed),
                     ..job.limits
                 },
                 printer: job.printer.clone(),
@@ -346,10 +360,14 @@ pub(crate) fn evaluate(
             outcome.violations = violations.map(|own| violation(program, own)).collect();
         }
     }
-    outcome.run_time = start.elapsed();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        outcome.run_time = start.elapsed();
+    }
     outcome
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     let work = Budget::inherit(work);
     thread::scope(|scope| {
@@ -362,6 +380,11 @@ pub(crate) fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
             Err(error) => panic!("the system gives no thread: {error}"),
         }
     })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn on_big_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    work()
 }
 
 pub(crate) fn checked(program: Option<&Program>, problems: Vec<Diagnostic>) -> Checked {

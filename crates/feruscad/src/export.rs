@@ -526,6 +526,11 @@ impl Verified {
         self.project(&self.plates.clone()?, &Order::default())
     }
 
+    /// Builds the all-plates `.3mf` project file in memory without writing to disk
+    pub fn project_3mf(&self) -> Result<File> {
+        self.slice_project()?.project_file()
+    }
+
     /// `order` has what somebody chose for the parts in the slicer
     fn project(&self, plates: &Plates, order: &Order) -> Result<Project> {
         let part = |l: &Laid| {

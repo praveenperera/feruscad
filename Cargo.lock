@@ -784,8 +784,11 @@ name = "feruscad-wasm"
 version = "0.3.0"
 dependencies = [
  "cfb",
+ "feruscad",
  "feruscad-exchange",
  "feruscad-kernel",
+ "feruscad-lang",
+ "feruscad-units",
  "flate2",
  "serde",
  "serde_json",

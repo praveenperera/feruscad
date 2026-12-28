@@ -12,10 +12,14 @@ crate-type = ["cdylib"]
 
 [features]
 cadmpeg = ["feruscad-exchange/inventor", "feruscad-exchange/fusion"]
+model = ["dep:feruscad", "dep:feruscad-lang", "dep:feruscad-units"]
 
 [dependencies]
+feruscad = { workspace = true, optional = true }
 feruscad-exchange = { workspace = true, features = ["solidworks"] }
 feruscad-kernel.workspace = true
+feruscad-lang = { workspace = true, optional = true }
+feruscad-units = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
