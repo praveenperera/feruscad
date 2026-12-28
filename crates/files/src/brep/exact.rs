@@ -25,24 +25,23 @@ use feruscad_kernel::{
 
 use self::cone::ConeTip;
 use self::curves::gap_from;
-pub(super) use self::meridian::SphereTrim;
+pub(crate) use self::meridian::SphereTrim;
 use self::net::{Net, NetId, NetUse, Sheet, SheetSurface, Traced};
 use super::flat::groups::{Group, Groups, Join, Patch};
 use super::flat::mesh::{FlatMesh, rounded};
 use super::flat::{MOST_CORNERS, SLACK};
-use super::write::{CurvedFaces, FacetReason, PatchExport, RoundFaces};
-use crate::iges::Frame;
+use super::{CurvedFaces, FacetReason, Frame, PatchExport, RoundFaces};
 
 /// How far a place may be from an exact surface that it is said to lie on, in mm. A little less than
 /// the file allows, as its numbers are rounded
 const EXACT: f64 = 5e-8;
 
 /// Maximum independent geometric approximation error allowed for a smooth spline patch before
-/// admitting it to exact STEP export, in mm
+/// admitting it as an exact face, in mm
 const MAX_SPLINE_ACCURACY: f64 = 0.025;
 
 /// Maximum facet-to-surface distance allowed for a smooth spline patch before admitting it to
-/// exact STEP export, in mm
+/// an exact face, in mm
 const MAX_SPLINE_DEPTH: f64 = 0.15;
 
 /// The farthest that a corner goes to get onto its exact surfaces, in depths of the facets. Where a
@@ -69,23 +68,23 @@ const ALIKE: f64 = 0.05;
 const MOST_ATTEMPTS: usize = 40;
 
 /// A body with exact round faces between shared edges
-pub(super) struct ExactBody {
-    pub(super) body: TrimmedBody,
-    pub(super) spheres: HashMap<FaceNumber, SphereTrim>,
-    pub(super) tips: HashMap<FaceNumber, ConeTip>,
+pub(crate) struct ExactBody {
+    pub(crate) body: TrimmedBody,
+    pub(crate) spheres: HashMap<FaceNumber, SphereTrim>,
+    pub(crate) tips: HashMap<FaceNumber, ConeTip>,
     /// The color of each face
-    pub(super) colors: Table<FaceNumber, Option<Color>>,
+    pub(crate) colors: Table<FaceNumber, Option<Color>>,
     /// The faces around the outside, and then those around each hollow
-    pub(super) shells: Vec<Vec<FaceNumber>>,
-    pub(super) curved: CurvedFaces,
+    pub(crate) shells: Vec<Vec<FaceNumber>>,
+    pub(crate) curved: CurvedFaces,
     /// Explicit export outcome for each curved patch of the body
-    pub(super) outcomes: Vec<PatchExport>,
+    pub(crate) outcomes: Vec<PatchExport>,
     /// How far the edges miss the faces beside them at most, in mm
-    pub(super) off: f64,
+    pub(crate) off: f64,
 }
 
 /// What became of the round faces of a body
-pub(super) enum Rounds {
+pub(crate) enum Rounds {
     Exact(Box<ExactBody>),
     /// No round face can be exact, or none was asked for, so all curved surfaces are facets
     Facets {
@@ -94,11 +93,13 @@ pub(super) enum Rounds {
     },
 }
 
-/// IGES builds its own seams after recovery and can split a noncircular rim
+/// Who finds the seam of a cone that keeps its tip
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ConeSeams {
+pub(crate) enum ConeSeams {
+    /// The format, which may need none or can cut a rim that is no circle
     Deferred,
-    Step,
+    /// The recovery. A cone without a clear one between two circles stays facets
+    Required,
 }
 
 /// The pieces of one curved surface and one color that hang together
@@ -248,7 +249,7 @@ impl Patches {
                 FaceGeometry::Spline(patch) => {
                     // flood-fill across all adjacent modeling faces sharing the same smooth spline
                     // instance (`Arc::ptr_eq`) and outward orientation so split modeling identities
-                    // export as one smooth STEP face
+                    // export as one smooth face
                     let mut members = vec![seed];
                     seen[seed] = true;
                     let mut idx = 0;
@@ -346,16 +347,14 @@ enum Attempt {
 }
 
 impl Rounds {
-    /// The body with all round faces that can be exact
-    pub(super) fn of(
-        solid: &Solid,
-        colors: &Table<FaceNumber, Option<Color>>,
-        wanted: RoundFaces,
-    ) -> Result<Self, InspectError> {
-        Self::recover(solid, colors, wanted, ConeSeams::Deferred)
+    /// The body with all round faces that can be exact, whatever color they have
+    pub(crate) fn plain(solid: &Solid) -> Result<Self, InspectError> {
+        let colors = Table::filled(solid.face_count(), None);
+        Self::recover(solid, &colors, RoundFaces::Exact, ConeSeams::Deferred)
     }
 
-    pub(super) fn recover(
+    /// The body with all round faces that can be exact, if any are wanted
+    pub(crate) fn recover(
         solid: &Solid,
         colors: &Table<FaceNumber, Option<Color>>,
         wanted: RoundFaces,
@@ -636,7 +635,7 @@ impl Patches {
                             return Attempt::Failed;
                         };
                         surface = TrimmedSurface::Plain(Surface::Flat {
-                            through: moved.anchor_place(piece.at),
+                            through: piece.at.place(&moved.points),
                             outward,
                         });
                     }
@@ -695,7 +694,7 @@ impl Patches {
                 let mut members = Vec::with_capacity(shell.len());
                 for g in shell {
                     let f = FaceNumber::new(g.row());
-                    if self.seams == ConeSeams::Step
+                    if self.seams == ConeSeams::Required
                         && cone::interior_tip(&body, f, mesh, groups.members(*g))
                     {
                         // an interior apex needs a complete rim and a clear meridian. A plain
@@ -717,13 +716,13 @@ impl Patches {
                         && !body.faces[f].outlines.is_empty()
                     {
                         // a pole on a trim can make a reader keep the complementary patch
-                        let Ok(Frame { x, z }) =
+                        let Ok(frame) =
                             Frame::trimmed_sphere(&body, &body.faces[f], center, radius, hollow)
                         else {
                             unfit.push(*g);
                             continue;
                         };
-                        spheres.insert(f, SphereTrim::Openings { x, z });
+                        spheres.insert(f, SphereTrim::Openings(frame));
                     }
                     members.push(f);
                     if divide {

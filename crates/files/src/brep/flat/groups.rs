@@ -10,7 +10,7 @@ const PIECE: usize = 250;
 
 /// How far a triangle may join its neighbors. A face that cannot be written as it is goes one down
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::step) enum Join {
+pub(in crate::brep) enum Join {
     /// Into one face with all that lie in its plane
     Face,
     /// Into a piece of that face with a plain outline and no holes
@@ -22,7 +22,7 @@ pub(in crate::step) enum Join {
 }
 
 impl Join {
-    pub(in crate::step) fn weaker(self) -> Self {
+    pub(in crate::brep) fn weaker(self) -> Self {
         match self {
             Self::Face => Self::Piece,
             Self::Round(_) => Self::Face,
@@ -33,7 +33,7 @@ impl Join {
 
 /// The number of a connected piece of a round surface with one color
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::step) struct Patch(u32);
+pub(in crate::brep) struct Patch(u32);
 
 impl Id for Patch {
     fn new(row: usize) -> Self {
@@ -47,7 +47,7 @@ impl Id for Patch {
 
 /// The number of a face made of triangles
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::step) struct Group(u32);
+pub(in crate::brep) struct Group(u32);
 
 impl Id for Group {
     fn new(row: usize) -> Self {
@@ -60,8 +60,8 @@ impl Id for Group {
 }
 
 /// Which face each triangle is part of
-pub(in crate::step) struct Groups {
-    pub(in crate::step) of: Table<Triangle, Group>,
+pub(in crate::brep) struct Groups {
+    pub(in crate::brep) of: Table<Triangle, Group>,
     /// The plane and the color of each face
     planes: Table<Group, (Flat, Option<Color>)>,
     /// The triangles face by face. Those of a face end where the next one starts
@@ -70,30 +70,30 @@ pub(in crate::step) struct Groups {
 }
 
 impl Groups {
-    pub(in crate::step) fn len(&self) -> usize {
+    pub(in crate::brep) fn len(&self) -> usize {
         self.planes.len()
     }
 
-    pub(in crate::step) fn all(&self) -> impl Iterator<Item = Group> + use<> {
+    pub(in crate::brep) fn all(&self) -> impl Iterator<Item = Group> + use<> {
         self.planes.ids()
     }
 
-    pub(in crate::step) fn plane(&self, group: Group) -> Flat {
+    pub(in crate::brep) fn plane(&self, group: Group) -> Flat {
         self.planes[group].0
     }
 
-    pub(in crate::step) fn color(&self, group: Group) -> Option<Color> {
+    pub(in crate::brep) fn color(&self, group: Group) -> Option<Color> {
         self.planes[group].1
     }
 
     /// The triangles of a face
-    pub(in crate::step) fn members(&self, group: Group) -> &[Triangle] {
+    pub(in crate::brep) fn members(&self, group: Group) -> &[Triangle] {
         let next = self.starts.as_slice().get(group.row() + 1);
         &self.order[self.starts[group]..next.copied().unwrap_or(self.order.len())]
     }
 
     /// The area of each face, as seen along its plane
-    pub(in crate::step) fn areas(&self, mesh: &FlatMesh) -> Table<Group, f64> {
+    pub(in crate::brep) fn areas(&self, mesh: &FlatMesh) -> Table<Group, f64> {
         let mut areas = Table::filled(self.len(), 0.0);
         for (t, &group) in self.of.numbered() {
             areas[group] += mesh.normal(t).dot(self.plane(group).outward) / 2.0;
@@ -135,7 +135,7 @@ impl FlatMesh {
     ///
     /// A triangle too thin to be a face goes to a neighbor all the same, as its corners lie along
     /// the side of that one
-    pub(in crate::step) fn grouped(&self, join: &Table<Triangle, Join>) -> Groups {
+    pub(in crate::brep) fn grouped(&self, join: &Table<Triangle, Join>) -> Groups {
         let thin: Table<Triangle, bool> =
             self.triangles().map(|t| self.height(t) < APART).collect();
         let size = |t: Triangle| if thin[t] { 0.0 } else { self.normal(t).len() };

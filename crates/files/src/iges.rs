@@ -8,17 +8,14 @@ pub use read::{
 };
 mod placement;
 mod records;
-mod sphere;
 mod topology;
 
-use feruscad_kernel::{
-    Color, FaceNumber, InspectError, Limit, Painted, Placement, ShapeError, Solid, Table,
-    TrimmedBody, V3,
-};
+use feruscad_kernel::{InspectError, Limit, Painted, Placement, ShapeError, Solid, V3};
 use std::collections::HashMap;
 use thiserror::Error;
 
-use crate::{FacetReason, PartName, StepWriteError, step::recover};
+use crate::PartName;
+use crate::brep::{self, Body, ExactError, FaceError, FacetReason, Frame};
 use records::File;
 
 /// Why a solid could not be represented as a closed IGES B-rep
@@ -53,14 +50,16 @@ pub enum IgesWriteError {
     TooLarge,
 }
 
-impl From<StepWriteError> for IgesWriteError {
-    fn from(error: StepWriteError) -> Self {
+impl From<ExactError> for IgesWriteError {
+    fn from(error: ExactError) -> Self {
         match error {
-            StepWriteError::TooThin(at) => Self::TooThin(at),
-            StepWriteError::Empty => Self::Empty,
-            StepWriteError::TooLarge { .. } => Self::TooLarge,
-            StepWriteError::Faces(e) => Self::Recovery(e),
-            StepWriteError::OverBudget(limit) => Self::OverBudget(limit),
+            ExactError::Faces(FaceError::TooThin(at)) => Self::TooThin(at),
+            ExactError::Faces(FaceError::Faces(e)) => Self::Recovery(e),
+            ExactError::Faces(FaceError::OverBudget(limit)) => Self::OverBudget(limit),
+            ExactError::Tolerance(e) => Self::Placement(e),
+            ExactError::UnknownSurface => Self::UnknownSurface,
+            ExactError::Facets(reasons) => Self::Facets(reasons),
+            ExactError::Boundary => Self::Boundary,
         }
     }
 }
@@ -146,10 +145,10 @@ impl Part<'_> {
     }
 
     fn recover(&self) -> Result<Vec<Body>, IgesWriteError> {
-        match self {
-            Self::Plain(s) => recover::bodies(&s.painted()),
-            Self::Colored(p) => recover::bodies(p),
-        }
+        Ok(match self {
+            Self::Plain(s) => brep::bodies(&s.painted())?,
+            Self::Colored(p) => brep::bodies(p)?,
+        })
     }
 }
 
@@ -173,21 +172,6 @@ impl<'a> IgesAssembly<'a> {
         self.parts.push((name, Part::Colored(shape), place));
         self
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Frame {
-    pub(crate) x: V3,
-    pub(crate) z: V3,
-}
-
-#[derive(Clone)]
-pub(crate) struct Body {
-    pub(crate) shape: TrimmedBody,
-    pub(crate) colors: Table<FaceNumber, Option<Color>>,
-    pub(crate) shells: Vec<Vec<FaceNumber>>,
-    pub(crate) frames: HashMap<FaceNumber, Frame>,
-    pub(crate) fit: f64,
 }
 
 /// Writes the entire assembly or returns an error without a partial file

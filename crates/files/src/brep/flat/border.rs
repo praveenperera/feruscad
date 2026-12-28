@@ -23,11 +23,11 @@ struct Corners {
 }
 
 /// The points of a row of borders that stay corners
-pub(in crate::step) struct Row {
+pub(in crate::brep) struct Row {
     /// Their numbers in the row, the first and the last among them
-    pub(in crate::step) kept: Vec<usize>,
+    pub(in crate::brep) kept: Vec<usize>,
     /// How far the others are off
-    pub(in crate::step) off: f64,
+    pub(in crate::brep) off: f64,
 }
 
 impl Corners {
@@ -50,7 +50,7 @@ impl FlatMesh {
     }
 
     /// Which sides have another face on their other side
-    pub(in crate::step) fn border_sides(&self, groups: &Groups) -> Table<Side, bool> {
+    pub(in crate::brep) fn border_sides(&self, groups: &Groups) -> Table<Side, bool> {
         let sides = self.pair.numbered();
         sides
             .map(|(h, other)| groups.of[h.triangle()] != groups.of[other.triangle()])
@@ -58,7 +58,7 @@ impl FlatMesh {
     }
 
     /// The next side along the border of the face on the left of `h`
-    pub(in crate::step) fn next_border(&self, on: &Table<Side, bool>, h: Side) -> Side {
+    pub(in crate::brep) fn next_border(&self, on: &Table<Side, bool>, h: Side) -> Side {
         let mut k = h.after();
         while !on[k] {
             k = self.pair[k].after();
@@ -128,7 +128,7 @@ impl FlatMesh {
     }
 
     /// The points of a row that it needs to stay within [`FLAT`] of where it was
-    pub(in crate::step) fn row_corners(&self, row: &[PointId]) -> Row {
+    pub(in crate::brep) fn row_corners(&self, row: &[PointId]) -> Row {
         let place = |i: usize| self.points[row[i]];
         let end = row.len() - 1;
         let mut out = Row {
@@ -156,7 +156,7 @@ impl FlatMesh {
     }
 
     /// The same for a ring that has its first point at the end again
-    pub(in crate::step) fn ring_corners(&self, ring: &[PointId]) -> Row {
+    pub(in crate::brep) fn ring_corners(&self, ring: &[PointId]) -> Row {
         let far = self.farthest(ring, self.points[ring[0]]);
         let (one, other) = (
             self.row_corners(&ring[..=far]),
@@ -170,7 +170,7 @@ impl FlatMesh {
     }
 
     /// The place in a chain of the point farthest from another
-    pub(in crate::step) fn farthest(&self, of: &[PointId], from: V3) -> usize {
+    pub(in crate::brep) fn farthest(&self, of: &[PointId], from: V3) -> usize {
         let (mut far, mut at) = (-1.0, 0);
         for (i, &p) in of.iter().enumerate() {
             let d = self.points[p].distance_to(from);
@@ -214,7 +214,7 @@ impl FlatMesh {
 
 /// Cuts a walk that comes through a point twice into walks that do not. `at` tells the point of each
 /// step
-pub(in crate::step) fn split_where_met<T: Clone>(
+pub(in crate::brep) fn split_where_met<T: Clone>(
     walk: &[T],
     at: impl Fn(&T) -> PointId,
     out: &mut Vec<Vec<T>>,

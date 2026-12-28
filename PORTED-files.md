@@ -37,7 +37,7 @@ purpose".
 | `files/xml_walk` | `files/src/xml.rs` | changed, see below |
 | `files/threemf` | `files/src/threemf.rs`, `files/src/threemf/*` | changed, see below |
 | `files/height_map` | `files/src/picture.rs` | same. It gives rows of numbers, and the type `HeightMap` comes with textures |
-| `files/step`, `files/step_text`, `files/step_faces` | `files/src/step/write.rs`, `files/src/step/lines.rs`, `files/src/step/flat.rs`, `files/src/step/flat/*` | same bytes, see "Writing STEP files" |
+| `files/step`, `files/step_text`, `files/step_faces` | `files/src/step/write.rs`, `files/src/step/lines.rs`, `files/src/brep/flat.rs`, `files/src/brep/flat/*` | same bytes, see "Writing STEP files" |
 | `files/step_read`, `step_book`, `step_draw`, `step_spline`, `step_tree` | `files/src/step/read.rs`, `files/src/step/read/*`, `kernel/src/trimmed/simplest.rs` | same shapes, see "Reading STEP files" |
 | `step/listing` and its parts | `files/src/step/list.rs`, `files/src/step/list/*` | same text but for better rows, see "The listing" |
 | `step/main` | none | the commands belong to `cli` |

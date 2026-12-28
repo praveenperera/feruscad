@@ -8,7 +8,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use std::fmt::Write;
 
 use super::{Shapes, Used, tolerance};
-use crate::fcstd::Recovered;
+use crate::brep::ExactBody;
 use chart::Chart;
 use feruscad_kernel::trig::atan2;
 use feruscad_kernel::{
@@ -167,8 +167,8 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn of(mut recovered: Recovered) -> Option<Self> {
-        let body = &mut recovered.body;
+    pub(super) fn of(mut exact: ExactBody) -> Option<Self> {
+        let body = &mut exact.body;
         // a complete circle has no preferred start. Put its sole vertex on the
         // common meridian before any adjacent face takes a reference to it
         let mut degree: Table<CornerNumber, usize> = Table::filled(body.corners.len(), 0);
@@ -220,8 +220,8 @@ impl Plan {
                 .collect::<Option<_>>()?,
             corners: std::mem::take(&mut body.corners),
             faces: Table::new(),
-            shells: recovered.shells,
-            gap: recovered.off,
+            shells: exact.shells,
+            gap: exact.off,
             curved: charts.iter().filter(|chart| !chart.flat()).count(),
         };
         for (i, face) in body.faces.numbered() {

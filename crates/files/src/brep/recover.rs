@@ -1,4 +1,4 @@
-//! The checked surfaces and flat shells shared by the two solid writers
+//! Bodies with nothing but exact faces, for the formats that take no facets in place of a round one
 
 use std::collections::HashMap;
 
@@ -7,40 +7,58 @@ use feruscad_kernel::{
     Surface, Table, TrimmedBody, TrimmedEdge, TrimmedFace, TrimmedSurface,
 };
 
-use super::exact::{ExactBody, Rounds, SphereTrim};
-use super::flat::{Anchor, FlatBody, axes, steps_of};
-use super::{PatchExport, RoundFaces, StepWriteError};
-use crate::iges::{Body, Frame, IgesWriteError};
+use super::{
+    ConeSeams, ExactBody, ExactError, FaceError, FlatBody, Frame, PatchExport, RoundFaces, Rounds,
+    steps_of,
+};
 
-pub(crate) fn bodies(paint: &Painted) -> Result<Vec<Body>, IgesWriteError> {
+/// A closed body whose faces are all exact, with shared edges between them
+#[derive(Clone)]
+pub(crate) struct Body {
+    pub(crate) shape: TrimmedBody,
+    pub(crate) colors: Table<FaceNumber, Option<Color>>,
+    /// The faces around the outside, and then those around each hollow
+    pub(crate) shells: Vec<Vec<FaceNumber>>,
+    /// Where the poles and the seam of each trimmed ball go
+    pub(crate) frames: HashMap<FaceNumber, Frame>,
+    /// The largest deviation of a spline from the surface that it stands for, in mm
+    pub(crate) fit: f64,
+}
+
+/// The color of each face. The bodies of a solid keep the numbers of its faces
+pub(crate) fn face_colors(paint: &Painted) -> Table<FaceNumber, Option<Color>> {
     let solid = paint.solid();
     let mut colors = Table::filled(solid.face_count(), None);
     let shown = paint.triangle_colors();
     for (triangle, &face) in solid.face_numbers().numbered() {
         colors[face] = shown[triangle];
     }
-    solid
+    colors
+}
+
+/// Every separate body of a part, or the reason why one of them has a face that is not exact
+pub(crate) fn bodies(paint: &Painted) -> Result<Vec<Body>, ExactError> {
+    let colors = face_colors(paint);
+    paint
+        .solid()
         .bodies()
-        .map_err(StepWriteError::from)?
+        .map_err(FaceError::from)?
         .iter()
         .map(|s| recover(s, &colors))
         .collect()
 }
 
-fn recover(
-    solid: &Solid,
-    colors: &Table<FaceNumber, Option<Color>>,
-) -> Result<Body, IgesWriteError> {
+fn recover(solid: &Solid, colors: &Table<FaceNumber, Option<Color>>) -> Result<Body, ExactError> {
     if solid
         .face_numbers()
         .iter()
         .any(|&f| matches!(solid.surface(f), Some(Surface::Unknown { .. })))
     {
-        return Err(IgesWriteError::UnknownSurface);
+        return Err(ExactError::UnknownSurface);
     }
     // the flat check also detects vanishing walls, even for a round body
     let flat = FlatBody::of(solid, colors)?;
-    let rounds = Rounds::of(solid, colors, RoundFaces::Exact).map_err(StepWriteError::from)?;
+    let rounds = Rounds::recover(solid, colors, RoundFaces::Exact, ConeSeams::Deferred)?;
     let exact = match rounds {
         Rounds::Exact(exact) => *exact,
         Rounds::Facets { count: 0, .. } => return planar(flat),
@@ -58,28 +76,10 @@ fn recover(
     if curved.facets != 0 {
         return Err(faceted(outcomes));
     }
-    let mut frames: HashMap<_, _> = spheres
+    let frames = spheres
         .into_iter()
-        .map(|(face, trim)| {
-            let frame = match trim {
-                SphereTrim::Cap(z) => Frame { x: axes(z).0, z },
-                SphereTrim::Seam { x, z, .. } | SphereTrim::Openings { x, z } => Frame { x, z },
-            };
-            (face, frame)
-        })
+        .map(|(face, trim)| (face, trim.frame()))
         .collect();
-    for (id, face) in body.faces.numbered() {
-        if let TrimmedSurface::Plain(Surface::Sphere {
-            center,
-            radius,
-            hollow,
-        }) = face.surface
-            && !face.outlines.is_empty()
-            && let std::collections::hash_map::Entry::Vacant(slot) = frames.entry(id)
-        {
-            slot.insert(Frame::trimmed_sphere(&body, face, center, radius, hollow)?);
-        }
-    }
     let fit = outcomes
         .iter()
         .filter_map(|p| match p {
@@ -96,8 +96,8 @@ fn recover(
     })
 }
 
-fn faceted(outcomes: Vec<PatchExport>) -> IgesWriteError {
-    IgesWriteError::Facets(
+fn faceted(outcomes: Vec<PatchExport>) -> ExactError {
+    ExactError::Facets(
         outcomes
             .into_iter()
             .filter_map(|p| match p {
@@ -108,7 +108,7 @@ fn faceted(outcomes: Vec<PatchExport>) -> IgesWriteError {
     )
 }
 
-fn planar(flat: FlatBody) -> Result<Body, IgesWriteError> {
+fn planar(flat: FlatBody) -> Result<Body, ExactError> {
     let mut shape = TrimmedBody::default();
     let mut colors = Table::new();
     let mut corners = Table::<PointId, Option<CornerNumber>>::filled(flat.points.len(), None);
@@ -117,11 +117,8 @@ fn planar(flat: FlatBody) -> Result<Body, IgesWriteError> {
     for shell in std::iter::once(flat.outside).chain(flat.hollows) {
         let mut faces = Vec::with_capacity(shell.len());
         for face in shell {
-            let through = match face.at {
-                Anchor::Corner(p) => flat.points[p],
-                Anchor::Place(p) => p,
-            };
-            let outward = Direction::new(face.outward).map_err(|_| IgesWriteError::Boundary)?;
+            let through = face.at.place(&flat.points);
+            let outward = Direction::new(face.outward).map_err(|_| ExactError::Boundary)?;
             let outlines = std::iter::once(face.outline)
                 .chain(face.holes)
                 .map(|walk| {

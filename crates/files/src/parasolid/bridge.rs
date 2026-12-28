@@ -2,7 +2,7 @@
 //!
 //! From the body that the STEP writer uses to the one that the XT writer takes
 
-use feruscad_kernel::trig::{atan2, cosh, hypot, ln, sinh, tan};
+use feruscad_kernel::trig::{cosh, hypot, ln, sinh, tan};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::f64::consts::PI;
 use std::ptr::from_ref;
@@ -11,11 +11,8 @@ use super::{
     Basis, Color, Curve, Draft, DraftEdge, DraftFace, EdgeId, Ends, FaceId, Fault, Instance, Name,
     Part, Refusal, Solid, Spline, Surface, Transform, Unit, Use, VertexId,
 };
-use crate::{
-    IgesWriteError,
-    iges::{Body as EdgedBody, Frame as BallFrame},
-    step::recover,
-};
+use crate::IgesWriteError;
+use crate::brep::{self, Body as EdgedBody, Frame as BallFrame, winding};
 use feruscad_kernel::{
     Axis, CornerNumber, EdgeCurve, EdgeNumber, EdgeSpline, EdgeUse, Id, Painted, Surface as Shape,
     SurfaceSpline, Tolerance, TrimmedBody, TrimmedEdge, TrimmedSurface, V3,
@@ -53,7 +50,8 @@ pub struct Exported {
 /// Every separate body, with one account for all
 fn bodies(part: &Painted) -> Result<(Vec<Solid>, Intent), BridgeError> {
     let mut all = Intent::default();
-    let made = recover::bodies(part)?
+    let made = brep::bodies(part)
+        .map_err(IgesWriteError::from)?
         .iter()
         .map(|from| {
             let (solid, own) = solid(from)?;
@@ -248,16 +246,14 @@ fn has_tip(body: &TrimmedBody, axis: Axis, outlines: &[Vec<EdgeUse>]) -> Result<
         let places = edge
             .places(&body.corners, fine)
             .map_err(|_| BridgeError::Later("an edge that misses its corners"))?;
-        let across: Vec<V3> = places.iter().map(|&p| z.cross(p - axis.through)).collect();
         // a tip on the border is a corner like any other
         let is_seam = outlines.iter().flatten().any(|v| *v == u.turned());
-        if !is_seam && across.iter().any(|a| a.len() < 1e-6) {
+        let is_at_tip = |&p: &V3| z.cross(p - axis.through).len() < 1e-6;
+        if !is_seam && places.iter().any(is_at_tip) {
             return Ok(false);
         }
-        for pair in across.windows(2) {
-            let own = atan2(z.dot(pair[0].cross(pair[1])), pair[0].dot(pair[1]));
-            turn += if u.forward { own } else { -own };
-        }
+        let own = winding(axis, &places);
+        turn += if u.forward { own } else { -own };
     }
     Ok(turn.abs() > PI)
 }

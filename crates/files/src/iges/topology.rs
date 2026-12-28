@@ -12,7 +12,7 @@ use super::{
     geometry::is_circle,
     records::{De, Entity, File},
 };
-use crate::step::flat::axes;
+use crate::brep::{Meridian, axes, is_pinned};
 
 #[derive(Clone, Copy)]
 enum Member {
@@ -105,21 +105,10 @@ fn band(
     let ([lower], [upper]) = (lower.as_slice(), upper.as_slice()) else {
         return None;
     };
-    let rims = [lower, upper].map(|u| {
-        let corner = b.edges[u.edge].from;
-        let pinned = b
-            .edges
-            .numbered()
-            .any(|(id, e)| id != u.edge && [e.from, e.to].contains(&corner));
-        (u, pinned)
-    });
+    let rims = [lower, upper].map(|u| (u, is_pinned(b, u.edge)));
     let x = rims.into_iter().find(|&(_, pinned)| pinned).map_or_else(
         || axes(z).0,
-        |(u, _)| {
-            z.cross(b.corners[b.edges[u.edge].from] - axis.through)
-                .cross(z)
-                .unit()
-        },
+        |(u, _)| Meridian::through(axis, b.corners[b.edges[u.edge].from]).out,
     );
     let rim = |(u, pinned): (&EdgeUse, bool)| {
         let e = &b.edges[u.edge];

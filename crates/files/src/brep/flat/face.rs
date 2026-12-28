@@ -2,30 +2,18 @@
 
 use std::collections::HashSet;
 
-use feruscad_kernel::{Direction, PointId, Triangle, V2, V3, v2, v3};
+use feruscad_kernel::{PointId, Triangle, V2, V3, v2, v3};
 
 use super::groups::{Group, Groups};
 use super::mesh::{FlatMesh, rounded};
 use super::sides::touching;
 use super::{Anchor, FLAT, Flat, FlatFace, SLACK, Walk, decimals_for};
+use crate::brep::axes;
 
 /// The most corners of a face. Open CASCADE compares each side of a face with every other one, which
 /// takes it over a minute for 5,000 and over a quarter of an hour for a grille with 50,000. Such a
 /// face comes in pieces instead
-pub(in crate::step) const MOST_CORNERS: usize = 1_000;
-
-/// Two directions in a plane, at right angles to each other and the plane
-pub(crate) fn axes(n: V3) -> (V3, V3) {
-    let far = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
-        Direction::X
-    } else if n.y.abs() <= n.z.abs() {
-        Direction::Y
-    } else {
-        Direction::Z
-    };
-    let x = far.vector().cross(n).unit();
-    (x, n.cross(x))
-}
+pub(in crate::brep) const MOST_CORNERS: usize = 1_000;
 
 fn rounded_to(v: V3, decimals: usize) -> V3 {
     let k = (0..decimals).fold(1.0, |k, _| k * 10.0);
@@ -81,14 +69,14 @@ impl FlatWalk {
 }
 
 /// A proven piece of a plane
-pub(in crate::step) struct Piece {
-    pub(in crate::step) at: Anchor,
-    pub(in crate::step) outward: V3,
-    pub(in crate::step) decimals: usize,
+pub(in crate::brep) struct Piece {
+    pub(in crate::brep) at: Anchor,
+    pub(in crate::brep) outward: V3,
+    pub(in crate::brep) decimals: usize,
     /// Which of its walks goes around the outside
-    pub(in crate::step) outer: usize,
+    pub(in crate::brep) outer: usize,
     /// How far its triangles are off
-    pub(in crate::step) off: f64,
+    pub(in crate::brep) off: f64,
 }
 
 impl FlatMesh {
@@ -119,7 +107,7 @@ impl FlatMesh {
 
     /// Proves that the walks go around one piece of the plane of a face, or gives a place where they
     /// do not
-    pub(in crate::step) fn proven(
+    pub(in crate::brep) fn proven(
         &self,
         walks: &[Walk],
         groups: &Groups,

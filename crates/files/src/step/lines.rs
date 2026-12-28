@@ -6,12 +6,12 @@ use std::fmt::{self, Display, Formatter, Write as _};
 
 use feruscad_kernel::{Color, Placement, PointId, Table, V3};
 
-use super::flat::{Anchor, FlatBody, FlatFace, decimals_for, steps_of};
 use super::identity::StepId;
 use super::schema::StepSchema;
-use super::text::{Number, PLACE_DECIMALS, Quoted, TURN_DECIMALS, triple};
+use super::text::{Number, Quoted, TURN_DECIMALS, triple};
 use super::write::{CornerForm, Node, Shape, ShapeForm, Shown};
 use crate::PartName;
+use crate::brep::{Anchor, FlatBody, FlatFace, PLACE_DECIMALS, decimals_for, steps_of};
 
 /// The number of a line, by which later lines name it
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

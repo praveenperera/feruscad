@@ -9,9 +9,8 @@ use feruscad_kernel::{
 };
 
 use super::{BodyLine, CornerLines, Facing, Line, Lines, List};
-use crate::step::exact::{ExactBody, SphereTrim};
-use crate::step::flat::{axes, decimals_for};
-use crate::step::text::{Number, PLACE_DECIMALS, Quoted, TURN_DECIMALS};
+use crate::brep::{ExactBody, Frame, Meridian, PLACE_DECIMALS, SphereTrim, axes, decimals_for};
+use crate::step::text::{Number, Quoted, TURN_DECIMALS};
 
 /// Two half axes of an ellipse that are this close to each other, as a part of them, make a circle
 const ROUND: f64 = 1e-11;
@@ -128,8 +127,7 @@ impl Lines {
             let corner = self.exact_corner(b, tip.corner).corner;
             let point = body.body.corners[tip.corner];
             let way = point - axis.through;
-            let z = axis.direction.vector();
-            let x = z.cross(way).cross(z).unit();
+            let x = Meridian::through(axis, point).out;
             let surface = self.round_surface(surface, Some(point), Some(x));
             let apex = self.point(axis.through);
             let pole = line!(self, "VERTEX_POINT('',{apex})");
@@ -156,9 +154,13 @@ impl Lines {
         {
             let frame = match trim {
                 Some(&SphereTrim::Cap(z)) => self.placed(center, z),
-                Some(&SphereTrim::Seam { x, z, .. } | &SphereTrim::Openings { x, z }) => {
-                    self.framed(center, x, z.cross(x))
-                }
+                Some(
+                    &SphereTrim::Seam {
+                        frame: Frame { x, z },
+                        ..
+                    }
+                    | &SphereTrim::Openings(Frame { x, z }),
+                ) => self.framed(center, x, z.cross(x)),
                 None => self.placed(
                     center,
                     V3 {

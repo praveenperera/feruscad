@@ -9,7 +9,7 @@ use super::{
     Frame, IgesWriteError,
     records::{De, Entity, File},
 };
-use crate::step::flat::axes;
+use crate::brep::axes;
 
 pub(super) fn is_circle(x: V3, y: V3) -> bool {
     let (a, b) = (x.len(), y.len());

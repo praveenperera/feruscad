@@ -5,6 +5,7 @@
 //! millimeters after reading
 
 mod blueprint;
+mod brep;
 mod colored;
 mod dxf;
 mod error;

@@ -4,12 +4,10 @@ use std::f64::consts::{PI, TAU};
 
 use feruscad_kernel::{
     Axis, CornerNumber, EdgeCurve, EdgeNumber, EdgeUse, FaceNumber, Tolerance, TrimmedBody, V3,
-    trig::{atan2, sin_cos_degrees},
 };
 
 use super::{Boundary, Frame, IgesWriteError, edge};
-
-const CHORD: f64 = 0.0001;
+use crate::brep::{CLEAR, Meridian, is_pinned, places_around, winding};
 
 // insert a corner in both uses of the same rim, including the neighboring face
 fn split_rim(b: &mut TrimmedBody, id: EdgeNumber, point: V3) -> CornerNumber {
@@ -45,7 +43,7 @@ pub(super) fn cone_tip(
     let mut paths = Vec::with_capacity(outlines.len());
     let mut rim = None;
     let mut total = 0.0;
-    let tolerance = Tolerance::new(CHORD, 2.0)?;
+    let tolerance = Tolerance::new(CLEAR, 2.0)?;
     for (i, wire) in outlines.iter().enumerate() {
         let mut path = Vec::new();
         for u in wire {
@@ -68,13 +66,7 @@ pub(super) fn cone_tip(
         }
         let first = *path.first().ok_or(IgesWriteError::Boundary)?;
         path.push(first);
-        let turn: f64 = path
-            .windows(2)
-            .map(|p| {
-                let [a, b] = [p[0], p[1]].map(|v| z.cross(v - tip));
-                atan2(z.dot(a.cross(b)), a.dot(b))
-            })
-            .sum();
+        let turn = winding(axis, &path);
         if turn.abs() > PI {
             rim = Some(i);
         }
@@ -104,7 +96,7 @@ pub(super) fn cone_tip(
         })
         .ok_or(IgesWriteError::Boundary)?;
     wire.rotate_left(index);
-    let x = z.cross(b.corners[corner] - tip).cross(z).unit();
+    let x = Meridian::through(axis, b.corners[corner]).out;
     let pole = b.corners.push(tip);
     let seam = edge(b, pole, corner, EdgeCurve::Line);
     Ok(Some((Frame { x, z }, Boundary::Tip { rim, pole, seam })))
@@ -119,26 +111,21 @@ fn seam_corner(
     tolerance: Tolerance,
 ) -> Result<CornerNumber, IgesWriteError> {
     let wire = &b.faces[face].outlines[rim];
-    let z = axis.direction.vector();
-    let tip = axis.through;
     // choose a meridian that crosses no other border, including side holes
     let clear = |point: V3, movable: bool| {
-        let x = z.cross(point - tip).cross(z).unit();
-        let y = z.cross(x);
+        let seam = Meridian::through(axis, point);
         paths.iter().enumerate().all(|(i, path)| {
             if movable && i == rim {
                 return true;
             }
             path.windows(2).all(|p| {
-                let [a, b] = [p[0] - tip, p[1] - tip];
-                let gap = if i == rim { 1e-9 } else { CHORD };
-                if a.dot(x).max(b.dot(x)) < -gap {
-                    return true;
+                let line = [p[0], p[1]];
+                if i != rim {
+                    return seam.is_clear_of(line, CLEAR);
                 }
-                if i == rim && (p[0] == point || p[1] == point) {
-                    return a.dot(y).abs().max(b.dot(y).abs()) > 1e-9;
-                }
-                a.dot(y).min(b.dot(y)) > gap || a.dot(y).max(b.dot(y)) < -gap
+                // the rim itself touches the seam at its own corner, but must not run along it
+                seam.is_clear_of(line, 1e-9)
+                    || line.contains(&point) && line.iter().any(|&p| seam.side(p).abs() > 1e-9)
             })
         })
     };
@@ -153,17 +140,10 @@ fn seam_corner(
         && let EdgeCurve::Ellipse { center, x, y } = b.edges[u.edge].curve
     {
         let corner = b.edges[u.edge].from;
-        if b.edges
-            .numbered()
-            .any(|(id, e)| id != u.edge && [e.from, e.to].contains(&corner))
-        {
+        if is_pinned(b, u.edge) {
             return Err(IgesWriteError::Boundary);
         }
-        let point = (0..36)
-            .map(|i| {
-                let (sin, cos) = sin_cos_degrees(f64::from(i) * 10.);
-                center + x * cos + y * sin
-            })
+        let point = places_around(center, x, y)
             .find(|&p| clear(p, true))
             .ok_or(IgesWriteError::Boundary)?;
         b.corners[corner] = point;

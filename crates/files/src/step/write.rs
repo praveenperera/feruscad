@@ -3,18 +3,19 @@
 use std::ptr;
 
 use feruscad_kernel::{
-    Color, FaceNumber, InspectError, InspectErrorKind, Limit, Painted, Placement,
-    ShapeErrorKind::OverBudget, Solid, Table, V3, in_parallel,
+    Color, FaceNumber, InspectError, Limit, Painted, Placement, Solid, Table, V3, in_parallel,
 };
 use thiserror::Error;
 
-use super::exact::{ConeSeams, ExactBody, Rounds};
-use super::flat::{FlatBody, FlatFace};
 use super::identity::StepId;
 use super::lines::Lines;
 use super::read::StepCopy;
 use super::schema::StepSchema;
 use crate::PartName;
+use crate::brep::{
+    ConeSeams, CurvedFaces, ExactBody, FaceError, FacetReason, FlatBody, FlatFace, PatchExport,
+    RoundFaces, Rounds, face_colors,
+};
 
 /// Above this size, compact eligible shapes and refuse AP242 files with hollows that still exceed it
 const MOST_LONG: usize = 45_000_000;
@@ -49,69 +50,20 @@ pub enum StepWriteError {
     OverBudget(#[from] Limit),
 }
 
-impl From<InspectError> for StepWriteError {
-    fn from(e: InspectError) -> Self {
-        match e.kind {
-            InspectErrorKind::Shape(OverBudget(limit)) => Self::OverBudget(limit),
-            _ => Self::Faces(e),
+impl From<FaceError> for StepWriteError {
+    fn from(e: FaceError) -> Self {
+        match e {
+            FaceError::TooThin(at) => Self::TooThin(at),
+            FaceError::Faces(e) => Self::Faces(e),
+            FaceError::OverBudget(limit) => Self::OverBudget(limit),
         }
     }
 }
 
-/// What becomes of the round faces of a solid in a STEP file
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RoundFaces {
-    /// Cylinders, cones, balls and rings, wherever their borders allow it
-    #[default]
-    Exact,
-    /// The flat facets of the solid
-    Facets,
-}
-
-/// How many curved surfaces of the solids a STEP file has in each way
-///
-/// A surface counts once for every piece of it that hangs together and has one color. The faces of
-/// a solid from a mesh have no known surface, so they are not among them
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CurvedFaces {
-    /// Exact cylinders, cones, balls, rings and smooth spline surfaces
-    pub exact: usize,
-    /// The ones that are flat facets, as fine as the tolerance of the solid
-    pub facets: usize,
-}
-
-/// Why a curved surface patch was exported as flat facets instead of an exact STEP surface
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FacetReason {
-    /// Faceted export was explicitly requested (`RoundFaces::Facets`)
-    RequestedFacets,
-    /// Surface kind has no exact STEP representation here (e.g. `Surface::Free` or `Turned`)
-    UnsupportedSurface,
-    /// Smooth spline patch exceeded the independent geometric fit tolerance
-    FitToleranceExceeded {
-        /// Measured maximum deviation in mm
-        max_error: f64,
-    },
-    /// Boundary curve recovery or watertight closure proof failed for this patch
-    ClosureFailed,
-}
-
-/// Explicit export outcome for one curved surface patch
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PatchExport {
-    /// Exact analytic quadric (`CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`, `SPHERICAL_SURFACE`,
-    /// `TOROIDAL_SURFACE`)
-    Analytic,
-    /// Smooth B-spline / NURBS surface (`B_SPLINE_SURFACE_WITH_KNOTS`) with verified deviation bound
-    Smooth {
-        /// Verified maximum deviation from the defining mathematical surface, in mm
-        max_error: f64,
-    },
-    /// Exported as flat facets with an explicit reason
-    Faceted {
-        /// Why the patch fell back to facets
-        reason: FacetReason,
-    },
+impl From<InspectError> for StepWriteError {
+    fn from(e: InspectError) -> Self {
+        FaceError::from(e).into()
+    }
 }
 
 /// How a STEP file describes the faces of its shapes
@@ -515,16 +467,12 @@ fn copies_of<'a>(
 }
 
 fn bodies_of(paint: &Painted, round: RoundFaces) -> Result<Vec<Body>, StepWriteError> {
-    let solid = paint.solid();
-    // the bodies of a solid keep the numbers of its faces
-    let mut colors: Table<FaceNumber, Option<Color>> = Table::filled(solid.face_count(), None);
-    let shown = paint.triangle_colors();
-    for (t, &face) in solid.face_numbers().numbered() {
-        colors[face] = shown[t];
-    }
-    in_parallel(&solid.bodies()?, |body| Body::of(body, &colors, round))
-        .into_iter()
-        .collect()
+    let colors = face_colors(paint);
+    in_parallel(&paint.solid().bodies()?, |body| {
+        Body::of(body, &colors, round)
+    })
+    .into_iter()
+    .collect()
 }
 
 impl Body {
@@ -535,7 +483,7 @@ impl Body {
     ) -> Result<Self, StepWriteError> {
         // the flat faces also tell a wall that is too thin, which no form of the file can have
         let flat = FlatBody::of(solid, colors)?;
-        let rounds = Rounds::recover(solid, colors, round, ConeSeams::Step)?;
+        let rounds = Rounds::recover(solid, colors, round, ConeSeams::Required)?;
         Ok(Self { flat, rounds })
     }
 

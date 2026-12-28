@@ -1,4 +1,4 @@
-//! A body as flat faces with clear borders, the way a STEP file describes it
+//! A body as flat faces with clear borders, the way a CAD file describes it
 
 pub(super) mod border;
 mod face;
@@ -12,10 +12,10 @@ use std::collections::HashMap;
 use feruscad_kernel::{Color, FaceNumber, PointId, Solid, Table, Triangle, V3};
 
 pub(super) use self::face::MOST_CORNERS;
-pub(crate) use self::face::axes;
 use self::groups::{Group, Groups, Join};
 use self::mesh::FlatMesh;
-use super::write::StepWriteError::{self, TooThin};
+pub(crate) use self::mesh::PLACE_DECIMALS;
+use super::FaceError::{self, TooThin};
 
 /// How far a face or an edge of a file may be from the solid, in mm. Programs that read the file
 /// take places within this for one, and it is the usual number, since some of them do not look at
@@ -44,7 +44,7 @@ pub(crate) struct FlatBody {
     /// The faces around each hollow
     pub(crate) hollows: Vec<Vec<FlatFace>>,
     /// How far a corner of the solid is from the faces and edges at most, in mm
-    pub(super) off: f64,
+    pub(crate) off: f64,
 }
 
 /// A walk around a face from corner to corner. It passes none twice
@@ -55,12 +55,12 @@ pub(crate) struct FlatFace {
     pub(crate) at: Anchor,
     pub(crate) outward: V3,
     /// Digits behind the point that keep the plane in its place
-    pub(super) decimals: usize,
+    pub(crate) decimals: usize,
     /// Runs counterclockwise from outside
     pub(crate) outline: Walk,
     /// Each runs clockwise from outside
     pub(crate) holes: Vec<Walk>,
-    pub(super) color: Option<Color>,
+    pub(crate) color: Option<Color>,
 }
 
 /// A point of a plane
@@ -70,6 +70,16 @@ pub(crate) enum Anchor {
     Corner(PointId),
     /// Another place, where no corner is exact enough
     Place(V3),
+}
+
+impl Anchor {
+    /// Where it is, among the corners of its body
+    pub(crate) fn place(self, corners: &Table<PointId, V3>) -> V3 {
+        match self {
+            Self::Corner(p) => corners[p],
+            Self::Place(p) => p,
+        }
+    }
 }
 
 /// A plane as a point of it and the way out of the material, of length one
@@ -86,7 +96,7 @@ struct Flaw {
 }
 
 /// Decimals that keep the end of a direction of this length in its place
-pub(super) fn decimals_for(length: f64) -> usize {
+pub(crate) fn decimals_for(length: f64) -> usize {
     let mut reach = 1.0;
     let mut decimals = 10;
     while reach < length && decimals < 15 {
@@ -98,7 +108,7 @@ pub(super) fn decimals_for(length: f64) -> usize {
 
 impl FlatBody {
     /// The faces of one body, whatever color they have
-    pub(crate) fn plain(solid: &Solid) -> Result<Self, StepWriteError> {
+    pub(crate) fn plain(solid: &Solid) -> Result<Self, FaceError> {
         Self::of(solid, &Table::filled(solid.face_count(), None))
     }
 
@@ -106,10 +116,10 @@ impl FlatBody {
     ///
     /// A face that cannot be proven comes apart into pieces, those into triangles, and only a
     /// triangle that is no face either is an error
-    pub(super) fn of(
+    pub(crate) fn of(
         solid: &Solid,
         colors: &Table<FaceNumber, Option<Color>>,
-    ) -> Result<Self, StepWriteError> {
+    ) -> Result<Self, FaceError> {
         if let Some(at) = wall::lost_wall(solid)? {
             return Err(TooThin(at));
         }
@@ -203,7 +213,7 @@ struct Shells {
 impl FlatMesh {
     /// The shells of a body: around the outside first, then around each hollow. Fails with a place
     /// in a hollow that has less room than [`LEAST_HOLLOW`]
-    fn shells(&self) -> Result<Shells, StepWriteError> {
+    fn shells(&self) -> Result<Shells, FaceError> {
         let mut of: Table<Triangle, Option<usize>> = Table::filled(self.count(), None);
         let mut order: Vec<Triangle> = Vec::with_capacity(self.count());
         let mut volumes: Vec<f64> = Vec::new();
@@ -261,10 +271,7 @@ impl FlatMesh {
     ///
     /// Open CASCADE puts a shell together again from its faces, and looks through all that are left
     /// for each one that touches none before it. Large parts take it minutes without this order
-    pub(super) fn grouped_shells(
-        &self,
-        groups: &Groups,
-    ) -> Result<Vec<Vec<Group>>, StepWriteError> {
+    pub(super) fn grouped_shells(&self, groups: &Groups) -> Result<Vec<Vec<Group>>, FaceError> {
         let shells = self.shells()?;
         let mut made: Vec<Vec<Group>> = vec![Vec::new(); shells.count];
         let mut is_done = Table::filled(groups.len(), false);
@@ -278,21 +285,13 @@ impl FlatMesh {
         Ok(made)
     }
 
-    /// Where the plane of a face goes through in the file
-    pub(super) fn anchor_place(&self, at: Anchor) -> V3 {
-        match at {
-            Anchor::Corner(p) => self.points[p],
-            Anchor::Place(p) => p,
-        }
-    }
-
     /// Puts the proven faces into their shells
     fn into_body(
         self,
         groups: &Groups,
         mut faces: Table<Group, Option<FlatFace>>,
         off: f64,
-    ) -> Result<FlatBody, StepWriteError> {
+    ) -> Result<FlatBody, FaceError> {
         let shells = self.grouped_shells(groups)?.into_iter();
         let mut made: Vec<Vec<FlatFace>> = shells
             .map(|own| own.into_iter().filter_map(|g| faces[g].take()).collect())

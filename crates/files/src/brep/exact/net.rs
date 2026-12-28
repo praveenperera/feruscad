@@ -9,9 +9,9 @@ use feruscad_kernel::{
 
 use super::curves::{Fitted, Sweep, fitted, settled, settled_corner};
 use super::{EXACT, MOST_MOVED};
-use crate::step::flat::border::split_where_met;
-use crate::step::flat::groups::{Group, Groups};
-use crate::step::flat::mesh::FlatMesh;
+use crate::brep::flat::border::split_where_met;
+use crate::brep::flat::groups::{Group, Groups};
+use crate::brep::flat::mesh::FlatMesh;
 
 /// An analytic or smooth B-spline surface on a face during exact B-Rep extraction
 #[derive(Clone)]

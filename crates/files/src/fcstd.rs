@@ -271,11 +271,5 @@ fn zipped<'a>(
     Ok(archive.finish()?.into_inner())
 }
 
-pub(crate) struct Recovered {
-    pub(crate) body: feruscad_kernel::TrimmedBody,
-    pub(crate) shells: Vec<Vec<feruscad_kernel::FaceNumber>>,
-    pub(crate) off: f64,
-}
-
 #[cfg(test)]
 mod tests;

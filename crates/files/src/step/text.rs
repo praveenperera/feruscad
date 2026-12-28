@@ -4,11 +4,6 @@ use std::fmt::{self, Display, Formatter, Write as _};
 
 use feruscad_kernel::V3;
 
-/// Decimals of a coordinate in mm. With 9, Open CASCADE calls a hollow broken that is 0.000008 mm
-/// wide and lies askew, as the rounding tilts its faces
-pub(super) const PLACE_DECIMALS: usize = 12;
-/// One for each step of the last decimal of a coordinate
-pub(super) const PLACE_SCALE: f64 = 1e12;
 /// Decimals of the directions of a placement
 pub(super) const TURN_DECIMALS: usize = 15;
 

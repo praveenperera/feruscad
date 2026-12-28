@@ -11,8 +11,8 @@ use std::fmt::Write;
 use feruscad_kernel::{Affine, Placement, PointId, Solid, Table, V2, V3, v3};
 
 use crate::StepWriteError;
+use crate::brep::{FlatBody, FlatFace, Rounds, axes, steps_of};
 use crate::history::sketch::{Element, Sketched, Spot};
-use crate::step::flat::{Anchor, FlatBody, FlatFace, axes, steps_of};
 
 /// Open CASCADE's confusion distance is the lower bound even for coincident points
 fn tolerance(gap: f64) -> f64 {
@@ -181,10 +181,7 @@ impl Writer<'_> {
             let sides = sides.collect();
             wires.push(self.shapes.add("Wi\n\n0101100\n".into(), sides));
         }
-        let through = match face.at {
-            Anchor::Corner(p) => self.points[p],
-            Anchor::Place(at) => at,
-        };
+        let through = face.at.place(self.points);
         let plane = self.shapes.plane(through, face.outward);
         let head = format!(
             "Fa\n0  {:?} {plane} 0\n\n0111000\n",
@@ -217,8 +214,8 @@ pub(super) fn surface_of(solid: &Solid) -> Result<Surface, StepWriteError> {
     let mut curved = 0;
     for body in solid.bodies()? {
         let flat = FlatBody::plain(&body)?;
-        if let Some(recovered) = crate::step::recovered(&body, solid.face_count())?
-            && let Some(plan) = exact::Plan::of(recovered)
+        if let Rounds::Exact(exact) = Rounds::plain(&body)?
+            && let Some(plan) = exact::Plan::of(*exact)
         {
             curved += plan.curved;
             bodies.push(plan.write(&mut shapes));
@@ -231,10 +228,7 @@ pub(super) fn surface_of(solid: &Solid) -> Result<Surface, StepWriteError> {
             .chain([&flat.outside])
             .flatten()
             .map(|face| {
-                let anchor = match face.at {
-                    Anchor::Corner(p) => flat.points[p],
-                    Anchor::Place(at) => at,
-                };
+                let anchor = face.at.place(&flat.points);
                 face.holes
                     .iter()
                     .chain([&face.outline])

@@ -1,7 +1,7 @@
 //! Surface coordinates used by both the geometry table and the edge traces
 
 use super::{frame, knots, point};
-use crate::step::flat::axes;
+use crate::brep::axes;
 use feruscad_kernel::trig::{atan2, cos, sin};
 use feruscad_kernel::{
     EdgeCurve, EdgeUse, Surface, SurfaceSpline, TrimmedBody, TrimmedFace, TrimmedSurface, V2, V3,

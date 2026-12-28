@@ -8,17 +8,17 @@ use feruscad_kernel::{
 };
 
 use super::EXACT;
-use crate::step::flat::axes;
+use crate::brep::{Frame, axes};
 
 /// Where the poles and the seam of a sphere lie
-pub(in crate::step) enum SphereTrim {
+pub(crate) enum SphereTrim {
     /// One opening around a pole
     Cap(V3),
     /// A frame with both poles clear of the trim and no explicit meridian
-    Openings { x: V3, z: V3 },
+    Openings(Frame),
     /// A meridian that is an edge of the face, from rim to rim or from the free pole to the rim of
     /// the wide opening
-    Seam { edge: EdgeNumber, x: V3, z: V3 },
+    Seam { edge: EdgeNumber, frame: Frame },
 }
 
 struct Rim {
@@ -70,6 +70,14 @@ impl Rim {
 }
 
 impl SphereTrim {
+    /// Where the poles and the start of the seam go
+    pub(crate) fn frame(&self) -> Frame {
+        match *self {
+            Self::Cap(z) => Frame::around(z),
+            Self::Openings(frame) | Self::Seam { frame, .. } => frame,
+        }
+    }
+
     /// Keep the poles away from the trim curves and the seam inside the face
     ///
     /// Openings on nearly opposite sides hold a pole each. Two narrow ones with a sharper bend lie on
@@ -103,10 +111,10 @@ impl SphereTrim {
         if offset > 0.75 * south.radius.min(north.radius) {
             return Some(if south.is_narrow(center) && north.is_narrow(center) {
                 // the seam is on the far side of the ball
-                Self::Openings {
+                Self::Openings(Frame {
                     z: south.normal.cross(north.normal).unit(),
                     x: -(north.normal + south.normal).unit(),
-                }
+                })
             } else if south.depth(center) < north.depth(center) {
                 Self::around_wide(body, f, fixed, (center, radius), [&south, &north])
             } else {
@@ -142,7 +150,8 @@ impl SphereTrim {
             forward: true,
         };
         body.faces[f].outlines = vec![vec![south.around, up, north.around, up.turned()]];
-        Some(Self::Seam { edge, x, z })
+        let frame = Frame { x, z };
+        Some(Self::Seam { edge, frame })
     }
 
     /// One pole on the axis of the wide opening, and the seam behind the small one
@@ -159,9 +168,10 @@ impl SphereTrim {
     ) -> Self {
         let z = wide.normal;
         let x = z.cross(z.cross(small.normal)).unit();
+        let frame = Frame { x, z };
         // a vertex on the rim of another ball can have its own seam already
         if !fixed.insert(wide.corner) {
-            return Self::Openings { x, z };
+            return Self::Openings(frame);
         }
         body.corners[wide.corner] = wide.center + x * wide.radius;
         // a program that finds no seam up to the free pole makes one of its own that is only close to
@@ -181,6 +191,6 @@ impl SphereTrim {
             forward: true,
         };
         body.faces[f].outlines = vec![vec![wide.around, up.turned(), up], vec![small.around]];
-        Self::Seam { edge, x, z }
+        Self::Seam { edge, frame }
     }
 }
