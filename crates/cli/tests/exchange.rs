@@ -6,6 +6,7 @@ mod folder;
 mod step;
 
 use feruscad_files::{FileUnit, read_stl};
+use feruscad_kernel::{ORIGIN, V3, v3};
 use folder::{Folder, assert_has};
 use serde_json::{Value, json};
 use std::fs;
@@ -767,4 +768,303 @@ fn inventor_reports_missing_files_and_skipped_siblings_together() {
     );
     #[cfg(unix)]
     assert_has(message, &["a.ipt (symbolic link)"]);
+}
+
+#[path = "shared/solidworks.rs"]
+mod solidworks;
+
+fn check_plate(dir: &Folder, file: &str, low: V3, high: V3) {
+    // reopen the written geometry in millimeters, including the IPT placement
+    let stl = if file.ends_with(".stl") {
+        file
+    } else {
+        run(dir, &["convert", file, "-o", "check.stl"], 0);
+        "check.stl"
+    };
+    let mesh = read_stl(&fs::read(dir.0.join(stl)).unwrap(), FileUnit::Millimeter).unwrap();
+    let bounds = mesh.bounds().unwrap();
+    assert!(
+        (mesh.volume() - 3200.).abs() < 0.01,
+        "{file}: {}",
+        mesh.volume()
+    );
+    assert!(
+        bounds.low.distance_to(low) < 1e-4 && bounds.high.distance_to(high) < 1e-4,
+        "{file}: {bounds:?}"
+    );
+}
+
+#[test]
+fn solidworks_part_has_read_only_history_and_keeps_its_size() {
+    let model = r#"/// Thickness of the plate
+input thick: Length = 10mm in 6mm..=20mm
+fn build() -> Result<Design> {
+    let plate = rectangle(width: 20mm, height: 16mm, at: (10mm, 8mm))?.extrude(thick)?
+    design(parts: [part("plate", plate)?])
+}"#;
+    let dir = Folder::new("solidworks-part", &[("plate.fcad", model)]);
+    let (code, text) = dir.told(&["formats"]);
+    assert_eq!(code, 0);
+    for source in ["sldprt", "sldasm"] {
+        for target in ["step", "glb", "stl", "ipt"] {
+            let pair = format!("{source} -> {target}");
+            assert!(text.lines().any(|line| line == pair), "{pair}");
+        }
+    }
+    let exported = run(
+        &dir,
+        &["export", "plate.fcad", "--sldprt", "plate.SLDPRT"],
+        0,
+    );
+    assert_eq!(exported["ok"], true);
+    fs::copy(dir.0.join("plate.SLDPRT"), dir.0.join("part")).unwrap();
+    for file in ["plate.SLDPRT", "part"] {
+        let inv = run(&dir, &["inspect", file], 0);
+        assert_eq!(inv["format"], "sldprt");
+        assert_eq!(inv["unit"], "mm");
+        assert_eq!(inv["millimeters_per_unit"], 1000.);
+        assert_eq!(inv["occurrences"]["known"], 1);
+        let history = &inv["solidworks_history"][0];
+        assert_eq!(history["configuration"], "Default");
+        assert!(
+            history["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| {
+                    feature["kind"] == "Boss-Extrude" && feature["dimensions"][0]["value"] == "10mm"
+                })
+        );
+        assert!(
+            history["equations"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(r#""thick" = 10mm"#))
+        );
+        assert!(inv["transfers"].as_array().unwrap().iter().any(|t| {
+            t["reason"] == "solidworks_read_only_history" && t["outcome"] == "unsupported"
+        }));
+    }
+    let (code, text) = dir.told(&["inspect", "plate.SLDPRT"]);
+    assert_eq!(code, 0);
+    assert_has(
+        &text,
+        &[
+            "sldprt, units mm",
+            "solidworks_read_only_history",
+            "0 native SOLIDWORKS runs",
+        ],
+    );
+    for target in ["step", "glb", "stl", "ipt"] {
+        let source = if target == "glb" {
+            "part"
+        } else {
+            "plate.SLDPRT"
+        };
+        let file = format!("plate.{target}");
+        let made = run(&dir, &["convert", source, "-o", &file], 0);
+        assert_eq!(made["source"]["format"], "sldprt");
+        assert_eq!(made["target"]["format"], target);
+        assert_eq!(made["checks"]["output_readback"], "passed");
+        assert!(reasons(&made).contains(&"solidworks_read_only_history"));
+        if target == "ipt" {
+            fixed_part(&dir, &file, &made);
+        }
+        check_plate(&dir, &file, ORIGIN, v3(20., 16., 10.));
+    }
+    let (code, text) = dir.told(&["convert", "part", "--select", "absent", "-o", "absent.step"]);
+    assert_eq!(code, 1);
+    assert_has(
+        &text,
+        &[
+            "Conversion refused",
+            "solidworks_read_only_history",
+            "0 native SOLIDWORKS runs",
+        ],
+    );
+    assert!(!dir.0.join("absent.step").exists());
+}
+
+fn solidworks_frame(name: &str) -> Folder {
+    use solidworks::{STILL, assembly};
+
+    let dir = Folder::new(name, &[]);
+    let plate = solidworks::plate();
+    fs::write(dir.0.join("plate.SldPrt"), &plate).unwrap();
+    fs::write(dir.0.join("base.sldprt"), &plate).unwrap();
+    let sub = assembly(&[(
+        r"C:\archive\PLATE.SLDPRT",
+        "1 0 0 0 0 1 0 0 0 0 1 0 0.01 0 0 1",
+    )]);
+    fs::write(dir.0.join("Sub.SLDASM"), sub).unwrap();
+    let frame = assembly(&[
+        (
+            "old/sub.sldasm",
+            "0 1 0 0 -1 0 0 0 0 0 1 0 0.05 0.02 0.03 1",
+        ),
+        ("BASE.SLDPRT", STILL),
+    ]);
+    fs::write(dir.0.join("frame.SLDASM"), frame).unwrap();
+    dir
+}
+
+#[test]
+fn solidworks_assembly_composes_placements_before_selection() {
+    let dir = solidworks_frame("solidworks-frame");
+    fs::copy(dir.0.join("frame.SLDASM"), dir.0.join("unnamed")).unwrap();
+    let (code, text) = dir.told(&["inspect", "frame.SLDASM"]);
+    assert_eq!(code, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "sldasm, units mm",
+            "Occurrences: 2 available",
+            "solidworks_assembly_features_unchecked",
+        ],
+    );
+    let inv = run(&dir, &["inspect", "unnamed"], 0);
+    assert_eq!(inv["format"], "sldasm");
+    assert_eq!(inv["definitions"]["known"], 2);
+    assert_eq!(inv["occurrences"]["known"], 2);
+    let id = inv["items"][0]["occurrences"][0].as_str().unwrap();
+    assert_eq!(id, "body1@1/1/1");
+    let (code, text) = dir.told(&["convert", "unnamed", "-o", "both.step"]);
+    assert_eq!(code, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            "Wrote both.step",
+            "solidworks_saved_placements",
+            "0 native SOLIDWORKS runs",
+        ],
+    );
+    assert_eq!(
+        run(&dir, &["inspect", "both.step"], 0)["occurrences"]["known"],
+        2
+    );
+
+    let refused = run(&dir, &["convert", "frame.SLDASM", "--to", "ipt"], 1);
+    assert_eq!(refused["code"], "one_solid_required");
+    assert!(reasons(&refused).contains(&"solidworks_saved_placements"));
+    assert!(!dir.0.join("frame.ipt").exists());
+    let (code, text) = dir.told(&[
+        "convert",
+        "unnamed",
+        "--select",
+        "absent",
+        "-o",
+        "absent.stl",
+    ]);
+    assert_eq!(code, 1);
+    assert_has(
+        &text,
+        &[
+            "solidworks_saved_placements",
+            "solidworks_assembly_features_unchecked",
+        ],
+    );
+    let made = run(
+        &dir,
+        &["convert", "frame.SLDASM", "--select", id, "--to", "ipt"],
+        0,
+    );
+    fixed_part(&dir, "frame.ipt", &made);
+    assert_eq!(made["selection"]["excluded"], json!(["body2@2/1", "body2"]));
+    // the 10 mm local X shift becomes a Y shift after the parent's quarter turn
+    check_plate(&dir, "frame.ipt", v3(34., 30., 30.), v3(50., 50., 40.));
+}
+
+#[test]
+fn solidworks_members_cannot_be_replaced_by_an_output_or_report() {
+    let dir = solidworks_frame("solidworks-protect");
+    for file in ["plate.SldPrt", "Sub.SLDASM", "base.sldprt"] {
+        let original = fs::read(dir.0.join(file)).unwrap();
+        for option in ["-o", "--report"] {
+            let failed = run(
+                &dir,
+                &["convert", "frame.SLDASM", "--to", "step", option, file],
+                2,
+            );
+            let problem = &failed["problems"][0];
+            assert_eq!(problem["code"], "file_error");
+            assert_has(
+                problem["message"].as_str().unwrap(),
+                &["the export reads", file],
+            );
+            assert_eq!(fs::read(dir.0.join(file)).unwrap(), original);
+            assert!(!dir.0.join("frame.step").exists());
+        }
+    }
+}
+
+#[test]
+fn solidworks_conversion_names_missing_and_skipped_members() {
+    use solidworks::{STILL, assembly};
+
+    let dir = Folder::new("solidworks-skips", &[]);
+    let root = assembly(&[("sub.sldasm", STILL)]);
+    let sub = assembly(&[
+        ("archive/missing.sldprt", STILL),
+        ("LINK.SLDPRT", STILL),
+        ("folder.sldasm", STILL),
+        ("large.sldprt", STILL),
+        ("pipe.sldprt", STILL),
+    ]);
+    fs::create_dir(dir.0.join("archive")).unwrap();
+    fs::write(dir.0.join("archive/missing.sldprt"), solidworks::plate()).unwrap();
+    fs::create_dir(dir.0.join("folder.sldasm")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("archive/missing.sldprt", dir.0.join("link.sldprt")).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(dir.0.join("pipe.sldprt"))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    // the sparse file fits only if the subassembly is left out of the byte count
+    fs::File::create(dir.0.join("large.sldprt"))
+        .unwrap()
+        .set_len((feruscad_exchange::Limits::default().input_bytes - root.len()) as u64)
+        .unwrap();
+    fs::write(dir.0.join("root.sldasm"), root).unwrap();
+    fs::write(dir.0.join("sub.sldasm"), sub).unwrap();
+    let refused = run(&dir, &["convert", "root.sldasm", "-o", "absent.step"], 1);
+    assert_eq!(refused["code"], "invalid_input");
+    assert_eq!(refused["source"]["format"], "sldasm");
+    assert!(reasons(&refused).contains(&"solidworks_incomplete"));
+    let message = refused["message"].as_str().unwrap();
+    assert_has(
+        message,
+        &[
+            "missing supplied members folder.sldasm, large.sldprt, link.sldprt, missing.sldprt, pipe.sldprt",
+            "folder.sldasm (not a regular file)",
+            "large.sldprt (exceeds the assembly input size limit)",
+        ],
+    );
+    #[cfg(unix)]
+    assert_has(
+        message,
+        &["link.sldprt (symbolic link)", "pipe.sldprt (named pipe)"],
+    );
+    assert!(!dir.0.join("absent.step").exists());
+    let (code, text) = dir.told(&["inspect", "root.sldasm"]);
+    assert_eq!(code, 1);
+    assert_has(
+        &text,
+        &[message, "solidworks_incomplete", "0 native SOLIDWORKS runs"],
+    );
+}
+
+#[test]
+fn solidworks_output_extensions_point_to_part_export() {
+    let dir = Folder::new("solidworks-output", &[("box.step", &step::boxes(1))]);
+    for file in ["out.sldprt", "out.sldasm"] {
+        let (code, text) = dir.told(&["convert", "box.step", "-o", file]);
+        assert_eq!(code, 2);
+        assert_has(&text, &["bad_command", "feruscad export --sldprt"]);
+        assert!(!dir.0.join(file).exists());
+    }
 }

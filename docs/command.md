@@ -54,17 +54,19 @@ feruscad convert paths.svg --unit in --to dxf --dry-run --json
 
 Use `formats` to list the conversion pairs in this build. Use `inspect FILE` to
 see what the reader found, including names, missing parts, units, available
-targets and selection IDs. The reader can identify an Inventor part or assembly
-from its contents even without a file extension. For Parasolid, IGES and FreeCAD,
+targets and selection IDs. The reader can identify Inventor and SOLIDWORKS parts
+and assemblies from their contents even without a file extension.
+For Parasolid, IGES and FreeCAD,
 the extension selects the reader if the contents show no known format.
 All three commands accept `--json` for one JSON object on standard output.
 
-In the table, *solids* means F3D, F3Z, IPT, IAM, STEP, Parasolid (`.x_t` and `.x_b`),
-IGES (`.iges` and `.igs`) or FreeCAD (`.fcstd`). *Meshes* means 3MF, GLB, STL or OBJ.
+In the table, *solids* means F3D, F3Z, IPT, IAM, SLDPRT, SLDASM, STEP,
+Parasolid (`.x_t` and `.x_b`), IGES (`.iges` and `.igs`) or FreeCAD (`.fcstd`).
+*Meshes* means 3MF, GLB, STL or OBJ.
 
 | Input | Output | What changes |
 | --- | --- | --- |
-| F3D, F3Z, IPT, IAM or STEP | `--to ipt` | One fixed Inventor solid in world coordinates |
+| F3D, F3Z, IPT, IAM, SLDPRT, SLDASM or STEP | `--to ipt` | One fixed Inventor solid in world coordinates |
 | Solids | `--to step` | AP242 solids with their placements. Check the report for curved faces written as facets |
 | Solids | `--to xt` or `--to xb` | Parasolid text or neutral binary with names, colors, shared solids and placements. No licensed Parasolid program or SOLIDWORKS has opened the output |
 | Solids | `--to iges` | IGES 5.3 with a separate solid for every copy. Face colors transfer. Names become ASCII |
@@ -122,6 +124,37 @@ Select the items that you want with `--select`.
 The FreeCAD reader limits a document to 64 MiB and a B-Rep shape to a fixed number
 of records. A large assembly can exceed this limit when FerusCAD reads its own FreeCAD output back.
 Conversion then stops with `readback_failed`, and STEP is the better target.
+
+### SOLIDWORKS parts and assemblies
+
+```sh
+feruscad inspect plate.sldprt --json
+feruscad convert plate.sldprt --to step
+feruscad inspect frame.sldasm
+feruscad convert frame.sldasm --to glb --report frame.json
+feruscad convert frame.sldasm --select body1@1/1/1 --to ipt -o plate.ipt
+```
+
+Put all referenced `.sldprt` and `.sldasm` files beside the top assembly,
+including the parts of each subassembly. The CLI matches file names without
+regard to letter case and ignores the directories in saved paths. Use regular
+files only. Missing or ambiguous files and circular references stop import.
+
+FerusCAD reads the saved solids and uses rigid placements for components in
+their default configuration. It converts meters to millimeters, flattens the
+assembly and omits mates. For IPT, replace `body1@1/1/1` with one occurrence
+ID from `inspect`. The part keeps its position in the assembly.
+
+FerusCAD stops if it detects an assembly cut or another feature that changes
+the geometry. If the saved indexes cannot confirm that the assembly has no
+cuts, the report lists `solidworks_assembly_features_unchecked`. Check the
+result against the original assembly before you use it.
+
+Use `inspect --json` to see the read-only `solidworks_history` inventory of
+available features, sketches, dimensions and equations. Conversion does not
+rebuild this history. To write a SOLIDWORKS part from a FerusCAD design,
+use `feruscad export --sldprt`. Assembly tests used synthetic files only.
+**0 native SOLIDWORKS runs**.
 
 ### Fusion and Inventor solids
 
