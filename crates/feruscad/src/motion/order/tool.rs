@@ -9,10 +9,12 @@ use super::{InsertStep, Placed, bad, outside};
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::hardware::FastenerInstall;
+use crate::item::PartItem;
 use crate::motion::rule::is_equal;
 use crate::part::Part;
 use crate::place::{Axis, Direction, Move};
 use crate::report::{Answer, Basis, Subject, Verdict};
+use crate::require::PartFit;
 use crate::solid::Solid;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,10 +36,29 @@ impl PartialEq for Handle {
 }
 
 impl InsertStep {
+    /// A driven screw and the fit for its thread in the last part of the stack
+    ///
+    /// Use for the standard thread hole made by [crate::Fastener::hole] with a grip.
+    /// Pass the fit to [crate::Design::new] so the assembly sweep and the static overlap
+    /// check both account for the thread crests. Check engagement with the installation
+    /// requirement as well
+    pub fn threaded(
+        part: &Part,
+        install: FastenerInstall,
+        distance: Length,
+    ) -> Result<(Self, PartFit)> {
+        let tapped = PartItem::whole(install.thread_owner()?.clone());
+        let size = install.fastener().size();
+        let overlap = (size.diameter() - size.thread_hole()) * 0.5;
+        let fit = PartFit::press_by(tapped, part, overlap)?;
+        Ok((Self::driven(part, install, distance)?, fit))
+    }
+
     /// Inserts the modeled screw along its axis and checks access from outside to its seated head
     ///
     /// Use an installation without exclusions. The order supplies the obstacles, and the
-    /// fastener supplies the tool envelope. The screw must match the placed installation
+    /// fastener supplies the tool envelope. The screw must match the placed installation.
+    /// For a modeled screw in a standard thread hole, use [Self::threaded]
     pub fn driven(part: &Part, install: FastenerInstall, distance: Length) -> Result<Self> {
         let axis = axis(&install)?;
         let mut step = Self::new(part, -axis.direction, distance)?;

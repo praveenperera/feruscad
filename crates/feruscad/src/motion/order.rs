@@ -79,9 +79,14 @@ struct Placed<'a> {
 /// What a step ran into
 struct Blocked<'a> {
     by: &'a Name,
-    /// Where the drive is then, in mm and not rounded. It is at 0 where the part is in its place
+    /// Signed distance from the seat, negative during insertion and positive during removal
     at: f64,
     place: kernel::V3,
+}
+
+enum Stroke {
+    Insert { start: f64, end: f64 },
+    Remove { distance: f64 },
 }
 
 /// Why nobody knows whether a step works
@@ -317,7 +322,15 @@ impl AssemblyOrder {
             } else {
                 step.distance.in_mm()
             };
-            match step.hits(coming, there, fits, [-distance, 0.0]) {
+            match step.hits(
+                coming,
+                there,
+                fits,
+                Stroke::Insert {
+                    start: distance,
+                    end: 0.0,
+                },
+            ) {
                 Ok(None) => {}
                 Ok(Some(hit)) => {
                     return Answer {
@@ -372,13 +385,12 @@ impl AssemblyOrder {
                 {
                     return answer;
                 }
-                // the same swept volume in reverse lets the insertion search keep its signed coordinates
-                let out = step.outside(&part, &remaining);
-                match step.hits(&part, &remaining, fits, [-out, 0.0]) {
+                let distance = step.outside(&part, &remaining);
+                match step.hits(&part, &remaining, fits, Stroke::Remove { distance }) {
                     Ok(None) => {}
                     Ok(Some(hit)) => {
                         return Answer {
-                            measured: Some(Length::mm(tidy(rough(-hit.at))).into()),
+                            measured: Some(Length::mm(tidy(rough(hit.at))).into()),
                             place: Some(hit.place.into()),
                             ..Answer::new(
                                 Subject::AssemblyOrder,
@@ -447,24 +459,35 @@ impl InsertStep {
             return None;
         }
         let begins = format!("begins only {} before its place", self.distance);
-        match self.hits(coming, there, fits, [-out, -start]) {
+        match self.hits(
+            coming,
+            there,
+            fits,
+            Stroke::Insert {
+                start: out,
+                end: start,
+            },
+        ) {
             Ok(None) => None,
             Ok(Some(hit)) => Some(format!("{begins}, and {} is in the way there", hit.by)),
             Err(_) => Some(format!("{begins}, between parts that are there already")),
         }
     }
 
-    /// The first of the parts that the coming one runs into while the drive goes through a range. At
-    /// 0 it is in its place, and below that it is so many mm before it
+    /// Search forward in travel order so an early obstacle takes precedence over later ones
     fn hits<'a>(
         &self,
         coming: &Placed<'_>,
         there: &'a [Placed<'_>],
         fits: &[PartFit],
-        [from, to]: [f64; 2],
+        stroke: Stroke,
     ) -> std::result::Result<Option<Blocked<'a>>, Missed> {
+        let (along, from, to) = match stroke {
+            Stroke::Insert { start, end } => (self.approach_direction, -start, -end),
+            Stroke::Remove { distance } => (-self.approach_direction, 0.0, distance),
+        };
         let slide = PartMove::Slide {
-            along: self.approach_direction.0,
+            along: along.0,
             ratio: 1.0,
         };
         let name = coming.name.as_str();

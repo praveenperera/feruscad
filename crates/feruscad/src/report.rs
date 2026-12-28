@@ -421,6 +421,24 @@ pub enum Detail {
     },
     /// Which way up the object is used in a rest check, as in `rest:frame+slider/standing`
     Way(String),
+    /// A local mark checked against its target at one position of the drive
+    Alignment {
+        /// Drive angle or travel
+        at: Quantity,
+        /// Point in the part's own coordinates
+        mark: Point3,
+    },
+    /// Play measured from a driven pose
+    DrivenPlay {
+        /// Drive angle or travel
+        at: Quantity,
+        /// Direction of a slide or axis and sense of a turn
+        way: PlayWay,
+        /// Parts taken out before measuring
+        without: Vec<Name>,
+        /// Whether it asks for at most, at least or free travel
+        limit: PlayLimit,
+    },
     /// The name of a tolerance stack, as in `tolerance-stack:box+lid/lid-gap`
     Stack(Name),
     /// Which move, removed parts and limit a play check asks about, as in
@@ -472,6 +490,7 @@ impl fmt::Display for Detail {
             let [x, y, z] = [by.x, by.y, by.z].map(|x| plain(x.in_mm()));
             format!("{x},{y},{z}")
         };
+        let station = |at: Quantity| format!("at-{}{}", at.value + 0.0, at.dimension.stored_unit());
         match self {
             Self::Body(name) => write!(f, "{name}"),
             Self::Bodies([one, other]) => write!(f, "{one}+{other}"),
@@ -490,16 +509,30 @@ impl fmt::Display for Detail {
                 write!(f, "{}", parts.join("/"))
             }
             Self::Way(name) => write!(f, "{name}"),
+            Self::Alignment { at, mark } => {
+                // distinct marks must keep distinct identities even below the display precision
+                let [x, y, z] = [mark.x, mark.y, mark.z].map(|v| v.in_mm() + 0.0);
+                write!(f, "{}/index/{x},{y},{z}", station(*at))
+            }
             Self::Loose { parts, is_moving } => {
                 let moving = if *is_moving { "moving/" } else { "" };
                 write!(f, "{moving}loose:{}", parts.join("+"))
             }
             Self::Stack(name) => write!(f, "{name}"),
-            Self::Play {
+            Self::DrivenPlay {
+                way,
+                without,
+                limit,
+                ..
+            }
+            | Self::Play {
                 way,
                 without,
                 limit,
             } => {
+                if let Self::DrivenPlay { at, .. } = self {
+                    write!(f, "{}/", station(*at))?;
+                }
                 let mut parts = match *way {
                     PlayWay::Along(dir) => vec![way_id(dir.0)],
                     PlayWay::Around {

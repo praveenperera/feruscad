@@ -1,6 +1,8 @@
 //! Functional checks at specified positions of a drive
 
-use feruscad_kernel::{self as kernel, MayTouch, PartTrack};
+use std::collections::HashMap;
+
+use feruscad_kernel::{self as kernel, MayTouch, MotionPart, PartTrack, Placement};
 use feruscad_units::{Length, Quantity};
 
 use super::{Asked, Cast, Drive, Motion};
@@ -14,6 +16,7 @@ use crate::place::Move;
 use crate::point::Point3;
 use crate::report::{Answer, AnswerKey, Basis, Detail, Limits, Subject, Verdict};
 use crate::require::{PartFit, Requirement};
+use crate::text::tidy;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Station {
@@ -160,7 +163,7 @@ impl Station {
             Test::Play(play) => play
                 .travels()
                 .into_iter()
-                .map(|way| Probe::Play(self.at, play, Box::new(way)))
+                .map(|way| Probe::Play(self.at, play, way))
                 .collect(),
         }
     }
@@ -168,34 +171,29 @@ impl Station {
 
 pub(super) enum Probe<'a> {
     Align(Quantity, &'a Index),
-    Play(Quantity, &'a PartPlay, Box<Travel>),
+    Play(Quantity, &'a PartPlay, Travel),
+}
+
+fn displacement(part: MotionPart<'_>, at: Quantity) -> Result<Placement> {
+    match part.track {
+        PartTrack::Moves(moves) => kernel::placement_at(moves, at.value)
+            .map_err(|e| Fault::new(FaultCode::BadMove, part.name, e.to_string())),
+        PartTrack::Path(path) => Ok(path.placement_at(at.value)),
+    }
 }
 
 impl Probe<'_> {
     pub(super) fn key(&self) -> AnswerKey {
-        let (at, subject, parts, detail) = match self {
-            Self::Align(at, index) => (
-                at,
-                Subject::Motion,
-                vec![index.part.clone()],
-                "index".into(),
-            ),
-            Self::Play(at, _, way) => (
-                at,
-                Subject::Play,
-                way.key.parts.clone(),
-                way.key
-                    .detail
-                    .as_ref()
-                    .expect("play has a direction")
-                    .to_string(),
-            ),
-        };
-        let id = format!("at-{}{}/{detail}", at.value, at.dimension.stored_unit());
-        AnswerKey {
-            subject,
-            parts,
-            detail: Some(Detail::Way(id)),
+        match self {
+            Self::Align(at, index) => AnswerKey {
+                subject: Subject::Motion,
+                parts: vec![index.part.clone()],
+                detail: Some(Detail::Alignment {
+                    at: *at,
+                    mark: index.mark,
+                }),
+            },
+            Self::Play(at, play, way) => play.key(way, Some(*at)),
         }
     }
 
@@ -211,20 +209,6 @@ impl Probe<'_> {
     }
 
     fn measure(self, motion: &kernel::Motion, cast: &Cast<'_>, fits: &[PartFit]) -> Result<Answer> {
-        let pose = |part: &Part, at: Quantity| -> Result<Move> {
-            let name = part.name().as_str();
-            let track = motion
-                .parts()
-                .find(|p| p.name == name)
-                .expect("the design bound the station")
-                .track;
-            let place = match track {
-                PartTrack::Moves(moves) => kernel::placement_at(moves, at.value)
-                    .map_err(|e| Fault::new(FaultCode::BadMove, name, e.to_string()))?,
-                PartTrack::Path(path) => path.placement_at(at.value),
-            };
-            Ok(part.place().then(Move(place.map())))
-        };
         match self {
             Self::Align(at, index) => {
                 let part = cast
@@ -232,7 +216,11 @@ impl Probe<'_> {
                     .iter()
                     .find(|p| p.name() == &index.part)
                     .expect("the design bound the index");
-                let point = pose(part, at)?.0.point(index.mark.into());
+                let track = motion
+                    .parts()
+                    .find(|p| p.name == index.part.as_str())
+                    .expect("the index belongs to the motion");
+                let point = displacement(track, at)?.point(part.place().0.point(index.mark.into()));
                 if !point.is_in_reach() {
                     return Err(Fault::new(
                         FaultCode::OutOfRange,
@@ -241,7 +229,7 @@ impl Probe<'_> {
                     ));
                 }
                 let actual = Point3::from(point);
-                let error = actual.distance_to(index.target);
+                let error = Length::mm(tidy(actual.distance_to(index.target).in_mm()));
                 let verdict = if error <= index.tolerance {
                     Verdict::Holds(Basis::Exhaustive)
                 } else {
@@ -262,13 +250,26 @@ impl Probe<'_> {
                 })
             }
             Self::Play(at, play, way) => {
+                let moves = motion
+                    .parts()
+                    .map(|p| Ok((p.name, displacement(p, at)?)))
+                    .collect::<Result<HashMap<_, _>>>()?;
                 let parts = cast
                     .ours
                     .iter()
-                    .map(|p| p.with_place(pose(p, at)?))
+                    .map(|p| p.with_place(p.place().then(Move(moves[p.name().as_str()].map()))))
                     .collect::<Result<Vec<_>>>()?;
-                play.check_start(&parts, fits)?;
-                let mut answer = play.judge(&parts, fits, *way);
+                // only a common rigid displacement preserves the modeled press fit
+                let held: Vec<_> = fits
+                    .iter()
+                    .filter(|fit| {
+                        let [a, b] = fit.parts();
+                        fit.is_press() && moves[a.as_str()] == moves[b.as_str()]
+                    })
+                    .cloned()
+                    .collect();
+                play.check_start(&parts, &held)?;
+                let mut answer = play.judge(&parts, &held, way);
                 answer.assumptions.clear();
                 answer.assumptions.push(
                     "the drive exerts no force and other parts stay fixed during the play check"

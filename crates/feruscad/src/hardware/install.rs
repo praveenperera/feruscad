@@ -261,6 +261,22 @@ impl FastenerInstall {
         self.stack.iter().chain(&self.without)
     }
 
+    /// The part whose own material engages the screw in an ordered installation
+    pub(crate) fn thread_owner(&self) -> Result<&Name> {
+        let reason = if !self.without.is_empty() {
+            "the assembly order determines which parts are present, so omit manual exclusions"
+        } else if matches!(self.medium, Medium::Plastic | Medium::Metal) {
+            return Ok(self.stack.last().expect("an installation has a last part"));
+        } else {
+            "a nut or insert carries its own thread, so the stack has no direct thread fit"
+        };
+        Err(Fault::new(
+            FaultCode::BadOptions,
+            self.fastener.to_string(),
+            reason,
+        ))
+    }
+
     /// One answer to each question, for a design that has all of its parts
     pub(crate) fn answers(&self, parts: &[Part]) -> Vec<Answer> {
         look::answers(self, parts)

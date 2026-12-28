@@ -2,10 +2,10 @@
 
 use feruscad::motion_certificate::{Options, Outcome, Unsupported};
 use feruscad::{
-    Answer, Assembly, AssemblyOrder, Basis, Design, Direction, DriveTool, Exceptions, Fastener,
-    FastenerInstall, FastenerKind, FastenerRules, FaultCode, Follow, InsertStep, Medium,
-    MetricSize, Motion, Move, Part, PartPlay, Point3, Printer, Pushed, Reach, Requirement, Solid,
-    Subject, Verdict, degrees, mm,
+    Answer, Assembly, AssemblyOrder, Basis, Design, Detail, Direction, DriveTool, Exceptions,
+    Fastener, FastenerInstall, FastenerKind, FastenerRules, FaultCode, Follow, HoleOptions,
+    InsertStep, Medium, MetricSize, Motion, Move, Part, PartFit, PartPlay, PlayLimit, PlayWay,
+    Point3, Printer, Pushed, Reach, Requirement, Solid, Subject, Verdict, degrees, mm,
 };
 
 fn point(x: f64, y: f64, z: f64) -> Point3 {
@@ -154,7 +154,7 @@ fn the_filter_must_reach_the_beam_at_each_quarter_turn() {
     let wrong = answers(cycle(2.), Subject::Motion);
     let miss = wrong
         .iter()
-        .find(|a| a.id() == "motion:wheel/at-180deg/index")
+        .find(|a| a.id() == "motion:wheel/at-180deg/index/-8,0,0")
         .unwrap();
     assert_eq!(miss.verdict, Verdict::Fails(Basis::Exhaustive));
     assert_eq!(miss.measured, Some(mm(16.).into()));
@@ -230,11 +230,27 @@ fn down(part: &Part) -> InsertStep {
 }
 
 fn order(parts: &[Part], steps: Vec<InsertStep>, removal: &[&Part]) -> Answer {
+    order_with(parts, steps, removal, vec![])
+}
+
+fn order_with(
+    parts: &[Part],
+    steps: Vec<InsertStep>,
+    removal: &[&Part],
+    fits: Vec<PartFit>,
+) -> Answer {
     let order = AssemblyOrder::new(&[&parts[0]], steps)
         .unwrap()
         .with_removal(removal)
         .unwrap();
-    let mut found = answers(design(parts, vec![order.into()]), Subject::AssemblyOrder);
+    let model = Design::new(
+        &Printer::unmeasured(),
+        parts.to_vec(),
+        fits,
+        vec![order.into()],
+    )
+    .unwrap();
+    let mut found = answers(model, Subject::AssemblyOrder);
     assert_eq!(found.len(), 1);
     found.pop().unwrap()
 }
@@ -258,46 +274,72 @@ fn a_short_declared_path_cannot_hide_a_trapped_insert_or_removal() {
     assert!(blocked.text.contains("step 2") && blocked.text.contains("meets lid"));
 }
 
-fn fastener() -> (Part, Part, InsertStep) {
-    let hole = Solid::cylinder(mm(1.8), mm(14.), point(0., 0., -13.)).unwrap();
-    let plate = block([30., 30., 12.], point(0., 0., -6.))
+fn fastener() -> (Part, Part, FastenerInstall) {
+    let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M3, mm(16.)).unwrap();
+    let options = HoleOptions {
+        grip: Some(mm(8.)),
+        ..HoleOptions::default()
+    };
+    let seat = screw.seat_below(point(0., 0., 3.), -Direction::Z, &options);
+    let hole = screw.hole(&options).unwrap().moved(seat).unwrap();
+    let plate = block([30., 30., 24.], point(0., 0., -9.))
         .cut(&hole)
         .unwrap();
     let plate = Part::new("plate", &plate).unwrap();
-    let screw = Fastener::new(FastenerKind::SocketHeadCap, MetricSize::M3, mm(10.)).unwrap();
-    let install = FastenerInstall::new(
-        screw,
-        Point3::ORIGIN,
-        -Direction::Z,
-        &plate,
-        &plate,
-        Medium::Metal,
-    )
-    .unwrap()
-    .with_rules(FastenerRules {
-        tool: Some(DriveTool::Round(mm(12.))),
-        ..FastenerRules::default()
-    })
-    .unwrap();
+    let install = FastenerInstall::new(screw, seat, -Direction::Z, &plate, &plate, Medium::Plastic)
+        .unwrap()
+        .with_rules(FastenerRules {
+            tool: Some(DriveTool::Round(mm(12.))),
+            ..FastenerRules::default()
+        })
+        .unwrap();
     let bolt = Part::reference("bolt", &install.solid().unwrap()).unwrap();
-    let step = InsertStep::driven(&bolt, install, mm(30.)).unwrap();
-    (plate, bolt, step)
+    (plate, bolt, install)
 }
 
 #[test]
 fn the_cover_clears_the_screw_but_blocks_the_driver() {
-    let (plate, bolt, step) = fastener();
+    let (plate, bolt, install) = fastener();
+    let (step, fit) = InsertStep::threaded(&bolt, install.clone(), mm(30.)).unwrap();
     let cover = part("cover", [8., 10., 2.], point(8., 0., 14.));
     let parts = [plate, bolt, cover];
-    let [_, bolt, cover] = &parts;
-    let clear = order(&parts, vec![step.clone(), down(cover)], &[cover, bolt]);
+    let [plate, bolt, cover] = &parts;
+    let order = AssemblyOrder::new(&[plate], vec![step.clone(), down(cover)])
+        .unwrap()
+        .with_removal(&[cover, bolt])
+        .unwrap();
+    let seated = install.without(&[bolt, cover]).unwrap();
+    assert!(
+        matches!(InsertStep::threaded(bolt, seated.clone(), mm(30.)), Err(e) if e.code == FaultCode::BadOptions)
+    );
+    let model = Design::new(
+        &Printer::unmeasured(),
+        parts.to_vec(),
+        vec![fit.clone()],
+        vec![seated.into(), order.into()],
+    )
+    .unwrap();
+    let verified = model
+        .verify(&Exceptions::none())
+        .unwrap_or_else(|e| panic!("{}", e.report));
+    let answers = &verified.report().answers;
+    let thread = answers
+        .iter()
+        .find(|a| a.id().ends_with("/thread"))
+        .unwrap();
+    assert_eq!(thread.verdict, Verdict::Holds(Basis::Sampled));
+    assert_eq!(thread.measured, Some(mm(8.).into()));
+    let clear = answers
+        .iter()
+        .find(|a| a.subject == Subject::AssemblyOrder)
+        .unwrap();
     assert_eq!(clear.verdict, Verdict::Holds(Basis::Bounded), "{clear}");
     assert!(clear.text.contains("Tool approach clear for bolt"));
     for (steps, phase) in [
         (vec![down(cover), step.clone()], "step 2"),
         (vec![step, down(cover)], "removal step 1"),
     ] {
-        let blocked = order(&parts, steps, &[bolt, cover]);
+        let blocked = order_with(&parts, steps, &[bolt, cover], vec![fit.clone()]);
         assert_eq!(blocked.verdict, Verdict::Fails(Basis::Bounded), "{blocked}");
         assert!(
             blocked.text.contains(phase) && blocked.text.contains("cover blocks the tool approach"),
@@ -309,14 +351,20 @@ fn the_cover_clears_the_screw_but_blocks_the_driver() {
 
 #[test]
 fn only_the_middle_of_the_handle_swing_hits_the_post() {
-    let (plate, bolt, step) = fastener();
+    let (plate, bolt, install) = fastener();
+    let (step, fit) = InsertStep::threaded(&bolt, install, mm(30.)).unwrap();
     let post = part("post", [4., 4., 10.], point(8., 8., 10.));
     let handle = block([15., 2., 2.], point(7.5, 0., 10.));
     let parts = [plate, bolt, post];
     let [_, bolt, post] = &parts;
     let test = |turn| {
         let driven = step.clone().with_handle(&handle, degrees(turn)).unwrap();
-        order(&parts, vec![down(post), driven], &[bolt, post])
+        order_with(
+            &parts,
+            vec![down(post), driven],
+            &[bolt, post],
+            vec![fit.clone()],
+        )
     };
     let good = test(-90.);
     assert_eq!(good.verdict, Verdict::Holds(Basis::Bounded), "{good}");
@@ -327,7 +375,8 @@ fn only_the_middle_of_the_handle_swing_hits_the_post() {
 
 #[test]
 fn incomplete_obstacle_sets_and_invalid_positions_cannot_pass() {
-    let (plate, bolt, step) = fastener();
+    let (plate, bolt, install) = fastener();
+    let (step, fit) = InsertStep::threaded(&bolt, install, mm(30.)).unwrap();
     let lid = part("lid", [20., 20., 2.], point(0., 0., 15.));
     let order = AssemblyOrder::new(&[&plate], vec![step]).unwrap();
     assert!(order.clone().with_removal(&[]).is_err());
@@ -348,7 +397,247 @@ fn incomplete_obstacle_sets_and_invalid_positions_cannot_pass() {
     assert!(
         matches!(Design::new(&Printer::unmeasured(), parts.to_vec(), vec![], vec![rule]), Err(e) if e.code == FaultCode::UnknownPart)
     );
-    let found = answers(design(&parts, vec![order.into()]), Subject::AssemblyOrder);
+    let model = Design::new(
+        &Printer::unmeasured(),
+        parts.to_vec(),
+        vec![fit],
+        vec![order.into()],
+    )
+    .unwrap();
+    let found = answers(model, Subject::AssemblyOrder);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].verdict, Verdict::NotClear);
+}
+
+#[test]
+fn a_press_fit_holds_only_at_its_modeled_relative_pose() {
+    let hub = part("hub", [10., 10., 10.], Point3::ORIGIN);
+    let pin = part("pin", [10., 10., 10.], point(9.95, 0., 0.));
+    let fit = PartFit::press_by(&hub, &pin, mm(0.05)).unwrap();
+    let motion = Motion::new(mm(0.), mm(40.))
+        .unwrap()
+        .with_part(&pin, &[Pushed::along(Direction::X)])
+        .unwrap()
+        .with_part(&hub, &[])
+        .unwrap()
+        .with_touching("pin", "hub", mm(0.1))
+        .unwrap();
+    let lock = PartPlay::along(&pin, Direction::Z, Reach::Locked(mm(0.1))).unwrap();
+    let release = PartPlay::along(&pin, Direction::Z, Reach::Free).unwrap();
+    let rules = vec![
+        motion.play_at(mm(0.), lock.clone()).unwrap(),
+        motion.play_at(mm(40.), lock).unwrap(),
+        motion.play_at(mm(40.), release).unwrap(),
+    ];
+    let scene = Design::new(&Printer::unmeasured(), vec![hub, pin], vec![fit], rules).unwrap();
+    let found = answers(scene, Subject::Play);
+    assert_eq!(found.len(), 5);
+    let mut counts = [0; 3];
+    for answer in found {
+        let Some(Detail::DrivenPlay {
+            at,
+            limit,
+            way: PlayWay::Along(axis),
+            without,
+        }) = &answer.detail
+        else {
+            panic!("missing driven play detail in {answer}");
+        };
+        assert!(without.is_empty());
+        assert!(*axis == Direction::Z || *axis == -Direction::Z);
+        if *at == mm(0.).into() {
+            assert_eq!(answer.verdict, Verdict::Holds(Basis::Proof), "{answer}");
+            assert_eq!(answer.measured, Some(mm(0.).into()));
+            counts[0] += 1;
+        } else {
+            assert_eq!(*at, mm(40.).into());
+            assert!(answer.text.contains("free"), "{answer}");
+            if *limit == PlayLimit::Free {
+                assert_eq!(answer.verdict, Verdict::Holds(Basis::Bounded));
+                counts[1] += 1;
+            } else {
+                assert_eq!(*limit, PlayLimit::AtMost);
+                assert_eq!(answer.verdict, Verdict::Fails(Basis::Bounded));
+                counts[2] += 1;
+            }
+        }
+    }
+    assert_eq!(counts, [2, 1, 2]);
+}
+
+#[test]
+fn distinct_marks_share_a_station_and_the_tolerance_includes_its_boundary() {
+    let slide = part("slide", [10., 10., 10.], Point3::ORIGIN);
+    let rail = part("rail", [60., 10., 2.], point(0., 0., -8.));
+    let motion = Motion::new(mm(0.), mm(30.))
+        .unwrap()
+        .with_part(&slide, &[Pushed::along(Direction::X)])
+        .unwrap()
+        .with_part(&rail, &[])
+        .unwrap();
+    let index = |at, mark, target, limit| {
+        motion
+            .aligns_at(
+                mm(at),
+                &slide,
+                point(mark, 0., 0.),
+                point(target, 0., 0.),
+                mm(limit),
+            )
+            .unwrap()
+    };
+    let parts = [slide.clone(), rail.clone()];
+    let first = index(20., 0., 20.1, 0.1);
+    let second = index(20., 1., 21., 0.1);
+    let both = answers(design(&parts, vec![first.clone(), second]), Subject::Motion);
+    assert_eq!(both.len(), 2);
+    assert_ne!(both[0].id(), both[1].id());
+    for (mark, error) in [(0., 0.1), (1., 0.)] {
+        let expected = Detail::Alignment {
+            at: mm(20.).into(),
+            mark: point(mark, 0., 0.),
+        };
+        let answer = both
+            .iter()
+            .find(|a| a.detail.as_ref() == Some(&expected))
+            .unwrap();
+        assert_eq!(answer.verdict, Verdict::Holds(Basis::Exhaustive));
+        assert_eq!(answer.measured, Some(mm(error).into()));
+    }
+    let outside = index(20., 0., 20.101, 0.1);
+    let bad = answers(design(&parts, vec![outside.clone()]), Subject::Motion);
+    assert_eq!(bad[0].verdict, Verdict::Fails(Basis::Exhaustive));
+    let twice = Design::new(
+        &Printer::unmeasured(),
+        parts.to_vec(),
+        vec![],
+        vec![first.clone(), outside],
+    );
+    assert!(matches!(twice, Err(e) if e.code == FaultCode::AskedTwice));
+    let digest = |rule| design(&parts, vec![rule]).digest();
+    let base = digest(first);
+    for changed in [
+        index(21., 0., 20.1, 0.1),
+        index(20., 1., 20.1, 0.1),
+        index(20., 0., 20.2, 0.1),
+        index(20., 0., 20.1, 0.2),
+        motion
+            .aligns_at(
+                mm(20.),
+                &rail,
+                point(0., 0., 0.),
+                point(20.1, 0., 0.),
+                mm(0.1),
+            )
+            .unwrap(),
+    ] {
+        assert_ne!(base, digest(changed));
+    }
+    let play = |at, axis, limit| {
+        digest(
+            motion
+                .play_at(
+                    mm(at),
+                    PartPlay::along(&slide, axis, Reach::AtMost(mm(limit))).unwrap(),
+                )
+                .unwrap(),
+        )
+    };
+    let base = play(20., Direction::X, 1.);
+    assert_ne!(base, play(21., Direction::X, 1.));
+    assert_ne!(base, play(20., Direction::Y, 1.));
+    assert_ne!(base, play(20., Direction::X, 2.));
+    let limit = Reach::AtMost(mm(1.));
+    let travel = PartPlay::along(&slide, Direction::X, limit).unwrap();
+    for changed in [
+        travel.without(&[&rail]).unwrap(),
+        PartPlay::along(&rail, Direction::X, limit).unwrap(),
+        PartPlay::along(&slide, Direction::X, Reach::AtLeast(mm(1.))).unwrap(),
+    ] {
+        assert_ne!(base, digest(motion.play_at(mm(20.), changed).unwrap()));
+    }
+}
+
+#[test]
+fn the_near_lid_blocks_removal_first() {
+    let parts = [
+        part("base", [20., 20., 2.], Point3::ORIGIN),
+        part("insert", [4., 4., 4.], point(0., 0., 4.)),
+        part("near", [20., 20., 2.], point(0., 0., 15.)),
+        part("far", [20., 20., 2.], point(0., 0., 35.)),
+    ];
+    let [_, insert, near, far] = &parts;
+    let found = order(
+        &parts,
+        vec![down(insert), down(near), down(far)],
+        &[insert, far, near],
+    );
+    assert_eq!(found.verdict, Verdict::Fails(Basis::Bounded), "{found}");
+    assert!(found.text.contains("past near"), "{found}");
+    assert_eq!(found.measured, Some(mm(8.).into()));
+    assert!((found.place.unwrap().z.in_mm() - 14.).abs() < 0.001);
+}
+
+#[test]
+fn the_thread_fit_does_not_allow_a_screw_through_a_cover() {
+    let (plate, bolt, install) = fastener();
+    let (step, fit) = InsertStep::threaded(&bolt, install, mm(30.)).unwrap();
+    let cover = part("cover", [10., 10., 2.], point(0., 0., 12.));
+    let parts = [plate, bolt, cover];
+    let [_, bolt, cover] = &parts;
+    let blocked = order_with(&parts, vec![down(cover), step], &[bolt, cover], vec![fit]);
+    assert_eq!(blocked.verdict, Verdict::Fails(Basis::Bounded), "{blocked}");
+    assert!(
+        blocked.text.contains("bolt goes toward -z and meets cover"),
+        "{blocked}"
+    );
+    assert_eq!(blocked.measured, Some(mm(29.).into()));
+}
+
+fn under_roof(center: Point3) -> Answer {
+    let (plate, bolt, install) = fastener();
+    let (step, fit) = InsertStep::threaded(&bolt, install, mm(30.)).unwrap();
+    let handle = block([15., 2., 2.], point(7.5, 0., 10.));
+    let step = step.with_handle(&handle, degrees(90.)).unwrap();
+    let roof = part("roof", [4., 4., 2.], center);
+    let parts = [plate, bolt, roof];
+    let [_, bolt, roof] = &parts;
+    order_with(&parts, vec![down(roof), step], &[bolt, roof], vec![fit])
+}
+
+#[test]
+fn the_roof_blocks_the_handle_before_the_turn() {
+    let hit = under_roof(point(11., 0., 18.));
+    assert_eq!(hit.verdict, Verdict::Fails(Basis::Bounded), "{hit}");
+    assert!(
+        hit.text.contains("roof blocks the handle approach"),
+        "{hit}"
+    );
+    assert!((hit.place.unwrap().z.in_mm() - 17.).abs() < 0.001);
+}
+
+#[test]
+fn the_roof_blocks_handle_withdrawal_after_the_turn() {
+    let hit = under_roof(point(0., 11., 18.));
+    assert_eq!(hit.verdict, Verdict::Fails(Basis::Bounded), "{hit}");
+    assert!(
+        hit.text.contains("roof blocks the handle withdrawal"),
+        "{hit}"
+    );
+    assert!((hit.place.unwrap().z.in_mm() - 17.).abs() < 0.001);
+}
+
+#[test]
+fn the_handle_must_clear_the_screw_head_itself() {
+    let (plate, bolt, install) = fastener();
+    let (step, fit) = InsertStep::threaded(&bolt, install, mm(30.)).unwrap();
+    let handle = block([1., 1., 2.], point(2., 0., 3.5));
+    let driven = step.with_handle(&handle, degrees(90.)).unwrap();
+    let parts = [plate, bolt];
+    let hit = order_with(&parts, vec![driven], &[&parts[1]], vec![fit]);
+    assert_eq!(hit.verdict, Verdict::Fails(Basis::Bounded), "{hit}");
+    assert!(
+        hit.text.contains("bolt blocks the handle approach"),
+        "{hit}"
+    );
 }

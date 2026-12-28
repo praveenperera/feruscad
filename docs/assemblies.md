@@ -129,24 +129,35 @@ For each insertion, the obstacles are the base and the earlier steps. For remova
 are the parts still in place. The first blocked step ends the check.
 
 ```rust
-use feruscad::{AssemblyOrder, Direction, FastenerInstall, InsertStep, Part,
-    Requirement, Solid, degrees, mm};
+use feruscad::{AssemblyOrder, Design, Direction, FastenerInstall, InsertStep, Part,
+    Printer, Solid, degrees, mm};
 
 fn service(plate: &Part, bolt: &Part, cover: &Part, install: FastenerInstall,
-           handle: &Solid) -> feruscad::Result<Requirement> {
-    let tighten = InsertStep::driven(bolt, install, mm(30.0))?
-        .with_handle(handle, degrees(-60.0))?;
+           handle: &Solid) -> feruscad::Result<Design> {
+    let seated = install.clone().without(&[bolt, cover])?;
+    let (drive, fit) = InsertStep::threaded(bolt, install, mm(30.0))?;
+    let tighten = drive.with_handle(handle, degrees(-60.0))?;
     let close = InsertStep::new(cover, -Direction::Z, mm(40.0))?;
     let order = AssemblyOrder::new(&[plate], vec![tighten, close])?
         .with_removal(&[cover, bolt])?;
-    Ok(order.into())
+    Design::new(&Printer::unmeasured(), vec![plate.clone(), bolt.clone(), cover.clone()],
+                vec![fit], vec![seated.into(), order.into()])
 }
 ```
 
-- Use the placed screw from `install.solid()?` for the bolt. Supply the installation
-  without manual exclusions. Each named part of the stack must be present. An exclusion
-  cannot hide an installed obstacle. Keep the separate fastener requirement for the
-  seat, thread, wall and other fit checks.
+- Use the placed screw from `install.solid()?` for the bolt. For a thread in plastic
+  or metal, cut the plate with `screw.hole(&options)?` at the seat. Set
+  `options.grip` to the length of the clearance section, for example
+  `Some(mm(8.0))` for an M3 × 16 screw with 8 mm of thread engagement.
+- `InsertStep::threaded` returns the step and a `PartFit::press_by` for the bolt
+  and the last part of the stack. Include that fit in the design. It accounts
+  for the radial overlap of the modeled thread crests with the standard thread
+  hole, 0.25 mm for M3. The static overlap check and both sweeps use this fit.
+  Other parts still block the screw. For a nut, insert or clearance hole, use
+  `InsertStep::driven` and specify any required fits separately.
+- Supply the step with the installation without exclusions. The order determines
+  which parts are present. For the separate seat, engagement, wall and tool checks,
+  use a copy that excludes the bolt itself and parts fitted later, here the cover.
 - The tool envelope comes from `FastenerRules`. It represents a hex key, socket or round
   driver. The check slides it from outside to the seated head. For an offset handle,
   give its solid in screw coordinates with +Z out of the head. The check sweeps the
@@ -155,7 +166,8 @@ fn service(plate: &Part, bolt: &Part, cover: &Part, install: FastenerInstall,
   this path. The check covers one stroke. It does not model hands, thread engagement,
   torque or a tool moving with a turning screw.
 - Name every inserted part once in `with_removal`. Each part leaves along its insertion
-  line. A different order can trap a part or block the tool even if insertion succeeded.
+  line. The report identifies the first obstacle encountered outward from the seat.
+  A different order can trap a part or block the tool even if insertion succeeded.
 - A driven step or a removal sequence requires the complete design. Each straight path
   extends at least far enough to clear the projection of all obstacles on the approach
   axis. A short distance cannot conceal a trapped start. Plain insertion orders retain
@@ -187,13 +199,18 @@ fn index(motion: &Motion<Angle>, wheel: &Part, mark: Point3, beam: Point3)
 ```
 
 The mark is a point in the part's own coordinates. The target is a world point.
-The report gives the driven point and its distance from the target. An index on a
+The report gives the driven point and its distance from the target. The check rounds
+that distance to six decimal places in mm before comparison. The drive position and
+local coordinates identify the mark, so several marks can share a position. Asking
+twice about the same mark there gives `asked_twice`. An index on a
 rigid analytic track has exhaustive evidence for that one position. The caller
 identifies the feature that the mark represents.
 
 For play, include exactly the design parts in the motion. The check moves each part
 to its driven pose, then applies the usual play rule along a world direction or about
-a world axis. Use `AtLeast` for required travel, `AtMost` for a stop and `Locked`
+a world axis. A press fit holds only while both parts have the same rigid displacement
+from their modeled poses. If the motion permits relative movement, the check uses
+the driven geometry after separation. Use `AtLeast` for required travel, `AtMost` for a stop and `Locked`
 for retention in both directions. A lock tests geometric holding with the drive
 off and the other parts fixed. It does not establish holding force, friction or
 stability under load. An unresolved initial overlap cannot count as a stop.

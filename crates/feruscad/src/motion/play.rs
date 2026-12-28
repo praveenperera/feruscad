@@ -65,7 +65,8 @@ enum Way {
 }
 
 pub(super) struct Travel {
-    pub(super) key: AnswerKey,
+    way: PlayWay,
+    limit: PlayLimit,
     step: PartMove,
     text: String,
 }
@@ -265,8 +266,32 @@ impl PartPlay {
     pub(crate) fn keys(&self) -> Vec<AnswerKey> {
         self.travels()
             .into_iter()
-            .map(|travel| travel.key)
+            .map(|travel| self.key(&travel, None))
             .collect()
+    }
+
+    pub(super) fn key(&self, travel: &Travel, at: Option<Quantity>) -> AnswerKey {
+        let mut without = self.taken.clone();
+        without.sort();
+        let (way, limit) = (travel.way, travel.limit);
+        let detail = match at {
+            Some(at) => Detail::DrivenPlay {
+                at,
+                way,
+                without,
+                limit,
+            },
+            None => Detail::Play {
+                way,
+                without,
+                limit,
+            },
+        };
+        AnswerKey {
+            subject: Subject::Play,
+            parts: self.going.clone(),
+            detail: Some(detail),
+        }
     }
 
     pub(super) fn travels(&self) -> Vec<Travel> {
@@ -318,22 +343,16 @@ impl PartPlay {
             Reach::AtLeast(_) => PlayLimit::AtLeast,
             Reach::Free => PlayLimit::Free,
         };
-        let mut without = self.taken.clone();
-        without.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         senses
             .iter()
             .map(|&sense| {
                 let (step, way, text) = going(sense);
-                let key = AnswerKey {
-                    subject: Subject::Play,
-                    parts: self.going.clone(),
-                    detail: Some(Detail::Play {
-                        way,
-                        without: without.clone(),
-                        limit,
-                    }),
-                };
-                Travel { key, step, text }
+                Travel {
+                    way,
+                    limit,
+                    step,
+                    text,
+                }
             })
             .collect()
     }
@@ -341,7 +360,10 @@ impl PartPlay {
     pub(crate) fn answers(&self, parts: &[Part], fits: &[PartFit]) -> Vec<Answer> {
         self.travels()
             .into_iter()
-            .map(|travel| self.judge(parts, fits, travel))
+            .map(|travel| {
+                self.key(&travel, None)
+                    .apply(self.judge(parts, fits, travel))
+            })
             .collect()
     }
 
@@ -398,7 +420,7 @@ impl PartPlay {
         fits: &[PartFit],
         travel: Travel,
     ) -> Answer {
-        let Travel { key, step, text } = travel;
+        let Travel { step, text, .. } = travel;
         let mut answer = match self.went(step, parts, fits) {
             Ok(went) => judged(reach, &went, self.going.len() > 1),
             Err(Missed::Motion(MotionError::Unproven { second, value, .. })) => unclear(format!(
@@ -412,7 +434,7 @@ impl PartPlay {
         answer.assumptions.push(
                 "it starts as modeled, goes straight or in a circle, and all others stay where they are".into(),
             );
-        key.apply(answer)
+        answer
     }
 
     /// The one that is stopped first stops all that go along, and without a stop all come out
