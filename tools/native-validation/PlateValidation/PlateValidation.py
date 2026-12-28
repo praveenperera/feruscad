@@ -1,5 +1,6 @@
 """Fusion add-in for local archive round trips"""
 
+import hashlib
 import json
 import math
 import threading
@@ -66,9 +67,18 @@ def export(manager, path):
         raise RuntimeError(f"Cannot export {path.name}")
 
 
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(65536), b""):
+            result.update(block)
+    return result.hexdigest()
+
+
 def execute(app, folder, *, native_app_run):
     report = {
-        "schema": 1,
+        "schema": 2,
+        "sha256": {},
         "app": "fusion",
         "version": app.version,
         "native_app_run": native_app_run,
@@ -79,7 +89,9 @@ def execute(app, folder, *, native_app_run):
     stage = "input"
     try:
         try:
-            doc = open_archive(app, folder / "input.f3d")
+            source = folder / "input.f3d"
+            report["sha256"][source.name] = digest(source)
+            doc = open_archive(app, source)
             for state in PLAN:
                 name = state["name"]
                 stage = f"{name} edit"
@@ -90,11 +102,14 @@ def execute(app, folder, *, native_app_run):
                 if not doc.close(False):
                     raise RuntimeError("Close failed")
                 doc = None
+                report["sha256"][saved.name] = digest(saved)
                 stage = f"{name} reopen"
                 doc = open_archive(app, saved)
                 manager, actual = compute(doc, state, {})
                 stage = f"{name} STEP"
-                export(manager, folder / f"{name}.step")
+                step = folder / f"{name}.step"
+                export(manager, step)
+                report["sha256"][step.name] = digest(step)
                 report["states"].append({"name": name, "reopened_mm": actual})
         finally:
             if doc and not doc.close(False):

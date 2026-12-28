@@ -29,8 +29,8 @@ func read(t *testing.T, path string) []byte {
 func TestOfflineEvidence(t *testing.T) {
 	r := runner{application: application{name: "fusion"}, dir: t.TempDir()}
 	for _, data := range []string{
-		`{"schema":1,"app":"fusion","version":"mock","native_app_run":false,"ok":true}`,
-		`{"schema":1,"app":"fusion","version":"mock","ok":true}`,
+		`{"schema":2,"app":"fusion","version":"mock","native_app_run":false,"ok":true}`,
+		`{"schema":2,"app":"fusion","version":"mock","ok":true}`,
 	} {
 		write(t, filepath.Join(r.dir, "native.json"), []byte(data))
 		var out report
@@ -135,6 +135,16 @@ func TestRoundTrips(t *testing.T) {
 			}
 			if name != "fusion" {
 				return
+			}
+			testRunner, manifest := sampleEvidence(t, r.dir)
+			testRunner.cli = r.cli
+			if err := os.Mkdir(filepath.Dir(testRunner.source), 0700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, testRunner.source, []byte(source))
+			var verified report
+			if err := run(&verified, nativeArgs(t, testRunner, manifest)); err != nil || !verified.Native || len(verified.States) != 6 || verified.States[1].Saved.Geometry.BoreX != 36 {
+				t.Fatalf("native verification: %v", err)
 			}
 			for _, bad := range []struct {
 				label, from, to, ext, reason string

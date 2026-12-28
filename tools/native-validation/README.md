@@ -33,6 +33,13 @@ The CLI waits up to ten minutes for `native.json`, then checks the files. Use `-
 for a slower host. A timeout ends the wait. If Fusion already took the request, let it finish
 and use the returned-folder command below. Stop the add-in after the run.
 
+Only one CLI request can hold the lock. A busy request leaves the new output path free.
+Ctrl+C and SIGTERM remove the pending request and lock. After a hard kill (SIGKILL),
+stop the add-in and confirm that no runner is active. Remove any remaining
+`~/.feruscad-plate-request` and `~/.feruscad-plate-request.lock/request` files,
+then remove the empty `~/.feruscad-plate-request.lock` directory. Restart the add-in
+and use a fresh output path.
+
 ## Inventor and SOLIDWORKS
 
 Use Windows PowerShell 5.1 with the installed desktop app, its license and STEP translator.
@@ -45,11 +52,26 @@ Keep the script and the adjacent `PlateValidation` folder together.
 .\Validate-Plate.ps1 -App solidworks -Pack C:\packs\thavish-inventor-solidworks -OutputDirectory C:\runs\solidworks
 ```
 
-Each command starts COM, edits a copy, rebuilds, saves a new part, closes it and reopens
-it before the next rebuild and STEP export. Inventor uses named parameters, Rebuild2 and
-the STEP translator. SOLIDWORKS uses global variables in the Default configuration,
-EvaluateAll and ForceRebuild3. Use the pack's millimetre units. A missing variable,
-incorrect value, rebuild failure, empty export or SOLIDWORKS open/save warning stops the run.
+Each command starts a PowerShell process for COM, edits a copy, rebuilds, saves a new part,
+closes it and reopens it before the next rebuild and STEP export. Use the pack's millimetre
+units. Missing variables, incorrect values, rebuild failures or empty exports stop the run.
+
+* Inventor runs with SilentOperation enabled. After Rebuild2 and Update2 every feature
+  must report kUpToDateHealth. The STEP translator exports the reopened part.
+* SOLIDWORKS uses the Default configuration and turns off UserControl and feature error
+  dialogs during automation. EvaluateAll returns −1 for both success and failure. The
+  script checks this return value, individual equation status and values, ForceRebuild3
+  and the What's Wrong count. Feature names and codes are recorded when available.
+  Use a version with IModelDocExtension.SaveAs3. It saves a silent copy of the active
+  part. Both optional objects are null because part and STEP copies need neither PDF
+  export data nor advanced reference options. Open and save warnings fail the test.
+
+On normal completion or a caught error, the script closes the test document and restores
+the prior app settings. It does not quit the CAD app. A session started by COM may close
+when PowerShell exits. The default time limit for the COM process is 600 seconds.
+Use `-TimeoutSeconds 1200` for a slower host. A timeout stops only the PowerShell worker
+and fails the run. A blocked CAD dialog can prevent cleanup. Check the app for open
+test documents and restore settings or restart the app before retrying.
 
 The script writes `native.json` and prints the app result. Return the whole output directory.
 For a local geometry check in the same command, append
@@ -69,7 +91,8 @@ For FreeCAD use the Fusion pack source and supply the six saved `.FCStd` and six
 `.step` files below. Recompute before saving. If the files include hidden intermediate
 shapes, use `feruscad inspect --json nominal.FCStd` to identify the final solid and pass
 `-select body-3` with its actual ID. That ID must select the final solid in every state.
-FreeCAD has file verification only. An external host can supply the native evidence below.
+FreeCAD has file verification only. For native evidence from an external host, include the
+original `plate.FCStd` at the root of a copy of the pack and `input.FCStd` in the results.
 
 The shared [plan](PlateValidation/plan.json) uses the pack name `thickness` for the thickness
 edit. This sequence restores width before the independent 12 mm test. The manual pack's
@@ -91,7 +114,7 @@ Use the restored R3 copy for the accepted state.
 
 ### Evidence and checks
 
-* Both JSON reports use schema 1. Exit code zero means the requested checks passed.
+* The app writes schema 2. The verifier writes schema 1. Exit code zero means the requested checks passed.
   The default mode is `offline`. It ignores native reports and always sets
   `native_app_run` to false. Only `-mode native` and `-mode fusion` consume native evidence.
 * The app report has `schema`, `app`, `version`, `native_app_run`, `ok` and an ordered
@@ -99,6 +122,13 @@ Use the restored R3 copy for the accepted state.
   `width`, `depth`, `thickness`, `fillet`, `half` and `rounding`. A failure includes
   `error` with the stage. Native verification requires a successful app report for the
   same app, all six states and the correct reopened values.
+* The app's `sha256` object maps each file name to its lowercase SHA-256 digest. Keep
+  all 13 files with `native.json`, including the unchanged input copy (for example
+  `input.f3d`), six saved parts and six STEP exports. Native mode checks every file
+  against its digest and compares the input with the original pack. It rejects a saved
+  part identical to the input, even at nominal size. Older app reports need a new run.
+  The hashes detect file substitutions against the supplied report. They do not
+  authenticate the host that produced it.
 * The verifier writes JSON to stdout. Check `ok` and `native_app_run` separately.
   Each completed row has `source_corner_clearance`, `saved` and `step`. A failed run
   reports the first error and retains completed rows. The app report alone covers
@@ -109,11 +139,13 @@ Use the restored R3 copy for the accepted state.
   Ø6 through bore at (width / 2, 20), Ø4 bottom bore at (12, 20) to 4 mm, and a single
   corner round at maximum X and Y. Coordinates are relative to the lower edges.
   SOLIDWORKS starts at (0, 0, 0). The other packs start at (1, 1, 0).
-* Length tolerance is 0.000001 mm. Analytic volume uses the pack formula with measured
-  bounds, radii and heights. The volume tolerance is 0.0001 mm³. FerusCAD's mesh volume
-  is a separate coarse check within 2 mm³. The analytic check is specific to this plate.
-  Unsupported surface layouts fail the check.
-* To add independent solid validity, bounds and volume checks, append
+* Length tolerance is 0.000001 mm. The analytic volume is calculated from the same
+  matched bounds, radii and heights using the plate formula. This consistency check
+  shares the dimensional assumptions and has a tolerance of 0.0001 mm³. Unsupported
+  surface layouts fail the check. FerusCAD's mesh volume gives an independent coarse
+  check within 2 mm³.
+* **Use the OCP oracle for final native sign-off.** It independently checks solid
+  validity and bounds and integrates volume within 0.0001 mm³. Append
   `-oracle ../fidelity/oracle.py -python /path/to/python` using the existing
   [OCP oracle](../fidelity/oracle.py) with OCP 7.9.3.1. It reads the STEP converted
   from the saved part and the original exported STEP. A requested oracle must pass.
@@ -125,12 +157,17 @@ to an existing directory to keep the generated files and JSON reports.
 
 ```sh
 python3 -B -m unittest -v
+pwsh -NoProfile -File Test-Plate.ps1 -Results /path/to/new-mock-folder
 PLATE_PACKS=/path/to/native-checks FERUSCAD=/path/to/feruscad go test -count=1 -v ./...
 go vet ./...
 ```
 
 The Fusion mock loads each saved copy from disk and checks the event, edits, rebuilds,
-exports and failure reports. The Go integration test exports all six states for each app.
+exports, hashes and failure reports. PowerShell tests use `-Mock -MockCad` with in-memory
+app objects. They check feature failures, dialog settings, cleanup and file hashes.
+Mock reports always set `native_app_run` to false. Go tests use temporary synthetic
+manifests to test native acceptance and rejection. They also check lock contention and
+signal cleanup on Unix. The Go integration test exports all six states for each app.
 It removes the rule only in a temporary copy to make the R4 fixture and checks the original
 source for the refusal. FreeCAD fixtures use fixed saved solids converted from STEP.
 Negative tests replace only the saved F3D with a stale bore and only the exported STEP

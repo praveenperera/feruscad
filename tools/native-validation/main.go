@@ -2,14 +2,19 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -30,23 +35,31 @@ func plan() []state {
 }
 
 type application struct {
-	name, ext, source string
-	offset            float64
+	name, ext, source, input string
+	offset                   float64
 }
 
 func appFor(name, pack string) (application, error) {
 	source := filepath.Join(pack, "source")
+	app := application{name: name, offset: 1}
 	switch name {
 	case "fusion":
-		return application{name, "f3d", filepath.Join(source, "plate.fcad"), 1}, nil
+		app.ext = "f3d"
 	case "inventor":
-		return application{name, "ipt", filepath.Join(source, name, "plate.fcad"), 1}, nil
+		app.ext = "ipt"
+		source = filepath.Join(source, name)
 	case "solidworks":
-		return application{name, "SLDPRT", filepath.Join(source, name, "plate.fcad"), 0}, nil
+		app.ext = "SLDPRT"
+		app.offset = 0
+		source = filepath.Join(source, name)
 	case "freecad":
-		return application{name, "FCStd", filepath.Join(source, "plate.fcad"), 1}, nil
+		app.ext = "FCStd"
+	default:
+		return application{}, fmt.Errorf("unknown app %q", name)
 	}
-	return application{}, fmt.Errorf("unknown app %q", name)
+	app.input = filepath.Join(pack, "plate."+app.ext)
+	app.source = filepath.Join(source, "plate.fcad")
+	return app, nil
 }
 
 type runner struct {
@@ -54,15 +67,18 @@ type runner struct {
 	dir, cli, oracle, python, selection string
 }
 
+type reopened struct {
+	Name string             `json:"name"`
+	MM   map[string]float64 `json:"reopened_mm"`
+}
+
 type nativeEvidence struct {
 	Schema              int
 	App, Version, Error string
 	Native              bool `json:"native_app_run"`
 	OK                  bool
-	States              []struct {
-		Name string
-		MM   map[string]float64 `json:"reopened_mm"`
-	}
+	States              []reopened
+	Hashes              map[string]string `json:"sha256"`
 }
 
 type report struct {
@@ -82,6 +98,19 @@ type result struct {
 	STEP  measurement `json:"step"`
 }
 
+func digest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err = io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
 func (r runner) evidence(out *report) error {
 	var e nativeEvidence
 	data, err := os.ReadFile(filepath.Join(r.dir, "native.json"))
@@ -91,11 +120,9 @@ func (r runner) evidence(out *report) error {
 	if err = json.Unmarshal(data, &e); err != nil {
 		return err
 	}
-	if e.Schema != 1 || e.App != r.name || !e.Native || e.Version == "" {
+	if e.Schema != 2 || e.App != r.name || !e.Native || e.Version == "" {
 		return errors.New("missing or incompatible native app evidence")
 	}
-	out.Native = true
-	out.Version = e.Version
 	if !e.OK || e.Error != "" {
 		return fmt.Errorf("native workflow failed: %s", e.Error)
 	}
@@ -120,6 +147,42 @@ func (r runner) evidence(out *report) error {
 				return fmt.Errorf("%s reopened %s: got %g, want %g mm", s.Name, param.key, got, param.want)
 			}
 		}
+	}
+	if err := r.checkFiles(steps, e.Hashes); err != nil {
+		return err
+	}
+	out.Native = true
+	out.Version = e.Version
+	return nil
+}
+
+func (r runner) checkFiles(steps []state, hashes map[string]string) error {
+	input, err := digest(r.input)
+	if err != nil {
+		return err
+	}
+	names := []string{"input." + r.ext}
+	for _, s := range steps {
+		names = append(names, s.Name+"."+r.ext, s.Name+".step")
+	}
+	for _, name := range names {
+		sum, err := digest(filepath.Join(r.dir, name))
+		if err != nil {
+			return err
+		}
+		if hashes[name] != sum {
+			return fmt.Errorf("%s: missing or mismatched SHA-256", name)
+		}
+		if name == names[0] {
+			if sum != input {
+				return errors.New("input SHA-256 differs from original pack")
+			}
+		} else if sum == input {
+			return fmt.Errorf("%s is byte-identical to the pack input", name)
+		}
+	}
+	if len(hashes) != len(names) {
+		return errors.New("unexpected files in SHA-256 manifest")
 	}
 	return nil
 }
@@ -158,12 +221,20 @@ func (r runner) verify(out *report, native bool) error {
 }
 
 // The Fusion add-in takes one request at a time and publishes native.json atomically
-func (r runner) fusion(pack string, timeout time.Duration) error {
+func (r runner) fusion(timeout time.Duration) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(filepath.Join(pack, "plate.f3d"))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	request := filepath.Join(home, ".feruscad-plate-request")
+	lock := request + ".lock"
+	if err = os.Mkdir(lock, 0700); err != nil {
+		return fmt.Errorf("Fusion request busy: %w", err)
+	}
+	defer os.Remove(lock)
+	data, err := os.ReadFile(r.input)
 	if err != nil {
 		return err
 	}
@@ -173,12 +244,6 @@ func (r runner) fusion(pack string, timeout time.Duration) error {
 	if err = os.WriteFile(filepath.Join(r.dir, "input.f3d"), data, 0600); err != nil {
 		return err
 	}
-	request := filepath.Join(home, ".feruscad-plate-request")
-	lock := request + ".lock"
-	if err = os.Mkdir(lock, 0700); err != nil {
-		return fmt.Errorf("Fusion request busy: %w", err)
-	}
-	defer os.Remove(lock)
 	tmp := filepath.Join(lock, "request")
 	if err = os.WriteFile(tmp, []byte(r.dir), 0600); err != nil {
 		return err
@@ -188,8 +253,18 @@ func (r runner) fusion(pack string, timeout time.Duration) error {
 		return err
 	}
 	defer os.Remove(request)
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return errors.New("Fusion wait interrupted")
+		case <-deadline.C:
+			return errors.New("Fusion timed out, check the PlateValidation add-in and active dialogs")
+		case <-tick.C:
+		}
 		_, err = os.Stat(filepath.Join(r.dir, "native.json"))
 		if err == nil {
 			return nil
@@ -197,24 +272,25 @@ func (r runner) fusion(pack string, timeout time.Duration) error {
 		if !os.IsNotExist(err) {
 			return err
 		}
-		time.Sleep(time.Second)
 	}
-	return errors.New("Fusion timed out, check the PlateValidation add-in and active dialogs")
 }
 
-func run(out *report) error {
-	mode := flag.String("mode", "offline", "offline, native (requires native.json), or fusion (run add-in and verify)")
-	app := flag.String("app", "fusion", "fusion, inventor, solidworks or freecad")
-	pack := flag.String("pack", "", "existing test pack root")
-	folder := flag.String("dir", "", "evidence directory, new for Fusion automation")
-	cli := flag.String("cli", "feruscad", "FerusCAD executable")
-	oracle := flag.String("oracle", "", "optional tools/fidelity/oracle.py")
-	python := flag.String("python", "python3", "interpreter for the OCP oracle")
-	selectID := flag.String("select", "", "FreeCAD final solid ID for documents with history")
-	timeout := flag.Duration("timeout", 10*time.Minute, "Fusion response timeout")
-	flag.Parse()
+func run(out *report, args []string) error {
+	flags := flag.NewFlagSet("native-validation", flag.ContinueOnError)
+	mode := flags.String("mode", "offline", "offline, native (requires native.json), or fusion (run add-in and verify)")
+	app := flags.String("app", "fusion", "fusion, inventor, solidworks or freecad")
+	pack := flags.String("pack", "", "existing test pack root")
+	folder := flags.String("dir", "", "evidence directory, new for Fusion automation")
+	cli := flags.String("cli", "feruscad", "FerusCAD executable")
+	oracle := flags.String("oracle", "", "optional tools/fidelity/oracle.py")
+	python := flags.String("python", "python3", "interpreter for the OCP oracle")
+	selectID := flags.String("select", "", "FreeCAD final solid ID for documents with history")
+	timeout := flags.Duration("timeout", 10*time.Minute, "Fusion response timeout")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
 	out.App = *app
-	if *folder == "" || *pack == "" || flag.NArg() != 0 {
+	if *folder == "" || *pack == "" || flags.NArg() != 0 {
 		return errors.New("provide -pack and -dir, see -help")
 	}
 	a, err := appFor(*app, *pack)
@@ -234,7 +310,7 @@ func run(out *report) error {
 		if a.name != "fusion" {
 			return errors.New("Fusion automation requires -app fusion")
 		}
-		if err = r.fusion(*pack, *timeout); err != nil {
+		if err = r.fusion(*timeout); err != nil {
 			return err
 		}
 	case "offline", "native":
@@ -246,7 +322,10 @@ func run(out *report) error {
 
 func main() {
 	out := report{Schema: 1}
-	err := run(&out)
+	err := run(&out, os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
 	out.OK = err == nil
 	if err != nil {
 		out.Error = err.Error()

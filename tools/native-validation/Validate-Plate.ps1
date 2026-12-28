@@ -1,10 +1,15 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Native')]
 param(
     [Parameter(Mandatory)][ValidateSet('inventor', 'solidworks')][string]$App,
-    [Parameter(Mandatory)][string]$Pack,
+    [Parameter(Mandatory, ParameterSetName = 'Native')]
+    [Parameter(Mandatory, ParameterSetName = 'Mock')][string]$Pack,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$Verifier,
-    [string]$FerusCAD = 'feruscad'
+    [Parameter(ParameterSetName = 'Native')][string]$Verifier,
+    [Parameter(ParameterSetName = 'Native')][string]$FerusCAD = 'feruscad',
+    [Parameter(ParameterSetName = 'Native')][ValidateRange(1, 86400)][int]$TimeoutSeconds = 600,
+    [Parameter(Mandatory, ParameterSetName = 'Mock')][switch]$Mock,
+    [Parameter(Mandatory, ParameterSetName = 'Mock')][object]$MockCad,
+    [Parameter(Mandatory, ParameterSetName = 'Worker', DontShow)][switch]$Worker
 )
 
 Set-StrictMode -Version Latest
@@ -12,14 +17,40 @@ $ErrorActionPreference = 'Stop'
 $App = $App.ToLowerInvariant()
 $inventor = $App -eq 'inventor'
 $extension = if ($inventor) { 'ipt' } else { 'SLDPRT' }
-$folder = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
+$folder = if ($Worker) { (Get-Item -LiteralPath $OutputDirectory).FullName }
+else { (New-Item -ItemType Directory -Path $OutputDirectory).FullName }
+$inputFile = Join-Path $folder "input.$extension"
+$reportFile = Join-Path $folder 'native.json'
 $report = [ordered]@{
-    schema         = 1
+    schema         = 2
     app            = $App
     version        = ''
     native_app_run = $false
     ok             = $false
     states         = @()
+    sha256         = [ordered]@{}
+}
+
+function Get-PlateHash([string]$FileName) {
+    if (!(Get-Item -LiteralPath $FileName).Length) { throw "Empty file $FileName" }
+    return (Get-FileHash -Algorithm SHA256 -LiteralPath $FileName).Hash.ToLowerInvariant()
+}
+
+function Invoke-CadProcess([int]$TimeoutSeconds) {
+    # a blocked COM call cannot check a timer in its own thread
+    $shell = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh' }
+    $arguments = @('-NoProfile', '-NonInteractive', '-File', ('"{0}"' -f $PSCommandPath),
+        '-Worker', '-App', $App, '-OutputDirectory', ('"{0}"' -f $folder))
+    $process = Start-Process -FilePath (Join-Path $PSHOME $shell) -ArgumentList $arguments -PassThru -NoNewWindow
+    try {
+        if (!$process.WaitForExit($TimeoutSeconds * 1000)) {
+            $process.Kill()
+            throw "COM timed out after $TimeoutSeconds seconds. Check the CAD session before retrying."
+        }
+        if ($process.ExitCode -ne 0) { throw "PowerShell worker exited with code $($process.ExitCode)" }
+        return [IO.File]::ReadAllText($reportFile) | ConvertFrom-Json
+    }
+    finally { $process.Dispose() }
 }
 
 function Open-Plate([string]$FileName) {
@@ -43,12 +74,28 @@ function Close-Plate($Model) {
 
 function Save-SolidWorksCopy($Model, [string]$FileName) {
     $errors = $warnings = 0
-    # export the entire active part, silent and as a copy
+    if ($cad.ActiveDoc.GetPathName() -ne $Model.GetPathName()) { throw 'Part is not active for SaveAs3' }
     $Model.ClearSelection2($true)
-    $ok = $Model.Extension.SaveAs($FileName, 0, 3, $null, [ref]$errors, [ref]$warnings)
+    # silent copy of the full part, no PDF export data or advanced reference options
+    $ok = $Model.Extension.SaveAs3($FileName, 0, 3, $null, $null, [ref]$errors, [ref]$warnings)
     if (!$ok -or $errors -or $warnings) {
-        throw "SaveAs errors $errors, warnings $warnings"
+        throw "SaveAs3 errors $errors, warnings $warnings"
     }
+}
+
+function Assert-SolidWorksHealth($Model) {
+    $count = $Model.Extension.GetWhatsWrongCount()
+    if ($count -eq 0) { return }
+    $features = $codes = $warnings = $null
+    $details = try {
+        if ($Model.Extension.GetWhatsWrong([ref]$features, [ref]$codes, [ref]$warnings)) {
+            for ($i = 0; $i -lt $count; $i++) {
+                "$($features[$i].Name) code $($codes[$i]) warning $($warnings[$i])"
+            }
+        }
+    }
+    catch { $_.Exception.Message }
+    throw "SOLIDWORKS reported $count feature problems. $($details -join ', ')"
 }
 
 function Export-InventorStep($Model, [string]$FileName) {
@@ -88,21 +135,40 @@ function Invoke-PlateRebuild($Model, $State, [bool]$Edit) {
                 $parameter.Expression = "$($change.Value) mm"
             }
         }
-        if (!$Model.Rebuild2($false)) { throw 'Rebuild2 failed' }
+        $rebuilt = $Model.Rebuild2($false)
+        $updated = $Model.Update2($false)
+        if (!$part.Features.Count) { throw 'No Inventor features' }
+        for ($i = 1; $i -le $part.Features.Count; $i++) {
+            $feature = $part.Features.Item($i)
+            # kUpToDateHealth is the only acceptable status for this plate
+            if ($feature.HealthStatus -ne 11778) {
+                throw "$($feature.Name) HealthStatus $($feature.HealthStatus)"
+            }
+        }
+        if (!$rebuilt -or !$updated) { throw "Rebuild2 $rebuilt, Update2 $updated" }
         if ($part.SurfaceBodies.Count -ne 1 -or !$part.SurfaceBodies.Item(1).IsSolid) {
             throw 'Expected one Inventor solid'
         }
     }
     else {
         $equations = $Model.GetEquationMgr()
-        if ($Edit) {
-            foreach ($change in $State.edit.PSObject.Properties) {
-                $i = Find-Equation $equations $change.Name
-                $equations.Equation($i) = '"{0}" = {1}mm' -f $change.Name, $change.Value
+        $dialogs = $Model.ShowFeatureErrorDialog
+        try {
+            $Model.ShowFeatureErrorDialog = $false
+            if ($Edit) {
+                foreach ($change in $State.edit.PSObject.Properties) {
+                    $i = Find-Equation $equations $change.Name
+                    $equations.Equation($i) = '"{0}" = {1}mm' -f $change.Name, $change.Value
+                }
             }
+            # EvaluateAll returns -1 on both success and failure, check each equation below
+            $evaluation = $equations.EvaluateAll()
+            $rebuilt = $Model.ForceRebuild3($false)
+            Assert-SolidWorksHealth $Model
         }
-        $null = $equations.EvaluateAll()
-        if (!$Model.ForceRebuild3($false)) { throw 'ForceRebuild3 failed' }
+        finally { $Model.ShowFeatureErrorDialog = $dialogs }
+        if ($evaluation -ne -1) { throw "Unexpected EvaluateAll result $evaluation" }
+        if (!$rebuilt) { throw 'ForceRebuild3 failed' }
         $bodies = $Model.GetBodies2(0, $false)
         if (!$bodies -or @($bodies).Count -ne 1) { throw 'Expected one SOLIDWORKS solid' }
     }
@@ -114,6 +180,7 @@ function Invoke-PlateRebuild($Model, $State, [bool]$Edit) {
         else {
             $i = Find-Equation $equations $key
             $mm = $equations.Value($i)
+            if ($equations.Status -ne $i) { throw "Equation failed for $key" }
         }
         if ([double]::IsNaN($mm) -or [math]::Abs($mm - $expected[$key]) -gt 1e-6) {
             throw "$key is $mm mm, expected $($expected[$key])"
@@ -123,54 +190,73 @@ function Invoke-PlateRebuild($Model, $State, [bool]$Edit) {
     return $values
 }
 
-$stage = 'setup'
-$doc = $null
-try {
-    $plan = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'PlateValidation/plan.json') -Raw | ConvertFrom-Json
-    $inputFile = Join-Path $folder "input.$extension"
-    Copy-Item -LiteralPath (Join-Path $Pack "plate.$extension") -Destination $inputFile
-    $stage = 'start'
-    $progID = if ($inventor) { 'Inventor.Application' } else { 'SldWorks.Application' }
-    $cad = New-Object -ComObject $progID
-    $report.native_app_run = $true
-    $cad.Visible = $true
-    $report.version = if ($inventor) { $cad.SoftwareVersion.DisplayVersion } else { $cad.RevisionNumber() }
-    $stage = 'open'
+function Invoke-PlateRun($MockCad) {
+    $doc = $null
     try {
-        $doc = Open-Plate $inputFile
-        foreach ($state in $plan) {
-            $name = $state.name
-            $stage = "$name edit"
-            $null = Invoke-PlateRebuild -Model $doc -State $state -Edit $true
-            $stage = "$name save"
-            $saved = Join-Path $folder "$name.$extension"
-            if ($inventor) { $doc.SaveAs($saved, $true) }
-            else { Save-SolidWorksCopy $doc $saved }
-            if (!(Get-Item -LiteralPath $saved).Length) { throw 'Empty saved file' }
-            Close-Plate $doc
-            $doc = $null
-            $stage = "$name reopen"
-            $doc = Open-Plate $saved
-            $actual = Invoke-PlateRebuild -Model $doc -State $state -Edit $false
-            $stage = "$name STEP"
-            $step = Join-Path $folder "$name.step"
-            if ($inventor) { Export-InventorStep $doc $step }
-            else { Save-SolidWorksCopy $doc $step }
-            if (!(Get-Item -LiteralPath $step).Length) { throw 'Empty STEP file' }
-            $report.states += [ordered]@{ name = $name; reopened_mm = $actual }
+        $stage = 'setup'
+        $plan = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'PlateValidation/plan.json') -Raw | ConvertFrom-Json
+        $report.sha256["input.$extension"] = Get-PlateHash $inputFile
+        $stage = 'start'
+        $progID = if ($inventor) { 'Inventor.Application' } else { 'SldWorks.Application' }
+        if ($Mock) { $cad = $MockCad }
+        else {
+            $cad = New-Object -ComObject $progID
+            $report.native_app_run = $true
         }
+        $report.version = if ($inventor) { $cad.SoftwareVersion.DisplayVersion } else { $cad.RevisionNumber() }
+        $stage = 'open'
+        $setting = if ($inventor) { 'SilentOperation' } else { 'UserControl' }
+        $previous = $cad.$setting
+        try {
+            $cad.$setting = $inventor
+            $doc = Open-Plate $inputFile
+            foreach ($state in $plan) {
+                $name = $state.name
+                $stage = "$name edit"
+                $null = Invoke-PlateRebuild -Model $doc -State $state -Edit $true
+                $stage = "$name save"
+                $saved = Join-Path $folder "$name.$extension"
+                if ($inventor) { $doc.SaveAs($saved, $true) }
+                else { Save-SolidWorksCopy $doc $saved }
+                Close-Plate $doc
+                $doc = $null
+                $report.sha256["$name.$extension"] = Get-PlateHash $saved
+                $stage = "$name reopen"
+                $doc = Open-Plate $saved
+                $actual = Invoke-PlateRebuild -Model $doc -State $state -Edit $false
+                $stage = "$name STEP"
+                $step = Join-Path $folder "$name.step"
+                if ($inventor) { Export-InventorStep $doc $step }
+                else { Save-SolidWorksCopy $doc $step }
+                $report.sha256["$name.step"] = Get-PlateHash $step
+                $report.states += [ordered]@{ name = $name; reopened_mm = $actual }
+            }
+        }
+        finally {
+            try { if ($doc) { Close-Plate $doc } }
+            finally { $cad.$setting = $previous }
+        }
+        $report.ok = $true
     }
-    finally {
-        if ($doc) { Close-Plate $doc }
+    catch {
+        $report.error = "$stage - $($_.Exception.Message)"
     }
-    $report.ok = $true
+}
+
+try {
+    if (!$Worker) {
+        Copy-Item -LiteralPath (Join-Path $Pack "plate.$extension") -Destination $inputFile
+    }
+    if ($Worker -or $Mock) { Invoke-PlateRun $MockCad }
+    else { $report = Invoke-CadProcess $TimeoutSeconds }
 }
 catch {
-    $report.error = "$stage - $($_.Exception.Message)"
+    $report.error = "setup - $($_.Exception.Message)"
 }
 
 $json = $report | ConvertTo-Json -Depth 6
-[IO.File]::WriteAllText((Join-Path $folder 'native.json'), $json, [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($reportFile, $json, [Text.UTF8Encoding]::new($false))
+if ($Worker) { return }
 if (!$report.ok) { $json; exit 1 }
 if ($Verifier) {
     $result = & $Verifier -mode native -app $App -pack $Pack -dir $folder -cli $FerusCAD

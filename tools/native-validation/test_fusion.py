@@ -1,5 +1,6 @@
 """Offline Fusion boundary tests. The mock archive stores driving values only"""
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -140,6 +141,15 @@ class TestFusion(unittest.TestCase):
             (root / "input.f3d").write_text(json.dumps(values))
             api.execute(app, root, native_app_run=False)
             report = json.loads((root / "native.json").read_text())
+            self.assertEqual(report["schema"], 2)
+            self.assertEqual(
+                report["sha256"],
+                {
+                    file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+                    for file in root.iterdir()
+                    if file.suffix in {".f3d", ".step"}
+                },
+            )
             self.assertIs(report["native_app_run"], False)
             self.assertFalse(app.open)
             return app, report
@@ -147,6 +157,7 @@ class TestFusion(unittest.TestCase):
     def test_all_reopens(self):
         app, report = self.simulate()
         self.assertTrue(report["ok"], report)
+        self.assertEqual(len(report["sha256"]), 13)
         self.assertEqual(app.computes, 12)
         names = ["nominal", "width", "restored", "thickness", "limit", "accepted"]
         expected = ["input.f3d"]
