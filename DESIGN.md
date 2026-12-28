@@ -389,8 +389,10 @@ history in its error inventory.
   layouts and generated instances (`pattern`), and typed values on native
   relations (`values`). Timelines list features per product definition, with
   container IDs, ordered slots, rollback flags and traversal problems. Joint
-  features record the feature ID, kind and connected occurrence or definition
-  targets (`members`), while motion limits and offsets stay on the native
+  features record the feature ID, kind and connected targets (`members`:
+  `occurrence`, `in_context` with its starting `assembly`, `definition`,
+  `owner` when resolved to the owning definition, and `unresolved` with any
+  stored native name), while motion limits and offsets stay on the native
   feature; articulation roots record stored physics roots. No constraints or
   joints are solved
 - Direct dependencies name the reader, target and reference type. A stored

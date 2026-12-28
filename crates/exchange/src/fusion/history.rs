@@ -10,7 +10,7 @@ use cadmpeg_ir::{
         edit::{DependencyEdgeKind, DependencyNode},
         expr::{Expression, ExpressionToken, format_unit, print},
         feature::{FeatureOperation, OperationFamily},
-        names::NativeNameValue,
+        names::{NativeName, NativeNameValue},
         ops::{
             shared::{JointConnector, JointKind, JointMotion, RunSides, Spacing, UpToFill},
             sketch::{
@@ -19,7 +19,7 @@ use cadmpeg_ir::{
                 SketchPatternLayout, SketchSpace, SlotKind, Spatial, SpatialCurve,
             },
         },
-        options::SymmetricMeasure,
+        options::{NativeOption, SymmetricMeasure},
         parameter::{DesignParameter, ParameterDefinition, ParameterValue},
         selection::{
             OccurrencePath, OrderedSelection, PickContext, Picks, PrincipalEntity, StepRef,
@@ -634,12 +634,21 @@ pub enum FusionRead {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "value")]
 pub enum FusionJointMember {
-    /// Path of occurrence IDs from the owning definition
+    /// Path of occurrence IDs from the owning product definition
     Occurrence(Vec<String>),
+    /// Path of occurrence IDs resolved through an enclosing assembly definition
+    InContext {
+        /// Enclosing assembly product definition ID where `path` starts
+        assembly: String,
+        /// Path of occurrence IDs from `assembly`
+        path: Vec<String>,
+    },
     /// Product definition ID referenced without an occurrence path
     Definition(String),
     /// Owning product definition itself
     Owner,
+    /// Unresolved target kept with its native name when the source stored one
+    Unresolved(Option<String>),
 }
 
 /// A joint, as-built joint, mate or rigid group
@@ -1491,34 +1500,49 @@ fn timelines(ir: &CadIr) -> Result<Vec<FusionTimeline>> {
     Ok(result)
 }
 
+#[derive(Debug, Clone, Copy)]
+enum MissingPickContext {
+    Owner,
+    Unresolved,
+}
+
+fn format_native_name(name: &NativeName) -> String {
+    match &name.value {
+        NativeNameValue::Text(text) => format!("{}:{}", name.codec.as_str(), text.as_str()),
+        NativeNameValue::Integers(nums) => format!("{}:{nums:?}", name.codec.as_str()),
+        NativeNameValue::Bytes(_) => format!("{}:<bytes>", name.codec.as_str()),
+    }
+}
+
 fn push_joint_member(out: &mut Vec<FusionJointMember>, member: FusionJointMember) {
-    if !out.contains(&member) {
+    // keep every unresolved endpoint separate so two unknown targets never collapse into one
+    if matches!(member, FusionJointMember::Unresolved(_)) || !out.contains(&member) {
         out.push(member);
     }
+}
+
+fn occurrence_path_steps(path: &OccurrencePath) -> Vec<String> {
+    path.0
+        .iter()
+        .map(|step| match &step.occurrence {
+            StepRef::Occurrence(id) => id.as_str().into(),
+            StepRef::Native(name) => format_native_name(name),
+        })
+        .collect()
 }
 
 fn joint_member_from_path(path: &OccurrencePath) -> FusionJointMember {
     if path.0.is_empty() {
         return FusionJointMember::Owner;
     }
-    FusionJointMember::Occurrence(
-        path.0
-            .iter()
-            .map(|step| match &step.occurrence {
-                StepRef::Occurrence(id) => id.as_str().into(),
-                StepRef::Native(name) => match &name.value {
-                    NativeNameValue::Text(text) => {
-                        format!("{}:{}", name.codec.as_str(), text.as_str())
-                    }
-                    NativeNameValue::Integers(nums) => format!("{}:{nums:?}", name.codec.as_str()),
-                    NativeNameValue::Bytes(_) => format!("{}:<bytes>", name.codec.as_str()),
-                },
-            })
-            .collect(),
-    )
+    FusionJointMember::Occurrence(occurrence_path_steps(path))
 }
 
-fn collect_selection_members(sel: &OrderedSelection, out: &mut Vec<FusionJointMember>) {
+fn collect_selection_members(
+    sel: &OrderedSelection,
+    missing_context: MissingPickContext,
+    out: &mut Vec<FusionJointMember>,
+) {
     let picks = match &sel.picks {
         Picks::Named(members) => Some(members.as_slice()),
         Picks::Rule {
@@ -1528,6 +1552,13 @@ fn collect_selection_members(sel: &OrderedSelection, out: &mut Vec<FusionJointMe
         Picks::Unread | Picks::Rule { resolved: None, .. } => None,
     };
     let Some(picks) = picks else {
+        if let Some(native) = &sel.native {
+            for name in native.as_slice() {
+                push_joint_member(out, FusionJointMember::Unresolved(Some(name.clone())));
+            }
+        } else {
+            push_joint_member(out, FusionJointMember::Unresolved(None));
+        }
         return;
     };
     for pick in picks {
@@ -1544,8 +1575,14 @@ fn collect_selection_members(sel: &OrderedSelection, out: &mut Vec<FusionJointMe
             Some(PickContext::InContext {
                 assembly, target, ..
             }) => {
-                if let Some(path) = target {
-                    push_joint_member(out, joint_member_from_path(path));
+                if let Some(path) = target.as_ref().filter(|path| !path.0.is_empty()) {
+                    push_joint_member(
+                        out,
+                        FusionJointMember::InContext {
+                            assembly: assembly.definition.as_str().into(),
+                            path: occurrence_path_steps(path),
+                        },
+                    );
                 } else {
                     push_joint_member(
                         out,
@@ -1553,32 +1590,51 @@ fn collect_selection_members(sel: &OrderedSelection, out: &mut Vec<FusionJointMe
                     );
                 }
             }
-            None => push_joint_member(out, FusionJointMember::Owner),
+            None => match missing_context {
+                MissingPickContext::Owner => push_joint_member(out, FusionJointMember::Owner),
+                MissingPickContext::Unresolved => push_joint_member(
+                    out,
+                    FusionJointMember::Unresolved(pick.native.as_ref().map(format_native_name)),
+                ),
+            },
         }
     }
 }
 
 fn collect_construction_members(
     inputs: &[ConstructionInput],
+    resolved: bool,
     depth: usize,
     out: &mut Vec<FusionJointMember>,
 ) {
     if depth == 0 {
         return;
     }
+    let missing_context = if resolved {
+        MissingPickContext::Owner
+    } else {
+        MissingPickContext::Unresolved
+    };
     for input in inputs {
         match &input.reference {
-            Some(InputReference::Picks(sel)) => collect_selection_members(sel, out),
+            Some(InputReference::Picks(sel)) => {
+                collect_selection_members(sel, missing_context, out)
+            }
             Some(InputReference::Built(nested)) => {
-                let nested_inputs = match &**nested {
-                    AnyConstruction::Point(c) => &c.inputs,
-                    AnyConstruction::Direction(c) => &c.inputs,
-                    AnyConstruction::Axis(c) => &c.inputs,
-                    AnyConstruction::Plane(c) => &c.inputs,
-                    AnyConstruction::Frame(c) => &c.inputs,
-                    AnyConstruction::Curve(c) => &c.inputs,
+                let (nested_inputs, nested_resolved) = match &**nested {
+                    AnyConstruction::Point(c) => (&c.inputs, c.resolved.is_some()),
+                    AnyConstruction::Direction(c) => (&c.inputs, c.resolved.is_some()),
+                    AnyConstruction::Axis(c) => (&c.inputs, c.resolved.is_some()),
+                    AnyConstruction::Plane(c) => (&c.inputs, c.resolved.is_some()),
+                    AnyConstruction::Frame(c) => (&c.inputs, c.resolved.is_some()),
+                    AnyConstruction::Curve(c) => (&c.inputs, c.resolved.is_some()),
                 };
-                collect_construction_members(nested_inputs, depth - 1, out);
+                collect_construction_members(
+                    nested_inputs,
+                    resolved && nested_resolved,
+                    depth - 1,
+                    out,
+                );
             }
             None => {}
         }
@@ -1592,25 +1648,50 @@ fn joint_members(op: &FeatureOperation) -> Vec<FusionJointMember> {
             for connector in &j.connectors {
                 match connector {
                     JointConnector::Frame(c) => {
-                        collect_construction_members(&c.inputs, 8, &mut out)
+                        collect_construction_members(&c.inputs, c.resolved.is_some(), 8, &mut out)
                     }
                     JointConnector::Plane(c) => {
-                        collect_construction_members(&c.inputs, 8, &mut out)
+                        collect_construction_members(&c.inputs, c.resolved.is_some(), 8, &mut out)
                     }
-                    JointConnector::Axis(c) => collect_construction_members(&c.inputs, 8, &mut out),
+                    JointConnector::Axis(c) => {
+                        collect_construction_members(&c.inputs, c.resolved.is_some(), 8, &mut out)
+                    }
                     JointConnector::Direction(c) => {
-                        collect_construction_members(&c.inputs, 8, &mut out)
+                        collect_construction_members(&c.inputs, c.resolved.is_some(), 8, &mut out)
                     }
                     JointConnector::Point(c) => {
-                        collect_construction_members(&c.inputs, 8, &mut out)
+                        collect_construction_members(&c.inputs, c.resolved.is_some(), 8, &mut out)
                     }
-                    JointConnector::Entity(sel) => collect_selection_members(sel, &mut out),
+                    // geometric relationship entity picks leave context empty only when descent fails
+                    JointConnector::Entity(sel) => {
+                        collect_selection_members(sel, MissingPickContext::Unresolved, &mut out)
+                    }
                 }
             }
         }
         FeatureOperation::RigidGroup(group) => {
             for path in &group.members {
                 push_joint_member(&mut out, joint_member_from_path(path));
+            }
+            let mut unresolved = Vec::new();
+            for (key, option) in &group.native_options {
+                let Some((codec, name)) = key.as_str().split_once(':') else {
+                    continue;
+                };
+                let Some(suffix) = name.strip_prefix("unresolved_member.") else {
+                    continue;
+                };
+                let label = match option {
+                    NativeOption::Text(Dimension::Literal(text)) => {
+                        Some(format!("{codec}:{}", text.as_str()))
+                    }
+                    _ => None,
+                };
+                unresolved.push((suffix.parse::<usize>().ok(), key.as_str(), label));
+            }
+            unresolved.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            for (_, _, label) in unresolved {
+                push_joint_member(&mut out, FusionJointMember::Unresolved(label));
             }
         }
         _ => {}
@@ -1771,7 +1852,7 @@ mod tests {
     use cadmpeg_core::text::NonBlankString;
     use cadmpeg_ir::{
         design::{
-            construction::{Construction, ScalarDimension},
+            construction::{Construction, FrameValue, ScalarDimension},
             container::{Container, OrderedKind},
             dimension::{Dimension, ParameterRef, RefTarget},
             evaluation::EvaluationStatus,
@@ -1781,7 +1862,7 @@ mod tests {
                 ContainerId, FeatureId, ParameterId, SketchConstraintId, SketchEntityId, SketchId,
                 SpatialSketchEntityId, SpatialSketchId,
             },
-            names::InstanceIndex,
+            names::{CodecName, InstanceIndex, NativeName, NativeNameValue},
             ops::{
                 assembly::RigidGroup,
                 body::DeleteBodies,
@@ -1793,11 +1874,12 @@ mod tests {
                     SketchSolve, Spatial, SpatialCurve, SpatialSketch,
                 },
             },
+            options::NativeOption,
             parameter::{DesignParameter, ParameterDefinition},
             refs::Member,
             selection::{
-                Anchor, OccurrencePath, OrderedSelection, PickContext, PickTarget, Picked,
-                PrincipalEntity, SetSelection,
+                Anchor, DefinitionRef, OccurrencePath, OrderedSelection, PickContext, PickTarget,
+                Picked, PrincipalEntity, SetSelection,
             },
             units::Quantity,
         },
@@ -1807,7 +1889,7 @@ mod tests {
         physics::{Articulation, PhysicsTarget},
         references::InstanceTarget,
         scalar::{Angle, Length},
-        units::FinitePoint3,
+        units::{FinitePoint3, UnitVector3},
     };
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -2127,10 +2209,16 @@ mod tests {
                 },
             )
         };
+        let identity_frame = FrameValue {
+            origin: FinitePoint3::new(Point3::new(0.0, 0.0, 0.0)).unwrap(),
+            x_axis: UnitVector3::X_AXIS,
+            y_axis: UnitVector3::Y_AXIS,
+            z_axis: UnitVector3::Z_AXIS,
+        };
         let pick_owner = OrderedSelection::one(
             Anchor::Input,
             Picked {
-                target: PickTarget::Component,
+                target: PickTarget::Native { within: None },
                 context: None,
                 native: None,
                 domain: None,
@@ -2147,8 +2235,16 @@ mod tests {
             definition: FeatureDefinition {
                 operation: FeatureOperation::Joint(Box::new(Joint {
                     connectors: [
-                        JointConnector::Frame(Construction::on_pick(None, pick_occ(&occ_a), None)),
-                        JointConnector::Entity(pick_owner),
+                        JointConnector::Frame(Construction::on_pick(
+                            None,
+                            pick_occ(&occ_a),
+                            Some(identity_frame.clone()),
+                        )),
+                        JointConnector::Frame(Construction::on_pick(
+                            None,
+                            pick_owner,
+                            Some(identity_frame),
+                        )),
                     ],
                     kind: JointKind::Motion {
                         motion: JointMotion::Rigid,
@@ -2332,5 +2428,225 @@ mod tests {
             t.reason == "fusion_history_unavailable"
                 && t.consequence.as_deref().unwrap().contains("feature limit")
         }));
+    }
+
+    #[test]
+    fn joint_targets_separate_owner_unresolved_in_context_and_rigid_group_losses() {
+        let mut ir = unit_cube().unwrap();
+        let root = ir.model.product_definitions[0].id.clone();
+        let occ_a = OccurrenceId::mint("test:model:occurrence#a").unwrap();
+        let occ_b = OccurrenceId::mint("test:model:occurrence#b").unwrap();
+        let occ_c = OccurrenceId::mint("test:model:occurrence#c").unwrap();
+        let f3d = cadmpeg_ir::codec_id!("f3d");
+
+        let external_pick = |label: &str| {
+            OrderedSelection::one(
+                Anchor::Input,
+                Picked {
+                    target: PickTarget::Native { within: None },
+                    context: None,
+                    native: Some(NativeName::text(
+                        f3d.clone(),
+                        NonBlankString::new(label).unwrap(),
+                    )),
+                    domain: None,
+                    witness: None,
+                    resolved: None,
+                    resolution: None,
+                },
+            )
+        };
+        let geom_pick = |group_sel: i64| {
+            OrderedSelection::one(
+                Anchor::Input,
+                Picked {
+                    target: PickTarget::Native { within: None },
+                    context: None,
+                    native: Some(NativeName {
+                        codec: f3d.clone(),
+                        value: NativeNameValue::Integers(vec![group_sel]),
+                    }),
+                    domain: None,
+                    witness: None,
+                    resolved: None,
+                    resolution: None,
+                },
+            )
+        };
+        let in_context_pick = |target: Option<OccurrencePath>| {
+            OrderedSelection::one(
+                Anchor::Input,
+                Picked {
+                    target: PickTarget::Component,
+                    context: Some(PickContext::InContext {
+                        assembly: DefinitionRef {
+                            definition: root.clone(),
+                            configuration: None,
+                        },
+                        own: Some(OccurrencePath::from_iter([occ_b.clone()])),
+                        target,
+                    }),
+                    native: None,
+                    domain: None,
+                    witness: None,
+                    resolved: None,
+                    resolution: None,
+                },
+            )
+        };
+        let rigid_kind = || JointKind::Motion {
+            motion: JointMotion::Rigid,
+            axes: None,
+            offset: JointOffset {
+                x: None,
+                y: None,
+                z: None,
+                angle: None,
+            },
+            limits: Vec::new(),
+            drives: Vec::new(),
+        };
+        let push_feature = |ir: &mut cadmpeg_ir::CadIr, id: &str, op: FeatureOperation| {
+            ir.design.features.push(Feature {
+                id: FeatureId::mint(id).unwrap(),
+                name: None,
+                suppressed: None,
+                definition: FeatureDefinition {
+                    operation: op,
+                    assembly: None,
+                    refine: None,
+                    fuzzy_tolerance: None,
+                },
+                placement: None,
+                component: None,
+                driven_by: None,
+                unstated: None,
+                native_ref: None,
+            });
+        };
+
+        // Two external unresolved connectors stay distinct and never collapse into Owner
+        push_feature(
+            &mut ir,
+            "test:design:feature#ext",
+            FeatureOperation::Joint(Box::new(Joint {
+                connectors: [
+                    JointConnector::Frame(Construction::on_pick(
+                        None,
+                        external_pick("doc-a/obj-1"),
+                        None,
+                    )),
+                    JointConnector::Frame(Construction::on_pick(
+                        None,
+                        external_pick("doc-b/obj-2"),
+                        None,
+                    )),
+                ],
+                kind: rigid_kind(),
+                alignment: None,
+                native_options: BTreeMap::new(),
+                source_settings: BTreeMap::new(),
+            })),
+        );
+
+        // GeometricRelationship Entity picks with context: None are unresolved, not Owner
+        push_feature(
+            &mut ir,
+            "test:design:feature#geom",
+            FeatureOperation::Joint(Box::new(Joint {
+                connectors: [
+                    JointConnector::Entity(geom_pick(400)),
+                    JointConnector::Entity(geom_pick(400)),
+                ],
+                kind: rigid_kind(),
+                alignment: None,
+                native_options: BTreeMap::new(),
+                source_settings: BTreeMap::new(),
+            })),
+        );
+
+        // InContext keeps the starting assembly ID when target has a path, or Definition when None
+        push_feature(
+            &mut ir,
+            "test:design:feature#ctx",
+            FeatureOperation::Joint(Box::new(Joint {
+                connectors: [
+                    JointConnector::Entity(in_context_pick(Some(OccurrencePath::from_iter([
+                        occ_a.clone(),
+                        occ_c.clone(),
+                    ])))),
+                    JointConnector::Entity(in_context_pick(None)),
+                ],
+                kind: rigid_kind(),
+                alignment: None,
+                native_options: BTreeMap::new(),
+                source_settings: BTreeMap::new(),
+            })),
+        );
+
+        // RigidGroup preserves unresolved_member.N options in ordinal order after resolved members
+        let mut members = BTreeSet::new();
+        members.insert(OccurrencePath::from_iter([occ_a.clone()]));
+        members.insert(OccurrencePath::from_iter([occ_b.clone()]));
+        let mut native_options = BTreeMap::new();
+        native_options.insert(
+            CodecName::new(&f3d, "unresolved_member.10").unwrap(),
+            NativeOption::Text(Dimension::Literal(
+                NonBlankString::new("doc/missing-ten").unwrap(),
+            )),
+        );
+        native_options.insert(
+            CodecName::new(&f3d, "unresolved_member.2").unwrap(),
+            NativeOption::Text(Dimension::Literal(
+                NonBlankString::new("doc/missing-two").unwrap(),
+            )),
+        );
+        push_feature(
+            &mut ir,
+            "test:design:feature#rg",
+            FeatureOperation::RigidGroup(Box::new(RigidGroup {
+                members,
+                native_options,
+                source_settings: BTreeMap::new(),
+            })),
+        );
+
+        let mut inv = Inventory::new("joint-targets", Format::F3d, Some(10.));
+        inspect(&ir, &mut inv).unwrap();
+        let h = inv.fusion_history.unwrap();
+        assert_eq!(h.joints.len(), 4);
+        assert_eq!(
+            h.joints[0].members,
+            vec![
+                FusionJointMember::Unresolved(Some("f3d:doc-a/obj-1".into())),
+                FusionJointMember::Unresolved(Some("f3d:doc-b/obj-2".into())),
+            ]
+        );
+        assert_eq!(
+            h.joints[1].members,
+            vec![
+                FusionJointMember::Unresolved(Some("f3d:[400]".into())),
+                FusionJointMember::Unresolved(Some("f3d:[400]".into())),
+            ]
+        );
+        assert_eq!(
+            h.joints[2].members,
+            vec![
+                FusionJointMember::InContext {
+                    assembly: root.as_str().into(),
+                    path: vec![occ_a.as_str().into(), occ_c.as_str().into()],
+                },
+                FusionJointMember::Definition(root.as_str().into()),
+            ]
+        );
+        assert_eq!(
+            h.joints[3].members,
+            vec![
+                FusionJointMember::Occurrence(vec![occ_a.as_str().into()]),
+                FusionJointMember::Occurrence(vec![occ_b.as_str().into()]),
+                FusionJointMember::Unresolved(Some("f3d:doc/missing-two".into())),
+                FusionJointMember::Unresolved(Some("f3d:doc/missing-ten".into())),
+            ]
+        );
     }
 }

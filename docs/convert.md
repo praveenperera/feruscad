@@ -73,8 +73,9 @@ literal values, formulas, planar sketches, 3D `spatial_sketches`, sketch entitie
 constraints with typed operands (`entity`, `frame`, `model`), distance axes and
 centerline `linear_diameter` flags, angle sectors, sketch pattern layouts and
 instances, native relation values, features, joints with their connected
-occurrence or definition targets (without motion limits or offsets) and
-articulation roots. Each product definition has its own timeline with rollback flags and any
+targets (`occurrence`, `in_context` with its enclosing `assembly`, `definition`,
+`owner` when resolved to the owning definition, and `unresolved` with any stored
+native name, without motion limits or offsets) and articulation roots. Each product definition has its own timeline with rollback flags and any
 problems with the step order. A dependency goes from the reader to its target.
 An `imported` reference comes from the file. An `inferred` state dependency points
 to the earlier model state of the referenced scope (`state`) instead of repeating
