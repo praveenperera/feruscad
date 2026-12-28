@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "feruscad-check",
  "feruscad-files",
@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-check"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libm",
  "mimalloc",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cadmpeg-codec-f3d",
  "cadmpeg-ir",
@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-compare"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "feruscad-check",
@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-exchange"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cadmpeg-codec-f3d",
  "cadmpeg-codec-step",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-files"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "feruscad-kernel",
  "feruscad-units",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-kernel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "feruscad-trig",
  "rayon",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-lang"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "feruscad",
  "feruscad-check",
@@ -692,7 +692,7 @@ version = "0.1.0"
 
 [[package]]
 name = "feruscad-models"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "color-eyre",
  "feruscad",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-project"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "feruscad",
  "feruscad-files",
@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-release"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "serde",
@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-stress"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eyre",
  "feruscad",
@@ -749,21 +749,21 @@ dependencies = [
 
 [[package]]
 name = "feruscad-trig"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "feruscad-units"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "feruscad-trig",
 ]
 
 [[package]]
 name = "feruscad-view"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "feruscad-files",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "feruscad-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cfb",
  "feruscad-exchange",

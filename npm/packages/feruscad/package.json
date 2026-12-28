@@ -1,6 +1,6 @@
 {
   "name": "feruscad",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Parametric CAD for 3D printing: checks a model, builds it, and writes files for a slicer",
   "keywords": [
     "cad",
@@ -29,11 +29,11 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@feruscad/linux-x64": "0.2.0",
-    "@feruscad/linux-arm64": "0.2.0",
-    "@feruscad/darwin-arm64": "0.2.0",
-    "@feruscad/darwin-x64": "0.2.0",
-    "@feruscad/win32-x64": "0.2.0"
+    "@feruscad/linux-x64": "0.3.0",
+    "@feruscad/linux-arm64": "0.3.0",
+    "@feruscad/darwin-arm64": "0.3.0",
+    "@feruscad/darwin-x64": "0.3.0",
+    "@feruscad/win32-x64": "0.3.0"
   },
   "publishConfig": {
     "access": "public"

@@ -1,6 +1,6 @@
 {
   "name": "@feruscad/darwin-arm64",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "The program of feruscad for macOS on chips of Apple",
   "license": "Apache-2.0",
   "homepage": "https://github.com/praveenperera/feruscad",

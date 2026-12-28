@@ -1,32 +1,21 @@
-# 0.2.0
+# 0.3.0
 
-The second release of FerusCAD adds editable CAD and 2D drawing exports, headless OrcaSlicer profile slicing, fit-coupon
-calibration, and stronger geometry and motion checks.
+FerusCAD 0.3.0 adds editable commercial CAD export, offline CAD format conversion and inspection across CLI and browser, and standalone G-code toolpath checks.
 
-- **CAD and drawing export**
-  - **STEP AP242 and smoother B-Rep export:** choose `--step-schema ap242` alongside the default AP214, with exact
-    analytic surfaces, smooth B-spline walls, clean seams, and thread bands ready for downstream CAD editing
-  - **Parametric FreeCAD export:** `feruscad export --fcstd` writes constrained sketches, `PartDesign` and `Part`
-    features, and assemblies, and reports any steps that fall back to fixed surfaces
-  - **GLB / glTF 2.0 export and import:** `feruscad export --glb` writes web and AR previews with assembly hierarchy,
-    part names, and colors; all sidecar outputs stage and commit atomically
-  - **Exact 2D DXF and SVG drawings:** `feruscad export --dxf` and `--svg` write outlines, sections, and projections
-    with true circles, arcs, and non-colliding hole layers
-- **Slicing, toolpath verification, and print calibration**
-  - **Headless OrcaSlicer slicing:** `feruscad slice` slices verified designs with your local printer, filament, and
-    process profiles and feeds real slice metrics into design optimization
-  - **G-code toolpath checks:** verify sliced G-code against bores, walls, gaps, and firmware extrusion rules
-  - **Fit-coupon calibration:** measure printed test coupons and apply real dimensional offsets to future exports
-- **Stronger verification**
-  - **Motion certificates:** `feruscad certify-motion` proves slide and turn clearance and contact over exported meshes
-  - **Range proofs and thin-wall checks:** prove geometry bounds over input ranges and catch narrow walls with
-    held-disc checks
-  - **Real-world benchmarks and install paths:** four printable multi-part assembly benchmarks, a one-line Bash
-    installer, and `cargo binstall feruscad-cli`
+- **Editable CAD export and part-scoped history**
+  - **Inventor, SOLIDWORKS, Fusion 360, and FreeCAD:** `feruscad export` writes editable `.ipt`, `.sldprt`, `.f3d`, and `.FCStd` files with `--cad-part` and `--cad-history strict|allow-fixed`, preserving parameters, constrained sketches, extrusions, pockets, and edge finishes while reporting every loss inline
+  - **Scoped part capture:** selecting a part keeps its editable history even when an unrelated sibling part uses unsupported features, and constant-zero offsets stay clean without dropping live parameter dependencies
+  - **FreeCAD CLI history policy:** `--fcstd` now follows `--cad-history` with automatic readback verification and checked fallback reporting
+- **CAD conversion and inspection (`feruscad convert` and `feruscad inspect`)**
+  - **Commercial and neutral formats:** read and convert Fusion 360 (`.f3d`/`.f3z` including saved timeline and sketch history inspection), Autodesk Inventor (`.ipt`/`.iam`), SOLIDWORKS (`.sldprt`/`.sldasm`), Parasolid (`.x_t`/`.x_b`), IGES (`.igs`/`.iges`), FreeCAD (`.FCStd`), STEP, 3MF, GLB, STL, OBJ, DXF, and SVG
+  - **Local browser converter:** `feruscad.com/convert/` runs locally in WebAssembly with a 1.92 MiB core download and on-demand loading for Fusion and Inventor, with zero uploads
+  - **Bounded memory and readback checks:** streaming mesh checks, shared expansion budgets, and explicit refusal reports protect against corrupt or oversized archives
+- **G-code toolpath verification**
+  - **Standalone CLI check:** `feruscad check-toolpath` checks sliced G-code against design geometry, bores, walls, gaps, and firmware rules directly from the command line
 
 - How to install it: [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md)
 - How to write a model: [language.md](https://github.com/praveenperera/feruscad/blob/master/docs/language.md)
 
-It is still early and names may change. Inspect parts in your slicer or CAD tool before printing or machining.
+It is still early and names may change. Inspect parts in your slicer or CAD tool before printing or machining. Native CAD rebuild checks for Fusion, Inventor, and SOLIDWORKS remain separate from the offline checks run in CI.
 
 `SHA256SUMS` has the checksum of each archive. The programs are not signed.
