@@ -44,9 +44,18 @@ unused_workspace_dependencies = "allow"
 # a wrong index or an overflow in geometry must stop, not make a wrong part
 overflow-checks = true
 debug = "line-tables-only"
-# the kernel is many small functions over several crates, and Booleans take a fifth less time so
-lto = "fat"
-codegen-units = 1
+# thin LTO keeps cross-crate inlining across the kernel without exhausting 16 GB CI runners on cadmpeg
+lto = "thin"
+
+# cadmpeg's large format codecs are over a million lines combined and OOM or time out at opt-level 3 on release runners
+[profile.release.package.cadmpeg-codec-f3d]
+opt-level = 1
+
+[profile.release.package.cadmpeg-ir]
+opt-level = 1
+
+[profile.release.package.cadmpeg-codec-step]
+opt-level = 1
 
 # the tests cut thousands of solids, which takes seconds instead of minutes this way, and debug
 # assertions and overflow checks stay on
