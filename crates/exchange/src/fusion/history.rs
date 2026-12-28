@@ -9,16 +9,19 @@ use cadmpeg_ir::{
         edit::{DependencyEdgeKind, DependencyNode},
         expr::{Expression, ExpressionToken, format_unit, print},
         feature::{FeatureOperation, OperationFamily},
-        ids::SketchEntityId,
         ops::{
             shared::{JointKind, JointMotion},
-            sketch::{AngleOperands, Operand, Planar, PlanarCurve, SketchConstraint},
+            sketch::{
+                AngleOperands, AngleSector, Contact, DistanceAxis, Operand, Planar, PlanarCurve,
+                SketchConstraint, SketchSpace, Spatial, SpatialCurve,
+            },
         },
         parameter::{DesignParameter, ParameterDefinition, ParameterValue},
-        refs::Member,
+        selection::PrincipalEntity,
         timeline::Timelines,
         units::ValueKind,
     },
+    geometry::InlineCurve,
     physics::PhysicsTarget,
     report::export::FeatureOperationKind,
 };
@@ -33,12 +36,14 @@ pub struct FusionHistory {
     pub parameters: Vec<FusionParameter>,
     /// Planar sketches with their own entities and relations
     pub sketches: Vec<FusionSketch>,
+    /// 3D spatial sketches with their own entities and relations
+    pub spatial_sketches: Vec<FusionSketch>,
     /// Feature table in decoder order
     pub features: Vec<FusionFeature>,
     /// Feature order and rollback by product definition
     pub timelines: Vec<FusionTimeline>,
-    /// Direct reads, including reads of earlier model states
-    pub dependencies: Vec<FusionDependency>,
+    /// Direct reads, including reads of earlier scope states, when within dependency limits
+    pub dependencies: Option<Vec<FusionDependency>>,
     /// Assembly features that relate components
     pub joints: Vec<FusionJoint>,
     /// Roots of stored articulated systems
@@ -195,11 +200,80 @@ pub enum FusionCurve {
     Hyperbola,
     /// Spline
     Nurbs,
+    /// Polyline curve
+    Polyline,
     /// Nonplanar result of a derived entity
     Spatial,
 }
 
-/// A planar relation with its local references
+/// Sketch coordinate frame origin, axis or plane
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FusionPrincipal {
+    /// XY plane
+    XyPlane,
+    /// XZ plane
+    XzPlane,
+    /// YZ plane
+    YzPlane,
+    /// X axis
+    XAxis,
+    /// Y axis
+    YAxis,
+    /// Z axis
+    ZAxis,
+    /// Origin point
+    Origin,
+    /// Whole coordinate frame
+    Frame,
+}
+
+/// Target referenced by a sketch constraint
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum FusionOperand {
+    /// Sketch entity ID
+    Entity(String),
+    /// Sketch frame origin, axis or plane
+    Frame(FusionPrincipal),
+    /// Model geometry selection outside the sketch
+    Model,
+}
+
+/// Measurement axis of a sketch distance dimension
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum FusionDistanceAxis {
+    /// Euclidean distance
+    Aligned,
+    /// Signed distance along the sketch X axis
+    Horizontal,
+    /// Signed distance along the sketch Y axis
+    Vertical,
+    /// Distance measured parallel to an operand
+    Along(FusionOperand),
+}
+
+/// Sector measured by a sketch angle dimension
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum FusionAngleSector {
+    /// Non-reflex angle
+    Minor,
+    /// Reflex angle
+    Major,
+    /// Directed angle from the first operand to the second
+    Directed {
+        /// Whether the second operand direction is reversed
+        second_reversed: bool,
+        /// Whether the angle sweeps clockwise about the sketch normal
+        clockwise: bool,
+    },
+    /// Unclassified source sector
+    Native(String),
+}
+
+/// A sketch relation or dimension with its typed operands
 #[derive(Debug, Clone, Serialize)]
 pub struct FusionConstraint {
     /// Constraint ID
@@ -208,10 +282,19 @@ pub struct FusionConstraint {
     pub name: Option<String>,
     /// Relation type or native relation name
     pub kind: String,
-    /// Principal sketch entity IDs, excluding frame and model picks
-    pub entities: Vec<String>,
+    /// Operands referenced by the relation, including sketch entities, frame picks and model picks
+    pub operands: Vec<FusionOperand>,
     /// Driving dimension for a supported dimensional relation
     pub dimension: Option<FusionDimension>,
+    /// Measurement axis for a distance or linear diameter dimension
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub along: Option<FusionDistanceAxis>,
+    /// Whether a linear distance is doubled across a centerline (diameter)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doubled: Option<bool>,
+    /// Measured sector for an angle dimension
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sector: Option<FusionAngleSector>,
     /// Evidence for the relation
     pub origin: Origin,
 }
@@ -296,7 +379,7 @@ pub struct FusionDependency {
     pub origin: Origin,
 }
 
-/// Record at one end of a dependency
+/// Record or model state at one end of a dependency
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FusionNode {
@@ -304,6 +387,8 @@ pub enum FusionNode {
     Parameter(String),
     /// Feature ID
     Feature(String),
+    /// Earlier model state of a product definition scope
+    State(String),
 }
 
 /// How a design record reads another
@@ -458,7 +543,7 @@ fn parameter(p: &DesignParameter, remaining: &mut usize) -> Result<FusionParamet
     })
 }
 
-fn curve(c: &PlanarCurve) -> FusionCurve {
+fn planar_curve(c: &PlanarCurve) -> FusionCurve {
     match c {
         PlanarCurve::Point(_) => FusionCurve::Point,
         PlanarCurve::Line { .. } => FusionCurve::Line,
@@ -473,6 +558,38 @@ fn curve(c: &PlanarCurve) -> FusionCurve {
     }
 }
 
+fn inline_curve(c: &InlineCurve, bounded: bool) -> FusionCurve {
+    match c {
+        InlineCurve::Line(_) => {
+            if bounded {
+                FusionCurve::Line
+            } else {
+                FusionCurve::InfiniteLine
+            }
+        }
+        InlineCurve::Circle(_) => {
+            if bounded {
+                FusionCurve::Arc
+            } else {
+                FusionCurve::Circle
+            }
+        }
+        InlineCurve::Ellipse(_) => FusionCurve::Ellipse,
+        InlineCurve::Parabola(_) => FusionCurve::Parabola,
+        InlineCurve::Hyperbola(_) => FusionCurve::Hyperbola,
+        InlineCurve::Nurbs(_) => FusionCurve::Nurbs,
+        InlineCurve::Polyline(_) => FusionCurve::Polyline,
+        InlineCurve::Transformed { basis, .. } => inline_curve(basis, bounded),
+    }
+}
+
+fn spatial_curve(c: &SpatialCurve) -> FusionCurve {
+    match c {
+        SpatialCurve::Point(_) => FusionCurve::Point,
+        SpatialCurve::Bounded(b) => inline_curve(&b.carrier, b.range.is_some()),
+    }
+}
+
 fn dimension<T, U>(d: &Dimension<T>, literal: impl FnOnce(&T) -> U) -> FusionDimension<U> {
     match d {
         Dimension::Literal(n) => FusionDimension::Literal(literal(n)),
@@ -481,68 +598,180 @@ fn dimension<T, U>(d: &Dimension<T>, literal: impl FnOnce(&T) -> U) -> FusionDim
     }
 }
 
-fn entity(id: &SketchEntityId) -> String {
-    id.as_str().into()
+fn principal(p: PrincipalEntity) -> FusionPrincipal {
+    match p {
+        PrincipalEntity::XyPlane => FusionPrincipal::XyPlane,
+        PrincipalEntity::XzPlane => FusionPrincipal::XzPlane,
+        PrincipalEntity::YzPlane => FusionPrincipal::YzPlane,
+        PrincipalEntity::XAxis => FusionPrincipal::XAxis,
+        PrincipalEntity::YAxis => FusionPrincipal::YAxis,
+        PrincipalEntity::ZAxis => FusionPrincipal::ZAxis,
+        PrincipalEntity::Origin => FusionPrincipal::Origin,
+        PrincipalEntity::Frame => FusionPrincipal::Frame,
+    }
 }
 
-fn operands<'a>(items: impl IntoIterator<Item = &'a Operand<Planar>>) -> Vec<String> {
+fn operand<S: SketchSpace>(
+    o: &Operand<S>,
+    entity_id: impl Copy + Fn(&S::Entity) -> &str,
+) -> FusionOperand {
+    match o {
+        Operand::Entity(id) => FusionOperand::Entity(entity_id(id).into()),
+        Operand::Frame(p) => FusionOperand::Frame(principal(*p)),
+        Operand::Model(_) => FusionOperand::Model,
+    }
+}
+
+fn operands<'a, S: SketchSpace + 'a>(
+    items: impl IntoIterator<Item = &'a Operand<S>>,
+    entity_id: impl Copy + Fn(&S::Entity) -> &str,
+) -> Vec<FusionOperand> {
     items
         .into_iter()
-        .filter_map(|o| match o {
-            Operand::Entity(id) => Some(entity(id)),
-            Operand::Frame(_) | Operand::Model(_) => None,
-        })
+        .map(|item| operand(item, entity_id))
         .collect()
 }
 
-fn constraint(c: &SketchConstraint<Planar>) -> FusionConstraint {
+fn contact_operands<S: SketchSpace>(
+    contact: &Option<Contact<S>>,
+    entity_id: impl Copy + Fn(&S::Entity) -> &str,
+) -> Vec<FusionOperand> {
+    match contact {
+        None => Vec::new(),
+        Some(Contact::Via(p)) => vec![FusionOperand::Entity(entity_id(p).into())],
+        Some(Contact::Ends([a, b])) => vec![
+            FusionOperand::Entity(entity_id(a).into()),
+            FusionOperand::Entity(entity_id(b).into()),
+        ],
+    }
+}
+
+fn distance_axis<S: SketchSpace>(
+    axis: &DistanceAxis<S>,
+    entity_id: impl Copy + Fn(&S::Entity) -> &str,
+) -> FusionDistanceAxis {
+    match axis {
+        DistanceAxis::Aligned => FusionDistanceAxis::Aligned,
+        DistanceAxis::Horizontal => FusionDistanceAxis::Horizontal,
+        DistanceAxis::Vertical => FusionDistanceAxis::Vertical,
+        DistanceAxis::Along(op) => FusionDistanceAxis::Along(operand(op, entity_id)),
+    }
+}
+
+fn angle_sector(sector: &AngleSector) -> FusionAngleSector {
+    match sector {
+        AngleSector::Minor => FusionAngleSector::Minor,
+        AngleSector::Major => FusionAngleSector::Major,
+        AngleSector::Directed {
+            second_reversed,
+            clockwise,
+        } => FusionAngleSector::Directed {
+            second_reversed: *second_reversed,
+            clockwise: *clockwise,
+        },
+        AngleSector::Native(name) => FusionAngleSector::Native(name.as_str().into()),
+    }
+}
+
+fn constraint<S: SketchSpace>(
+    c: &SketchConstraint<S>,
+    constraint_id: &str,
+    entity_id: impl Copy + Fn(&S::Entity) -> &str,
+) -> FusionConstraint {
     use cadmpeg_ir::design::ops::sketch::{RadialMeasure, SketchRelation as R};
-    let (kind, entities) = match &c.relation {
-        R::Coincident { a, b } => ("coincident", operands([a, b])),
-        R::Concentric { a, b } => ("concentric", operands([a, b])),
-        R::Collinear { a, b } => ("collinear", operands([a, b])),
-        R::Parallel { a, b } => ("parallel", operands([a, b])),
-        R::Perpendicular { a, b } => ("perpendicular", operands([a, b])),
-        R::Tangent { a, b, .. } => ("tangent", operands([a, b])),
-        R::Curvature { a, b, .. } => ("curvature", operands([a, b])),
-        R::Horizontal { a, b } => ("horizontal", operands(std::iter::once(a).chain(b))),
-        R::Vertical { a, b } => ("vertical", operands(std::iter::once(a).chain(b))),
-        R::Midpoint { point, of } | R::Pierce { point, curve: of } => {
-            let kind = if matches!(c.relation, R::Midpoint { .. }) {
-                "midpoint"
+    let entity = |id: &S::Entity| FusionOperand::Entity(entity_id(id).into());
+    let mut along_out = None;
+    let mut doubled_out = None;
+    let mut sector_out = None;
+    let mut dim_out = None;
+    let (kind, ops) = match &c.relation {
+        R::Coincident { a, b } => ("coincident", operands([a, b], entity_id)),
+        R::Concentric { a, b } => ("concentric", operands([a, b], entity_id)),
+        R::Collinear { a, b } => ("collinear", operands([a, b], entity_id)),
+        R::Parallel { a, b } => ("parallel", operands([a, b], entity_id)),
+        R::Perpendicular { a, b } => ("perpendicular", operands([a, b], entity_id)),
+        R::Tangent { a, b, contact } => {
+            let mut ops = operands([a, b], entity_id);
+            ops.extend(contact_operands(contact, entity_id));
+            ("tangent", ops)
+        }
+        R::Curvature { a, b, contact } => {
+            let mut ops = operands([a, b], entity_id);
+            ops.extend(contact_operands(contact, entity_id));
+            ("curvature", ops)
+        }
+        R::Horizontal { a, b } => (
+            "horizontal",
+            operands(std::iter::once(a).chain(b), entity_id),
+        ),
+        R::Vertical { a, b } => ("vertical", operands(std::iter::once(a).chain(b), entity_id)),
+        R::Midpoint { point, of } => ("midpoint", vec![entity(point), operand(of, entity_id)]),
+        R::Pierce { point, curve } => ("pierce", vec![entity(point), operand(curve, entity_id)]),
+        R::Symmetric { a, b, about } => ("symmetric", operands([a, b, about], entity_id)),
+        R::Equal { members } => ("equal", operands(members, entity_id)),
+        R::EqualDistance { first, second } => (
+            "equal_distance",
+            operands(first.iter().chain(second), entity_id),
+        ),
+        R::Fixed { of } => ("fixed", operands([of], entity_id)),
+        R::Distance {
+            a,
+            b,
+            along,
+            doubled,
+            value,
+        } => {
+            along_out = along.as_ref().map(|ax| distance_axis(ax, entity_id));
+            doubled_out = *doubled;
+            dim_out = Some(dimension(value, |n| n.get()));
+            let kind = if *doubled == Some(true) {
+                "linear_diameter"
             } else {
-                "pierce"
+                match along {
+                    Some(DistanceAxis::Horizontal) => "horizontal_distance",
+                    Some(DistanceAxis::Vertical) => "vertical_distance",
+                    Some(DistanceAxis::Along(_)) => "directional_distance",
+                    Some(DistanceAxis::Aligned) | None => "distance",
+                }
             };
-            let mut ids = vec![entity(point)];
-            ids.extend(operands([of]));
-            (kind, ids)
+            (kind, operands([a, b], entity_id))
         }
-        R::Symmetric { a, b, about } => ("symmetric", operands([a, b, about])),
-        R::Equal { members } => ("equal", operands(members)),
-        R::EqualDistance { first, second } => {
-            ("equal_distance", operands(first.iter().chain(second)))
+        R::Angle {
+            between,
+            sector,
+            value,
+        } => {
+            sector_out = sector.as_ref().map(angle_sector);
+            dim_out = Some(dimension(value, |n| n.get()));
+            (
+                "angle",
+                match between {
+                    AngleOperands::Between(pair) => operands(pair, entity_id),
+                    AngleOperands::Sweep(id) => vec![entity(id)],
+                    AngleOperands::Points(ids) => ids.iter().map(entity).collect(),
+                },
+            )
         }
-        R::Fixed { of } => ("fixed", operands([of])),
-        R::Distance { a, b, .. } => ("distance", operands([a, b])),
-        R::Angle { between, .. } => (
-            "angle",
-            match between {
-                AngleOperands::Between(pair) => operands(pair),
-                AngleOperands::Sweep(id) => vec![entity(id)],
-                AngleOperands::Points(ids) => ids.iter().map(entity).collect(),
-            },
-        ),
-        R::Radial { of, measure, .. } => (
-            match measure {
-                RadialMeasure::Radius => "radius",
-                RadialMeasure::Diameter => "diameter",
-                RadialMeasure::MajorRadius => "major_radius",
-                RadialMeasure::MinorRadius => "minor_radius",
-            },
-            vec![entity(of)],
-        ),
-        R::Length { of, .. } => ("length", of.iter().map(entity).collect()),
-        R::Offset(o) => ("offset", o.pairs.iter().flatten().map(entity).collect()),
+        R::Radial { of, measure, value } => {
+            dim_out = Some(dimension(value, |n| n.get()));
+            (
+                match measure {
+                    RadialMeasure::Radius => "radius",
+                    RadialMeasure::Diameter => "diameter",
+                    RadialMeasure::MajorRadius => "major_radius",
+                    RadialMeasure::MinorRadius => "minor_radius",
+                },
+                vec![entity(of)],
+            )
+        }
+        R::Length { of, value } => {
+            dim_out = Some(dimension(value, |n| n.get()));
+            ("length", of.iter().map(entity).collect())
+        }
+        R::Offset(o) => {
+            dim_out = Some(dimension(&o.distance, |n| n.get()));
+            ("offset", o.pairs.iter().flatten().map(entity).collect())
+        }
         R::Pattern(p) => ("pattern", p.seeds.iter().map(entity).collect()),
         R::Polygon(p) => (
             "polygon",
@@ -556,29 +785,27 @@ fn constraint(c: &SketchConstraint<Planar>) -> FusionConstraint {
             "slot",
             s.centers.iter().chain(&s.edges).map(entity).collect(),
         ),
-        R::Weight { pole, .. } => ("weight", vec![entity(pole)]),
+        R::Weight { pole, value } => {
+            dim_out = Some(dimension(value, |n| n.get()));
+            ("weight", vec![entity(pole)])
+        }
         R::FixedLength { of } => ("fixed_length", of.iter().map(entity).collect()),
         R::FixedAngle { of } => ("fixed_angle", of.iter().map(entity).collect()),
         R::Native {
             kind,
             operands: items,
-            ..
-        } => (kind.as_str(), operands(items)),
+            values: _,
+        } => (kind.as_str(), operands(items, entity_id)),
     };
     FusionConstraint {
-        id: c.id.as_str().into(),
+        id: constraint_id.into(),
         name: c.name.clone(),
         kind: kind.into(),
-        entities,
-        dimension: match &c.relation {
-            R::Distance { value, .. } | R::Radial { value, .. } | R::Length { value, .. } => {
-                Some(dimension(value, |n| n.get()))
-            }
-            R::Offset(o) => Some(dimension(&o.distance, |n| n.get())),
-            R::Angle { value, .. } => Some(dimension(value, |n| n.get())),
-            R::Weight { value, .. } => Some(dimension(value, |n| n.get())),
-            _ => None,
-        },
+        operands: ops,
+        dimension: dim_out,
+        along: along_out,
+        doubled: doubled_out,
+        sector: sector_out,
         origin: origin(c.native_ref.is_some()),
     }
 }
@@ -604,8 +831,8 @@ fn sketches(ir: &CadIr) -> Result<Vec<FusionSketch>> {
     for e in &d.sketch_entities {
         let &i = index.get(&e.sketch).ok_or_eyre("unknown entity sketch")?;
         sketches[i].entities.push(FusionEntity {
-            id: entity(&e.id),
-            kind: e.definition.solved_curve().map(curve),
+            id: e.id.as_str().into(),
+            kind: e.definition.solved_curve().map(planar_curve),
             construction: e.construction,
             origin: origin(e.native_ref.is_some()),
         });
@@ -614,7 +841,49 @@ fn sketches(ir: &CadIr) -> Result<Vec<FusionSketch>> {
         let &i = index
             .get(&c.sketch)
             .ok_or_eyre("unknown constraint sketch")?;
-        sketches[i].constraints.push(constraint(c));
+        sketches[i]
+            .constraints
+            .push(constraint::<Planar>(c, c.id.as_str(), |id| id.as_str()));
+    }
+    Ok(sketches)
+}
+
+fn spatial_sketches(ir: &CadIr) -> Result<Vec<FusionSketch>> {
+    let d = &ir.design;
+    let mut index = HashMap::with_capacity(d.spatial_sketches.len());
+    let mut sketches = Vec::with_capacity(d.spatial_sketches.len());
+    for s in &d.spatial_sketches {
+        ensure!(
+            index.insert(&s.id, sketches.len()).is_none(),
+            "duplicate spatial sketch ID"
+        );
+        sketches.push(FusionSketch {
+            id: s.id.as_str().into(),
+            name: s.name.clone(),
+            owner: s.owner.as_str().into(),
+            entities: Vec::new(),
+            constraints: Vec::new(),
+            origin: origin(s.native_ref.is_some()),
+        });
+    }
+    for e in &d.spatial_sketch_entities {
+        let &i = index
+            .get(&e.sketch)
+            .ok_or_eyre("unknown spatial entity sketch")?;
+        sketches[i].entities.push(FusionEntity {
+            id: e.id.as_str().into(),
+            kind: e.definition.solved_curve().map(spatial_curve),
+            construction: e.construction,
+            origin: origin(e.native_ref.is_some()),
+        });
+    }
+    for c in &d.spatial_sketch_constraints {
+        let &i = index
+            .get(&c.sketch)
+            .ok_or_eyre("unknown spatial constraint sketch")?;
+        sketches[i]
+            .constraints
+            .push(constraint::<Spatial>(c, c.id.as_str(), |id| id.as_str()));
     }
     Ok(sketches)
 }
@@ -716,20 +985,40 @@ fn dependencies(ir: &CadIr) -> Result<Vec<FusionDependency>> {
     let mut dependencies = Vec::new();
     for reader in readers {
         feruscad_kernel::check_budget()?;
-        let edges = graph.direct_edges(&reader);
-        ensure!(
-            edges.len() <= EDGES - dependencies.len(),
-            "dependency edge limit"
-        );
-        for edge in edges {
+        let mut seen_state_scopes = HashSet::new();
+        for edge in graph.direct_edges(&reader) {
+            if edge.kind == DependencyEdgeKind::StateRead {
+                // collapse quadratic per-preceding-feature state reads into one edge per scope
+                let target = match &edge.to {
+                    DependencyNode::Feature(id) => match graph.scope_of(id) {
+                        Some(scope) => {
+                            if !seen_state_scopes.insert(scope.as_str().to_owned()) {
+                                continue;
+                            }
+                            FusionNode::State(scope.as_str().into())
+                        }
+                        None => node(&edge.to),
+                    },
+                    DependencyNode::Parameter(_) => node(&edge.to),
+                };
+                ensure!(dependencies.len() < EDGES, "dependency edge limit");
+                dependencies.push(FusionDependency {
+                    reader: node(&reader),
+                    target,
+                    via: FusionRead::State,
+                    origin: Origin::Inferred,
+                });
+                continue;
+            }
             let (via, origin) = match edge.kind {
                 DependencyEdgeKind::ExpressionRef => (FusionRead::Expression, Origin::Imported),
                 DependencyEdgeKind::FeatureRef => (FusionRead::Feature, Origin::Imported),
                 DependencyEdgeKind::OverrideRef => (FusionRead::Override, Origin::Imported),
                 DependencyEdgeKind::ProgramRef => (FusionRead::Program, Origin::Imported),
-                DependencyEdgeKind::StateRead => (FusionRead::State, Origin::Inferred),
+                DependencyEdgeKind::StateRead => unreachable!(),
                 _ => (FusionRead::Unknown, Origin::Inferred),
             };
+            ensure!(dependencies.len() < EDGES, "dependency edge limit");
             dependencies.push(FusionDependency {
                 reader: node(&reader),
                 target: node(&edge.to),
@@ -741,15 +1030,14 @@ fn dependencies(ir: &CadIr) -> Result<Vec<FusionDependency>> {
     Ok(dependencies)
 }
 
-// the dependency index copies a container path per member, and state reads
-// can expand to every preceding feature even in a compact design
+// tie traversal caps to the 2,048 archive entry budget so valid multi-document packages stay open
 fn timelines(ir: &CadIr) -> Result<Vec<FusionTimeline>> {
     let d = &ir.design;
     ensure!(
-        d.scopes.len() <= 128 && d.containers.len() <= 128,
+        d.scopes.len() <= 2048 && d.containers.len() <= 4096,
         "timeline scope or container limit"
     );
-    let mut members = 0;
+    let mut members = 0usize;
     for c in &d.containers {
         let n = match c {
             Container::Ordered { members, .. } => members.len(),
@@ -757,27 +1045,14 @@ fn timelines(ir: &CadIr) -> Result<Vec<FusionTimeline>> {
                 members.len()
             }
         };
-        members += n;
-        ensure!(
-            members <= 2048 && c.id().as_str().len() <= 256,
-            "timeline member or identifier limit"
-        );
-        ensure!(
-            c.members().iter().all(|member| match member {
-                Member::Feature(id) => id.as_str().len() <= 256,
-                Member::Container(id) => id.as_str().len() <= 256,
-            }),
-            "timeline member identifier limit"
-        );
+        members = members.saturating_add(n);
+        ensure!(members <= 8192, "timeline member limit");
     }
     let index = Timelines::new(d);
-    let mut remaining = 4096;
+    let mut remaining = 16_384;
     let mut result = Vec::with_capacity(d.scopes.len());
     for scope in &d.scopes {
-        ensure!(
-            scope.roots.len() <= 2048 && scope.roots.iter().all(|id| id.as_str().len() <= 256),
-            "timeline root limit"
-        );
+        ensure!(scope.roots.len() <= 2048, "timeline root limit");
         let timeline = index.of(scope);
         let count = timeline.features.len() + timeline.problems.len();
         ensure!(count <= remaining, "timeline step or problem limit");
@@ -805,14 +1080,25 @@ fn timelines(ir: &CadIr) -> Result<Vec<FusionTimeline>> {
     Ok(result)
 }
 
-fn extract(ir: &CadIr, timelines: Vec<FusionTimeline>) -> Result<FusionHistory> {
+fn extract(
+    ir: &CadIr,
+    timelines: Vec<FusionTimeline>,
+    inv: &mut Inventory,
+) -> Result<FusionHistory> {
     let d = &ir.design;
     ensure!(
-        d.features.len() <= 512 && d.parameters.len() <= 2048,
-        "feature or parameter limit"
+        d.features.len() <= 2048 && timelines.iter().all(|t| t.steps.len() <= 512),
+        "feature limit"
     );
+    let mut params_per_scope: HashMap<&str, usize> = HashMap::new();
+    for p in &d.parameters {
+        let count = params_per_scope.entry(p.scope.as_str()).or_default();
+        *count += 1;
+        ensure!(*count <= 2048, "parameter limit");
+    }
+    ensure!(d.parameters.len() <= 8192, "parameter limit");
     ensure!(
-        d.entity_count() + ir.model.articulations.len() <= 16_384,
+        d.entity_count() + ir.model.articulations.len() <= 32_768,
         "design record limit"
     );
     let mut ids = HashSet::new();
@@ -822,7 +1108,6 @@ fn extract(ir: &CadIr, timelines: Vec<FusionTimeline>) -> Result<FusionHistory> 
         .map(|f| f.id.as_str())
         .chain(d.parameters.iter().map(|p| p.id.as_str()))
     {
-        ensure!(id.len() <= 256, "dependency identifier limit");
         ensure!(ids.insert(id), "duplicate dependency ID");
     }
     let mut features = Vec::with_capacity(d.features.len());
@@ -865,16 +1150,35 @@ fn extract(ir: &CadIr, timelines: Vec<FusionTimeline>) -> Result<FusionHistory> 
         })
         .collect();
     let mut remaining = 65_536;
+    let parameters = d
+        .parameters
+        .iter()
+        .map(|p| parameter(p, &mut remaining))
+        .collect::<Result<_>>()?;
+    let planar = sketches(ir)?;
+    let spatial = spatial_sketches(ir)?;
+    let dependencies = match dependencies(ir) {
+        Ok(edges) => Some(edges),
+        Err(error) => {
+            inv.transfers.push(
+                Transfer::imported(
+                    "document",
+                    "dependencies",
+                    Outcome::Unsupported,
+                    "fusion_dependencies_unavailable",
+                )
+                .detail(format!("Fusion dependencies unavailable: {error}")),
+            );
+            None
+        }
+    };
     Ok(FusionHistory {
-        parameters: d
-            .parameters
-            .iter()
-            .map(|p| parameter(p, &mut remaining))
-            .collect::<Result<_>>()?,
-        sketches: sketches(ir)?,
+        parameters,
+        sketches: planar,
+        spatial_sketches: spatial,
         features,
         timelines,
-        dependencies: dependencies(ir)?,
+        dependencies,
         joints,
         articulations,
     })
@@ -882,13 +1186,27 @@ fn extract(ir: &CadIr, timelines: Vec<FusionTimeline>) -> Result<FusionHistory> 
 
 pub(super) fn inspect(ir: &CadIr, inv: &mut Inventory) -> Result<usize> {
     // assembly presence also traverses the timelines to exclude rolled-back instances
-    let timelines = timelines(ir).map_err(|_| crate::Refusal::LimitExceeded)?;
+    let timelines = match timelines(ir) {
+        Ok(timelines) => timelines,
+        Err(error) => {
+            inv.transfers.push(
+                Transfer::imported(
+                    "document",
+                    "timeline",
+                    Outcome::Unsupported,
+                    "fusion_timeline_limit",
+                )
+                .detail(format!("Fusion timeline limit exceeded: {error}")),
+            );
+            return Err(crate::Refusal::LimitExceeded.into());
+        }
+    };
     let rolled_back = timelines
         .iter()
         .flat_map(|t| &t.steps)
         .filter(|s| s.rolled_back)
         .count();
-    match extract(ir, timelines) {
+    match extract(ir, timelines, inv) {
         Ok(history) => inv.fusion_history = Some(history),
         Err(error) => inv.transfers.push(
             Transfer::imported(
@@ -905,21 +1223,38 @@ pub(super) fn inspect(ir: &CadIr, inv: &mut Inventory) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FusionRoot, inspect};
+    use super::{
+        FusionAngleSector, FusionCurve, FusionDistanceAxis, FusionOperand, FusionPrincipal,
+        FusionRoot, inspect,
+    };
     use crate::{Format, Inventory, Origin};
     use cadmpeg_ir::{
         design::{
-            dimension::{ParameterRef, RefTarget},
+            dimension::{Dimension, ParameterRef, RefTarget},
+            evaluation::EvaluationStatus,
             expr::{Expression, ExpressionDialect},
-            ids::{ContainerId, FeatureId, ParameterId},
+            ids::{
+                ContainerId, FeatureId, ParameterId, SketchConstraintId, SketchEntityId, SketchId,
+                SpatialSketchEntityId, SpatialSketchId,
+            },
+            ops::sketch::{
+                AngleOperands, AngleSector, BoundedCurve, DistanceAxis, EntityDefinition, Operand,
+                Planar, Sketch, SketchConstraint, SketchEntity, SketchPlane, SketchRelation,
+                SketchSolve, Spatial, SpatialCurve, SpatialSketch,
+            },
             parameter::{DesignParameter, ParameterDefinition},
+            selection::PrincipalEntity,
             units::Quantity,
         },
         examples::unit_cube,
         ids::ArticulationId,
+        math::Point3,
         physics::{Articulation, PhysicsTarget},
         references::InstanceTarget,
+        scalar::{Angle, Length},
+        units::FinitePoint3,
     };
+    use std::collections::BTreeMap;
 
     #[test]
     fn missing_container_is_a_scope_problem_and_articulation_keeps_its_root() {
@@ -948,7 +1283,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dense_graph_never_returns_a_partial_edge_list() {
+    fn a_dense_graph_keeps_history_and_marks_dependencies_unavailable() {
         let mut ir = unit_cube().unwrap();
         let root = ir.model.product_definitions[0].id.clone();
         let owner = FeatureId::mint("test:design:feature#sketch").unwrap();
@@ -973,8 +1308,10 @@ mod tests {
         }
         let mut over = Inventory::new("dense", Format::F3d, Some(10.));
         inspect(&ir, &mut over).unwrap();
-        assert!(over.fusion_history.is_none());
-        assert_eq!(over.transfers[0].reason, "fusion_history_unavailable");
+        let history = over.fusion_history.unwrap();
+        assert_eq!(history.parameters.len(), 385);
+        assert!(history.dependencies.is_none());
+        assert_eq!(over.transfers[0].reason, "fusion_dependencies_unavailable");
         assert!(
             over.transfers[0]
                 .consequence
@@ -986,7 +1323,163 @@ mod tests {
         let mut exact = Inventory::new("full", Format::F3d, Some(10.));
         inspect(&ir, &mut exact).unwrap();
         let history = exact.fusion_history.unwrap();
-        assert_eq!(history.dependencies.len(), 32_768);
+        assert_eq!(history.dependencies.as_ref().unwrap().len(), 32_768);
         assert_eq!(history.parameters[0].origin, Origin::Inferred);
+    }
+
+    #[test]
+    fn distance_qualifiers_angle_sectors_frame_operands_and_spatial_sketches_survive() {
+        let mut ir = unit_cube().unwrap();
+        let owner = FeatureId::mint("test:design:feature#sk1").unwrap();
+        let sk_id = SketchId::mint("test:design:sketch#1").unwrap();
+        let e1 = SketchEntityId::mint("test:design:entity#1").unwrap();
+        let e2 = SketchEntityId::mint("test:design:entity#2").unwrap();
+        ir.design.sketches.push(Sketch {
+            id: sk_id.clone(),
+            owner: owner.clone(),
+            name: Some("Profile".into()),
+            plane: SketchPlane::Block,
+            origin: None,
+            solve: SketchSolve {
+                state: None,
+                status: EvaluationStatus::Current,
+            },
+            loops: Vec::new(),
+            native_options: BTreeMap::new(),
+            source_settings: BTreeMap::new(),
+            native_ref: None,
+        });
+        let add_constraint = |id: &str, relation: SketchRelation<Planar>| SketchConstraint {
+            id: SketchConstraintId::mint(id).unwrap(),
+            sketch: sk_id.clone(),
+            relation,
+            name: None,
+            active: None,
+            native_options: BTreeMap::new(),
+            source_settings: BTreeMap::new(),
+            native_ref: None,
+        };
+        ir.design.sketch_constraints.push(add_constraint(
+            "test:design:constraint#diam",
+            SketchRelation::Distance {
+                a: Operand::Entity(e1.clone()),
+                b: Operand::Entity(e2.clone()),
+                along: Some(DistanceAxis::Horizontal),
+                doubled: Some(true),
+                value: Dimension::Literal(Length::new(5.5).unwrap()),
+            },
+        ));
+        ir.design.sketch_constraints.push(add_constraint(
+            "test:design:constraint#vert",
+            SketchRelation::Distance {
+                a: Operand::Entity(e1.clone()),
+                b: Operand::Frame(PrincipalEntity::Origin),
+                along: Some(DistanceAxis::Vertical),
+                doubled: Some(false),
+                value: Dimension::Literal(Length::new(12.0).unwrap()),
+            },
+        ));
+        ir.design.sketch_constraints.push(add_constraint(
+            "test:design:constraint#ang",
+            SketchRelation::Angle {
+                between: AngleOperands::Between([
+                    Operand::Entity(e1.clone()),
+                    Operand::Frame(PrincipalEntity::XAxis),
+                ]),
+                sector: Some(AngleSector::Directed {
+                    second_reversed: true,
+                    clockwise: false,
+                }),
+                value: Dimension::Literal(Angle::new(0.5).unwrap()),
+            },
+        ));
+        let sp_id = SpatialSketchId::mint("test:design:spatial_sketch#1").unwrap();
+        let sp_e = SpatialSketchEntityId::mint("test:design:spatial_entity#1").unwrap();
+        ir.design.spatial_sketches.push(SpatialSketch {
+            id: sp_id.clone(),
+            owner,
+            name: Some("Wire3D".into()),
+            solve: SketchSolve {
+                state: None,
+                status: EvaluationStatus::Current,
+            },
+            native_options: BTreeMap::new(),
+            source_settings: BTreeMap::new(),
+            native_ref: None,
+        });
+        let seg = BoundedCurve::segment(
+            FinitePoint3::new(Point3::new(0., 0., 0.)).unwrap(),
+            FinitePoint3::new(Point3::new(10., 0., 5.)).unwrap(),
+        )
+        .unwrap();
+        ir.design
+            .spatial_sketch_entities
+            .push(SketchEntity::<Spatial> {
+                id: sp_e.clone(),
+                sketch: sp_id,
+                definition: EntityDefinition::Free(SpatialCurve::Bounded(seg)),
+                roles: Vec::new(),
+                construction: Some(false),
+                centerline: None,
+                native: None,
+                native_options: BTreeMap::new(),
+                source_settings: BTreeMap::new(),
+                native_ref: None,
+            });
+        let mut inv = Inventory::new("qualifiers", Format::F3d, Some(10.));
+        inspect(&ir, &mut inv).unwrap();
+        let h = inv.fusion_history.unwrap();
+        let cs = &h.sketches[0].constraints;
+        assert_eq!(cs[0].kind, "linear_diameter");
+        assert_eq!(cs[0].along, Some(FusionDistanceAxis::Horizontal));
+        assert_eq!(cs[0].doubled, Some(true));
+        assert_eq!(cs[1].kind, "vertical_distance");
+        assert_eq!(cs[1].along, Some(FusionDistanceAxis::Vertical));
+        assert_eq!(cs[1].doubled, Some(false));
+        assert_eq!(
+            cs[1].operands,
+            vec![
+                FusionOperand::Entity(e1.as_str().into()),
+                FusionOperand::Frame(FusionPrincipal::Origin),
+            ]
+        );
+        assert_eq!(cs[2].kind, "angle");
+        assert_eq!(
+            cs[2].sector,
+            Some(FusionAngleSector::Directed {
+                second_reversed: true,
+                clockwise: false,
+            })
+        );
+        assert_eq!(h.spatial_sketches.len(), 1);
+        assert_eq!(h.spatial_sketches[0].name.as_deref(), Some("Wire3D"));
+        assert_eq!(
+            h.spatial_sketches[0].entities[0].kind,
+            Some(FusionCurve::Line)
+        );
+    }
+
+    #[test]
+    fn timeline_limit_refusal_names_the_limit_in_inventory() {
+        let mut ir = unit_cube().unwrap();
+        let root = ir.model.product_definitions[0].id.clone();
+        for _ in 0..2049 {
+            ir.design
+                .scopes
+                .push(cadmpeg_ir::design::scope::DesignScope::new(root.clone()));
+        }
+        let mut inv = Inventory::new("many-scopes", Format::F3d, Some(10.));
+        let err = inspect(&ir, &mut inv).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<crate::Refusal>(),
+            Some(crate::Refusal::LimitExceeded)
+        ));
+        assert!(inv.transfers.iter().any(|t| {
+            t.reason == "fusion_timeline_limit"
+                && t.consequence
+                    .as_deref()
+                    .unwrap()
+                    .contains("timeline scope or container limit")
+        }));
     }
 }

@@ -38,11 +38,12 @@ pub use feruscad_files::{FileUnit, SvgLook};
 /// Fusion history inspection and export with offline readback
 #[cfg(feature = "fusion")]
 pub use fusion::{
-    FusionArticulation, FusionConstraint, FusionCurve, FusionDependency, FusionDimension,
-    FusionEditability, FusionEntity, FusionExport, FusionExportError, FusionExpression,
-    FusionFeature, FusionHistory, FusionJoint, FusionNode, FusionOperation, FusionParameter,
-    FusionRead, FusionReference, FusionRoot, FusionSketch, FusionStep, FusionTimeline, FusionToken,
-    FusionValue, write_fusion, write_fusion_fixed,
+    FusionAngleSector, FusionArticulation, FusionConstraint, FusionCurve, FusionDependency,
+    FusionDimension, FusionDistanceAxis, FusionEditability, FusionEntity, FusionExport,
+    FusionExportError, FusionExpression, FusionFeature, FusionHistory, FusionJoint, FusionNode,
+    FusionOperand, FusionOperation, FusionParameter, FusionPrincipal, FusionRead, FusionReference,
+    FusionRoot, FusionSketch, FusionStep, FusionTimeline, FusionToken, FusionValue, write_fusion,
+    write_fusion_fixed,
 };
 #[cfg(feature = "inventor")]
 pub use inventor::read::{InventorHistory, InventorParameter, inventor_format, inventor_members};

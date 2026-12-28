@@ -382,28 +382,38 @@ history in its error inventory.
   distinguish signed literals, translated formulas, source tokens, driven
   dimensions, program assignments and unset values. The reader does not
   evaluate them
-- Planar sketches group entities and 2D constraints by sketch ID. Timelines
+- Planar sketches and 3D `spatial_sketches` group entities and constraints by
+  sketch ID. Constraints keep typed operands (`entity`, `frame`, `model`),
+  distance measurement axes (`along`), centerline diameter flags (`doubled`,
+  reported as `linear_diameter`), and angle sectors (`sector`). Timelines
   list features per product definition, with container IDs, ordered slots,
   rollback flags and traversal problems. Joint features and articulation
   roots describe saved relationships. No constraints or joints are solved
 - Direct dependencies name the reader, target and reference type. A stored
-  reference is imported. Reads inferred from model state are marked
-  `inferred`, as are design records without native record references
+  reference is imported. Reads inferred from model state collapse to one
+  `inferred` edge per referenced product definition scope (`state`) rather
+  than expanding to every preceding feature. Design records without native
+  record references are also marked `inferred`
 - Component insert records can replace older placement records. Hidden
   occurrences remain in the product. Missing placements and external members
   still stop import. The transfer log reports omitted design history because
   conversion uses the active solids without replay
 
-Timeline traversal permits 128 scopes, 128 containers, 2,048 roots per scope,
-2,048 members overall and 4,096 steps and problems combined. Timeline and
-dependency node IDs are limited to 256 bytes. A timeline limit stops import
-before assembly traversal uses the same records to determine presence.
-History inspection permits 16,384 design records including articulations,
-512 features, 2,048 parameters and 32,768 direct edges. Parameter expressions
-allow 1,024 nodes or source tokens and unplaced references per parameter,
-65,536 in total. If a history limit or graph error prevents extraction, the
-reader omits the entire field and reports `fusion_history_unavailable`.
-It can still import the saved solids. Verification is offline only.
+Timeline traversal permits 2,048 scopes, 4,096 containers, 2,048 roots per
+scope, 8,192 members overall and 16,384 steps and problems combined, with no
+separate identifier length cap beyond the archive byte budget. A timeline
+limit records `fusion_timeline_limit` and stops import before assembly
+traversal uses the same records to determine presence. History inspection
+permits 512 features and 2,048 parameters per scope, and up to 2,048 features,
+8,192 parameters, 32,768 design records including articulations and 32,768
+direct edges across an archive or package. Parameter expressions allow 1,024
+nodes or source tokens and unplaced references per parameter, 65,536 in total.
+If only the dependency graph exceeds its limit or fails, `dependencies` is
+`None` and the transfer log records `fusion_dependencies_unavailable` while
+retaining the rest of `FusionHistory`. If another history limit prevents
+extraction, the reader omits `fusion_history` and reports
+`fusion_history_unavailable`. It can still import the saved solids.
+Verification is offline only.
 
 The same feature writes F3D parts.
 

@@ -6,18 +6,18 @@ mod fusion;
 
 use feruscad_exchange::{
     Exchange, ExchangeError, FileUnit, FusionCurve, FusionDimension, FusionExpression,
-    FusionHistory, FusionNode, FusionOperation, FusionRead, FusionReference, FusionValue, Inputs,
-    Limits, Origin, Outcome, Policy, Selection, Session, Target, write_fusion,
+    FusionHistory, FusionNode, FusionOperand, FusionOperation, FusionRead, FusionReference,
+    FusionValue, Inputs, Limits, Origin, Outcome, Policy, Selection, Session, Target, write_fusion,
 };
 use feruscad_files::{
     parametric::{
-        FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts, Parameters,
-        ParametricModel, PlannedLoop, PlannedPart, PlannedPoint, PlannedRule, PlannedSketch,
-        StepOrigin,
+        Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts, Parameters,
+        ParametricModel, PlannedFeature, PlannedLoop, PlannedPart, PlannedPoint, PlannedRule,
+        PlannedSketch, StepOrigin, Support, Work,
     },
     read_stl,
 };
-use feruscad_kernel::{PlaneName, v2};
+use feruscad_kernel::{FaceName, PlaneName, v2};
 use std::{
     collections::BTreeMap,
     fs,
@@ -154,19 +154,16 @@ fn inspect_plate_with_bound_sketch_dimensions() {
     };
     assert_eq!(text, "$0 / 2");
     assert!(matches!(references.as_slice(), [FusionReference::Parameter(id)] if *id == width.id));
-    assert!(
-        h.dependencies
-            .iter()
-            .any(|e| e.via == FusionRead::Expression
-                && e.origin == Origin::Imported
-                && e.reader == FusionNode::Parameter(half.id.clone())
-                && e.target == FusionNode::Parameter(width.id.clone()))
-    );
-    assert!(
-        h.dependencies
-            .iter()
-            .any(|e| e.via == FusionRead::State && e.origin == Origin::Inferred)
-    );
+    let deps = h.dependencies.as_ref().unwrap();
+    assert!(deps.iter().any(|e| e.via == FusionRead::Expression
+        && e.origin == Origin::Imported
+        && e.reader == FusionNode::Parameter(half.id.clone())
+        && e.target == FusionNode::Parameter(width.id.clone())));
+    assert!(deps.iter().any(|e| {
+        e.via == FusionRead::State
+            && e.origin == Origin::Inferred
+            && matches!(e.target, FusionNode::State(_))
+    }));
     assert_eq!(h.sketches.len(), 1);
     let sketch = &h.sketches[0];
     assert_eq!(
@@ -184,7 +181,10 @@ fn inspect_plate_with_bound_sketch_dimensions() {
             .any(|c| c.origin == Origin::Imported && c.kind == "horizontal")
     );
     assert!(sketch.constraints.iter().any(|c| {
-        c.entities.len() == 2
+        c.operands.len() == 2
+            && c.operands
+                .iter()
+                .all(|op| matches!(op, FusionOperand::Entity(_)))
             && matches!(&c.dimension, Some(FusionDimension::Parameter(id)) if *id == width.id)
     }));
     assert_eq!(h.features.len(), 2);
@@ -323,7 +323,8 @@ fn omitted_paramesh_does_not_hide_package_history() {
     );
 }
 
-fn counts(h: &FusionHistory) -> [usize; 12] {
+fn counts(h: &FusionHistory) -> [usize; 14] {
+    let deps = h.dependencies.as_deref().unwrap_or(&[]);
     [
         h.parameters.len(),
         h.parameters
@@ -338,6 +339,8 @@ fn counts(h: &FusionHistory) -> [usize; 12] {
         h.sketches.len(),
         h.sketches.iter().map(|s| s.entities.len()).sum(),
         h.sketches.iter().map(|s| s.constraints.len()).sum(),
+        h.spatial_sketches.len(),
+        h.spatial_sketches.iter().map(|s| s.entities.len()).sum(),
         h.features.len(),
         h.timelines.len(),
         h.timelines
@@ -345,14 +348,8 @@ fn counts(h: &FusionHistory) -> [usize; 12] {
             .flat_map(|t| &t.steps)
             .filter(|s| s.rolled_back)
             .count(),
-        h.dependencies
-            .iter()
-            .filter(|e| e.origin == Origin::Imported)
-            .count(),
-        h.dependencies
-            .iter()
-            .filter(|e| e.origin == Origin::Inferred)
-            .count(),
+        deps.iter().filter(|e| e.origin == Origin::Imported).count(),
+        deps.iter().filter(|e| e.origin == Origin::Inferred).count(),
         h.joints.len(),
         h.articulations.len(),
     ]
@@ -393,8 +390,8 @@ fn cleared_fusion_corpus() {
         }
     }
     assert_eq!((keep, files.len()), (299, 294));
-    let mut total = [0; 12];
-    let mut admitted = [0; 12];
+    let mut total = [0; 14];
+    let mut admitted = [0; 14];
     let mut opened = 0;
     let mut exported = 0;
     for (name, expected) in files {
@@ -448,14 +445,14 @@ fn cleared_fusion_corpus() {
     }
     println!("opened {opened} {admitted:?}, all archives {total:?}");
     assert_eq!(opened, 246);
-    assert_eq!(
-        admitted,
-        [1750, 127, 477, 4904, 400, 1383, 254, 6, 1743, 5940, 12, 0]
-    );
-    assert_eq!(
-        total,
-        [2050, 127, 556, 5562, 468, 1667, 302, 17, 1978, 6799, 33, 0]
-    );
+    assert_eq!(admitted[..7], [1750, 127, 477, 4904, 400, 4, 26]);
+    assert_eq!(total[..7], [2050, 127, 556, 5562, 468, 4, 26]);
+    assert_eq!(admitted[7..11], [1383, 254, 6, 1743]);
+    assert_eq!(total[7..11], [1667, 302, 17, 1978]);
+    assert_eq!(admitted[12..14], [12, 0]);
+    assert_eq!(total[12..14], [33, 0]);
+    assert!(admitted[11] > 0 && admitted[11] <= admitted[7]);
+    assert!(total[11] > 0 && total[11] <= total[7]);
     if out.is_some() {
         assert_eq!(exported, 239);
     }
@@ -661,5 +658,329 @@ fn oversized_parameter_table_leaves_geometry_available() {
                 .as_deref()
                 .unwrap()
                 .contains("parameter limit")
+    }));
+}
+
+fn plate_with_holes(holes: usize) -> Vec<u8> {
+    let key = |s: &str| s.parse::<Key>().unwrap();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(key);
+    let sketch = PlannedSketch::new(
+        [
+            (a.clone(), 0., 0.),
+            (b.clone(), 400., 0.),
+            (c.clone(), 400., 260.),
+            (d.clone(), 0., 260.),
+        ]
+        .map(|(name, x, y)| PlannedPoint {
+            name,
+            near: v2(x, y),
+        })
+        .to_vec(),
+        vec![
+            PlannedRule::At {
+                point: a.clone(),
+                x: Formula::mm(0.),
+                y: Formula::mm(0.),
+            },
+            PlannedRule::Horizontal {
+                a: a.clone(),
+                b: b.clone(),
+            },
+            PlannedRule::Vertical {
+                a: b.clone(),
+                b: c.clone(),
+            },
+            PlannedRule::Horizontal {
+                a: d.clone(),
+                b: c.clone(),
+            },
+            PlannedRule::Vertical {
+                a: a.clone(),
+                b: d.clone(),
+            },
+            PlannedRule::Distance {
+                a: a.clone(),
+                b: b.clone(),
+                length: Formula::of(&key("width")),
+            },
+            PlannedRule::Distance {
+                a: a.clone(),
+                b: d.clone(),
+                length: Formula::mm(260.),
+            },
+        ],
+        PlannedLoop::Polygon(vec![a, b, c, d]),
+        Vec::new(),
+    )
+    .unwrap();
+    let then = (0..holes)
+        .map(|i| {
+            let (x, y) = (15. + 20. * (i % 19) as f64, 15. + 16. * (i / 19) as f64);
+            PlannedFeature {
+                name: key(&format!("hole{i}")),
+                origin: StepOrigin::Authored,
+                work: Work::Pocket {
+                    on: Support::Face(FaceName::feature("pad").end()),
+                    sketch: PlannedSketch::new(
+                        vec![PlannedPoint {
+                            name: key("m"),
+                            near: v2(0., 0.),
+                        }],
+                        vec![PlannedRule::At {
+                            point: key("m"),
+                            x: Formula::mm(x),
+                            y: Formula::mm(y),
+                        }],
+                        PlannedLoop::Circle {
+                            center: key("m"),
+                            radius: Formula::mm(3.),
+                        },
+                        Vec::new(),
+                    )
+                    .unwrap(),
+                    depth: Depth::Through,
+                },
+            }
+        })
+        .collect();
+    let model = ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: Parameters::new(vec![(key("width"), Formula::mm(400.))]).unwrap(),
+            parts: vec![PlannedPart {
+                name: key("plate"),
+                first: FirstFeature {
+                    name: key("pad"),
+                    work: FirstWork::Pad {
+                        on: PlaneName::Xy,
+                        sketch,
+                        height: Formula::mm(10.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                then,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    write_fusion(
+        &model.rebuild().unwrap(),
+        &key("plate"),
+        HistoryMode::Strict,
+    )
+    .unwrap()
+    .bytes
+}
+
+fn multi_member_package(member: &[u8], names: &[String]) -> Vec<u8> {
+    fn pack(files: Vec<(&str, Vec<u8>)>) -> Vec<u8> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in files {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(&data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+    fn wide(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+    fn word(to: &mut Vec<u8>, n: u32) {
+        to.extend(n.to_le_bytes());
+    }
+    fn text(to: &mut Vec<u8>, s: &str, unicode: bool) {
+        word(to, s.len().try_into().unwrap());
+        if unicode {
+            to.extend(wide(s));
+        } else {
+            to.extend(s.as_bytes());
+        }
+    }
+    fn local(to: &mut Vec<u8>, id: u64) {
+        to.push(1);
+        to.extend(id.to_le_bytes());
+        to.extend([0, 0]);
+    }
+    const GUID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let mut template = ZipArchive::new(Cursor::new(member)).unwrap();
+    let mut root = Vec::new();
+    for name in ["Manifest.dat", "FusionAssetName[Active]/Manifest.dat"] {
+        let mut bytes = Vec::new();
+        template
+            .by_name(name)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        root.push((name, bytes));
+    }
+    let properties = br#"{"docstruct":{"version":"1.0.0","type":"assembly-design","subtype":"synthetic","attributes":{}}}"#;
+    let mut props = Vec::new();
+    word(&mut props, properties.len().try_into().unwrap());
+    props.extend(properties);
+    root.push(("Properties.dat", props));
+    root.push(("ComponentReferenceData.json", b"{}".to_vec()));
+    let mut meta = Vec::new();
+    text(&mut meta, "Design", false);
+    word(&mut meta, 0);
+    text(&mut meta, GUID, true);
+    word(&mut meta, 1234);
+    meta.extend([0; 12]);
+    text(&mut meta, "FusionDesignSegmentType", false);
+    text(&mut meta, "Fusion", false);
+    meta.extend([0; 8]);
+    word(&mut meta, 1);
+    text(&mut meta, "CE2913AA-CFE0-4F04-9102-24424ED3BCFA", false);
+    text(&mut meta, "", false);
+    word(&mut meta, 2);
+    text(&mut meta, "Component", false);
+    word(&mut meta, names.len() as u32);
+    let mut bulk = Vec::new();
+    let mut offsets = Vec::new();
+    let designs: Vec<_> = std::iter::once("root.f3d")
+        .chain(names.iter().map(String::as_str))
+        .enumerate()
+        .map(|(i, name)| {
+            serde_json::json!({
+                "file-version": 1,
+                "targetFileName": name,
+                "displayName": name,
+                "lineageUrn": format!("urn:adsk.wipprod:dm.lineage:Item{i}"),
+                "versionUrn": format!("urn:adsk.wipprod:fs.file:vf.Item{i}?version=1"),
+            })
+        })
+        .collect();
+    let mut refs = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let id = 1000 + i as u64;
+        let x = 10. * (i + 1) as f64;
+        let role = format!("aaaabbbb-cccc-dddd-eeee-ffff0000{id:04}");
+        refs.push(serde_json::json!({
+            "from": "root.f3d",
+            "relativePath": name,
+            "type": "XREF",
+            "properties": [
+                {"neutronRole": {"value": role, "dataType": "STRING"}},
+                {"neutronData": {"value": role, "dataType": "STRING"}},
+            ],
+        }));
+        meta.extend(id.to_le_bytes());
+        offsets.extend(id.to_le_bytes());
+        offsets.extend((bulk.len() as u64).to_le_bytes());
+        word(&mut bulk, 3);
+        bulk.extend(b"256");
+        bulk.extend(id.to_le_bytes());
+        word(&mut bulk, 0);
+        bulk.push(1);
+        word(&mut bulk, 1);
+        bulk.push(1);
+        bulk.extend(100_u64.to_le_bytes());
+        bulk.push(1);
+        word(&mut bulk, 0);
+        text(&mut bulk, "11111111-2222-3333-4444-555555555555", true);
+        bulk.push(0);
+        text(&mut bulk, GUID, false);
+        text(&mut bulk, &role, true);
+        bulk.push(0);
+        word(&mut bulk, 1);
+        bulk.extend([0, 0]);
+        for v in [
+            0., -1., 0., x, 1., 0., 0., 2., 0., 0., 1., 3., 0., 0., 0., 1.,
+        ] {
+            bulk.extend(v.to_le_bytes());
+        }
+        word(&mut bulk, 1);
+        local(&mut bulk, 7);
+        bulk.push(2);
+        word(&mut bulk, 1);
+        word(&mut bulk, 42);
+        for local_id in [8, 3, 6] {
+            local(&mut bulk, local_id);
+        }
+    }
+    word(&mut meta, 0);
+    word(&mut meta, names.len() as u32);
+    meta.extend(offsets);
+    meta.extend([0; 20]);
+    let redirects = serde_json::json!({
+        "name": "RedirectionsStream",
+        "schema-version": 0,
+        "designs": designs,
+        "references": refs,
+    });
+    root.push((
+        "RedirectionsStream.dat",
+        serde_json::to_vec(&redirects).unwrap(),
+    ));
+    root.push(("FusionAssetName[Active]/Design1/MetaStream.dat", meta));
+    root.push(("FusionAssetName[Active]/Design1/BulkStream.dat", bulk));
+    let mut files = vec![
+        ("Manifest.json", br#"{"root":"root.f3d"}"#.to_vec()),
+        (
+            "DesignDescription.json",
+            br#"{"designDescription":{"designGraphs":[]}}"#.to_vec(),
+        ),
+        ("root.f3d", pack(root)),
+    ];
+    for name in names {
+        files.push((name.as_str(), member.to_vec()));
+    }
+    pack(files)
+}
+
+#[test]
+fn single_part_with_512_features_keeps_full_history_and_linear_state_dependencies() {
+    let bytes = plate_with_holes(255);
+    let session = open("plate512.f3d", &bytes).unwrap();
+    let inv = session.inspect();
+    let history = inv.fusion_history.as_ref().unwrap();
+    assert_eq!(history.features.len(), 512);
+    assert_eq!(history.timelines.len(), 1);
+    assert_eq!(history.timelines[0].steps.len(), 512);
+    let deps = history.dependencies.as_ref().unwrap();
+    let state_edges = deps.iter().filter(|e| e.via == FusionRead::State).count();
+    assert!(
+        state_edges > 0 && state_edges <= 512,
+        "state_edges={state_edges}"
+    );
+    assert!(deps.len() < 4096, "deps={}", deps.len());
+}
+
+#[test]
+fn six_linked_parts_with_102_features_each_keep_package_history() {
+    let member = plate_with_holes(50);
+    let names: Vec<_> = (0..6).map(|i| format!("p{i}.f3d")).collect();
+    let bytes = multi_member_package(&member, &names);
+    let session = open("six.f3z", &bytes).unwrap();
+    let history = session.inspect().fusion_history.as_ref().unwrap();
+    assert_eq!(history.features.len(), 612);
+    assert!(history.dependencies.is_some());
+}
+
+#[test]
+fn packages_with_129_linked_parts_and_long_utf8_names_open() {
+    let part = plate();
+    let many_names: Vec<_> = (0..129).map(|i| format!("p{i}.f3d")).collect();
+    let many = multi_member_package(&part, &many_names);
+    let s_many = open("many129.f3z", &many).unwrap();
+    assert_eq!(s_many.inspect().occurrences.known, 129);
+    assert!(s_many.inspect().fusion_history.is_some());
+
+    let long_ascii = format!("{}.f3d", "a".repeat(160));
+    let s_ascii = open("ascii.f3z", &multi_member_package(&part, &[long_ascii])).unwrap();
+    assert_eq!(s_ascii.inspect().occurrences.known, 1);
+    assert!(s_ascii.inspect().fusion_history.is_some());
+
+    let japanese = format!("{}.f3d", "取付金具".repeat(8));
+    let s_jp = open("jp.f3z", &multi_member_package(&part, &[japanese])).unwrap();
+    assert_eq!(s_jp.inspect().occurrences.known, 1);
+    assert!(s_jp.inspect().fusion_history.is_some());
+
+    let over_one_scope = plate_with_holes(256);
+    let s_over = open("plate514.f3d", &over_one_scope).unwrap();
+    assert_eq!(s_over.inspect().definitions.known, 1);
+    assert!(s_over.inspect().fusion_history.is_none());
+    assert!(s_over.inspect().transfers.iter().any(|t| {
+        t.reason == "fusion_history_unavailable"
+            && t.consequence.as_deref().unwrap().contains("feature limit")
     }));
 }

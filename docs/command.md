@@ -201,10 +201,16 @@ The STEP input must have an exact boundary that matches the selected solid.
 Fusion input uses active solids, including hidden copies, in the local
 document or in F3D files embedded in an F3Z package. A missing member,
 an unresolved placement or a design with no active solid stops conversion.
-FerusCAD does not fetch cloud documents. Fusion exports omit the timeline,
-sketches, constraints, parameters, joints, display colors and materials.
-The report lists inactive items and omitted mesh bodies. If only meshes
-remain, conversion stops.
+FerusCAD does not fetch cloud documents. Use `inspect --json` to read the
+saved `fusion_history` inventory of parameters, formulas, planar and 3D
+sketches, constraints, features, per-scope timelines, direct dependencies,
+joints and articulation roots. If the dependency graph or history exceeds its
+limits, the transfer log lists `fusion_dependencies_unavailable` or
+`fusion_history_unavailable` while keeping the saved solids. Fusion conversion
+omits the design history, display colors and materials and does not evaluate
+formulas or replay features. The report lists inactive items and omitted mesh
+bodies. If only meshes remain, conversion stops. Offline verification only.
+**0 native Fusion runs**.
 
 Run `inspect` to see which bodies are available. If a body has an open
 shell, a sealed internal cavity (multiple shells), an unsupported curve

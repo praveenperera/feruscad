@@ -69,25 +69,32 @@ feruscad inspect frame.f3z --json
 ```
 
 Read `fusion_history` to inspect the saved Fusion design. It lists parameters,
-literal values, formulas, planar sketches, sketch entities, 2D constraints,
-features, joints and articulation roots. Each product definition has its own
-timeline with rollback flags and any problems with the step order. A dependency
-goes from the reader to its target. An `imported` reference comes from the file.
-An `inferred` state dependency comes from the features in an earlier model state.
-In a translated formula, `$0` names the first entry in `references`. Cached lengths
-use mm and angles use radians. The declared unit can differ from the cache unit.
+literal values, formulas, planar sketches, 3D `spatial_sketches`, sketch entities,
+constraints with typed operands (`entity`, `frame`, `model`), distance axes and
+centerline `linear_diameter` flags, angle sectors, features, joints and articulation
+roots. Each product definition has its own timeline with rollback flags and any
+problems with the step order. A dependency goes from the reader to its target.
+An `imported` reference comes from the file. An `inferred` state dependency points
+to the earlier model state of the referenced scope (`state`) instead of repeating
+every preceding feature. In a translated formula, `$0` names the first entry in
+`references`. Cached lengths use mm and angles use radians. The declared unit can
+differ from the cache unit.
 
 The reader keeps hidden parts in their saved positions. It excludes suppressed,
 inactive and rolled-back occurrences. A missing linked file or placement stops
 the import. Conversion omits the design history. It does not evaluate formulas,
 rebuild sketches or solve joints.
 
-History inspection allows up to 512 features, 2,048 parameters, 16,384 design
-records including articulations, and 32,768 direct dependencies. If the history
-is too large or the dependency graph cannot be read, check the transfer log for
-`fusion_history_unavailable`. The reader can still use the saved solids. A timeline
-that exceeds the [assembly traversal limits](../DESIGN.md#fusion-parts-and-assemblies)
-stops the import because rollback can change which parts are present.
+History inspection allows up to 512 features and 2,048 parameters per scope, and up
+to 2,048 features, 8,192 parameters, 32,768 design records including articulations,
+and 32,768 direct dependencies across an archive or package. If only the dependency
+graph exceeds its limit or cannot be read, `dependencies` is `null` and the transfer
+log records `fusion_dependencies_unavailable` while keeping the rest of
+`fusion_history`. If another history limit prevents extraction, the reader omits
+`fusion_history` and records `fusion_history_unavailable` while still importing the
+saved solids. A timeline that exceeds the [assembly traversal limits](../DESIGN.md#fusion-parts-and-assemblies)
+records `fusion_timeline_limit` and stops the import because rollback can change
+which parts are present.
 Verification used offline readers only. **0 native Fusion runs**.
 
 For Inventor parts and assemblies, use these commands.
