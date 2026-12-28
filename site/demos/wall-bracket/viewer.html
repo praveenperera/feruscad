@@ -198,10 +198,12 @@ input[type="range"]::-moz-range-thumb {
   background: var(--accent); border: 2px solid var(--surface-solid);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 }
+#explodeVal { min-width: 34px; }
 .play { flex-basis: 100%; }
 .play input[type="range"] { flex: 1 1 140px; width: auto; min-width: 90px; max-width: 420px; }
 .play .ctrl-val { min-width: 74px; text-align: left; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
 .play button { min-width: 48px; }
+#btnAssemble:not(:disabled) { border: 1px solid var(--border); }
 select {
   font: inherit; font-weight: 500; color: var(--text); background: var(--surface-solid);
   border: 1px solid var(--border); border-radius: 7px; padding: 4px 6px; max-width: 210px;
@@ -242,10 +244,14 @@ select {
     top: 54px;
     background: var(--surface-solid);
   }
-  input[type="range"] { width: 92px; }
-  .controls { gap: 6px 8px; padding: 6px 8px; }
-  .controls button { padding: 4px 8px; font-size: 12px; }
-  .play .ctrl-val { min-width: 58px; max-width: 120px; }
+  input[type="range"] { width: 88px; }
+  .controls { gap: 5px 8px; padding: 6px 8px; }
+  .controls button { padding: 4px 7px; font-size: 12px; }
+  .controls select { max-width: 132px; font-size: 12px; padding: 3px 5px; }
+  .play button { min-width: auto; }
+  .play input[type="range"] { flex: 1 1 80px; min-width: 64px; }
+  .play .ctrl-val { min-width: 52px; max-width: 110px; }
+  .sep { display: none !important; }
 }
 /* a page that shows this in a low frame still needs to see the part */
 @media (max-height: 380px) {
@@ -309,6 +315,7 @@ select {
         <span class="ctrl-label">Explode</span>
         <input id="explodeRange" type="range" min="0" max="100" value="0" aria-label="Explode assembly">
         <span id="explodeVal" class="ctrl-val">0%</span>
+        <button id="btnAssemble" type="button" aria-label="Return to assembled view" title="Return all parts to their assembled positions" disabled>Assembled</button>
       </div>
       <div id="ctrlSep" class="sep" style="display:none"></div>
       <div class="ctrl-group">
@@ -662,8 +669,26 @@ select {
       return out;
     }
 
+    function clampExplode(percent) {
+      var n = Number(percent);
+      return Number.isFinite(n) ? clamp(n, 0, 100) : 0;
+    }
+
+    // copy of hash state with a new explode percentage; 0 returns to the assembled state
+    function withExplode(own, percent) {
+      var next = {};
+      for (var key in own) {
+        if (Object.prototype.hasOwnProperty.call(own, key)) next[key] = own[key];
+      }
+      var clamped = clampExplode(percent);
+      if (clamped > 0) next.explode = clamped;
+      else delete next.explode;
+      return next;
+    }
+
     return {
       readHash: readHash, writeHash: writeHash,
+      clampExplode: clampExplode, withExplode: withExplode,
       identity: identity, then: then, pointAt: pointAt, movedBounds: movedBounds, oriented: oriented,
       lengthOf: lengthOf, homeOf: homeOf, placesAt: placesAt, toldAt: toldAt, advance: advance,
       creases: creases
@@ -700,6 +725,7 @@ select {
   var ctrlSep = document.getElementById("ctrlSep");
   var explodeRange = document.getElementById("explodeRange");
   var explodeVal = document.getElementById("explodeVal");
+  var btnAssemble = document.getElementById("btnAssemble");
   var btnCut = document.getElementById("btnCut");
   var cutAxes = document.getElementById("cutAxes");
   var btnFlip = document.getElementById("btnFlip");
@@ -1417,13 +1443,20 @@ select {
     changed();
   });
   function setExplode(pct) {
-    state.explode = pct / 100;
-    explodeRange.value = String(pct);
-    explodeVal.textContent = fmt(pct) + "%";
+    var clamped = FCAD.clampExplode(pct);
+    state.explode = clamped / 100;
+    explodeRange.value = String(clamped);
+    explodeVal.textContent = fmt(clamped) + "%";
+    btnAssemble.disabled = clamped <= 0;
     updateCutUI();
   }
   explodeRange.addEventListener("input", function () {
     setExplode(Number(explodeRange.value));
+    changed();
+  });
+  btnAssemble.addEventListener("click", function () {
+    if (state.explode <= 0) return;
+    setExplode(0);
     changed();
   });
   btnCut.addEventListener("click", function () {
@@ -1618,6 +1651,39 @@ select {
     state.dirty = true;
   }
   window.addEventListener("hashchange", applyHash);
+
+  // safe same-origin hook for an embedding page to trigger viewer controls
+  window.addEventListener("message", function (ev) {
+    if (!ev.origin || ev.origin === "null" || ev.origin !== window.location.origin) return;
+    var msg = ev.data;
+    if (!msg || msg.type !== "fcad:viewer") return;
+    if (msg.action === "assemble") {
+      if (state.mode !== "assembled") {
+        state.mode = "assembled";
+        resetCamera();
+        updateModeUI();
+      }
+      setExplode(0);
+      changed();
+    } else if (msg.action === "explode") {
+      if (!isMultiPart) return;
+      if (state.mode !== "assembled") {
+        state.mode = "assembled";
+        resetCamera();
+        updateModeUI();
+      }
+      setExplode(msg.percent === undefined ? 60 : msg.percent);
+      changed();
+    } else if (msg.action === "play" && tracks.length > 0 && state.mode === "assembled") {
+      if (!state.playing) togglePlay();
+    } else if (msg.action === "pause" && state.playing) {
+      pause();
+      changed();
+    } else if (msg.action === "rewind" && tracks.length > 0) {
+      rewind();
+      changed();
+    }
+  });
 
   if (window.matchMedia) {
     var mq = window.matchMedia("(prefers-color-scheme: dark)");

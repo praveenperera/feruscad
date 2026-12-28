@@ -38,7 +38,9 @@ holds bed:pinion: 0mm (should be at most 0mm) over the edge. The part is 39.9837
 holds bed:wheel: 0mm (should be at most 0mm) over the edge. The part is 75.812622 x 75.812622 x 8 mm on plate 1, and the bed 256 x 256 mm, 256 mm high [evidence: bounded]
 holds plate-gap:frame+pinion: 6.1968mm (should be at least 1mm) between the two closest parts on plate 1. They may stick together when they are too close [evidence: bounded]
 holds plates: the parts take 1 plate [evidence: exhaustive]
+holds motion:frame+pinion+wheel: 0.187968mm (should be at least 0.05mm) from 0deg to 360deg, pinion and wheel come closest at 167.344deg [evidence: bounded]
+holds assembly-order:frame+pinion+wheel: nothing is in the way of its 2 steps [evidence: bounded]
 note nobody has measured these values of the printer, so they are defaults: bed_mm.width, bed_mm.depth, bed_mm.height, fits_mm.press, fits_mm.snug, fits_mm.sliding, fits_mm.loose, hole_allowance_mm, first_layer.relief_mm, first_layer.height_mm [evidence: none]
-digest f0607f6204d28d159c6e0c8f4ed71decb64620beb1a66f3ddecf7b4f4b0fa527
-35 hold
-ok, checked in 1.7 ms, built in 30 ms, verified in 134 ms
+digest 98a8d5245bbde47dd9160ff537582802bd85e08a3c0495a24a7f5e378859be55
+37 hold
+ok, checked in 12 ms, built in 168 ms, verified in 1848 ms

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build.sh: makes everything in site/ that comes from the program or the docs
 #
-#   site/build.sh                        builds feruscad, then writes demos/*/{viewer.html,check.txt,preview.png} and llms-full.txt
+#   site/build.sh                        builds feruscad, then writes demos/*/{viewer.html,check.txt,preview.png,<slug>.3mf} and llms-full.txt
 #   FERUSCAD_BIN=feruscad site/build.sh   uses a built program on PATH or at a supplied path
 #
 # demos/<slug>/model.fcad is the source of each demo and is written by hand. A model that fails `check` or `check --ends`, or warns, stops
@@ -51,6 +51,12 @@ demo() {
   cp "$work/$slug/check.txt" "$folder/check.txt"
   cp "$work/$slug/out/viewer.html" "$folder/viewer.html"
   cp "$work/$slug/out/pictures/overview.png" "$folder/preview.png"
+  # barrel-hinge prints in place as one interlocked assembly; assembly.3mf keeps both leaves seated at z = 0
+  if [ "$slug" = "barrel-hinge" ] && [ -f "$work/$slug/out/assembly.3mf" ]; then
+    cp "$work/$slug/out/assembly.3mf" "$folder/$slug.3mf"
+  else
+    cp "$work/$slug/out/$slug.3mf" "$folder/$slug.3mf"
+  fi
 }
 
 # links between the pages of docs/ lead nowhere from one file, so they go to the repository

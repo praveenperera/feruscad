@@ -16,10 +16,18 @@ fn build() -> Result<Design> {
     // cones on the left leaf seat inside the right leaf's knuckles
     let cones = for i in [1, 3] { [cone_at(start(i) - gap, up: true)?, cone_at(start(i) + section + gap, up: false)?] }
     let rooms = for i in [1, 3] { [cone_at(start(i), up: true)?, cone_at(start(i) + section, up: false)?] }
-    let left = left.join_all(cones.flat())?
-    let right = right.cut_all(rooms.flat())?
-    // verify two separate bodies with at least 0.35 mm between them
-    design(parts: [part("hinge", left.join(right)?, pieces: 2, body_gap: 0.35mm)?])
+    let left_leaf = part("left-leaf", left.join_all(cones.flat())?)?
+    let right_leaf = part("right-leaf", right.cut_all(rooms.flat())?)?
+    let pivot = axis(through: (0mm, 0mm, 5mm), along: -Y)
+    let swing = motion(0deg, 135deg)?
+        .with_part(left_leaf)?
+        .with_part(right_leaf, [turn_around(pivot)])?
+    // verify leaf clearance and full 135-degree hinge swing
+    design(
+        parts: [left_leaf, right_leaf],
+        fits: [clearance(left_leaf, right_leaf, 0.35mm)?],
+        requirements: [swing.keeps_clear(0.3mm)?],
+    )
 }
 
 /// Starting Y position of knuckle i

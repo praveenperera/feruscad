@@ -33,7 +33,25 @@ fn build() -> Result<Design> {
     let up = Z * floor
     let pinion = part("pinion", small.solid().moved(up)?)?
     let wheel = part("wheel", wheel.moved(up)?)?
-    design(parts: [frame, pinion, wheel], fits: [rests_on(pinion, frame)?, rests_on(wheel, frame)?])
+    let wheel_axis = axis(through: (far, 0mm, 0mm), along: Z)
+    let spin = motion(0deg, 360deg)?
+        .with_part(pinion, [turn_around(Z)])?
+        .with_part(wheel, [turn_around(wheel_axis, ratio: -18 / teeth)])?
+        .with_part(frame)?
+        .with_touching(pinion, frame, deep: 0.02mm)?
+        .with_touching(wheel, frame, deep: 0.02mm)?
+    let order = assembly_order(
+        base: [frame],
+        steps: [
+            insert_step(pinion, -Z, thickness + 15mm)?,
+            insert_step(wheel, -Z, thickness + 15mm)?,
+        ],
+    )?
+    design(
+        parts: [frame, pinion, wheel],
+        fits: [rests_on(pinion, frame)?, rests_on(wheel, frame)?],
+        requirements: [spin.keeps_clear(0.05mm)?, order],
+    )
 }
 
 /// Point around the gear axis, 1 mm below z = 0

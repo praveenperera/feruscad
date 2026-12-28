@@ -4,18 +4,71 @@ const PARTS = {
   "wall-bracket": {
     about: "Countersunk M4 holes stay 10 mm from the edges as you change the bracket width.",
     parameter: "width=60mm",
+    promptLabel: "Sample prompt",
+    prompt: "Make a gusseted L-shaped wall bracket with parametric width (40–100 mm), reach (45–80 mm), and height (55–100 mm). Use 5 mm plates, a 6 mm center gusset with a 4 mm inside fillet, and pairs of countersunk M4 screw holes kept 10 mm from the side edges. Orient it flat on the backplate for support-free printing.",
+    guide: {
+      status: "Unprinted · Verified in CAD",
+      filament: "PETG or ASA for sustained wall loads (less creep under constant weight than PLA); PLA works for light indoor shelving.",
+      orientation: "bracket: backplate flat on the build bed (turned -90° around X) so the gusset prints support-free and layer lines run across the arm transition.",
+      constraints: "Wall-mounted brackets carry steady bending loads; increase perimeter count (4+ walls) and avoid PLA near heat sources or under continuous heavy load. Check horizontal hole fit on your printer before final install.",
+      testing: "Not physically printed or load-tested yet. Verified in CAD with default printer tolerances; no printed photos yet.",
+    },
+    inputs: [
+      { name: "width", doc: "Bracket width along the wall", kind: "length", defaultValue: 44, min: 40, max: 100, unit: "mm" },
+      { name: "reach", doc: "Arm depth from the wall", kind: "length", defaultValue: 55, min: 45, max: 80, unit: "mm" },
+      { name: "height", doc: "Backplate height along the wall", kind: "length", defaultValue: 65, min: 55, max: 100, unit: "mm" },
+    ],
   },
   "sensor-enclosure": {
-    about: "Drag Explode to lift the lid and inspect the snap hooks in the side windows (0.3 mm lid clearance).",
+    about: "Drag Explode to lift the lid and inspect the snap hooks in the side windows, then click Assembled to return. Seated lid clearance is 0.3 mm.",
     parameter: "board_x=65mm",
+    promptLabel: "Sample prompt",
+    prompt: "Design a two-part snap-fit enclosure for a small PCB (36–100 mm wide, 26–70 mm deep, 18–40 mm interior height) with 2 mm walls, four M2.5 self-tapping mounting posts, a front USB-C cutout, and a flush snap lid with 0.3 mm seated clearance and cantilevered hooks that latch into side windows.",
+    guide: {
+      status: "Unprinted · Verified in CAD",
+      filament: "PETG is a candidate because the cantilevered lid hooks must flex inward during insertion, removal, and repeated use. PLA is stiffer and more prone to cracking or permanent set over repeated cycles.",
+      orientation: "base: bottom flat on the bed (USB-C top edge prints as a short bridge). lid: flipped upside-down (turned 180° around X) with the outer top face on the bed so both snap arms print upward without supports.",
+      constraints: "Seated lid clearance (0.3 mm verified in CAD) is separate from the flex required during insertion, removal, and repeated use — rigid straight-line insertion checks catch the hooks meeting the rim because the arms must deflect past it. Run a small fit test before a full print.",
+      testing: "Neither PLA nor PETG has been physically verified yet. Seated clearances and printability are verified in CAD; no printed photos yet.",
+    },
+    inputs: [
+      { name: "board_x", doc: "Board width (X)", kind: "length", defaultValue: 50, min: 36, max: 100, unit: "mm" },
+      { name: "board_y", doc: "Board depth (Y)", kind: "length", defaultValue: 30, min: 26, max: 70, unit: "mm" },
+      { name: "room", doc: "Interior height from floor to lid", kind: "length", defaultValue: 20, min: 18, max: 40, unit: "mm" },
+    ],
   },
   "barrel-hinge": {
-    about: "Prints in place without supports. Turn on Cross-section (X) to see the internal hinge cones.",
+    about: "Prints in place without supports. Press Play to fold the hinge through 135°, drag Explode (then Assembled), or turn on Cross-section (X) to see the internal cones.",
     parameter: "reach=40mm",
+    promptLabel: "Sample prompt",
+    prompt: "Build a support-free print-in-place barrel hinge with parametric leaf reach (28–60 mm), five 9.2 mm knuckles capturing internal cones at 0.35 mm clearance, countersunk M4 mounting holes on both leaves, and verified 135° folding swing without interference.",
+    guide: {
+      status: "Unprinted · Verified in CAD",
+      filament: "PLA for crisp internal clearances and easy break-free movement; PETG works for outdoor use or toughness, though stringing can tighten the 0.35 mm internal cone clearance.",
+      orientation: "left-leaf & right-leaf: print together flat on the bed (open at 0°, Z = 0) with the 45° under-barrel chamfers down for support-free printing. The downloadable barrel-hinge.3mf keeps both leaves seated in place.",
+      constraints: "First-layer elephant's foot can fuse the 0.5 mm knuckle gap on the bed; enable elephant's-foot compensation in your slicer and tune retraction so the internal cones swing cleanly through 135°.",
+      testing: "Not physically printed or break-free tested yet. Internal clearance (0.35 mm) and 135° hinge motion clearance are verified in CAD; no printed photos yet.",
+    },
+    inputs: [
+      { name: "reach", doc: "Distance from the hinge axis to each leaf edge", kind: "length", defaultValue: 32, min: 28, max: 60, unit: "mm" },
+    ],
   },
   "spur-gears": {
-    about: "Pin spacing updates from the tooth count. Drag Explode to see the two-pin frame underneath.",
+    about: "Pin spacing updates from the tooth count. Press Play to run the 2:1 gear mesh or assembly order, or drag Explode and click Assembled to return.",
     parameter: "teeth=48",
+    promptLabel: "Sample prompt",
+    prompt: "Create a meshing 18-tooth involute pinion and parametric wheel (24–60 teeth, module 2 mm, 0.2 mm backlash, 5–15 mm thickness, 8 mm bore) mounted on a two-pin base frame with chamfered pins, lightening cutouts in the wheel, and verified 360° counter-rotating gear mesh and drop-in assembly order.",
+    guide: {
+      status: "Unprinted · Verified in CAD",
+      filament: "PLA for crisp tooth profiles and low friction on lightly loaded demos; PETG or wear-resistant engineering blends for higher heat tolerance and working drives.",
+      orientation: "frame, pinion, and wheel: all three print flat on the bed on one plate with zero overhangs, giving uniform tooth perimeters and vertical pin bores.",
+      constraints: "Vertical pins carry shear across layer lines under side loads; use 4+ walls and moderate outer-wall speeds for accurate involute teeth. Bore fit uses default loose clearance — run a quick pin-and-bore test if your printer runs tight.",
+      testing: "Not physically printed or run-in tested yet. Full 360° tooth clearance (0.19 mm min) and two-step assembly order are verified in CAD; no printed photos yet.",
+    },
+    inputs: [
+      { name: "teeth", doc: "Teeth on the larger gear", kind: "int", defaultValue: 36, min: 24, max: 60, unit: "" },
+      { name: "thickness", doc: "Gear thickness", kind: "length", defaultValue: 8, min: 5, max: 15, unit: "mm" },
+    ],
   },
 };
 
@@ -119,6 +172,32 @@ function answered(text) {
 /* ---- the parts */
 const byId = (id) => document.getElementById(id);
 let shown = "";
+const dynamicUrls = [];
+
+function clearDynamicUrls() {
+  while (dynamicUrls.length) URL.revokeObjectURL(dynamicUrls.pop());
+}
+
+function setDownloads(slug, overrides = null) {
+  const folder = `demos/${slug}`;
+  clearDynamicUrls();
+  const link3mf = byId("demo-3mf");
+  const linkFcad = byId("demo-get");
+  if (overrides?.threemfUrl) {
+    dynamicUrls.push(overrides.threemfUrl);
+    link3mf.href = overrides.threemfUrl;
+  } else {
+    link3mf.href = `${folder}/${slug}.3mf`;
+  }
+  link3mf.download = `${slug}.3mf`;
+  if (overrides?.fcadUrl) {
+    dynamicUrls.push(overrides.fcadUrl);
+    linkFcad.href = overrides.fcadUrl;
+  } else {
+    linkFcad.href = `${folder}/model.fcad`;
+  }
+  linkFcad.download = `${slug}.fcad`;
+}
 
 async function fill(node, slug, file, paint) {
   try {
@@ -148,12 +227,19 @@ function show(tab) {
   byId("demo-about").textContent = part.about;
   byId("demo-export").textContent = `feruscad export ${slug}.fcad ${part.parameter}`;
   byId("demo-open").href = `${folder}/viewer.html`;
-  byId("demo-get").href = `${folder}/model.fcad`;
-  byId("demo-get").download = `${slug}.fcad`;
+  setDownloads(slug);
   byId("demo-views").href = `${folder}/preview.png`;
   byId("demo-command").textContent = `feruscad check ${slug}.fcad`;
+  byId("demo-prompt-badge").textContent = part.promptLabel;
+  byId("demo-prompt").textContent = part.prompt;
+  byId("demo-test-badge").textContent = part.guide.status;
+  byId("demo-filament").textContent = part.guide.filament;
+  byId("demo-orientation").textContent = part.guide.orientation;
+  byId("demo-constraints").textContent = part.guide.constraints;
+  byId("demo-testing").textContent = part.guide.testing;
   fill(byId("demo-source"), slug, "model.fcad", colored);
   fill(byId("demo-check"), slug, "check.txt", answered);
+  document.dispatchEvent(new CustomEvent("feruscad:demo-change", { detail: { slug, part } }));
   if (first) return;
   const view = byId("demo-view");
   view.title = `Interactive 3D view: ${tab.textContent.trim()}`;
@@ -165,6 +251,19 @@ function show(tab) {
     view.src = `${folder}/viewer.html`;
   }
 }
+
+// clean integration surface for interactive parameter sliders in stage 2
+window.FERUSCAD_SHOWCASE = {
+  parts: PARTS,
+  getActiveSlug: () => shown,
+  getParameters: (slug = shown) => (PARTS[slug]?.inputs || []).map((item) => ({ ...item })),
+  getParamsSlot: () => byId("demo-params"),
+  setDownloads: (overrides) => setDownloads(shown, overrides),
+  setExportCommand: (text) => { byId("demo-export").textContent = text; },
+  setSourceText: (source) => { byId("demo-source").replaceChildren(colored(source)); },
+  setCheckText: (text) => { byId("demo-check").replaceChildren(answered(text)); },
+};
+
 show(document.querySelector("[data-demo][aria-selected=true]"));
 
 /* ---- inside of the page the model gets the room of the list of parts, which its button brings back */

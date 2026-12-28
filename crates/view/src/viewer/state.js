@@ -309,8 +309,26 @@
       return out;
     }
 
+    function clampExplode(percent) {
+      var n = Number(percent);
+      return Number.isFinite(n) ? clamp(n, 0, 100) : 0;
+    }
+
+    // copy of hash state with a new explode percentage; 0 returns to the assembled state
+    function withExplode(own, percent) {
+      var next = {};
+      for (var key in own) {
+        if (Object.prototype.hasOwnProperty.call(own, key)) next[key] = own[key];
+      }
+      var clamped = clampExplode(percent);
+      if (clamped > 0) next.explode = clamped;
+      else delete next.explode;
+      return next;
+    }
+
     return {
       readHash: readHash, writeHash: writeHash,
+      clampExplode: clampExplode, withExplode: withExplode,
       identity: identity, then: then, pointAt: pointAt, movedBounds: movedBounds, oriented: oriented,
       lengthOf: lengthOf, homeOf: homeOf, placesAt: placesAt, toldAt: toldAt, advance: advance,
       creases: creases

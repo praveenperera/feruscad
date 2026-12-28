@@ -90,12 +90,36 @@
 <code id="demo-check"><a href="demos/wall-bracket/check.txt">check.txt</a></code></pre>
         </div>
       </div>
+      <div id="demo-params" class="params-slot" hidden></div>
       <div class="actions">
+        <a id="demo-3mf" class="button primary" href="demos/wall-bracket/wall-bracket.3mf" download="wall-bracket.3mf"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg>Download .3mf</a>
         <a id="demo-get" class="button" href="demos/wall-bracket/model.fcad" download="wall-bracket.fcad"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg>Download .fcad</a>
         <a id="demo-views" href="demos/wall-bracket/preview.png">View drawing</a>
         <a id="demo-open" href="demos/wall-bracket/viewer.html" target="_blank" rel="noopener">Full screen ↗</a>
       </div>
       <div class="cmd"><code id="demo-export">feruscad export wall-bracket.fcad width=60mm</code><button class="copy" type="button">Copy</button></div>
+      <div class="demo-cards">
+        <section class="meta-card prompt-card" aria-labelledby="prompt-heading">
+          <div class="card-head">
+            <h3 id="prompt-heading">Prompt</h3>
+            <span id="demo-prompt-badge" class="badge">Sample prompt</span>
+          </div>
+          <blockquote id="demo-prompt">Make a gusseted L-shaped wall bracket with parametric width (40–100 mm), reach (45–80 mm), and height (55–100 mm). Use 5 mm plates, a 6 mm center gusset with a 4 mm inside fillet, and pairs of countersunk M4 screw holes kept 10 mm from the side edges. Orient it flat on the backplate for support-free printing.</blockquote>
+          <p class="meta-note">Curated sample prompt describing this showcase model — not a verbatim user log.</p>
+        </section>
+        <section class="meta-card print-card" aria-labelledby="print-guide-heading">
+          <div class="card-head">
+            <h3 id="print-guide-heading">Print &amp; Material Guide</h3>
+            <span id="demo-test-badge" class="badge status">Unprinted · Verified in CAD</span>
+          </div>
+          <dl class="guide-list">
+            <div><dt>Recommended filament</dt><dd id="demo-filament">PETG or ASA for sustained wall loads (less creep under constant weight than PLA); PLA works for light indoor shelving.</dd></div>
+            <div><dt>Print orientation</dt><dd id="demo-orientation">bracket: backplate flat on the build bed (turned -90° around X) so the gusset prints support-free and layer lines run across the arm transition.</dd></div>
+            <div><dt>Material constraints</dt><dd id="demo-constraints">Wall-mounted brackets carry steady bending loads; increase perimeter count (4+ walls) and avoid PLA near heat sources or under continuous heavy load. Check horizontal hole fit on your printer before final install.</dd></div>
+            <div><dt>Physical testing</dt><dd id="demo-testing">Not physically printed or load-tested yet. Verified in CAD with default printer tolerances; no printed photos yet.</dd></div>
+          </dl>
+        </section>
+      </div>
     </div>
   </section>
 

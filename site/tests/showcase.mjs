@@ -1,0 +1,300 @@
+// Verify homepage showcase tabs, 3D viewer motion/explode controls, downloads, and responsive layout
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { extname, join, normalize, resolve } from "node:path";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright-core");
+
+function findChromium() {
+  if (process.env.CHROMIUM) return process.env.CHROMIUM;
+  const defaultPath = chromium.executablePath();
+  if (defaultPath && existsSync(defaultPath)) return defaultPath;
+  const cacheDir = join(homedir(), ".cache", "ms-playwright");
+  if (!existsSync(cacheDir)) return undefined;
+  const entries = readdirSync(cacheDir)
+    .filter((name) => name.startsWith("chromium_headless_shell-") || name.startsWith("chromium-"))
+    .sort()
+    .reverse();
+  for (const dir of entries) {
+    for (const rel of [
+      "chrome-headless-shell-linux64/chrome-headless-shell",
+      "chrome-linux/chrome",
+      "chrome-linux64/chrome",
+    ]) {
+      const candidate = join(cacheDir, dir, rel);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+const SITE_DIR = resolve("site");
+const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : "";
+if (SCREENSHOT_DIR) mkdirSync(SCREENSHOT_DIR, { recursive: true });
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
+  ".webp": "image/webp",
+  ".png": "image/png",
+  ".fcad": "text/plain; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".3mf": "model/3mf",
+};
+
+const DEMOS = [
+  { slug: "wall-bracket", moving: false, multiPart: false, minInputs: 3 },
+  { slug: "sensor-enclosure", moving: false, multiPart: true, minInputs: 3 },
+  { slug: "barrel-hinge", moving: true, multiPart: true, minInputs: 1 },
+  { slug: "spur-gears", moving: true, multiPart: true, minInputs: 2 },
+];
+
+const VIEWPORTS = [
+  { name: "desktop", width: 1440, height: 900, hasTouch: false, isMobile: false },
+  { name: "mobile", width: 390, height: 844, hasTouch: true, isMobile: true },
+];
+
+const notFound = [];
+const server = createServer((req, res) => {
+  const urlPath = new URL(req.url, "http://127.0.0.1").pathname;
+  const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
+  const full = resolve(SITE_DIR, normalize(rel));
+  if (!full.startsWith(SITE_DIR + "/") && full !== SITE_DIR) {
+    res.writeHead(403).end();
+    return;
+  }
+  if (!existsSync(full) || !statSync(full).isFile()) {
+    notFound.push(urlPath);
+    res.writeHead(404).end();
+    return;
+  }
+  const type = MIME[extname(full)] || "application/octet-stream";
+  res.writeHead(200, { "Content-Type": type });
+  res.end(readFileSync(full));
+});
+
+const browser = await chromium.launch({
+  executablePath: findChromium(),
+  args: [
+    "--use-gl=angle",
+    "--use-angle=swiftshader",
+    "--enable-unsafe-swiftshader",
+    "--ignore-gpu-blocklist",
+  ],
+});
+
+try {
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+
+  for (const vp of VIEWPORTS) {
+    const errors = [];
+    const context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      hasTouch: vp.hasTouch,
+      isMobile: vp.isMobile,
+    });
+    context.on("request", (req) => {
+      const url = req.url();
+      if (!url.startsWith(`${origin}/`) && !url.startsWith("data:") && !url.startsWith("blob:")) {
+        errors.push(`external request: ${url}`);
+      }
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+    page.on("response", (res) => {
+      if (res.status() >= 400) errors.push(`HTTP ${res.status()} ${res.url()}`);
+    });
+
+    await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+    assert.equal(await page.getAttribute("#demo-view", "loading"), "lazy");
+    assert.ok(await page.isHidden("#demo-params"), "stage 1 must not render fake sliders");
+
+    for (const demo of DEMOS) {
+      const tabSelector = `#d-${demo.slug}`;
+      await page.click(tabSelector);
+      await page.waitForFunction(
+        (slug) => document.querySelector(`#d-${slug}`)?.getAttribute("aria-selected") === "true",
+        demo.slug,
+      );
+
+      // wait for source, check results, and viewer iframe to finish loading for this demo
+      await page.waitForFunction(
+        (slug) => {
+          const src = document.querySelector("#demo-source")?.textContent || "";
+          const chk = document.querySelector("#demo-check")?.textContent || "";
+          const cmd = document.querySelector("#demo-command")?.textContent || "";
+          return cmd.includes(`${slug}.fcad`) && src.includes("fn build") && chk.includes("ok,");
+        },
+        demo.slug,
+      );
+
+      // check downloads resolve and .3mf has valid ZIP magic PK\x03\x04
+      const dl = await page.evaluate(() => ({
+        href3mf: document.getElementById("demo-3mf").getAttribute("href"),
+        dl3mf: document.getElementById("demo-3mf").getAttribute("download"),
+        hrefFcad: document.getElementById("demo-get").getAttribute("href"),
+        dlFcad: document.getElementById("demo-get").getAttribute("download"),
+      }));
+      assert.equal(dl.dl3mf, `${demo.slug}.3mf`);
+      assert.equal(dl.dlFcad, `${demo.slug}.fcad`);
+
+      const res3mf = await context.request.get(new URL(dl.href3mf, `${origin}/`).href);
+      assert.equal(res3mf.status(), 200, `${demo.slug} .3mf status`);
+      const bytes3mf = await res3mf.body();
+      assert.ok(bytes3mf.length > 500, `${demo.slug} .3mf too small (${bytes3mf.length})`);
+      assert.deepEqual(
+        [bytes3mf[0], bytes3mf[1], bytes3mf[2], bytes3mf[3]],
+        [0x50, 0x4b, 0x03, 0x04],
+        `${demo.slug} .3mf must start with ZIP magic PK\\x03\\x04`,
+      );
+
+      const resFcad = await context.request.get(new URL(dl.hrefFcad, `${origin}/`).href);
+      assert.equal(resFcad.status(), 200, `${demo.slug} .fcad status`);
+      const textFcad = await resFcad.text();
+      assert.ok(textFcad.includes("fn build()"), `${demo.slug} .fcad missing fn build()`);
+
+      // check prompt transparency and material guidance
+      const meta = await page.evaluate((slug) => ({
+        promptBadge: document.getElementById("demo-prompt-badge").textContent.trim(),
+        prompt: document.getElementById("demo-prompt").textContent.trim(),
+        testBadge: document.getElementById("demo-test-badge").textContent.trim(),
+        filament: document.getElementById("demo-filament").textContent.trim(),
+        orientation: document.getElementById("demo-orientation").textContent.trim(),
+        constraints: document.getElementById("demo-constraints").textContent.trim(),
+        testing: document.getElementById("demo-testing").textContent.trim(),
+        inputs: window.FERUSCAD_SHOWCASE.getParameters(slug),
+      }), demo.slug);
+      assert.equal(meta.promptBadge, "Sample prompt");
+      assert.ok(meta.prompt.length > 40, `${demo.slug} prompt too short`);
+      assert.match(meta.testBadge, /unprinted/i);
+      assert.ok(meta.filament.length > 20, `${demo.slug} missing filament guidance`);
+      assert.ok(meta.orientation.length > 20, `${demo.slug} missing orientation guidance`);
+      assert.ok(meta.constraints.length > 20, `${demo.slug} missing material constraints`);
+      assert.match(meta.testing, /not physically|neither pla nor petg/i);
+      assert.ok(meta.inputs.length >= demo.minInputs, `${demo.slug} stage 2 parameter metadata`);
+
+      if (demo.slug === "sensor-enclosure") {
+        assert.match(meta.constraints, /0\.3 mm/i);
+        assert.match(meta.constraints, /flex/i);
+        assert.match(meta.filament, /PETG/i);
+        assert.match(meta.testing, /neither PLA nor PETG has been physically verified yet/i);
+      }
+
+      // wait for viewer iframe URL and WebGL startup
+      await page.waitForFunction(
+        (slug) => {
+          const frame = document.getElementById("demo-view");
+          try {
+            const doc = frame.contentDocument;
+            if (!doc || doc.readyState !== "complete") return false;
+            return frame.contentWindow.location.pathname.endsWith(`/demos/${slug}/viewer.html`) &&
+              !!doc.getElementById("controls");
+          } catch {
+            return false;
+          }
+        },
+        demo.slug,
+      );
+
+      // on touch viewports verify tap-to-rotate shield behavior
+      if (vp.hasTouch) {
+        const shield = page.locator(".stage .shield");
+        await shield.waitFor({ state: "visible" });
+        await shield.click();
+        await shield.waitFor({ state: "hidden" });
+      }
+
+      const viewer = page.frameLocator("#demo-view");
+      const fallbackShown = await viewer.locator("#fallback").evaluate((el) => el.classList.contains("show"));
+      assert.equal(fallbackShown, false, `${demo.slug} WebGL fallback unexpectedly shown`);
+
+      // verify motion playback controls on moving demos
+      const playVisible = await viewer.locator("#playGroup").isVisible();
+      assert.equal(playVisible, demo.moving, `${demo.slug} #playGroup visibility mismatch`);
+      if (demo.moving) {
+        assert.equal(await viewer.locator("#playVal").textContent(), "Assembled");
+        await viewer.locator("#btnPlay").click();
+        assert.equal(await viewer.locator("#btnPlay").textContent(), "Pause");
+        await page.waitForTimeout(250);
+        const playingVal = await viewer.locator("#playVal").textContent();
+        assert.notEqual(playingVal, "Assembled", `${demo.slug} playback should advance`);
+
+        // scrub playRange and verify update
+        await viewer.locator("#playRange").evaluate((el) => {
+          el.value = "500";
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        assert.equal(await viewer.locator("#btnPlay").textContent(), "Play");
+        const scrubbedVal = await viewer.locator("#playVal").textContent();
+        assert.notEqual(scrubbedVal, "Assembled", `${demo.slug} scrub should update playVal`);
+
+        // reset playback cleanly back to Assembled / 0
+        await viewer.locator("#btnRewind").click();
+        assert.equal(await viewer.locator("#playVal").textContent(), "Assembled");
+        assert.equal(await viewer.locator("#playRange").inputValue(), "0");
+      }
+
+      // verify explode + explicit Assembled return button on multi-part demos
+      const explodeVisible = await viewer.locator("#explodeGroup").isVisible();
+      assert.equal(explodeVisible, demo.multiPart, `${demo.slug} #explodeGroup visibility mismatch`);
+      if (demo.multiPart) {
+        assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
+        assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
+
+        await viewer.locator("#explodeRange").evaluate((el) => {
+          el.value = "65";
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        assert.equal(await viewer.locator("#explodeVal").textContent(), "65%");
+        assert.equal(await viewer.locator("#btnAssemble").isDisabled(), false);
+
+        await viewer.locator("#btnAssemble").click();
+        assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
+        assert.equal(await viewer.locator("#explodeRange").inputValue(), "0");
+        assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
+
+        // wait for debounced hash write and confirm explode is cleared from hash
+        await page.waitForTimeout(260);
+        const hash = await page.evaluate(() => document.getElementById("demo-view").contentWindow.location.hash);
+        assert.ok(!hash.includes("explode="), `${demo.slug} hash still contains explode=: ${hash}`);
+      }
+
+      // check zero horizontal overflow on current viewport
+      const overflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      assert.ok(
+        overflow.scrollWidth <= overflow.innerWidth,
+        `${vp.name} (${demo.slug}) horizontal overflow: ${overflow.scrollWidth} > ${overflow.innerWidth}`,
+      );
+
+      if (SCREENSHOT_DIR && (demo.slug === "spur-gears" || demo.slug === "sensor-enclosure")) {
+        await page.locator("#parts").scrollIntoViewIfNeeded();
+        await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-${demo.slug}.png`), fullPage: false });
+      }
+    }
+
+    assert.deepEqual(errors, [], `${vp.name} browser/network errors: ${errors.join("; ")}`);
+    await context.close();
+    console.log(`PASS ${vp.name} (${vp.width}x${vp.height}): all ${DEMOS.length} demos verified`);
+  }
+
+  assert.deepEqual(notFound, [], `404 requests: ${notFound.join(", ")}`);
+  console.log("ALL SHOWCASE CHECKS PASSED");
+} finally {
+  await browser.close();
+  server.close();
+}

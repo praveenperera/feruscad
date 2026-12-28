@@ -146,3 +146,17 @@ test("a camera for Y up turns the whole view, and a ghost shows only its creases
   assert.equal(edges.length, 8);
   assert.ok(!edges.some((own, i) => i % 2 === 0 && own === 0 && edges[i + 1] === 2));
 });
+
+test("returning explode to assembled clears explode from the hash while keeping other view state", () => {
+  assert.equal(FCAD.clampExplode(-10), 0);
+  assert.equal(FCAD.clampExplode(140), 100);
+  assert.equal(FCAD.clampExplode("bad"), 0);
+  const exploded = FCAD.readHash("#view=front&explode=65%&hide=lid");
+  assert.equal(exploded.explode, 65);
+  const assembled = FCAD.withExplode(exploded, 0);
+  assert.equal(assembled.explode, undefined);
+  assert.equal(FCAD.writeHash(assembled), "#view=front&hide=lid");
+  assert.deepEqual(FCAD.readHash(FCAD.writeHash(assembled)), { look: "front", hide: ["lid"] });
+  const reexploded = FCAD.withExplode(assembled, 40);
+  assert.equal(FCAD.writeHash(reexploded), "#view=front&explode=40%&hide=lid");
+});
