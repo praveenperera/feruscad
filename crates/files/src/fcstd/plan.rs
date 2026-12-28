@@ -144,7 +144,15 @@ impl Planner {
             Tool::Prism(own) => {
                 let sketch = self.sketch(&own.drawing, own.plane, ride)?;
                 let length = own.height;
-                (sketch, Kind::Pad { sketch, on, length })
+                (
+                    sketch,
+                    Kind::Pad {
+                        sketch,
+                        on,
+                        length,
+                        seams: Seams::Merged,
+                    },
+                )
             }
             Tool::Turned(own) => {
                 let own = upright(&own)?;
@@ -174,6 +182,7 @@ impl Planner {
                 (
                     sketch,
                     Kind::Pocket {
+                        seams: Seams::Merged,
                         sketch,
                         on,
                         depth: *depth,
@@ -306,6 +315,7 @@ impl Planner {
         let origin = self.objects.add_origin();
         self.objects.add(Object {
             label: Some(name),
+            expressions: Vec::new(),
             kind: Kind::Group { origin, children },
             place,
             is_shown: true,

@@ -43,7 +43,7 @@ pub(crate) enum Rule {
     },
     Horizontal(usize),
     Vertical(usize),
-    /// Both radii are the same
+    /// The lengths of two lines or the radii of two circles are the same
     Equal(usize, usize),
     /// The origin is halfway between both places
     AroundOrigin([(usize, Spot); 2]),
@@ -177,10 +177,15 @@ impl<'a> Numbers<'a> {
         }
     }
 
-    fn radius(&self, i: usize) -> Row {
+    fn size(&self, i: usize) -> Row {
         match self.all[i].element {
             Element::Circle { .. } | Element::Arc { .. } => Row::of([(self.first[i] + 2, 1.0)]),
-            Element::Line { .. } | Element::Spline(_) => Row::default(),
+            Element::Line { .. } => {
+                let way = self.all[i].element.heading(Spot::Start);
+                let [x, y] = self.apart(Subject::On(i, Spot::Start), Subject::On(i, Spot::End));
+                x.times(way.x).plus(&y, way.y)
+            }
+            Element::Spline(_) => Row::default(),
         }
     }
 
@@ -204,7 +209,7 @@ impl<'a> Numbers<'a> {
                 let [x, _] = self.apart(Subject::On(i, Spot::Start), Subject::On(i, Spot::End));
                 vec![x]
             }
-            Rule::Equal(a, b) => vec![self.radius(a).plus(&self.radius(b), -1.0)],
+            Rule::Equal(a, b) => vec![self.size(a).plus(&self.size(b), -1.0)],
             Rule::AroundOrigin(pair) => {
                 let [[ax, ay], [bx, by]] = both(pair);
                 vec![ax.plus(&bx, 1.0), ay.plus(&by, 1.0)]
@@ -226,15 +231,25 @@ impl<'a> Numbers<'a> {
             Rule::Block(_) => Vec::new(),
             Rule::DistanceX(a, b, _) => vec![self.apart(a, b)[0].clone()],
             Rule::DistanceY(a, b, _) => vec![self.apart(a, b)[1].clone()],
-            Rule::Length(i, _) => {
-                let way = self.all[i].element.heading(Spot::Start);
-                let [x, y] = self.apart(Subject::On(i, Spot::Start), Subject::On(i, Spot::End));
-                vec![x.times(way.x).plus(&y, way.y)]
-            }
+            Rule::Length(i, _) => vec![self.size(i)],
             Rule::Angle(i, _) => vec![self.heading((i, Spot::Start))],
-            Rule::Radius(i, _) | Rule::Diameter(i, _) => vec![self.radius(i)],
+            Rule::Radius(i, _) | Rule::Diameter(i, _) => vec![self.size(i)],
         }
     }
+}
+
+// FreeCAD rejects redundant equations, including implied point coordinates
+pub(crate) fn independent(
+    all: &[Drawn],
+    rules: impl IntoIterator<Item = Rule>,
+) -> (Vec<bool>, usize) {
+    let numbers = Numbers::of(all);
+    let mut held = Held::default();
+    let accepted = rules
+        .into_iter()
+        .map(|rule| held.take(&numbers.rows(rule)))
+        .collect();
+    (accepted, numbers.count - held.count())
 }
 
 /// Collects rules, and leaves out each one that others make true already

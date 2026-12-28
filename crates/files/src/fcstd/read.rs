@@ -433,3 +433,35 @@ pub fn read_fcstd(bytes: &[u8]) -> Result<FcstdRead> {
     }
     Ok(FcstdRead { objects })
 }
+
+/// Read the actual boundary representation before relying on a fixed feature
+pub(super) fn matches_solid(bytes: &[u8], solid: &Solid) -> bool {
+    let Ok((_, read)) = topology::read(
+        bytes,
+        Placement::STILL,
+        Placement::STILL,
+        &mut topology::Room::new(),
+    ) else {
+        return false;
+    };
+    let Ok(expected) = solid.bodies() else {
+        return false;
+    };
+    if expected.len() != read.len() || read.is_empty() {
+        return false;
+    }
+    let mut left = read;
+    for body in expected {
+        let size = body.bounds().size().len().max(1.);
+        let Some(i) = left.iter().position(|got| {
+            (got.volume() - body.volume()).abs() <= body.volume() * 1e-7
+                && (got.bounds().low - body.bounds().low).len() <= size * 1e-7
+                && (got.bounds().high - body.bounds().high).len() <= size * 1e-7
+                && got.topology().is_ok()
+        }) else {
+            return false;
+        };
+        left.swap_remove(i);
+    }
+    true
+}

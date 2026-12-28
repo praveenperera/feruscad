@@ -209,12 +209,17 @@ pub(super) struct Surface {
 /// A solid of several bodies is a compound of them. Fails with the place of a wall that is too thin
 /// for a CAD program
 pub(super) fn surface_of(solid: &Solid) -> Result<Surface, StepWriteError> {
+    surface(solid, true)
+}
+
+pub(super) fn surface(solid: &Solid, recover: bool) -> Result<Surface, StepWriteError> {
     let mut shapes = Shapes::default();
     let mut bodies = Vec::new();
     let mut curved = 0;
     for body in solid.bodies()? {
         let flat = FlatBody::plain(&body)?;
-        if let Rounds::Exact(exact) = Rounds::plain(&body)?
+        if recover
+            && let Rounds::Exact(exact) = Rounds::plain(&body)?
             && let Some(plan) = exact::Plan::of(*exact)
         {
             curved += plan.curved;

@@ -6,12 +6,11 @@ use thiserror::Error;
 use super::{
     IntentKind, ItemId, Key, OutputId, ParametricModel, PlannedPart, Rebuilt, RebuiltPart,
 };
-use crate::fcstd::is_only_surface;
+use crate::fcstd::authored;
 use crate::history::{Origin, Outcome, Transfer};
 use crate::{
-    BadStepId, FcstdBody, FcstdForm, FcstdModel, FcstdPaint, FcstdPart, FcstdWriteError, KeptPart,
-    NameError, PartName, RoundFaces, StepChild, StepCopy, StepGroup, StepId, StepPart, StepSchema,
-    StepWriteError, write_fcstd, write_step,
+    BadStepId, FcstdWriteError, KeptPart, NameError, PartName, RoundFaces, StepChild, StepCopy,
+    StepGroup, StepId, StepPart, StepSchema, StepWriteError, write_step,
 };
 
 /// A file that a model gives
@@ -58,9 +57,21 @@ pub struct WrittenOutput {
     pub transfers: Vec<Transfer>,
 }
 
+/// How to handle an unrepresentable construction step
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryMode {
+    /// Permit checked fixed solids and describe all lost dependencies
+    AllowFixed,
+    /// Refuse to produce a file that loses editable construction history
+    Strict,
+}
+
 /// Why there is no file
 #[derive(Debug, Error)]
 pub enum OutputError {
+    /// Editable history or a checked replacement could not be written
+    #[error("cannot transfer construction history: {0}")]
+    History(String),
     /// The model gives no file with this name
     #[error("the model has no output {0}")]
     Missing(Key),
@@ -107,12 +118,21 @@ impl Told<'_> {
     }
 
     /// What is about the whole model, and what no format here has
-    fn common(&mut self) {
+    fn common(&mut self, format: OutputFormat) {
         let model = self.model;
         for (name, _) in model.parameters().formulas() {
             let of = model.param_id(name).map(ItemId::Param);
-            let why = "each size is a number of its own in the file";
-            let (what, outcome) = (IntentKind::Equations, Outcome::Unsupported);
+            let what = IntentKind::Equations;
+            let (outcome, why) = match format {
+                OutputFormat::Step(_) => (
+                    Outcome::Unsupported,
+                    "each size is a number of its own in the file",
+                ),
+                OutputFormat::FreeCad => (
+                    Outcome::Translated,
+                    "a variable in Parameters, with formulas on editable features",
+                ),
+            };
             self.say(what, of, Origin::Authored, outcome, why);
         }
         for own in model.mates() {
@@ -176,6 +196,15 @@ impl Rebuilt {
     /// The ids of parts and occurrences go into a STEP file, so that they are the same in the next
     /// version of it
     pub fn write(&self, output: &Key) -> Result<WrittenOutput, OutputError> {
+        self.write_with_history(output, HistoryMode::AllowFixed)
+    }
+
+    /// Writes a named output under the requested construction history policy
+    pub fn write_with_history(
+        &self,
+        output: &Key,
+        mode: HistoryMode,
+    ) -> Result<WrittenOutput, OutputError> {
         let model = self.model();
         let planned = model.outputs().iter().find(|own| own.name == *output);
         let (Some(planned), Some(id)) = (planned, model.output_id(output)) else {
@@ -185,11 +214,30 @@ impl Rebuilt {
             model,
             all: Vec::new(),
         };
+        if mode == HistoryMode::Strict {
+            if planned.format != OutputFormat::FreeCad {
+                return Err(OutputError::History(
+                    "STEP has no editable construction history".into(),
+                ));
+            }
+            if !model.mates().is_empty() {
+                return Err(OutputError::History(
+                    "mates would become fixed placements".into(),
+                ));
+            }
+            if let Some(loss) = model.noted.iter().find(|note| {
+                !matches!(note.what, IntentKind::Verdicts | IntentKind::Requirements)
+                    && note.outcome.is_loss()
+            }) {
+                return Err(OutputError::History(loss.why.clone()));
+            }
+        }
         let bytes = match planned.format {
             OutputFormat::Step(schema) => self.step_file(schema, &mut told)?,
-            OutputFormat::FreeCad => self.freecad_file(&mut told)?,
+            OutputFormat::FreeCad => self.freecad_file(&mut told, mode)?,
         };
-        told.common();
+        told.common(planned.format);
+        told.all.extend(model.noted.iter().cloned());
         Ok(WrittenOutput {
             id,
             planned: planned.clone(),
@@ -256,41 +304,28 @@ impl Rebuilt {
         Ok(file.into_text().into_bytes())
     }
 
-    fn freecad_file(&self, told: &mut Told) -> Result<Vec<u8>, OutputError> {
-        let model = self.model();
-        let mut parts = Vec::new();
-        let mut rows = Vec::new();
-        for (row, own) in self.parts().iter().enumerate() {
-            for (name, place) in self.places_of(row) {
-                rows.push(row);
-                parts.push(FcstdPart {
-                    name: name.as_str().parse()?,
-                    place,
-                    bodies: vec![FcstdBody {
-                        name: own.name.as_str().parse::<PartName>()?,
-                        solid: &own.solid,
-                        history: &own.history,
-                        paint: FcstdPaint::Plain,
-                    }],
-                });
+    fn freecad_file(&self, told: &mut Told, mode: HistoryMode) -> Result<Vec<u8>, OutputError> {
+        let (bytes, reports) = authored::write(self, mode)?;
+        for ((plan, part), report) in self.model().parts().iter().zip(self.parts()).zip(reports) {
+            if let Some(report) = report {
+                freecad_body(plan, part, report, told)?;
+            } else {
+                let why = "no occurrence puts it anywhere";
+                told.body(plan, Outcome::Missing, why);
+                for row in 0..=plan.then.len() {
+                    told.step(plan, row, Outcome::Missing, why);
+                    told.sketch(plan, row, Outcome::Missing, why);
+                }
             }
         }
-        let file = write_fcstd(&FcstdModel {
-            name: model.name().as_str().parse()?,
-            parts,
-        })?;
-        for (row, (plan, own)) in model.parts().iter().zip(self.parts()).enumerate() {
-            let written = rows.iter().position(|own| *own == row);
-            match written.map(|at| file.bodies[at].form()) {
-                None => told.body(plan, Outcome::Missing, "no occurrence puts it anywhere"),
-                Some(form) => freecad_body(plan, own, form, told)?,
-            }
+        for own in self.model().occurrences() {
+            told.place(
+                &own.name,
+                Outcome::Translated,
+                "placed copy sharing document parameters, with independent local features",
+            );
         }
-        for own in model.occurrences() {
-            let why = "it is a part of its own, which does not follow the other copies";
-            told.place(&own.name, Outcome::Translated, why);
-        }
-        Ok(file.bytes)
+        Ok(bytes)
     }
 }
 
@@ -311,51 +346,55 @@ fn faceted(plan: &PlannedPart, shape: &Painted, schema: StepSchema) -> Result<bo
 fn freecad_body(
     plan: &PlannedPart,
     own: &RebuiltPart,
-    form: FcstdForm,
+    report: authored::Report,
     told: &mut Told,
 ) -> Result<(), OutputError> {
-    // everything up to a step that only its surface is left of
-    let fixed = match form {
-        FcstdForm::Parametric => 0,
-        FcstdForm::Fixed => own.steps.len(),
-        FcstdForm::Mixed => {
-            let last = own
-                .steps
-                .iter()
-                .rposition(|own| is_only_surface(&own.history));
-            last.map_or(0, |last| last + 1)
-        }
-    };
+    let fixed = report.losses.len();
     match fixed.checked_sub(1) {
         None => {
             let why = "FreeCAD builds it from the steps";
             told.body(plan, Outcome::Translated, why);
         }
         Some(last) if is_flat(&own.steps[last].solid)? => {
-            let why = "its first steps are one finished surface";
+            let why = if fixed == own.steps.len() {
+                "checked final fixed solid"
+            } else {
+                "checked intermediate solid followed by independent features"
+            };
             told.body(plan, Outcome::Fixed, why);
         }
         Some(_) => {
-            let why = "its first steps are one finished surface with flat facets";
+            let why = if fixed == own.steps.len() {
+                "checked final fixed solid, curved faces may have flat facets"
+            } else {
+                "checked intermediate solid, curved faces may have flat facets"
+            };
             told.body(plan, Outcome::Approximated, why);
         }
     }
     for step in 0..=plan.then.len() {
-        let (outcome, why) = if step < fixed {
-            (Outcome::Fixed, "it is a part of a finished surface")
+        if let Some(why) = report.losses.get(step) {
+            told.step(plan, step, Outcome::Fixed, why);
+            told.sketch(plan, step, Outcome::Missing, why);
         } else {
-            (Outcome::Translated, "FreeCAD has a feature for it")
-        };
-        told.step(plan, step, outcome, why);
-        let (outcome, why) = if step < fixed {
-            (Outcome::Missing, "its step is a part of a finished surface")
-        } else {
-            (
+            let inferred = matches!(plan.step(step), Some((_, Origin::Inferred)));
+            let why = if inferred {
+                "inferred feature and rules, check design intent"
+            } else {
+                "editable feature with its driving dimensions"
+            };
+            told.step(plan, step, Outcome::Translated, why);
+            told.sketch(
+                plan,
+                step,
                 Outcome::Translated,
-                "it has rules that were read from the lines, and not the ones of the model",
-            )
-        };
-        told.sketch(plan, step, outcome, why);
+                if inferred {
+                    why
+                } else {
+                    "constraints from the model, without inferred rules"
+                },
+            );
+        }
     }
     Ok(())
 }

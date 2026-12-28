@@ -1,0 +1,437 @@
+//! Write authored constraints and dimensions before considering fixed geometry
+
+mod sketch;
+
+use feruscad_kernel::{FacePart, Placement, Solid};
+
+use super::object::{Depth as Cut, Id, Kind, Objects, Seams};
+use super::shape::Shape;
+use super::{Planner, archive, brep, read};
+use crate::history::sketch::Sketched;
+use crate::history::{Finish, Similarity, Step};
+use crate::parametric::{
+    Depth, FirstWork, Formula, FormulaExpr, FormulaOp, HistoryMode, Key, OutputError, Parameters,
+    PlannedPart, Rebuilt, RebuiltPart, Support, Work,
+};
+
+type Bindings = Vec<(String, String)>;
+
+// parameters use the model's storage units, with units attached at the consuming property
+fn expression(expr: &FormulaExpr, owner: &str) -> String {
+    let render = |e: &FormulaExpr| expression(e, owner);
+    match expr {
+        FormulaExpr::Value(q) => q.value.to_string(),
+        FormulaExpr::Parameter(key) => format!("{owner}.p_{key}"),
+        FormulaExpr::Negative(e) => format!("(-{})", render(e)),
+        FormulaExpr::Absolute(e) => format!("abs({})", render(e)),
+        FormulaExpr::Squared(e) => format!("({} ^ 2)", render(e)),
+        FormulaExpr::Both(a, op, b) => {
+            let (a, b) = (render(a), render(b));
+            let sign = match op {
+                FormulaOp::Plus => "+",
+                FormulaOp::Minus => "-",
+                FormulaOp::Times => "*",
+                FormulaOp::Over => "/",
+                FormulaOp::Maximum => return format!("max({a}; {b})"),
+            };
+            format!("({a} {sign} {b})")
+        }
+    }
+}
+
+fn bind(bindings: &mut Bindings, path: String, formula: &Formula) {
+    if !formula.is_fixed() {
+        bindings.push((
+            path,
+            format!("({}) * 1 mm", expression(formula.view(), "Parameters")),
+        ));
+    }
+}
+
+fn variables(objects: &mut Objects, parameters: &Parameters) -> Result<(), OutputError> {
+    if parameters.formulas().is_empty() {
+        return Ok(());
+    }
+    let mut values = Vec::new();
+    let mut bindings = Vec::new();
+    for (name, f) in parameters.formulas() {
+        let property = format!("p_{name}");
+        let value = parameters
+            .value(name)
+            .map_err(|e| OutputError::History(e.to_string()))?;
+        values.push((property.clone(), value.value));
+        if !f.is_fixed() {
+            bindings.push((property, expression(f.view(), "")));
+        }
+    }
+    let id = objects.add_hidden(Kind::Variables(values));
+    objects.bind(id, bindings);
+    Ok(())
+}
+
+enum Action {
+    Pad(f64),
+    Pocket(Cut),
+}
+
+struct Profile {
+    place: Placement,
+    sketch: Sketched,
+    bindings: Bindings,
+}
+
+enum Feature {
+    Sweep {
+        profile: Profile,
+        action: Action,
+        bindings: Bindings,
+    },
+    Dress {
+        edges: Vec<usize>,
+        finish: Finish,
+        bindings: Bindings,
+    },
+}
+
+fn dressing(shape: Shape) -> Option<(Vec<usize>, Finish)> {
+    match shape {
+        Shape::Finished { edges, finish, .. } => Some((edges, finish)),
+        Shape::Cut { base, .. } => dressing(*base),
+        Shape::Join(all) => dressing(all.into_iter().next()?),
+        _ => None,
+    }
+}
+
+type Reason = &'static str;
+
+fn feature(
+    plan: &PlannedPart,
+    part: &RebuiltPart,
+    row: usize,
+    fixed: usize,
+) -> Result<Feature, Reason> {
+    let stage = &part.steps[row];
+    if !matches!(stage.solid.bodies(), Ok(bodies) if bodies.len()==1) {
+        return Err("PartDesign needs a single connected solid");
+    }
+    let mut bindings = Vec::new();
+    let (name, origin) = plan.step(row).ok_or("missing feature")?;
+    let (sketch, on, action, tool) = if row == 0 {
+        let FirstWork::Pad { sketch, height, .. } = &plan.first.work else {
+            return Err("imported solid has no construction history");
+        };
+        let Step::Prism(p) = stage.history.step() else {
+            return Err("missing pad");
+        };
+        bind(&mut bindings, "Length".into(), height);
+        (sketch, None, Action::Pad(p.height), p)
+    } else {
+        match &plan.then[row - 1].work {
+            Work::Pad { on, sketch, height } => {
+                let Step::Join(all) = stage.history.step() else {
+                    return Err("missing union");
+                };
+                let Some(Step::Prism(p)) = all.last().map(|tool| tool.step()) else {
+                    return Err("missing added pad");
+                };
+                bind(&mut bindings, "Length".into(), height);
+                (sketch, Some(on), Action::Pad(p.height), p)
+            }
+            Work::Pocket { on, sketch, depth } => {
+                let Step::Cut { tools, .. } = stage.history.step() else {
+                    return Err("missing subtraction");
+                };
+                let Some(Step::Prism(p)) = tools.first().map(|tool| tool.step()) else {
+                    return Err("missing pocket");
+                };
+                let cut = match depth {
+                    Depth::Through => Cut::OneSided { reversed: false },
+                    Depth::Blind(f) | Depth::AlongNormal(f) => {
+                        bind(&mut bindings, "Length".into(), f);
+                        Cut::Blind(p.height)
+                    }
+                };
+                (sketch, Some(on), Action::Pocket(cut), p)
+            }
+            Work::Round { radius: f, .. } | Work::Chamfer { size: f, .. } => {
+                let broken =
+                    "broken dependency: edge cannot be identified uniquely on the editable pad";
+                if fixed != 0 {
+                    return Err(broken);
+                }
+                let shape = Shape::of(&stage.history, Similarity::NONE).map_err(|_| broken)?;
+                let (edges, finish) = dressing(shape).ok_or(broken)?;
+                let property = match finish {
+                    Finish::Round(_) => "Radius",
+                    Finish::Chamfer(_) => "Size",
+                };
+                bind(&mut bindings, property.into(), f);
+                return Ok(Feature::Dress {
+                    edges,
+                    finish,
+                    bindings,
+                });
+            }
+        }
+    };
+    let state = part
+        .sketches
+        .iter()
+        .find(|s| s.feature == *name)
+        .ok_or("missing solved sketch")?;
+    let (drawn, mut rules) = sketch::translate(sketch, state, &tool.drawing, origin)
+        .ok_or("sketch constraints could not be mapped independently to unique geometry")?;
+    let mut offset = sketch.offset().cloned().unwrap_or_else(|| Formula::mm(0.));
+    if let Some(Support::Face(face)) = on {
+        let broken = "broken dependency: sketch support is not a unique, transferable face";
+        if fixed != 0
+            || part.steps[row - 1]
+                .solid
+                .topology()
+                .ok()
+                .and_then(|t| t.named_face(face).ok().map(|_| ()))
+                .is_none()
+        {
+            return Err(broken);
+        }
+        let FirstWork::Pad {
+            height,
+            sketch: base,
+            ..
+        } = &plan.first.work
+        else {
+            return Err(broken);
+        };
+        if face.feature_name() != plan.first.name.as_str() {
+            return Err(broken);
+        }
+        let start = base.offset().cloned().unwrap_or_else(|| Formula::mm(0.));
+        match face.selection() {
+            FacePart::End => offset = offset + start + height.clone(),
+            FacePart::Start => offset = offset - start,
+            FacePart::Side { .. }
+                if base.sizes().iter().all(|item| item.formula.is_fixed()) && offset.is_fixed() => {
+            }
+            _ => return Err(broken),
+        }
+    }
+    if !offset.is_fixed() {
+        let v = state.plane.normal().vector();
+        for (axis, n) in [("x", v.x), ("y", v.y), ("z", v.z)] {
+            if n != 0. {
+                bind(
+                    &mut rules,
+                    format!("Placement.Base.{axis}"),
+                    &(offset.clone() * n),
+                );
+            }
+        }
+    }
+    let profile = Profile {
+        place: Placement::onto(state.plane),
+        sketch: drawn,
+        bindings: rules,
+    };
+    Ok(Feature::Sweep {
+        profile,
+        action,
+        bindings,
+    })
+}
+
+fn checked(solid: &Solid) -> Option<brep::Surface> {
+    // a recovered curve can differ from the rebuilt part, retry the actual facets
+    [true, false]
+        .into_iter()
+        .filter_map(|recover| brep::surface(solid, recover).ok())
+        .find(|s| read::matches_solid(s.text.as_bytes(), solid))
+}
+
+pub(crate) struct Report {
+    pub(crate) losses: Vec<String>,
+}
+
+struct Body {
+    base: Option<brep::Surface>,
+    editable: Vec<(Key, Feature)>,
+    report: Report,
+}
+
+impl Body {
+    fn plan(
+        plan: &PlannedPart,
+        part: &RebuiltPart,
+        mode: HistoryMode,
+    ) -> Result<Self, OutputError> {
+        let mut editable = Vec::new();
+        let mut losses = Vec::new();
+        for row in 0..part.steps.len() {
+            let (name, _) = plan
+                .step(row)
+                .ok_or_else(|| OutputError::History("missing feature".into()))?;
+            match feature(plan, part, row, losses.len()) {
+                Ok(f) => {
+                    // Shape proved the dressing clear of intervening tools on the original pad
+                    let at = if matches!(f, Feature::Dress { .. }) {
+                        1
+                    } else {
+                        editable.len()
+                    };
+                    editable.insert(at, (name.clone(), f));
+                }
+                Err(why) => {
+                    if mode == HistoryMode::Strict {
+                        return Err(OutputError::History(format!(
+                            "{} / {name}: {why}",
+                            plan.name
+                        )));
+                    }
+                    losses.extend(editable.drain(..).map(|_| {
+                        format!(
+                            "broken dependency: included in fixed result of {name} because {why}"
+                        )
+                    }));
+                    losses.push(why.into());
+                }
+            }
+        }
+        let mut base = None;
+        if let Some(last) = losses.len().checked_sub(1) {
+            base = checked(&part.steps[last].solid);
+            if base.is_none() && !editable.is_empty() {
+                losses.extend(
+                    editable
+                        .drain(..)
+                        .map(|_| "broken dependency: intermediate solid failed readback".into()),
+                );
+                base = checked(&part.solid);
+            }
+            if base.is_none() {
+                return Err(OutputError::History(format!(
+                    "{}: final solid failed boundary representation readback",
+                    plan.name
+                )));
+            }
+        }
+        Ok(Self {
+            base,
+            editable,
+            report: Report { losses },
+        })
+    }
+
+    fn emit(&self, objects: &mut Objects) -> Result<Id, OutputError> {
+        let missing = || OutputError::History("no stock for the requested feature".into());
+        if self.editable.is_empty() {
+            let id = objects.add_hidden(Kind::Fixed(self.base.clone().ok_or_else(missing)?));
+            objects.show(id);
+            return Ok(id);
+        }
+        let origin = objects.add_origin();
+        let mut children = Vec::new();
+        let mut tip = self
+            .base
+            .as_ref()
+            .map(|s| objects.add_hidden(Kind::Base(s.clone())));
+        children.extend(tip);
+        let seams = if self.base.is_some() {
+            Seams::Kept
+        } else {
+            Seams::Merged
+        };
+        for (name, feature) in &self.editable {
+            let (kind, bindings) = match feature {
+                Feature::Sweep {
+                    profile,
+                    action,
+                    bindings,
+                } => {
+                    let sketch = objects.add_placed(
+                        Kind::Sketch {
+                            drawn: profile.sketch.clone(),
+                            rides: None,
+                        },
+                        profile.place,
+                    );
+                    objects.bind(sketch, profile.bindings.clone());
+                    children.push(sketch);
+                    let kind = match action {
+                        Action::Pad(length) => Kind::Pad {
+                            seams,
+                            sketch,
+                            on: tip,
+                            length: *length,
+                        },
+                        Action::Pocket(depth) => Kind::Pocket {
+                            seams,
+                            sketch,
+                            on: tip.ok_or_else(missing)?,
+                            depth: *depth,
+                        },
+                    };
+                    (kind, bindings)
+                }
+                Feature::Dress {
+                    edges,
+                    finish,
+                    bindings,
+                } => (
+                    Kind::Dressed {
+                        on: tip.ok_or_else(missing)?,
+                        edges: edges.clone(),
+                        finish: *finish,
+                    },
+                    bindings,
+                ),
+            };
+            let id = objects.add_hidden(kind);
+            objects.name(id, name.to_string());
+            objects.bind(id, bindings.clone());
+            children.push(id);
+            tip = Some(id);
+        }
+        let tip = tip.ok_or_else(missing)?;
+        objects.show(tip);
+        let id = objects.add_hidden(Kind::Body {
+            origin,
+            children,
+            tip,
+        });
+        objects.show(id);
+        Ok(id)
+    }
+}
+
+pub(crate) fn write(
+    built: &Rebuilt,
+    mode: HistoryMode,
+) -> Result<(Vec<u8>, Vec<Option<Report>>), OutputError> {
+    let model = built.model();
+    let mut planner = Planner::default();
+    variables(&mut planner.objects, model.parameters())?;
+    let mut reports = Vec::new();
+    for (row, (plan, part)) in model.parts().iter().zip(built.parts()).enumerate() {
+        let mut places = built.placed().iter().filter(|p| p.part == row).peekable();
+        if places.peek().is_none() {
+            if mode == HistoryMode::Strict {
+                return Err(OutputError::History(format!(
+                    "{} has no occurrence",
+                    plan.name
+                )));
+            }
+            reports.push(None);
+            continue;
+        }
+        let body = Body::plan(plan, part, mode)?;
+        for place in places {
+            let id = body.emit(&mut planner.objects)?;
+            planner.objects.name(id, plan.name.to_string());
+            planner.group(place.name.to_string(), place.place, vec![id]);
+        }
+        reports.push(Some(body.report));
+    }
+    if built.placed().is_empty() {
+        return Err(super::FcstdWriteError::Empty.into());
+    }
+    Ok((archive(&model.name().as_str().parse()?, &planner)?, reports))
+}

@@ -97,7 +97,7 @@ impl Node {
 
     fn steps(&self) -> impl Iterator<Item = &Node> {
         std::iter::successors(Some(self), |step| match step.call() {
-            "cut" | "join" | "fillet" | "chamfer" => step.arg(0),
+            "cut" | "join" | "drill" | "fillet" | "chamfer" => step.arg(0),
             _ => None,
         })
     }
@@ -121,6 +121,7 @@ impl Node {
         let mut names = FeatureNames::new(self);
         let (first, base) = names.identify(steps.pop()?, key("base"))?;
         let (sketch, height) = base.pad()?;
+        let mut top = sketch.offset().is_none().then(|| height.clone());
         let origin = StepOrigin::Authored;
         let work = FirstWork::Pad {
             on: PlaneName::Xy,
@@ -136,6 +137,14 @@ impl Node {
         for (i, step) in steps.into_iter().rev().enumerate() {
             let (name, tool) = names.identify(step.tool()?, key(&format!("step_{}", i + 1)))?;
             let work = match step.call() {
+                "drill" => Work::Pocket {
+                    on: Support::Plane(PlaneName::Xy),
+                    sketch: step.drill(top.as_ref()?)?,
+                    depth: match step.arg(4) {
+                        Some(d) => Depth::Blind(d.length()?),
+                        None => Depth::Through,
+                    },
+                },
                 "cut" | "join" => {
                     let (sketch, height) = tool.pad()?;
                     if step.call() == "cut" {
@@ -145,6 +154,7 @@ impl Node {
                             depth: Depth::AlongNormal(height),
                         }
                     } else {
+                        top = None;
                         Work::Pad {
                             on: Support::Plane(PlaneName::Xy),
                             sketch,

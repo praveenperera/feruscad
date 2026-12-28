@@ -255,7 +255,7 @@ impl PlannedPart {
     }
 
     /// The name of a step and where it comes from, counted from 0
-    pub(super) fn step(&self, row: usize) -> Option<(&Key, Origin)> {
+    pub(crate) fn step(&self, row: usize) -> Option<(&Key, Origin)> {
         match row.checked_sub(1) {
             None => Some((&self.first.name, self.first.origin())),
             Some(row) => {

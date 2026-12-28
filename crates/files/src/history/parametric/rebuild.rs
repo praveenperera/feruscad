@@ -134,14 +134,14 @@ pub struct RebuiltPart {
     /// Its sketches in the order of the steps
     pub sketches: Vec<SketchState>,
     /// What there was after each step
-    pub(super) steps: Vec<Stage>,
+    pub(crate) steps: Vec<Stage>,
 }
 
 /// A part after one of its steps
 #[derive(Clone, Debug)]
-pub(super) struct Stage {
-    pub(super) solid: Arc<Solid>,
-    pub(super) history: History,
+pub(crate) struct Stage {
+    pub(crate) solid: Arc<Solid>,
+    pub(crate) history: History,
 }
 
 /// A part at its final place

@@ -34,7 +34,7 @@ pub use feature::{
 pub use formula::{Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
 pub use intent::{Check, Checker, Limit, Measurement, PlannedRequirement, Purpose, Status};
 pub use key::{Key, KeyError};
-pub use output::{OutputError, OutputFormat, PlannedOutput, WrittenOutput};
+pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
 pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltPart, SketchState};
 pub(crate) use sketch::Sized;
 pub use sketch::{
@@ -499,6 +499,20 @@ impl ParametricModel {
             own,
             ids,
         })
+    }
+
+    /// Invalidates all answers when the surrounding project inputs change
+    pub fn invalidate_verdicts(&mut self, change: &str) {
+        for status in &mut self.status {
+            *status = status.clone().after(change);
+        }
+    }
+
+    /// Adds a named output and invalidates earlier verdicts
+    pub fn with_output(&self, output: PlannedOutput) -> Result<Self, ModelError> {
+        let mut own = self.own.clone();
+        own.outputs.push(output);
+        self.changed(own, "added an output")
     }
 
     /// The model with another number or equation for a parameter

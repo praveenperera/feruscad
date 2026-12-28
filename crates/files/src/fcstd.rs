@@ -5,6 +5,7 @@
 //! solids itself when it reads the file, so a change of one size changes the part. A step without a
 //! description that FreeCAD shares comes as the finished surface, and the report says so
 
+pub(crate) mod authored;
 mod brep;
 mod document;
 mod edges;
@@ -26,9 +27,8 @@ use zip::{CompressionMethod, DateTime, System, ZipWriter};
 use self::document::Documents;
 use self::object::Id;
 use self::plan::Planner;
-use self::shape::Shape;
 use crate::history::sketch::Sketched;
-use crate::history::{FixedReason, History, Similarity};
+use crate::history::{FixedReason, History};
 use crate::{PartName, StepWriteError};
 pub use read::{FcstdCache, FcstdObject, FcstdRead, FcstdReadError, FcstdShapeError, read_fcstd};
 
@@ -233,25 +233,23 @@ pub fn write_fcstd(model: &FcstdModel) -> Result<FcstdFile, FcstdWriteError> {
             planner.group(model.name.to_string(), Placement::STILL, groups);
         }
     }
-    let Documents {
-        document,
-        gui,
-        files,
-    } = Documents::of(&model.name, &planner.objects);
-    let first = [("Document.xml", document.as_bytes())];
-    let files = files.iter().map(|(name, own)| (name.as_str(), &own[..]));
-    let last = [("GuiDocument.xml", gui.as_bytes())];
-    let entries = first.into_iter().chain(files).chain(last);
     Ok(FcstdFile {
-        bytes: zipped(entries)?,
+        bytes: archive(&model.name, &planner)?,
         bodies: reports,
     })
 }
 
-/// Whether a FreeCAD document has nothing but the finished surface for a history
-pub(crate) fn is_only_surface(history: &History) -> bool {
-    let shape = Shape::of(history, Similarity::NONE);
-    matches!(shape, Ok(Shape::Fixed { .. }) | Err(_))
+fn archive(name: &PartName, planner: &Planner) -> Result<Vec<u8>, FcstdWriteError> {
+    let Documents {
+        document,
+        gui,
+        files,
+    } = Documents::of(name, &planner.objects);
+    let first = [("Document.xml", document.as_bytes())];
+    let files = files.iter().map(|(name, own)| (name.as_str(), &own[..]));
+    let last = [("GuiDocument.xml", gui.as_bytes())];
+    let entries = first.into_iter().chain(files).chain(last);
+    Ok(zipped(entries)?)
 }
 
 /// An archive without times and with one system named as its writer, whichever wrote it, so that

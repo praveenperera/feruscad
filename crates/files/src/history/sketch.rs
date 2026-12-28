@@ -10,7 +10,7 @@ use feruscad_kernel::trig::{atan2, cos, sin_cos};
 use feruscad_kernel::{Curve, Drawing, Loop, V2};
 
 use super::Origin;
-pub(crate) use rules::{Rule, Ruled, SketchAxis, Subject};
+pub(crate) use rules::{Rule, Ruled, SketchAxis, Subject, independent};
 
 /// How far two places of a drawing may be apart and still be one, in mm
 const SAME: f64 = 1e-9;
@@ -394,6 +394,12 @@ impl Sketched {
     /// The corners come first, then what is level, upright or smooth, and sizes for all that can
     /// still move. No rule repeats what others say already, which FreeCAD would refuse
     pub(crate) fn of(drawing: &Drawing) -> Result<Self, TooManyElements> {
+        let mut sketch = Self::geometry(drawing)?;
+        (sketch.rules, sketch.freedom) = rules::rules_of(&sketch.elements, &sketch.loops);
+        Ok(sketch)
+    }
+
+    pub(crate) fn geometry(drawing: &Drawing) -> Result<Self, TooManyElements> {
         let profiles = drawing.profiles();
         // all that hold material first, so that the first outline is never a hole
         let outlines = profiles.iter().map(|own| &own.loops()[0]);
@@ -414,11 +420,11 @@ impl Sketched {
             count += own.len();
         }
         let all: Vec<Drawn> = loops.into_iter().flatten().collect();
-        let (rules, freedom) = rules::rules_of(&all, &ranges);
+
         Ok(Self {
             elements: all,
-            rules,
-            freedom,
+            rules: Vec::new(),
+            freedom: numbers,
             loops: ranges,
         })
     }

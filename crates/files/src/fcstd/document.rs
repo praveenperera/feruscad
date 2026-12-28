@@ -50,14 +50,16 @@ enum Value<'a> {
     Rules(&'a [Ruled]),
     /// A formula for the place of the object
     Ride(Ride),
+    Variable(f64),
+    Expressions(&'a [(String, String)]),
 }
 
 struct Property<'a> {
-    name: &'static str,
+    name: &'a str,
     value: Value<'a>,
 }
 
-fn with<'a>(name: &'static str, value: Value<'a>) -> Property<'a> {
+fn with<'a>(name: &'a str, value: Value<'a>) -> Property<'a> {
     Property { name, value }
 }
 
@@ -65,6 +67,8 @@ impl Kind {
     /// The type in FreeCAD, and the name that its objects get
     fn names(&self) -> (&'static str, &'static str) {
         match self {
+            Self::Variables(_) => ("App::VarSet", "Parameters"),
+            Self::Base(_) => ("PartDesign::Feature", "BaseFeature"),
             Self::Group { .. } => ("App::Part", "Part"),
             Self::Body { .. } => ("PartDesign::Body", "Body"),
             Self::Origin(_) => ("App::Origin", "Origin"),
@@ -117,13 +121,18 @@ impl Kind {
             | Self::Fuse { .. }
             | Self::Common { .. }
             | Self::Finished { .. }
+            | Self::Base(_)
+            | Self::Variables(_)
             | Self::Fixed(_) => None,
         }
     }
 
     /// Whether FreeCAD shows it as a solid or a surface
     fn has_shape(&self) -> bool {
-        !matches!(self, Self::Group { .. } | Self::Origin(_) | Self::Datum(_))
+        !matches!(
+            self,
+            Self::Variables(_) | Self::Group { .. } | Self::Origin(_) | Self::Datum(_)
+        )
     }
 
     fn properties<'a>(&'a self, file: Option<&'a str>) -> Vec<Property<'a>> {
@@ -160,15 +169,25 @@ impl Kind {
                 all.extend(rides.map(|own| with("ExpressionEngine", Value::Ride(own))));
                 all
             }
-            Self::Pad { sketch, on, length } => vec![
+            Self::Pad {
+                sketch,
+                on,
+                length,
+                seams,
+            } => vec![
                 profile(*sketch),
                 base(*on),
                 with("Type", Value::Choice(0)),
                 with("Length", Value::Length(length.abs())),
                 with("Reversed", Value::Bool(*length < 0.0)),
-                refine(),
+                merged(*seams),
             ],
-            Self::Pocket { sketch, on, depth } => {
+            Self::Pocket {
+                sketch,
+                on,
+                depth,
+                seams,
+            } => {
                 let (choice, length, is_reversed) = match depth {
                     Depth::Through { .. } => (1, 5.0, false),
                     Depth::OneSided { reversed } => (1, 5.0, *reversed),
@@ -185,7 +204,7 @@ impl Kind {
                         "Midplane",
                         Value::Bool(matches!(depth, Depth::Through { .. })),
                     ),
-                    refine(),
+                    merged(*seams),
                 ]
             }
             Self::Revolution {
@@ -264,7 +283,11 @@ impl Kind {
                 all.extend(file.map(|file| with("Edges", Value::Edges(file))));
                 all
             }
-            Self::Fixed(_) => Vec::new(),
+            Self::Variables(values) => values
+                .iter()
+                .map(|(name, value)| with(name, Value::Variable(*value)))
+                .collect(),
+            Self::Base(_) | Self::Fixed(_) => Vec::new(),
         }
     }
 }
@@ -328,7 +351,8 @@ impl Value<'_> {
             Self::Edges(_) => "Part::PropertyFilletEdges",
             Self::Geometry(_) => "Part::PropertyGeometryList",
             Self::Rules(_) => "Sketcher::PropertyConstraintList",
-            Self::Ride(_) => "App::PropertyExpressionEngine",
+            Self::Variable(_) => "App::PropertyFloat",
+            Self::Expressions(_) | Self::Ride(_) => "App::PropertyExpressionEngine",
         }
     }
 
@@ -387,7 +411,15 @@ impl Xml<'_> {
 
     fn property(&mut self, own: &Property) {
         let (name, kind) = (own.name, own.value.type_name());
-        let _ = writeln!(self.out, "<Property name=\"{name}\" type=\"{kind}\">");
+        let extra = if matches!(own.value, Value::Variable(_)) {
+            r#" group="Design" doc="" attr="0" ro="0" hide="0""#
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            self.out,
+            "<Property name=\"{name}\" type=\"{kind}\"{extra}>"
+        );
         self.value(&own.value);
         self.line("</Property>");
     }
@@ -396,7 +428,20 @@ impl Xml<'_> {
         let line = match value {
             Value::Bool(yes) => format!("<Bool value=\"{yes}\"/>"),
             Value::Choice(number) => format!("<Integer value=\"{number}\"/>"),
-            Value::Length(x)
+            Value::Expressions(bindings) => {
+                let mut text = format!("<ExpressionEngine count=\"{}\">\n", bindings.len());
+                for (path, expr) in *bindings {
+                    let _ = writeln!(
+                        text,
+                        "<Expression path=\".{}\" expression=\"{}\"/>",
+                        escaped(path),
+                        escaped(expr)
+                    );
+                }
+                text + "</ExpressionEngine>"
+            }
+            Value::Variable(x)
+            | Value::Length(x)
             | Value::Distance(x)
             | Value::Angle(x)
             | Value::Number(x)
@@ -691,7 +736,9 @@ impl Documents {
                     let (Finish::Round(size) | Finish::Chamfer(size)) = *finish;
                     ("Edges", edge_list(edges, size))
                 }
-                Kind::Fixed(surface) => ("Shape.brp", surface.text.clone().into_bytes()),
+                Kind::Base(surface) | Kind::Fixed(surface) => {
+                    ("Shape.brp", surface.text.clone().into_bytes())
+                }
                 Kind::Sketch { drawn, .. } => {
                     let text = brep::text_of_sketch(drawn, own.place);
                     ("Shape.brp", text.into_bytes())
@@ -722,7 +769,13 @@ fn properties<'a>(
     // FreeCAD shows one without a label as unnamed
     let label = own.label.as_deref().unwrap_or(name);
     all.push(with("Label", Value::Text(label)));
-    if !matches!(own.kind, Kind::Origin(_)) {
+    if !own.expressions.is_empty() {
+        all.push(with(
+            "ExpressionEngine",
+            Value::Expressions(&own.expressions),
+        ));
+    }
+    if !matches!(own.kind, Kind::Origin(_) | Kind::Variables(_)) {
         all.push(with("Placement", Value::Place(own.place)));
     }
     if own.kind.has_shape() {
@@ -756,7 +809,16 @@ fn document(
     let _ = writeln!(xml.out, "<Objects Count=\"{count}\" Dependencies=\"1\">");
     for (id, own) in objects.all() {
         let all = properties(id, own, names, files);
-        let needs: Vec<Id> = all.iter().flat_map(|own| own.value.needs()).collect();
+        let mut needs: Vec<Id> = all.iter().flat_map(|own| own.value.needs()).collect();
+        if !own.expressions.is_empty()
+            && !matches!(own.kind, Kind::Variables(_))
+            && let Some((id, _)) = objects
+                .all()
+                .next()
+                .filter(|(_, o)| matches!(o.kind, Kind::Variables(_)))
+        {
+            needs.push(id);
+        }
         let (name, count) = (names.get(id), needs.len());
         let _ = writeln!(xml.out, "<ObjectDeps Name=\"{name}\" Count=\"{count}\">");
         for need in needs {

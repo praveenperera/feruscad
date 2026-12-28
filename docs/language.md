@@ -68,6 +68,9 @@ For example, a washer and an unsupported ball give a partial capture. The report
 identifies the ball. The washer can pass all its checks even though the ball is missing.
 If no body can be captured, `lower` returns a model error with the transfers.
 
+A plain drill along `-Z` from the top of an extrusion on `GROUND` keeps its
+through or blind depth. Use the same height expression for the mouth and the pad.
+
 Box pockets keep the tool's wall numbers. Walls 0 through 3 are the front, right,
 back and left walls. Capture gives each step a unique key, even when two tools
 share a name. Use distinct names to select faces for a chamfer, fillet or mate.

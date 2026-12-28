@@ -184,6 +184,8 @@ enum Kind {
     Text(String),
     Items(Vec<Value>),
     Call(&'static str, Vec<Option<Value>>),
+    Up,
+    Down,
     Unknown,
 }
 
@@ -309,6 +311,7 @@ impl Lower<'_> {
             ExprKind::Name(n) if self.names.contains_key(&*n.text) => {
                 return self.names[&*n.text].clone();
             }
+            ExprKind::Name(n) if &*n.text == "Z" => Kind::Up,
             ExprKind::Name(n) if &*n.text == "GROUND" => Kind::Call("GROUND", vec![]),
             ExprKind::Real(q) => Kind::Scalar(Formula::fixed(*q)),
             ExprKind::Whole(0) => self
@@ -326,6 +329,8 @@ impl Lower<'_> {
             ExprKind::Unary(Unary::Minus, x) => {
                 let x = self.expr(x);
                 match x.kind {
+                    Kind::Up => Kind::Down,
+                    Kind::Down => Kind::Up,
                     Kind::Whole(n) => n.checked_neg().map_or(Kind::Unknown, Kind::Whole),
                     _ => x.scalar().map_or(Kind::Unknown, |x| Kind::Scalar(-x)),
                 }

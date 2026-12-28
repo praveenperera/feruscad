@@ -195,6 +195,27 @@ impl Sketch {
 }
 
 impl Node {
+    // the XY sketch keeps its coordinates only for a drill down from the top
+    pub(super) fn drill(&self, top: &Formula) -> Option<PlannedSketch> {
+        if self.extra(5) || !matches!(self.arg(2)?.kind, Kind::Down) {
+            return None;
+        }
+        let [x, y, z] = self.arg(1)?.coords()?;
+        if &z != top {
+            return None;
+        }
+        let mut plan = Sketch::default();
+        let outline = PlannedLoop::Circle {
+            center: plan.pin([x, y]),
+            radius: self.arg(3)?.length()?,
+        };
+        Some(
+            PlannedSketch::new(plan.points, plan.rules, outline, vec![])
+                .ok()?
+                .with_offset(z),
+        )
+    }
+
     pub(super) fn pad(&self) -> Option<(PlannedSketch, Formula)> {
         let (profile, height, offset) = match self.call() {
             "extrude" if self.arg(2).is_none_or(|p| p.call() == "GROUND") => {

@@ -48,12 +48,14 @@ the Lean model and Rust agree.
 
 ## 3. What stays open
 
-- The public edits change or rename a parameter, or add or remove a later feature. There are no separate edits for
-  sketches, occurrences, mates or requirements. The rule applies to changes routed through `changed`. The only
+- The public edits change or rename a parameter, add or remove a later feature, or add a named output. There are no separate edits for
+  sketches, occurrences, mates or requirements. The rule applies to changes routed through `changed`. A project input edit also uses `Status::after` for each verdict. The only
   closed status is `Measured`. An outside answer can give `Claimed` or `Failed` for an outside check.
 - Neither proof covers stack space, the collection of all references from geometry, or indirect motion through
   assembly constraints. Transfers require valid IDs. An edit removes notes for deleted items. The writers' choice
-  of what to report and the accuracy of supplied notes remain open.
+  of what to report and the accuracy of supplied notes remain open. The FreeCAD transfer tests check formula
+  bindings, checked fixed solids and strict refusal separately. The change from inferred to explicit blind
+  depth uses the same history limits as other cuts.
 - A nonzero rounding remainder can be a divisor. The quotient of 1 by the negative remainder in the table fails
   a lower limit of 1. Reversing the sign makes it pass. There is no general rejection of rounding noise.
 - Scalar size guards compare the finished extent exactly. A fit allows 1e-9 mm of excess on each axis.

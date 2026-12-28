@@ -21,6 +21,7 @@ impl Id {
 pub(super) struct Object {
     /// The name that a person reads. Without one, it says what the object is
     pub(super) label: Option<String>,
+    pub(super) expressions: Vec<(String, String)>,
     pub(super) kind: Kind,
     pub(super) place: Placement,
     /// One that only another object uses is not shown
@@ -76,6 +77,8 @@ pub(super) enum Seams {
 /// What an object is
 #[derive(Clone, Debug)]
 pub(super) enum Kind {
+    Variables(Vec<(String, f64)>),
+    Base(super::brep::Surface),
     /// `App::Part`, which holds other objects at its place
     Group {
         origin: Id,
@@ -97,11 +100,13 @@ pub(super) enum Kind {
     },
     /// `PartDesign::Pad`. Against the normal below zero
     Pad {
+        seams: Seams,
         sketch: Id,
         on: Option<Id>,
         length: f64,
     },
     Pocket {
+        seams: Seams,
         sketch: Id,
         on: Id,
         depth: Depth,
@@ -233,6 +238,7 @@ impl Objects {
     pub(super) fn add_placed(&mut self, kind: Kind, place: Placement) -> Id {
         self.add(Object {
             label: None,
+            expressions: Vec::new(),
             kind,
             place,
             is_shown: false,
@@ -244,6 +250,10 @@ impl Objects {
     pub(super) fn add_origin(&mut self) -> Id {
         let datums = Datum::ALL.map(|own| self.add_placed(Kind::Datum(own), own.place()));
         self.add_hidden(Kind::Origin(datums))
+    }
+
+    pub(super) fn bind(&mut self, id: Id, expressions: Vec<(String, String)>) {
+        self.0[id.row()].expressions = expressions;
     }
 
     pub(super) fn name(&mut self, id: Id, label: String) {
@@ -314,6 +324,8 @@ impl Object {
             | Kind::Origin(_)
             | Kind::Datum(_)
             | Kind::Sketch { .. }
+            | Kind::Variables(_)
+            | Kind::Base(_)
             | Kind::Fixed(_) => false,
             Kind::Pad { .. }
             | Kind::Pocket { .. }

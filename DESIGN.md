@@ -372,9 +372,21 @@ legacy `digest()`.
 
 ## FreeCAD documents
 
+`Rebuilt::write` exports a named FreeCAD output with shared parameters in an App::VarSet. Expressions use the model's
+storage units and supply millimetres at the consuming dimensions. Sketch constraints come from the model. Repeated
+pockets retain their individual position formulas. A through pocket cuts on the specified side only. A blind pocket
+keeps its length even if it reaches through the current stock.
+
+`write_with_history(output, HistoryMode::Strict)` refuses a lost construction step, an unplaced definition, fixed
+mates or a format without editable history. Requirements and their verdicts stay in FerusCAD. The default policy
+checks a fixed prefix by reading its B-Rep and comparing body count, topology, bounds and volume. Later features
+can use independent planes. A lost or ambiguous face or edge forces a new fixed prefix. If the intermediate check
+fails, the writer checks the final body and refuses a failed check. The transfer report identifies each loss.
+Occurrences share the same parameters, with separate FreeCAD bodies and static placements.
+
 - Each `Solid` of the SDK carries a `History` beside its mesh: ready-made shapes, extruded and turned drawings, Booleans, moves, rounds and
   chamfers. The language calls the SDK, so it has the same. A step without a description is `Step::Fixed` with its surface and its name.
-  The SDK records this export history separately from the construction needed to edit a body
+  Construction is authoritative. The SDK lowers each operation to export history when it records the result
 - The history never decides about geometry. The mesh of the kernel is what gets checked, printed and measured.
   A drill translates to cylinder and cone cuts in the history that `write_fcstd` and `write_history` read. The tests compare what FreeCAD
   builds from it with that mesh and with exact volumes
