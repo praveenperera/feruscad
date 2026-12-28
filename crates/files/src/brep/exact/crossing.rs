@@ -13,6 +13,12 @@ use super::net::SheetSurface;
 /// Most pieces of one spline
 const MOST_PIECES: usize = 4_000;
 
+/// Most recursive splits of one piece before giving up on a smooth crossing
+const MOST_SPLITS: usize = 32;
+
+/// A child half must shrink below this share of its parent so splitting makes progress
+const MAX_HALF_SHARE: f64 = 0.95;
+
 /// The shortest piece in mm. Knots that are closer are one for some programs
 const SHORTEST: f64 = 1e-3;
 
@@ -86,19 +92,27 @@ impl Piece {
     }
 
     /// Adds the pieces that stay on both surfaces from the start to the end of this one
-    fn split(self, sides: [&SheetSurface; 2], out: &mut Vec<Self>) -> Option<()> {
+    fn split(self, sides: [&SheetSurface; 2], depth: usize, out: &mut Vec<Self>) -> Option<()> {
         let is_close = (1..8).all(|i| gap_from(&sides, self.at(f64::from(i) / 8.0)) <= EXACT / 2.0);
         if is_close {
             out.push(self);
             return (out.len() <= MOST_PIECES).then_some(());
         }
-        if self.long < 2.0 * SHORTEST {
+        if depth >= MOST_SPLITS || self.long < 2.0 * SHORTEST {
             return None;
         }
         let at = settled(&sides, self.at(0.5))?;
         let middle = Stop::on(sides, at, self.to.at - self.from.at)?;
-        Self::between(self.from, middle)?.split(sides, out)?;
-        Self::between(middle, self.to)?.split(sides, out)
+        let left = Self::between(self.from, middle)?;
+        let right = Self::between(middle, self.to)?;
+        // stop if settling pulled the midpoint back near an end or made a sliver knot
+        let shortest = left.long.min(right.long);
+        let longest = left.long.max(right.long);
+        if !(shortest >= SHORTEST && longest < self.long * MAX_HALF_SHARE) {
+            return None;
+        }
+        left.split(sides, depth + 1, out)?;
+        right.split(sides, depth + 1, out)
     }
 }
 
@@ -164,7 +178,7 @@ pub(super) fn crossing(
         for (p, share) in places[from + 1..to].iter_mut().zip(shares(&is_behind)) {
             *p = settled(&sides, piece.at(share))?;
         }
-        piece.split(sides, &mut pieces)?;
+        piece.split(sides, 0, &mut pieces)?;
     }
     places.truncate(points.len());
     let mut looks: Vec<V3> = pieces
@@ -195,4 +209,70 @@ fn spline(pieces: &[Piece]) -> Option<EdgeCurve> {
     EdgeSpline::new(3, controls, &knots)
         .ok()
         .map(EdgeCurve::Spline)
+}
+
+#[cfg(test)]
+mod tests {
+    use feruscad_kernel::trig::{cos, sin};
+    use feruscad_kernel::{Axis, Direction, ORIGIN, Surface, v3};
+
+    use super::*;
+
+    fn cylinder_surface(direction: Direction, radius: f64) -> SheetSurface {
+        SheetSurface::Plain(Surface::Cylinder {
+            axis: Axis {
+                through: ORIGIN,
+                direction,
+            },
+            radius,
+            hollow: false,
+        })
+    }
+
+    #[test]
+    fn crossing_fits_perpendicular_cylinders() {
+        let shaft = cylinder_surface(Direction::Z, 10.0);
+        let bore = cylinder_surface(Direction::X, 5.0);
+        let points: Vec<V3> = (0..=8)
+            .map(|i| {
+                let angle = f64::from(i) * 0.1;
+                let y = 5.0 * sin(angle);
+                let z = 5.0 * cos(angle);
+                v3((100.0 - y * y).sqrt(), y, z)
+            })
+            .collect();
+        let fitted = crossing([&shaft, &bore], &points, false);
+        assert!(fitted.is_some());
+    }
+
+    #[test]
+    fn split_refuses_depth_limit_and_stalled_midpoint() {
+        let shaft = cylinder_surface(Direction::Z, 10.0);
+        let bore = cylinder_surface(Direction::X, 5.0);
+        let sides = [&shaft, &bore];
+        let p0 = v3(10.0, 0.0, 5.0);
+        let y1 = 5.0 * sin(0.8);
+        let z1 = 5.0 * cos(0.8);
+        let p1 = v3((100.0 - y1 * y1).sqrt(), y1, z1);
+        let from = Stop::on(sides, p0, p1 - p0).unwrap();
+        let to = Stop::on(sides, p1, p1 - p0).unwrap();
+        let normal = Piece::between(from, to).unwrap();
+
+        // hitting the depth cap refuses cleanly instead of recursing forever
+        let mut out = Vec::new();
+        assert!(normal.split(sides, MOST_SPLITS, &mut out).is_none());
+
+        // a near-tangent crossing between equal-radius cylinders must not overflow the stack
+        let equal_a = cylinder_surface(Direction::Z, 10.0);
+        let equal_b = cylinder_surface(Direction::X, 10.0);
+        let tangent_points: Vec<V3> = (1..=8)
+            .map(|i| {
+                let angle = f64::from(i) * 0.02;
+                let s = 10.0 * sin(angle);
+                let c = 10.0 * cos(angle);
+                v3(s, c, s)
+            })
+            .collect();
+        let _ = crossing([&equal_a, &equal_b], &tangent_points, false);
+    }
 }
