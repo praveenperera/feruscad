@@ -38,7 +38,11 @@ function native(args, refused = false) {
   const result = spawnSync(cli, [...args, "--json"], { cwd: dir, encoding: "utf8" });
   if (result.error) throw result.error;
   assert.equal(result.status === 0, !refused, result.stderr || result.stdout);
-  return JSON.parse(result.stdout);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(typeof parsed.ok, "boolean", result.stdout);
+  assert.equal(parsed.ok, !refused, result.stdout);
+  const { ok: _ok, ...rest } = parsed;
+  return rest;
 }
 
 async function suite(pathname, extended) {

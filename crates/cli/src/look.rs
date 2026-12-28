@@ -110,6 +110,31 @@ fn format_file(path: &Path, name: &str, only_check: bool) -> Formatted {
     }
 }
 
+const CLI_EXPLANATIONS: &[Explanation] = &[Explanation {
+    code: "cad_history_refused",
+    text: "Strict CAD history export could not keep every step editable, so no CAD file was written. Pass --cad-history allow-fixed to allow checked fixed or numeric geometry, or use --step or --fcstd when separate bodies are needed.",
+    wrong: None,
+    right: None,
+}];
+
+fn copy_explanation(own: &Explanation) -> Explanation {
+    Explanation {
+        code: own.code,
+        text: own.text,
+        wrong: own.wrong,
+        right: own.right,
+    }
+}
+
+fn explanation(code: &str) -> Option<Explanation> {
+    explanation_of(code).or_else(|| {
+        CLI_EXPLANATIONS
+            .iter()
+            .find(|own| own.code == code)
+            .map(copy_explanation)
+    })
+}
+
 /// The same for a caller that reads JSON
 pub fn explanation_fields(own: &Explanation) -> Vec<(&'static str, Json)> {
     vec![
@@ -122,7 +147,10 @@ pub fn explanation_fields(own: &Explanation) -> Vec<(&'static str, Json)> {
 
 pub fn explain(code: Option<&str>, json: bool) -> Answer {
     let Some(code) = code else {
-        let all: Vec<_> = codes().filter_map(explanation_of).collect();
+        let all: Vec<_> = codes()
+            .filter_map(explanation_of)
+            .chain(CLI_EXPLANATIONS.iter().map(copy_explanation))
+            .collect();
         let text = if json {
             let row = |own: &Explanation| {
                 Json::Object(vec![("code", own.code.into()), ("text", own.text.into())])
@@ -143,7 +171,7 @@ pub fn explain(code: Option<&str>, json: bool) -> Answer {
         .trim_start_matches("error")
         .trim_start_matches("warning")
         .trim_matches(['[', ']', ':']);
-    let Some(own) = explanation_of(word) else {
+    let Some(own) = explanation(word) else {
         let hint = "`feruscad explain` lists all codes";
         return failure(
             Code::UnknownCode,

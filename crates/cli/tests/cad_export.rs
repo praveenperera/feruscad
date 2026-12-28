@@ -656,9 +656,37 @@ fn build() -> Result<Design> {
             "strict CAD history refused for part pair",
             "body_metadata_omitted",
             "use --step or --fcstd",
-            "--cad-history allow-fixed",
+            "Pass --cad-history allow-fixed",
         ],
     );
+    for args in [
+        &["--ipt", "pair.IPT"][..],
+        &["--sldprt", "pair.SLDPRT"][..],
+        &["--ipt", "pair.IPT", "--f3d", "pair.F3D"][..],
+    ] {
+        let cmd: Vec<_> = ["export", "model.fcad"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .chain(["--cad-history", "strict"])
+            .collect();
+        let (exit, text) = folder.told(&cmd);
+        assert_eq!(exit, 1, "{text}");
+        assert_has(
+            &text,
+            &[
+                "error[cad_history_refused]",
+                "strict CAD history refused for part pair",
+                "body_metadata_omitted",
+                "--step or --fcstd",
+                "--f3d --cad-history allow-fixed",
+                "one connected solid",
+            ],
+        );
+        assert!(
+            !text.contains("Pass --cad-history allow-fixed"),
+            "disconnected {args:?} strict refusal must not suggest bare allow-fixed: {text}"
+        );
+    }
 
     let report = export(&folder, &["--f3d", "pair.F3D"]);
     let entry = &report["export"]["cad"][0];

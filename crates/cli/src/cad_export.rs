@@ -133,7 +133,11 @@ impl<'a> CadRequest<'a> {
         }
     }
 
-    fn prepare(&self, verified: &Verified) -> Result<CadPart, ExportFailure> {
+    fn prepare(
+        &self,
+        verified: &Verified,
+        formats: &[CadFormat],
+    ) -> Result<CadPart, ExportFailure> {
         let design = verified.design();
         let part = self.select(design)?;
         let name = part.name().as_str();
@@ -142,16 +146,25 @@ impl<'a> CadRequest<'a> {
         let solids: Vec<_> = bodies.iter().map(|b| b.solid().kernel()).collect();
         let solid = Solid::join_all(&solids).map_err(|e| fault(e.to_string()))?;
         let pieces_after = solid.bodies().map(|v| v.len()).ok();
+        let disconnected = pieces_after.is_some_and(|n| n > 1);
+        let any_single_solid_only = formats
+            .iter()
+            .any(|f| matches!(f, CadFormat::Ipt | CadFormat::Sldprt));
         let bodies_merged = bodies.len() > 1 && pieces_after.is_none_or(|n| n < bodies.len());
         let construction = if bodies.len() > 1 {
             let loss = multi_body_transfer(name, &bodies, bodies_merged);
             if self.mode == HistoryMode::Strict {
+                let hint = if disconnected && any_single_solid_only {
+                    "Use --step or --fcstd to keep separate bodies and colors, or export with --f3d --cad-history allow-fixed (Inventor and SOLIDWORKS require one connected solid)."
+                } else {
+                    "Pass --cad-history allow-fixed (the default) to write a checked fixed solid, or use --step or --fcstd to keep separate bodies and colors."
+                };
                 return Err(ExportFailure::cad_history_refused(
                     refusal(
                         &format!("strict CAD history refused for part {name}"),
                         &[loss],
                     ),
-                    "Pass --cad-history allow-fixed (the default) to write a checked fixed solid, or use --step or --fcstd to keep separate bodies and colors.",
+                    hint,
                 ));
             }
             Construction::Fixed { losses: vec![loss] }
@@ -164,12 +177,17 @@ impl<'a> CadRequest<'a> {
                     notes,
                 },
                 Err(losses) if self.mode == HistoryMode::Strict => {
+                    let hint = if disconnected && any_single_solid_only {
+                        "Use --step or --fcstd, or export with --f3d --cad-history allow-fixed (Inventor and SOLIDWORKS require one connected solid)."
+                    } else {
+                        "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids."
+                    };
                     return Err(ExportFailure::cad_history_refused(
                         refusal(
                             &format!("strict CAD history refused for part {name}"),
                             &losses,
                         ),
-                        "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids.",
+                        hint,
                     ));
                 }
                 Err(losses) => Construction::Fixed { losses },
@@ -205,7 +223,8 @@ impl<'a> CadExportWanted<'a> {
     }
 
     pub fn prepare(&self, verified: &Verified) -> Result<CadPart, ExportFailure> {
-        self.request.prepare(verified)
+        let formats: Vec<_> = self.outputs().map(|output| output.format).collect();
+        self.request.prepare(verified, &formats)
     }
 }
 

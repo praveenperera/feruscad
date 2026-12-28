@@ -338,6 +338,51 @@ try {
     assert.ok(await page.isDisabled("#convert"));
   }
 
+  // STEP repairs checkbox must hide and reset when a subsequent file fails before inventory
+  let flippedRepairFace = false;
+  const repairableStep = plate.step
+    .toString("utf8")
+    .split("\n")
+    .map(line => {
+      if (!flippedRepairFace && line.includes("FACE_OUTER_BOUND(") && line.endsWith(",.T.);")) {
+        flippedRepairFace = true;
+        return line.replace(",.T.);", ",.F.);");
+      }
+      return line;
+    })
+    .join("\n");
+  assert.ok(flippedRepairFace, "expected FACE_OUTER_BOUND in plate STEP");
+  async function openRepairableStep() {
+    await upload("repairable.step", repairableStep);
+    await status("Accept listed STEP repairs");
+    assert.ok(await page.isVisible("#repairs"));
+    await page.check("#repair");
+    await ready();
+    assert.match(await page.innerText("#command"), /--allow-repairs/);
+  }
+  await openRepairableStep();
+  await upload("needs-unit.stl", stl);
+  await status("Choose the source unit");
+  assert.ok(await page.isHidden("#repairs"));
+  assert.equal(await page.isChecked("#repair"), false);
+  await page.selectOption("#unit", "mm");
+  await ready();
+  assert.ok(await page.isHidden("#repairs"));
+  assert.doesNotMatch(await page.innerText("#command"), /--allow-repairs/);
+
+  await openRepairableStep();
+  await upload("bad.glb", "not-a-glb");
+  await status("unrecognized source format");
+  assert.ok(await page.isHidden("#repairs"));
+  assert.equal(await page.isChecked("#repair"), false);
+
+  await openRepairableStep();
+  await drop("big.glb", null, 26 * 1024 * 1024);
+  await status("25 MiB");
+  assert.ok(await page.isHidden("#repairs"));
+  assert.equal(await page.isChecked("#repair"), false);
+  assert.doesNotMatch(await page.innerText("#command"), /--allow-repairs/);
+
   // exercise lazy WASM load failure: local CLI fallback stays available
   const failCadmpeg = route => route.fulfill({ status: 200, contentType: "application/gzip", body: "not-gzip" });
   await context.route("**/convert/feruscad_wasm_cadmpeg.wasm.gz", failCadmpeg);

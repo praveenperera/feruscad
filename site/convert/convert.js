@@ -135,7 +135,7 @@ function open(file, unit = null) {
   byId("look").value = "cut";
   byId("repair").checked = false;
   showCommand(null);
-  byId("start").hidden = byId("inventory").hidden = true;
+  byId("start").hidden = byId("inventory").hidden = byId("repairs").hidden = true;
   byId("work").hidden = false;
   byId("options").hidden = byId("convert").hidden = true;
   text("name", file.name);
@@ -302,9 +302,12 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
     list.append(entry);
   }
   if (refused) {
-    const limitMessage = message
-      ? message[0].toUpperCase() + message.slice(1).replace(/\.?$/, ".")
-      : "Conversion exceeded a browser resource limit.";
+    const isTriangleLimit = /triangle/i.test(message || "");
+    const limitMessage = isTriangleLimit
+      ? "The browser limit is 500,000 triangles."
+      : message
+        ? message[0].toUpperCase() + message.slice(1).replace(/\.?$/, ".")
+        : "Conversion exceeded a browser resource limit.";
     const limitAdvice = current?.command
       ? " Select fewer parts or use the local command below."
       : " Select fewer parts or export a smaller file.";

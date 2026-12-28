@@ -1001,6 +1001,30 @@ fn codes_and_calls_can_be_looked_up() {
     let (exit, text) = folder.told(&["explain", "error[open_path]:"]);
     assert_eq!(exit, 0);
     assert_has(&text, &["open_path: ", "wrong:", "right:", ".close()?"]);
+    let (exit, text) = folder.told(&["explain", "cad_history_refused"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &["cad_history_refused: ", "--cad-history allow-fixed"],
+    );
+    let (exit, text) = folder.told(&["explain", "error[cad_history_refused]:"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["cad_history_refused: "]);
+    let (exit, text) = folder.told(&["explain", "cad_history_refused", "--json"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(
+        &text,
+        &[
+            r#""code":"cad_history_refused""#,
+            "--cad-history allow-fixed",
+        ],
+    );
+    let (exit, text) = folder.told(&["explain"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["cad_history_refused: "]);
+    let (exit, text) = folder.told(&["explain", "--json"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &[r#""codes":["#, r#""code":"cad_history_refused""#]);
     let (exit, text) = folder.told(&["explain", "nonsense"]);
     assert_eq!(exit, 2);
     assert_has(&text, &["there is no code nonsense"]);
