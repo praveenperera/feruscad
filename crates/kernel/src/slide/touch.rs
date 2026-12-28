@@ -1,5 +1,6 @@
 //! The nearest points of two triangles
 
+use crate::gap::along_segment;
 use crate::vector::V3;
 
 /// The nearest points of two triangles
@@ -75,14 +76,18 @@ fn on_triangle(p: V3, q: [V3; 3], n: V3) -> V3 {
     if n.dot(n) > 0.0 && is_over(p, q, n) {
         return p - n * ((p - q[0]).dot(n) / n.dot(n));
     }
-    (0..3).fold(q[0], |best, e| {
-        let (_, on) = between([p, p], [q[e], q[(e + 1) % 3]]);
-        if (on - p).len() < (best - p).len() {
-            on
-        } else {
-            best
+    // keep the first witness on ties, including ties after the square root
+    let mut best = q[0];
+    let mut distance = (best - p).len();
+    for [a, b] in [[q[0], q[1]], [q[1], q[2]], [q[2], q[0]]] {
+        let on = a + along_segment(p - a, b - a);
+        let gap = (on - p).len();
+        if gap < distance {
+            best = on;
+            distance = gap;
         }
-    })
+    }
+    best
 }
 
 /// The nearest points of two segments, either of which may be a point
@@ -107,4 +112,37 @@ fn between([a, b]: [V3; 2], [c, d]: [V3; 2]) -> (V3, V3) {
         0.0
     };
     (a + u * s, c + v * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Touch, along_segment, between};
+    use crate::vector::{ORIGIN, v3};
+
+    #[test]
+    fn projection_preserves_the_segment_witness() {
+        let points = [
+            ORIGIN,
+            v3(-0.0, -0.0, -0.0),
+            v3(1.0, -2.0, 0.5),
+            v3(-3.0, 2.0, -1.0),
+            v3(1000.0, 0.0, 1e-9),
+        ];
+        for a in points {
+            for b in points {
+                for p in points {
+                    let on = a + along_segment(p - a, b - a);
+                    let (_, expected) = between([p, p], [a, b]);
+                    for (x, y) in [(on.x, expected.x), (on.y, expected.y), (on.z, expected.z)] {
+                        assert_eq!(x.to_bits(), y.to_bits());
+                    }
+                }
+            }
+        }
+        let p = v3(1.0, -2.0, 0.0);
+        let touch = Touch::of([p; 3], [ORIGIN, v3(4.0, 0.0, 0.0), ORIGIN]);
+        assert_eq!(touch.gap, 2.0);
+        assert_eq!(touch.on_a, p);
+        assert_eq!(touch.on_b, v3(1.0, 0.0, 0.0));
+    }
 }

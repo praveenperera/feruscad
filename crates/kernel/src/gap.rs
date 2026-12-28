@@ -8,7 +8,7 @@ use crate::nearest::{closest_on_segment, closest_on_triangle, is_above};
 use crate::solid::Solid;
 use crate::tolerance::HAIR;
 use crate::tree::{BoxTree, TreeKind};
-use crate::vector::V3;
+use crate::vector::{ORIGIN, V3};
 
 /// How two solids sit in relation to each other
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,8 +123,25 @@ pub(crate) fn point_triangle_gap2(p: V3, [a, b, c]: [V3; 3]) -> f64 {
 }
 
 /// The squared distance from a point to a segment
-pub(crate) fn point_segment_gap2(p: V3, s: [V3; 2]) -> f64 {
-    segment_gap2([p, p], s)
+pub(crate) fn point_segment_gap2(p: V3, [a, b]: [V3; 2]) -> f64 {
+    let offset = p - a;
+    // subtract in the local frame to keep small gaps far from the origin
+    let gap = offset - along_segment(offset, b - a);
+    gap.dot(gap)
+}
+
+/// The nearest point on a segment, relative to its start
+#[inline]
+pub(crate) fn along_segment(offset: V3, edge: V3) -> V3 {
+    let length2 = edge.dot(edge);
+    // a point has zero direction in the segment pair calculation. Keep its
+    // contribution to the numerator so even the sign of a zero stays the same
+    let t = if length2 > 0.0 {
+        ((ORIGIN.dot(edge) + edge.dot(offset)) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    edge * t
 }
 
 /// The squared distance between two segments, either of which may be a point
@@ -475,5 +492,7 @@ mod tests {
         let spot = v3(7.0, 0.0, 0.0);
         assert_eq!(segment_gap2([spot, spot], [FLOOR[0], FLOOR[1]]), 9.0);
         assert_eq!(segment_gap2([spot, spot], [spot, spot]), 0.0);
+        assert_eq!(point_segment_gap2(spot, [spot, spot]), 0.0);
+        assert_eq!(point_segment_gap2(spot, [FLOOR[0], FLOOR[1]]), 9.0);
     }
 }
