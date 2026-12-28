@@ -3,7 +3,7 @@ import { preview } from "./preview.js";
 
 const byId = id => document.getElementById(id);
 const text = (id, value) => { byId(id).textContent = value; };
-const solidFormats = new Set(["step", "3mf", "glb", "stl", "obj"]);
+const solidFormats = new Set(["step", "xt", "xb", "iges", "fcstd", "3mf", "glb", "stl", "obj"]);
 const urls = [];
 let dispose;
 let worker;
@@ -53,7 +53,8 @@ function showCommand(command) {
 
 function sourcePair(file, detected) {
   const extension = file.name.split(".").pop().toLowerCase();
-  const format = detected ?? (extension === "stp" ? "step" : extension);
+  const aliases = { stp: "step", x_t: "xt", x_b: "xb", igs: "iges" };
+  const format = detected ?? aliases[extension] ?? extension;
   return formats.find(pair => pair.source === format);
 }
 
@@ -145,8 +146,9 @@ function opened(data) {
     (data.tooLarge === "browser" && unitless && !current.unit);
   byId("options").hidden = !pair && !needsUnit;
   byId("convert").hidden = !pair;
+  const labels = { stl: "Binary STL", xt: "Parasolid XT", xb: "Parasolid XB", fcstd: "FCStd" };
   byId("target").replaceChildren(...(pair?.targets ?? []).map(t =>
-    new Option(t === "stl" ? "Binary STL" : t.toUpperCase(), t)));
+    new Option(labels[t] ?? t.toUpperCase(), t)));
   if (pair?.targets.includes(current.previous)) byId("target").value = current.previous;
   byId("units").hidden = !needsUnit && !unitless && !["dxf", "svg"].includes(format);
   byId("unit").options[0].textContent = unitless || needsUnit ? "Choose unit" : "From file";

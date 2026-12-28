@@ -56,9 +56,10 @@ function path(name) {
 
 export function destination(name, { target, selection, allow_repairs }, unit) {
   const stem = name.replace(/\.[^.]*$/, "");
-  const proposed = stem + "." + target.format;
+  const extension = { xt: "x_t", xb: "x_b" }[target.format] ?? target.format;
+  const proposed = stem + "." + extension;
   const output = proposed.toLowerCase() === name.toLowerCase()
-    ? stem + "-converted." + target.format : proposed;
+    ? stem + "-converted." + extension : proposed;
   const args = ["feruscad", "convert", path(name), "--to", target.format, "-o", path(output)];
   if (unit) args.push("--unit", unit);
   if (target.look) args.push("--svg-look", target.look);

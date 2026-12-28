@@ -98,7 +98,7 @@ try {
   assert.ok(await page.isHidden("#download"));
   assert.ok(await page.isHidden("#cancel"));
 
-  for (const ext of ["step", "stp", "3mf", "glb", "stl", "obj", "dxf", "svg"]) {
+  for (const ext of ["step", "stp", "x_t", "x_b", "iges", "igs", "fcstd", "3mf", "glb", "stl", "obj", "dxf", "svg"]) {
     assert.ok((await page.getAttribute("#file", "accept")).split(",").includes("." + ext));
   }
   async function mesh(name, bytes, target, unit, expectRed = false) {
@@ -142,6 +142,10 @@ try {
     return result;
   }
   const core = await mesh("motor.step", motor, "3mf");
+  const xt = await mesh("motor.step", motor, "xt");
+  await mesh("motor.x_t", xt, "step");
+  await mesh("motor.step", motor, "iges");
+  await mesh("motor.step", motor, "fcstd");
   const obj = await mesh("motor.3mf", core, "obj");
   const glb = await mesh("motor.obj", obj, "glb", "mm");
   const stl = await mesh("motor.glb", glb, "stl");

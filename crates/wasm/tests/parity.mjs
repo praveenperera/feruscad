@@ -92,9 +92,9 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
     assert.equal(light.preview, undefined);
     assert.equal(light.preview_format, undefined);
     if (format === "dxf") assert.match(new TextDecoder().decode(done.preview), /<svg/);
-    if (["glb", "stl", "3mf", "obj"].includes(format)) {
+    if (["glb", "stl", "3mf", "obj", "step", "xt", "xb", "iges", "fcstd"].includes(format)) {
       assert.equal(done.preview_error, undefined);
-      if (format === "3mf") assert.equal(done.preview_format, "glb");
+      if (["3mf", "step", "xt", "xb", "iges", "fcstd"].includes(format)) assert.equal(done.preview_format, "glb");
       if (format === "obj") assert.equal(done.preview_format, "stl");
       const vertices = triangles(done.preview ?? done.artifact, done.preview_format ?? format);
       assert.ok(vertices.length > 0 && vertices.every(Number.isFinite));
@@ -141,6 +141,17 @@ try {
     }
   }
   assert.equal(destination("gear.OBJ", { target: { format: "obj" } }, "mm").output, "gear-converted.obj");
+  assert.equal(destination("motor.step", { target: { format: "xt" } }).output, "motor.x_t");
+  assert.equal(destination("motor.x_t", { target: { format: "xt" } }).output, "motor-converted.x_t");
+  assert.equal(destination("motor.step", { target: { format: "xb" } }).output, "motor.x_b");
+  const xt = await compare("motor.step", motor, "xt");
+  await compare("motor.x_t", xt, "step");
+  const xb = await compare("motor.step", motor, "xb");
+  await compare("motor.x_b", xb, "glb");
+  const iges = await compare("motor.step", motor, "iges");
+  await compare("motor.iges", iges, "step");
+  const fcstd = await compare("motor.step", motor, "fcstd");
+  await compare("motor.fcstd", fcstd, "step");
   const copies = await compare("repeated.step", repeated, "3mf");
   await compare("copies.3mf", copies, "obj", { ids: ["mesh-2.2"] });
   await compare("paint.3mf", readFileSync("crates/exchange/tests/fixtures/appearance.3mf"), "3mf");
