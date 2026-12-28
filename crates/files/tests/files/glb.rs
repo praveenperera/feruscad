@@ -7,7 +7,7 @@ use feruscad_files::{
     ImportError, ImportErrorKind as Kind, read_glb, read_glb_instances, read_glb_placements,
 };
 use feruscad_kernel::{
-    Color, Id, Painted,
+    Bounds, Color, Id, Painted,
     ShapeErrorKind::{OutOfReach, Singular},
     Solid, V3, v3,
 };
@@ -700,6 +700,107 @@ fn shared_meshes_keep_per_node_checks_and_world_bounds() {
         read_glb_placements(&far, FileUnit::Meter).unwrap_err(),
         fault
     );
+}
+
+/// The brick file where the first triangles are these, with this many nodes for the one mesh
+fn few(triangles: &[[u16; 3]], groups: usize, copies: usize) -> Vec<u8> {
+    let count = 3 * triangles.len();
+    let lists = LISTS.replace(r#""count":36"#, &format!(r#""count":{count}"#));
+    let group = [r#"{"attributes":{"POSITION":0},"indices":1}"#];
+    let groups = group.repeat(groups).join(",");
+    let nodes = [r#"{"mesh":0}"#].repeat(copies).join(",");
+    let text = format!(
+        r#"{{"asset":{{"version":"2.0"}},{lists},"meshes":[{{"primitives":[{groups}]}}],"nodes":[{nodes}]}}"#
+    );
+    let mut body = bytes_of(&brick());
+    for (row, corner) in triangles.iter().flatten().enumerate() {
+        body[96 + 2 * row..98 + 2 * row].copy_from_slice(&corner.to_le_bytes());
+    }
+    file(&text, &body)
+}
+
+#[test]
+fn shared_mesh_copies_count_against_the_group_limit() {
+    let most = few(&[[0, 1, 2]], 1000, 100);
+    let (instances, skipped) = read_glb_instances(&most).unwrap();
+    assert_eq!((instances.len(), skipped), (100, 0));
+    let (placed, skipped) = read_glb_placements(&most, FileUnit::Meter).unwrap();
+    assert_eq!((placed.len(), skipped), (100, 0));
+    assert!(placed.iter().all(|p| p.triangles == 1000));
+    // one more copy of 1,000 groups, with only 101,000 triangles in total
+    let over = few(&[[0, 1, 2]], 1000, 101);
+    let expected = Kind::TooMany { most: 100_000 }.at(Node, 100);
+    assert_eq!(read_glb_instances(&over).unwrap_err(), expected);
+    assert_eq!(
+        read_glb_placements(&over, FileUnit::Meter).unwrap_err(),
+        expected
+    );
+}
+
+#[test]
+fn every_copy_reports_the_triangles_that_its_shared_mesh_lost() {
+    let data = few(&[[0, 1, 2], [0, 0, 7], [7, 3, 3]], 1, 3);
+    let (instances, skipped) = read_glb_instances(&data).unwrap();
+    assert_eq!(skipped, 0);
+    let found: Vec<_> = instances
+        .iter()
+        .map(|i| (i.mesh.mesh().triangles().len(), i.collapsed))
+        .collect();
+    assert_eq!(found, [(1, 2); 3]);
+}
+
+#[test]
+fn placed_measurements_leave_out_triangles_with_coincident_corners() {
+    let solid = brick();
+    let around = |p: V3| Bounds { low: p, high: p };
+    let near = solid.points().iter().take(3);
+    let near = near.fold(Bounds::NONE, |b, &p| b.join(around(p)));
+    // a corner that only the collapsed triangle has would make the box larger
+    let far = solid.points().iter().position(|&p| !near.holds(around(p)));
+    let far = far.unwrap() as u16;
+    let data = few(&[[0, 1, 2], [0, 0, far]], 1, 1);
+    let (placed, skipped) = read_glb_placements(&data, FileUnit::Meter).unwrap();
+    assert_eq!((placed.len(), skipped), (1, 0));
+    assert_eq!(placed[0].triangles, 1);
+    let world = read(&data).unwrap();
+    let mesh = world.parts[0].mesh.mesh();
+    assert_eq!(mesh.triangles().len(), 1);
+    assert_eq!(placed[0].bounds, mesh.bounds().unwrap());
+}
+
+#[test]
+fn placed_measurements_skip_a_mesh_of_needles_only() {
+    // three places on one line in the second mesh, all distinct
+    let line: Vec<u8> = [0.0_f32, 0.0, 0.0, 0.01, 0.0, 0.0, 0.02, 0.0, 0.0]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    let lists = LISTS
+        .replace(r#""byteLength":168}"#, r#""byteLength":204}"#)
+        .replace(
+            r#""byteLength":72}]"#,
+            r#""byteLength":72},{"buffer":0,"byteOffset":168,"byteLength":36}]"#,
+        )
+        .replace(
+            r#""count":36,"type":"SCALAR"}]"#,
+            r#""count":36,"type":"SCALAR"},{"bufferView":2,"componentType":5126,"count":3,"type":"VEC3"}]"#,
+        );
+    let meshes = concat!(
+        r#""meshes":[{"name":"brick","primitives":[{"attributes":{"POSITION":0},"indices":1}]},"#,
+        r#"{"name":"needle","primitives":[{"attributes":{"POSITION":2}}]}]"#
+    );
+    let text = format!(
+        r#"{{"asset":{{"version":"2.0"}},{lists},{meshes},"nodes":[{{"mesh":1}},{{"mesh":0}}]}}"#
+    );
+    let data = file(&text, &[bytes_of(&brick()), line].concat());
+    let (placed, skipped) = read_glb_placements(&data, FileUnit::Meter).unwrap();
+    assert_eq!((placed.len(), skipped), (1, 1));
+    assert_eq!(
+        (placed[0].name.as_str(), placed[0].triangles),
+        ("brick", 12)
+    );
+    let world = read(&data).unwrap();
+    assert_eq!((world.parts.len(), world.skipped), (1, 1));
 }
 
 #[test]
