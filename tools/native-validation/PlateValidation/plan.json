@@ -1,0 +1,8 @@
+[
+  {"name":"nominal",   "edit":{},               "width":60,"thickness":10,"fillet":3},
+  {"name":"width",     "edit":{"width":72},     "width":72,"thickness":10,"fillet":3},
+  {"name":"restored",  "edit":{"width":60},     "width":60,"thickness":10,"fillet":3},
+  {"name":"thickness", "edit":{"thickness":12}, "width":60,"thickness":12,"fillet":3},
+  {"name":"limit",     "edit":{"fillet":4},     "width":60,"thickness":12,"fillet":4},
+  {"name":"accepted",  "edit":{"fillet":3},     "width":60,"thickness":12,"fillet":3}
+]

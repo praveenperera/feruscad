@@ -1,0 +1,11 @@
+{
+  "autodeskProduct": "Fusion360",
+  "type": "addin",
+  "id": "ae7606fb-9184-4dde-998a-1b28c8c04c23",
+  "author": "FerusCAD",
+  "description": {"": "Validate a local FerusCAD plate archive on request"},
+  "version": "1.0.0",
+  "runOnStartup": false,
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}
