@@ -176,7 +176,9 @@ history/parametric/output.rs step_file 9dbb68b62e168497
 history/parametric/output.rs freecad_file 8d3707ab8dbe4d1a
 history/parametric/output.rs faceted 02fb5c276f59922c
 history/parametric/output.rs freecad_body 3af382efdabe368d
-history/parametric/rebuild.rs module abf8bcfe39cc6637
+history/parametric/rebuild.rs module 90f473892a55df27
+history/parametric/rebuild.rs stage_solid d1a1224738691022
+history/parametric/rebuild.rs stage_count 64c16dde364b1de1
 history/parametric/rebuild.rs fmt c88a0f868471313d
 history/parametric/rebuild.rs shape 0692cb65b896f95d
 history/parametric/rebuild.rs lost 3a77f6796b68fff9

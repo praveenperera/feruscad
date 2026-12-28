@@ -120,3 +120,64 @@ fn measurements_require_a_known_part_and_matching_units() {
         Err(ModelError::Formula { .. })
     ));
 }
+
+#[test]
+fn rebuilt_stages_expose_intermediate_solids() {
+    use feruscad_files::parametric::{
+        Depth, PlannedFeature, PlannedLoop, PlannedPoint, PlannedRule, PlannedSketch, StepOrigin,
+        Support, Work,
+    };
+    use feruscad_kernel::{FaceName, PlaneName, v2};
+
+    let stock = block(v3(20., 20., 10.), BoxPosition::Corner(ORIGIN)).unwrap();
+    let hole_sketch = PlannedSketch::new(
+        vec![PlannedPoint {
+            name: key("c"),
+            near: v2(10., 10.),
+        }],
+        vec![PlannedRule::At {
+            point: key("c"),
+            x: Formula::mm(10.),
+            y: Formula::mm(10.),
+        }],
+        PlannedLoop::Circle {
+            center: key("c"),
+            radius: Formula::mm(3.),
+        },
+        vec![],
+    )
+    .unwrap();
+    let model = ParametricModel::new(
+        key("stages"),
+        ModelParts {
+            parts: vec![PlannedPart {
+                name: key("plate"),
+                first: FirstFeature {
+                    name: key("base"),
+                    work: FirstWork::Imported(Arc::new(stock)),
+                },
+                then: vec![PlannedFeature {
+                    name: key("bore"),
+                    work: Work::Pocket {
+                        on: Support::Face(FaceName::feature("base").end()),
+                        sketch: hole_sketch,
+                        depth: Depth::Through,
+                    },
+                    origin: StepOrigin::Authored,
+                }],
+            }],
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    let built = model.rebuild().unwrap();
+    let part = built.part(&key("plate")).unwrap();
+    assert_eq!(part.stage_count(), 2);
+    let first = part.stage_solid(0).unwrap();
+    let second = part.stage_solid(1).unwrap();
+    assert!(part.stage_solid(2).is_none());
+    assert!((first.volume() - 4000.).abs() < 1e-6);
+    assert!(second.volume() < first.volume() - 250.);
+    assert_eq!(second.volume(), part.solid.volume());
+    let _ = PlaneName::Xy;
+}

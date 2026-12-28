@@ -137,6 +137,18 @@ pub struct RebuiltPart {
     pub(crate) steps: Vec<Stage>,
 }
 
+impl RebuiltPart {
+    /// The solid after step `index`, where `0` is the first feature and `1..` follow [`PlannedPart::then`]
+    pub fn stage_solid(&self, index: usize) -> Option<&Arc<Solid>> {
+        self.steps.get(index).map(|stage| &stage.solid)
+    }
+
+    /// The number of rebuilt stages (`1 + PlannedPart::then.len()`)
+    pub fn stage_count(&self) -> usize {
+        self.steps.len()
+    }
+}
+
 /// A part after one of its steps
 #[derive(Clone, Debug)]
 pub(crate) struct Stage {
