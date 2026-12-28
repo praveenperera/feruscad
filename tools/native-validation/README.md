@@ -70,10 +70,16 @@ On normal completion or a caught error, the script closes the test document and 
 the prior app settings. It does not quit the CAD app. A session started by COM may close
 when PowerShell exits. The default time limit for the COM process is 600 seconds.
 Use `-TimeoutSeconds 1200` for a slower host. A timeout stops only the PowerShell worker
-and fails the run. A blocked CAD dialog can prevent cleanup. Check the app for open
+and fails the run. During the run, `progress.json` records the current stage, whether
+the app started and its version when available. If the worker stops before it publishes
+`native.json`, the wrapper uses the last complete progress record for the failure report.
+It removes the progress file after reporting. A blocked CAD dialog can prevent cleanup. Check the app for open
 test documents and restore settings or restart the app before retrying.
 
-The script writes `native.json` and prints the app result. Return the whole output directory.
+The script writes `native.json` and prints the app result. If the worker publishes a report
+but its process exit code is missing or nonzero, the command fails and prints a wrapper
+error with the recorded states and hashes. The original `native.json` stays intact.
+Return the whole output directory.
 For a local geometry check in the same command, append
 `-Verifier .\native-validation.exe -FerusCAD C:\bin\feruscad.exe`. The script then saves
 `verification.json` and returns the verifier exit code.
@@ -164,7 +170,10 @@ go vet ./...
 
 The Fusion mock loads each saved copy from disk and checks the event, edits, rebuilds,
 exports, hashes and failure reports. PowerShell tests use `-Mock -MockCad` with in-memory
-app objects. They check feature failures, dialog settings, cleanup and file hashes.
+app objects. The SOLIDWORKS mock uses PowerShell's Add-Type to provide a writable
+indexed Equation property. Both mocks run all six states and check file hashes.
+The tests also cover feature failures, dialog settings, cleanup, worker exit codes
+and a timeout during reopen.
 Mock reports always set `native_app_run` to false. Go tests use temporary synthetic
 manifests to test native acceptance and rejection. They also check lock contention and
 signal cleanup on Unix. The Go integration test exports all six states for each app.

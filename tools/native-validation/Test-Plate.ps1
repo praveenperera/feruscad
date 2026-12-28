@@ -5,6 +5,34 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = (New-Item -ItemType Directory -Path $Results).FullName
 
+# PowerShell classes cannot declare the named, writable indexer exposed by COM
+if (!('PlateEquations' -as [type])) {
+    Add-Type -TypeDefinition @'
+public sealed class PlateEquations {
+    public string[] Lines;
+    public int Writes;
+    public string Fault;
+    public int Status;
+    [System.Runtime.CompilerServices.IndexerName("Equation")]
+    public string this[int index] {
+        get { return Lines[index]; }
+        set { Lines[index] = value; Writes++; }
+    }
+    public int GetCount() { return Lines.Length; }
+    public int EvaluateAll() { return Fault == "evaluation" ? 0 : -1; }
+    public double Value(int index) {
+        Status = Fault == "equation" ? -1 : index;
+        if (index == 4) return Millimetres(0) / 2;
+        if (index == 5) return Millimetres(3);
+        return Millimetres(index);
+    }
+    private double Millimetres(int index) {
+        return int.Parse(Lines[index].Split('=')[1].TrimEnd('m'));
+    }
+}
+'@
+}
+
 class InventorMock {
     [bool]$SilentOperation = $false
     [object]$SoftwareVersion = @{ DisplayVersion = 'mock' }
@@ -70,19 +98,22 @@ class SolidWorksMock {
     [object]$ActiveDoc = $this
     [object]$Extension = $this
     [string]$Fault
+    [int]$Opens
     [int]$Closes
     [int]$Rebuilds
-    [int]$Status
+    [object]$Equations = (New-Object -TypeName PlateEquations)
+    [object]$LastProgress
     [string]RevisionNumber() { return 'mock' }
     [object]OpenDoc6($file, $type, $options, $configuration, $errors, $warnings) {
         if ($this.UserControl -or $options -ne 1 -or ![IO.File]::Exists($file)) { throw 'Bad SOLIDWORKS open' }
+        $this.Opens++
+        $this.Equations.Lines = [IO.File]::ReadAllLines($file)[1..6]
+        $this.Equations.Fault = $this.Fault
+        $progress = Join-Path ([IO.Path]::GetDirectoryName($file)) 'progress.json'
+        $this.LastProgress = [IO.File]::ReadAllText($progress) | ConvertFrom-Json
         return $this
     }
-    [object]GetEquationMgr() { return $this }
-    [int]EvaluateAll() {
-        if ($this.Fault -eq 'evaluation') { return 0 }
-        return -1
-    }
+    [object]GetEquationMgr() { return $this.Equations }
     [bool]ForceRebuild3([bool]$topOnly) {
         if ($this.ShowFeatureErrorDialog) { throw 'Feature dialog enabled' }
         $this.Rebuilds++
@@ -99,14 +130,6 @@ class SolidWorksMock {
         return $true
     }
     [object[]]GetBodies2($type, $visible) { return @('solid') }
-    [int]GetCount() { return 6 }
-    [string]Equation([int]$index) {
-        return '"{0}" = 0' -f @('width', 'depth', 'thickness', 'fillet', 'half', 'rounding')[$index]
-    }
-    [double]Value([int]$index) {
-        $this.Status = if ($this.Fault -eq 'equation') { -1 } else { $index }
-        return @(60, 40, 10, 3, 30, 3)[$index]
-    }
     [string]GetTitle() { return 'mock' }
     [string]GetPathName() { return 'mock.SLDPRT' }
     [void]ClearSelection2([bool]$all) {}
@@ -117,7 +140,7 @@ class SolidWorksMock {
             $errors.Value = 8
             return $false
         }
-        [IO.File]::WriteAllText($file, 'saved part')
+        [IO.File]::WriteAllLines($file, [string[]](@([IO.Path]::GetFileName($file)) + $this.Equations.Lines))
         return $true
     }
 }
@@ -127,15 +150,35 @@ function Test-MockRun($Cad, [string]$App, [string]$Case, [string]$Expected) {
     $null = & "$PSScriptRoot/Validate-Plate.ps1" -Mock -MockCad $Cad -App $App -Pack $root -OutputDirectory $folder
     $result = Get-Content -Raw -LiteralPath (Join-Path $folder 'native.json') | ConvertFrom-Json
     if ($result.native_app_run -ne $false -or $result.schema -ne 2) { throw "Invalid provenance in $Case" }
+    if (Get-ChildItem -LiteralPath $folder -Filter 'progress.json*') { throw "Stale progress in $Case" }
     if ($App -eq 'inventor') {
         if ($Cad.SilentOperation -or $Cad.Closes -ne $Cad.Opens) { throw "Inventor cleanup failed in $Case" }
     }
-    elseif (!$Cad.UserControl -or !$Cad.ShowFeatureErrorDialog -or $Cad.Closes -ne $Cad.Rebuilds) { throw "SOLIDWORKS cleanup failed in $Case" }
+    elseif (!$Cad.UserControl -or !$Cad.ShowFeatureErrorDialog -or $Cad.Closes -ne $Cad.Opens) { throw "SOLIDWORKS cleanup failed in $Case" }
     if ($Expected) {
         if ($result.ok -or !$result.error.Contains($Expected)) { throw "Expected $Expected, got $($result.error)" }
     }
-    elseif (!$result.ok -or $result.states.Count -ne 6 -or $result.states[1].reopened_mm.half -ne 36 -or
-        @($result.sha256.PSObject.Properties).Count -ne 13) { throw "Incomplete run in $Case - $($result | ConvertTo-Json)" }
+    else {
+        if (!$result.ok -or $result.states.Count -ne 6 -or $Cad.Opens -ne 7 -or $Cad.Closes -ne 7 -or
+            @($result.sha256.PSObject.Properties).Count -ne 13) { throw "Incomplete run in $Case - $($result | ConvertTo-Json -Depth 6)" }
+        if ($App -eq 'solidworks' -and ($Cad.Equations.Writes -ne 5 -or $Cad.Rebuilds -ne 12)) {
+            throw 'Expected five SOLIDWORKS equation writes and twelve rebuilds'
+        }
+        $expectedRows = @('nominal 60 10 3', 'width 72 10 3', 'restored 60 10 3', 'thickness 60 12 3', 'limit 60 12 4', 'accepted 60 12 3')
+        $suffix = if ($App -eq 'inventor') { 'ipt' } else { 'SLDPRT' }
+        if (!$result.sha256."input.$suffix") { throw "Missing input hash in $Case" }
+        for ($i = 0; $i -lt $expectedRows.Count; $i++) {
+            $row = $result.states[$i]
+            $mm = $row.reopened_mm
+            if ("$($row.name) $($mm.width) $($mm.thickness) $($mm.fillet)" -ne $expectedRows[$i] -or
+                $mm.half -ne ($mm.width / 2) -or $mm.rounding -ne $mm.fillet -or $mm.depth -ne 40) {
+                throw "Incorrect reopened values in $Case at $i"
+            }
+            if (!$result.sha256."$($row.name).$suffix" -or !$result.sha256."$($row.name).step") {
+                throw "Missing output hash in $Case at $i"
+            }
+        }
+    }
     foreach ($entry in $result.sha256.PSObject.Properties) {
         $actual = (Get-FileHash -LiteralPath (Join-Path $folder $entry.Name) -Algorithm SHA256).Hash
         if ($actual.ToLowerInvariant() -cne $entry.Value) { throw "Hash mismatch for $($entry.Name)" }
@@ -143,9 +186,15 @@ function Test-MockRun($Cad, [string]$App, [string]$Case, [string]$Expected) {
     "Passed $Case"
 }
 
-foreach ($suffix in 'ipt', 'SLDPRT') { [IO.File]::WriteAllText((Join-Path $root "plate.$suffix"), 'input') }
+[IO.File]::WriteAllText((Join-Path $root 'plate.ipt'), 'input')
+[IO.File]::WriteAllLines((Join-Path $root 'plate.SLDPRT'), [string[]]@(
+        "input",
+        '"width" = 60mm', '"depth" = 40mm', '"thickness" = 10mm', '"fillet" = 3mm',
+        '"half" = "width" / 2', '"rounding" = "fillet"'))
 Test-MockRun -Cad ([InventorMock]::new(0)) -App inventor -Case complete -Expected ''
 Test-MockRun -Cad ([InventorMock]::new(8)) -App inventor -Case cut -Expected 'thickness reopen - BlindCut HealthStatus 11780'
+$complete = [SolidWorksMock]::new()
+Test-MockRun -Cad $complete -App solidworks -Case solidworks -Expected ''
 foreach ($test in @{
         feature    = 'nominal reopen - SOLIDWORKS reported 1 feature problems. Fillet1 code 17'
         evaluation = 'Unexpected EvaluateAll result 0'
@@ -156,3 +205,79 @@ foreach ($test in @{
     $sw.Fault = $test.Key
     Test-MockRun -Cad $sw -App solidworks -Case $test.Key -Expected $test.Value
 }
+
+function Get-PlateTestProcess {
+    param([string]$FilePath, [string[]]$ArgumentList, [switch]$PassThru, [switch]$NoNewWindow)
+    if (!$FilePath -or !$PassThru -or !$NoNewWindow -or $ArgumentList -notcontains '-Worker') {
+        throw 'Expected a separate PowerShell worker'
+    }
+    $destination = $ArgumentList[-1].Trim('"')
+    if ($testProcess.Timeout) {
+        [IO.File]::WriteAllText((Join-Path $destination 'progress.json'), ($complete.LastProgress | ConvertTo-Json))
+    }
+    else {
+        Copy-Item -LiteralPath $workerEvidence -Destination (Join-Path $destination 'native.json')
+    }
+    return $testProcess
+}
+
+function Test-Wrapper([string]$Case, $Code, [string]$Expected) {
+    $workerEvidence = Join-Path $root 'solidworks/native.json'
+    $folder = Join-Path $root $Case
+    $testProcess = [pscustomobject]@{
+        Cached   = $false
+        Waited   = $false
+        Killed   = $false
+        Disposed = $false
+        Timeout  = $Case -eq 'timeout'
+        ExitCode = $Code
+    }
+    $testProcess | Add-Member ScriptProperty Handle {
+        $this.Cached = $true
+        return 1
+    }
+    $testProcess | Add-Member ScriptMethod WaitForExit {
+        if (!$this.Cached) { throw 'Process handle was not cached before waiting' }
+        if ($args.Count -eq 0) {
+            if (!$this.Killed) { throw 'Unexpected unbounded wait' }
+            return
+        }
+        $this.Waited = $true
+        return !$this.Timeout
+    }
+    $testProcess | Add-Member ScriptMethod Kill { $this.Killed = $true }
+    $testProcess | Add-Member ScriptMethod Dispose { $this.Disposed = $true }
+    # scope the process double to this call so the wrapper never starts COM
+    Set-Alias -Scope Local -Name Start-Process -Value Get-PlateTestProcess
+    $output = & "$PSScriptRoot/Validate-Plate.ps1" -App solidworks -Pack $root -OutputDirectory $folder
+    $result = $output | ConvertFrom-Json
+    if (!$testProcess.Waited -or !$testProcess.Disposed -or $testProcess.Killed -ne $testProcess.Timeout) {
+        throw "Incorrect worker lifecycle in $Case"
+    }
+    if ($Expected) {
+        if ($LASTEXITCODE -ne 1 -or $result.ok -or !$result.error.Contains($Expected)) {
+            throw "Expected $Expected, got $output"
+        }
+    }
+    elseif (!$result.ok -or $result.states.Count -ne 6) { throw "Expected a complete worker result, got $output" }
+    $saved = Join-Path $folder 'native.json'
+    if ($testProcess.Timeout) {
+        $failure = [IO.File]::ReadAllText($saved) | ConvertFrom-Json
+        if ($failure.ok -or $failure.stage -ne 'accepted reopen' -or $failure.version -ne 'mock' -or
+            $failure.native_app_run -ne $false -or !$failure.error.Contains('timed out')) {
+            throw 'Worker timeout lost the stage or app identity'
+        }
+    }
+    else {
+        if ($result.states.Count -ne 6 -or @($result.sha256.PSObject.Properties).Count -ne 13 -or
+            (Get-FileHash -LiteralPath $saved).Hash -ne (Get-FileHash -LiteralPath $workerEvidence).Hash) {
+            throw "Wrapper changed worker evidence in $Case"
+        }
+    }
+    "Passed $Case"
+}
+
+Test-Wrapper -Case success -Code 0 -Expected ''
+Test-Wrapper -Case missing-code -Code $null -Expected 'no exit code'
+Test-Wrapper -Case nonzero-code -Code 8 -Expected 'exited with code 8'
+Test-Wrapper -Case timeout -Code $null -Expected 'accepted reopen - COM timed out'

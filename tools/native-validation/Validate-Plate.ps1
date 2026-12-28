@@ -21,14 +21,32 @@ $folder = if ($Worker) { (Get-Item -LiteralPath $OutputDirectory).FullName }
 else { (New-Item -ItemType Directory -Path $OutputDirectory).FullName }
 $inputFile = Join-Path $folder "input.$extension"
 $reportFile = Join-Path $folder 'native.json'
+$progressFile = Join-Path $folder 'progress.json'
+$wrapperError = $null
 $report = [ordered]@{
     schema         = 2
     app            = $App
     version        = ''
+    stage          = 'setup'
     native_app_run = $false
     ok             = $false
     states         = @()
     sha256         = [ordered]@{}
+}
+
+function Write-PlateProgress([string]$Stage) {
+    $report.stage = $Stage
+    $snapshot = [ordered]@{
+        stage          = $Stage
+        native_app_run = $report.native_app_run
+        native_version = $report.version
+    } | ConvertTo-Json -Compress
+    # keep the previous complete snapshot if the worker is killed during a write
+    [IO.File]::WriteAllText("$progressFile.tmp", $snapshot)
+    if ([IO.File]::Exists($progressFile)) {
+        [IO.File]::Replace("$progressFile.tmp", $progressFile, [System.Management.Automation.Language.NullString]::Value)
+    }
+    else { [IO.File]::Move("$progressFile.tmp", $progressFile) }
 }
 
 function Get-PlateHash([string]$FileName) {
@@ -43,12 +61,15 @@ function Invoke-CadProcess([int]$TimeoutSeconds) {
         '-Worker', '-App', $App, '-OutputDirectory', ('"{0}"' -f $folder))
     $process = Start-Process -FilePath (Join-Path $PSHOME $shell) -ArgumentList $arguments -PassThru -NoNewWindow
     try {
+        # Windows PowerShell 5.1 needs the handle before WaitForExit to retain the exit code
+        $null = $process.Handle
         if (!$process.WaitForExit($TimeoutSeconds * 1000)) {
             $process.Kill()
-            throw "COM timed out after $TimeoutSeconds seconds. Check the CAD session before retrying."
+            $process.WaitForExit()
+            throw "COM timed out after $TimeoutSeconds s. Check the CAD session before retrying."
         }
+        if ($null -eq $process.ExitCode) { throw 'PowerShell worker returned no exit code' }
         if ($process.ExitCode -ne 0) { throw "PowerShell worker exited with code $($process.ExitCode)" }
-        return [IO.File]::ReadAllText($reportFile) | ConvertFrom-Json
     }
     finally { $process.Dispose() }
 }
@@ -193,18 +214,19 @@ function Invoke-PlateRebuild($Model, $State, [bool]$Edit) {
 function Invoke-PlateRun($MockCad) {
     $doc = $null
     try {
-        $stage = 'setup'
+        Write-PlateProgress 'setup'
         $plan = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'PlateValidation/plan.json') -Raw | ConvertFrom-Json
         $report.sha256["input.$extension"] = Get-PlateHash $inputFile
-        $stage = 'start'
+        Write-PlateProgress 'start'
         $progID = if ($inventor) { 'Inventor.Application' } else { 'SldWorks.Application' }
         if ($Mock) { $cad = $MockCad }
         else {
             $cad = New-Object -ComObject $progID
             $report.native_app_run = $true
         }
+        Write-PlateProgress 'version'
         $report.version = if ($inventor) { $cad.SoftwareVersion.DisplayVersion } else { $cad.RevisionNumber() }
-        $stage = 'open'
+        Write-PlateProgress 'open'
         $setting = if ($inventor) { 'SilentOperation' } else { 'UserControl' }
         $previous = $cad.$setting
         try {
@@ -212,34 +234,37 @@ function Invoke-PlateRun($MockCad) {
             $doc = Open-Plate $inputFile
             foreach ($state in $plan) {
                 $name = $state.name
-                $stage = "$name edit"
+                Write-PlateProgress "$name edit"
                 $null = Invoke-PlateRebuild -Model $doc -State $state -Edit $true
-                $stage = "$name save"
+                Write-PlateProgress "$name save"
                 $saved = Join-Path $folder "$name.$extension"
                 if ($inventor) { $doc.SaveAs($saved, $true) }
                 else { Save-SolidWorksCopy $doc $saved }
+                Write-PlateProgress "$name close"
                 Close-Plate $doc
                 $doc = $null
                 $report.sha256["$name.$extension"] = Get-PlateHash $saved
-                $stage = "$name reopen"
+                Write-PlateProgress "$name reopen"
                 $doc = Open-Plate $saved
                 $actual = Invoke-PlateRebuild -Model $doc -State $state -Edit $false
-                $stage = "$name STEP"
+                Write-PlateProgress "$name STEP"
                 $step = Join-Path $folder "$name.step"
                 if ($inventor) { Export-InventorStep $doc $step }
                 else { Save-SolidWorksCopy $doc $step }
                 $report.sha256["$name.step"] = Get-PlateHash $step
                 $report.states += [ordered]@{ name = $name; reopened_mm = $actual }
             }
+            Write-PlateProgress 'cleanup'
         }
         finally {
             try { if ($doc) { Close-Plate $doc } }
             finally { $cad.$setting = $previous }
         }
+        $report.stage = 'complete'
         $report.ok = $true
     }
     catch {
-        $report.error = "$stage - $($_.Exception.Message)"
+        $report.error = "$($report.stage) - $($_.Exception.Message)"
     }
 }
 
@@ -248,14 +273,37 @@ try {
         Copy-Item -LiteralPath (Join-Path $Pack "plate.$extension") -Destination $inputFile
     }
     if ($Worker -or $Mock) { Invoke-PlateRun $MockCad }
-    else { $report = Invoke-CadProcess $TimeoutSeconds }
+    else { Invoke-CadProcess $TimeoutSeconds }
 }
 catch {
-    $report.error = "setup - $($_.Exception.Message)"
+    $wrapperError = $_.Exception.Message
 }
 
-$json = $report | ConvertTo-Json -Depth 6
-[IO.File]::WriteAllText($reportFile, $json, [Text.UTF8Encoding]::new($false))
+if ([IO.File]::Exists($reportFile)) {
+    # only the worker owns the published report, even if the process status is missing
+    $json = [IO.File]::ReadAllText($reportFile)
+    $report = $json | ConvertFrom-Json
+    if ($wrapperError) {
+        $report.ok = $false
+        $report | Add-Member -Force -NotePropertyName error -NotePropertyValue "wrapper - $wrapperError Worker evidence retained in $reportFile"
+        $json = $report | ConvertTo-Json -Depth 6
+    }
+}
+else {
+    if (!$Worker -and !$Mock -and !$wrapperError) { $wrapperError = 'PowerShell worker produced no report' }
+    if ($wrapperError -and [IO.File]::Exists($progressFile)) {
+        $last = [IO.File]::ReadAllText($progressFile) | ConvertFrom-Json
+        $report.stage = $last.stage
+        $report.native_app_run = $last.native_app_run
+        $report.version = $last.native_version
+    }
+    if ($wrapperError) { $report.error = "$($report.stage) - $wrapperError" }
+    $json = $report | ConvertTo-Json -Depth 6
+    [IO.File]::WriteAllText("$reportFile.tmp", $json, [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move("$reportFile.tmp", $reportFile)
+}
+[IO.File]::Delete($progressFile)
+[IO.File]::Delete("$progressFile.tmp")
 if ($Worker) { return }
 if (!$report.ok) { $json; exit 1 }
 if ($Verifier) {
