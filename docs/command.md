@@ -142,7 +142,8 @@ regard to ASCII letter case and ignores the directories in saved paths. Use regu
 files only. Missing or ambiguous files and circular references stop import.
 If a file contains a Git LFS pointer, the error names the component. Replace
 the pointer with the actual file. The CLI allows 128 MiB for all stored and
-expanded component lists together. Import has a separate 128 MiB limit.
+expanded component lists together, and refuses any single component list over
+16 MiB. Import has a separate 128 MiB limit.
 
 FerusCAD reads the saved solids and uses rigid placements for components in
 their default configuration. It converts meters to millimeters, flattens the

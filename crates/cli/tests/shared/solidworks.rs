@@ -3,7 +3,6 @@
 use cfb::{CompoundFile, Version};
 use feruscad_exchange::write_solidworks_fixed;
 use feruscad_kernel::{BoxPosition, ORIGIN, Placement, block, v3};
-use flate2::{Compression, write::ZlibEncoder};
 use std::io::{Cursor, Write};
 
 pub const STILL: &str = "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1";
@@ -22,16 +21,6 @@ pub fn assembly(links: &[(&str, &str)]) -> Vec<u8> {
 
 pub fn assembly_with_attrs(links: &[(&str, &str, &str)]) -> Vec<u8> {
     compound("COMPINSTANCETREE", tree(links).as_bytes())
-}
-
-pub fn compressed_assembly(size: usize) -> Vec<u8> {
-    let mut xml = tree(&[]).into_bytes();
-    xml.extend(b"<!--");
-    xml.resize(size - 3, b'x');
-    xml.extend(b"-->");
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-    encoder.write_all(&xml).unwrap();
-    compound("COMPINSTANCETREE__ZLB", &encoder.finish().unwrap())
 }
 
 fn tree(links: &[(&str, &str, &str)]) -> String {

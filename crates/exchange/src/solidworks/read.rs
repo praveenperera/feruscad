@@ -91,7 +91,8 @@ pub fn solidworks_members(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
 
 /// List direct siblings as in [`solidworks_members`], charging stored and expanded
 /// component tree bytes to `remaining` even if the tree is invalid. Each lookup
-/// also has the reader's 128 MiB cap
+/// also enforces the reader's 128 MiB cap and 16 MiB per-list cap, so
+/// [`Refusal::LimitExceeded`] can occur while `remaining` is still nonzero
 pub fn solidworks_members_within(
     bytes: &[u8],
     remaining: &mut usize,

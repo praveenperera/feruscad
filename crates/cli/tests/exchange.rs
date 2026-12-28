@@ -1150,16 +1150,45 @@ fn solidworks_unreadable_component_lists_keep_file_names_and_report() {
     assert!(reasons(&refused).contains(&"solidworks_saved_placements"));
 }
 
+fn compressed_solidworks_assembly(size: usize) -> Vec<u8> {
+    use cfb::{CompoundFile, Version};
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::{Cursor, Write};
+
+    let mut xml = concat!(
+        r#"<swSolidWorks><swHeader><swFile id="root" swDocType="ASSEMBLY" swPath="root.sldasm"/></swHeader>"#,
+        r#"<swModelList><swModel id="base" swFileRef="root"></swModel></swModelList>"#,
+        r#"<swConfigurationList><swConfiguration swName="Default" swModelRef="base" swMostRecentConfiguration="YES"/></swConfigurationList></swSolidWorks>"#,
+    )
+    .as_bytes()
+    .to_vec();
+    xml.extend(b"<!--");
+    xml.resize(size - 3, b'x');
+    xml.extend(b"-->");
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&xml).unwrap();
+    let compressed = encoder.finish().unwrap();
+
+    let mut file = CompoundFile::create_with_version(Version::V3, Cursor::new(vec![])).unwrap();
+    file.create_storage("swXmlContents").unwrap();
+    file.create_stream("swXmlContents/COMPINSTANCETREE__ZLB")
+        .unwrap()
+        .write_all(&compressed)
+        .unwrap();
+    file.flush().unwrap();
+    file.into_inner().into_inner()
+}
+
 #[test]
 fn solidworks_lookup_stops_at_the_shared_limit_and_keeps_the_refusal_report() {
-    use solidworks::{STILL, assembly, compressed_assembly};
+    use solidworks::{STILL, assembly};
 
     let dir = Folder::new("solidworks-lookup-limit", &[("bad.sldprt", "pointer")]);
     // lookup takes names from the end, but import visits the first link first.
     // looking inside a.sldasm after the limit would supply bad.sldprt and mask the limit
     let first = assembly(&[("bad.sldprt", STILL)]);
     fs::write(dir.0.join("a.sldasm"), first).unwrap();
-    let large = compressed_assembly(16 << 20);
+    let large = compressed_solidworks_assembly(16 << 20);
     let mut links = vec![("a.sldasm", STILL)];
     for name in [
         "b.sldasm", "c.sldasm", "d.sldasm", "e.sldasm", "f.sldasm", "g.sldasm", "h.sldasm",
