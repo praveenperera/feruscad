@@ -108,7 +108,7 @@ impl<'a> Inputs<'a> {
 pub struct Limits {
     /// Total bytes across all supplied files
     pub input_bytes: usize,
-    /// Maximum unpacked stream bytes read from compound or archived inputs
+    /// Maximum unpacked stream bytes read by the Inventor and SOLIDWORKS readers
     pub expanded_bytes: usize,
     /// Maximum encoded artifact size
     pub output_bytes: usize,

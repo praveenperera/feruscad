@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
-import { assertMatchesCli, assemblyFiles, plateFiles } from "./artifact.mjs";
+import { assertMatchesCli, assemblyFiles, denseGlb, plateFiles } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
 const motor = readFileSync("crates/feruscad/tests/samples/motor.step", "utf8");
@@ -217,6 +217,18 @@ try {
   await status("64 MiB local CLI limit");
   assert.match(await page.innerText("#status"), /25 MiB/);
   assert.ok(await page.isHidden("#terminal"));
+
+  // dense mesh under 25 MiB exceeding browser 500,000-triangle limit keeps local CLI command
+  const dense = denseGlb();
+  writeFileSync(join(dir, "dense.glb"), dense);
+  execFileSync(cli, ["inspect", "dense.glb", "--json"], { cwd: dir });
+  await upload("dense.glb", dense);
+  await status("500,000 triangles");
+  assert.match(await page.innerText("#status"), /local command/);
+  assert.ok(await page.isVisible("#terminal"));
+  assert.equal(await page.innerText("#command"), "feruscad convert dense.glb --to glb -o dense-converted.glb");
+  assert.ok(await page.isDisabled("#convert"));
+  assert.ok(await page.isHidden("#download"));
 
   // real assembly refusals through the real engine: missing siblings vs damaged/unsupported
   const assemblies = assemblyFiles();

@@ -194,6 +194,74 @@ export function assemblyFiles() {
   };
 }
 
+// valid indexed GLB 2.0 grid with cols * rows * 2 distinct triangles (501,000 by default, ~9 MiB)
+export function denseGlb(cols = 501, rows = 500) {
+  const vx = cols + 1;
+  const vy = rows + 1;
+  const vCount = vx * vy;
+  const pos = new Float32Array(vCount * 3);
+  for (let y = 0; y < vy; y++) {
+    for (let x = 0; x < vx; x++) {
+      const o = (y * vx + x) * 3;
+      pos[o] = x;
+      pos[o + 1] = y;
+      pos[o + 2] = 0;
+    }
+  }
+  const tCount = cols * rows * 2;
+  const idx = new Uint32Array(tCount * 3);
+  let k = 0;
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const a = y * vx + x;
+      const b = a + 1;
+      const c = a + vx;
+      const d = c + 1;
+      idx[k++] = a;
+      idx[k++] = b;
+      idx[k++] = c;
+      idx[k++] = b;
+      idx[k++] = d;
+      idx[k++] = c;
+    }
+  }
+  const posBuf = Buffer.from(pos.buffer);
+  const idxBuf = Buffer.from(idx.buffer);
+  const bin = Buffer.concat([posBuf, idxBuf]);
+  const doc = JSON.stringify({
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0, name: "dense" }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: posBuf.length },
+      { buffer: 0, byteOffset: posBuf.length, byteLength: idxBuf.length },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: vCount, type: "VEC3", min: [0, 0, 0], max: [cols, rows, 0] },
+      { bufferView: 1, componentType: 5125, count: tCount * 3, type: "SCALAR" },
+    ],
+  });
+  const jsonRaw = Buffer.from(doc, "utf8");
+  const jsonPad = (4 - (jsonRaw.length % 4)) % 4;
+  const json = Buffer.concat([jsonRaw, Buffer.alloc(jsonPad, 0x20)]);
+  const total = 12 + 8 + json.length + 8 + bin.length;
+  const out = Buffer.alloc(total);
+  out.writeUInt32LE(0x46546C67, 0);
+  out.writeUInt32LE(2, 4);
+  out.writeUInt32LE(total, 8);
+  out.writeUInt32LE(json.length, 12);
+  out.writeUInt32LE(0x4E4F534A, 16);
+  json.copy(out, 20);
+  const binOff = 20 + json.length;
+  out.writeUInt32LE(bin.length, binOff);
+  out.writeUInt32LE(0x004E4942, binOff + 4);
+  bin.copy(out, binOff + 8);
+  return out;
+}
+
 // a deep assertion would format the entire binary diff on failure
 export function assertMatchesCli(bytes, path) {
   const actual = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);

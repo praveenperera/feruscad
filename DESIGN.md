@@ -460,8 +460,8 @@ remain unverified.
 The optional `solidworks` reader accepts host-supplied bytes. It detects SLDPRT
 configuration streams and the SLDASM component tree in compound documents and
 indexed version 4 archives. It checks the directory against local archive entries
-and checks sizes and CRCs on extraction. Logical stream reads and all decompression
-share the smaller of `Limits.input_bytes` and 128 MiB across the import. Aliases
+and checks sizes and CRCs on extraction. Logical stream reads and all decompression share `Limits.expanded_bytes`
+(128 MiB by default, capped at 128 MiB) across the import. Aliases
 of one sector chain consume the allowance on each read.
 The directory maps plain and `__ZLB` names to one logical stream per name.
 Duplicates stop import. Wrapped streams use checked zlib frames or one zlib
@@ -550,8 +550,8 @@ shares each decoded body across its world placements. Occurrence IDs retain the 
 The reader matches RSe segment identifiers to registry types. It accepts assembly
 bookkeeping records and empty carriers. It refuses a body named by an assembly
 descriptor or present in the active assembly kernel. RSe version 8 metadata and bulk
-streams use zlib or Zstd. Raw stream reads and expanded bytes share the smaller
-of `Limits.input_bytes` and 128 MiB. The Zstd window is at
+streams use zlib or Zstd. Raw stream reads and expanded bytes share
+`Limits.expanded_bytes` (128 MiB by default, capped at 128 MiB). The Zstd window is at
 most 16 MiB. The SAB reader shares the writer's boundary decoder. It imports the
 active solids, including analytic surfaces and supported cubic intersection trims.
 The inventory records part parameter values, sketch IDs and feature IDs as read-only

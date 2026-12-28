@@ -156,13 +156,16 @@ function opened(data) {
   if (!inventory) {
     current.needsUnit = needsUnit;
     const missingMembers = data.report?.code === "missing_members";
-    current.hideCommand = !missingMembers && data.tooLarge !== "browser";
+    const limitExceeded = data.report?.code === "limit_exceeded";
+    current.hideCommand = !missingMembers && !limitExceeded && data.tooLarge !== "browser";
     if (data.tooLarge === "browser") {
       const advice = needsUnit ? "Choose the source unit to get the local command."
         : pair ? "Use the local command below." : "Choose a smaller file.";
       current.refusal = "This file exceeds 25 MiB. " + advice;
     } else if (missingMembers) {
       current.refusal = data.message + ". Put all referenced files beside the assembly and run the local command below.";
+    } else if (limitExceeded) {
+      current.refusal = data.message + ". The browser limit is 25 MiB per file (128 MiB unpacked) or 500,000 triangles. Use the local command below for larger meshes.";
     } else {
       current.refusal = needsUnit ? "Choose the source unit for this mesh." : data.message;
     }
@@ -288,7 +291,7 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
         ? "None of the items in this file can be converted."
         : "Some parts are missing. Select complete items to export a subset.",
       one_solid_required: "For Inventor IPT, select one solid and only one placement.",
-      limit_exceeded: "The browser limit is 25 MiB per file (128 MiB unpacked) or 500,000 triangles. Select fewer parts or use the local command.",
+      limit_exceeded: "The browser limit is 500,000 triangles. Select fewer parts or use the local command.",
       unit_required: "Choose a drawing unit to set the file scale.",
       repair_required: "Review the repairs below. Accept them to continue.",
     };
