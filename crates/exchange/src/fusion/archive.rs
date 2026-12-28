@@ -11,6 +11,8 @@ use zip::{CompressionMethod, ZipWriter};
 const INPUT: u64 = 128 << 20;
 const MEMBER: u64 = 8 << 20;
 const TOTAL: u64 = 32 << 20;
+// real Fusion .f3d archives include explicit folder entries alongside files (~19+ entries per part)
+const MAX_ENTRIES: usize = 4096;
 
 pub(super) fn options() -> DecodeOptions {
     let mut options = crate::geometry::decode_options();
@@ -39,7 +41,7 @@ pub(crate) fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
 fn identify(bytes: &[u8]) -> Option<Format> {
     let arena = DecodeArena::new();
     let (ctx, root) = DecodeContext::from_root_bytes(bytes, &arena, &options().policy).ok()?;
-    ArchiveSnapshot::admit_directory(root, 2048, 1 << 20)?;
+    ArchiveSnapshot::admit_directory(root, MAX_ENTRIES as u64, 1 << 20)?;
     let archive = ArchiveSnapshot::new(&ctx, root).ok()?;
     let mut format = None;
     for entry in archive.entries() {
@@ -72,7 +74,7 @@ pub(super) fn structural(bytes: &[u8]) -> Result<Structural> {
     let (ctx, root) = DecodeContext::from_root_bytes(bytes, &arena, &options().policy)?;
     let mut budget = Budget {
         bytes: TOTAL,
-        entries: 2048,
+        entries: MAX_ENTRIES,
         meshes: Vec::new(),
     };
     let result = budget.filter(&ctx, root, true)?;
