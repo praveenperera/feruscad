@@ -734,6 +734,11 @@ If the command cannot capture the complete model, the rebuild differs, or the hi
 falls back to the checked fixed-solid route for the verified part and records why in `transfers`. If even
 the checked fixed-solid export fails, the export stops before replacing any file.
 
+A part with several bodies (`part_of_bodies`) merges into one fixed solid without separate body boundaries,
+names or filament colors. `--cad-history strict` refuses it; `allow-fixed` reports the merged bodies and
+colors in `transfers`. Use `--step` or `--fcstd` to keep separate bodies and colors. `--ipt` and `--sldprt`
+require one connected solid; omit them for a part with separate pieces.
+
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
 The transfers explain which steps and sizes you can change and what was lost.
 `editable_history` means editable construction, `checked_intermediate_solid` means a fixed base with

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use feruscad::{Design, Fault, FaultCode, InputValue, Part, Verified};
+use feruscad::{Body, Design, Fault, FaultCode, InputValue, Part, Verified};
 use feruscad_exchange::{
     Exchange, FusionEditability, FusionExportError, Inputs, InventorEditability,
     InventorExportError, Limits, Origin, Outcome, Policy, Selection, SolidworksEditability,
@@ -116,22 +116,68 @@ impl<'a> CadExportWanted<'a> {
         let bodies = part.bodies();
         let solids: Vec<_> = bodies.iter().map(|b| b.solid().kernel()).collect();
         let solid = Solid::join_all(&solids).map_err(|e| fault(e.to_string()))?;
-        let construction = match rebuild(self.source, design, name, &solid) {
-            Ok((model, key)) => Construction::History {
-                model: Box::new(model),
-                key,
-                mode: self.mode,
-            },
-            Err(losses) if self.mode == HistoryMode::Strict => {
-                return Err(fault(refusal("strict CAD history refused", &losses)));
+        let bodies_merged = bodies.len() > 1;
+        let construction = if bodies_merged {
+            let loss = merged_bodies_transfer(name, &bodies);
+            if self.mode == HistoryMode::Strict {
+                return Err(fault(refusal("strict CAD history refused", &[loss])));
             }
-            Err(losses) => Construction::Fixed { losses },
+            Construction::Fixed { losses: vec![loss] }
+        } else {
+            match rebuild(self.source, design, name, &solid) {
+                Ok((model, key)) => Construction::History {
+                    model: Box::new(model),
+                    key,
+                    mode: self.mode,
+                },
+                Err(losses) if self.mode == HistoryMode::Strict => {
+                    return Err(fault(refusal("strict CAD history refused", &losses)));
+                }
+                Err(losses) => Construction::Fixed { losses },
+            }
         };
         Ok(CadPart {
             name: name.into(),
             solid: Box::new(solid),
+            bodies_merged,
             construction,
         })
+    }
+}
+
+fn merged_bodies_transfer(name: &str, bodies: &[Body]) -> Transfer {
+    let names: Vec<_> = bodies.iter().map(|b| b.name().as_str()).collect();
+    let mut filaments = Vec::new();
+    for body in bodies {
+        for filament in body.filaments() {
+            let label = filament.name();
+            if !filaments.contains(&label) {
+                filaments.push(label);
+            }
+        }
+    }
+    let detail = if filaments.is_empty() {
+        format!(
+            "{} bodies ({}) were merged into one solid; separate body boundaries and names were not kept",
+            bodies.len(),
+            names.join(", "),
+        )
+    } else {
+        format!(
+            "{} bodies ({}) were merged into one solid; separate body boundaries, names and filament colors ({}) were not kept",
+            bodies.len(),
+            names.join(", "),
+            filaments.join(", "),
+        )
+    };
+    Transfer {
+        item: name.into(),
+        property: "bodies",
+        origin: Origin::Authored,
+        outcome: Outcome::Unsupported,
+        reason: "bodies_merged",
+        consequence: Some(detail),
+        remedy: Some("use --step or --fcstd to keep separate bodies and colors"),
     }
 }
 
@@ -285,6 +331,7 @@ fn solid_matches(actual: &Solid, verified: &Solid) -> bool {
 pub struct CadPart {
     name: String,
     solid: Box<Solid>,
+    bodies_merged: bool,
     construction: Construction,
 }
 
@@ -324,7 +371,27 @@ impl Editability {
 }
 
 impl CadPart {
+    fn require_connected_solid(&self, format: CadFormat) -> Result<(), Fault> {
+        let flag = match format {
+            CadFormat::Ipt => "--ipt",
+            CadFormat::Sldprt => "--sldprt",
+            CadFormat::F3d => return Ok(()),
+        };
+        if let Ok(pieces) = self.solid.bodies()
+            && pieces.len() != 1
+        {
+            return Err(fault(format!(
+                "{} part {}: needs one connected solid, found {}; omit {flag} for this part",
+                format.application(),
+                self.name,
+                pieces.len(),
+            )));
+        }
+        Ok(())
+    }
+
     fn write_fixed(&self, format: CadFormat, losses: &[Transfer]) -> Result<CadFile, Fault> {
+        self.require_connected_solid(format)?;
         let part = &self.name;
         let error = |why: String| fault(format!("{} part {part}: {why}", format.application()));
         let (bytes, mut transfers) = match format {
@@ -342,6 +409,18 @@ impl CadPart {
                 (out.bytes, out.transfers)
             }
         };
+        if self.bodies_merged {
+            for transfer in &mut transfers {
+                if transfer.property == "solid"
+                    && matches!(transfer.outcome, Outcome::Preserved | Outcome::Translated)
+                {
+                    transfer.outcome = Outcome::Approximated;
+                    transfer.reason = "bodies_merged";
+                    transfer.consequence =
+                        Some("outer solid is the union of the merged bodies".into());
+                }
+            }
+        }
         transfers.extend_from_slice(losses);
         Ok(CadFile {
             format,
@@ -353,6 +432,7 @@ impl CadPart {
     }
 
     pub fn write(&self, format: CadFormat) -> Result<CadFile, Fault> {
+        self.require_connected_solid(format)?;
         let part = &self.name;
         let error = |why: String| fault(format!("{} part {part}: {why}", format.application()));
         let fallback = |why: String| {

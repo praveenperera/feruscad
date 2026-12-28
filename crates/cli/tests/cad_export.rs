@@ -38,6 +38,10 @@ fn export(folder: &Folder, args: &[&str]) -> Value {
 }
 
 fn reopen(folder: &Folder, path: &str) -> Mesh {
+    reopen_bodies(folder, path, 1)
+}
+
+fn reopen_bodies(folder: &Folder, path: &str, expected_bodies: usize) -> Mesh {
     let bytes = fs::read(folder.0.join(path)).unwrap();
     if path.ends_with(".SLDPRT") {
         // unwrap the single-body partition as a neutral Parasolid transmission
@@ -61,13 +65,13 @@ fn reopen(folder: &Folder, path: &str) -> Mesh {
             xb.extend(records);
         }
         let part = read_parasolid(&xb).unwrap();
-        assert_eq!(part.bodies.len(), 1);
+        assert_eq!(part.bodies.len(), expected_bodies);
         return part.bodies[0].solid.to_mesh();
     }
     let session = Exchange::open(Inputs::new(path, &bytes), Limits::default()).unwrap();
     assert_eq!(
         session.inspect().definitions.known,
-        1,
+        expected_bodies,
         "{path} {:?}",
         session.inspect()
     );
@@ -476,4 +480,101 @@ fn build() -> Result<Design> {
             );
         }
     }
+}
+
+#[test]
+fn multi_body_flush_inlay_reports_merged_bodies_and_refuses_strict() {
+    let inlay = r#"//! Flush inlay in a second color
+fn build() -> Result<Design> {
+    let white = filament(slot: 1, name: "white", color: rgb(250, 250, 250))?
+    let blue = filament(slot: 2, name: "blue", color: rgb(20, 40, 200))?
+    let full = rectangle(width: 40mm, height: 20mm)?.extrude(3mm)?
+    let mark = box(width: 10mm, depth: 5mm, height: 1mm, center: (0mm, 0mm, 2.5mm))?
+    let plate = full.cut(mark)?
+    design(parts: [part_of_bodies("sign", [body("plate", plate)?, body("mark", mark, blue)?], filament: white)?])
+}
+"#;
+    let folder = Folder::new("cad-inlay", &[("model.fcad", inlay), ("sign.IPT", "mine")]);
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--ipt",
+        "sign.IPT",
+        "--cad-history",
+        "strict",
+    ]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(
+        &text,
+        &[
+            "strict CAD history refused",
+            "bodies_merged",
+            "plate",
+            "mark",
+            "white",
+            "blue",
+        ],
+    );
+    assert_eq!(fs::read(folder.0.join("sign.IPT")).unwrap(), b"mine");
+
+    let report = export(
+        &folder,
+        &[
+            "--ipt",
+            "sign.IPT",
+            "--sldprt",
+            "sign.SLDPRT",
+            "--f3d",
+            "sign.F3D",
+            "--cad-history",
+            "allow-fixed",
+        ],
+    );
+    let cad = report["export"]["cad"].as_array().unwrap();
+    assert_eq!(cad.len(), 3);
+    for entry in cad {
+        assert_eq!(entry["part"], "sign");
+        assert_eq!(entry["editability"], "fixed_solid");
+        let transfers = entry["transfers"].as_array().unwrap();
+        assert!(
+            !transfers
+                .iter()
+                .any(|t| t["property"] == "solid" && t["outcome"] == "preserved"),
+            "{entry}"
+        );
+        let merged = transfers
+            .iter()
+            .find(|t| t["property"] == "bodies" && t["reason"] == "bodies_merged")
+            .unwrap_or_else(|| panic!("missing bodies_merged transfer: {entry}"));
+        assert_eq!(merged["outcome"], "unsupported");
+        let detail = merged["consequence"].as_str().unwrap();
+        assert_has(detail, &["plate", "mark", "white", "blue"]);
+        assert!((reopen(&folder, entry["path"].as_str().unwrap()).volume() - 2400.).abs() < 0.01);
+    }
+}
+
+#[test]
+fn disconnected_pieces_refuse_ipt_and_sldprt_with_actionable_hint_and_allow_f3d() {
+    let pair = r#"//! Two loose blocks in one part
+fn build() -> Result<Design> {
+    let a = box(width: 10mm, depth: 10mm, height: 3mm, center: (-10mm, 0mm, 1.5mm))?
+    let b = box(width: 10mm, depth: 10mm, height: 3mm, center: (10mm, 0mm, 1.5mm))?
+    design(parts: [part("pair", a.join(b)?, pieces: 2)?])
+}
+"#;
+    let folder = Folder::new("cad-loose", &[("model.fcad", pair), ("pair.IPT", "mine")]);
+    for (flag, file) in [("--ipt", "pair.IPT"), ("--sldprt", "pair.SLDPRT")] {
+        let (exit, text) = folder.told(&["export", "model.fcad", flag, file]);
+        assert_eq!(exit, 2, "{text}");
+        assert_has(&text, &["needs one connected solid", "found 2", flag]);
+        assert!(!text.contains("--select"), "{text}");
+    }
+    assert_eq!(fs::read(folder.0.join("pair.IPT")).unwrap(), b"mine");
+    assert!(!folder.0.join("pair.SLDPRT").exists());
+
+    let report = export(&folder, &["--f3d", "pair.F3D"]);
+    let entry = &report["export"]["cad"][0];
+    assert_eq!(entry["part"], "pair");
+    assert_eq!(entry["editability"], "fixed_solid");
+    assert!((reopen_bodies(&folder, "pair.F3D", 2).volume() - 600.).abs() < 0.01);
 }
