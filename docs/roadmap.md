@@ -134,6 +134,16 @@ Planned export and interoperability work is prioritized ahead of mechanical stre
 - **Names of faces where a wall vanishes.** When a wall thinner than 0.00002 mm goes away between two flush faces, a triangle can cover both
   and have the name of only one, up to some millimeters away from it. The shape is right. The old border would have to be drawn into
   the face when it is filled again
+- **Headless, embeddable native Rust slicer (tentatively just above comprehensive mechanical
+  strength analysis).** Keep the existing OrcaSlicer integration as a reference while exploring
+  a native Rust slicer for CLI and browser slicing, design-aware optimization, and toolpath
+  checks. Produce editable `.3mf` alongside pre-sliced `.gcode.3mf` for validated printer,
+  nozzle, and filament profiles with OrcaSlicer and Bambu Studio preview and handoff
+  compatibility. Require physical print tests before ready-to-print claims, and invalidate
+  toolpath-specific checks whenever a design is re-sliced.
+- **Comprehensive mechanical strength analysis.** Deferred behind CAD interoperability and the
+  native slicer above; keep uncalibrated strength claims out until validated against physical
+  tests.
 
 ## To decide first
 
