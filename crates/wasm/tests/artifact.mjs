@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -11,9 +12,28 @@ export function plateFiles(cli, dir) {
     design(parts: [part("plate", plate)?])
 }`);
   execFileSync(cli, ["export", "plate.fcad", "--step", "plate.step",
-    "--ipt", "plate.ipt", "--sldprt", "plate.sldprt"], { cwd: dir });
+    "--ipt", "plate.ipt", "--sldprt", "plate.sldprt", "--f3d", "plate.f3d"], { cwd: dir });
+  writeFileSync(join(dir, "Manifest.json"), JSON.stringify({ root: "plate.f3d" }));
+  writeFileSync(join(dir, "DesignDescription.json"), JSON.stringify({ designDescription: { designGraphs: [] } }));
+  execFileSync("zip", ["-Xq", "plate.f3z", "Manifest.json", "DesignDescription.json", "plate.f3d"], { cwd: dir });
   const read = ext => readFileSync(join(dir, "plate." + ext));
-  return { step: read("step"), ipt: read("ipt"), sldprt: read("sldprt") };
+  return { step: read("step"), ipt: read("ipt"), sldprt: read("sldprt"), f3d: read("f3d"), f3z: read("f3z") };
+}
+
+// optional CC0-1.0 controls from cadmpeg/cadmpeg at 2b8884d9, corpus/f3d
+export function fusionFiles(plate) {
+  const files = [["plate.f3d", plate.f3d], ["plate.f3z", plate.f3z]];
+  if (process.env.FUSION_CORPUS_DIR) {
+    for (const [name, digest] of [
+      ["box_edited.f3d", "6e8117c234a5009372f881b3f60f312b92f1779c783356e65ac7a03d298a9849"],
+      ["F30a.f3z", "5541a49597778e27c291b28095dd4a4bdfead62310dac0beff9ff7afe035d662"],
+    ]) {
+      const bytes = readFileSync(join(process.env.FUSION_CORPUS_DIR, name));
+      assert.equal(createHash("sha256").update(bytes).digest("hex"), digest, name);
+      files.push([name, bytes]);
+    }
+  }
+  return files;
 }
 
 // minimal V3 compound file builder for synthetic assembly fixtures (all streams < 4 KiB)
@@ -117,7 +137,7 @@ function buildSldasm(partName, extraAttr = "") {
   return buildCfb([{ name: "swXmlContents", children: [{ name: "COMPINSTANCETREE", data: Buffer.from(xml) }] }]);
 }
 
-function buildIam(partName) {
+function buildIam(partName, placements = 1) {
   const chunks = [];
   const put = buf => chunks.push(Buffer.from(buf));
   const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); put(b); };
@@ -134,7 +154,7 @@ function buildIam(partName) {
   put(Buffer.alloc(54));
   u32(1); u32(1); u32(1); u32(1);
   put(Buffer.alloc(6));
-  u32(1);
+  u32(placements);
   for (const v of [0, 1, 1, 1, 1]) u32(v);
   text("pin");
   put(Buffer.alloc(76));
@@ -189,6 +209,7 @@ function buildIam(partName) {
 export function assemblyFiles() {
   return {
     iam: buildIam("pin.ipt"),
+    overLimit: buildIam("pin.ipt", 16385),
     sldasm: buildSldasm("pin.sldprt"),
     virtualSldasm: buildSldasm("pin.sldprt", ' swIsVirtualComponent="YES"'),
   };

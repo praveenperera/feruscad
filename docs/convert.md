@@ -4,13 +4,15 @@ Open [the converter](https://feruscad.com/convert/) and choose one file, or drop
 Dropping another file replaces the current job and its downloads.
 You can also try the sample drawing without a file.
 
-The browser reads single **Inventor IPT** and **SOLIDWORKS SLDPRT** parts.
+The browser reads **Fusion 360 F3D** documents, **F3Z** packages with all referenced documents inside,
+and single **Inventor IPT** and **SOLIDWORKS SLDPRT** parts.
+Fusion conversion uses the saved solids. Check the report for changes to colors, joints and feature history.
 Other solid CAD inputs are STEP (STP), Parasolid XT/XB, IGES (IGS) and FreeCAD FCStd.
 
 | Input | Output | What changes |
 | --- | --- | --- |
 | Solid CAD, including IPT and SLDPRT | STEP, Parasolid XT/XB, IGES or FCStd | Exact solid transfer with placements and colors where supported. Parasolid output is unverified in licensed Parasolid software, and FCStd writes fixed solids without editable feature history. |
-| STEP, STP, IPT or SLDPRT | Inventor IPT | Select one placement of one closed solid with supported analytic faces and no facets. The part has fixed geometry and no editable feature history. |
+| STEP, STP, F3D, F3Z, IPT or SLDPRT | Inventor IPT | Select one placement of one closed solid with supported analytic faces and no facets. The part has fixed geometry and no editable feature history. |
 | Solid CAD, 3MF, GLB, STL or OBJ | Core 3MF | Shared meshes, placements and plain colors in millimeters with Z up. No printer settings, bed layout or compensation. |
 | Solid CAD, 3MF, GLB, STL or OBJ | GLB | Shared meshes, rigid placements and plain colors in meters with Y up. |
 | Solid CAD, 3MF, GLB, STL or OBJ | Binary STL | One file with all placed triangles. No names, colors or units. Read the coordinates as millimeters with Z up. |
@@ -32,15 +34,18 @@ When converting exact CAD to meshes, curved surfaces become triangles. Mesh conv
 
 ## Privacy and limits
 
-The browser requests the page, fonts, scripts and WebAssembly module from the same site.
+The browser requests the page, fonts, scripts and WebAssembly modules from the same site.
+It loads extra support when you open an Inventor or Fusion file or choose Inventor IPT as the output.
 Conversion runs in a local worker. The converter sends no file contents, names, previews or analytics.
 It does not fetch external parts. The report can include file and part names. The command you copy includes the file name.
 
-Use the [local command](#use-the-local-command) for multi-file Inventor IAM and SOLIDWORKS SLDASM assemblies
-and for Fusion F3D and F3Z files. When the browser reads an assembly with external references,
+Use the [local command](#use-the-local-command) for multi-file Inventor IAM and SOLIDWORKS SLDASM assemblies.
+When the browser reads one of these assemblies with external references,
 it lists the missing files and shows a command you can copy. It does not export a partial assembly.
 
 The browser accepts files up to 25 MiB (up to 128 MiB of unpacked stream data inside compound Inventor and SOLIDWORKS files), 500,000 placed triangles, and 500,000 encoded output triangles (shared meshes count once for GLB and 3MF, and once per placed copy for STL and OBJ).
+Fusion limits unpacked structural data to 8 MiB per member and 32 MiB in total, including embedded documents.
+The local command has the same archive and assembly limits.
 WASM callers that embed the module directly can pass `"preview": "none"` to skip building a separate preview mesh.
 For an STL or OBJ file above 25 MiB and up to 64 MiB, choose **Source unit**
 to show the local command with the correct scale.
@@ -213,4 +218,4 @@ checks used generated parts, a CC0 blind-cut part and synthetic assemblies.
 
 To serve a local copy, install the Rust target with `rustup target add wasm32-unknown-unknown`
 and run `site/build-convert.sh` from the repository root. Serve the whole `site/` folder over HTTP.
-The generated module is excluded from Git. See [the site instructions](../site/README.md).
+The generated modules are excluded from Git. See [the site instructions](../site/README.md).

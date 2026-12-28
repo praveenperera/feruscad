@@ -71,6 +71,15 @@ named byte slices, binds selections to one decoded input and checks the output
 before returning it. The CLI owns paths and publication. A conversion report
 never confers a design verification verdict.
 
+The converter worker starts with open formats and SOLIDWORKS. The second
+`feruscad-wasm` build enables `cadmpeg` for Inventor and Fusion. The worker
+loads it once for those inputs, including unrecognized compound files and ZIP
+archives, or when a user selects IPT output. For a change to IPT it reopens
+the same bytes with the same units, maps the page handle to the new session
+and submits the original selection and repair policy. The page and its reports
+list the targets available across both modules. Each module's own `init` lists
+only its compiled exchange adapters.
+
 ### Geometry during file conversion
 
 `Solid::into_painted` takes ownership of the geometry and an optional base color,

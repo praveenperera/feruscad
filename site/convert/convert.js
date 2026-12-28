@@ -3,7 +3,7 @@ import { preview } from "./preview.js";
 
 const byId = id => document.getElementById(id);
 const text = (id, value) => { byId(id).textContent = value; };
-const solidFormats = new Set(["step", "xt", "xb", "iges", "fcstd", "ipt", "iam", "sldprt", "sldasm", "3mf", "glb", "stl", "obj"]);
+const solidFormats = new Set(["step", "xt", "xb", "iges", "fcstd", "f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "3mf", "glb", "stl", "obj"]);
 const urls = [];
 let dispose;
 let worker;
@@ -85,6 +85,12 @@ function restart(reason, replacement) {
     if (next !== worker) return;
     if (data.protocol !== protocol || data.error) return failed();
     switch (data.op) {
+      case "loading":
+        text("status", "Loading Inventor and Fusion 360 support…");
+        break;
+      case "unavailable":
+        state("refused", "Could not load Inventor and Fusion 360 support. Check your connection and try again.");
+        break;
       case "init":
         formats = data.formats;
         if (replacement) {
@@ -135,7 +141,7 @@ function open(file, unit = null) {
 
 function opened(data) {
   const { inventory, handle } = data;
-  if (data.tooLarge === "both") {
+  if (data.open_limit === "shared_input") {
     current.command = null;
     return state("refused", "This file exceeds both the 25 MiB browser limit and the 64 MiB local CLI limit. Export a smaller file first.");
   }
@@ -143,7 +149,7 @@ function opened(data) {
   const format = pair?.source;
   const unitless = format === "stl" || format === "obj";
   const needsUnit = data.report?.code === "unspecified_units" ||
-    (data.tooLarge === "browser" && unitless && !current.unit);
+    (data.open_limit === "browser_input" && unitless && !current.unit);
   byId("options").hidden = !pair && !needsUnit;
   byId("convert").hidden = !pair;
   const labels = { stl: "Binary STL", xt: "Parasolid XT", xb: "Parasolid XB", fcstd: "FCStd", ipt: "Inventor IPT" };
@@ -156,16 +162,20 @@ function opened(data) {
   if (!inventory) {
     current.needsUnit = needsUnit;
     const missingMembers = data.report?.code === "missing_members";
-    const limitExceeded = data.report?.code === "limit_exceeded";
-    current.hideCommand = !missingMembers && !limitExceeded && data.tooLarge !== "browser";
-    if (data.tooLarge === "browser") {
+    const triangles = data.open_limit === "browser_triangles";
+    current.hideCommand = !missingMembers && !triangles && data.open_limit !== "browser_input";
+    if (data.open_limit === "browser_input") {
       const advice = needsUnit ? "Choose the source unit to get the local command."
         : pair ? "Use the local command below." : "Choose a smaller file.";
       current.refusal = "This file exceeds 25 MiB. " + advice;
     } else if (missingMembers) {
-      current.refusal = data.message + ". Put all referenced files beside the assembly and run the local command below.";
-    } else if (limitExceeded) {
-      current.refusal = data.message + ". The browser limit is 25 MiB per file (128 MiB unpacked) or 500,000 triangles. Use the local command below for larger meshes.";
+      current.refusal = data.message + ". Put all referenced files beside the assembly" +
+        (pair ? " and run the local command below." : ".");
+    } else if (triangles) {
+      current.refusal = "The browser limit is 500,000 triangles. " +
+        (pair ? "Try the local command below for larger meshes." : "Export a smaller mesh first.");
+    } else if (data.open_limit === "shared") {
+      current.refusal = "This file exceeds a limit that also applies to the local converter. Export a smaller file first.";
     } else {
       current.refusal = needsUnit ? "Choose the source unit for this mesh." : data.message;
     }
@@ -177,7 +187,8 @@ function opened(data) {
   const { definitions, occurrences, items, transfers, unit, millimeters_per_unit: scale } = inventory;
   const solid = solidFormats.has(format);
   const units = !unit ? "Choose a drawing unit" : scale ? `1 source unit = ${scale} mm` : "Geometry in mm";
-  text("scale", `${format.toUpperCase()} · ${units}`);
+  const source = ["f3d", "f3z"].includes(format) ? "Fusion 360 " + format.toUpperCase() : format.toUpperCase();
+  text("scale", `${source} · ${units}`);
   byId("inventory").hidden = false;
   byId("repairs").hidden = format !== "step" || !transfers.some(t => t.outcome === "fixed");
   text("items-heading", solid ? "Parts" : "Layers");

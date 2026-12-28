@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
-import { assertMatchesCli, assemblyFiles, denseGlb, plateFiles } from "./artifact.mjs";
+import { assertMatchesCli, assemblyFiles, denseGlb, fusionFiles, plateFiles } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
 const motor = readFileSync("crates/feruscad/tests/samples/motor.step", "utf8");
@@ -14,6 +14,9 @@ const none = motor.replaceAll("CYLINDRICAL_SURFACE", "OFFSET_SURFACE").replaceAl
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
   ".gz": "application/gzip", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const requests = [], errors = [];
+const modules = () => requests.filter(r => r.endsWith(".wasm.gz"));
+const coreRequest = "GET /convert/feruscad_wasm.wasm.gz";
+const extendedRequest = "GET /convert/feruscad_wasm_cadmpeg.wasm.gz";
 const server = createServer((req, res) => {
   requests.push(req.method + " " + req.url);
   const file = req.url === "/convert/" ? "/convert/index.html" : req.url;
@@ -22,6 +25,7 @@ const server = createServer((req, res) => {
     return;
   }
   res.setHeader("Content-Type", types[extname(file)]);
+  res.setHeader("Cache-Control", "no-store");
   res.end(readFileSync("site" + file));
 });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ["--disable-gpu"] });
@@ -35,10 +39,17 @@ try {
     if (!req.url().startsWith(origin + "/") && !req.url().startsWith("blob:" + origin + "/")) errors.push(req.url());
   });
   const page = await context.newPage();
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(20000);
   page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
   page.on("pageerror", error => errors.push(error.message));
   const ready = () => page.waitForSelector("#convert:enabled");
+  async function fresh() {
+    const start = modules().length;
+    await page.reload();
+    await page.waitForSelector("#choose:enabled");
+    assert.deepEqual(modules().slice(start), [coreRequest]);
+    return start;
+  }
   const status = value => page.waitForFunction(s => document.querySelector("#status").textContent.includes(s), value);
   const upload = (name, bytes) => page.setInputFiles("#file", { name, mimeType: "application/octet-stream", buffer: Buffer.from(bytes) });
   async function drop(name, data, size) {
@@ -74,8 +85,13 @@ try {
 
   await page.goto(origin + "/convert/");
   await page.waitForSelector("#choose:enabled");
+  await page.click("#sample");
+  await ready();
+  await page.click("#convert");
+  await page.waitForSelector("#download");
   await upload("motor.step", motor);
   await ready();
+  assert.deepEqual(modules(), [coreRequest]);
   assert.ok(await page.isHidden("#cancel"));
   await page.setViewportSize({ width: 375, height: 812 });
   assert.ok(await page.locator("#command").evaluate(el =>
@@ -97,15 +113,17 @@ try {
   assert.equal(await page.innerText("#name"), "replacement.step");
   assert.ok(await page.isHidden("#download"));
   assert.ok(await page.isHidden("#cancel"));
+  assert.deepEqual(modules(), [coreRequest, coreRequest]);
   await page.selectOption("#target", "ipt");
   await status("select one solid");
+  assert.deepEqual(modules(), [coreRequest, coreRequest, extendedRequest]);
   assert.ok(await page.isDisabled("#convert"));
   assert.ok(await page.isHidden("#download"));
 
-  for (const ext of ["step", "stp", "x_t", "x_b", "iges", "igs", "fcstd", "ipt", "sldprt", "iam", "sldasm", "3mf", "glb", "stl", "obj", "dxf", "svg"]) {
+  for (const ext of ["step", "stp", "x_t", "x_b", "iges", "igs", "fcstd", "f3d", "f3z", "ipt", "sldprt", "iam", "sldasm", "3mf", "glb", "stl", "obj", "dxf", "svg"]) {
     assert.ok((await page.getAttribute("#file", "accept")).split(",").includes("." + ext));
   }
-  async function mesh(name, bytes, target, unit, expectRed = false) {
+  async function mesh(name, bytes, target, unit, { expectRed, subset, upgrade } = {}) {
     await upload(name, bytes);
     if (unit) {
       await status("Choose the source unit");
@@ -117,6 +135,18 @@ try {
     assert.equal(await page.isVisible("#unit"), !!unit);
     assert.equal(await page.innerText("#items-heading"), "Parts");
     assert.match(await page.innerText("#counts"), /Placements/);
+    let selected;
+    if (subset) {
+      const boxes = page.locator("#items input:enabled");
+      await boxes.first().uncheck();
+      await page.waitForSelector("#options:enabled");
+      const places = page.locator("#items .place input:enabled");
+      const choice = await places.count() ? places.first() : boxes.first();
+      selected = await choice.inputValue();
+      await choice.check();
+      await ready();
+    }
+    if (upgrade !== undefined) assert.deepEqual(modules().slice(upgrade), [coreRequest]);
     await page.selectOption("#target", target);
     await ready();
     if (target === "ipt") assert.equal(await page.innerText("#target option:checked"), "Inventor IPT");
@@ -138,33 +168,42 @@ try {
     const file = await download;
     const output = file.suggestedFilename();
     assert.notEqual(output, name);
-    if (target === "ipt") {
-      assert.equal(await page.innerText("#command"), `feruscad convert ${name} --to ipt -o ${output}`);
-    }
     const result = readFileSync(await file.path());
     writeFileSync(join(dir, name), bytes);
     const args = ["convert", name, "--to", target, "-o", output];
     if (unit) args.push("--unit", unit);
-    execFileSync(cli, args, { cwd: dir });
+    if (subset) args.push("--select", selected);
+    if (target === "ipt" || /\.f3[dz]$/i.test(name)) {
+      assert.equal(await page.innerText("#command"), "feruscad " + args.join(" "));
+    }
+    const report = JSON.parse(execFileSync(cli, [...args, "--json"], { cwd: dir }));
     assertMatchesCli(result, join(dir, output));
+    if (target === "ipt" || /\.f3[dz]$/i.test(name)) {
+      const saved = page.waitForEvent("download");
+      await page.click("#report");
+      const json = await saved;
+      assert.equal(json.suggestedFilename(), "report.json");
+      assert.deepEqual(JSON.parse(readFileSync(await json.path())), report);
+      if (subset) assert.equal(report.selection.kind, "subset");
+      if (/\.f3[dz]$/i.test(name)) assert.match(await page.innerText("#scale"), /Fusion 360 F3[DZ]/);
+    }
     console.log(name, "to", target, "preview visible and download matches CLI");
     return result;
   }
   const plate = plateFiles(cli, dir);
-  const ipt = await mesh("block.step", plate.step, "ipt");
-  await mesh("block.ipt", ipt, "glb");
-  await mesh("plate.IPT", plate.ipt, "ipt");
+  const standard = await fresh();
   await mesh("plate.sldprt", plate.sldprt, "step");
   const core = await mesh("motor.step", motor, "3mf");
   const xt = await mesh("motor.step", motor, "xt");
   await mesh("motor.x_t", xt, "step");
-  await mesh("motor.step", motor, "iges");
-  await mesh("motor.step", motor, "fcstd");
+  await mesh("motor.x_b", await mesh("motor.step", motor, "xb"), "glb");
+  await mesh("motor.iges", await mesh("motor.step", motor, "iges"), "glb");
+  await mesh("motor.fcstd", await mesh("motor.step", motor, "fcstd"), "glb");
   const obj = await mesh("motor.3mf", core, "obj");
   const glb = await mesh("motor.obj", obj, "glb", "mm");
   const stl = await mesh("motor.glb", glb, "stl");
   await mesh("motor.stl", stl, "3mf", "mm");
-  await mesh("paint.3mf", readFileSync("crates/exchange/tests/fixtures/appearance.3mf"), "3mf", null, true);
+  await mesh("paint.3mf", readFileSync("crates/exchange/tests/fixtures/appearance.3mf"), "3mf", null, { expectRed: true });
 
   for (const diameter of [60, 1000]) {
     const name = "disc-" + diameter + ".dxf";
@@ -194,6 +233,12 @@ try {
       assertMatchesCli(bytes, join(dir, output));
     }
   }
+  await upload("disc.svg", readFileSync(join(dir, "cut.svg")));
+  await ready();
+  assert.equal(await page.inputValue("#target"), "dxf");
+  const assemblies = assemblyFiles();
+  await upload("frame.SLDASM", assemblies.sldasm);
+  await status("pin.sldprt");
   await upload("none.step", none);
   await status("None of the items");
   assert.doesNotMatch(await page.innerText("body"), /select (available|complete)/i);
@@ -230,8 +275,43 @@ try {
   assert.ok(await page.isDisabled("#convert"));
   assert.ok(await page.isHidden("#download"));
 
+  await upload("dense.dat", dense);
+  await status("Export a smaller mesh");
+  assert.doesNotMatch(await page.innerText("#status"), /below|local command/i);
+  assert.ok(await page.isHidden("#terminal"));
+  assert.ok(await page.isDisabled("#convert"));
+  assert.deepEqual(modules().slice(standard), [coreRequest]);
+  console.log("Core only for standard conversions and dense GLB refusals");
+
+  for (const [name, data] of [["block.step", plate.step], ["plate.sldprt", plate.sldprt]]) {
+    const upgrade = await fresh();
+    await mesh(name, data, "ipt", null, { subset: true, upgrade });
+    await mesh("plate.IPT", plate.ipt, "ipt");
+    assert.deepEqual(modules().slice(upgrade), [coreRequest, extendedRequest]);
+  }
+  for (const [name, data] of fusionFiles(plate)) {
+    const start = await fresh();
+    await mesh(name, data, "step");
+    await mesh(name, data, "glb", null, { subset: true });
+    assert.deepEqual(modules().slice(start), [coreRequest, extendedRequest]);
+  }
+  for (const [name, data] of [
+    ["part.IPT", plate.ipt], ["part.dat", plate.ipt], ["design.dat", plate.f3d], ["package.dat", plate.f3z],
+  ]) {
+    const start = await fresh();
+    await mesh(name, data, "glb");
+    assert.deepEqual(modules().slice(start), [coreRequest, extendedRequest]);
+  }
+
   // real assembly refusals through the real engine: missing siblings vs damaged/unsupported
-  const assemblies = assemblyFiles();
+  const start = await fresh();
+  await upload("over.iam", assemblies.overLimit);
+  await status("also applies to the local converter");
+  assert.deepEqual(modules().slice(start), [coreRequest, extendedRequest]);
+  assert.ok(await page.isHidden("#terminal"));
+  assert.ok(await page.isDisabled("#convert"));
+  assert.doesNotMatch(await page.innerText("#status"), /below|local command|500,000/i);
+  console.log("Shared placement limit shows no CLI command");
   for (const [name, data, part] of [
     ["frame.IAM", assemblies.iam, "pin.ipt"],
     ["frame.SLDASM", assemblies.sldasm, "pin.sldprt"],
@@ -290,7 +370,7 @@ try {
   await page.waitForSelector("#download");
   assert.deepEqual(errors, []);
   assert.ok(requests.includes("GET /convert/feruscad_wasm.wasm.gz"));
-  assert.ok(requests.every(r => /^GET \/(convert\/(|[a-z-]+\.js|style\.css|feruscad_wasm\.wasm\.gz)|style\.css|icon\.svg|fonts\/[a-z-]+\.woff2)$/.test(r)));
+  assert.ok(requests.every(r => /^GET \/(convert\/(|[a-z-]+\.js|style\.css|feruscad_wasm(_cadmpeg)?\.wasm\.gz)|style\.css|icon\.svg|fonts\/[a-z-]+\.woff2)$/.test(r)));
   console.log(browser.version(), requests.length, "local GETs, no external requests or errors");
 } finally {
   await browser.close();

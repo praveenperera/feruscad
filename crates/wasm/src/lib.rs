@@ -1,12 +1,15 @@
 //! One decoded file per worker, with versioned JSON messages and separate binary buffers
 
 use feruscad_exchange::{
-    Exchange, ExchangeError, FileUnit, Format, Inputs, Limits, Policy, Refusal, Report, Selection,
-    Session, SvgLook, Target, supported_formats,
+    Exchange, ExchangeError, FileUnit, Inputs, Limits, Policy, Refusal, Report, Selection, Session,
+    SvgLook, Target, supported_formats,
 };
+use feruscad_kernel::Limit;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+// the CLI file reader caps each file before exchange sees it
+const CLI_INPUT: usize = 64 << 20;
 const MAX_INPUT: usize = 25 * 1024 * 1024;
 const MAX_EXPANDED: usize = 128 * 1024 * 1024;
 const MAX_TRIANGLES: usize = 500_000;
@@ -164,6 +167,33 @@ enum Request {
     },
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum OpenLimit {
+    BrowserInput,
+    BrowserTriangles,
+    Shared,
+}
+
+impl OpenLimit {
+    fn classify(error: &ExchangeError, bytes: usize) -> Option<Self> {
+        match error {
+            ExchangeError::Budget(Limit::Triangles) => Some(Self::BrowserTriangles),
+            ExchangeError::Refused(Refusal::LimitExceeded)
+                if bytes > MAX_INPUT && bytes <= CLI_INPUT =>
+            {
+                Some(Self::BrowserInput)
+            }
+            ExchangeError::Refused(Refusal::LimitExceeded)
+            | ExchangeError::InvalidSource {
+                reason: Refusal::LimitExceeded,
+                ..
+            } => Some(Self::Shared),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Reply {
     json: Vec<u8>,
@@ -172,6 +202,13 @@ struct Reply {
 }
 
 impl Reply {
+    fn open_refused(error: ExchangeError, bytes: usize) -> Self {
+        let limit = OpenLimit::classify(&error, bytes);
+        let message = error.to_string();
+        let report = Report::refused(None, None, None, error);
+        Self::data(json!({"report": report, "message": message, "open_limit": limit}))
+    }
+
     fn data(value: impl Serialize) -> Self {
         Self {
             json: serde_json::to_vec(&value).expect("exchange data is JSON"),
@@ -204,19 +241,13 @@ impl Worker {
             Err(error) => return Reply::data(json!({"error":error.to_string()})),
         };
         match request {
-            Request::Init {} => {
-                // workspace builds can unify the CLI's Fusion feature with the browser's features
-                let formats: Vec<_> = supported_formats()
-                    .iter()
-                    .filter(|pair| !matches!(pair.source, Format::F3d | Format::F3z))
-                    .collect();
-                Reply::data(json!({
-                    "formats": formats,
-                    "input_bytes": MAX_INPUT,
-                    "expanded_bytes": MAX_EXPANDED,
-                    "triangles": MAX_TRIANGLES
-                }))
-            }
+            Request::Init {} => Reply::data(json!({
+                "formats": supported_formats(),
+                "input_bytes": MAX_INPUT,
+                "cli_input_bytes": CLI_INPUT,
+                "expanded_bytes": MAX_EXPANDED,
+                "triangles": MAX_TRIANGLES
+            })),
             Request::Open { name, unit, limits } => {
                 self.session = None;
                 let mut inputs = Inputs::new(&name, input);
@@ -230,7 +261,7 @@ impl Worker {
                         self.session = Some(session);
                         reply
                     }
-                    Err(error) => Reply::refused(None, None, error),
+                    Err(error) => Reply::open_refused(error, input.len()),
                 }
             }
             Request::Plan(job) => self.run(job, false),
@@ -385,7 +416,9 @@ mod test_support;
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{inventor, solidworks};
+    #[cfg(feature = "cadmpeg")]
+    use super::test_support::inventor;
+    use super::test_support::solidworks;
     use super::*;
     use serde_json::Value;
 
@@ -396,18 +429,19 @@ mod tests {
     }
 
     #[test]
-    fn browser_offers_fixed_ipt_for_parts_and_step_without_fusion() {
+    fn browser_exposes_the_linked_exchange_readers_and_writers() {
         let init = call(&mut Worker::default(), json!({"op":"init"}), &[]);
+        assert_eq!(init["formats"], json!(supported_formats()));
         let formats = init["formats"].as_array().unwrap();
-        for source in ["step", "ipt", "sldprt"] {
+        for source in ["step", "sldprt"] {
+            let pair = formats.iter().find(|p| p["source"] == source).unwrap();
+            assert!(pair["targets"].as_array().unwrap().contains(&json!("glb")));
+        }
+        #[cfg(feature = "cadmpeg")]
+        for source in ["step", "sldprt", "ipt", "iam", "f3d", "f3z"] {
             let pair = formats.iter().find(|p| p["source"] == source).unwrap();
             assert!(pair["targets"].as_array().unwrap().contains(&json!("ipt")));
         }
-        assert!(
-            formats
-                .iter()
-                .all(|p| p["source"] != "f3d" && p["source"] != "f3z")
-        );
     }
 
     #[test]
@@ -477,12 +511,22 @@ mod tests {
     }
 
     #[test]
-    fn solidworks_plate_round_trips_through_step_and_fixed_inventor() {
+    fn solidworks_plate_round_trips_through_step() {
         let mut worker = Worker::default();
         let plate = open_plate(&mut worker, "sldprt", &solidworks::plate());
         for target in ["glb", "stl", "3mf"] {
             convert_plate(&mut worker, &plate, target);
         }
+        let step = convert_plate(&mut worker, &plate, "step");
+        let plate = open_plate(&mut worker, "step", &step);
+        convert_plate(&mut worker, &plate, "glb");
+    }
+
+    #[cfg(feature = "cadmpeg")]
+    #[test]
+    fn step_plate_round_trips_through_fixed_inventor() {
+        let mut worker = Worker::default();
+        let plate = open_plate(&mut worker, "sldprt", &solidworks::plate());
         let step = convert_plate(&mut worker, &plate, "step");
         let plate = open_plate(&mut worker, "step", &step);
         let ipt = convert_plate(&mut worker, &plate, "ipt");
@@ -492,6 +536,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "cadmpeg")]
     #[test]
     fn assemblies_name_missing_siblings_and_leave_no_session() {
         let iam = inventor::assembly(&[
@@ -713,6 +758,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "cadmpeg")]
     #[test]
     fn compound_files_below_input_limit_use_their_own_unpacked_allowance() {
         use cfb::CompoundFile;
@@ -754,21 +800,24 @@ mod tests {
             .unwrap()
             .read_to_end(&mut header)
             .unwrap();
-        let mut packed = header[..17].to_vec();
-        packed.push(1);
-        let mut encoder = ZlibEncoder::new(&mut packed, Compression::fast());
-        let chunk = vec![0u8; 1 << 20];
-        for _ in 0..26 {
-            encoder.write_all(&chunk).unwrap();
-        }
-        encoder.finish().unwrap();
-        cfb.open_stream(&bulk_path).unwrap().set_len(0).unwrap();
-        cfb.open_stream(&bulk_path)
-            .unwrap()
-            .write_all(&packed)
-            .unwrap();
-        cfb.flush().unwrap();
-        let padded = cfb.into_inner().into_inner();
+        let pad = |mut cfb: CompoundFile<Cursor<Vec<u8>>>, mib| {
+            let mut packed = header[..17].to_vec();
+            packed.push(1);
+            let mut encoder = ZlibEncoder::new(&mut packed, Compression::fast());
+            let chunk = vec![0u8; 1 << 20];
+            for _ in 0..mib {
+                encoder.write_all(&chunk).unwrap();
+            }
+            encoder.finish().unwrap();
+            cfb.open_stream(&bulk_path).unwrap().set_len(0).unwrap();
+            cfb.open_stream(&bulk_path)
+                .unwrap()
+                .write_all(&packed)
+                .unwrap();
+            cfb.flush().unwrap();
+            cfb.into_inner().into_inner()
+        };
+        let padded = pad(cfb, 26);
         assert!(padded.len() < MAX_INPUT);
 
         // opens with default browser limits (25 MiB file, 128 MiB unpacked)
@@ -787,19 +836,31 @@ mod tests {
             &padded,
         );
         assert_eq!(refused["report"]["code"], "limit_exceeded", "{refused}");
+        let oversized = pad(CompoundFile::open(Cursor::new(padded)).unwrap(), 129);
+        assert!(oversized.len() < MAX_INPUT);
+        let refused = call(
+            &mut worker,
+            json!({"op":"open","name":"oversized.ipt"}),
+            &oversized,
+        );
+        assert_eq!(refused["report"]["code"], "limit_exceeded", "{refused}");
+        assert_eq!(refused["open_limit"], "shared");
     }
 
     #[test]
     fn assemblies_distinguish_missing_members_from_other_refusals() {
         let mut worker = Worker::default();
-        let iam = test_support::inventor::assembly(&[(
-            "pin.ipt",
-            "pin",
-            test_support::inventor::IDENTITY,
-        )]);
-        let missing_iam = call(&mut worker, json!({"op":"open","name":"frame.iam"}), &iam);
-        assert_eq!(missing_iam["report"]["code"], "missing_members");
-        assert_eq!(missing_iam["report"]["members"], json!(["pin.ipt"]));
+        #[cfg(feature = "cadmpeg")]
+        {
+            let iam = test_support::inventor::assembly(&[(
+                "pin.ipt",
+                "pin",
+                test_support::inventor::IDENTITY,
+            )]);
+            let missing_iam = call(&mut worker, json!({"op":"open","name":"frame.iam"}), &iam);
+            assert_eq!(missing_iam["report"]["code"], "missing_members");
+            assert_eq!(missing_iam["report"]["members"], json!(["pin.ipt"]));
+        }
 
         let sldasm =
             test_support::solidworks::assembly(&[("pin.sldprt", test_support::solidworks::STILL)]);

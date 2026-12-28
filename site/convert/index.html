@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>CAD converter · FerusCAD</title>
-<meta name="description" content="Convert and preview Inventor IPT and SOLIDWORKS SLDPRT parts, STEP, Parasolid, IGES, FCStd, meshes and drawings in your browser. Export a single solid as a fixed IPT part.">
+<meta name="description" content="Convert and preview Fusion 360 F3D and F3Z files, Inventor IPT and SOLIDWORKS SLDPRT parts, STEP, Parasolid, IGES, FCStd, meshes and drawings in your browser. Export a single solid as a fixed IPT part.">
 <link rel="canonical" href="https://feruscad.com/convert/">
 <link rel="icon" href="../icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
@@ -30,14 +30,14 @@
     <button type="button" id="cancel" hidden>Cancel</button>
   </div>
   <p class="notice">This converter is experimental. <a href="https://github.com/praveenperera/feruscad/issues/new" target="_blank" rel="noopener">Report an issue on GitHub</a>.</p>
-  <input type="file" id="file" accept=".step,.stp,.x_t,.x_b,.iges,.igs,.fcstd,.ipt,.sldprt,.iam,.sldasm,.3mf,.glb,.stl,.obj,.dxf,.svg" hidden>
+  <input type="file" id="file" accept=".step,.stp,.x_t,.x_b,.iges,.igs,.fcstd,.f3d,.f3z,.ipt,.sldprt,.iam,.sldasm,.3mf,.glb,.stl,.obj,.dxf,.svg" hidden>
   <p id="status" role="status">Loading converter…</p>
   <noscript>This tool needs JavaScript and WebAssembly.</noscript>
   <section id="start">
     <div id="drop" class="stage">
       <div>
         <h2>Drop a CAD file here</h2>
-        <p>Inventor IPT, SOLIDWORKS SLDPRT, STEP, Parasolid XT/XB, IGES, FCStd, 3MF, GLB, STL, OBJ, DXF, or SVG · Up to 25 MiB</p>
+        <p>Fusion 360 F3D and F3Z, Inventor IPT, SOLIDWORKS SLDPRT, STEP, Parasolid XT/XB, IGES, FCStd, 3MF, GLB, STL, OBJ, DXF, or SVG · Up to 25 MiB</p>
         <button type="button" class="primary" id="choose" disabled>Choose file</button>
         <button type="button" class="link" id="sample" disabled>Try a sample drawing</button>
       </div>
@@ -62,7 +62,7 @@
       </svg>
     </div>
     <div class="pairs">
-      <article><h3>Solid CAD and 3D meshes</h3><p>Convert individual Inventor IPT and SOLIDWORKS SLDPRT parts to STEP or a mesh in your browser. Export one supported solid as a fixed IPT part. For IAM or SLDASM assemblies with separate files, use the local command line.</p></article>
+      <article><h3>Solid CAD and 3D meshes</h3><p>Convert Fusion 360 F3D files, self-contained F3Z packages, Inventor IPT parts and SOLIDWORKS SLDPRT parts to STEP or a mesh. Export one supported solid as a fixed IPT part. For IAM or SLDASM assemblies with separate files, use the local command line.</p></article>
       <article><h3>DXF ↔ SVG</h3><p>Choose layers and drawing units. Export cut paths or display SVG, or convert SVG back to DXF.</p></article>
     </div>
   </section>

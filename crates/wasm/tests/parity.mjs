@@ -4,13 +4,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { brotliCompressSync } from "node:zlib";
-import { load, destination } from "../../../site/convert/wasm-loader.js";
+import { brotliCompressSync, gunzipSync } from "node:zlib";
+import { load, destination, withLazyFormats } from "../../../site/convert/wasm-loader.js";
 import { triangles } from "../../../site/convert/preview.js";
-import { assertMatchesCli, assemblyFiles, plateFiles } from "./artifact.mjs";
+import { assertMatchesCli, assemblyFiles, fusionFiles, plateFiles } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
-const wasm = readFileSync(process.argv[3] || "site/convert/feruscad_wasm.wasm");
 const motor = readFileSync("crates/feruscad/tests/samples/motor.step", "utf8");
 const incomplete = motor.replace("CYLINDRICAL_SURFACE", "OFFSET_SURFACE");
 // reuse existing part definitions with new placements in the assembly
@@ -33,7 +32,6 @@ const repeated = placed(1, 1382, 1377);
 const drawing = ("0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES " +
   "0 CIRCLE 8 plate 10 0 20 0 40 10 0 CIRCLE 8 plate 10 0 20 0 40 2 " +
   "0 LINE 8 marks 10 0 20 15 11 10 21 15 0 TEXT 8 marks 1 abc 0 ENDSEC 0 EOF").replaceAll(" ", "\n") + "\n";
-console.log({ raw: wasm.length, gzip: execFileSync("gzip", ["-9nc"], { input: wasm, maxBuffer: wasm.length }).length, brotli: brotliCompressSync(wasm).length });
 const dir = mkdtempSync(join(tmpdir(), "feruscad-"));
 
 function native(args, refused = false) {
@@ -43,108 +41,145 @@ function native(args, refused = false) {
   return JSON.parse(result.stdout);
 }
 
-async function compare(name, source, format, { look, ids, failure, unit } = {}) {
-  const bytes = Buffer.from(source);
-  writeFileSync(join(dir, name), bytes);
-  const { call, memory } = await load(wasm);
-  const pages = () => memory.buffer.byteLength;
-  const memoryBytes = [pages()];
-  const times = [];
-  function timed(request, file) {
-    const start = performance.now();
-    const reply = call(request, file);
-    times.push(+(performance.now() - start).toFixed(3));
-    memoryBytes.push(pages());
-    return reply;
+async function suite(pathname, extended) {
+  const wasm = readFileSync(pathname);
+  const gzip = readFileSync(pathname + ".gz");
+  assert.ok(gzip.length < 25 * 1024 * 1024 && gunzipSync(gzip).equals(wasm));
+  assert.ok(gzip.equals(execFileSync("gzip", ["-9nc"], { input: wasm, maxBuffer: wasm.length })));
+  console.log(pathname, { raw: wasm.length, gzip: gzip.length, brotli: brotliCompressSync(wasm).length });
+  const module = await WebAssembly.compile(wasm);
+  const imports = WebAssembly.Module.imports(module);
+  console.log(pathname, "imports", imports);
+  async function instance() {
+    const engine = await load(module);
+    return extended ? engine : withLazyFormats(engine);
   }
-  const { inventory, handle } = timed({ op: "open", name, unit }, bytes);
-  const selection = ids ? { kind: "subset", ids } : { kind: "whole" };
-  const job = { handle, selection, target: { format, look } };
-  const plan = timed({ op: "plan", ...job });
-  const done = timed({ op: "convert", ...job });
-  const { output, command } = destination(name, job, unit);
-  const args = command.split(" ").slice(1);
-  const path = join(dir, output);
-  rmSync(path, { force: true });
-  assert.deepEqual(inventory, native(["inspect", name, ...(unit ? ["--unit", unit] : [])]));
-  assert.equal(plan.report.status, failure ? "refused" : "planned");
-  assert.deepEqual(plan.report, native([...args, "--dry-run"], !!failure));
-  assert.equal(existsSync(path), false);
-  assert.deepEqual(done.report, native(args, !!failure));
-  assert.equal(done.report.schema, "feruscad.exchange");
-  assert.equal(done.report.version, 1);
-  if (failure) {
-    assert.equal(done.report.code, failure);
-    assert.equal(done.artifact, undefined);
+
+  async function compare(name, source, format, { look, ids, failure, unit } = {}) {
+    const bytes = Buffer.from(source);
+    writeFileSync(join(dir, name), bytes);
+    const { call, memory } = await instance();
+    const pages = () => memory.buffer.byteLength;
+    const memoryBytes = [pages()];
+    const times = [];
+    function timed(request, file) {
+      const start = performance.now();
+      const reply = call(request, file);
+      times.push(+(performance.now() - start).toFixed(3));
+      memoryBytes.push(pages());
+      return reply;
+    }
+    const opened = timed({ op: "open", name, unit }, bytes);
+    const { inventory, handle } = opened;
+    assert.ok(handle, name + ": " + opened.message);
+    const selection = ids ? { kind: "subset", ids } : { kind: "whole" };
+    const job = { handle, selection, target: { format, look } };
+    const plan = timed({ op: "plan", ...job });
+    const done = timed({ op: "convert", ...job });
+    const { output, command } = destination(name, job, unit);
+    const args = command.split(" ").slice(1);
+    const path = join(dir, output);
+    rmSync(path, { force: true });
+    assert.deepEqual(inventory, native(["inspect", name, ...(unit ? ["--unit", unit] : [])]));
+    assert.equal(plan.report.status, failure ? "refused" : "planned");
+    assert.deepEqual(plan.report, native([...args, "--dry-run"], !!failure));
     assert.equal(existsSync(path), false);
-  } else {
-    assert.equal(done.report.status, "written");
-    assert.equal(done.report.checks.output_readback, "passed");
-    assertMatchesCli(done.artifact, path);
-    // the same download and report without the second conversion
-    const light = call({ op: "convert", ...job, preview: "none" });
-    assert.deepEqual(light.report, done.report);
-    assert.ok(Buffer.from(light.artifact).equals(Buffer.from(done.artifact)));
-    assert.equal(light.preview, undefined);
-    assert.equal(light.preview_format, undefined);
-    if (format === "dxf") assert.match(new TextDecoder().decode(done.preview), /<svg/);
-    if (["glb", "stl", "3mf", "obj", "step", "xt", "xb", "iges", "fcstd", "ipt"].includes(format)) {
-      assert.equal(done.preview_error, undefined);
-      if (["3mf", "step", "xt", "xb", "iges", "fcstd", "ipt"].includes(format)) assert.equal(done.preview_format, "glb");
-      if (format === "obj") assert.equal(done.preview_format, "stl");
-      const vertices = triangles(done.preview ?? done.artifact, done.preview_format ?? format);
-      assert.ok(vertices.length > 0 && vertices.every(Number.isFinite));
-      if (name === "repeated.step" && format === "glb") {
-        assert.equal(inventory.occurrences.known, 3);
-        const file = Buffer.from(done.artifact);
-        const scene = JSON.parse(file.subarray(20, 20 + file.readUInt32LE(12)));
-        const plugs = scene.nodes.filter(n => n.mesh === 1);
-        assert.equal(scene.meshes.length, 2);
-        assert.equal(plugs.length, 2);
-        assert.notDeepEqual(plugs[0].translation, plugs[1].translation);
+    assert.deepEqual(done.report, native(args, !!failure));
+    assert.equal(done.report.schema, "feruscad.exchange");
+    assert.equal(done.report.version, 1);
+    if (failure) {
+      assert.equal(done.report.code, failure);
+      assert.equal(done.artifact, undefined);
+      assert.equal(existsSync(path), false);
+    } else {
+      assert.equal(done.report.status, "written");
+      assert.equal(done.report.checks.output_readback, "passed");
+      assertMatchesCli(done.artifact, path);
+      // the same download and report without the second conversion
+      const light = call({ op: "convert", ...job, preview: "none" });
+      assert.deepEqual(light.report, done.report);
+      assert.ok(Buffer.from(light.artifact).equals(Buffer.from(done.artifact)));
+      assert.equal(light.preview, undefined);
+      assert.equal(light.preview_format, undefined);
+      if (format === "dxf") assert.match(new TextDecoder().decode(done.preview), /<svg/);
+      if (["glb", "stl", "3mf", "obj", "step", "xt", "xb", "iges", "fcstd", "ipt"].includes(format)) {
+        assert.equal(done.preview_error, undefined);
+        if (["3mf", "step", "xt", "xb", "iges", "fcstd", "ipt"].includes(format)) assert.equal(done.preview_format, "glb");
+        if (format === "obj") assert.equal(done.preview_format, "stl");
+        const vertices = triangles(done.preview ?? done.artifact, done.preview_format ?? format);
+        assert.ok(vertices.length > 0 && vertices.every(Number.isFinite));
+        if (name === "repeated.step" && format === "glb") {
+          assert.equal(inventory.occurrences.known, 3);
+          const file = Buffer.from(done.artifact);
+          const scene = JSON.parse(file.subarray(20, 20 + file.readUInt32LE(12)));
+          const plugs = scene.nodes.filter(n => n.mesh === 1);
+          assert.equal(scene.meshes.length, 2);
+          assert.equal(plugs.length, 2);
+          assert.notDeepEqual(plugs[0].translation, plugs[1].translation);
+        }
       }
     }
+    assert.equal(call({ op: "close", handle }).closed, handle);
+    memoryBytes.push(pages());
+    console.log(JSON.stringify({ name, format, ids, look, unit, failure, times, memoryBytes,
+      bytes: done.artifact?.length, transfers: done.report.transfers.length }));
+    return done.artifact;
   }
-  assert.equal(call({ op: "close", handle }).closed, handle);
-  memoryBytes.push(pages());
-  console.log(JSON.stringify({ name, format, ids, look, unit, failure, times, memoryBytes,
-    bytes: done.artifact?.length, transfers: done.report.transfers.length }));
-  return done.artifact;
-}
 
-try {
-  // a new binding with the same prefix still needs review
-  const changed = Buffer.from(wasm);
-  const prefix = "__wbg_getRandomValues_";
-  const offset = changed.indexOf(prefix);
-  assert.ok(offset >= 0);
-  changed.write("0000000000000000", offset + prefix.length);
-  await assert.rejects(load(changed), /Unexpected WASM import.*getRandomValues_0000000000000000/);
-  const { call, memory } = await load(wasm);
+  if (imports.length) {
+    // a new binding with the same prefix still needs review
+    const changed = Buffer.from(wasm);
+    const prefix = imports[0].name;
+    const offset = changed.indexOf(prefix);
+    assert.ok(offset >= 0);
+    changed.write("0".repeat(8), offset + prefix.length - 8);
+    await assert.rejects(load(changed), /Unexpected WASM import.*00000000/);
+  }
+  const { call, memory } = await instance();
   const limits = call({ op: "init" });
-  const shared = native(["formats"]).formats
-    .filter(({ source }) => !["f3d", "f3z"].includes(source));
-  assert.deepEqual(limits.formats, shared);
+  const formats = native(["formats"]).formats;
+  const supported = (await load(module)).call({ op: "init" }).formats;
+  assert.deepEqual(supported, extended ? formats : formats
+    .filter(({ source }) => !["f3d", "f3z", "ipt", "iam"].includes(source))
+    .map(({ source, targets }) => ({ source, targets: targets.filter(t => t !== "ipt") })));
+  const byName = (a, b) => a.source.localeCompare(b.source);
+  assert.deepEqual(limits.formats.sort(byName), formats.sort(byName));
   assert.equal(limits.input_bytes, 25 * 1024 * 1024);
+  assert.equal(limits.cli_input_bytes, 64 * 1024 * 1024);
   assert.equal(limits.expanded_bytes, 128 * 1024 * 1024);
   assert.equal(limits.triangles, 500000);
   const assemblies = assemblyFiles();
   for (const [name, data, code] of [
-    ["frame.IAM", assemblies.iam, "missing_members"],
+    ...(extended ? [["frame.IAM", assemblies.iam, "missing_members"],
+      ["over.IAM", assemblies.overLimit, "limit_exceeded"]] : []),
     ["frame.SLDASM", assemblies.sldasm, "missing_members"],
     ["virtual.SLDASM", assemblies.virtualSldasm, "invalid_input"],
   ]) {
     writeFileSync(join(dir, name), data);
     const refused = call({ op: "open", name }, data);
     assert.equal(refused.report.code, code);
+    if (code === "limit_exceeded") assert.equal(refused.open_limit, "shared");
     assert.deepEqual(refused.report, native(["inspect", name], true));
   }
   const plate = plateFiles(cli, dir);
-  const fixed = await compare("block.step", plate.step, "ipt");
-  await compare("block.ipt", fixed, "glb");
-  await compare("plate.IPT", plate.ipt, "ipt");
+  if (extended) {
+    const fixed = await compare("block.step", plate.step, "ipt");
+    await compare("block.ipt", fixed, "glb");
+    await compare("plate.IPT", plate.ipt, "ipt");
+    await compare("plate.sldprt", plate.sldprt, "ipt");
+    await compare("motor.step", motor, "ipt", { failure: "one_solid_required" });
+    for (const [name, bytes] of fusionFiles(plate)) {
+      const { inventory } = call({ op: "open", name }, bytes);
+      assert.equal(inventory?.format, name.split(".").pop(), name);
+      assert.ok(inventory.definitions.known > 0);
+      const ids = [inventory.items[0].occurrences[0]];
+      for (const target of ["step", "glb", "stl", "3mf", "obj", "xt", "xb", "iges", "fcstd", "ipt"]) {
+        await compare(name, bytes, target, target === "ipt" ? { ids } : {});
+      }
+      await compare(name, bytes, "glb", { ids });
+    }
+  }
   await compare("plate.sldprt", plate.sldprt, "step");
-  await compare("motor.step", motor, "ipt", { failure: "one_solid_required" });
   assert.equal(destination("plate.IPT", { target: { format: "ipt" } }).output, "plate-converted.ipt");
   const mesh = ["glb", "stl", "3mf", "obj"];
   for (const source of mesh) {
@@ -212,8 +247,14 @@ try {
   assert.equal(call({ op: "plan", ...over, selection: one }).report.status, "planned");
   const large = call({ op: "open", name: "large.step" }, new Uint8Array(limits.input_bytes + 1));
   assert.equal(large.report.code, "limit_exceeded");
+  assert.equal(large.open_limit, "browser_input");
   assert.equal(destination("large.step", job).command, "feruscad convert large.step --to glb -o large.glb");
   console.log("CLI parity, memory reuse and admission checks passed");
+}
+
+try {
+  await suite(process.argv[3] || "site/convert/feruscad_wasm.wasm", false);
+  await suite(process.argv[4] || "site/convert/feruscad_wasm_cadmpeg.wasm", true);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

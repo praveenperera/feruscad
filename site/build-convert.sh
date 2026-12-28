@@ -5,9 +5,22 @@ cd "$(dirname "$0")/.."
 # keep the native release profile intact, including its overflow checks
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_STRIP=true
 export CARGO_PROFILE_RELEASE_DEBUG=false
-cargo build --locked --target wasm32-unknown-unknown --release -p feruscad-wasm
-file=site/convert/feruscad_wasm.wasm
-cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/feruscad_wasm.wasm" "$file"
-# the raw module exceeds the Cloudflare Workers limit for one static asset
-gzip -9nc "$file" > "$file.gz"
-printf '%s bytes raw, %s bytes gzip -9\n' "$(wc -c < "$file")" "$(wc -c < "$file.gz")"
+
+build_module() {
+  local file="site/convert/$1.wasm"
+  shift
+  cargo build --locked --target wasm32-unknown-unknown --release -p feruscad-wasm --no-default-features "$@"
+  cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/feruscad_wasm.wasm" "$file"
+  gzip -9nc "$file" > "$file.gz"
+  printf '%s: %s bytes raw, %s bytes gzip -9\n' "$file" "$(wc -c < "$file")" "$(wc -c < "$file.gz")"
+}
+
+build_module feruscad_wasm
+build_module feruscad_wasm_cadmpeg --features cadmpeg
+
+# Cloudflare limits each deployed asset to 25 MiB
+oversized=$(find site -type f ! -path '*/.*' ! -name '*.wasm' ! -name '*.sh' ! -name README.md -size +26214399c)
+if [[ -n "$oversized" ]]; then
+  printf 'Static assets must be smaller than 25 MiB:\n%s\n' "$oversized" >&2
+  exit 1
+fi

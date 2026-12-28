@@ -7,7 +7,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 | `index.html`, `style.css`, `app.js`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
-| `convert/feruscad_wasm.wasm` and `convert/feruscad_wasm.wasm.gz` | `build-convert.sh` (generated locally, excluded from Git) |
+| `convert/feruscad_wasm.wasm`, `convert/feruscad_wasm_cadmpeg.wasm` and their gzip archives | `build-convert.sh` (generated locally, excluded from Git) |
 | `fonts/` | Archivo and IBM Plex Mono, under the SIL Open Font License in `fonts/LICENSE.txt` |
 
 ## Build the local converter
@@ -20,14 +20,18 @@ site/build-convert.sh
 ```
 
 The converter uses release optimization level 3 to shorten STEP open time. The script prints raw and gzip sizes. Serve the resulting folder over HTTP and open `/convert/`.
-Keep the worker, module, fonts and scripts on the same origin. No JavaScript build or WASM tools are needed.
-Serve the `.wasm.gz` file as a gzip archive. The worker uses `DecompressionStream` to unpack it.
-The raw `.wasm` file is for local checks. When dependencies change, check the module imports
+Keep the worker, modules, fonts and scripts on the same origin. No JavaScript build or WASM tools are needed.
+Serve both `.wasm.gz` files as gzip archives without an HTTP `Content-Encoding` header.
+The worker uses `DecompressionStream` to unpack them. It loads the core module on startup for open formats
+and SOLIDWORKS. It loads the second module for Inventor and Fusion 360 input or Inventor IPT output.
+The raw `.wasm` files are for local checks. When dependencies change, check both modules' imports
 against the exact names in `convert/wasm-loader.js`. The loader rejects unknown imports.
 To check [conversion](../docs/convert.md) against the CLI, build it with `cargo build -p feruscad-cli`,
-then run `node crates/wasm/tests/parity.mjs` with Node 22.7 or newer.
+then run `node crates/wasm/tests/parity.mjs` with Node 22.7 or newer and `zip` installed.
 For the browser checks, run `node crates/wasm/tests/browser.mjs` with `playwright-core` and Chromium installed.
 Set `CHROMIUM` to the browser executable if it is outside the Playwright cache.
+Both tests generate F3D and F3Z samples locally. Set `FUSION_CORPUS_DIR` to the cadmpeg
+`corpus/f3d` directory to also check the CC0 files `box_edited.f3d` and `F30a.f3z` against their recorded hashes.
 
 ## Preview the site
 
@@ -59,8 +63,9 @@ For a new example, add a model tab in `index.html` and its description and examp
 
 Production uses Cloudflare Workers static assets on `feruscad.com` and `www.feruscad.com`.
 Build the converter from the same revision as the site. Stage the committed HTML, CSS, JavaScript,
-icon, fonts with their license, agent guides and demos together with `convert/feruscad_wasm.wasm.gz`.
-Exclude the raw `.wasm` file. It exceeds the [25 MiB limit per static asset](https://developers.cloudflare.com/workers/platform/limits/#static-assets).
+icon, fonts with their license, agent guides and demos together with `convert/feruscad_wasm.wasm.gz`
+and `convert/feruscad_wasm_cadmpeg.wasm.gz`.
+Exclude both raw `.wasm` files. The build checks the [25 MiB limit per static asset](https://developers.cloudflare.com/workers/platform/limits/#static-assets).
 Keep the directory layout and leave out build scripts, dotfiles and this README.
 
 Run `wrangler deploy` with the existing worker configuration pointing at the staged directory.

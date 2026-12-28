@@ -1,10 +1,10 @@
-export const protocol = "feruscad.convert.worker.v1";
+export const protocol = "feruscad.convert.worker.v2";
 
 export async function load(bytes) {
   // cfb reads the clock when it creates a storage. The IPT writer resets the
   // timestamps before publication. No conversion should use the other hooks
   function unused() { throw new Error("Unexpected JavaScript binding in the converter."); }
-  const module = await WebAssembly.compile(bytes);
+  const module = bytes instanceof WebAssembly.Module ? bytes : await WebAssembly.compile(bytes);
   const bindings = {
     __wbindgen_placeholder__: {
       __wbg_now_463ac581d2fc7ea3: Date.now,
@@ -77,4 +77,29 @@ export function destination(name, { target, selection, allow_repairs }, unit) {
     args.push("--select", ...selection.ids);
   }
   return { output, command: args.join(" ") };
+}
+
+// the page can offer IPT before the writer has downloaded. Keep empty
+// inventories empty and include all available targets in downloaded reports
+export const extendedSources = ["f3d", "f3z", "ipt", "iam"];
+const upgradeSources = ["step", "sldprt", "sldasm"];
+
+export function withLazyFormats(core) {
+  function call(request, bytes) {
+    const reply = core.call(request, bytes);
+    if (reply.formats) {
+      const step = reply.formats.find(pair => pair.source === "step");
+      const targets = [...step.targets, "ipt"];
+      for (const pair of reply.formats) {
+        if (upgradeSources.includes(pair.source)) pair.targets = targets;
+      }
+      reply.formats.push(...extendedSources.map(source => ({ source, targets })));
+    }
+    const source = reply.inventory ?? reply.report?.source;
+    if (source?.targets.length && upgradeSources.includes(source.format)) {
+      source.targets.push("ipt");
+    }
+    return reply;
+  }
+  return { call, memory: core.memory };
 }
