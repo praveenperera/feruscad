@@ -224,7 +224,7 @@ fn main() -> feruscad::Result<()> {
 - The body of a file has no steps. In a [FreeCAD document](freecad.md) it is a fixed surface of flat facets, and only what you cut or join
   afterwards is a feature with sizes
 
-When a `.fcad` model takes one body from a file that has an unreadable one, `feruscad export` with `--step`, `--fcstd` or `--history` warns that no
+When a `.fcad` model takes one body from a file that has an unreadable one, `feruscad export` with `--step`, `--fcstd`, `--history`, `--ipt`, `--sldprt` or `--f3d` warns that no
 file from it is whole. With `--json`, `export.bought` has `is_whole`, `unread` and `beside` for each STEP file.
 
 ## Faults

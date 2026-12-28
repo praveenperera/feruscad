@@ -13,9 +13,9 @@ use crate::capture::{
 use crate::diagnostic::Diagnostic;
 use crate::source::{Source, Span};
 use feruscad_files::parametric::{
-    Check, Formula, FormulaError, IntentKind, ItemId, Key, Limit, Measurement, ModelError,
-    ModelParts, Origin, Outcome, Parameters, ParametricModel, PlannedRequirement, Purpose,
-    Transfer,
+    Check, Formula, FormulaError, IntentKind, ItemId, Key, KeyError, Limit, Measurement,
+    ModelError, ModelParts, Origin, Outcome, Parameters, ParametricModel, PlannedRequirement,
+    Purpose, Transfer,
 };
 
 /// Errors from the language checker or the IR validator. When no body can be
@@ -91,6 +91,14 @@ impl PartialCapture {
     pub fn into_partial_model(self) -> ParametricModel {
         self.model
     }
+}
+
+/// Map a FerusCAD part or model name to a parametric [`Key`]
+///
+/// FerusCAD names use `-` as their word separator while parametric keys use `_` so formulas stay
+/// unambiguous. Callers checking multiple names must refuse collisions.
+pub fn part_key(name: &str) -> Result<Key, KeyError> {
+    name.replace('-', "_").parse()
 }
 
 /// Capture the default configuration and report any losses before the model is used
@@ -273,9 +281,18 @@ impl Node {
             _ => None,
         }
     }
-    fn part_name(&self) -> Option<Key> {
+    fn text_part_key(&self) -> Option<(&str, Key)> {
+        match &self.kind {
+            Kind::Text(s) => Some((s.as_str(), part_key(s).ok()?)),
+            _ => None,
+        }
+    }
+    fn part_raw_and_key(&self) -> Option<(&str, Key)> {
         (self.call() == "part").then_some(())?;
-        self.arg(0)?.key()
+        self.arg(0)?.text_part_key()
+    }
+    fn part_name(&self) -> Option<Key> {
+        self.part_raw_and_key().map(|(_, key)| key)
     }
 }
 
@@ -292,16 +309,24 @@ fn bare(mut e: &Expr) -> &Expr {
 
 impl Lower<'_> {
     fn loss(&mut self, what: IntentKind, span: Span) {
+        self.loss_why(
+            what,
+            span,
+            format!(
+                "line {}: {}",
+                self.source.place(span.start).line,
+                self.source.slice(span)
+            ),
+        );
+    }
+
+    fn loss_why(&mut self, what: IntentKind, _span: Span, why: String) {
         self.notes.push(Transfer {
             what,
             of: ItemId::Model,
             origin: Origin::Authored,
             outcome: Outcome::Unsupported,
-            why: format!(
-                "line {}: {}",
-                self.source.place(span.start).line,
-                self.source.slice(span)
-            ),
+            why,
         });
     }
 
@@ -635,5 +660,47 @@ fn build() -> Result<Design> {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn hyphenated_part_names_capture_and_collisions_refuse() {
+        let source = Source::new(
+            "doors.fcad",
+            r#"//! Doors
+fn build() -> Result<Design> {
+    let base = part("base", rectangle(width: 20mm, height: 12mm)?.extrude(3mm)?)?
+    let door = part("left-door", rectangle(width: 10mm, height: 8mm)?.extrude(2mm)?)?
+    design(parts: [base, door])
+}"#,
+        );
+        let model = lower(&source, part_key("front-doors").unwrap())
+            .unwrap()
+            .into_complete()
+            .unwrap();
+        let rebuilt = model.rebuild().unwrap();
+        assert!(rebuilt.part(&part_key("base").unwrap()).is_some());
+        assert!(rebuilt.part(&part_key("left-door").unwrap()).is_some());
+
+        let colliding = Source::new(
+            "collide.fcad",
+            r#"//! Collide
+fn build() -> Result<Design> {
+    let a = part("left-door", rectangle(width: 20mm, height: 12mm)?.extrude(3mm)?)?
+    let b = part("left_door", rectangle(width: 10mm, height: 8mm)?.extrude(2mm)?)?
+    design(parts: [a, b])
+}"#,
+        );
+        let partial = lower(&colliding, part_key("collide").unwrap())
+            .unwrap()
+            .into_complete()
+            .unwrap_err();
+        assert!(
+            partial
+                .omissions()
+                .iter()
+                .any(|t| t.why.contains("collides with")),
+            "{:?}",
+            partial.omissions()
+        );
     }
 }

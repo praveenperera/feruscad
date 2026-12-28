@@ -249,14 +249,16 @@ impl Lower<'_> {
 
     fn assembly(&mut self, design: &Node, captured: &mut BTreeMap<Span, Key>) -> Option<()> {
         let mut parts = design.arg(0)?;
-        let mut held = vec![];
+        let mut held: Vec<(Key, &str, Span)> = vec![];
         let mut mates = None;
         if parts.call() == "parts" {
             let mut assembly = parts.arg(0)?;
             if assembly.call() == "mated" {
                 if let Some(list) = assembly.arg(2) {
                     for item in list.items()? {
-                        held.push(item.part_name().or_else(|| item.key())?);
+                        let (raw, key) =
+                            item.part_raw_and_key().or_else(|| item.text_part_key())?;
+                        held.push((key, raw, item.span));
                     }
                 }
                 mates = Some(assembly.arg(1)?);
@@ -268,30 +270,62 @@ impl Lower<'_> {
             }
             parts = assembly.arg(1)?;
         }
+        let mut raw_parts: BTreeMap<Key, &str> = BTreeMap::new();
         for item in parts.items()? {
-            let part = item.part_name().and_then(|name| item.arg(1)?.body(name));
-            if let Some(part) = part {
-                if item.extra(2) {
-                    self.loss(IntentKind::Places, item.span);
-                } else {
-                    captured.insert(item.span, part.name.clone());
-                    let mut body = item.arg(1)?;
-                    captured.insert(body.span, part.name.clone());
-                    while body.call() == "named" {
-                        body = body.arg(0)?;
-                        captured.insert(body.span, part.name.clone());
-                    }
+            if let Some((raw, name)) = item.part_raw_and_key() {
+                if let Some(&prev) = raw_parts.get(&name) {
+                    self.loss_why(
+                        IntentKind::Features,
+                        item.span,
+                        format!(
+                            "line {}: part name {raw:?} collides with {prev:?} as key {name}",
+                            self.source.place(item.span.start).line,
+                        ),
+                    );
+                    self.loss(IntentKind::Sketches, item.span);
+                    continue;
                 }
-                self.parts.occurrences.push(Occurrence {
-                    name: part.name.clone(),
-                    part: part.name.clone(),
-                    place: Placement::STILL,
-                    is_held: held.contains(&part.name),
-                });
-                self.parts.parts.push(part);
-            } else {
-                self.loss(IntentKind::Features, item.span);
-                self.loss(IntentKind::Sketches, item.span);
+                if let Some(part) = item.arg(1).and_then(|body| body.body(name.clone())) {
+                    raw_parts.insert(name, raw);
+                    if item.extra(2) {
+                        self.loss(IntentKind::Places, item.span);
+                    } else {
+                        captured.insert(item.span, part.name.clone());
+                        let mut body = item.arg(1)?;
+                        captured.insert(body.span, part.name.clone());
+                        while body.call() == "named" {
+                            body = body.arg(0)?;
+                            captured.insert(body.span, part.name.clone());
+                        }
+                    }
+                    let is_held = held
+                        .iter()
+                        .any(|(key, held_raw, _)| *key == part.name && *held_raw == raw);
+                    self.parts.occurrences.push(Occurrence {
+                        name: part.name.clone(),
+                        part: part.name.clone(),
+                        place: Placement::STILL,
+                        is_held,
+                    });
+                    self.parts.parts.push(part);
+                    continue;
+                }
+            }
+            self.loss(IntentKind::Features, item.span);
+            self.loss(IntentKind::Sketches, item.span);
+        }
+        for (key, held_raw, span) in &held {
+            if let Some(&part_raw) = raw_parts.get(key)
+                && part_raw != *held_raw
+            {
+                self.loss_why(
+                    IntentKind::Mates,
+                    *span,
+                    format!(
+                        "line {}: held name {held_raw:?} collides with part {part_raw:?} as key {key}",
+                        self.source.place(span.start).line,
+                    ),
+                );
             }
         }
         if let Some(mates) = mates {

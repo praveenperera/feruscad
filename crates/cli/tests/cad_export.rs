@@ -364,3 +364,116 @@ fn invalid_options_and_colliding_destinations_leave_files_intact() {
     }
     assert_eq!(fs::read(folder.0.join("old.ipt")).unwrap(), b"mine");
 }
+
+#[test]
+fn history_writer_failure_falls_back_to_checked_fixed_in_allow_fixed_mode() {
+    let overlap = r#"//! Plate with overlapping holes
+fn build() -> Result<Design> {
+    let s = rectangle(width: 60mm, height: 30mm, at: (30mm, 15mm))?.extrude(5mm)?
+    let r = s
+        .drill(at: (12mm, 15mm, 5mm), way: -Z, radius: 3mm)?
+        .drill(at: (16mm, 15mm, 5mm), way: -Z, radius: 3mm)?
+    design(parts: [part("plate", r)?])
+}
+"#;
+    let folder = Folder::new(
+        "cad-overlap",
+        &[("model.fcad", overlap), ("overlap.ipt", "mine")],
+    );
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--ipt",
+        "overlap.ipt",
+        "--cad-history",
+        "strict",
+    ]);
+    assert_eq!(exit, 2, "{text}");
+    assert_eq!(fs::read(folder.0.join("overlap.ipt")).unwrap(), b"mine");
+
+    let report = export(
+        &folder,
+        &["--ipt", "overlap.ipt", "--cad-history", "allow-fixed"],
+    );
+    let entry = &report["export"]["cad"][0];
+    assert_eq!(entry["part"], "plate");
+    assert_eq!(entry["editability"], "fixed_solid");
+    assert_eq!(entry["native_verified"], false);
+    assert!(
+        entry["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "history_writer_failed"),
+        "{entry}"
+    );
+    let mesh = reopen(&folder, "overlap.ipt");
+    let bounds = mesh.bounds().unwrap();
+    assert!((bounds.high.x - bounds.low.x - 60.).abs() < 0.01);
+    assert!((bounds.high.y - bounds.low.y - 30.).abs() < 0.01);
+    assert!((bounds.high.z - bounds.low.z - 5.).abs() < 0.01);
+}
+
+#[test]
+fn hyphenated_part_names_keep_editable_history_and_report_original_name() {
+    let single = r#"//! Single hyphenated part
+fn build() -> Result<Design> {
+    let s = rectangle(width: 20mm, height: 12mm, at: (10mm, 6mm))?.extrude(3mm)?
+    design(parts: [part("left-door", s)?])
+}
+"#;
+    let folder = Folder::new("cad-hyphen-single", &[("model.fcad", single)]);
+    let report = export(
+        &folder,
+        &[
+            "--ipt",
+            "door.IPT",
+            "--sldprt",
+            "door.SLDPRT",
+            "--f3d",
+            "door.F3D",
+            "--cad-history",
+            "strict",
+        ],
+    );
+    let cad = report["export"]["cad"].as_array().unwrap();
+    assert_eq!(cad.len(), 3);
+    for entry in cad {
+        assert_eq!(entry["part"], "left-door");
+        assert_eq!(entry["editability"], "editable_history", "{entry}");
+        assert!((reopen(&folder, entry["path"].as_str().unwrap()).volume() - 720.).abs() < 0.01);
+    }
+
+    let pair = r#"//! Pair with hyphenated sibling
+fn build() -> Result<Design> {
+    let base = rectangle(width: 20mm, height: 12mm)?.extrude(3mm)?
+    let lid = rectangle(width: 10mm, height: 8mm, at: (30mm, 0mm))?.extrude(2mm)?
+    design(parts: [part("base", base)?, part("top-lid", lid)?])
+}
+"#;
+    let folder = Folder::new("cad-hyphen-pair", &[("model.fcad", pair)]);
+    for (part_name, volume) in [("base", 720.), ("top-lid", 160.)] {
+        let report = export(
+            &folder,
+            &[
+                "--cad-part",
+                part_name,
+                "--ipt",
+                "part.IPT",
+                "--f3d",
+                "part.F3D",
+                "--cad-history",
+                "strict",
+            ],
+        );
+        let cad = report["export"]["cad"].as_array().unwrap();
+        assert_eq!(cad.len(), 2);
+        for entry in cad {
+            assert_eq!(entry["part"], part_name);
+            assert_eq!(entry["editability"], "editable_history", "{entry}");
+            assert!(
+                (reopen(&folder, entry["path"].as_str().unwrap()).volume() - volume).abs() < 0.01
+            );
+        }
+    }
+}

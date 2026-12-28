@@ -724,13 +724,15 @@ If you omit the name, the command lists the available parts and stops. Each of t
 the same part in its own coordinates. The FreeCAD document and the print files still include the full design.
 Use `--cad-part` and `--cad-history` only with at least one of the three part files.
 
-The command rebuilds the history with the selected sizes and compares the bounding box and volume
-with the verified part. With `--cad-history strict`, a missing step, a different solid or a writer that
-cannot keep the construction editable stops the export before it replaces any file.
+The command rebuilds the history with the selected sizes and checks that the rebuilt solid matches the
+verified part in bounds, volume, center of mass and symmetric difference. With `--cad-history strict`,
+a missing step, a different solid or a writer that cannot keep the construction editable stops the export
+before it replaces any file.
 
 The default, `--cad-history allow-fixed`, lets a writer keep a checked fixed base and editable later steps.
-If the command cannot capture the complete model or the rebuild differs, it uses the verified part as a
-fixed solid. If the writer cannot check the result, the export stops.
+If the command cannot capture the complete model, the rebuild differs, or the history writer fails, it
+falls back to the checked fixed-solid route for the verified part and records why in `transfers`. If even
+the checked fixed-solid export fails, the export stops before replacing any file.
 
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
 The transfers explain which steps and sizes you can change and what was lost.
