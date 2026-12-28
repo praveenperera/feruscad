@@ -4,10 +4,13 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use feruscad_files::{
-    FileUnit, PartName, StepChild, StepGroup, StepPart, ThreeMfObject, read_glb, read_obj,
-    read_stl, read_threemf, threemf_name, write_glb, write_obj_with_counts, write_threemf,
+    FileUnit, GlbPlacement, PartName, StepChild, StepGroup, StepPart, StlWriter, ThreeMfObject,
+    read_glb_placements, read_obj, read_stl_bounds, read_threemf, threemf_name, write_glb,
+    write_obj_with_counts, write_threemf,
 };
-use feruscad_kernel::{Affine, Bounds, FileMesh, Mesh, Painted, Placement, Solid, V3, limit_now};
+use feruscad_kernel::{
+    Affine, Bounds, FileError, FileMesh, Mesh, Painted, Placement, Solid, V3, limit_now,
+};
 
 use crate::mesh::Occurrence;
 use crate::plan::{encoding, readback};
@@ -32,6 +35,33 @@ pub(super) struct Encoded {
     pub bytes: Vec<u8>,
     // in placement order, after the writer has rounded the coordinates
     counts: Vec<usize>,
+}
+
+/// What an output file says about one placed solid
+struct Found<'m> {
+    name: &'m str,
+    triangles: usize,
+    bounds: Bounds,
+}
+
+impl<'m> Found<'m> {
+    fn mesh(name: &'m str, mesh: &Mesh) -> Self {
+        Self {
+            name,
+            triangles: mesh.triangles().len(),
+            bounds: bounds(mesh.points().iter().copied()),
+        }
+    }
+}
+
+impl<'m> From<&'m GlbPlacement> for Found<'m> {
+    fn from(placed: &'m GlbPlacement) -> Self {
+        Self {
+            name: &placed.name,
+            triangles: placed.triangles,
+            bounds: placed.bounds,
+        }
+    }
 }
 
 pub(super) fn label(id: &str, name: &str) -> PartName {
@@ -115,6 +145,12 @@ impl<'a> MeshJob<'a> {
         })
     }
 
+    fn placed_triangles(&self) -> usize {
+        self.occurrences()
+            .map(|(_, shape, _)| shape.solid().triangle_count())
+            .fold(0, usize::saturating_add)
+    }
+
     pub(super) fn encode(&self, limit: usize) -> Result<Encoded, Refusal> {
         let exact = |bytes| Encoded {
             bytes,
@@ -147,21 +183,20 @@ impl<'a> MeshJob<'a> {
             }
             Writer::Glb => self.glb().map(exact),
             Writer::Stl => {
-                let mut size = 84;
-                let mut meshes = Vec::new();
+                // only the writer reports a full file, a mesh can also be too large by itself
+                let full = |e| match e {
+                    FileError::TooLarge => Refusal::LimitExceeded,
+                    e => encoding(e),
+                };
+                let mut writer = StlWriter::new(self.placed_triangles(), limit).map_err(full)?;
                 let mut counts = Vec::new();
                 for (_, shape, place) in self.occurrences() {
                     let solid = placed(shape.solid(), place.at)?;
                     let mesh = FileMesh::new([solid.as_ref()]).map_err(encoding)?;
-                    let count = mesh.triangles().len();
-                    size += 50 * count;
-                    if size > limit {
-                        return Err(Refusal::LimitExceeded);
-                    }
-                    counts.push(count);
-                    meshes.push(mesh);
+                    writer.push(&mesh).map_err(full)?;
+                    counts.push(mesh.triangles().len());
                 }
-                let bytes = FileMesh::to_stl_many(&meshes).map_err(encoding)?;
+                let bytes = writer.finish().map_err(encoding)?;
                 Ok(Encoded { bytes, counts })
             }
             Writer::Obj => {
@@ -222,35 +257,29 @@ impl<'a> MeshJob<'a> {
                 self.check_parts(
                     counts,
                     file.skipped,
-                    file.parts.iter().map(|p| (p.name.as_str(), p.mesh.mesh())),
+                    file.parts
+                        .iter()
+                        .map(|p| Found::mesh(&p.name, p.mesh.mesh())),
                 )
             }
             Writer::Glb => {
-                let file = read_glb(bytes, FileUnit::Meter).map_err(readback)?;
-                self.check_parts(
-                    counts,
-                    file.skipped,
-                    file.parts.iter().map(|p| (p.name.as_str(), p.mesh.mesh())),
-                )
+                let (parts, skipped) =
+                    read_glb_placements(bytes, FileUnit::Meter).map_err(readback)?;
+                self.check_parts(counts, skipped, parts.iter().map(Found::from))
             }
             Writer::Obj => {
                 let file = read_obj(bytes, FileUnit::Millimeter).map_err(readback)?;
-                self.check_parts(counts, 0, file.iter().map(|p| (p.name.as_str(), &p.mesh)))
+                self.check_parts(
+                    counts,
+                    0,
+                    file.iter().map(|p| Found::mesh(&p.name, &p.mesh)),
+                )
             }
             Writer::Stl => {
-                let file = read_stl(bytes, FileUnit::Millimeter).map_err(readback)?;
-                if file.triangles().len() != counts.iter().sum::<usize>() {
-                    return Err(readback("STL triangle count changed"));
-                }
                 // STL has no object records. Check each consecutive run against its source
-                let mut triangles = file.places();
-                for ((_, shape, place), &count) in self.occurrences().zip(counts) {
-                    check_bounds(
-                        shape.solid(),
-                        place.at,
-                        self.writer,
-                        triangles.by_ref().take(count).flatten(),
-                    )?;
+                let boxes = read_stl_bounds(bytes, counts).map_err(readback)?;
+                for ((_, shape, place), found) in self.occurrences().zip(boxes) {
+                    check_bounds(shape.solid(), place.at, self.writer, found)?;
                 }
                 Ok(())
             }
@@ -297,17 +326,16 @@ impl<'a> MeshJob<'a> {
         &self,
         counts: &[usize],
         skipped: usize,
-        mut parts: impl Iterator<Item = (&'m str, &'m Mesh)>,
+        mut parts: impl Iterator<Item = Found<'m>>,
     ) -> Result<(), Refusal> {
         if skipped != 0 {
             return Err(readback("skipped output mesh"));
         }
         for ((part, shape, place), &count) in self.occurrences().zip(counts) {
-            let (name, mesh) = parts
+            let found = parts
                 .next()
                 .ok_or_else(|| readback("missing output occurrence"))?;
-            let solid = shape.solid();
-            if mesh.triangles().len() != count {
+            if found.triangles != count {
                 return Err(readback("triangle count changed"));
             }
             let expected = if self.writer == Writer::Threemf {
@@ -315,10 +343,10 @@ impl<'a> MeshJob<'a> {
             } else {
                 label(part.id, place.name).to_string()
             };
-            if name != expected {
+            if found.name != expected {
                 return Err(readback("wrong output name"));
             }
-            check_bounds(solid, place.at, self.writer, mesh.points().iter().copied())?;
+            check_bounds(shape.solid(), place.at, self.writer, found.bounds)?;
         }
         if parts.next().is_some() {
             return Err(readback("extra output occurrence"));
@@ -362,15 +390,9 @@ fn bounds(points: impl Iterator<Item = V3>) -> Bounds {
     points.fold(Bounds::NONE, |b, p| b.join(Bounds { low: p, high: p }))
 }
 
-fn check_bounds(
-    solid: &Solid,
-    at: Affine,
-    writer: Writer,
-    points: impl Iterator<Item = V3>,
-) -> Result<(), Refusal> {
+fn check_bounds(solid: &Solid, at: Affine, writer: Writer, actual: Bounds) -> Result<(), Refusal> {
     limit_now().map_or(Ok(()), Err)?;
     let expected = bounds(solid.points().iter().map(|&p| at.point(p)));
-    let actual = bounds(points);
     // binary formats round to f32, sometimes before applying a placement
     let mut scale = expected
         .low
@@ -503,7 +525,75 @@ mod tests {
     use crate::Refusal;
     use crate::select::{Colors, Part};
     use feruscad_files::write_obj;
-    use feruscad_kernel::{Affine, BoxPosition, ORIGIN, block, v3};
+    use feruscad_kernel::{Affine, BoxPosition, ORIGIN, Painted, block, v3};
+
+    fn job<'a>(writer: Writer, shape: &'a Painted, shifts: &[(&'a str, f64)]) -> MeshJob<'a> {
+        let places = shifts.iter().map(|&(name, x)| Occurrence {
+            name,
+            at: Affine::shift(v3(x, 0., 0.)),
+        });
+        MeshJob {
+            writer,
+            parts: vec![Part {
+                id: "mesh-1",
+                colors: Colors::Exact,
+                shapes: std::slice::from_ref(shape),
+                places: places.collect(),
+            }],
+        }
+    }
+
+    #[test]
+    fn streamed_checks_find_every_change_between_the_plan_and_the_file() {
+        let shape = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN))
+            .unwrap()
+            .painted();
+        let refusal = |job: &MeshJob, file: &Encoded| match job.check(file) {
+            Err(Refusal::ReadbackFailed { message }) => message,
+            other => panic!("{other:?}"),
+        };
+        let written = [("a", 0.), ("b", 5.)];
+        for writer in [Writer::Glb, Writer::Stl] {
+            let mut file = job(writer, &shape, &written).encode(1 << 20).unwrap();
+            assert_eq!(file.counts, [12, 12]);
+            assert!(
+                job(writer, &shape, &written)
+                    .check(&file)
+                    .unwrap()
+                    .is_empty()
+            );
+            for moved in [[("a", 0.), ("b", 5.01)], [("a", 5.), ("b", 0.)]] {
+                assert_eq!(
+                    refusal(&job(writer, &shape, &moved), &file),
+                    "placed bounds changed"
+                );
+            }
+            file.counts = vec![11, 13];
+            let message = refusal(&job(writer, &shape, &written), &file);
+            let expected = match writer {
+                Writer::Glb => "triangle count changed",
+                _ => "placed bounds changed",
+            };
+            assert_eq!(message, expected);
+        }
+        let mut file = job(Writer::Glb, &shape, &written).encode(1 << 20).unwrap();
+        let named = [("a", 0.), ("c", 5.)];
+        assert_eq!(
+            refusal(&job(Writer::Glb, &shape, &named), &file),
+            "wrong output name"
+        );
+        file.counts.pop();
+        assert_eq!(
+            refusal(&job(Writer::Glb, &shape, &written[..1]), &file),
+            "extra output occurrence"
+        );
+        file.counts = vec![12; 3];
+        let more = [written[0], written[1], ("c", 9.)];
+        assert_eq!(
+            refusal(&job(Writer::Glb, &shape, &more), &file),
+            "missing output occurrence"
+        );
+    }
 
     #[test]
     fn valid_obj_with_wrong_placement_or_occurrence_count_fails_readback() {
