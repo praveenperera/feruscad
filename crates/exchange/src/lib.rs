@@ -23,6 +23,8 @@ mod report;
 mod select;
 #[cfg(feature = "inventor")]
 mod solid;
+#[cfg(feature = "solidworks")]
+mod solidworks;
 #[cfg(feature = "inventor")]
 mod step;
 
@@ -34,6 +36,11 @@ pub use feruscad_files::{FileUnit, SvgLook};
 pub use plan::{Artifact, Plan, Progress};
 pub use report::{Coverage, ExchangeError, Origin, Outcome, Refusal, Report, Transfer};
 pub use select::{Selected, Selection};
+#[cfg(feature = "solidworks")]
+pub use solidworks::{
+    SolidworksEditability, SolidworksExport, SolidworksExportError, write_solidworks,
+    write_solidworks_fixed,
+};
 
 /// One host-supplied file, with a logical name only
 #[derive(Clone, Copy, Debug)]

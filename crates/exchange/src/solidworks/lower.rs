@@ -1,0 +1,585 @@
+//! Translate the selected rebuild into SOLIDWORKS dimensions, features and named supports
+
+use super::formula::{Formula, Name, Operator, Term};
+use super::graph::{
+    Axis, Bevel, Count, Cut, Outline, Owner, Part, Reach, Repeat, Round, Row, Shape, Size, Solved,
+};
+use eyre::{OptionExt, Result, WrapErr, bail, ensure};
+use feruscad_files::parametric::{
+    Depth, EdgeName, FirstWork, Formula as Shared, FormulaExpr as Expr, FormulaOp as Op, Key,
+    ModelParts, Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart,
+    PlannedRule as Rule, PlannedSketch, RebuiltPart, Support, Work,
+};
+use feruscad_kernel::{Direction, FaceName, ORIGIN, PlaneName, Solid, Surface};
+use feruscad_units::Dimension;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+pub(super) struct Plan {
+    pub solved: Solved,
+    pub copies: Vec<Key>,
+}
+
+/// The history stages are private to the shared rebuild. Rebuild the same prefix with the same parameters
+fn stage(part: &PlannedPart, parameters: &Parameters, count: usize) -> Result<Arc<Solid>> {
+    let mut prefix = part.clone();
+    prefix.then.truncate(count - 1);
+    let model = ParametricModel::new(
+        part.name.clone(),
+        ModelParts {
+            parameters: parameters.clone(),
+            parts: vec![prefix],
+            ..Default::default()
+        },
+    )?;
+    Ok(model.rebuild()?.parts()[0].solid.clone())
+}
+
+/// Only six distinct axis-aligned planes enclosing the entire box can seed this replay
+fn checked_box(body: &Solid) -> Result<[Size; 3]> {
+    let bounds = body.bounds();
+    let size = bounds.size();
+    let topology = body.topology()?;
+    ensure!(
+        bounds.low.len() < 1e-8
+            && topology.faces().len() == 6
+            && body.euler() == 2
+            && (body.volume() - size.x * size.y * size.z).abs() < 1e-9 * body.volume(),
+        "intermediate body is not a block at the origin"
+    );
+    for axis in [Direction::X, Direction::Y, Direction::Z] {
+        for sign in [-1., 1.] {
+            let normal = axis.vector() * sign;
+            let count = topology
+                .faces()
+                .iter()
+                .filter(|f| {
+                    f.is_exact()
+                        && matches!(f.surface(),
+                Surface::Flat{outward,..} if (outward.vector()-normal).len()<1e-10)
+                })
+                .count();
+            ensure!(count == 1, "no unique face on the intermediate block");
+        }
+    }
+    Ok([size.x, size.y, size.z].map(Size::Driving))
+}
+
+pub(super) fn lower(
+    model: &ParametricModel,
+    part: &PlannedPart,
+    built: &RebuiltPart,
+    prefix: usize,
+) -> Result<Plan> {
+    let parameters = model.parameters();
+    let mut compiler = Compiler {
+        parameters,
+        globals: vec![],
+    };
+    // bound the short object and text fields of the archive before allocating rollback states
+    ensure!(
+        part.then.len() <= 100 && parameters.formulas().len() <= 512,
+        "history exceeds archive limits"
+    );
+    for (name, f) in parameters.formulas() {
+        let dimension = parameters.value(name)?.dimension;
+        ensure!(
+            dimension == Dimension::LENGTH || dimension == Dimension::NONE,
+            "unsupported units for {name}"
+        );
+        let size = if dimension == Dimension::NONE {
+            Size::Driven(compiler.expression(f.view())?)
+        } else {
+            compiler.size(f)?
+        };
+        compiler.globals.push((name.clone(), size));
+    }
+    let seed = if prefix > 0 {
+        Some(stage(part, parameters, prefix)?)
+    } else {
+        None
+    };
+    let ([width, height, thickness], order) = if let Some(base) = &seed {
+        (checked_box(base)?, vec![Owner::Imported])
+    } else {
+        let FirstWork::Pad {
+            on: PlaneName::Xy,
+            sketch,
+            height,
+            ..
+        } = &part.first.work
+        else {
+            bail!("{} needs an XY pad", part.first.name)
+        };
+        ensure!(sketch.offset().is_none(), "offset pad");
+        let (x, y) = anchor(sketch)?;
+        ensure!(compiler.zero(x)? && compiler.zero(y)?, "offset boss");
+        let [w, h] = compiler.rectangle(sketch)?;
+        ensure!(
+            !sketch
+                .rules()
+                .iter()
+                .any(|r| matches!(r, Rule::EqualLength { .. })),
+            "equal-side boss needs an additional relation"
+        );
+        (
+            [w, h, compiler.size(height)?],
+            vec![Owner::Outline, Owner::Boss],
+        )
+    };
+    let mut target = Part {
+        name: part.name.to_string(),
+        parameters: vec![],
+        outline: Outline::Rectangle { width, height },
+        thickness,
+        cuts: vec![],
+        repeats: vec![],
+        round: None,
+        bevel: None,
+        order,
+    };
+    let base = FaceName::feature(part.first.name.as_str());
+    let mut copies = vec![];
+    let mut index = prefix.saturating_sub(1);
+    while let Some(step) = part.then.get(index) {
+        let name = &step.name;
+        match &step.work {
+            Work::Pocket { on, sketch, depth } => {
+                let top = match (on, sketch.offset()) {
+                    (Support::Face(face), None) => {
+                        if seed.is_some() {
+                            let body = stage(part, parameters, index + 1)?;
+                            let face = body.topology()?.named_face(face)?.surface();
+                            let Surface::Flat { outward, .. } = face else {
+                                bail!("nonplanar support")
+                            };
+                            ensure!(outward.vector().z.abs() == 1., "unsupported replay face");
+                            outward.vector().z > 0.
+                        } else {
+                            ensure!(
+                                *face == base.end() || *face == base.start(),
+                                "{name} needs a cap of the boss"
+                            );
+                            *face == base.end()
+                        }
+                    }
+                    (Support::Plane(PlaneName::Xy), Some(z))
+                        if seed.is_none()
+                            && matches!(&part.first.work, FirstWork::Pad{height,..} if height==z) =>
+                    {
+                        true
+                    }
+                    (Support::Plane(PlaneName::Xy), None)
+                        if matches!(depth, Depth::AlongNormal(_)) =>
+                    {
+                        true
+                    }
+                    _ => bail!("unsupported support for {name}"),
+                };
+                let (x, y) = anchor(sketch)?;
+                let xy = [
+                    compiler.size(x)?,
+                    if top {
+                        compiler.size(y)?
+                    } else {
+                        compiler.size(&(-y.clone()))?
+                    },
+                ];
+                let shape = match sketch.outline() {
+                    PlannedLoop::Circle { radius, .. } => Shape::Circle {
+                        centre: xy,
+                        diameter: compiler.size(&(radius.clone() * 2.))?,
+                    },
+                    PlannedLoop::Polygon(_) if top => {
+                        let sides = compiler.rectangle(sketch)?;
+                        if sketch
+                            .rules()
+                            .iter()
+                            .any(|r| matches!(r, Rule::EqualLength { .. }))
+                        {
+                            Shape::Square {
+                                side: sides[0].clone(),
+                                corner: xy,
+                            }
+                        } else {
+                            Shape::Rectangle { sides, corner: xy }
+                        }
+                    }
+                    _ => bail!("unsupported cut profile for {name}"),
+                };
+                let reach = match depth {
+                    Depth::Through if top => Reach::ThroughFromTop,
+                    Depth::Through => Reach::Through,
+                    Depth::Blind(d) if top => Reach::FromTop(compiler.size(d)?),
+                    Depth::Blind(d) => Reach::Blind(compiler.size(d)?),
+                    Depth::AlongNormal(d)
+                        if matches!(on, Support::Plane(PlaneName::Xy))
+                            && sketch.offset().is_none() =>
+                    {
+                        Reach::Blind(compiler.size(d)?)
+                    }
+                    Depth::AlongNormal(_) => bail!("unsupported direction for {name}"),
+                };
+                let cut = target.cuts.len();
+                target
+                    .order
+                    .extend([Owner::CutSketch(cut), Owner::Cut(cut)]);
+                target.cuts.push(Cut { shape, reach });
+                if top
+                    && target.round.is_none()
+                    && target.bevel.is_none()
+                    && let Some((repeat, len)) = compiler.pattern(&part.then[index..], cut)?
+                {
+                    target.order.push(Owner::Repeat(target.repeats.len()));
+                    target.repeats.push(repeat);
+                    copies.extend(
+                        part.then[index + 1..index + len]
+                            .iter()
+                            .map(|s| s.name.clone()),
+                    );
+                    index += len - 1;
+                }
+            }
+            Work::Round { edges, radius } if target.round.is_none() => {
+                let corners = corners(stage(part, parameters, index + 1)?.as_ref(), edges)
+                    .wrap_err_with(|| name.to_string())?;
+                target.round = Some(Round {
+                    corners,
+                    radius: compiler.size(radius)?,
+                });
+                target.order.push(Owner::Round);
+            }
+            Work::Chamfer { edges, size } if target.bevel.is_none() => {
+                let corners = corners(stage(part, parameters, index + 1)?.as_ref(), edges)
+                    .wrap_err_with(|| name.to_string())?;
+                target.bevel = Some(Bevel {
+                    corners,
+                    size: compiler.size(size)?,
+                });
+                target.order.push(Owner::Bevel);
+            }
+            _ => bail!("unsupported feature {name}"),
+        }
+        index += 1;
+    }
+    ensure!(compiler.globals.len() <= 768, "too many equation variables");
+    target.parameters = compiler.globals;
+    let solved = target.solve()?;
+    for (name, _) in parameters.formulas() {
+        let actual = solved
+            .value(&Name::Parameter(name.clone()))
+            .ok_or_eyre("missing equation")?;
+        ensure!(
+            (actual - parameters.value(name)?.value).abs() < 1e-8,
+            "wrong equation for {name}"
+        );
+    }
+    for (name, formula) in solved.equations() {
+        ensure!(
+            name.to_string().len() + formula.text().len() + 5 < 255,
+            "equation is too long"
+        );
+    }
+    ensure!(
+        (solved.volume() - built.solid.volume()).abs() <= built.solid.volume() * 0.001,
+        "rebuilt and analytic volumes differ"
+    );
+    Ok(Plan { solved, copies })
+}
+
+fn corners(body: &Solid, edges: &[EdgeName]) -> Result<BTreeSet<usize>> {
+    let topology = body.topology()?;
+    let mut result = BTreeSet::new();
+    for EdgeName([a, b]) in edges {
+        let [a, b] = [topology.named_face(a)?, topology.named_face(b)?];
+        topology.edges_between(a, b)?.one()?;
+        let side = |f: &feruscad_kernel::Face| -> Result<usize> {
+            let Surface::Flat { outward, through } = f.surface() else {
+                bail!("not a plane")
+            };
+            let x = Direction::X.vector();
+            let y = Direction::Y.vector();
+            let id = [-y, x, y, -x]
+                .iter()
+                .position(|v| (*v - outward.vector()).len() < 1e-10)
+                .ok_or_eyre("not an upright edge")?;
+            let p = if matches!(id, 0 | 3) {
+                ORIGIN
+            } else {
+                body.bounds().high
+            };
+            ensure!(
+                (through - p).dot(outward.vector()).abs() < 1e-8,
+                "not an outside edge"
+            );
+            Ok(id)
+        };
+        let (x, y) = (side(a)?, side(b)?);
+        let corner = if (x + 1) % 4 == y {
+            x
+        } else {
+            ensure!((y + 1) % 4 == x, "opposite walls");
+            y
+        };
+        ensure!(result.insert(corner), "duplicate corner");
+    }
+    Ok(result)
+}
+
+fn anchor(sketch: &PlannedSketch) -> Result<(&Shared, &Shared)> {
+    ensure!(sketch.holes().is_empty(), "nested loops");
+    let first = match sketch.outline() {
+        PlannedLoop::Polygon(points) => points.first().ok_or_eyre("empty loop")?,
+        PlannedLoop::Circle { center, .. } => {
+            ensure!(
+                sketch.points().len() == 1 && sketch.rules().len() == 1,
+                "extra circle constraints"
+            );
+            center
+        }
+        _ => bail!("unoriented profile"),
+    };
+    pin(sketch, first).ok_or_eyre("no anchor")
+}
+
+fn pin<'a>(s: &'a PlannedSketch, key: &Key) -> Option<(&'a Shared, &'a Shared)> {
+    s.rules().iter().find_map(|r| match r {
+        Rule::At { point, x, y } | Rule::Coordinates { point, x, y } if point == key => {
+            Some((x, y))
+        }
+        _ => None,
+    })
+}
+
+struct Compiler<'a> {
+    parameters: &'a Parameters,
+    globals: Vec<(Key, Size)>,
+}
+
+impl Compiler<'_> {
+    fn zero(&self, f: &Shared) -> Result<bool> {
+        if f.is_fixed() {
+            return Ok(self.parameters.value_of(f)?.value == 0.);
+        }
+        let Expr::Both(left, Op::Minus, right) = f.view() else {
+            return Ok(false);
+        };
+        Ok(left == right
+            || matches!(left.as_ref(), Expr::Parameter(k) if self.parameters.formulas().iter().any(|(n,v)| n==k && v.view()==right.as_ref())))
+    }
+
+    fn rectangle(&mut self, s: &PlannedSketch) -> Result<[Size; 2]> {
+        let PlannedLoop::Polygon(names) = s.outline() else {
+            bail!("expected rectangular sketch")
+        };
+        let [a, b, c, d] = names.as_slice() else {
+            bail!("expected four sides")
+        };
+        ensure!(
+            s.points().len() == 4 && matches!(s.rules().len(), 7 | 10),
+            "extra or missing rectangle constraints"
+        );
+        let pair = |p, q, x, y| (p == x && q == y) || (p == y && q == x);
+        for (i, (x, y)) in [(a, b), (b, c), (c, d), (d, a)].into_iter().enumerate() {
+            ensure!(
+                s.rules().iter().any(|r| match r {
+                    Rule::Horizontal { a, b } if i % 2 == 0 => pair(a, b, x, y),
+                    Rule::Vertical { a, b } if i % 2 == 1 => pair(a, b, x, y),
+                    _ => false,
+                }),
+                "missing axis alignment"
+            );
+        }
+        let length = |p| {
+            s.rules().iter().find_map(|r| match r {
+                Rule::Distance { a: x, b: y, length } if pair(x, y, a, p) => Some(length),
+                _ => None,
+            })
+        };
+        let w = length(b).ok_or_eyre("missing width")?;
+        let equal_sides = s.rules().iter().any(|r| match r {
+            Rule::EqualLength {
+                a: x,
+                b: y,
+                c: u,
+                d: v,
+            } => pair(x, y, a, b) && (pair(u, v, a, d) || pair(u, v, b, c)),
+            _ => false,
+        });
+        let h = match length(d) {
+            Some(h) => h,
+            None if equal_sides => w,
+            None => bail!("missing height"),
+        };
+        if s.rules().len() == 10 {
+            let (left, bottom) = anchor(s)?;
+            let (right, low) = pin(s, b).ok_or_eyre("missing second corner")?;
+            let (high, top) = pin(s, c).ok_or_eyre("missing third corner")?;
+            let (start, end) = pin(s, d).ok_or_eyre("missing last corner")?;
+            let spans = |l: &Shared, r: &Shared, span: &Shared| {
+                matches!((l.view(),r.view()),
+                (Expr::Both(x,Op::Minus,p),Expr::Both(y,Op::Plus,q)) if x==y && p==q && p.as_ref()==(span.clone()/2.).view())
+            };
+            ensure!(
+                low == bottom
+                    && right == high
+                    && left == start
+                    && top == end
+                    && spans(left, right, w)
+                    && spans(bottom, top, h),
+                "independent corner equations"
+            );
+        }
+        Ok([self.size(w)?, self.size(h)?])
+    }
+
+    fn size(&mut self, f: &Shared) -> Result<Size> {
+        if f.is_fixed() {
+            return Ok(Size::Driving(self.parameters.value_of(f)?.value));
+        }
+        Ok(self.expression(f.view())?.into())
+    }
+    // intermediate variables preserve grouping in the flat token stream
+    fn term(&mut self, e: &Expr) -> Result<Term> {
+        Ok(match e {
+            Expr::Value(q) if q.dimension == Dimension::LENGTH => Term::Length(q.value),
+            Expr::Value(q) if q.dimension == Dimension::NONE => Term::Number(q.value),
+            Expr::Value(_) => bail!("unsupported literal"),
+            Expr::Parameter(k) => Term::parameter(k),
+            _ => {
+                let rhs = self.expression(e)?;
+                if let Some((key, _)) = self.globals.iter().find(|(key, s)| {
+                    matches!(s,Size::Driven(f) if *f==rhs) && self.parameters.value(key).is_err()
+                }) {
+                    return Ok(Term::parameter(key));
+                }
+                let key: Key = format!("Intermediate{}", self.globals.len()).parse()?;
+                ensure!(
+                    self.parameters.value(&key).is_err(),
+                    "reserved variable collision"
+                );
+                self.globals.push((key.clone(), Size::Driven(rhs)));
+                Term::parameter(&key)
+            }
+        })
+    }
+    fn expression(&mut self, e: &Expr) -> Result<Formula> {
+        Ok(match e {
+            Expr::Both(left, op, right) => Formula::from(self.term(left)?).then(
+                match op {
+                    Op::Plus => Operator::Plus,
+                    Op::Minus => Operator::Minus,
+                    Op::Times => Operator::Times,
+                    Op::Over => Operator::Over,
+                    Op::Maximum => bail!("maximum has no supported equation token"),
+                },
+                self.term(right)?,
+            ),
+            Expr::Negative(x) => {
+                Formula::from(Term::Number(-1.)).then(Operator::Times, self.term(x)?)
+            }
+            Expr::Absolute(_) => bail!("absolute value has no supported equation token"),
+            Expr::Squared(x) => Formula::from(self.term(x)?).then(Operator::Times, self.term(x)?),
+            _ => self.term(e)?.into(),
+        })
+    }
+}
+
+impl Compiler<'_> {
+    // only fold consecutive holes with the same tool and symbolic increments
+    fn pattern(
+        &mut self,
+        steps: &[PlannedFeature],
+        cut: usize,
+    ) -> Result<Option<(Repeat<Size>, usize)>> {
+        let Work::Pocket { on, sketch, depth } = &steps[0].work else {
+            return Ok(None);
+        };
+        let PlannedLoop::Circle { radius, .. } = sketch.outline() else {
+            return Ok(None);
+        };
+        let centers: Vec<_> = steps
+            .iter()
+            .map_while(|step| {
+                let Work::Pocket {
+                    on: s,
+                    sketch: other,
+                    depth: d,
+                } = &step.work
+                else {
+                    return None;
+                };
+                let PlannedLoop::Circle { radius: r, .. } = other.outline() else {
+                    return None;
+                };
+                if on != s || d != depth || r != radius || sketch.offset() != other.offset() {
+                    return None;
+                }
+                let (x, y) = anchor(other).ok()?;
+                Some([x.view(), y.view()])
+            })
+            .collect();
+        let [first, next, ..] = centers.as_slice() else {
+            return Ok(None);
+        };
+        let axis = if first[1] == next[1] {
+            Axis::X
+        } else if first[0] == next[0] {
+            Axis::Y
+        } else {
+            return Ok(None);
+        };
+        let a = axis as usize;
+        let b = 1 - a;
+        let increment = |k: usize| match centers[k][if k == 1 { a } else { b }] {
+            Expr::Both(x, Op::Plus, d) if x.as_ref() == first[if k == 1 { a } else { b }] => {
+                Some(d.as_ref())
+            }
+            _ => None,
+        };
+        let Some(dx) = increment(1) else {
+            return Ok(None);
+        };
+        let follows = |old: &Expr, new: &Expr, by: &Expr| matches!(new,Expr::Both(x,Op::Plus,d) if x.as_ref()==old && d.as_ref()==by);
+        let mut width = 2;
+        while width < centers.len()
+            && centers[width][b] == first[b]
+            && follows(centers[width - 1][a], centers[width][a], dx)
+        {
+            width += 1;
+        }
+        let mut length = width;
+        let mut second = None;
+        if centers.len() >= 2 * width
+            && let Some(dy) = increment(width)
+        {
+            while length + width <= centers.len()
+                && (length..length + width).all(|i| {
+                    centers[i][a] == centers[i % width][a]
+                        && follows(centers[i - width][b], centers[i][b], dy)
+                })
+            {
+                length += width
+            }
+            if length > width {
+                second = Some(Row {
+                    count: Count::new((length / width) as u32)?,
+                    spacing: self.expression(dy)?.into(),
+                });
+            }
+        }
+        let first = Row {
+            count: Count::new(width as u32)?,
+            spacing: self.expression(dx)?.into(),
+        };
+        Ok(Some((
+            Repeat {
+                cut,
+                along: axis,
+                first,
+                second,
+            },
+            length,
+        )))
+    }
+}

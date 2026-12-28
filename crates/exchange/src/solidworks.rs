@@ -1,0 +1,438 @@
+//! SOLIDWORKS parts from shared placed boundaries and parametric histories
+//!
+//! Every output is untested in SOLIDWORKS
+
+mod archive;
+mod author;
+mod equation;
+mod feature;
+mod fit;
+mod formula;
+mod graph;
+mod ir;
+mod kernel;
+mod lower;
+mod property;
+mod sketch;
+mod solid;
+mod units;
+mod verify;
+
+use crate::{Origin, Outcome, Transfer};
+use cfb::{CompoundFile, Version};
+use eyre::{Result, ensure};
+use feruscad_files::{
+    parametric::{
+        Check, FirstWork, HistoryMode, Key, Origin as Source, PlannedPart, Rebuilt, Status, Work,
+    },
+    parasolid::{ParasolidAssembly, ParasolidSchema, intent::Kept, write_parasolid_xb},
+};
+use feruscad_kernel::{Placement, Solid};
+use std::collections::BTreeSet;
+use std::io::{Cursor, Write};
+use std::path::Path;
+use thiserror::Error;
+use web_time::{Duration, UNIX_EPOCH};
+
+/// Refuses names that would need escapes in a path or in XML
+fn plain(name: &str) -> Result<()> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ');
+    ensure!(
+        !name.is_empty() && name.len() < 100 && name.chars().all(plain),
+        "a document name is short and has only plain letters, digits, spaces, dashes and underscores"
+    );
+    Ok(())
+}
+
+/// Puts streams into a new compound file, with the storages that their paths need
+fn compound(streams: &[(impl AsRef<Path>, Vec<u8>)]) -> Result<Vec<u8>> {
+    let mut file = CompoundFile::create_with_version(Version::V3, Cursor::new(Vec::new()))?;
+    let time = UNIX_EPOCH + Duration::from_secs(author::EPOCH.into());
+    let mut storages = BTreeSet::new();
+    for (path, _) in streams {
+        let parent = path.as_ref().parent();
+        storages.extend(parent.filter(|path| !path.as_os_str().is_empty()));
+    }
+    for storage in &storages {
+        file.create_storage(storage)?;
+    }
+    for (path, _) in streams {
+        file.create_stream(path)?;
+    }
+    let solid = |path: &Path| path.ends_with("Config-0-Partition");
+    let (first, rest): (Vec<_>, Vec<_>) =
+        streams.iter().partition(|(path, _)| solid(path.as_ref()));
+    for (path, bytes) in first.into_iter().chain(rest) {
+        file.open_stream(path)?.write_all(bytes)?;
+    }
+    for storage in storages {
+        file.set_created_time(storage, time)?;
+        file.set_modified_time(storage, time)?;
+    }
+    file.set_modified_time("/", time)?;
+    file.flush()?;
+    Ok(file.into_inner().into_inner())
+}
+
+/// Construction available in the file, verified offline only
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolidworksEditability {
+    /// The selected part retains its construction steps
+    EditableHistory,
+    /// The first steps became one stored body with later features on it
+    CheckedIntermediateSolid,
+    /// Only the final exact body remains
+    CheckedFixedSolid,
+}
+
+/// A structurally checked SLDPRT and its transfer evidence
+#[derive(Debug)]
+pub struct SolidworksExport {
+    /// Complete compound document
+    pub bytes: Vec<u8>,
+    /// Extent of retained construction history
+    pub editability: SolidworksEditability,
+    /// Evidence for this part, including broken dependencies
+    pub transfers: Vec<Transfer>,
+    /// Scope of the validation
+    pub native_validation: &'static str,
+}
+
+/// Why no file could be returned
+#[derive(Debug, Error)]
+pub enum SolidworksExportError {
+    /// No such definition in the rebuild
+    #[error("no rebuilt part named {0}")]
+    UnknownPart(Key),
+    /// The user requires every feature to remain editable
+    #[error("SOLIDWORKS cannot retain the complete history of {part}")]
+    StrictHistoryRefused {
+        /// Selected definition
+        part: Key,
+        /// Items that would lose editability and why
+        reasons: Vec<Transfer>,
+    },
+    /// No exact encoding is available
+    #[error("SLDPRT encoding failed: {0}")]
+    Encoding(String),
+    /// The written document or partition did not match the source
+    #[error("SLDPRT readback failed: {0}")]
+    Readback(String),
+}
+
+use SolidworksEditability::{CheckedFixedSolid, CheckedIntermediateSolid, EditableHistory};
+use SolidworksExportError as Error;
+
+fn encoding(error: eyre::Report) -> Error {
+    Error::Encoding(format!("{error:#}"))
+}
+
+fn evidence(
+    item: &str,
+    property: &'static str,
+    origin: Origin,
+    outcome: Outcome,
+    reason: &'static str,
+) -> Transfer {
+    Transfer {
+        item: item.into(),
+        property,
+        origin,
+        outcome,
+        reason,
+        consequence: None,
+        remedy: None,
+    }
+}
+
+fn source(origin: Source) -> Origin {
+    match origin {
+        Source::Authored => Origin::Authored,
+        Source::Generated => Origin::Generated,
+        Source::Imported => Origin::Imported,
+        Source::Inferred => Origin::Inferred,
+    }
+}
+
+fn history_items(part: &PlannedPart, frozen: usize, copies: &[Key], why: &str) -> Vec<Transfer> {
+    let first = (
+        &part.first.name,
+        part.first.origin(),
+        matches!(part.first.work, FirstWork::Pad { .. }),
+    );
+    let rest = part.then.iter().map(|step| {
+        (
+            &step.name,
+            step.origin.into(),
+            matches!(step.work, Work::Pocket { .. } | Work::Pad { .. }),
+        )
+    });
+    let mut items = Vec::new();
+    for (index, (name, origin, drawn)) in std::iter::once(first).chain(rest).enumerate() {
+        for property in std::iter::once("feature").chain(drawn.then_some("sketch")) {
+            items.push(if index < frozen {
+                evidence(
+                    name.as_str(),
+                    property,
+                    source(origin),
+                    Outcome::Unsupported,
+                    "stored_body",
+                )
+                .detail(why)
+            } else {
+                evidence(
+                    name.as_str(),
+                    property,
+                    source(origin),
+                    Outcome::Translated,
+                    if copies.contains(name) {
+                        "pattern_instance"
+                    } else {
+                        "resolved_feature"
+                    },
+                )
+            });
+        }
+    }
+    for (index, (step, origin, _)) in part.constraints().enumerate() {
+        let lost = items
+            .iter()
+            .any(|item| item.item == step.as_str() && item.outcome == Outcome::Unsupported);
+        let (outcome, reason) = if lost {
+            (Outcome::Invalidated, "fixed_sketch")
+        } else if copies.contains(step) {
+            (Outcome::Translated, "pattern_spacing_and_seed")
+        } else {
+            (Outcome::Translated, "sketch_relation")
+        };
+        items.push(evidence(
+            &format!("{step}/{}", index + 1),
+            "constraint",
+            source(origin),
+            outcome,
+            reason,
+        ));
+    }
+    items
+}
+
+/// Write one definition in local coordinates from this rebuild
+///
+/// Strict mode refuses history loss. AllowFixed first tries to keep later features on
+/// a checked intermediate body. A requirement verdict never certifies the output
+///
+/// Supports a rectangular XY pad at the origin, isolated circular and rectangular
+/// pockets, symbolic rows and grids of holes, and upright corner finishes.
+/// Replay requires a rectangular block and unique references on the rebuilt part
+pub fn write_solidworks(
+    rebuilt: &Rebuilt,
+    key: &Key,
+    mode: HistoryMode,
+) -> Result<SolidworksExport, Error> {
+    let model = rebuilt.model();
+    let built = rebuilt
+        .part(key)
+        .ok_or_else(|| Error::UnknownPart(key.clone()))?;
+    let part = model
+        .parts()
+        .iter()
+        .find(|p| p.name == *key)
+        .ok_or_else(|| Error::UnknownPart(key.clone()))?;
+    let write = |prefix: usize, why: &str| -> Result<SolidworksExport> {
+        let plan = lower::lower(model, part, built, prefix)?;
+        let mut items = history_items(part, prefix, &plan.copies, why);
+        for copy in &plan.copies {
+            items.push(evidence(
+                copy.as_str(),
+                "pattern",
+                Origin::Inferred,
+                Outcome::Translated,
+                "equal_profile_and_symbolic_spacing",
+            ));
+        }
+        if prefix > 0 {
+            items.push(evidence(
+                key.as_str(),
+                "support",
+                Origin::Inferred,
+                Outcome::Translated,
+                "unique_box_faces",
+            ));
+            items.push(
+                evidence(
+                    key.as_str(),
+                    "dependency",
+                    Origin::Authored,
+                    Outcome::Invalidated,
+                    "fixed_base_dimensions",
+                )
+                .detail(why),
+            );
+            for (parameter, _) in model.parameters().formulas() {
+                let affected = model.affected_by(parameter)?;
+                for (owner, step) in affected.features {
+                    if owner == *key
+                        && items
+                            .iter()
+                            .any(|i| i.item == step.as_str() && i.outcome == Outcome::Unsupported)
+                    {
+                        items.push(
+                            evidence(
+                                parameter.as_str(),
+                                "dependency",
+                                Origin::Authored,
+                                Outcome::Invalidated,
+                                "stored_feature",
+                            )
+                            .detail(format!("No longer drives {step}")),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(finish(
+            &built.solid,
+            Construction::History(&plan.solved),
+            items,
+        )?)
+    };
+    let mut out = match write(0, "") {
+        Ok(out) => out,
+        Err(problem) => {
+            let why = format!("{problem:#}");
+            let lost = history_items(part, part.then.len() + 1, &[], &why);
+            if mode == HistoryMode::Strict {
+                return Err(Error::StrictHistoryRefused {
+                    part: key.clone(),
+                    reasons: lost,
+                });
+            }
+            let replay = (1..=part.then.len()).find_map(|n| write(n, &why).ok());
+            if let Some(out) = replay {
+                out
+            } else {
+                let mut out = write_solidworks_fixed(key.as_str(), &built.solid, Placement::STILL)?;
+                out.transfers.extend(lost);
+                out
+            }
+        }
+    };
+    for (name, _) in model.parameters().formulas() {
+        let (result, reason) = if out.editability == CheckedFixedSolid {
+            (Outcome::Invalidated, "fixed_dimensions")
+        } else {
+            (Outcome::Translated, "global_equation")
+        };
+        out.transfers.push(evidence(
+            name.as_str(),
+            "parameter",
+            Origin::Authored,
+            result,
+            reason,
+        ));
+    }
+    for (requirement, status) in model.requirements() {
+        let mut item = evidence(
+            requirement.name.as_str(),
+            "requirement",
+            Origin::Authored,
+            Outcome::Invalidated,
+            match status {
+                Status::Failed { .. } => "source_requirement_failed",
+                Status::Measured => "recheck_after_export",
+                _ => "source_requirement_open",
+            },
+        );
+        if let Check::Formula { left, limit, right } = &requirement.check {
+            item = item.detail(format!("{left} {} {right}", limit.as_str()));
+        }
+        out.transfers.push(item);
+    }
+    Ok(out)
+}
+
+/// Write a single exact body at its world placement, without construction history
+///
+/// The name must be short ASCII text suitable for a document name. Refuses
+/// unsupported boundaries, multiple bodies and incomplete partition readback
+pub fn write_solidworks_fixed(
+    name: &str,
+    solid: &Solid,
+    world: Placement,
+) -> Result<SolidworksExport, Error> {
+    let (placed, xb) = fixed_body(name, solid, world).map_err(encoding)?;
+    finish(
+        &placed,
+        Construction::Fixed { name, xb: &xb },
+        vec![evidence(
+            name,
+            "history",
+            Origin::Generated,
+            Outcome::Preserved,
+            "exact_fixed_body",
+        )],
+    )
+}
+
+fn fixed_body(name: &str, solid: &Solid, world: Placement) -> Result<(Solid, Vec<u8>)> {
+    plain(name)?;
+    let placed = solid.moved(world.map())?;
+    ensure!(
+        placed
+            .topology()?
+            .faces()
+            .iter()
+            .all(|f| f.is_exact() || f.spline().is_some()),
+        "no exact surface for a face"
+    );
+    let painted = placed.painted();
+    let model = ParasolidAssembly::part(name, &painted)?;
+    let xb = write_parasolid_xb(&model, ParasolidSchema::V13006)?;
+    ensure!(
+        xb.report.intent.kept(Kept::Bodies) == 1,
+        "expected one closed body"
+    );
+    Ok((placed, xb.data))
+}
+
+enum Construction<'a> {
+    History(&'a graph::Solved),
+    Fixed { name: &'a str, xb: &'a [u8] },
+}
+
+fn finish(
+    expected: &Solid,
+    construction: Construction<'_>,
+    mut transfers: Vec<Transfer>,
+) -> Result<SolidworksExport, Error> {
+    let (streams, editability) = match construction {
+        Construction::History(solved) => {
+            let state = if solved.part().order.first() == Some(&graph::Owner::Imported) {
+                CheckedIntermediateSolid
+            } else {
+                EditableHistory
+            };
+            (author::streams(solved).map_err(encoding)?, state)
+        }
+        Construction::Fixed { name, xb } => (
+            author::imported(name, xb).map_err(encoding)?,
+            CheckedFixedSolid,
+        ),
+    };
+    let bytes = compound(&streams).map_err(encoding)?;
+    verify::document(&bytes, &streams, expected, construction)
+        .map_err(|e| Error::Readback(format!("{e:#}")))?;
+    transfers.push(evidence(
+        "Config-0-Partition",
+        "solid",
+        Origin::Generated,
+        Outcome::Preserved,
+        "closed_partition_readback",
+    ));
+    Ok(SolidworksExport {
+        bytes,
+        editability,
+        transfers,
+        native_validation: "0 native SOLIDWORKS runs — unverified in SOLIDWORKS",
+    })
+}
