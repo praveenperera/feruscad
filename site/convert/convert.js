@@ -155,11 +155,13 @@ function opened(data) {
   byId("looks").hidden = byId("target").value !== "svg";
   if (!inventory) {
     current.needsUnit = needsUnit;
+    const missingMembers = data.report?.code === "missing_members";
+    current.hideCommand = !missingMembers && data.tooLarge !== "browser";
     if (data.tooLarge === "browser") {
       const advice = needsUnit ? "Choose the source unit to get the local command."
         : pair ? "Use the local command below." : "Choose a smaller file.";
       current.refusal = "This file exceeds 25 MiB. " + advice;
-    } else if (format === "iam" || format === "sldasm") {
+    } else if (missingMembers) {
       current.refusal = data.message + ". Put all referenced files beside the assembly and run the local command below.";
     } else {
       current.refusal = needsUnit ? "Choose the source unit for this mesh." : data.message;
@@ -249,7 +251,7 @@ function update() {
   current.job = { handle, selection, target, allow_repairs: byId("repair").checked };
   const { output, command } = destination(file.name, current.job, unit);
   current.output = output;
-  current.command = current.needsUnit ? null : format && command;
+  current.command = current.needsUnit || current.hideCommand ? null : format && command;
   showCommand(current.command);
   if (!handle) return state("refused", current.refusal);
   clearResults();
@@ -286,7 +288,7 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
         ? "None of the items in this file can be converted."
         : "Some parts are missing. Select complete items to export a subset.",
       one_solid_required: "For Inventor IPT, select one solid and only one placement.",
-      limit_exceeded: "The browser limit is 25 MiB or 500,000 triangles. Select fewer parts or use the local command.",
+      limit_exceeded: "The browser limit is 25 MiB per file (128 MiB unpacked) or 500,000 triangles. Select fewer parts or use the local command.",
       unit_required: "Choose a drawing unit to set the file scale.",
       repair_required: "Review the repairs below. Accept them to continue.",
     };

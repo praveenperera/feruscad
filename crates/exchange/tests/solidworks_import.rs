@@ -465,12 +465,20 @@ fn nested_shared_placements_compose_in_world_mm_and_omit_suppressed() {
 fn missing_nested_members_are_reported_once_and_ambiguous_or_cyclic_links_fail() {
     let root = assembly(&[("sub.sldasm", STILL, false), ("x.sldprt", STILL, false)]);
     let sub = assembly(&[("X.SLDPRT", STILL, false), ("y.sldprt", STILL, false)]);
-    let error = resolve(&root, &[("sub.sldasm", &sub)])
-        .unwrap_err()
-        .to_string();
+    let error = resolve(&root, &[("sub.sldasm", &sub)]).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ExchangeError::InvalidSource {
+                reason: Refusal::MissingMembers { members, skipped },
+                ..
+            } if members == &["x.sldprt", "y.sldprt"] && skipped.is_empty()
+        ),
+        "{error}"
+    );
     assert_eq!(
-        error,
-        "SOLIDWORKS: missing supplied members x.sldprt, y.sldprt"
+        error.to_string(),
+        "missing supplied members x.sldprt, y.sldprt"
     );
     let error = resolve(&root, &[("sub.sldasm", &sub), ("other/Sub.SLDASM", &sub)]).unwrap_err();
     assert!(error.to_string().contains("ambiguous"));
@@ -550,11 +558,11 @@ fn no_unplaced_or_embedded_geometry_can_disappear() {
     );
 }
 
-fn limited(bytes: &[u8], input_bytes: usize) -> Result<Session, ExchangeError> {
+fn limited(bytes: &[u8], expanded_bytes: usize) -> Result<Session, ExchangeError> {
     Exchange::open(
         Inputs::new("source", bytes),
         Limits {
-            input_bytes,
+            expanded_bytes,
             ..Default::default()
         },
     )

@@ -236,14 +236,23 @@ fn open(args: &SourceArgs, target: Option<Target>) -> Result<(Session, Vec<PathB
     Exchange::open(inputs, limits)
         .map(|session| (session, paths))
         .map_err(|mut error| {
-            if !skipped.is_empty()
-                && let ExchangeError::InvalidSource {
-                    reason: Refusal::InvalidInput { message },
-                    ..
-                } = &mut error
-            {
-                message.push_str(". Skipped ");
-                message.push_str(&skipped.into_iter().collect::<Vec<_>>().join(", "));
+            if !skipped.is_empty() {
+                match &mut error {
+                    ExchangeError::InvalidSource {
+                        reason: Refusal::MissingMembers { skipped: list, .. },
+                        ..
+                    } => {
+                        *list = skipped.into_iter().collect();
+                    }
+                    ExchangeError::InvalidSource {
+                        reason: Refusal::InvalidInput { message },
+                        ..
+                    } => {
+                        message.push_str(". Skipped ");
+                        message.push_str(&skipped.into_iter().collect::<Vec<_>>().join(", "));
+                    }
+                    _ => {}
+                }
             }
             reject(error)
         })

@@ -732,13 +732,12 @@ fn inventor_files_use_only_regular_siblings_and_protect_members() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("hidden.ipt", dir.0.join("box.ipt")).unwrap();
     let refused = run(&dir, &["convert", "root.IAM", "-o", "absent.step"], 1);
-    assert_eq!(refused["code"], "invalid_input");
+    assert_eq!(refused["code"], "missing_members");
+    assert_eq!(refused["members"], serde_json::json!(["box.ipt"]));
     #[cfg(unix)]
-    assert!(
-        refused["message"]
-            .as_str()
-            .unwrap()
-            .contains("box.ipt (symbolic link)")
+    assert_eq!(
+        refused["skipped"],
+        serde_json::json!(["box.ipt (symbolic link)"])
     );
     assert!(!dir.0.join("absent.step").exists());
 }
@@ -758,16 +757,20 @@ fn inventor_reports_missing_files_and_skipped_siblings_together() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("stack.iam", dir.0.join("a.ipt")).unwrap();
     let refused = run(&dir, &["inspect", "stack.iam"], 1);
-    let message = refused["message"].as_str().unwrap();
-    assert_has(
-        message,
-        &[
-            "missing supplied members a.ipt, frame.iam, z.ipt",
-            "frame.iam (not a regular file)",
-        ],
+    assert_eq!(refused["code"], "missing_members");
+    assert_eq!(
+        refused["members"],
+        serde_json::json!(["a.ipt", "frame.iam", "z.ipt"])
     );
+    let skipped: Vec<&str> = refused["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(skipped.contains(&"frame.iam (not a regular file)"));
     #[cfg(unix)]
-    assert_has(message, &["a.ipt (symbolic link)"]);
+    assert!(skipped.contains(&"a.ipt (symbolic link)"));
 }
 
 #[path = "shared/solidworks.rs"]
@@ -1036,29 +1039,44 @@ fn solidworks_conversion_names_missing_and_skipped_members() {
     fs::write(dir.0.join("root.sldasm"), root).unwrap();
     fs::write(dir.0.join("sub.sldasm"), sub).unwrap();
     let refused = run(&dir, &["convert", "root.sldasm", "-o", "absent.step"], 1);
-    assert_eq!(refused["code"], "invalid_input");
+    assert_eq!(refused["code"], "missing_members");
     assert_eq!(refused["source"]["format"], "sldasm");
     assert!(reasons(&refused).contains(&"solidworks_incomplete"));
-    let message = refused["message"].as_str().unwrap();
-    assert_has(
-        message,
-        &[
-            "missing supplied members folder.sldasm, large.sldprt, link.sldprt, missing.sldprt, pipe.sldprt",
-            "folder.sldasm (not a regular file)",
-            "large.sldprt (exceeds the assembly input size limit)",
-        ],
+    assert_eq!(
+        refused["members"],
+        serde_json::json!([
+            "folder.sldasm",
+            "large.sldprt",
+            "link.sldprt",
+            "missing.sldprt",
+            "pipe.sldprt"
+        ])
     );
+    let skipped: Vec<&str> = refused["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(skipped.contains(&"folder.sldasm (not a regular file)"));
+    assert!(skipped.contains(&"large.sldprt (exceeds the assembly input size limit)"));
     #[cfg(unix)]
-    assert_has(
-        message,
-        &["link.sldprt (symbolic link)", "pipe.sldprt (named pipe)"],
-    );
+    {
+        assert!(skipped.contains(&"link.sldprt (symbolic link)"));
+        assert!(skipped.contains(&"pipe.sldprt (named pipe)"));
+    }
     assert!(!dir.0.join("absent.step").exists());
     let (code, text) = dir.told(&["inspect", "root.sldasm"]);
     assert_eq!(code, 1);
     assert_has(
         &text,
-        &[message, "solidworks_incomplete", "0 native SOLIDWORKS runs"],
+        &[
+            "missing supplied members folder.sldasm, large.sldprt, link.sldprt, missing.sldprt, pipe.sldprt",
+            "folder.sldasm (not a regular file)",
+            "large.sldprt (exceeds the assembly input size limit)",
+            "solidworks_incomplete",
+            "0 native SOLIDWORKS runs",
+        ],
     );
 }
 

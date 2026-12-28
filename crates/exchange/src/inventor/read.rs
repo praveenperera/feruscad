@@ -13,7 +13,7 @@ use crate::{
     ExactBody, ExchangeError, Format, Input, Inventory, Item, Model, Outcome, Refusal, Transfer,
     exact::ExactAssembly,
 };
-use eyre::{Result, WrapErr, ensure, eyre};
+use eyre::{Result, WrapErr, ensure};
 use feruscad_kernel::{Placement, check_budget};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -206,9 +206,11 @@ impl<'a> Import<'a> {
             inv,
         )?;
         if !self.missing.is_empty() {
-            let plural = if self.missing.len() > 1 { "s" } else { "" };
-            let names = self.missing.into_iter().collect::<Vec<_>>().join(", ");
-            return Err(eyre!("missing supplied member{plural} {names}"));
+            return Err(Refusal::MissingMembers {
+                members: self.missing.into_iter().collect(),
+                skipped: vec![],
+            }
+            .into());
         }
         let mut model = ExactAssembly::new()?;
         for (item, def) in inv.items.iter().zip(self.definitions) {

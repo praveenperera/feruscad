@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { deflateSync } from "node:zlib";
 
 // the same closed analytic solid in each source format, inside the test's temporary directory
 export function plateFiles(cli, dir) {
@@ -13,6 +14,184 @@ export function plateFiles(cli, dir) {
     "--ipt", "plate.ipt", "--sldprt", "plate.sldprt"], { cwd: dir });
   const read = ext => readFileSync(join(dir, "plate." + ext));
   return { step: read("step"), ipt: read("ipt"), sldprt: read("sldprt") };
+}
+
+// minimal V3 compound file builder for synthetic assembly fixtures (all streams < 4 KiB)
+function buildCfb(nodes) {
+  const NOSTREAM = 0xFFFFFFFF;
+  const ENDOFCHAIN = 0xFFFFFFFE;
+  const FATSECT = 0xFFFFFFFD;
+  const cfbCmp = (a, b) => a.length - b.length || (a.toUpperCase() < b.toUpperCase() ? -1 : a.toUpperCase() > b.toUpperCase() ? 1 : 0);
+  const entries = [{ name: "Root Entry", type: 5, children: [] }];
+  function add(parent, list) {
+    const sorted = [...list].sort((a, b) => cfbCmp(a.name, b.name));
+    const ids = sorted.map(item => {
+      const id = entries.length;
+      const entry = { name: item.name, type: item.data ? 2 : 1, data: item.data, children: [], left: NOSTREAM, right: NOSTREAM, child: NOSTREAM };
+      entries.push(entry);
+      if (item.children) add(entry, item.children);
+      return id;
+    });
+    for (let i = 0; i < ids.length - 1; i++) entries[ids[i]].right = ids[i + 1];
+    parent.child = ids.length ? ids[0] : NOSTREAM;
+  }
+  add(entries[0], nodes);
+
+  const miniChunks = [];
+  const miniFat = new Uint32Array(128).fill(NOSTREAM);
+  let miniPos = 0;
+  for (const e of entries) {
+    if (e.type !== 2) continue;
+    assert.ok(e.data.length < 4096);
+    e.size = e.data.length;
+    if (!e.data.length) { e.start = ENDOFCHAIN; continue; }
+    e.start = miniPos;
+    const count = Math.ceil(e.data.length / 64);
+    for (let i = 0; i < count; i++) {
+      miniFat[miniPos + i] = i + 1 < count ? miniPos + i + 1 : ENDOFCHAIN;
+    }
+    miniPos += count;
+    const padded = Buffer.alloc(count * 64);
+    e.data.copy(padded);
+    miniChunks.push(padded);
+  }
+  const miniStream = Buffer.concat(miniChunks);
+  const dirSectors = Math.ceil(entries.length / 4);
+  const miniFatSector = 1 + dirSectors;
+  const miniStreamStart = miniFatSector + 1;
+  const miniStreamSectors = Math.max(1, Math.ceil(miniStream.length / 512));
+  entries[0].start = miniStream.length ? miniStreamStart : ENDOFCHAIN;
+  entries[0].size = miniStream.length;
+
+  const header = Buffer.alloc(512);
+  Buffer.from([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]).copy(header, 0);
+  header.writeUInt16LE(0x003E, 24);
+  header.writeUInt16LE(0x0003, 26);
+  header.writeUInt16LE(0xFFFE, 28);
+  header.writeUInt16LE(9, 30);
+  header.writeUInt16LE(6, 32);
+  header.writeUInt32LE(1, 44);
+  header.writeUInt32LE(1, 48);
+  header.writeUInt32LE(4096, 56);
+  header.writeUInt32LE(miniFatSector, 60);
+  header.writeUInt32LE(1, 64);
+  header.writeUInt32LE(ENDOFCHAIN, 68);
+  header.writeUInt32LE(0, 72);
+  header.writeUInt32LE(0, 76);
+  for (let i = 1; i < 109; i++) header.writeUInt32LE(NOSTREAM, 76 + i * 4);
+
+  const fat = new Uint32Array(128).fill(NOSTREAM);
+  fat[0] = FATSECT;
+  for (let i = 0; i < dirSectors; i++) fat[1 + i] = i + 1 < dirSectors ? 2 + i : ENDOFCHAIN;
+  fat[miniFatSector] = ENDOFCHAIN;
+  for (let i = 0; i < miniStreamSectors; i++) {
+    fat[miniStreamStart + i] = i + 1 < miniStreamSectors ? miniStreamStart + i + 1 : ENDOFCHAIN;
+  }
+
+  const dirBuf = Buffer.alloc(dirSectors * 512);
+  entries.forEach((e, idx) => {
+    const off = idx * 128;
+    const utf16 = Buffer.from(e.name + "\0", "utf16le");
+    utf16.copy(dirBuf, off);
+    dirBuf.writeUInt16LE(utf16.length, off + 64);
+    dirBuf[off + 66] = e.type;
+    dirBuf[off + 67] = 1;
+    dirBuf.writeUInt32LE(e.left ?? NOSTREAM, off + 68);
+    dirBuf.writeUInt32LE(e.right ?? NOSTREAM, off + 72);
+    dirBuf.writeUInt32LE(e.child ?? NOSTREAM, off + 76);
+    dirBuf.writeUInt32LE(e.start ?? 0, off + 116);
+    dirBuf.writeUInt32LE(e.size ?? 0, off + 120);
+  });
+
+  const miniStreamBuf = Buffer.alloc(miniStreamSectors * 512);
+  miniStream.copy(miniStreamBuf);
+  return Buffer.concat([header, Buffer.from(fat.buffer), dirBuf, Buffer.from(miniFat.buffer), miniStreamBuf]);
+}
+
+function buildSldasm(partName, extraAttr = "") {
+  const xml = `<swSolidWorks><swHeader><swFile id="root" swDocType="ASSEMBLY" swPath="root.sldasm"/>` +
+    `<swFile id="f1" swDocType="PART" swPath="${partName}"/></swHeader>` +
+    `<swModelList><swModel id="base" swFileRef="root"><swReference id="1" swModelRef="m1" swTransform="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"${extraAttr}/></swModel>` +
+    `<swModel id="m1" swFileRef="f1" swConfigurationName="Default"/></swModelList>` +
+    `<swConfigurationList><swConfiguration swName="Default" swModelRef="base" swMostRecentConfiguration="YES"/></swConfigurationList></swSolidWorks>`;
+  return buildCfb([{ name: "swXmlContents", children: [{ name: "COMPINSTANCETREE", data: Buffer.from(xml) }] }]);
+}
+
+function buildIam(partName) {
+  const chunks = [];
+  const put = buf => chunks.push(Buffer.from(buf));
+  const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); put(b); };
+  const text = s => { u32(s.length); put(Buffer.from(s, "utf16le")); };
+  const packed = data => { put([1]); put(deflateSync(data)); };
+  const take = () => { const out = Buffer.concat(chunks); chunks.length = 0; return out; };
+
+  // UFRxDoc schema 12 with one occurrence of partName
+  put([12, 0, 24, 0]);
+  put(Buffer.alloc(232));
+  u32(1);
+  put(Buffer.alloc(8));
+  text(partName);
+  put(Buffer.alloc(54));
+  u32(1); u32(1); u32(1); u32(1);
+  put(Buffer.alloc(6));
+  u32(1);
+  for (const v of [0, 1, 1, 1, 1]) u32(v);
+  text("pin");
+  put(Buffer.alloc(76));
+  text(partName.slice(0, partName.lastIndexOf(".")));
+  put(Buffer.alloc(27));
+  const links = take();
+
+  // AmGraphicsSegment identity matrix record
+  put(Buffer.alloc(14));
+  put([1]);
+  // identity 3x4: ones at 0,5,10 (0x8000 | 1 | 32 | 1024 = 0x8421), zeros elsewhere (0x7000 | 0x0BDE = 0x7BDE)
+  put([0x21, 0x84, 0xDE, 0x7B, 0, 7]);
+  u32(1); text("GRx"); put([1, 0]); u32(1); u32(0); u32(1);
+  const asm = take();
+
+  const rseChildren = [];
+  const regChunks = [];
+  const regPut = b => regChunks.push(Buffer.from(b));
+  const regU32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); regPut(b); };
+  const regText = s => { regU32(s.length); regPut(Buffer.from(s, "utf16le")); };
+  regU32(2);
+  for (const [token, name, kind, payload] of [
+    [0, "AmGraphicsSegment", "AmGRxSegmentType", asm],
+    [1, "AmDcSegment", "AmDcSegmentType", Buffer.alloc(16)],
+  ]) {
+    const id = Buffer.alloc(16, token + 1);
+    const ver = Buffer.from([0, 0, 25, 0, 0, 0, 0, 0]);
+    regText(name); regPut(id); regPut(Buffer.alloc(48)); regText(kind); regPut(Buffer.alloc(8)); regPut(ver); regU32(0);
+
+    put(Buffer.alloc(14));
+    for (const n of [1, (payload.length | 0x80000000) >>> 0, 8, 0, 4, 0, 4, 1]) u32(n);
+    put(Buffer.alloc(28));
+    const table = take();
+    u32(25); put(Buffer.from("RSe Meta Stream Version 8")); put(Buffer.alloc(10)); put(ver);
+    text(name); put(id); put(Buffer.alloc(20)); packed(table);
+    const meta = take();
+
+    u32(256); put(payload); u32(payload.length); put([0, 255, 255, 255, 255]);
+    const rec = take();
+    put(Buffer.alloc(17)); packed(rec);
+    const bulk = take();
+    rseChildren.push({ name: `M${token}`, data: meta }, { name: `B${token}`, data: bulk });
+  }
+  regPut(Buffer.alloc(12));
+  rseChildren.push({ name: "RSeSegInfo", data: Buffer.concat(regChunks) });
+  return buildCfb([
+    { name: "UFRxDoc", data: links },
+    { name: "RSeStorage", children: rseChildren },
+  ]);
+}
+
+export function assemblyFiles() {
+  return {
+    iam: buildIam("pin.ipt"),
+    sldasm: buildSldasm("pin.sldprt"),
+    virtualSldasm: buildSldasm("pin.sldprt", ' swIsVirtualComponent="YES"'),
+  };
 }
 
 // a deep assertion would format the entire binary diff on failure

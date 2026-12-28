@@ -472,11 +472,11 @@ impl<'a> Import<'a> {
             "",
         )?;
         if !self.missing.is_empty() {
-            let names = std::mem::take(&mut self.missing)
-                .into_iter()
-                .collect::<Vec<_>>()
-                .join(", ");
-            bail!("missing supplied members {names}");
+            return Err(Refusal::MissingMembers {
+                members: std::mem::take(&mut self.missing).into_iter().collect(),
+                skipped: vec![],
+            }
+            .into());
         }
         self.references.verify()?;
         ensure!(self.inv.occurrences.known > 0, "no active occurrences");

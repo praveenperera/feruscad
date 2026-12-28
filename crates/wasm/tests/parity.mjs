@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 import { load, destination } from "../../../site/convert/wasm-loader.js";
 import { triangles } from "../../../site/convert/preview.js";
-import { assertMatchesCli, plateFiles } from "./artifact.mjs";
+import { assertMatchesCli, assemblyFiles, plateFiles } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
 const wasm = readFileSync(process.argv[3] || "site/convert/feruscad_wasm.wasm");
@@ -126,7 +126,19 @@ try {
     .filter(({ source }) => !["f3d", "f3z"].includes(source));
   assert.deepEqual(limits.formats, shared);
   assert.equal(limits.input_bytes, 25 * 1024 * 1024);
+  assert.equal(limits.expanded_bytes, 128 * 1024 * 1024);
   assert.equal(limits.triangles, 500000);
+  const assemblies = assemblyFiles();
+  for (const [name, data, code] of [
+    ["frame.IAM", assemblies.iam, "missing_members"],
+    ["frame.SLDASM", assemblies.sldasm, "missing_members"],
+    ["virtual.SLDASM", assemblies.virtualSldasm, "invalid_input"],
+  ]) {
+    writeFileSync(join(dir, name), data);
+    const refused = call({ op: "open", name }, data);
+    assert.equal(refused.report.code, code);
+    assert.deepEqual(refused.report, native(["inspect", name], true));
+  }
   const plate = plateFiles(cli, dir);
   const fixed = await compare("block.step", plate.step, "ipt");
   await compare("block.ipt", fixed, "glb");

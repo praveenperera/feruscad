@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 const MAX_INPUT: usize = 25 * 1024 * 1024;
+const MAX_EXPANDED: usize = 128 * 1024 * 1024;
 const MAX_TRIANGLES: usize = 500_000;
 
 #[derive(Deserialize)]
@@ -125,6 +126,7 @@ struct Job {
 #[serde(default, deny_unknown_fields)]
 struct Bounds {
     input_bytes: Option<usize>,
+    expanded_bytes: Option<usize>,
     triangles: Option<usize>,
 }
 
@@ -132,6 +134,10 @@ impl Bounds {
     fn limits(self) -> Limits {
         let mut limits = Limits {
             input_bytes: self.input_bytes.unwrap_or(MAX_INPUT).min(MAX_INPUT),
+            expanded_bytes: self
+                .expanded_bytes
+                .unwrap_or(MAX_EXPANDED)
+                .min(MAX_EXPANDED),
             triangles: self.triangles.unwrap_or(MAX_TRIANGLES).min(MAX_TRIANGLES),
             encoded_triangles: MAX_TRIANGLES,
             ..Limits::default()
@@ -205,7 +211,10 @@ impl Worker {
                     .filter(|pair| !matches!(pair.source, Format::F3d | Format::F3z))
                     .collect();
                 Reply::data(json!({
-                    "formats": formats, "input_bytes": MAX_INPUT, "triangles": MAX_TRIANGLES
+                    "formats": formats,
+                    "input_bytes": MAX_INPUT,
+                    "expanded_bytes": MAX_EXPANDED,
+                    "triangles": MAX_TRIANGLES
                 }))
             }
             Request::Open { name, unit, limits } => {
@@ -495,13 +504,17 @@ mod tests {
         ]);
         let mut worker = Worker::default();
         for (name, bytes, missing) in [
-            ("frame.iam", iam, "pin.ipt, plate.ipt"),
-            ("frame.sldasm", sldasm, "pin.sldprt, plate.sldprt"),
+            ("frame.iam", iam, &["pin.ipt", "plate.ipt"][..]),
+            ("frame.sldasm", sldasm, &["pin.sldprt", "plate.sldprt"][..]),
         ] {
             let data = call(&mut worker, json!({"op":"open","name":name}), &bytes);
-            assert_eq!(data["report"]["code"], "invalid_input", "{data}");
+            assert_eq!(data["report"]["code"], "missing_members", "{data}");
+            assert_eq!(data["report"]["members"], json!(missing), "{data}");
             assert!(
-                data["message"].as_str().unwrap().contains(missing),
+                data["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&missing.join(", ")),
                 "{data}"
             );
             assert!(data.get("handle").is_none() && worker.session.is_none());
@@ -679,16 +692,18 @@ mod tests {
     fn callers_can_only_lower_the_browser_limits() {
         let limits = Bounds {
             input_bytes: Some(usize::MAX),
+            expanded_bytes: Some(usize::MAX),
             triangles: Some(usize::MAX),
         }
         .limits();
         assert_eq!(
             (
                 limits.input_bytes,
+                limits.expanded_bytes,
                 limits.triangles,
                 limits.encoded_triangles
             ),
-            (26_214_400, 500_000, 500_000)
+            (26_214_400, 134_217_728, 500_000, 500_000)
         );
         let mut worker = Worker::default();
         let request = json!({"op":"open","name":"test","limits":{"input_bytes":2}});
@@ -696,5 +711,117 @@ mod tests {
             call(&mut worker, request, b"abc")["report"]["code"],
             "limit_exceeded"
         );
+    }
+
+    #[test]
+    fn compound_files_below_input_limit_use_their_own_unpacked_allowance() {
+        use cfb::CompoundFile;
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::{Cursor, Read, Write};
+
+        let mut worker = Worker::default();
+        let sldprt = test_support::solidworks::plate();
+        let opened = call(
+            &mut worker,
+            json!({"op":"open","name":"plate.sldprt"}),
+            &sldprt,
+        );
+        let converted = worker.dispatch(
+            &serde_json::to_vec(&json!({
+                "op": "convert",
+                "handle": opened["handle"],
+                "selection": {"kind": "whole"},
+                "target": {"format": "ipt"},
+                "preview": "none"
+            }))
+            .unwrap(),
+            &[],
+        );
+        let ipt = converted.artifact;
+
+        // pad an ignored stream so unpacked bytes exceed 25 MiB while file bytes stay small
+        let mut cfb = CompoundFile::open(Cursor::new(ipt)).unwrap();
+        let bulk_path = cfb
+            .walk()
+            .find_map(|e| {
+                let p = e.path().to_string_lossy().into_owned();
+                (e.is_stream() && p.starts_with("/RSeStorage/B") && p != "/RSeStorage/B0")
+                    .then_some(p)
+            })
+            .unwrap();
+        let mut header = Vec::new();
+        cfb.open_stream(&bulk_path)
+            .unwrap()
+            .read_to_end(&mut header)
+            .unwrap();
+        let mut packed = header[..17].to_vec();
+        packed.push(1);
+        let mut encoder = ZlibEncoder::new(&mut packed, Compression::fast());
+        let chunk = vec![0u8; 1 << 20];
+        for _ in 0..26 {
+            encoder.write_all(&chunk).unwrap();
+        }
+        encoder.finish().unwrap();
+        cfb.open_stream(&bulk_path).unwrap().set_len(0).unwrap();
+        cfb.open_stream(&bulk_path)
+            .unwrap()
+            .write_all(&packed)
+            .unwrap();
+        cfb.flush().unwrap();
+        let padded = cfb.into_inner().into_inner();
+        assert!(padded.len() < MAX_INPUT);
+
+        // opens with default browser limits (25 MiB file, 128 MiB unpacked)
+        let ok = call(
+            &mut worker,
+            json!({"op":"open","name":"padded.ipt"}),
+            &padded,
+        );
+        assert_eq!(ok["inventory"]["format"], "ipt", "{ok}");
+        assert_eq!(ok["inventory"]["definitions"]["known"], 1);
+
+        // refused when expanded_bytes is lowered below the 26 MiB unpacked stream
+        let refused = call(
+            &mut worker,
+            json!({"op":"open","name":"padded.ipt","limits":{"expanded_bytes": 10 * 1024 * 1024}}),
+            &padded,
+        );
+        assert_eq!(refused["report"]["code"], "limit_exceeded", "{refused}");
+    }
+
+    #[test]
+    fn assemblies_distinguish_missing_members_from_other_refusals() {
+        let mut worker = Worker::default();
+        let iam = test_support::inventor::assembly(&[(
+            "pin.ipt",
+            "pin",
+            test_support::inventor::IDENTITY,
+        )]);
+        let missing_iam = call(&mut worker, json!({"op":"open","name":"frame.iam"}), &iam);
+        assert_eq!(missing_iam["report"]["code"], "missing_members");
+        assert_eq!(missing_iam["report"]["members"], json!(["pin.ipt"]));
+
+        let sldasm =
+            test_support::solidworks::assembly(&[("pin.sldprt", test_support::solidworks::STILL)]);
+        let missing_sw = call(
+            &mut worker,
+            json!({"op":"open","name":"frame.sldasm"}),
+            &sldasm,
+        );
+        assert_eq!(missing_sw["report"]["code"], "missing_members");
+        assert_eq!(missing_sw["report"]["members"], json!(["pin.sldprt"]));
+
+        let virtual_sw = test_support::solidworks::assembly_with_attrs(&[(
+            "pin.sldprt",
+            test_support::solidworks::STILL,
+            r#" swIsVirtualComponent="YES""#,
+        )]);
+        let bad_sw = call(
+            &mut worker,
+            json!({"op":"open","name":"virtual.sldasm"}),
+            &virtual_sw,
+        );
+        assert_eq!(bad_sw["report"]["code"], "invalid_input");
+        assert!(bad_sw["message"].as_str().unwrap().contains("virtual"));
     }
 }

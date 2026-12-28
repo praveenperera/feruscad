@@ -40,7 +40,7 @@ Use the [local command](#use-the-local-command) for multi-file Inventor IAM and 
 and for Fusion F3D and F3Z files. When the browser reads an assembly with external references,
 it lists the missing files and shows a command you can copy. It does not export a partial assembly.
 
-The browser accepts up to 25 MiB, 500,000 placed triangles, and 500,000 encoded output triangles (shared meshes count once for GLB and 3MF, and once per placed copy for STL and OBJ).
+The browser accepts files up to 25 MiB (up to 128 MiB of unpacked stream data inside compound Inventor and SOLIDWORKS files), 500,000 placed triangles, and 500,000 encoded output triangles (shared meshes count once for GLB and 3MF, and once per placed copy for STL and OBJ).
 WASM callers that embed the module directly can pass `"preview": "none"` to skip building a separate preview mesh.
 For an STL or OBJ file above 25 MiB and up to 64 MiB, choose **Source unit**
 to show the local command with the correct scale.

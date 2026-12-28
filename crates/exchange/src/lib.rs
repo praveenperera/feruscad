@@ -108,6 +108,8 @@ impl<'a> Inputs<'a> {
 pub struct Limits {
     /// Total bytes across all supplied files
     pub input_bytes: usize,
+    /// Maximum unpacked stream bytes read from compound or archived inputs
+    pub expanded_bytes: usize,
     /// Maximum encoded artifact size
     pub output_bytes: usize,
     /// Maximum triangles across selected occurrences, however the target stores them
@@ -123,6 +125,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             input_bytes: MOST_BYTES,
+            expanded_bytes: 128 << 20,
             output_bytes: MOST_BYTES,
             triangles: MOST_TRIANGLES,
             encoded_triangles: MOST_TRIANGLES,
@@ -560,7 +563,7 @@ impl Exchange {
         let (mut inventory, model) = limits.budget.run(|| {
             let bytes = source.as_ref();
             #[cfg(feature = "solidworks")]
-            if let Some(document) = solidworks::read::detect(bytes, limits.input_bytes)? {
+            if let Some(document) = solidworks::read::detect(bytes, limits.expanded_bytes)? {
                 if unit.is_some() {
                     return Err(Refusal::InvalidInput {
                         message: "SOLIDWORKS units come from the file".into(),
@@ -570,7 +573,7 @@ impl Exchange {
                 return solidworks::read::open(Input { name, bytes }, _dependencies, document);
             }
             #[cfg(feature = "inventor")]
-            if let Some(source) = inventor::read::detect(name, bytes, limits.input_bytes)? {
+            if let Some(source) = inventor::read::detect(name, bytes, limits.expanded_bytes)? {
                 if unit.is_some() {
                     return Err(Refusal::InvalidInput {
                         message: "Inventor units come from the file".into(),

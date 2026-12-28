@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
-import { assertMatchesCli, plateFiles } from "./artifact.mjs";
+import { assertMatchesCli, assemblyFiles, plateFiles } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
 const motor = readFileSync("crates/feruscad/tests/samples/motor.step", "utf8");
@@ -218,25 +218,15 @@ try {
   assert.match(await page.innerText("#status"), /25 MiB/);
   assert.ok(await page.isHidden("#terminal"));
 
-  // exercise the page with missing siblings and traps at the worker boundary
-  await context.route("**/convert/wasm-loader.js", async route => {
-    const source = readFileSync("site/convert/wasm-loader.js", "utf8");
-    const body = source.replace("dispatch_v1(json.length);", `
-      if (request.name === "frame.IAM" || request.name === "frame.SLDASM") {
-        const part = request.name.endsWith(".IAM") ? "pin.ipt" : "pin.sldprt";
-        return { report: { status: "refused", code: "invalid_input", transfers: [] },
-          message: "missing supplied member " + part };
-      }
-      if ((request.op === "convert" && request.target.format === "stl") || request.name === "trap.step")
-        throw new WebAssembly.RuntimeError("unreachable");
-      dispatch_v1(json.length);`);
-    await route.fulfill({ contentType: "text/javascript", body });
-  });
-  await page.reload();
-  await page.waitForSelector("#choose:enabled");
-  for (const [name, part] of [["frame.IAM", "pin.ipt"], ["frame.SLDASM", "pin.sldprt"]]) {
-    await drop(name, "");
+  // real assembly refusals through the real engine: missing siblings vs damaged/unsupported
+  const assemblies = assemblyFiles();
+  for (const [name, data, part] of [
+    ["frame.IAM", assemblies.iam, "pin.ipt"],
+    ["frame.SLDASM", assemblies.sldasm, "pin.sldprt"],
+  ]) {
+    await upload(name, data);
     await status(part);
+    assert.match(await page.innerText("#status"), /Put all referenced files beside the assembly/);
     assert.ok(await page.isDisabled("#convert"));
     assert.ok(await page.isHidden("#download"));
     assert.ok(await page.isVisible("#copy"));
@@ -244,6 +234,28 @@ try {
     await page.selectOption("#target", "ipt");
     assert.equal(await page.innerText("#command"), `feruscad convert ${name} --to ipt -o frame.ipt`);
   }
+  for (const [name, data, expected] of [
+    ["virtual.SLDASM", assemblies.virtualSldasm, "virtual"],
+    ["notes.sldasm", "hello", "unrecognized source format"],
+  ]) {
+    await upload(name, data);
+    await status(expected);
+    assert.doesNotMatch(await page.innerText("#status"), /Put all referenced files/);
+    assert.ok(await page.isHidden("#terminal"));
+    assert.ok(await page.isDisabled("#convert"));
+  }
+
+  // exercise worker traps at the WASM boundary
+  await context.route("**/convert/wasm-loader.js", async route => {
+    const source = readFileSync("site/convert/wasm-loader.js", "utf8");
+    const body = source.replace("dispatch_v1(json.length);", `
+      if ((request.op === "convert" && request.target.format === "stl") || request.name === "trap.step")
+        throw new WebAssembly.RuntimeError("unreachable");
+      dispatch_v1(json.length);`);
+    await route.fulfill({ contentType: "text/javascript", body });
+  });
+  await page.reload();
+  await page.waitForSelector("#choose:enabled");
   await upload("motor.step", motor);
   await ready();
   await page.selectOption("#target", "stl");

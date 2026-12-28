@@ -8,6 +8,16 @@ use thiserror::Error;
 
 use crate::{Inventory, Selection, Target};
 
+fn format_missing_members(members: &[String], skipped: &[String]) -> String {
+    let plural = if members.len() == 1 { "" } else { "s" };
+    let mut text = format!("missing supplied member{plural} {}", members.join(", "));
+    if !skipped.is_empty() {
+        text.push_str(". Skipped ");
+        text.push_str(&skipped.join(", "));
+    }
+    text
+}
+
 /// Where a property came from, independent of how it was transferred
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -150,6 +160,15 @@ pub enum Refusal {
     /// Unsupported input
     #[error("unrecognized source format")]
     UnsupportedFormat,
+    /// External assembly files referenced by the input were not supplied
+    #[error("{}", format_missing_members(members, skipped))]
+    MissingMembers {
+        /// Distinct missing sibling basenames in sorted order
+        members: Vec<String>,
+        /// Unusable sibling paths skipped by the host, when reported
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped: Vec<String>,
+    },
     /// Damaged or unrepresentable input
     #[error("{message}")]
     InvalidInput {

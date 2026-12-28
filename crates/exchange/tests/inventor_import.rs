@@ -363,7 +363,19 @@ fn missing_ambiguous_cyclic_and_non_rigid_members_are_refused() {
             "{err}"
         );
     };
-    invalid(&root, &[], "missing supplied member plate.ipt");
+    let err = open("root.iam", &root, &[], Limits::default()).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            ExchangeError::InvalidSource {
+                reason: Refusal::MissingMembers { members, skipped },
+                ..
+            } if members == &["plate.ipt"] && skipped.is_empty()
+        ) && err
+            .to_string()
+            .contains("missing supplied member plate.ipt"),
+        "{err}"
+    );
     invalid(
         &root,
         &[("a/plate.ipt", &part), ("b/PLATE.ipt", &part)],
@@ -450,10 +462,10 @@ fn admission_expansion_placed_encoded_and_stop_limits_are_independent() {
             repack(data, zstd, |raw| raw.resize(2 << 20, 0))
         });
         let limits = Limits {
-            input_bytes: 128 << 10,
+            expanded_bytes: 128 << 10,
             ..Default::default()
         };
-        assert!(bomb.len() < limits.input_bytes);
+        assert!(bomb.len() < limits.expanded_bytes);
         assert!(matches!(
             open("bomb.ipt", &bomb, &[], limits),
             Err(ExchangeError::InvalidSource {
@@ -838,13 +850,13 @@ fn shared_compound_sector_chains_consume_the_allowance_on_every_read() {
         bytes.copy_within(at + 116..at + 128, dest + 116);
     }
     let part = fixed(0.);
-    let run = |input_bytes| {
+    let run = |expanded_bytes| {
         open(
             "stack.iam",
             &bytes,
             &[("plate.ipt", &part)],
             Limits {
-                input_bytes,
+                expanded_bytes,
                 ..Default::default()
             },
         )
