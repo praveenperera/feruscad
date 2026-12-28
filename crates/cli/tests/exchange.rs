@@ -207,7 +207,7 @@ fn mesh_commands_show_pairs_units_selection_and_protect_the_input() {
     let dir = Folder::new("mesh-commands", &[("boxes.step", &step::boxes(2))]);
     let (code, text) = dir.told(&["formats"]);
     assert_eq!(code, 0);
-    assert_eq!(text.lines().count(), 84);
+    assert_eq!(text.lines().count(), 104);
     assert_has(
         &text,
         &[
@@ -673,4 +673,56 @@ fn fusion_archive_limits_and_omitted_meshes_are_explicit() {
             .any(|t| t["reason"] == "fusion_mesh_omitted")
     );
     assert!(report["message"].as_str().unwrap().contains(".paramesh"));
+}
+
+#[path = "../../exchange/tests/shared/inventor.rs"]
+mod inventor;
+
+#[test]
+fn inventor_files_use_only_regular_siblings_and_protect_members() {
+    use inventor::{IDENTITY, assembly};
+    let dir = Folder::new("exchange-inventor", &[("box.step", &step::boxes(1))]);
+    let (code, text) = dir.told(&["formats"]);
+    assert_eq!(code, 0);
+    assert_has(&text, &["ipt -> step", "iam -> glb", "iam -> ipt"]);
+    run(&dir, &["convert", "box.step", "-o", "box.ipt"], 0);
+    let inv = run(&dir, &["inspect", "box.ipt"], 0);
+    assert_eq!(inv["format"], "ipt");
+    assert_eq!(inv["definitions"]["known"], 1);
+    let part = run(&dir, &["convert", "box.ipt", "-o", "box.glb"], 0);
+    assert_eq!(part["checks"]["output_readback"], "passed");
+    let frame = assembly(&[(
+        r"C:\old\BOX.IPT",
+        "bracket",
+        [[1., 0., 0., 3.], IDENTITY[1], IDENTITY[2]],
+    )]);
+    fs::write(dir.0.join("frame.iam"), frame).unwrap();
+    let parent = assembly(&[("/archive/frame.iam", "base", IDENTITY)]);
+    fs::write(dir.0.join("root.IAM"), parent).unwrap();
+    let inv = run(&dir, &["inspect", "root.IAM"], 0);
+    assert_eq!(inv["format"], "iam");
+    let id = inv["items"][0]["occurrences"][0].as_str().unwrap();
+    assert!(id.contains("base[1]/bracket[1]"));
+    let made = run(
+        &dir,
+        &["convert", "root.IAM", "--select", id, "-o", "placed.stl"],
+        0,
+    );
+    assert_eq!(made["status"], "written");
+    let mesh = read_stl(
+        &fs::read(dir.0.join("placed.stl")).unwrap(),
+        FileUnit::Millimeter,
+    )
+    .unwrap();
+    assert_eq!(mesh.bounds().unwrap().low.x, 30.);
+    assert_eq!(
+        run(&dir, &["convert", "root.IAM", "-o", "box.ipt"], 2)["ok"],
+        false
+    );
+    fs::rename(dir.0.join("box.ipt"), dir.0.join("hidden.ipt")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("hidden.ipt", dir.0.join("box.ipt")).unwrap();
+    let refused = run(&dir, &["convert", "root.IAM", "-o", "absent.step"], 1);
+    assert_eq!(refused["code"], "invalid_input");
+    assert!(!dir.0.join("absent.step").exists());
 }

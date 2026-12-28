@@ -47,7 +47,7 @@ fusion = [
 ]
 inventor = [
     "dep:feruscad-trig", "dep:eyre", "dep:cadmpeg-ir", "dep:cadmpeg-core", "dep:cadmpeg-codec-step",
-    "dep:cfb", "dep:flate2", "dep:uuid", "dep:web-time", "dep:sha2",
+    "dep:cfb", "dep:flate2", "dep:ruzstd", "dep:uuid", "dep:web-time", "dep:sha2",
 ]
 
 [lints]

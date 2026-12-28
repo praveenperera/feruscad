@@ -23,8 +23,7 @@ impl<'a> Ipt<'a> {
         };
         let body = match part.boundary {
             Boundary::Step(source) => source.for_solid(part.shape.solid())?,
-            #[cfg(feature = "fusion")]
-            Boundary::Fusion(body) => body,
+            Boundary::Exact(body) => body,
             Boundary::Unavailable => return Err(Refusal::UnsupportedPair),
         };
         inventor::supported(body).map_err(encoding)?;

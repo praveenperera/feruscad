@@ -1,8 +1,8 @@
 use crate::ExactBody;
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use feruscad_kernel::{
-    Axis, Direction, EdgeCurve, EdgeUse, Surface, Tolerance, TrimmedBody, TrimmedEdge, TrimmedFace,
-    TrimmedSurface, V3, v3,
+    Axis, Direction, EdgeCurve, EdgeSpline, EdgeUse, Surface, Tolerance, TrimmedBody, TrimmedEdge,
+    TrimmedFace, TrimmedSurface, V3, check_budget, v3,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -18,6 +18,7 @@ enum Value {
     Real(f64),
     Vec(V3),
     Flag(bool),
+    Word(String),
     Other,
 }
 fn bytes<const N: usize>(s: &mut &[u8]) -> Result<[u8; N]> {
@@ -135,11 +136,50 @@ impl Record {
                     y: self.vec(1)?.cross(x) * ratio,
                 }
             }
+            "intcurve-curve" => self.intersection()?,
             k => bail!("unsupported curve {k}"),
         })
     }
+    fn intersection(&self) -> Result<EdgeCurve> {
+        let [
+            Value::Flag(false),
+            _,
+            Value::Word(ty),
+            _,
+            _,
+            Value::Word(form),
+            Value::Int(3),
+            _,
+            Value::Int(n),
+            ..,
+        ] = self.fields.as_slice()
+        else {
+            bail!("unsupported intersection")
+        };
+        ensure!(
+            ty == "int_int_cur" && form == "nubs" && (2..=4096).contains(n),
+            "unsupported intersection spline"
+        );
+        let n = *n as usize;
+        let mut knots = vec![self.num(9)?];
+        for j in 0..n {
+            let i = 9 + 2 * j;
+            let Some(Value::Int(m @ 1..=3)) = self.fields.get(i + 1) else {
+                bail!("bad knot multiplicity")
+            };
+            knots.extend(std::iter::repeat_n(self.num(i)?, *m as usize));
+        }
+        knots.push(self.num(7 + 2 * n)?);
+        ensure!(knots.len() >= 8, "short knot row");
+        let mut p = Vec::with_capacity(knots.len() - 4);
+        for j in 0..knots.len() - 4 {
+            let i = 9 + 2 * n + 3 * j;
+            p.push(v3(self.num(i)?, self.num(i + 1)?, self.num(i + 2)?) * 10.);
+        }
+        // the kernel trims the normalized spline at the edge vertices
+        Ok(EdgeCurve::Spline(EdgeSpline::new(3, p, &knots)?))
+    }
 }
-
 struct Graph(Vec<Record>);
 
 struct Boundary {
@@ -221,6 +261,13 @@ struct Archive {
 
 impl Archive {
     fn parse(data: &[u8]) -> Result<Self> {
+        let (archive, tail) = Self::prefix(data, usize::MAX)?;
+        ensure!(tail.is_empty(), "bytes after SAB stream");
+        Ok(archive)
+    }
+
+    fn prefix(data: &[u8], token_limit: usize) -> Result<(Self, &[u8])> {
+        ensure!(data.starts_with(MAGIC), "missing SAB signature");
         let mut s = data.get(31..).ok_or_else(|| eyre!("short SAB"))?;
         let mut rows = Vec::new();
         let mut start = None;
@@ -228,15 +275,18 @@ impl Archive {
         let mut in_history = false;
         let mut fields = Vec::new();
         let mut kind = String::new();
+        let mut tokens = 0usize;
         loop {
+            if tokens.is_multiple_of(4096) {
+                check_budget()?;
+                ensure!(tokens < token_limit, crate::Refusal::LimitExceeded);
+            }
+            tokens += 1;
             let [tag] = bytes(&mut s)?;
             let v = match tag {
                 4 => Value::Int(i32::from_le_bytes(bytes(&mut s)?)),
                 6 => Value::Real(real(&mut s)?),
-                7 => {
-                    word(&mut s)?;
-                    Value::Other
-                }
+                7 => Value::Word(word(&mut s)?),
                 10 | 11 => Value::Flag(tag == 10),
                 12 => Value::Link(i32::from_le_bytes(bytes(&mut s)?)),
                 13 | 14 if fields.is_empty() => {
@@ -245,13 +295,16 @@ impl Archive {
                         kind.push('-')
                     }
                     kind.push_str(&w);
+                    ensure!(kind.len() <= 1024, "overlong SAB class");
                     match kind.as_str() {
                         "Begin-of-ASM-History-Data" => {
+                            ensure!(start.is_none(), "duplicate SAB history");
                             start = Some(rows.len());
                             in_history = true;
                             kind.clear();
                         }
                         "End-of-ASM-History-Section" => {
+                            ensure!(in_history, "unexpected SAB history end");
                             in_history = false;
                             kind.clear();
                         }
@@ -260,10 +313,7 @@ impl Archive {
                     }
                     continue;
                 }
-                13 | 14 => {
-                    word(&mut s)?;
-                    Value::Other
-                }
+                13 | 14 => Value::Word(word(&mut s)?),
                 15 | 16 => Value::Other,
                 17 => {
                     if in_history {
@@ -308,16 +358,16 @@ impl Archive {
             };
             fields.push(v);
         }
-        ensure!(
-            s.is_empty() && !in_history && fields.is_empty(),
-            "incomplete SAB stream"
-        );
+        ensure!(!in_history && fields.is_empty(), "incomplete SAB stream");
         let versions = rows.split_off(start.unwrap_or(rows.len()));
-        Ok(Self {
-            active: Graph(rows),
-            versions,
-            deltas,
-        })
+        Ok((
+            Self {
+                active: Graph(rows),
+                versions,
+                deltas,
+            },
+            s,
+        ))
     }
 
     fn check(
@@ -525,12 +575,11 @@ impl Graph {
             .get(i as usize)
             .ok_or_else(|| eyre!("missing SAB row {i}"))
     }
-    fn chain(&self, mut i: i32, k: &str) -> Result<Vec<&Record>> {
-        let mut seen = HashSet::new();
+    fn chain(&self, mut i: i32, k: &str, seen: &mut HashSet<i32>) -> Result<Vec<&Record>> {
         let mut out = vec![];
         let first = i;
         while i != -1 {
-            ensure!(seen.insert(i), "cycle in {k}");
+            ensure!(seen.insert(i), "cycle or repeated {k}");
             let r = self.get(i)?;
             ensure!(r.kind == k, "expected {k} at {i}, got {}", r.kind);
             out.push(r);
@@ -545,24 +594,29 @@ impl Graph {
         let mut bodies = self.0.iter().filter(|r| r.kind == "body");
         let body = bodies.next().ok_or_else(|| eyre!("no body"))?;
         ensure!(bodies.next().is_none(), "multiple bodies");
+        self.trim(body, &mut HashSet::new(), true)
+    }
+
+    fn trim(&self, body: &Record, used: &mut HashSet<i32>, writer_order: bool) -> Result<Boundary> {
         ensure!(body.link(2)? == -1, "unsupported body transform");
         let mut b = TrimmedBody::default();
         let mut vertices = HashMap::new();
         let mut edges = HashMap::new();
         let mut tips = HashMap::new();
-        for lump in self.chain(body.link(0)?, "lump")? {
-            for shell in self.chain(lump.link(1)?, "shell")? {
-                for face in self.chain(shell.link(2)?, "face")? {
+        for lump in self.chain(body.link(0)?, "lump", used)? {
+            for shell in self.chain(lump.link(1)?, "shell", used)? {
+                for face in self.chain(shell.link(2)?, "face", used)? {
+                    check_budget()?;
                     ensure!(
-                        face.name == b.faces.len() as i32 + 2,
+                        !writer_order || face.name == b.faces.len() as i32 + 2,
                         "wrong SAB face order"
                     );
                     let surface =
                         TrimmedSurface::Plain(self.get(face.link(4)?)?.surface(face.flag(5)?)?);
                     let mut outlines = vec![];
-                    for ring in self.chain(face.link(1)?, "loop")? {
+                    for ring in self.chain(face.link(1)?, "loop", used)? {
                         let mut outline = vec![];
-                        for co in self.chain(ring.link(1)?, "coedge")? {
+                        for co in self.chain(ring.link(1)?, "coedge", used)? {
                             let id = co.link(3)?;
                             let edge = if let Some(e) = edges.get(&id) {
                                 *e
@@ -620,6 +674,41 @@ impl Graph {
         }
         Ok(Boundary { trim: b, tips })
     }
+}
+
+/// Decode the active bodies only, retaining the original curve and surface records
+pub(super) fn import(mut streams: &[u8], bodies: &mut Vec<ExactBody>) -> Result<()> {
+    while !streams.is_empty() {
+        // individual flags and record terminators occupy only one byte on disk
+        let (archive, tail) = Archive::prefix(streams, 4_194_304).wrap_err("invalid SAB stream")?;
+        streams = tail;
+        let graph = archive.active;
+        let mut used = HashSet::new();
+        let start = bodies.len();
+        for body in graph.0.iter().filter(|record| record.kind == "body") {
+            let Boundary { trim, tips } = graph.trim(body, &mut used, false)?;
+            // cylinder intersection trims need a finer chord for targets that facet them
+            let tolerance = if trim
+                .edges
+                .iter()
+                .any(|edge| matches!(edge.curve, EdgeCurve::Spline(_)))
+            {
+                Tolerance::new(0.0002, 0.7)?
+            } else {
+                Tolerance::new(0.001, 1.5)?
+            };
+            bodies.push(ExactBody::with_point_loops(trim, tips, tolerance)?);
+        }
+        ensure!(bodies.len() > start, "no active SAB body");
+        ensure!(
+            graph.0.iter().enumerate().all(|(index, row)| {
+                !matches!(row.kind.as_str(), "lump" | "shell" | "face")
+                    || used.contains(&(index as i32))
+            }),
+            "unlinked or suppressed SAB topology"
+        );
+    }
+    Ok(())
 }
 
 /// Reopen only the finished CFB bytes, using the separate Inventor SAB reader

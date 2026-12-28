@@ -60,9 +60,29 @@ feruscad convert plate.svg --to dxf -o plate.dxf
 Use `--dry-run --json` to read the plan first. The CLI has its own limits.
 It cannot recover a missing part.
 
-The [local command](command.md#fusion-and-inventor-solids) also reads Fusion F3D and F3Z files.
-It writes STEP or meshes from Fusion and one fixed Inventor IPT solid from Fusion or STEP.
-These conversions require the CLI. There is no editable feature timeline or native Inventor validation.
+The [local command](command.md#fusion-and-inventor-solids) also reads Fusion F3D and F3Z files
+and Inventor IPT parts and IAM assemblies. These conversions require the CLI.
+
+```sh
+feruscad inspect plate.ipt --json
+feruscad inspect frame.iam
+feruscad convert frame.iam -o frame.step
+feruscad convert plate.ipt -o plate.FCStd
+```
+
+Put all referenced IPT and IAM files in the same folder as the top assembly.
+The CLI matches filenames without regard to ASCII case. It ignores folders in saved
+paths and skips symbolic links. Missing or ambiguous files, cycles, missing placements
+and non-rigid transforms stop the import. Use an occurrence ID from `inspect` with
+`--select` to export one placed body.
+
+The reader imports the saved solids and rigid placements. It flattens nested groups.
+Use `inspect --json` to see read-only parameter values in source units and sketch and
+feature record numbers, members and input slots under `inventor_history`. Equations, constraints, mates, model
+states, colors, materials and annotations do not transfer. Check the report for any
+curved faces that became facets. Available outputs include STEP, IGES, Parasolid XT
+and XB, FCStd, GLB, 3MF, STL and OBJ. IPT output requires one supported solid and
+has no editable timeline. Validation is offline only. **0 native Inventor runs**.
 
 To serve a local copy, install the Rust target with `rustup target add wasm32-unknown-unknown`
 and run `site/build-convert.sh` from the repository root. Serve the whole `site/` folder over HTTP.

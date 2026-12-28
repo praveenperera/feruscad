@@ -297,6 +297,8 @@ fn only_solid_sources_offer_exact_targets() {
             .map(|t| pair.targets.contains(&t.format()))
             .collect();
         let expected = match pair.source {
+            #[cfg(feature = "inventor")]
+            Format::Ipt | Format::Iam => [true; 5],
             Format::F3d
             | Format::F3z
             | Format::Step

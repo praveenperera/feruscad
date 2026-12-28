@@ -75,8 +75,7 @@ pub(super) enum Boundary<'a> {
     Step(&'a crate::step::Boundaries),
     /// The IPT writer has no original trims for these sources
     Unavailable,
-    #[cfg(feature = "fusion")]
-    Fusion(&'a crate::ExactBody),
+    Exact(&'a crate::ExactBody),
 }
 
 #[derive(Debug)]
@@ -179,26 +178,13 @@ impl Session {
                 }
                 #[cfg(feature = "fusion")]
                 Model::Fusion(model) => {
-                    let (_body, shape, nodes) =
-                        model
-                            .definition(&item.id)
-                            .ok_or_else(|| Refusal::UnavailableItem {
-                                id: item.id.clone(),
-                            })?;
                     occurrences += positions.len();
-                    let places = positions
-                        .into_iter()
-                        .map(|i| (item.occurrences[i].as_str(), nodes[i].placement()))
-                        .collect();
-                    solids.push(SolidPart {
-                        item,
-                        shape,
-                        repair: StepRepair::None,
-                        colors: Colors::Exact,
-                        places,
-                        #[cfg(feature = "inventor")]
-                        boundary: Boundary::Fusion(_body),
-                    });
+                    solids.push(model.selected(item, positions)?);
+                }
+                #[cfg(feature = "inventor")]
+                Model::Inventor(model) => {
+                    occurrences += positions.len();
+                    solids.push(model.selected(item, positions)?);
                 }
                 Model::Neutral(definitions) => {
                     let own =
@@ -267,6 +253,8 @@ impl Session {
             Model::Step { .. } | Model::Neutral(_) => Geometry::Solids(solids),
             #[cfg(feature = "fusion")]
             Model::Fusion(_) => Geometry::Solids(solids),
+            #[cfg(feature = "inventor")]
+            Model::Inventor(_) => Geometry::Solids(solids),
             Model::Meshes(_) => Geometry::Meshes(parts),
             Model::Drawing(_) => Geometry::Drawing(layers),
         };
@@ -310,5 +298,33 @@ impl Geometry<'_> {
             Self::Drawing(_) => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(any(feature = "fusion", feature = "inventor"))]
+impl crate::exact::ExactAssembly {
+    fn selected<'a>(
+        &'a self,
+        item: &'a Item,
+        positions: Vec<usize>,
+    ) -> Result<SolidPart<'a>, Refusal> {
+        let (_body, shape, nodes) =
+            self.definition(&item.id)
+                .ok_or_else(|| Refusal::UnavailableItem {
+                    id: item.id.clone(),
+                })?;
+        let places = positions
+            .into_iter()
+            .map(|i| (item.occurrences[i].as_str(), nodes[i].placement()))
+            .collect();
+        Ok(SolidPart {
+            item,
+            shape,
+            repair: StepRepair::None,
+            colors: Colors::Exact,
+            places,
+            #[cfg(feature = "inventor")]
+            boundary: Boundary::Exact(_body),
+        })
     }
 }

@@ -73,18 +73,15 @@ fn check_edges(trim: &TrimmedBody) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "fusion")]
 use feruscad_kernel::{Assembly, Painted, Placement};
 
 /// One kernel group per definition, with a child for each world placement
-#[cfg(feature = "fusion")]
 #[derive(Debug)]
 pub(super) struct ExactAssembly {
     tree: Assembly,
     definitions: HashMap<String, (ExactBody, Painted, usize)>,
 }
 
-#[cfg(feature = "fusion")]
 impl ExactAssembly {
     pub fn new() -> Result<Self> {
         Ok(Self {

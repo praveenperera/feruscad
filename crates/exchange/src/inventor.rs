@@ -19,6 +19,7 @@ mod package;
 mod parameters;
 mod part;
 mod properties;
+pub(super) mod read;
 mod readback;
 mod records;
 mod results;

@@ -429,7 +429,21 @@ The writer reads back the document and its embedded Parasolid body offline. Ther
 **0 native SOLIDWORKS runs**. Opening and rebuilding the files in SOLIDWORKS remain unverified.
 Equations that drive sketch sizes omit the dimension handle because its layout is unknown.
 
-## Inventor parts
+## Inventor parts and assemblies
+
+The optional `inventor` reader opens IPT and IAM byte slices. The CLI supplies regular
+sibling files. The reader matches the last component of each saved path against
+`Inputs.dependencies` without regard to ASCII case. It refuses missing or ambiguous
+members, cycles and unsupported placements. It composes rigid transforms in mm and
+shares each decoded body across its world placements. Occurrence IDs retain the path.
+
+RSe version 8 metadata and bulk streams use zlib or Zstd. Total expanded bytes are
+limited to the smaller of `Limits.input_bytes` and 128 MiB. The Zstd window is at
+most 16 MiB. The SAB reader shares the writer's boundary decoder. It imports the
+active solids, including analytic surfaces and supported cubic intersection trims.
+The inventory records parameter values, sketch IDs and feature IDs as read-only
+evidence. The fixed solids carry no feature replay, mates, appearance or design
+verdicts. IAM placement tests use synthetic files. **0 native Inventor runs**.
 
 The `inventor` feature of `feruscad-exchange` provides `export_inventor` alongside the fixed-solid
 IPT path. `export_inventor` takes one rebuilt part in local coordinates and exports equations,

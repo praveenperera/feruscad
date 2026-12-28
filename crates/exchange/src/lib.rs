@@ -38,6 +38,8 @@ pub use feruscad_files::{FileUnit, SvgLook};
 pub use fusion::{
     FusionEditability, FusionExport, FusionExportError, write_fusion, write_fusion_fixed,
 };
+#[cfg(feature = "inventor")]
+pub use inventor::read::{InventorHistory, InventorParameter, inventor_members};
 /// Inventor part export supports XY sketches, equations, pads, pockets,
 /// through holes and selected upright edge rounds and chamfers.
 /// Top-face bosses, blind cuts and through cuts over other editable pads
@@ -69,7 +71,7 @@ pub struct Input<'a> {
 pub struct Inputs<'a> {
     /// File to open
     pub primary: Input<'a>,
-    /// Explicit local dependencies, reserved for readers with external references
+    /// Explicit local dependencies, matched by basename for Inventor assemblies
     pub dependencies: Vec<Input<'a>>,
     /// Required for STL and OBJ, optional override for drawing coordinates
     pub unit: Option<FileUnit>,
@@ -124,6 +126,8 @@ pub enum Format {
     F3z,
     /// Inventor part
     Ipt,
+    /// Inventor assembly
+    Iam,
     /// STEP solids and assemblies
     Step,
     /// Parasolid text transmission
@@ -156,6 +160,7 @@ impl Format {
             Self::F3d => "f3d",
             Self::F3z => "f3z",
             Self::Ipt => "ipt",
+            Self::Iam => "iam",
             Self::Step => "step",
             Self::Xt => "xt",
             Self::Xb => "xb",
@@ -173,16 +178,16 @@ impl Format {
     /// Whether the reader gives solids with surfaces instead of triangles
     pub(crate) fn has_exact_solids(self) -> bool {
         match self {
-            Self::F3d | Self::F3z | Self::Step | Self::Xt | Self::Xb | Self::Iges | Self::Fcstd => {
-                true
-            }
-            Self::Ipt
-            | Self::Threemf
-            | Self::Obj
-            | Self::Glb
-            | Self::Stl
-            | Self::Svg
-            | Self::Dxf => false,
+            Self::F3d
+            | Self::F3z
+            | Self::Ipt
+            | Self::Iam
+            | Self::Step
+            | Self::Xt
+            | Self::Xb
+            | Self::Iges
+            | Self::Fcstd => true,
+            Self::Threemf | Self::Obj | Self::Glb | Self::Stl | Self::Svg | Self::Dxf => false,
         }
     }
 
@@ -201,6 +206,7 @@ impl Format {
             "f3d" => Self::F3d,
             "f3z" => Self::F3z,
             "ipt" => Self::Ipt,
+            "iam" => Self::Iam,
             "step" | "stp" => Self::Step,
             "x_t" => Self::Xt,
             "x_b" => Self::Xb,
@@ -277,6 +283,16 @@ pub fn supported_formats() -> &'static [Capability] {
         #[cfg(feature = "fusion")]
         Capability {
             source: Format::F3z,
+            targets: FIXED_PART,
+        },
+        #[cfg(feature = "inventor")]
+        Capability {
+            source: Format::Ipt,
+            targets: FIXED_PART,
+        },
+        #[cfg(feature = "inventor")]
+        Capability {
+            source: Format::Iam,
             targets: FIXED_PART,
         },
         Capability {
@@ -416,6 +432,10 @@ pub struct Inventory {
     pub targets: &'static [Format],
     /// Import decisions and losses
     pub transfers: Vec<Transfer>,
+    /// Read-only design records per supplied Inventor document
+    #[cfg(feature = "inventor")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inventor_history: Vec<InventorHistory>,
 }
 
 /// The entry point for byte-based conversion
@@ -438,6 +458,8 @@ enum Model {
     },
     #[cfg(feature = "fusion")]
     Fusion(Box<exact::ExactAssembly>),
+    #[cfg(feature = "inventor")]
+    Inventor(Box<exact::ExactAssembly>),
     Neutral(Vec<Option<neutral::Definition>>),
     Meshes(Vec<Option<mesh::Definition>>),
     Drawing(Vec<drawing::SourceLayer>),
@@ -454,7 +476,13 @@ impl Exchange {
         if total.is_none_or(|n| n > limits.input_bytes) {
             return Err(Refusal::LimitExceeded.into());
         }
-        Self::decode(name, bytes.into(), inputs.unit, limits)
+        Self::decode(
+            name,
+            bytes.into(),
+            &inputs.dependencies,
+            inputs.unit,
+            limits,
+        )
     }
 
     /// Take ownership of one file so a STEP session can keep its trim data without copying it
@@ -468,17 +496,28 @@ impl Exchange {
         if bytes.len() > limits.input_bytes {
             return Err(Refusal::LimitExceeded.into());
         }
-        Self::decode(name, bytes.into(), unit, limits)
+        Self::decode(name, bytes.into(), &[], unit, limits)
     }
 
     fn decode(
         name: &str,
         source: std::borrow::Cow<'_, [u8]>,
+        _dependencies: &[Input<'_>],
         unit: Option<FileUnit>,
         limits: Limits,
     ) -> Result<Session, ExchangeError> {
         let (mut inventory, model) = limits.budget.run(|| {
             let bytes = source.as_ref();
+            #[cfg(feature = "inventor")]
+            if let Some(format) = inventor::read::detect(name) {
+                if unit.is_some() {
+                    return Err(Refusal::InvalidInput {
+                        message: "Inventor units come from the file".into(),
+                    }
+                    .into());
+                }
+                return inventor::read::open(Input { name, bytes }, _dependencies, format, &limits);
+            }
             let data = bytes
                 .strip_prefix(b"\xef\xbb\xbf")
                 .unwrap_or(bytes)
@@ -557,6 +596,8 @@ impl Inventory {
             items: Vec::new(),
             targets: &[],
             transfers: Vec::new(),
+            #[cfg(feature = "inventor")]
+            inventor_history: Vec::new(),
         }
     }
 }
