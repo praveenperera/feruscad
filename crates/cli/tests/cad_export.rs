@@ -326,7 +326,19 @@ fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
             "0 native Inventor runs",
             "0 native SOLIDWORKS runs",
             "0 native Fusion runs",
+            "internal Fusion encoder",
         ],
+    );
+    assert!(
+        !text.contains("fusion_encoder_notice"),
+        "raw encoder notices should be collapsed in text output: {text}"
+    );
+    let f3d_transfers = report["export"]["cad"][2]["transfers"].as_array().unwrap();
+    assert!(
+        f3d_transfers
+            .iter()
+            .any(|t| t["reason"] == "fusion_encoder_notice"),
+        "JSON output should keep full encoder notices: {f3d_transfers:?}"
     );
 }
 
@@ -445,6 +457,13 @@ fn build() -> Result<Design> {
     for entry in cad {
         assert_eq!(entry["part"], "left-door");
         assert_eq!(entry["editability"], "editable_history", "{entry}");
+        let transfers = entry["transfers"].as_array().unwrap();
+        let renamed = transfers
+            .iter()
+            .find(|t| t["property"] == "name" && t["reason"] == "part_name_translated")
+            .unwrap_or_else(|| panic!("missing part_name_translated transfer: {entry}"));
+        assert_eq!(renamed["outcome"], "translated");
+        assert_has(renamed["consequence"].as_str().unwrap(), &["left_door"]);
         assert!((reopen(&folder, entry["path"].as_str().unwrap()).volume() - 720.).abs() < 0.01);
     }
 
@@ -577,4 +596,124 @@ fn build() -> Result<Design> {
     assert_eq!(entry["part"], "pair");
     assert_eq!(entry["editability"], "fixed_solid");
     assert!((reopen_bodies(&folder, "pair.F3D", 2).volume() - 600.).abs() < 0.01);
+}
+
+#[test]
+fn threaded_curved_part_refuses_ipt_without_silent_facets() {
+    let rod = r#"//! Short threaded rod whose helical faces need facets in STEP
+fn build() -> Result<Design> {
+    let r = threaded_rod(diameter: 10mm, pitch: 2mm, length: 6mm, clearance: 0.4mm)?
+    design(parts: [part("rod", r)?])
+}
+"#;
+    let folder = Folder::new("cad-thread", &[("model.fcad", rod), ("rod.IPT", "mine")]);
+    let (exit, text) = folder.told(&["export", "model.fcad", "--ipt", "rod.IPT"]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(&text, &["rod", "without facets", "omit --ipt"]);
+    assert_eq!(fs::read(folder.0.join("rod.IPT")).unwrap(), b"mine");
+}
+
+#[test]
+fn separate_multi_body_part_keeps_exact_f3d_and_reports_only_metadata_loss() {
+    let pair = r#"//! Two separate bodies in one part
+fn build() -> Result<Design> {
+    let white = filament(slot: 1, name: "white", color: rgb(250, 250, 250))?
+    let blue = filament(slot: 2, name: "blue", color: rgb(20, 40, 200))?
+    let a = box(width: 10mm, depth: 10mm, height: 3mm, center: (-10mm, 0mm, 1.5mm))?
+    let b = box(width: 10mm, depth: 10mm, height: 3mm, center: (10mm, 0mm, 1.5mm))?
+    design(parts: [part_of_bodies("pair", [body("left", a)?, body("right", b, blue)?], filament: white, pieces: 2)?])
+}
+"#;
+    let folder = Folder::new("cad-separate-bodies", &[("model.fcad", pair)]);
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--f3d",
+        "pair.F3D",
+        "--cad-history",
+        "strict",
+    ]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(
+        &text,
+        &[
+            "strict CAD history refused",
+            "body_metadata_omitted",
+            "use --step or --fcstd",
+        ],
+    );
+
+    let report = export(&folder, &["--f3d", "pair.F3D"]);
+    let entry = &report["export"]["cad"][0];
+    assert_eq!(entry["part"], "pair");
+    assert_eq!(entry["editability"], "fixed_solid");
+    let transfers = entry["transfers"].as_array().unwrap();
+    assert!(
+        !transfers.iter().any(|t| t["reason"] == "bodies_merged"),
+        "separate bodies must not be reported as merged: {entry}"
+    );
+    assert!(
+        transfers
+            .iter()
+            .any(|t| t["property"] == "solid" && t["outcome"] == "preserved"),
+        "exact unmerged geometry should remain preserved: {entry}"
+    );
+    let meta = transfers
+        .iter()
+        .find(|t| t["property"] == "bodies" && t["reason"] == "body_metadata_omitted")
+        .unwrap_or_else(|| panic!("missing body_metadata_omitted transfer: {entry}"));
+    assert_eq!(meta["outcome"], "unsupported");
+    assert_has(
+        meta["consequence"].as_str().unwrap(),
+        &["left", "right", "white", "blue"],
+    );
+    assert!((reopen_bodies(&folder, "pair.F3D", 2).volume() - 600.).abs() < 0.01);
+}
+
+#[test]
+fn filament_print_turn_and_requirements_keep_editable_history() {
+    let model = r#"//! Plate with non-shape metadata that must not drop editable history
+/// Plate thickness
+input thick: Length = 3mm in 2mm..=8mm
+fn build() -> Result<Design> {
+    let blue = filament(slot: 1, name: "blue", color: rgb(20, 40, 200))?
+    let s = rectangle(width: 24mm, height: 12mm, at: (12mm, 6mm))?.extrude(thick)?
+    let p = part("plate", s, filament: blue, print: turn(180deg, around: X))?
+    design(parts: [p], requirements: [mass_at_most(p, 50g, density: 1.24g/cm3)?])
+}
+"#;
+    let folder = Folder::new("cad-nonshape", &[("model.fcad", model)]);
+    let report = export(
+        &folder,
+        &[
+            "--ipt",
+            "plate.IPT",
+            "--sldprt",
+            "plate.SLDPRT",
+            "--f3d",
+            "plate.F3D",
+            "--cad-history",
+            "strict",
+        ],
+    );
+    let cad = report["export"]["cad"].as_array().unwrap();
+    assert_eq!(cad.len(), 3);
+    for entry in cad {
+        assert_eq!(entry["part"], "plate");
+        assert_eq!(entry["editability"], "editable_history", "{entry}");
+        let transfers = entry["transfers"].as_array().unwrap();
+        assert!(
+            transfers
+                .iter()
+                .any(|t| t["property"] == "places" && t["reason"] == "capture_omission"),
+            "{entry}"
+        );
+        assert!(
+            transfers
+                .iter()
+                .any(|t| t["property"] == "requirements" && t["reason"] == "capture_omission"),
+            "{entry}"
+        );
+        assert!((reopen(&folder, entry["path"].as_str().unwrap()).volume() - 864.).abs() < 0.01);
+    }
 }

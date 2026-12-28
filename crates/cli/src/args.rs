@@ -577,13 +577,13 @@ pub struct ExportArgs {
 
 #[derive(ClapArgs, Default)]
 pub struct CadArgs {
-    /// Write an editable Autodesk Inventor part
+    /// Write an Autodesk Inventor part (editable where possible)
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::Ipt.output(s))]
     pub ipt: Option<CadOutput>,
-    /// Write an editable SOLIDWORKS part
+    /// Write a SOLIDWORKS part (editable where possible)
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::Sldprt.output(s))]
     pub sldprt: Option<CadOutput>,
-    /// Write an editable Autodesk Fusion archive
+    /// Write an Autodesk Fusion archive (editable where possible)
     #[arg(long, value_name = "FILE", value_parser = |s: &str| CadFormat::F3d.output(s))]
     pub f3d: Option<CadOutput>,
     /// Select one part for the CAD files. Required for a model with several parts

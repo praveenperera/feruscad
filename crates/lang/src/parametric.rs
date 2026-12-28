@@ -311,7 +311,6 @@ impl Lower<'_> {
     fn loss(&mut self, what: IntentKind, span: Span) {
         self.loss_why(
             what,
-            span,
             format!(
                 "line {}: {}",
                 self.source.place(span.start).line,
@@ -320,7 +319,7 @@ impl Lower<'_> {
         );
     }
 
-    fn loss_why(&mut self, what: IntentKind, _span: Span, why: String) {
+    fn loss_why(&mut self, what: IntentKind, why: String) {
         self.notes.push(Transfer {
             what,
             of: ItemId::Model,

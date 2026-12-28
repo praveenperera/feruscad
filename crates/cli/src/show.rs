@@ -551,7 +551,12 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
             cad.editability.as_str(),
             cad.format.application()
         );
+        let mut encoder_notices = 0usize;
         for t in &cad.transfers {
+            if t.reason == "fusion_encoder_notice" {
+                encoder_notices += 1;
+                continue;
+            }
             let _ = write!(
                 out,
                 "  {} {} {:?}: {}",
@@ -564,6 +569,13 @@ fn files_text(out: &mut String, written: &Written, files: &Files) {
                 let _ = write!(out, " {remedy}");
             }
             out.push('\n');
+        }
+        if encoder_notices > 0 {
+            let _ = writeln!(
+                out,
+                "  {encoder_notices} internal Fusion encoder {} omitted (use --json for details)",
+                counted(encoder_notices, "notice", "notices"),
+            );
         }
     }
     if let Some(history) = &files.history {

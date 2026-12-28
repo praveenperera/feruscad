@@ -276,7 +276,6 @@ impl Lower<'_> {
                 if let Some(&prev) = raw_parts.get(&name) {
                     self.loss_why(
                         IntentKind::Features,
-                        item.span,
                         format!(
                             "line {}: part name {raw:?} collides with {prev:?} as key {name}",
                             self.source.place(item.span.start).line,
@@ -320,7 +319,6 @@ impl Lower<'_> {
             {
                 self.loss_why(
                     IntentKind::Mates,
-                    *span,
                     format!(
                         "line {}: held name {held_raw:?} collides with part {part_raw:?} as key {key}",
                         self.source.place(span.start).line,

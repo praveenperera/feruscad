@@ -725,19 +725,21 @@ the same part in its own coordinates. The FreeCAD document and the print files s
 Use `--cad-part` and `--cad-history` only with at least one of the three part files.
 
 The command rebuilds the history with the selected sizes and checks that the rebuilt solid matches the
-verified part in bounds, volume, center of mass and symmetric difference. With `--cad-history strict`,
-a missing step, a different solid or a writer that cannot keep the construction editable stops the export
-before it replaces any file.
+verified part in bounds, volume, center of mass and symmetric difference. Omitted filaments, print turns,
+assembly placements, mates and verification requirements do not prevent editable single-part history; they
+are recorded in `transfers`. With `--cad-history strict`, a missing shape step or equation, a different
+solid or a writer that cannot keep the construction editable stops the export before it replaces any file.
 
 The default, `--cad-history allow-fixed`, lets a writer keep a checked fixed base and editable later steps.
-If the command cannot capture the complete model, the rebuild differs, or the history writer fails, it
-falls back to the checked fixed-solid route for the verified part and records why in `transfers`. If even
-the checked fixed-solid export fails, the export stops before replacing any file.
+If the command cannot capture the complete shape, the rebuild differs, or the history writer fails, it
+falls back to the checked fixed-solid route for the verified part and records why in `transfers`. None of
+the three writers substitutes flat facets for curved surfaces; if a part has curved faces that a format
+cannot represent exactly, or if the fixed-solid export fails, the export stops before replacing any file.
 
-A part with several bodies (`part_of_bodies`) merges into one fixed solid without separate body boundaries,
-names or filament colors. `--cad-history strict` refuses it; `allow-fixed` reports the merged bodies and
-colors in `transfers`. Use `--step` or `--fcstd` to keep separate bodies and colors. `--ipt` and `--sldprt`
-require one connected solid; omit them for a part with separate pieces.
+A part with several bodies (`part_of_bodies`) exports as a fixed solid without separate body names or
+filament colors; touching bodies merge into one solid. `--cad-history strict` refuses it; `allow-fixed`
+reports lost names, colors and any merge in `transfers`. Use `--step` or `--fcstd` to keep separate bodies
+and colors. `--ipt` and `--sldprt` require one connected solid; omit them for a part with separate pieces.
 
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
 The transfers explain which steps and sizes you can change and what was lost.
