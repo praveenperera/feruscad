@@ -5,7 +5,7 @@ use feruscad::{
     Answer, Assembly, AssemblyOrder, Basis, Design, Detail, Direction, DriveTool, Exceptions,
     Fastener, FastenerInstall, FastenerKind, FastenerRules, FaultCode, Follow, HoleOptions,
     InsertStep, Medium, MetricSize, Motion, Move, Part, PartFit, PartPlay, PlayLimit, PlayWay,
-    Point3, Printer, Pushed, Reach, Requirement, Solid, Subject, Verdict, degrees, mm,
+    Point3, Printer, Pushed, Reach, Requirement, RigidGroup, Solid, Subject, Verdict, degrees, mm,
 };
 
 fn point(x: f64, y: f64, z: f64) -> Point3 {
@@ -640,4 +640,254 @@ fn the_handle_must_clear_the_screw_head_itself() {
         hit.text.contains("bolt blocks the handle approach"),
         "{hit}"
     );
+}
+
+#[test]
+fn a_ledge_on_the_thread_owner_stops_the_head_but_clears_the_hex_key() {
+    let (plate, bolt, install) = fastener();
+    let install = install.with_rules(FastenerRules::default()).unwrap();
+    let (step, fit) = InsertStep::threaded(&bolt, install, mm(30.)).unwrap();
+    let seat = plate.bodies()[0].solid().clone();
+    let upright = block([2., 4., 6.], point(9., 0., 5.));
+    let test = |edge| {
+        let ledge = block([10. - edge, 4., 2.], point((10. + edge) * 0.5, 0., 8.));
+        let casting = seat.join(&upright).unwrap().join(&ledge).unwrap();
+        let parts = [Part::new("plate", &casting).unwrap(), bolt.clone()];
+        order_with(&parts, vec![step.clone()], &[&parts[1]], vec![fit.clone()])
+    };
+    let clear = test(3.);
+    assert_eq!(clear.verdict, Verdict::Holds(Basis::Bounded), "{clear}");
+    // the head radius is 2.75 mm. The ledge overlaps it by the same 0.25 mm as the thread
+    let hit = test(2.5);
+    assert_eq!(hit.verdict, Verdict::Fails(Basis::Bounded), "{hit}");
+    assert!(
+        hit.text.contains("bolt goes toward -z and meets plate"),
+        "{hit}"
+    );
+    assert_eq!(hit.measured, Some(mm(9.).into()));
+}
+
+#[test]
+fn a_pressed_pair_can_follow_the_drive_on_an_interpolated_path() {
+    let hub = part("hub", [10., 10., 10.], Point3::ORIGIN);
+    let pin = part("pin", [10., 10., 10.], point(9.95, 0., 0.));
+    let fit = PartFit::press_by(&hub, &pin, mm(0.05)).unwrap();
+    let m = Motion::new(mm(0.), mm(10.))
+        .unwrap()
+        .with_part(&hub, &[Pushed::along(Direction::X)])
+        .unwrap()
+        .with_path("pin", pin.bodies()[0].solid(), |x| {
+            Move::shift(Direction::X * (x * 1.0001))
+        })
+        .unwrap();
+    let lock = PartPlay::along(&pin, Direction::Z, Reach::Locked(mm(0.1))).unwrap();
+    let rules = vec![
+        m.keeps_clear(mm(0.)).unwrap(),
+        m.play_at(mm(10.), lock).unwrap(),
+    ];
+    let model = Design::new(&Printer::unmeasured(), vec![hub, pin], vec![fit], rules).unwrap();
+    let verified = model
+        .verify(&Exceptions::none())
+        .unwrap_or_else(|e| panic!("{}", e.report));
+    let found = &verified.report().answers;
+    assert!(
+        found
+            .iter()
+            .any(|a| a.subject == Subject::Motion && a.verdict == Verdict::Holds(Basis::Sampled))
+    );
+    let stops: Vec<_> = found
+        .iter()
+        .filter(|a| a.subject == Subject::Play)
+        .collect();
+    assert_eq!(stops.len(), 2);
+    for stop in stops {
+        assert_eq!(stop.verdict, Verdict::Holds(Basis::Sampled));
+        assert_eq!(stop.measured, Some(mm(0.).into()));
+    }
+}
+
+#[test]
+fn fractional_alignment_limits_include_the_boundary() {
+    let slide = part("slide", [10., 10., 10.], Point3::ORIGIN);
+    let rail = part("rail", [60., 10., 2.], point(0., 0., -8.));
+    let motion = Motion::new(mm(0.), mm(30.))
+        .unwrap()
+        .with_part(&slide, &[Pushed::along(Direction::X)])
+        .unwrap()
+        .with_part(&rail, &[])
+        .unwrap();
+    let rules = [
+        mm(2. / 3.),
+        mm(25.4 / 128.),
+        mm(0.1234566),
+        mm(0.3) - mm(0.2),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, limit)| {
+        let mark = point(0., i as f64, 0.);
+        motion
+            .aligns_at(mm(0.), &slide, mark, mark + Direction::X * limit, limit)
+            .unwrap()
+    })
+    .collect();
+    let found = answers(design(&[slide, rail], rules), Subject::Motion);
+    assert_eq!(found.len(), 4);
+    for answer in found {
+        assert_eq!(
+            answer.verdict,
+            Verdict::Holds(Basis::Exhaustive),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn tool_access_reports_the_nearest_obstruction_in_either_part_order() {
+    let (plate, bolt, install) = fastener();
+    let (step, fit) = InsertStep::threaded(&bolt, install, mm(30.)).unwrap();
+    for z in [14., 54.] {
+        let near = part("near", [4., 4., 2.], point(6., 0., z));
+        let far = part("far", [4., 4., 2.], point(6., 0., z + 15.));
+        for base in [[&plate, &far, &near], [&plate, &near, &far]] {
+            let order = AssemblyOrder::new(&base, vec![step.clone()]).unwrap();
+            let scene = Design::new(
+                &Printer::unmeasured(),
+                vec![plate.clone(), bolt.clone(), near.clone(), far.clone()],
+                vec![fit.clone()],
+                vec![order.into()],
+            )
+            .unwrap();
+            let found = answers(scene, Subject::AssemblyOrder);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].verdict, Verdict::Fails(Basis::Bounded));
+            assert!(
+                found[0].text.contains("near blocks the tool approach"),
+                "{}",
+                found[0]
+            );
+            assert!(found[0].place.unwrap().z.in_mm() <= z + 1.001);
+        }
+    }
+}
+
+#[test]
+fn two_service_sequences_have_separate_answers_and_digests() {
+    let parts = [
+        part("base", [20., 20., 2.], Point3::ORIGIN),
+        part("insert", [4., 4., 4.], point(0., 0., 4.)),
+        part("lid", [20., 20., 2.], point(0., 0., 15.)),
+    ];
+    let [base, insert, lid] = &parts;
+    let assembly = AssemblyOrder::new(&[base], vec![down(insert), down(lid)]).unwrap();
+    let good = assembly.clone().with_removal(&[lid, insert]).unwrap();
+    let trapped = assembly.with_removal(&[insert, lid]).unwrap();
+    let digest = |order: &AssemblyOrder| design(&parts, vec![order.clone().into()]).digest();
+    assert_ne!(digest(&good), digest(&trapped));
+    let found = answers(
+        design(&parts, vec![good.into(), trapped.into()]),
+        Subject::AssemblyOrder,
+    );
+    assert_eq!(found.len(), 2);
+    let answer = |suffix| {
+        found
+            .iter()
+            .find(|a| a.id().ends_with(suffix))
+            .unwrap()
+            .verdict
+    };
+    assert_eq!(answer("/remove:lid+insert"), Verdict::Holds(Basis::Bounded));
+    assert_eq!(answer("/remove:insert+lid"), Verdict::Fails(Basis::Bounded));
+}
+
+#[test]
+fn tool_geometry_and_turn_change_the_order_digest() {
+    let (plate, bolt, install) = fastener();
+    let (step, fit) = InsertStep::threaded(&bolt, install, mm(30.)).unwrap();
+    let digest = |step| {
+        let order = AssemblyOrder::new(&[&plate], vec![step]).unwrap();
+        Design::new(
+            &Printer::unmeasured(),
+            vec![plate.clone(), bolt.clone()],
+            vec![fit.clone()],
+            vec![order.into()],
+        )
+        .unwrap()
+        .digest()
+    };
+    let handle = |width, turn| {
+        let shape = block([width, 2., 2.], point(7.5, 0., 10.));
+        digest(step.clone().with_handle(&shape, degrees(turn)).unwrap())
+    };
+    assert_ne!(
+        digest(InsertStep::new(&bolt, -Direction::Z, mm(30.)).unwrap()),
+        digest(step.clone())
+    );
+    assert_ne!(digest(step.clone()), handle(15., 90.));
+    assert_ne!(handle(15., 90.), handle(16., 90.));
+    assert_ne!(handle(15., 90.), handle(15., -90.));
+}
+
+#[test]
+fn a_driven_step_refuses_the_wrong_screw_or_an_absent_stack() {
+    let (plate, bolt, install) = fastener();
+    let step = InsertStep::driven(&bolt, install, mm(30.)).unwrap();
+    let wrong = part("bolt", [2., 2., 2.], point(0., 0., 6.));
+    let wrong_parts = [plate, wrong];
+    let refused = order(&wrong_parts, vec![step.clone()], &[&wrong_parts[1]]);
+    assert_eq!(refused.verdict, Verdict::NotClear);
+    assert!(refused.text.contains("screw differs"), "{refused}");
+    let missing = [part("base", [2., 2., 2.], point(20., 0., 0.)), bolt];
+    let refused = order(&missing, vec![step], &[&missing[1]]);
+    assert_eq!(refused.verdict, Verdict::NotClear);
+    assert!(
+        refused.text.contains("plate") && refused.text.contains("absent"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn play_cannot_split_a_rigid_group_or_a_joined_pair() {
+    let a = part("a", [4., 4., 4.], Point3::ORIGIN);
+    let b = part("b", [4., 4., 4.], point(5., 0., 0.));
+    let group = RigidGroup::of("pair", [&a, &b], []).unwrap();
+    let m = Motion::new(mm(0.), mm(5.))
+        .unwrap()
+        .with_part(&a, &[Pushed::along(Direction::X)])
+        .unwrap()
+        .with_part(&b, &[Pushed::along(Direction::X)])
+        .unwrap();
+    let play = PartPlay::along(&a, Direction::Z, Reach::Free).unwrap();
+    let asked = m.play_at(mm(3.), play.clone()).unwrap();
+    let scene = design(&[a, b], vec![asked]);
+    assert_eq!(
+        scene.with_rigid_group(&group).unwrap_err().code,
+        FaultCode::Torn
+    );
+    let joined = m.with_joined("a", "b").unwrap();
+    assert_eq!(
+        joined.play_at(mm(3.), play).unwrap_err().code,
+        FaultCode::Torn
+    );
+}
+
+#[test]
+fn a_driven_mark_beyond_reach_has_no_alignment_evidence() {
+    let slide = part("slide", [10., 10., 10.], Point3::ORIGIN);
+    let rail = part("rail", [60., 10., 2.], point(0., 0., -8.));
+    let motion = Motion::new(mm(0.), mm(10.))
+        .unwrap()
+        .with_part(&slide, &[Pushed::along(Direction::X)])
+        .unwrap()
+        .with_part(&rail, &[])
+        .unwrap();
+    let mark = point(999_999., 0., 0.);
+    let rule = motion
+        .aligns_at(mm(5.), &slide, mark, mark, mm(10.))
+        .unwrap();
+    let found = answers(design(&[slide, rail], vec![rule]), Subject::Motion);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].verdict, Verdict::NotClear);
+    assert!(found[0].text.contains("beyond reach"));
+    assert!(found[0].measured.is_none());
 }

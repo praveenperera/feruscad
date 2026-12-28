@@ -115,6 +115,61 @@ fn axis(install: &FastenerInstall) -> Result<Axis> {
 }
 
 impl Tool {
+    pub(super) fn check_screw(&self, screw: &Placed<'_>, there: &[Placed<'_>]) -> Result<()> {
+        if !is_equal(self.install.solid()?.kernel(), &screw.solid) {
+            return Err(bad(
+                FaultCode::WrongSolid,
+                screw.name,
+                "the screw differs from the specified installation",
+            ));
+        }
+        self.check_stack(there)
+    }
+
+    pub(super) fn check_stack(&self, there: &[Placed<'_>]) -> Result<()> {
+        if let Some(name) = self
+            .install
+            .names()
+            .find(|name| !there.iter().any(|p| p.name == *name))
+        {
+            return Err(bad(
+                FaultCode::UnknownPart,
+                name,
+                "the stack part is absent. Fit the stack first and leave out manual exclusions",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Keep the head and any plain shank outside the thread allowance, even for an inclined screw
+    pub(super) fn split_thread(
+        &self,
+        screw: &Placed<'_>,
+        other: &Placed<'_>,
+    ) -> Result<[kernel::Solid; 2]> {
+        if self.install.thread_owner()? != other.name {
+            return Err(bad(
+                FaultCode::BadOptions,
+                other.name,
+                "only the thread owner can engage the screw",
+            ));
+        }
+        let fastener = self.install.fastener();
+        let axis = axis(&self.install)?;
+        let end = axis.through + axis.direction * (fastener.thread_length() - fastener.length());
+        let halves = kernel::Plane::facing(end.into(), axis.direction.0)
+            .and_then(|plane| screw.solid.halved(plane))
+            .map_err(|e| Fault::of_shape("separate the screw thread", e))?;
+        match (halves.front, halves.back) {
+            (Some(head), Some(thread)) => Ok([head, thread]),
+            _ => Err(bad(
+                FaultCode::Unclear,
+                screw.name,
+                "cannot separate the head from the thread",
+            )),
+        }
+    }
+
     pub(super) fn scope(&self) -> String {
         match &self.handle {
             None => "Tool approach clear".into(),
@@ -150,42 +205,20 @@ impl Tool {
         };
         let missed = |e: Fault| unclear(e.to_string());
         let install = &self.install;
-        if !is_equal(install.solid().map_err(missed)?.kernel(), &screw.solid) {
-            return Err(unclear(
-                "the screw differs from the specified installation".into(),
-            ));
-        }
-        if let Some(name) = install
-            .names()
-            .find(|name| !there.iter().any(|p| p.name == *name))
-        {
-            return Err(unclear(format!(
-                "{name} is absent. Fit the stack first and leave out manual exclusions"
-            )));
-        }
         let axis = axis(install).map_err(missed)?;
         let sweep =
             |phase: &str, shape: &Solid, obstacles: &[Placed<'_>], step: PartMove, end: f64| {
-                // installed parts may be pressed together, so only compare the tool with each one
-                obstacles
-                    .iter()
-                    .try_for_each(|p| {
-                        Sweep::new(0.0, end)?
-                            .with_part("tool envelope", Arc::clone(&shape.0), &[step])?
-                            .with_part(p.name.as_str(), Arc::clone(&p.solid), &[])?
-                            .check_gap(0.0)
-                    })
-                    .map_err(|e| match e {
-                        MotionError::Collision(hit) => Box::new(Answer {
-                            place: Some(hit.place.into()),
-                            ..Answer::new(
-                                Subject::AssemblyOrder,
-                                Verdict::Fails(Basis::Bounded),
-                                format!("{} blocks the {phase}", hit.second),
-                            )
-                        }),
-                        other => unclear(format!("cannot establish {phase}: {other}")),
-                    })
+                sweep_tool(shape, obstacles, step, end).map_err(|e| match e {
+                    MotionError::Collision(hit) => Box::new(Answer {
+                        place: Some(hit.place.into()),
+                        ..Answer::new(
+                            Subject::AssemblyOrder,
+                            Verdict::Fails(Basis::Bounded),
+                            format!("{} blocks the {phase}", hit.second),
+                        )
+                    }),
+                    other => unclear(format!("cannot establish {phase}: {other}")),
+                })
             };
         let slide = |phase, shape: &Solid, obstacles: &[Placed<'_>]| {
             let distance = outside(shape.kernel(), obstacles, axis.direction).max(0.0) + 1.0;
@@ -224,6 +257,44 @@ impl Tool {
             slide("handle withdrawal", &end, &obstacles)?;
         }
         Ok(())
+    }
+}
+
+/// Installed parts may touch each other. Compare only tool pairs and keep the first definite hit
+fn sweep_tool(
+    shape: &Solid,
+    obstacles: &[Placed<'_>],
+    step: PartMove,
+    end: f64,
+) -> std::result::Result<(), MotionError> {
+    let mut first: Option<kernel::Approach> = None;
+    let mut unresolved = None;
+    for part in obstacles {
+        let result = Sweep::new(0.0, end)
+            .and_then(|s| s.with_part("tool envelope", Arc::clone(&shape.0), &[step]))
+            .and_then(|s| s.with_part(part.name.as_str(), Arc::clone(&part.solid), &[]))
+            .and_then(|s| s.check_gap(0.0));
+        match result {
+            Ok(()) => {}
+            Err(MotionError::Collision(hit)) => {
+                // signed turns can run backwards. Several obstacles may already be inside
+                // the seated driver's long envelope, so break ties by distance along its axis
+                let earlier = |previous: &kernel::Approach| {
+                    hit.value.abs() < previous.value.abs()
+                        || (hit.value == previous.value
+                            && matches!(step, PartMove::Slide { along, .. }
+                            if (hit.place - previous.place).dot(along.vector()) < 0.0))
+                };
+                if first.as_ref().is_none_or(earlier) {
+                    first = Some(hit);
+                }
+            }
+            Err(e) => unresolved = Some(e),
+        }
+    }
+    match first {
+        Some(hit) => Err(MotionError::Collision(hit)),
+        None => unresolved.map_or(Ok(()), Err),
     }
 }
 

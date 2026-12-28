@@ -421,6 +421,8 @@ pub enum Detail {
     },
     /// Which way up the object is used in a rest check, as in `rest:frame+slider/standing`
     Way(String),
+    /// Parts in the order in which they must come out
+    Removal(Vec<Name>),
     /// A local mark checked against its target at one position of the drive
     Alignment {
         /// Drive angle or travel
@@ -509,6 +511,10 @@ impl fmt::Display for Detail {
                 write!(f, "{}", parts.join("/"))
             }
             Self::Way(name) => write!(f, "{name}"),
+            Self::Removal(order) => {
+                let parts: Vec<_> = order.iter().map(Name::as_str).collect();
+                write!(f, "remove:{}", parts.join("+"))
+            }
             Self::Alignment { at, mark } => {
                 // distinct marks must keep distinct identities even below the display precision
                 let [x, y, z] = [mark.x, mark.y, mark.z].map(|v| v.in_mm() + 0.0);

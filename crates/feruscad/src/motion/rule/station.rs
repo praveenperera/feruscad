@@ -182,6 +182,26 @@ fn displacement(part: MotionPart<'_>, at: Quantity) -> Result<Placement> {
     }
 }
 
+/// A solid in its modeled pose and the displacement to the requested drive position
+#[derive(Clone, Copy)]
+struct Driven<'a> {
+    solid: &'a kernel::Solid,
+    by: Placement,
+}
+
+impl Driven<'_> {
+    fn moves_with(self, other: Self) -> bool {
+        // the kernel permits 0.02 mm of slip in a joined pair, including interpolated paths.
+        // testing both sets of vertices bounds the relative displacement over every facet
+        const JOIN_SLIP: f64 = 0.02;
+        self.solid
+            .points()
+            .iter()
+            .chain(other.solid.points().iter())
+            .all(|&p| self.by.point(p).distance_to(other.by.point(p)) <= JOIN_SLIP)
+    }
+}
+
 impl Probe<'_> {
     pub(super) fn key(&self) -> AnswerKey {
         match self {
@@ -230,14 +250,15 @@ impl Probe<'_> {
                 }
                 let actual = Point3::from(point);
                 let error = Length::mm(tidy(actual.distance_to(index.target).in_mm()));
-                let verdict = if error <= index.tolerance {
+                let tolerance = Length::mm(tidy(index.tolerance.in_mm()));
+                let verdict = if error <= tolerance {
                     Verdict::Holds(Basis::Exhaustive)
                 } else {
                     Verdict::Fails(Basis::Exhaustive)
                 };
                 Ok(Answer {
                     measured: Some(error.into()),
-                    limits: Some(Limits::AtMost(index.tolerance.into())),
+                    limits: Some(Limits::AtMost(tolerance.into())),
                     place: Some(actual),
                     ..Answer::new(
                         Subject::Motion,
@@ -252,19 +273,27 @@ impl Probe<'_> {
             Self::Play(at, play, way) => {
                 let moves = motion
                     .parts()
-                    .map(|p| Ok((p.name, displacement(p, at)?)))
+                    .map(|p| {
+                        Ok((
+                            p.name,
+                            Driven {
+                                by: displacement(p, at)?,
+                                solid: p.solid,
+                            },
+                        ))
+                    })
                     .collect::<Result<HashMap<_, _>>>()?;
                 let parts = cast
                     .ours
                     .iter()
-                    .map(|p| p.with_place(p.place().then(Move(moves[p.name().as_str()].map()))))
+                    .map(|p| p.with_place(p.place().then(Move(moves[p.name().as_str()].by.map()))))
                     .collect::<Result<Vec<_>>>()?;
-                // only a common rigid displacement preserves the modeled press fit
                 let held: Vec<_> = fits
                     .iter()
+                    .filter(|fit| fit.is_press())
                     .filter(|fit| {
-                        let [a, b] = fit.parts();
-                        fit.is_press() && moves[a.as_str()] == moves[b.as_str()]
+                        let [a, b] = fit.parts().map(|name| moves[name.as_str()]);
+                        a.moves_with(b)
                     })
                     .cloned()
                     .collect();

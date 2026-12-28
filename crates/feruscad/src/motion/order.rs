@@ -15,7 +15,7 @@ use crate::group::RigidGroup;
 use crate::name::Name;
 use crate::part::Part;
 use crate::place::Direction;
-use crate::report::{Answer, AnswerKey, Basis, Subject, Verdict};
+use crate::report::{Answer, AnswerKey, Basis, Detail, Subject, Verdict};
 use crate::require::{PartFit, Requirement};
 use crate::text::{tidy, way_text};
 
@@ -74,6 +74,12 @@ pub struct AssemblyOrder {
 struct Placed<'a> {
     name: &'a Name,
     solid: Arc<kernel::Solid>,
+}
+
+/// A portion of the moving part with one penetration limit against an obstacle
+struct Region {
+    solid: Arc<kernel::Solid>,
+    deep: f64,
 }
 
 /// What a step ran into
@@ -225,7 +231,14 @@ impl AssemblyOrder {
         AnswerKey {
             subject: Subject::AssemblyOrder,
             parts: self.names().cloned().collect(),
-            detail: None,
+            detail: self.removal.as_ref().map(|order| {
+                Detail::Removal(
+                    order
+                        .iter()
+                        .map(|&i| self.steps[i].part_name.clone())
+                        .collect(),
+                )
+            }),
         }
     }
 
@@ -317,6 +330,11 @@ impl AssemblyOrder {
             let (there, coming) = all.split_at(self.base.len() + i);
             let coming = &coming[0];
             let (number, name) = (i + 1, &step.part_name);
+            if let Some(tool) = &step.tool
+                && let Err(fault) = tool.check_screw(coming, there)
+            {
+                return unclear(format!("step {number}, {name}: {fault}"));
+            }
             let distance = if complete {
                 step.outside(coming, there)
             } else {
@@ -380,10 +398,13 @@ impl AssemblyOrder {
                     .expect("each part comes out once");
                 let part = remaining.remove(pos);
                 let phase = format!("removal step {}", i + 1);
-                if let Some(tool) = &step.tool
-                    && let Some(answer) = tool.obstruction(&part, &remaining, &phase)
-                {
-                    return answer;
+                if let Some(tool) = &step.tool {
+                    if let Err(fault) = tool.check_stack(&remaining) {
+                        return unclear(format!("{phase}, {name}: {fault}"));
+                    }
+                    if let Some(answer) = tool.obstruction(&part, &remaining, &phase) {
+                        return answer;
+                    }
                 }
                 let distance = step.outside(&part, &remaining);
                 match step.hits(&part, &remaining, fits, Stroke::Remove { distance }) {
@@ -474,6 +495,29 @@ impl InsertStep {
         }
     }
 
+    /// The parts of the moving solid that have different penetration limits
+    fn regions(
+        &self,
+        coming: &Placed<'_>,
+        other: &Placed<'_>,
+        fits: &[PartFit],
+    ) -> Result<impl Iterator<Item = Region>> {
+        let normal = |solid| Region { solid, deep: DEEP };
+        let pressed = |solid: Arc<kernel::Solid>| Region {
+            deep: depth_in_place(&solid, &other.solid),
+            solid,
+        };
+        let (first, thread) = match (&self.tool, is_pressed(fits, [coming.name, other.name])) {
+            (_, false) => (normal(Arc::clone(&coming.solid)), None),
+            (None, true) => (pressed(Arc::clone(&coming.solid)), None),
+            (Some(tool), true) => {
+                let [head, thread] = tool.split_thread(coming, other)?;
+                (normal(Arc::new(head)), Some(pressed(Arc::new(thread))))
+            }
+        };
+        Ok(std::iter::once(first).chain(thread))
+    }
+
     /// Search forward in travel order so an early obstacle takes precedence over later ones
     fn hits<'a>(
         &self,
@@ -494,47 +538,44 @@ impl InsertStep {
         let mut first: Option<Blocked<'_>> = None;
         let mut unproven: Option<(f64, MotionError)> = None;
         for other in there {
-            // a later pair only matters where it is in the way sooner. That can show up to `HEAD_ON` after the first
-            // contact of the pair before it, as a sink counts from the contact that began it
-            let known = first.as_ref().map(|f| f.at);
-            if known.is_some_and(|at| at <= from) {
-                break;
-            }
-            let until = known.map_or(to, |at| to.min(at + HEAD_ON));
-            let by = other.name.as_str();
-            let sweep = Sweep::new(from, until)?
-                .with_part(name, Arc::clone(&coming.solid), &[slide])?
-                .with_part(by, Arc::clone(&other.solid), &[])?;
-            let deep = if is_pressed(fits, [coming.name, other.name]) {
-                depth_in_place(&coming.solid, &other.solid)
-            } else {
-                DEEP
-            };
-            let sink = match sweep.sinks(name, by, deep) {
-                // Another part may still block the way before the proof runs out.
-                Err(error @ MotionError::Unproven { value, .. }) => {
-                    if unproven.as_ref().is_none_or(|(at, _)| value < *at) {
-                        unproven = Some((value, error));
-                    }
-                    continue;
+            for Region { solid, deep } in self.regions(coming, other, fits)? {
+                // a later pair only matters where it is in the way sooner. That can show up to `HEAD_ON` after the first
+                // contact of the pair before it, as a sink counts from the contact that began it
+                let known = first.as_ref().map(|f| f.at);
+                if known.is_some_and(|at| at <= from) {
+                    break;
                 }
-                sink => sink?,
-            };
-            let Some(sink) = sink else { continue };
-            // the sink shows a little after the contact that begins it
-            let contact = sweep
-                .collisions()
-                .ok()
-                .and_then(|all| all.into_iter().next());
-            let hit = contact
-                .filter(|c| (0.0..=HEAD_ON).contains(&(sink.value - c.value)))
-                .unwrap_or(sink);
-            if known.is_none_or(|at| hit.value < at) {
-                first = Some(Blocked {
-                    by: other.name,
-                    at: hit.value,
-                    place: hit.place,
-                });
+                let until = known.map_or(to, |at| to.min(at + HEAD_ON));
+                let by = other.name.as_str();
+                let sweep = Sweep::new(from, until)?
+                    .with_part(name, solid, &[slide])?
+                    .with_part(by, Arc::clone(&other.solid), &[])?;
+                let sink = match sweep.sinks(name, by, deep) {
+                    // Another part may still block the way before the proof runs out.
+                    Err(error @ MotionError::Unproven { value, .. }) => {
+                        if unproven.as_ref().is_none_or(|(at, _)| value < *at) {
+                            unproven = Some((value, error));
+                        }
+                        continue;
+                    }
+                    sink => sink?,
+                };
+                let Some(sink) = sink else { continue };
+                // the sink shows a little after the contact that begins it
+                let contact = sweep
+                    .collisions()
+                    .ok()
+                    .and_then(|all| all.into_iter().next());
+                let hit = contact
+                    .filter(|c| (0.0..=HEAD_ON).contains(&(sink.value - c.value)))
+                    .unwrap_or(sink);
+                if known.is_none_or(|at| hit.value < at) {
+                    first = Some(Blocked {
+                        by: other.name,
+                        at: hit.value,
+                        place: hit.place,
+                    });
+                }
             }
         }
         if let Some((value, error)) = unproven

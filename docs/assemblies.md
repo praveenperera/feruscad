@@ -152,9 +152,11 @@ fn service(plate: &Part, bolt: &Part, cover: &Part, install: FastenerInstall,
 - `InsertStep::threaded` returns the step and a `PartFit::press_by` for the bolt
   and the last part of the stack. Include that fit in the design. It accounts
   for the radial overlap of the modeled thread crests with the standard thread
-  hole, 0.25 mm for M3. The static overlap check and both sweeps use this fit.
-  Other parts still block the screw. For a nut, insert or clearance hole, use
-  `InsertStep::driven` and specify any required fits separately.
+  hole, 0.25 mm for M3. The static overlap check uses this fit for the pair.
+  During insertion and removal, only the threaded length gets the allowance
+  against the thread owner. The head and any plain shank keep the usual
+  0.02 mm limit, even at a ledge on that same part. For a nut, insert or
+  clearance hole, use `InsertStep::driven` without a direct thread fit.
 - Supply the step with the installation without exclusions. The order determines
   which parts are present. For the separate seat, engagement, wall and tool checks,
   use a copy that excludes the bolt itself and parts fitted later, here the cover.
@@ -163,10 +165,15 @@ fn service(plate: &Part, bolt: &Part, cover: &Part, install: FastenerInstall,
   give its solid in screw coordinates with +Z out of the head. The check sweeps the
   handle along the approach, through the specified turn, then out at the final angle.
   Positive angles are counterclockwise as seen from above the head. Removal retraces
-  this path. The check covers one stroke. It does not model hands, thread engagement,
-  torque or a tool moving with a turning screw.
+  this path. For each sweep the check reports the first confirmed collision,
+  measured outward from the head for straight tool access or from the start
+  angle for a turn. If no collision is confirmed and a pair is unresolved,
+  the answer is `NotClear`. The check covers one stroke. It does not model
+  hands, thread engagement, torque or a tool moving with a turning screw.
 - Name every inserted part once in `with_removal`. Each part leaves along its insertion
   line. The report identifies the first obstacle encountered outward from the seat.
+  The removal sequence is part of the answer ID, such as `/remove:cover+bolt`.
+  One design can check two removal sequences for the same insertion order.
   A different order can trap a part or block the tool even if insertion succeeded.
 - A driven step or a removal sequence requires the complete design. Each straight path
   extends at least far enough to clear the projection of all obstacles on the approach
@@ -200,17 +207,18 @@ fn index(motion: &Motion<Angle>, wheel: &Part, mark: Point3, beam: Point3)
 
 The mark is a point in the part's own coordinates. The target is a world point.
 The report gives the driven point and its distance from the target. The check rounds
-that distance to six decimal places in mm before comparison. The drive position and
-local coordinates identify the mark, so several marks can share a position. Asking
+both the distance and the tolerance to six decimal places in mm before comparison.
+The drive position and local coordinates identify the mark, so several marks
+can share a position. Asking
 twice about the same mark there gives `asked_twice`. An index on a
 rigid analytic track has exhaustive evidence for that one position. The caller
 identifies the feature that the mark represents.
 
 For play, include exactly the design parts in the motion. The check moves each part
 to its driven pose, then applies the usual play rule along a world direction or about
-a world axis. A press fit holds only while both parts have the same rigid displacement
-from their modeled poses. If the motion permits relative movement, the check uses
-the driven geometry after separation. Use `AtLeast` for required travel, `AtMost` for a stop and `Locked`
+a world axis. A press fit holds while both displacements agree to within 0.02 mm
+across both solids. If the motion permits more relative movement, the check uses
+the driven geometry. Use `AtLeast` for required travel, `AtMost` for a stop and `Locked`
 for retention in both directions. A lock tests geometric holding with the drive
 off and the other parts fixed. It does not establish holding force, friction or
 stability under load. An unresolved initial overlap cannot count as a stop.
