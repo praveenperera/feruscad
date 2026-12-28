@@ -529,6 +529,17 @@ pub(crate) fn sketch_registry() -> Registry {
     all
 }
 
+impl crate::CallInfo {
+    /// Additional function signatures available to the editable sketch extension
+    pub fn sketch_signatures() -> Vec<String> {
+        let ordinary = registry().functions().len();
+        sketch_registry().functions()[ordinary..]
+            .iter()
+            .map(crate::host::Function::signature)
+            .collect()
+    }
+}
+
 /// Every function, value and case that a model can use
 pub fn registry() -> Registry {
     let mut all = Registry::default();

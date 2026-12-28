@@ -2,6 +2,23 @@
 
 What FerusCAD can do now and what we plan to check next. The order can change.
 
+## Top architectural requirement — Complete Shared IR
+
+The shared parametric representation (`feruscad_files::parametric`) must keep everything a
+`.fcad` model or the Rust SDK can produce. This includes multi-body geometry, construction
+steps, parameters, equations, constraints, assemblies, requirements and manufacturing intent
+where the author specified it. Keep genuine fixed imports fixed. Opaque records, source-only
+replay and replacing editable features with fixed solids never count as complete.
+
+Measure progress with three separate tests.
+
+1. **Shared IR fidelity.** Capture the design, edit a parameter, invalidate old checks and replay
+   the construction. Compare geometry before and after the edit with independent model runs.
+2. **Format adapter limits.** Report what each FCStd, IPT, SLDPRT, F3D and neutral format
+   reader and writer can keep.
+3. **Native CAD validation.** Open, edit, rebuild, save and reopen the file in the target
+   application. Record this result separately from offline checks.
+
 ## Available
 
 - **[Installation](install.md).** Version 0.2.0 is on [GitHub](https://github.com/praveenperera/feruscad/releases/tag/v0.2.0),
@@ -24,6 +41,16 @@ What FerusCAD can do now and what we plan to check next. The order can change.
 - **[Kinds of evidence](command.md#what-a-check-answers).** Reports name the kind of evidence for
   each answer, and the Rust SDK can require a proof or minimum evidence level.
 - **Print and CAD exchange.**
+  - **[CAD export from source](command.md#the-finished-object-for-other-programs).** The current
+    source tree can export supported editable features to FreeCAD (FCStd), Inventor (IPT),
+    SOLIDWORKS (SLDPRT) and Fusion (F3D). Select one part for the last three. Strict export
+    stops if the writer cannot keep the shape editable. The default permits fixed geometry
+    and reports the loss.
+  - **[Command-line conversion](command.md#inspect-and-convert-cad-files)** in the source tree and
+    the [local browser converter](https://feruscad.com/convert/) share format adapters. They
+    read supported solids from Fusion, Inventor, SOLIDWORKS, FreeCAD, STEP, IGES and Parasolid
+    text and binary files. Output options depend on the input. Conversion to FreeCAD or
+    Inventor produces fixed solids. Browser conversion keeps files on your device.
   - **3MF** export and import: multi-plate layouts (`<design>.3mf`, `plate-N.3mf`, `assembly.3mf`,
     per-part files), assemblies, colors/materials, and preserved OrcaSlicer settings.
   - **STL** export and import: per-part print and assembled meshes.
@@ -31,9 +58,8 @@ What FerusCAD can do now and what we plan to check next. The order can change.
     (`AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF`, with
     [`--step-schema ap242`](command.md#the-finished-object-for-other-programs)) export and import: closed
     `MANIFOLD_SOLID_BREP` solids with analytic and B-spline surfaces, assemblies, names, and colors.
-  - **[FreeCAD `.FCStd`](freecad.md)** export: `Sketcher` sketches with constraints, `PartDesign` and
-    `Part` features, assemblies, names and colors. Steps without a feature in FreeCAD come as fixed
-    surfaces, and the report names them.
+  - **[FreeCAD `.FCStd`](freecad.md)** export includes constrained sketches, `PartDesign` and
+    `Part` features, assemblies, names and colors. The report identifies fixed surfaces.
   - **GLB / glTF 2.0** export and import: web and AR previews with assembly hierarchy, part names,
     PBR colors, exact normals on analytic surfaces, and shared meshes for copies
     (`feruscad export --glb`, `write_glb`, `read_glb`).
@@ -41,7 +67,7 @@ What FerusCAD can do now and what we plan to check next. The order can change.
     sketches in millimeters with exact lines, arcs, circles, ellipses and splines, and layers for
     parts, holes, folds and marks.
   - **2D and mesh imports:** DXF (`read_dxf`), SVG (`read_svg`), and OBJ (`read_obj` and
-    library `write_obj`).
+    `write_obj`). The converter can also write OBJ meshes.
 - **Size and volume limits.** [`check --all-sizes`](command.md#all-sizes-at-once) proves supported
   limits on modeled dimensions, facet volume, printer fit and box separation across continuous inputs.
   It lists unresolved conditions and the inputs of concrete failures.
@@ -85,31 +111,24 @@ separately. Count reprints, hardware changes, false passes and untested cases se
 
 ## CAD and exchange formats
 
-Judge each export by what a person can change after import. Record which dimensions, features
-and assembly relations remain editable and which are lost. Defer more native writers for
-commercial CAD systems until we can open, edit and rebuild the files in the vendor's application.
-
-Current coverage is listed under **Available** above (3MF plates/assemblies/materials, STL, STEP
-AP214 and AP242, FreeCAD, GLB, DXF/SVG export, and DXF/SVG/OBJ readers plus library OBJ writing).
-Planned export and interoperability work is prioritized ahead of mechanical strength analysis:
+The first priority is to keep authored designs editable across both ways of making a part.
+Next, recover editable construction where imported files contain enough evidence. Report
+inferred constraints and unresolved references. Use the same adapters for the CLI and browser.
 
 ### Highest
 
-- **Shared CAD intermediate representation, CLI format conversion, and local browser converter
-  (`feruscad.com/convert`).** One shared CAD IR backing both `feruscad` CLI conversion and a local
-  WebAssembly converter at `feruscad.com/convert` (all files stay in the browser), preserving
-  design intent and explicitly disclosing what is kept, inferred, approximated, or lost.
+- **Complete Shared IR.** Extend edit and replay coverage to more stock and Boolean tools,
+  transformed sketches, patterns, helper functions, checks and manufacturing settings.
+  Track each format's losses separately.
 
 ### Very high
 
-- **Parasolid XT (`.x_t` text and `.x_b` binary).** Shared B-Rep geometry conversion targeting
-  text `.x_t` first and binary `.x_b` second (subject to format, clean-room licensing, and real
-  Parasolid kernel import/edit validation).
+- **Native checks.** Test edits in FreeCAD, Inventor, SOLIDWORKS and Fusion. Check Parasolid
+  text and binary output with a licensed reader.
 
 ### Medium
 
-- **IGES** surface/solid exchange.
-- **OBJ** CLI and `.mtl` material export polish (building on existing `write_obj`).
+- **OBJ** material libraries (`.mtl`).
 - **USD / USDZ** scene and AR exchange.
 - **OpenCASCADE BREP** (`.brep`) direct B-Rep exchange.
 - **URDF** robotics assembly and joint export.

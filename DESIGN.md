@@ -4,6 +4,43 @@ One geometry engine, one typed SDK on top of it, and two ways to write a part: a
 FerusCAD language that runs without a compiler. Both call the same SDK. An
 older engine is the reference that results are compared with, and its kept results are in `reference/`.
 
+## Top architectural requirement — Complete Shared IR
+
+The shared parametric intermediate representation (IR) in `feruscad_files::parametric` must represent
+everything FerusCAD can make from a `.fcad` model or the Rust SDK. Keep each named body, its geometry
+and construction, parameters and equations, sketch constraints, assembly relationships, requirements
+and any manufacturing intent the author supplied. Genuine fixed imports must stay explicitly fixed.
+Opaque records, replay that needs the original source, and fixed solids substituted for editable
+features never count as complete.
+
+Check three questions separately.
+
+1. **Shared IR fidelity.** Can we capture the authored dependencies, change a driver, invalidate old
+   check results and rebuild from typed data alone? Compare the original and edited geometry with
+   independent evaluations of the same design. Repeat the checks after the edit.
+2. **Format adapter limits.** Which dependencies can each FCStd, IPT, SLDPRT, F3D or neutral format
+   adapter write and recover? Report each loss at the boundary where it occurs.
+3. **Native CAD validation.** Can the target application open, edit, rebuild, save and reopen the
+   same design with the expected results? Offline readback cannot answer this question.
+
+### Shared IR regression tests
+
+Run `cargo test --locked -p feruscad-lang --test ir_completeness` and
+`cargo test --locked -p feruscad --test ir_completeness`. Classify each new language signature,
+including overloads and sketch operations, and each SDK operation. A replayable SDK record
+alone does not establish a shared IR path. Keep a rank and a reason for each gap.
+
+The [baseline](crates/lang/tests/ir_completeness/baseline.md) covers 87 paths under `examples/`,
+`models/` and `site/demos/`. Evaluate each file with its own assets. Count all 177 selectable
+parts, including references, separately from the 87 whole designs. The project fixture
+`crates/project/tests/fixtures/plate.fcad` is an additional edit control. A partial result has
+a plan and reported omissions. A failed capture has no valid plan.
+
+Set `FERUSCAD_IR_REPORT_OUT` to an absolute JSON file path for the language test. It also writes
+a Markdown file with the same stem before comparing results. Review changes by path, part and
+missing intent. Replace the baseline only after checking the difference. When a gap closes,
+replace its expected loss with a test of an edit, replay, geometry and check invalidation.
+
 ## Crates
 
 | Crate | Holds | May use |

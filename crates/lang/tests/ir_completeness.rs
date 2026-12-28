@@ -1,0 +1,286 @@
+//! Shared IR fidelity, measured without a destination format or a CAD application
+#[path = "ir_completeness/corpus.rs"]
+mod corpus;
+#[path = "ir_completeness/fixtures.rs"]
+mod fixtures;
+#[path = "ir_completeness/registry.rs"]
+mod registry;
+
+use std::path::Path;
+
+use feruscad::{ConstructionClass, Design, Part, Printer};
+use feruscad_files::parametric::{
+    FirstWork, Formula, IntentKind, Key, ModelError, Outcome, ParametricModel, Rebuilt, Status,
+    StepOrigin, Transfer, Work,
+};
+use feruscad_lang::{
+    BuildOutcome, FileName, Job, capture,
+    parametric::{Capture, Error, lower, lower_part, part_key},
+    source::{Source, Span},
+};
+use feruscad_units::Quantity;
+
+fn key(name: &str) -> Key {
+    part_key(name).unwrap()
+}
+
+fn root() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+}
+
+fn evaluate(source: &Source, sizes: &[(String, String)]) -> Design {
+    let path = root().join(source.name());
+    let mut outcome = capture::run(&Job {
+        source,
+        sizes,
+        printer: Printer::unmeasured(),
+        limits: Default::default(),
+        read: &|file| match file {
+            FileName::OfModel(name) => std::fs::read(path.parent().unwrap().join(name)),
+            FileName::OfCaller(_) => panic!("no file overrides in the baseline"),
+        },
+    })
+    .unwrap_or_else(|errors| panic!("{}: {errors:?}", source.name()));
+    match outcome.take_result() {
+        BuildOutcome::Design(design) => design,
+        other => panic!("{} {sizes:?}: {other:?}", source.name()),
+    }
+}
+
+fn selected<'a>(design: &'a Design, name: &str) -> &'a Part {
+    design
+        .parts()
+        .iter()
+        .find(|p| p.name().as_str() == name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+}
+
+fn compare(plan: &Rebuilt, expected: &Part) {
+    let name = expected.name().as_str();
+    let part = plan
+        .part(&key(name))
+        .unwrap_or_else(|| panic!("lost {name}"));
+    let stock = expected.bodies();
+    assert_eq!(stock.len(), 1, "{name}: cannot flatten named bodies");
+    let solid = stock[0].solid();
+    let bounds = part.solid.bounds();
+    for (actual, target) in [
+        (bounds.low, solid.bounds().low()),
+        (bounds.high, solid.bounds().high()),
+    ] {
+        assert!(
+            (actual - feruscad_kernel::V3::from(target)).len() < 1e-5,
+            "{name}: {actual:?} vs {target:?}"
+        );
+    }
+    let actual = part.solid.volume();
+    let target = solid.volume().in_mm3();
+    assert!(
+        target > 0. && (actual - target).abs() < 1e-5,
+        "{name}: volume {actual} vs {target}"
+    );
+}
+
+fn edit(plan: &Rebuilt, input: &Key, value: Quantity) -> Rebuilt {
+    let before = plan.model();
+    assert_ne!(before.parameters().value(input).unwrap(), value);
+    let affected = before.affected_by(input).unwrap();
+    assert!(
+        affected.requirements.len() >= 2,
+        "{input}: missing input bounds"
+    );
+    let updated = before.with_parameter(input, Formula::fixed(value)).unwrap();
+    assert_eq!(updated.requirements().len(), before.requirements().len());
+    for (requirement, status) in before.requirements() {
+        let held = matches!(status, Status::Measured);
+        assert!(
+            matches!(updated.status(&requirement.name).unwrap(),
+            Status::Invalidated { held_before, .. } if *held_before == held),
+            "{input}: {status:?}"
+        );
+    }
+    let after = updated.rebuild().unwrap();
+    assert_eq!(after.model().parameters().value(input).unwrap(), value);
+    for (_, status) in after.model().requirements() {
+        assert!(
+            matches!(status, Status::Measured | Status::Failed { .. }),
+            "{input}: {status:?}"
+        );
+    }
+    after
+}
+
+fn check_edit(source: &Source, plan: &Rebuilt, input: &str, value: Quantity) -> Rebuilt {
+    let updated = edit(plan, &key(input), value);
+    compare_at(source, &updated, input, value);
+    assert_eq!(
+        updated.model().open_requirements().count(),
+        0,
+        "{input} = {value}"
+    );
+    updated
+}
+
+fn compare_at(source: &Source, plan: &Rebuilt, input: &str, value: Quantity) {
+    let independent = evaluate(source, &[(input.to_owned(), value.to_string())]);
+    for part in plan.parts() {
+        let expected = independent
+            .parts()
+            .iter()
+            .find(|p| key(p.name().as_str()) == part.name)
+            .unwrap();
+        compare(plan, expected);
+    }
+}
+
+struct Omission {
+    kind: IntentKind,
+    outcome: Outcome,
+    span: Span,
+    line: usize,
+    text: String,
+}
+
+impl Omission {
+    fn parse(source: &Source, transfer: &Transfer) -> Self {
+        // lower exposes the line and verbatim fragment, without byte offsets
+        let (line, text) = transfer
+            .why
+            .strip_prefix("line ")
+            .and_then(|s| s.split_once(": "))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}: missing source location for {transfer:?}",
+                    source.name()
+                )
+            });
+        let line = line.parse().unwrap();
+        let mut candidates = source
+            .text()
+            .match_indices(text)
+            .map(|(start, _)| Span::new(start, start + text.len()))
+            .filter(|span| source.place(span.start).line == line);
+        let mut span = candidates
+            .next()
+            .unwrap_or_else(|| panic!("{}: unmatched {transfer:?}", source.name()));
+        if candidates.next().is_some() {
+            // an input name can also appear in its default file path
+            span = capture::with_syntax(source, |syntax| {
+                syntax
+                    .inputs()
+                    .find(|(name, _, _)| *name == text)
+                    .map(|(_, span, _)| span)
+            })
+            .unwrap()
+            .unwrap_or_else(|| panic!("{}: ambiguous {transfer:?}", source.name()));
+            assert_eq!(source.place(span.start).line, line);
+        }
+        assert_eq!(source.slice(span), text);
+        Self {
+            kind: transfer.what,
+            outcome: transfer.outcome,
+            span,
+            line,
+            text: text.to_owned(),
+        }
+    }
+}
+
+enum Fidelity {
+    CompleteEditableIr,
+    PartialEditableIr(Vec<Omission>),
+    GenuineFixedOnly,
+    CaptureFailed(ModelError, Vec<Omission>),
+}
+
+enum Replay {
+    Editable(Rebuilt),
+    FixedOnly(Rebuilt),
+}
+
+fn replay(model: &ParametricModel, expected: &[Part]) -> Replay {
+    let rebuilt = model.rebuild().unwrap();
+    assert_eq!(model.parts().len(), expected.len());
+    assert!(!expected.is_empty());
+    let mut editable = false;
+    for part in expected {
+        let name = key(part.name().as_str());
+        let definition = model.parts().iter().find(|p| p.name == name).unwrap();
+        match &definition.first.work {
+            FirstWork::Pad { origin, .. } => {
+                assert_eq!(*origin, StepOrigin::Authored);
+                editable = true;
+            }
+            FirstWork::Imported(_) => {
+                assert_eq!(
+                    part.bodies()[0].solid().construction().class(),
+                    ConstructionClass::Imported,
+                    "{name}: authored stock was frozen"
+                );
+            }
+        }
+        for feature in &definition.then {
+            assert_eq!(feature.origin, StepOrigin::Authored);
+            match feature.work {
+                Work::Pad { .. }
+                | Work::Pocket { .. }
+                | Work::Round { .. }
+                | Work::Chamfer { .. } => editable = true,
+            }
+        }
+        let replay = rebuilt.part(&name).unwrap();
+        assert_eq!(replay.stage_count(), 1 + definition.then.len());
+        assert!(replay.stage_solid(replay.stage_count()).is_none());
+        compare(&rebuilt, part);
+    }
+    if !editable {
+        return Replay::FixedOnly(rebuilt);
+    }
+    assert_eq!(rebuilt.model().open_requirements().count(), 0);
+    Replay::Editable(rebuilt)
+}
+
+fn verify_edits(source: &Source, rebuilt: &Rebuilt) {
+    let edits: Vec<_> = capture::with_syntax(source, |syntax| {
+        syntax
+            .inputs()
+            .filter_map(|(name, _, range)| Some((name.to_owned(), range?)))
+            .collect()
+    })
+    .unwrap();
+    for (input, [default, low, high]) in edits {
+        let end = if high != default { high } else { low };
+        if end != default {
+            let mut next = default;
+            next.value = default.value.midpoint(default.value.midpoint(end.value));
+            if let Ok(value) = rebuilt.model().parameters().value(&key(&input)) {
+                assert_eq!(value, default);
+                check_edit(source, rebuilt, &input, next);
+            } else {
+                // a pruned sibling input must leave every selected solid unchanged
+                compare_at(source, rebuilt, &input, next);
+            }
+        }
+    }
+}
+
+fn measure(source: &Source, expected: &[Part], capture: Result<Capture, Error>) -> Fidelity {
+    let losses = |notes: &[Transfer]| {
+        notes
+            .iter()
+            .map(|note| Omission::parse(source, note))
+            .collect()
+    };
+    match capture {
+        Ok(Capture::Complete(model)) => match replay(&model, expected) {
+            Replay::Editable(rebuilt) => {
+                verify_edits(source, &rebuilt);
+                Fidelity::CompleteEditableIr
+            }
+            Replay::FixedOnly(_) => Fidelity::GenuineFixedOnly,
+        },
+        Ok(Capture::Partial(partial)) => Fidelity::PartialEditableIr(losses(partial.omissions())),
+        Err(Error::Model(error, notes)) => Fidelity::CaptureFailed(error, losses(&notes)),
+        Err(error) => panic!("{}: {error:?}", source.name()),
+    }
+}
