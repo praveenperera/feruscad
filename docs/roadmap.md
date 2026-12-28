@@ -30,7 +30,11 @@ blocking early user feedback on 100% operation coverage. Immediate priorities fo
    regression harness and operation exhaustiveness gates so new features cannot silently lose
    intent.
 3. **Easy installation and agent onboarding** (`v0.3.0` prebuilt releases, `feruscad guide`,
-   curated runnable examples and clear CLI error messages).
+   curated runnable examples and clear CLI error messages). Each functional example includes
+   a short note naming a recommended filament and why, the print orientation per part,
+   material constraints and physical testing status (for example, distinguishing seated
+   clearance on the snap enclosure from flex during insertion, removal and repeated use,
+   noting PETG as a candidate with neither PLA nor PETG physically verified yet).
 4. **Real-world evidence**: printed designs and at least one verified native editable CAD
    round trip.
 5. **Measured performance**: finish in-flight baseline work, then run one lightweight profiling
@@ -101,6 +105,14 @@ blocking early user feedback on 100% operation coverage. Immediate priorities fo
 
 ## From the first print to a working part
 
+- **Material, orientation, flex and fit guidance.** Plan automatic guidance covering
+  recommended filament and why, print orientation per part, material constraints, required
+  deflection during insertion, removal and repeated use, and a small fit test before printing
+  a full part. Keep seated clearance distinct from engagement flex (for example, on the snap
+  enclosure PETG is a candidate for repeated flex while neither PLA nor PETG is physically
+  verified yet). Motion and insertion/removal path checks stay with assembly and mechanism
+  verification below; calibrated breakage and fatigue predictions stay under comprehensive
+  mechanical strength analysis rather than expanding the MVP into a strength solver.
 - **Print results and fit coupons.** Extend coupon calibration with full print-outcome logs
   (model revision, printer, filament, settings, measurements and failures) verified on real prints.
 - **A full cycle.** Give mechanisms reusable checks for retention, timing, alignment, travel
