@@ -76,7 +76,7 @@ impl Binding {
 /// Why a verdict is worth nothing any more, whatever the bytes are now
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Revocation {
-    /// The model changed after the answer, before it got into a project
+    /// An edit invalidated the answer, even if the original bytes later return
     ModelChanged {
         /// The first change after the answer
         change: String,
@@ -241,6 +241,20 @@ impl Verifications {
 
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &Verification> {
         self.0.values()
+    }
+
+    pub(crate) fn invalidate(&mut self, change: &str, affected: impl Fn(&Verification) -> bool) {
+        for own in self.0.values_mut().filter(|v| affected(v)) {
+            own.evidence = Evidence::Revoked(Revocation::ModelChanged {
+                change: change.into(),
+            });
+        }
+    }
+
+    pub(crate) fn artifact_changed(&mut self, name: &FileName) {
+        self.invalidate(&format!("{name} changed"), |own| {
+            matches!(&own.evidence, Evidence::Bound(bound) if bound.geometry().is_some_and(|g|g.artifacts().contains(name)))
+        });
     }
 
     /// Takes all of them away for good, as nobody can tell which one was changed

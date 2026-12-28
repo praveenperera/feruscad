@@ -110,7 +110,7 @@ fn a_model_brings_no_answer_from_outside_into_a_project_that_is_there() {
     let same = changed.with_model(claimed(), BTreeMap::new()).unwrap();
     let old = Standing::Invalidated(vec![Cause::CheckInputs]);
     assert_eq!(outside(&same), (String::new(), Verdict::Holds, old));
-    assert_eq!(measured(&same), [true; 3]);
+    assert_eq!(measured(&same), [false; 3]);
 
     // an edited model still tells of the claim that the edit took away, which is older than the crack
     let broken = project(claimed()).with_verdict(by_ada("80 N", cracked()));
@@ -124,12 +124,14 @@ fn a_model_brings_no_answer_from_outside_into_a_project_that_is_there() {
     // a claim that the project never heard of may be about other notes too
     let silent = project(bracket()).with_model(claimed(), BTreeMap::new());
     let silent = silent.unwrap();
+    assert_eq!(silent.verifications().len(), 0);
+    let silent = silent.rechecked().unwrap();
     assert_eq!(silent.verifications().len(), 3);
     assert_eq!(measured(&silent), [true; 3]);
 }
 
 #[test]
-fn an_edit_that_was_taken_back_leaves_the_measured_answers_as_they_were() {
+fn undo_needs_a_new_measurement_and_a_new_outside_answer() {
     let first = project(claimed());
     let bore = |own: &ParametricModel, size| {
         let own = own.with_parameter(&key("bore"), Formula::mm(size));
@@ -141,6 +143,9 @@ fn an_edit_that_was_taken_back_leaves_the_measured_answers_as_they_were() {
     assert_eq!(measured(&there), [false; 3]);
     let back = there.with_model(back, BTreeMap::new()).unwrap();
     assert_eq!(back.model_digest(), first.model_digest());
-    assert_eq!(measured(&back), [true; 3]);
-    assert!(outside(&back).2.is_current());
+    assert_eq!(measured(&back), [false; 3]);
+    assert!(!outside(&back).2.is_current());
+    let checked = reopened(&back).project.rechecked().unwrap();
+    assert_eq!(measured(&checked), [true; 3]);
+    assert!(!outside(&checked).2.is_current());
 }

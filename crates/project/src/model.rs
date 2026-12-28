@@ -181,10 +181,7 @@ impl PortableModel {
         };
         let known: BTreeMap<&Key, &Arc<Solid>> = imported(back.parts()).collect();
         for (part, solid) in imported(self.model.parts()) {
-            if known
-                .get(part)
-                .is_none_or(|own| *own != solid)
-            {
+            if known.get(part).is_none_or(|own| *own != solid) {
                 return Err(self.imports.get(part).map_or_else(
                     || NotPortable::Solid { part: part.clone() },
                     |own| NotPortable::OtherSolid {
@@ -201,8 +198,12 @@ impl PortableModel {
             && original.parts() == back.parts()
             && original.occurrences() == back.occurrences()
             && original.mates() == back.mates()
-            && original.requirements().map(|r| r.0).eq(back.requirements().map(|r| r.0))
-            && original.outputs() == back.outputs() {
+            && original
+                .requirements()
+                .map(|r| r.0)
+                .eq(back.requirements().map(|r| r.0))
+            && original.outputs() == back.outputs()
+        {
             Ok(())
         } else {
             Err(NotPortable::Differs)
@@ -284,6 +285,10 @@ impl PortableModel {
             imports,
             meshes,
         })
+    }
+
+    pub(crate) fn invalidate_verdicts(&mut self, change: &str) {
+        self.model.invalidate_verdicts(change);
     }
 
     pub(crate) fn model(&self) -> &ParametricModel {

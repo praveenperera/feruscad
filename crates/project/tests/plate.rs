@@ -1,0 +1,346 @@
+//! The same authored plate through the SDK, construction model, archive and FreeCAD writer
+
+use std::io::{Cursor, Read};
+
+use feruscad::Printer;
+use feruscad_files::parametric::{
+    Depth, EdgeName, Formula, HistoryMode, IntentKind, Key, Origin, Outcome, OutputError,
+    OutputFormat, ParametricModel, PlannedFeature, PlannedLoop, PlannedOutput, PlannedPoint,
+    PlannedRule, PlannedSketch, Rebuilt, Status, StepOrigin, Support, Work,
+};
+use feruscad_files::{FcstdCache, read_fcstd};
+use feruscad_kernel::{FaceName, PlaneName, v2, v3};
+use feruscad_lang::{
+    Job, capture,
+    parametric::{Error, lower},
+    source::Source,
+};
+use feruscad_project::{
+    FileName, Project, ProjectParts, Sources, Verdict, open_project_bytes, save_project_bytes,
+};
+use zip::ZipArchive;
+
+const PLATE: &str = include_str!("fixtures/plate.fcad");
+
+fn key(name: &str) -> Key {
+    name.parse().unwrap()
+}
+
+fn model() -> ParametricModel {
+    let source = Source::new("plate.fcad", PLATE);
+    let captured = lower(&source, key("plate")).unwrap_or_else(|error| match error {
+        Error::Language(errors) => panic!(
+            "{}",
+            errors
+                .iter()
+                .map(|d| d.render(&source))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        other => panic!("{other:?}"),
+    });
+    captured
+        .into_complete()
+        .unwrap()
+        .with_output(PlannedOutput {
+            name: key("cad"),
+            format: OutputFormat::FreeCad,
+        })
+        .unwrap()
+}
+
+fn sdk_volume(width: u32, thick: u32) -> f64 {
+    let text = PLATE
+        .replace("= 60mm", &format!("= {width}mm"))
+        .replace("= 10mm", &format!("= {thick}mm"));
+    let source = Source::new("plate.fcad", &text);
+    let result = capture::run(&Job {
+        source: &source,
+        sizes: &[],
+        printer: Printer::unmeasured(),
+        limits: Default::default(),
+        read: &|_| unreachable!(),
+    })
+    .unwrap();
+    let design = result
+        .design
+        .unwrap_or_else(|| panic!("{:?}", result.checked.problems));
+    let doc = design.document();
+    assert_eq!(doc.geometry().len(), 1);
+    assert_eq!(doc.construction().len(), 1);
+    assert_eq!(
+        doc.geometry()[0].definition,
+        doc.construction()[0].definition
+    );
+    design.parts()[0].volume().in_mm3()
+}
+
+fn geometry(built: &Rebuilt, width: u32, thick: u32) {
+    let part = built.part(&key("plate")).unwrap();
+    let (w, t) = (f64::from(width), f64::from(thick));
+    let s = &part.solid;
+    let x = w / 2.;
+    assert_eq!(s.bounds().size(), v3(w, 40., t));
+    assert_eq!(part.sketches[1].places[0].1, v2(x, 20.));
+    assert_eq!(part.sketches[2].places[0].1, v2(12., 20.));
+    for z in [0.01, t / 2., t - 0.01] {
+        assert!(!s.contains(v3(x, 20., z)));
+        assert!(s.contains(v3(x + 3.01, 20., z)));
+    }
+    assert!(s.contains(v3(12., 20., t - 4.001)));
+    assert!(!s.contains(v3(12., 20., t - 3.999)));
+    let reference = sdk_volume(width, thick);
+    assert!(
+        (s.volume() - reference).abs() < 1e-8,
+        "{} vs {reference}",
+        s.volume()
+    );
+}
+
+fn edit(project: Project, name: &str, mm: f64) -> Project {
+    let changed = project
+        .model()
+        .with_parameter(&key(name), Formula::mm(mm))
+        .unwrap();
+    assert!(changed.requirements().all(|(_, s)| s.is_open()));
+    let edited = project.with_model(changed, Default::default()).unwrap();
+    assert_ne!(edited.verifications().len(), 0);
+    assert!(edited.verifications().all(|(_, s)| !s.is_current()));
+    edited
+}
+
+fn reopen(project: &Project) -> Project {
+    let saved = save_project_bytes(project).unwrap();
+    let back = open_project_bytes(&saved.bytes).unwrap();
+    assert_eq!(project.model_digest(), back.project.model_digest());
+    assert_eq!(
+        saved.bytes,
+        save_project_bytes(&back.project).unwrap().bytes
+    );
+    back.project
+}
+
+fn xml(bytes: &[u8]) -> String {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name("Document.xml")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
+#[test]
+fn authored_edits_rebuild_reopen_and_export() {
+    let first = model().rebuild().unwrap();
+    geometry(&first, 60, 10);
+    assert_eq!(first.model().open_requirements().count(), 0);
+    let entry: FileName = "plate.fcad".parse().unwrap();
+    let project = Project::new(ProjectParts {
+        sources: Sources::new(entry.clone(), [(entry, PLATE.as_bytes().to_vec())]).unwrap(),
+        model: first.model().clone(),
+        imports: Default::default(),
+        metadata: Default::default(),
+    })
+    .unwrap();
+    let wider = edit(project, "width", 72.).rechecked().unwrap();
+    geometry(&wider.model().rebuild().unwrap(), 72, 10);
+    let saved = reopen(&wider);
+    let thicker = edit(saved, "thick", 14.).rechecked().unwrap();
+    let built = thicker.model().rebuild().unwrap();
+    geometry(&built, 72, 14);
+    let written = built
+        .write_with_history(&key("cad"), HistoryMode::Strict)
+        .unwrap();
+    let text = xml(&written.bytes);
+    for token in [
+        "App::VarSet",
+        "path=\".p_half\" expression=\"(.p_width / 2)\"",
+        "Parameters.p_half",
+        "Parameters.p_thick",
+        "path=\".p_rounding\" expression=\".p_corner\"",
+        "path=\".Radius\" expression=\"(Parameters.p_rounding) * 1 mm\"",
+        "PartDesign::Pad",
+        "PartDesign::Fillet",
+        "path=\".Radius\"",
+        "path=\".Constraints[",
+        "path=\".Placement.Base.z\"",
+    ] {
+        assert!(text.contains(token), "{token}");
+    }
+    assert_eq!(text.matches("type=\"PartDesign::Pocket\"").count(), 2);
+    let archive = ZipArchive::new(Cursor::new(&written.bytes)).unwrap();
+    let mut shapes: Vec<_> = archive
+        .file_names()
+        .map(Result::unwrap)
+        .filter(|name| name.ends_with(".brp"))
+        .collect();
+    shapes.sort_unstable();
+    assert_eq!(
+        shapes,
+        [
+            "Sketch.Shape.brp",
+            "Sketch001.Shape.brp",
+            "Sketch002.Shape.brp"
+        ]
+    );
+    for (kind, count) in [(IntentKind::Sketches, 3), (IntentKind::Features, 4)] {
+        assert_eq!(
+            written
+                .transfers
+                .iter()
+                .filter(|t| t.what == kind && t.outcome == Outcome::Translated)
+                .count(),
+            count
+        );
+    }
+    assert!(
+        written
+            .transfers
+            .iter()
+            .any(|t| t.what == IntentKind::Requirements && t.outcome == Outcome::Unsupported)
+    );
+    let through = text
+        .split_once("<Object name=\"Pocket\"")
+        .unwrap()
+        .1
+        .split_once("</Object>")
+        .unwrap()
+        .0;
+    let blind = text
+        .split_once("<Object name=\"Pocket001\"")
+        .unwrap()
+        .1
+        .split_once("</Object>")
+        .unwrap()
+        .0;
+    assert!(through.contains("<Integer value=\"1\"/>"));
+    assert!(blind.contains("<Integer value=\"0\"/>"));
+    assert!(blind.contains("<Float value=\"4\"/>"));
+    let edited = edit(thicker, "corner", 4.);
+    let failed = reopen(&edited).rechecked().unwrap();
+    let after = failed.model().rebuild().unwrap();
+    assert!(after.parts()[0].solid.volume() < built.parts()[0].solid.volume());
+    assert_eq!(
+        after
+            .model()
+            .open_requirements()
+            .filter(|(_, s)| matches!(s, Status::Failed { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        failed
+            .verifications()
+            .any(|(v, s)| s.is_current() && matches!(v.verdict(), Verdict::Fails { .. }))
+    );
+}
+
+#[test]
+fn unsupported_edge_refuses_strict_and_checks_the_fixed_solid() {
+    let base = FaceName::feature("stock");
+    let feature = PlannedFeature {
+        name: key("bevel"),
+        origin: StepOrigin::Authored,
+        work: Work::Chamfer {
+            edges: vec![EdgeName([base.side(0, 4), base.side(3, 4)])],
+            size: Formula::mm(1.),
+        },
+    };
+    let made = model()
+        .with_feature(&key("plate"), feature)
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let strict = made.write_with_history(&key("cad"), HistoryMode::Strict);
+    assert!(
+        matches!(strict,Err(OutputError::History(ref why)) if why.contains("bevel")),
+        "{strict:?}"
+    );
+    let file = made.write(&key("cad")).unwrap();
+    assert!(
+        file.transfers
+            .iter()
+            .any(|t| t.outcome == Outcome::Fixed && t.why.contains("broken dependency"))
+    );
+    let back = read_fcstd(&file.bytes).unwrap();
+    let solids: Vec<_> = back
+        .objects
+        .iter()
+        .flat_map(|o| match &o.cache {
+            FcstdCache::Solids(s) => s.as_slice(),
+            _ => &[],
+        })
+        .collect();
+    assert_eq!(solids.len(), 1);
+    assert!((solids[0].volume() - made.parts()[0].solid.volume()).abs() < 1e-5);
+
+    // a plane needs no references to edges of the fixed prefix
+    let center = key("center");
+    let profile = PlannedSketch::new(
+        vec![PlannedPoint {
+            name: center.clone(),
+            near: v2(48., 20.),
+        }],
+        vec![PlannedRule::Coordinates {
+            point: center.clone(),
+            x: Formula::parameter(key("width")) - Formula::mm(12.),
+            y: Formula::mm(20.),
+        }],
+        PlannedLoop::Circle {
+            center,
+            radius: Formula::mm(2.),
+        },
+        vec![],
+    )
+    .unwrap()
+    .with_offset(Formula::parameter(key("thick")));
+    let later = |on| PlannedFeature {
+        name: key("later"),
+        origin: StepOrigin::Inferred,
+        work: Work::Pocket {
+            on,
+            sketch: profile.clone(),
+            depth: Depth::Through,
+        },
+    };
+    let next = made
+        .model()
+        .with_feature(&key("plate"), later(Support::Plane(PlaneName::Xy)))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let partial = next.write(&key("cad")).unwrap();
+    let text = xml(&partial.bytes);
+    assert!(text.contains("PartDesign::Feature"));
+    assert_eq!(text.matches("type=\"PartDesign::Pocket\"").count(), 1);
+    assert!(
+        partial
+            .transfers
+            .iter()
+            .any(|t| t.origin == Origin::Inferred
+                && t.outcome == Outcome::Translated
+                && t.why.contains("inferred"))
+    );
+    assert!(
+        partial
+            .transfers
+            .iter()
+            .any(|t| t.what == IntentKind::Geometry && t.why.contains("intermediate"))
+    );
+    let dependent = made
+        .model()
+        .with_feature(&key("plate"), later(Support::Face(base.end())))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let final_only = dependent.write(&key("cad")).unwrap();
+    assert!(!xml(&final_only.bytes).contains("PartDesign::Pocket"));
+    assert!(
+        final_only
+            .transfers
+            .iter()
+            .any(|t| t.why.contains("broken dependency: sketch support"))
+    );
+}

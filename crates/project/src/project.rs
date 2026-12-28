@@ -302,17 +302,28 @@ impl Project {
         }
     }
 
+    // retain the specific digest mismatches, but never let undo revive a matching record
+    fn edited(mut self, change: &str) -> Self {
+        self.model.invalidate_verdicts(change);
+        let mut old = std::mem::take(&mut self.verifications);
+        old.invalidate(change, |own| self.standing(own).is_current());
+        self.verifications = old;
+        self
+    }
+
     /// The project with other source files. The model stays behind until
     /// [`with_model`](Self::with_model) brings the one that they give
     pub fn with_sources(self, sources: Sources) -> Self {
-        Self { sources, ..self }
+        if sources == self.sources {
+            return self;
+        }
+        Self { sources, ..self }.edited("source files changed")
     }
 
     /// The project with the model that its source files give now
     ///
-    /// What a rebuild measured in the model replaces what one measured before. An answer from outside
-    /// is not taken from the model, which keeps it for as long as it stays the same and knows nothing
-    /// of the source and the notes. Such an answer comes through [`with_verdict`](Self::with_verdict).
+    /// Replacing the model invalidates prior verification, even when undo restores its bytes.
+    /// Use [`Self::rechecked`] for new measurements and [`Self::with_verdict`] for outside answers.
     /// `imports` has files for new imported solids. The others stay
     pub fn with_model(
         self,
@@ -333,15 +344,12 @@ impl Project {
             .map(|(part, own)| (part.clone(), own.clone()))
             .collect();
         all.extend(imports);
-        let mut made = Self {
+        Ok(Self {
             model: portable(model, all)?,
             model_source: self.sources.digest(),
             ..self
-        };
-        for own in made.answers() {
-            made.verifications.put_measured(own);
         }
-        Ok(made)
+        .edited("model replaced"))
     }
 
     /// The project after a new look at each requirement that the model can measure itself
@@ -351,27 +359,40 @@ impl Project {
     pub fn rechecked(self) -> Result<Self, ProjectError> {
         self.check_model()?;
         let model = self.model().rebuild()?.model().clone();
-        self.with_model(model, BTreeMap::new())
+        let mut made = Self {
+            model: portable(model, self.model.imports().clone())?,
+            ..self
+        };
+        for own in made.answers() {
+            made.verifications.put_measured(own);
+        }
+        Ok(made)
     }
 
     /// The project with a note, in place of one with the same name. Verdicts from before it do not
     /// count any more
     pub fn with_metadata(self, name: FileName, own: Metadata) -> Result<Self, ProjectError> {
+        if self.metadata.get(&name) == Some(&own) {
+            return Ok(self);
+        }
         let mut metadata = self.metadata;
         metadata.insert(name, own);
         check_names(metadata.keys())?;
-        Ok(Self { metadata, ..self })
+        Ok(Self { metadata, ..self }.edited("check inputs changed"))
     }
 
     /// The project without a note
     pub fn without_metadata(mut self, name: &FileName) -> Self {
-        self.metadata.remove(name);
-        self
+        if self.metadata.remove(name).is_some() {
+            self.edited("check inputs changed")
+        } else {
+            self
+        }
     }
 
     /// The project with a file that somebody made from it as it is now, in place of one with the same
     /// name
-    pub fn with_artifact(self, own: ArtifactDraft) -> Result<Self, ProjectError> {
+    pub fn with_artifact(mut self, own: ArtifactDraft) -> Result<Self, ProjectError> {
         self.check_model()?;
         let items = Items::of(self.model());
         let losses = own.transfers.iter().map(|own| items.loss(own)).collect();
@@ -383,6 +404,11 @@ impl Project {
             made_from: self.design(),
             losses: losses.ok_or_else(|| ProjectError::UnknownItem(own.name.clone()))?,
         };
+        if self.artifacts.get(&own.name).is_some_and(|previous| {
+            previous.format != made.format || previous.contents != made.contents
+        }) {
+            self.verifications.artifact_changed(&own.name);
+        }
         let mut artifacts = self.artifacts;
         artifacts.insert(own.name, made);
         check_names(artifacts.keys())?;
@@ -391,7 +417,9 @@ impl Project {
 
     /// The project without a finished file. Verdicts about it do not count any more
     pub fn without_artifact(mut self, name: &FileName) -> Self {
-        self.artifacts.remove(name);
+        if self.artifacts.remove(name).is_some() {
+            self.verifications.artifact_changed(name);
+        }
         self
     }
 

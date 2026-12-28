@@ -6,8 +6,9 @@ use feruscad_files::parametric::{
     Checker, Formula, IntentKind, ItemId, Origin, Outcome, ParametricModel, Status,
 };
 use feruscad_project::{
-    ArtifactState, Cause, Evidence, ItemName, Loss, MetadataKind, Project, ProjectError,
-    ProjectParts, Reopened, Revocation, Standing, Verdict, open_project_bytes, save_project_bytes,
+    ArtifactDraft, ArtifactState, Cause, Evidence, ItemName, Loss, MetadataKind, Project,
+    ProjectError, ProjectParts, Reopened, Revocation, Standing, Verdict, open_project_bytes,
+    save_project_bytes,
 };
 
 use crate::bracket::{SOURCE, bench, bracket, file, key, note, sources, whole};
@@ -17,18 +18,18 @@ pub(crate) fn reopened(project: &Project) -> Reopened {
     open_project_bytes(&save_project_bytes(project).unwrap().bytes).unwrap()
 }
 
-/// Everything in a model but its answers, with every bit of every number
-fn look(own: &ParametricModel) -> String {
-    let requirements: Vec<_> = own.requirements().map(|own| own.0).collect();
-    format!(
-        "{:?} {:?} {:?} {:?} {:?} {requirements:?} {:?}",
-        own.name(),
-        own.parameters(),
-        own.parts(),
-        own.occurrences(),
-        own.mates(),
-        own.outputs()
-    )
+fn assert_same_design(a: &ParametricModel, b: &ParametricModel) {
+    assert_eq!(a.name(), b.name());
+    assert_eq!(a.parameters().formulas(), b.parameters().formulas());
+    assert_eq!(a.parts(), b.parts());
+    assert_eq!(a.occurrences(), b.occurrences());
+    assert_eq!(a.mates(), b.mates());
+    assert!(
+        a.requirements()
+            .map(|r| r.0)
+            .eq(b.requirements().map(|r| r.0))
+    );
+    assert_eq!(a.outputs(), b.outputs());
 }
 
 #[test]
@@ -44,7 +45,7 @@ fn an_assembly_with_mates_and_requirements_comes_back_whole_and_saves_to_the_sam
     assert_eq!(report.verifications.len(), 4);
     assert_eq!(report.artifacts.len(), 2);
 
-    assert_eq!(look(back.model()), look(project.model()));
+    assert_same_design(back.model(), project.model());
     assert_eq!(back.sources(), project.sources());
     assert_eq!(back.sources().files()[&file("main.fcad")].bytes(), SOURCE);
     assert_eq!(back.metadata(), project.metadata());
@@ -216,16 +217,44 @@ fn an_answer_that_a_change_took_away_before_saving_never_counts_again() {
 }
 
 #[test]
+fn restoring_a_checked_file_does_not_restore_a_verdict() {
+    let first = whole();
+    let name = file("bracket.step");
+    let file = &first.artifacts()[&name];
+    let draft = ArtifactDraft {
+        name: name.clone(),
+        format: file.format(),
+        role: file.role(),
+        contents: file.contents().bytes().to_vec(),
+        transfers: vec![],
+    };
+    let removed = first.without_artifact(&name);
+    let restored = reopened(&removed).project.with_artifact(draft).unwrap();
+    assert_eq!(
+        restored
+            .verifications()
+            .filter(|(_, s)| s.is_current())
+            .count(),
+        3
+    );
+    assert!(
+        restored
+            .verifications()
+            .any(|(v, s)| matches!(v.by(), Checker::Outside(_)) && !s.is_current())
+    );
+}
+
+#[test]
 fn every_note_for_a_check_is_part_of_what_was_checked() {
     let other = note(MetadataKind::Material, "PLA\n");
     let project = whole().with_metadata(file("filament.txt"), other).unwrap();
     let inputs = Standing::Invalidated(vec![Cause::CheckInputs]);
     assert_eq!(project.verifications().len(), 4);
     assert!(project.verifications().all(|(_, own)| own == inputs));
-    // the very same note makes it the project that was checked again
+    // restoring a note cannot restore verification
     let same = note(MetadataKind::Material, "PETG, dried\n");
     let project = project.with_metadata(file("filament.txt"), same).unwrap();
-    assert!(project.verifications().all(|(_, own)| own.is_current()));
+    assert!(project.verifications().all(|(_, own)| !own.is_current()));
 
     let clash = project.with_metadata(file("Printer.json"), note(MetadataKind::Note, ""));
     let (a, b) = (file("Printer.json"), file("printer.json"));
