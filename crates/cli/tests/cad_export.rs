@@ -1876,3 +1876,109 @@ fn build() -> Result<Design> {
         strict_refusal(&folder, flag, path, reason);
     }
 }
+
+#[test]
+fn freecad_drills_from_the_authored_height_after_a_skim_or_slot() {
+    let source = include_str!("../../lang/tests/parametric/drill-after-cut.fcad");
+    for (width, removed) in [(64, 2400.), (4, 160.)] {
+        for (depth, blind) in [("", false), (", depth: 4mm", true)] {
+            let model = source
+                .replace("width: 64mm", &format!("width: {width}mm"))
+                .replace("radius: 3mm", &format!("radius: 3mm{depth}"));
+            let folder = Folder::new("cad-drill-after-cut", &[("model.fcad", &model)]);
+            for height in [10, 12] {
+                let (report, bytes) = editable_document(
+                    &folder,
+                    &["--cad-history", "strict", &format!("thick={height}mm")],
+                );
+                let text = xml(&bytes, "Document.xml");
+                assert_has(
+                    object(&text, "Sketch002"),
+                    &[
+                        "Parameters.p_thick",
+                        ".Placement.Base.z",
+                        &format!("Pz=\"{height}\""),
+                    ],
+                );
+                let pocket = object(&text, "Pocket001");
+                if blind {
+                    assert_has(pocket, &["<Integer value=\"0\"/>", "<Float value=\"4\"/>"]);
+                } else {
+                    assert_has(pocket, &["<Integer value=\"1\"/>"]);
+                }
+                let length = if blind { 4. } else { f64::from(height) };
+                let in_stock = if width == 64 { length - 1. } else { length };
+                let expected = 2400. * f64::from(height) - removed - 9. * PI * in_stock;
+                let body = &report["export"]["fcstd"]["bodies"][0];
+                assert_eq!(body["features"], 3);
+                assert!((body["volume_mm3"].as_f64().unwrap() - expected).abs() < 2.);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_skimmed_drilled_part_keeps_its_neighbor_editable() {
+    let source = include_str!("../../lang/tests/parametric/drill-after-cut.fcad").replace(
+        "drilled)?]",
+        "drilled)?, part(\"plain\", box(width: 10mm, depth: 12mm, height: 6mm, center: (90mm, 10mm, 3mm))?)?]",
+    );
+    let folder = Folder::new("cad-skim-pair", &[("model.fcad", &source)]);
+    let (report, bytes) = editable_document(&folder, &["--cad-history", "strict"]);
+    assert_eq!(report["export"]["fcstd"]["parametric"], 2);
+    let saved = read_fcstd(&bytes).unwrap();
+    let labels: Vec<_> = saved
+        .objects
+        .iter()
+        .filter(|o| o.kind == "PartDesign::Body")
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(labels, ["plate", "plain"]);
+    let (report, _) =
+        editable_document(&folder, &["--cad-history", "strict", "--cad-part", "plain"]);
+    assert_eq!(report["export"]["fcstd"]["bodies"][0]["volume_mm3"], 720.);
+}
+
+#[test]
+fn cavity_and_later_drill_stay_editable_in_both_center_orders() {
+    let source = r#"//! Tray with a drain
+/// Stock height
+input thick: Length = 10mm in 8mm..=16mm
+fn build() -> Result<Design> {
+    let stock = box(width: 60mm, depth: 40mm, height: thick, center: (30mm, 20mm, thick / 2))?
+    let cavity = box(width: 56mm, depth: 36mm, height: thick, center: (30mm, 20mm, 2mm + thick / 2))?
+    let tray = stock.cut(cavity)?
+    let opened = tray.drill(at: (15mm, 20mm, thick), way: -Z, radius: 3mm)?
+    design(parts: [part("tray", opened)?])
+}"#;
+    for center in ["2mm + thick / 2", "thick / 2 + 2mm"] {
+        let model = source.replace("2mm + thick / 2", center);
+        let folder = Folder::new("cad-tray", &[("model.fcad", &model)]);
+        for height in [10, 14] {
+            let report = export(
+                &folder,
+                &[
+                    "--cad-history",
+                    "strict",
+                    "--ipt",
+                    "tray.ipt",
+                    "--f3d",
+                    "tray.f3d",
+                    &format!("thick={height}mm"),
+                ],
+            );
+            let cad = report["export"]["cad"].as_array().unwrap();
+            assert_eq!(cad.len(), 2);
+            for entry in cad {
+                assert_eq!(entry["editability"], "editable_history", "{entry}");
+                let mesh = reopen(&folder, entry["path"].as_str().unwrap());
+                let expected = f64::from(2400 * height - 56 * 36 * (height - 2)) - 18. * PI;
+                assert!((mesh.volume() - expected).abs() < 1., "{entry}");
+                for z in [0., 2.] {
+                    assert!(mesh.places().flatten().any(|p| (p.z - z).abs() < 1e-5
+                        && (v2(p.x - 15., p.y - 20.).len() - 3.).abs() < 1e-5));
+                }
+            }
+        }
+    }
+}

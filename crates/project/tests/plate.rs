@@ -4,9 +4,9 @@ use std::io::{Cursor, Read};
 
 use feruscad::Printer;
 use feruscad_files::parametric::{
-    Depth, EdgeName, Formula, HistoryMode, IntentKind, Key, Origin, Outcome, OutputError,
+    Depth, EdgeName, Formula, HistoryMode, IntentKind, ItemId, Key, Origin, Outcome, OutputError,
     OutputFormat, ParametricModel, PlannedFeature, PlannedLoop, PlannedOutput, PlannedPoint,
-    PlannedRule, PlannedSketch, Rebuilt, Status, StepOrigin, Support, Work,
+    PlannedRule, PlannedSketch, Rebuilt, Status, StepOrigin, Support, Transfer, Work,
 };
 use feruscad_files::{FcstdCache, read_fcstd};
 use feruscad_kernel::{FaceName, PlaneName, v2, v3};
@@ -353,6 +353,16 @@ fn compound_tool_round_trips_with_independent_stages() {
         .unwrap()
         .into_complete()
         .unwrap();
+    let blank = model.feature_id(&key("pin"), &key("blank")).unwrap();
+    let model = model
+        .with_note(Transfer {
+            of: ItemId::Feature(blank),
+            what: IntentKind::Features,
+            origin: Origin::Inferred,
+            outcome: Outcome::Translated,
+            why: "tool stock".into(),
+        })
+        .unwrap();
     let entry: FileName = "tool.fcad".parse().unwrap();
     let project = Project::new(ProjectParts {
         sources: Sources::new(entry.clone(), [(entry, text.as_bytes().to_vec())]).unwrap(),
@@ -362,6 +372,17 @@ fn compound_tool_round_trips_with_independent_stages() {
     })
     .unwrap();
     let saved = reopen(&project);
+    let blank = saved
+        .model()
+        .feature_id(&key("pin"), &key("blank"))
+        .unwrap();
+    assert!(
+        saved
+            .model()
+            .transfers()
+            .iter()
+            .any(|note| note.of == ItemId::Feature(blank) && note.why == "tool stock")
+    );
     let wider = saved
         .model()
         .with_parameter(&key("width"), Formula::mm(16.))

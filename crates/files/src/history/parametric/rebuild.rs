@@ -736,7 +736,44 @@ impl ParametricModel {
 impl PlannedPart {
     // a tool as tall as the stock, starting strictly inside it, removes exactly
     // the interval from the tool's base to the stock cap for every permitted size
-    fn capped_cut(&self, model: &ParametricModel) -> Option<Work> {
+    fn capped_cut(
+        &self,
+        model: &ParametricModel,
+        height: &Formula,
+        cap: &FaceName,
+    ) -> Option<Work> {
+        let Work::Boolean {
+            op: Boolean::Cut,
+            tool:
+                Operand::Prism {
+                    on: PlaneName::Xy,
+                    sketch,
+                    height: travel,
+                },
+        } = &self.then.first()?.work
+        else {
+            return None;
+        };
+        let offset = sketch.offset()?;
+        let floor = offset.translated_origin();
+        if height != travel
+            || model.floor(&floor)? <= 0.
+            || model.required_ceiling(&floor)? >= model.floor(height)?
+        {
+            return None;
+        }
+        let mut profile = sketch.clone();
+        profile.clear_offset();
+        Some(Work::Pocket {
+            on: Support::Face(cap.clone()),
+            sketch: profile,
+            depth: Depth::Blind(height.clone() - offset.clone()),
+        })
+    }
+
+    // a drill at stock height still has a valid datum if earlier cuts removed
+    // or split the cap. Only a writer's copy may acquire a face dependency
+    fn on_caps(&self, model: &ParametricModel, built: &RebuiltPart, source: &Self) -> Option<Self> {
         let FirstWork::Pad {
             on: PlaneName::Xy,
             sketch: stock,
@@ -746,34 +783,55 @@ impl PlannedPart {
         else {
             return None;
         };
-        let [cut] = self.then.as_slice() else {
-            return None;
-        };
-        let Work::Pocket {
-            on: Support::Plane(PlaneName::Xy),
-            sketch,
-            depth: Depth::AlongNormal(travel),
-        } = &cut.work
-        else {
-            return None;
-        };
-        let offset = sketch.offset()?;
-        let floor = offset.translated_origin();
-        if stock.offset().is_some()
-            || height != travel
-            || model.floor(&floor)? <= 0.
-            || model.required_ceiling(&floor)? >= model.floor(height)?
-        {
+        if stock.offset().is_some() {
             return None;
         }
-        let mut profile = sketch.clone();
-        profile.clear_offset();
-        Some(Work::Pocket {
-            on: Support::Face(FaceName::feature(self.first.name.as_str()).end()),
-            sketch: profile,
-            depth: Depth::Blind(height.clone() - offset.clone()),
-        })
+        let cap = FaceName::feature(self.first.name.as_str()).end();
+        let mut plan = Cow::Borrowed(self);
+        if let Some(work) = source.capped_cut(model, height, &cap) {
+            plan.to_mut().then[0].work = work;
+        }
+        for (index, step) in self.then.iter().enumerate() {
+            let Work::Pocket {
+                on: Support::Plane(PlaneName::Xy),
+                sketch,
+                depth: Depth::Blind(_) | Depth::Through,
+            } = &step.work
+            else {
+                continue;
+            };
+            if sketch.offset() == Some(height)
+                && built
+                    .stage_solid(index)
+                    .is_some_and(|s| unique_cap(s, &cap))
+                && let Work::Pocket { on, sketch, .. } = &mut plan.to_mut().then[index].work
+            {
+                *on = Support::Face(cap.clone());
+                sketch.clear_offset();
+            }
+        }
+        match plan {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(changed) => Some(changed),
+        }
     }
+}
+
+fn unique_cap(solid: &Solid, cap: &FaceName) -> bool {
+    let Ok(topology) = solid.topology() else {
+        return false;
+    };
+    let Ok(face) = topology.named_face(cap) else {
+        return false;
+    };
+    face.is_exact()
+        && matches!(face.surface(), Surface::Flat { outward, .. } if outward.vector().z == 1.)
+        && topology
+            .faces()
+            .iter()
+            .filter(|f| f.surface().is_flush_with(face.surface()))
+            .count()
+            == 1
 }
 
 impl Rebuilt {
@@ -786,21 +844,11 @@ impl Rebuilt {
         let built = self.part(name)?;
         let parameters = self.model.parameters();
         let plan = part.extrusion_plan(parameters);
-        if matches!(
-            part.then.first().map(|s| &s.work),
-            Some(Work::Boolean {
-                op: Boolean::Cut,
-                ..
-            })
-        ) && let Some(work) = plan.capped_cut(&self.model)
+        if let Some(capped) = plan.on_caps(&self.model, built, part)
+            && let Ok(replay) = capped.built(parameters)
+            && replay.matches_solid(&built.solid)
         {
-            let mut capped = plan.as_ref().clone();
-            capped.then[0].work = work;
-            if let Ok(replay) = capped.built(parameters)
-                && replay.matches_solid(&built.solid)
-            {
-                return Some((Cow::Owned(capped), Cow::Owned(replay)));
-            }
+            return Some((Cow::Owned(capped), Cow::Owned(replay)));
         }
         Some((plan, Cow::Borrowed(built)))
     }

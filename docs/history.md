@@ -71,8 +71,16 @@ It is for programs that read or write CAD files. For a part of your own, a [`.fc
 - **Any edit takes back all answers.** A requirement that held is `invalidated` then, with the change that did it. `rebuild` measures again what it can
 - **A claim is no check.** What somebody found out outside, such as in a load test, is `claimed` with their name. The requirement stays open, and nothing in
   such a model makes a design verified
-- `Rebuilt::write` gives the bytes of a STEP or FreeCAD file with what became of each thing in it. Equations, mates and requirements are in
-  neither format, and the answer lists each one
+- `Rebuilt::write` gives the bytes of a STEP or FreeCAD file and reports what each file keeps.
+  A [project](project-format.md) saves the editable model for another session.
 
-Not in it yet: steps that turn a sketch around an axis, new names for steps, and a file that a later session opens again. The steps are
-pads, pockets, fillets and chamfers on a sketch, a finished solid or an import.
+In a parametric JSON report, `pad` and `pocket` use a sketch on a plane or a face. A drill from
+a specified height keeps that height even if an earlier cut removes or splits the top face.
+A free tool uses `join` to add material, `cut` to remove it, or `common` to keep the intersection.
+A single prism keeps its sketch and finite height on that step. For a compound tool, the report
+lists its own steps first. The Boolean's `needs` lists the previous stock step and the last tool step.
+Fillets and chamfers keep their named edge references.
+
+Capture checks at most 1,024 visits per expanded part and 32 nested tool levels. Repeated uses
+of a solid count separately because each needs its own feature IDs. If expansion exceeds either
+limit, capture reports the part as omitted. Other parts can still have editable history.

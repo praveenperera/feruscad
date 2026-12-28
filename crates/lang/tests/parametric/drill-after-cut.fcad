@@ -1,0 +1,10 @@
+//! Drill from the original height after cutting the top
+/// Stock height
+input thick: Length = 10mm in 8mm..=14mm
+fn build() -> Result<Design> {
+    let stock = rectangle(width: 60mm, height: 40mm, at: (30mm, 20mm))?.extrude(thick)?
+    let slab = box(width: 64mm, depth: 44mm, height: 2mm, center: (30mm, 20mm, thick))?
+    let trimmed = stock.cut(slab)?
+    let drilled = trimmed.drill(at: (15mm, 20mm, thick), way: -Z, radius: 3mm)?
+    design(parts: [part("plate", drilled)?])
+}

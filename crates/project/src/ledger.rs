@@ -118,9 +118,8 @@ impl Items {
         names.extend(parameters.map(|own| ItemName::Parameter(own.0.clone())));
         for own in model.parts() {
             names.push(ItemName::Part(own.name.clone()));
-            let then = own.then.iter().map(|own| &own.name);
-            for step in [&own.first.name].into_iter().chain(then) {
-                let (part, step) = (own.name.clone(), step.clone());
+            for member in own.members() {
+                let (part, step) = (own.name.clone(), member.name.clone());
                 names.push(ItemName::Sketch {
                     part: part.clone(),
                     step: step.clone(),

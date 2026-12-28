@@ -101,7 +101,16 @@ A role has to fit its folder. The other roles are `ledger`, `verifications`, `im
 
 A value has its amount in the stored unit, which is mm, degrees, tonnes, seconds and kelvin, with the exponents of its unit such as
 `"length": 1`. The signs are `plus`, `minus`, `times`, `over`, `maximum`, `negative`, `absolute` and `squared`.
-Sketches keep their plane offset, point definitions, constraints and loop orientation. Pockets keep the direction of a finite cut or an explicit through cut. Requirements can also measure the final size or volume.
+Sketches keep their plane offset, point definitions, constraints and loop orientation. A `pad` or
+`pocket` uses a sketch on a plane or a face. Pockets keep the direction of a finite cut or an
+explicit through cut. Requirements can also measure the final size or volume.
+
+Each part has a `first` step and an ordered `then` list. A free Boolean step stores its tool under
+`work.join`, `work.cut` or `work.common` (intersection). A `prism` tool stores its plane, sketch and
+finite height. A `construction` tool has a name, its own first pad and a list of later steps.
+These can include further Boolean tools. The receiving step uses the result of the entire chain.
+Each nested `construction` counts as one level. A `prism` and successive steps at the same level
+do not add nesting.
 
 A model is written, read back and compared with the first one before a project takes it. One that would come back in any other way is
 refused with `NotPortable`, and never saved with something missing.
@@ -209,6 +218,7 @@ hold for saving too, so what was saved can be opened.
 | growth of an entry of more than 1 MiB, or of all together | 200 times |
 | steps of a formula inside of each other | 256 |
 | parameters that need each other in a row | 256 |
+| nested Boolean tool constructions | 8 |
 
 These are refused as well:
 

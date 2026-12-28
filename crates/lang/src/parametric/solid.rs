@@ -17,12 +17,12 @@ struct FeatureNames {
 }
 
 impl FeatureNames {
-    fn new(body: &Node) -> Self {
-        Self {
-            reserved: body.feature_names().collect(),
+    fn new(body: &Node) -> Option<Self> {
+        Some(Self {
+            reserved: body.feature_names()?.collect(),
             seen: BTreeSet::new(),
             next: 0,
-        }
+        })
     }
 
     fn identify<'a>(&mut self, node: &'a Node, default: Key) -> Option<(Key, &'a Node)> {
@@ -52,7 +52,7 @@ impl Node {
     fn face(&self, body: &Node) -> Option<FaceName> {
         let name = self.arg(0)?.key()?;
         // a shared label can select faces on multiple tools, never silently pick the first
-        if body.feature_names().filter(|label| *label == name).count() != 1 {
+        if body.feature_names()?.filter(|label| *label == name).count() != 1 {
             return None;
         }
         let base = FaceName::feature(name.as_str());
@@ -109,26 +109,35 @@ impl Node {
         }
     }
 
-    fn feature_names(&self) -> impl Iterator<Item = Key> {
+    // the syntax shares let bindings, but each use needs its own feature IDs.
+    // bound the entire expanded tree before chain allocates any sketches
+    fn feature_names(&self) -> Option<impl Iterator<Item = Key>> {
+        const MAX_VISITS: usize = 1024;
+        const MAX_TOOL_DEPTH: usize = 32;
+        let mut remaining = MAX_VISITS;
         let mut labels = Vec::new();
-        let mut pending = vec![self];
-        while let Some(body) = pending.pop() {
+        let mut pending = vec![(self, 0)];
+        while let Some((body, depth)) = pending.pop() {
+            if depth > MAX_TOOL_DEPTH {
+                return None;
+            }
             for step in body.steps() {
+                remaining = remaining.checked_sub(1)?;
                 if let Some(tool) = step.tool() {
                     if tool.call() == "named" {
                         labels.extend(tool.arg(1).and_then(Node::key));
-                        pending.extend(tool.arg(0));
+                        pending.push((tool.arg(0)?, depth + 1));
                     } else if matches!(step.call(), "cut" | "join" | "common") {
-                        pending.push(tool);
+                        pending.push((tool, depth + 1));
                     }
                 }
             }
         }
-        labels.into_iter()
+        Some(labels.into_iter())
     }
 
     fn body(&self, name: Key) -> Option<PlannedPart> {
-        self.chain(name, &mut FeatureNames::new(self))
+        self.chain(name, &mut FeatureNames::new(self)?)
     }
 
     fn chain(&self, name: Key, names: &mut FeatureNames) -> Option<PlannedPart> {
@@ -152,7 +161,7 @@ impl Node {
             let (name, tool) = names.identify(step.tool()?, key(&format!("step_{}", i + 1)))?;
             let work = match step.call() {
                 "drill" => Work::Pocket {
-                    on: Support::Face(FaceName::feature(part.first.name.as_str()).end()),
+                    on: Support::Plane(PlaneName::Xy),
                     sketch: step.drill(top.as_ref()?)?,
                     depth: match step.arg(4) {
                         Some(d) => Depth::Blind(d.length()?),

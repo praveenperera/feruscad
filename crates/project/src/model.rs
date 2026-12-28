@@ -25,9 +25,15 @@ use crate::ledger::{Items, Loss};
 use solid::{ReaderText, SolidText};
 use text::{ModelText, RequirementText};
 
+// each level adds a part, its steps and an operand to the archive
+const MAX_TOOL_DEPTH: usize = 8;
+
 /// Why a model cannot go into a project and come back as the same model
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum NotPortable {
+    /// The tool construction exceeds the project nesting limit
+    #[error("a project can contain at most {MAX_TOOL_DEPTH} nested Boolean tools")]
+    ToolNesting,
     /// A formula that no file keeps
     #[error(transparent)]
     Formula(#[from] FormulaTextError),
@@ -70,6 +76,9 @@ pub enum NotPortable {
 /// Why the text of a model gives no model
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum ModelReadError {
+    /// The tool construction exceeds the project nesting limit
+    #[error("a project can contain at most {MAX_TOOL_DEPTH} nested Boolean tools")]
+    ToolNesting,
     /// No JSON, or not that of a model
     #[error("{0}")]
     Text(String),

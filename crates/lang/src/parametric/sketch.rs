@@ -209,7 +209,11 @@ impl Node {
             center: plan.pin([x, y]),
             radius: self.arg(3)?.length()?,
         };
-        PlannedSketch::new(plan.points, plan.rules, outline, vec![]).ok()
+        Some(
+            PlannedSketch::new(plan.points, plan.rules, outline, vec![])
+                .ok()?
+                .with_offset(z),
+        )
     }
 
     pub(super) fn pad(&self) -> Option<(PlannedSketch, Formula)> {

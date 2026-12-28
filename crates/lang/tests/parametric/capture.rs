@@ -1,11 +1,11 @@
 //! Checked models, edits and rebuilds through the public interface.
 use feruscad::{Design, Exceptions, Printer, Volume};
-use feruscad_files::graph::FeatureGraph;
+use feruscad_files::graph::{FeatureGraph, FeatureKind};
 use feruscad_files::parametric::{
     Boolean, EdgeName, FirstWork, Formula, IntentKind, Key, ModelError, Operand, Origin, Outcome,
-    ParametricModel, PlannedFeature, PlannedRule, Status, StepOrigin, Work,
+    ParametricModel, PlannedFeature, PlannedRule, Status, StepOrigin, Support, Work,
 };
-use feruscad_kernel::FaceName;
+use feruscad_kernel::{FaceName, PlaneName};
 use feruscad_lang::parametric::{Capture, Error, lower, lower_part};
 use feruscad_lang::source::Source;
 use feruscad_lang::{Job, run};
@@ -1045,6 +1045,23 @@ fn free_tools_follow_the_box_and_lid_dimensions() {
         let built = current.rebuild().unwrap();
         let base = built.part(&k("base")).unwrap();
         let lid = built.part(&k("lid")).unwrap();
+        let graph = FeatureGraph::of_model(&built, &[]).unwrap();
+        assert_eq!(
+            graph.feature("base", "base").unwrap().kind,
+            FeatureKind::Pad
+        );
+        assert_eq!(
+            graph.feature("base", "step_1").unwrap().kind,
+            FeatureKind::Cut
+        );
+        assert_eq!(
+            graph.feature("lid", "step_1").unwrap().kind,
+            FeatureKind::Join
+        );
+        let json = graph.to_json().unwrap();
+        for kind in ["pad", "cut", "join"] {
+            assert!(json.contains(&format!(r#""kind": "{kind}""#)));
+        }
         for (part, value) in [(base, expected[0]), (lid, expected[1])] {
             assert_eq!(part.stage_count(), 2);
             assert!(part.stage_solid(2).is_none());
@@ -1104,6 +1121,11 @@ fn intersection_replays_the_tool_chain_before_consuming_it() {
             ["base", "core"]
         );
         assert_eq!(graph.feature("pin", "core").unwrap().needs, ["blank"]);
+        assert_eq!(
+            graph.feature("pin", "step_1").unwrap().kind,
+            FeatureKind::Common
+        );
+        assert!(graph.to_json().unwrap().contains(r#""kind": "common""#));
         assert_eq!(
             graph.feature("pin", "blank").unwrap().id,
             Some(id.to_string())
@@ -1254,4 +1276,74 @@ fn build() -> Result<Design> {
             assert!((part.solid.volume() - expected).abs() < 1e-5);
         }
     }
+}
+
+#[test]
+fn a_height_drill_only_uses_a_unique_cap_in_the_writer_copy() {
+    let source = include_str!("drill-after-cut.fcad");
+    for width in [64, 4, 16] {
+        let program = source.replace("width: 64mm", &format!("width: {width}mm"));
+        let program = if width == 16 {
+            program.replace("depth: 44mm", "depth: 16mm")
+        } else {
+            program
+        };
+        let built = model(&program).rebuild().unwrap();
+        let part = &built.model().parts()[0];
+        let graph = FeatureGraph::of_model(&built, &[]).unwrap();
+        assert_eq!(
+            graph.feature("plate", "step_2").unwrap().kind,
+            FeatureKind::Pocket
+        );
+        assert!(graph.to_json().unwrap().contains(r#""kind": "pocket""#));
+        let datum = |work: &Work| {
+            matches!(work, Work::Pocket { on: Support::Plane(PlaneName::Xy), sketch, .. }
+            if sketch.offset() == Some(&Formula::of(&k("thick"))))
+        };
+        let (writer, replay) = built.extrusions(&k("plate")).unwrap();
+        assert!(datum(&part.then[1].work));
+        if width == 16 {
+            assert!(
+                matches!(&writer.then[1].work, Work::Pocket { on: Support::Face(face), sketch, .. }
+                if *face == FaceName::feature("base").end() && sketch.offset().is_none())
+            );
+        } else {
+            assert!(datum(&writer.then[1].work));
+        }
+        assert!(replay.matches_solid(&built.parts()[0].solid));
+    }
+}
+
+#[test]
+fn shared_boolean_subtrees_stop_before_expanding_the_whole_tree() {
+    use std::fmt::Write as _;
+    let mut source = String::from(
+        r#"//! Repeated operands
+fn build() -> Result<Design> {
+    let s0 = rectangle(width: 60mm, height: 40mm)?.extrude(10mm)?
+"#,
+    );
+    for n in 1..=16 {
+        let prev = n - 1;
+        writeln!(
+            source,
+            "    let p{n} = circle(radius: 1mm, at: ({n}mm, 0mm))?.extrude(5mm)?"
+        )
+        .unwrap();
+        writeln!(source, "    let s{n} = s{prev}.common(s{prev}.cut(p{n})?)?").unwrap();
+    }
+    source.push_str(
+        r#"    design(parts: [part("shared", s16)?, part("plain", s0)?])
+}"#,
+    );
+    let partial = capture(&source).into_complete().unwrap_err();
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .any(|note| note.what == IntentKind::Features && note.why.contains("shared"))
+    );
+    let kept = partial.into_partial_model();
+    assert_eq!(kept.parts().len(), 1);
+    assert_eq!(kept.parts()[0].name, k("plain"));
 }

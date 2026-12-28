@@ -11,13 +11,14 @@ use feruscad_files::parametric::{
 };
 use feruscad_kernel::{Affine, FaceName, FacePart, Placement, Solid, v2, v3};
 use serde::{Deserialize, Serialize};
+use serde_json::value::{RawValue, to_raw_value};
 
 use super::formula::FormulaText;
 use super::solid::SolidText;
 use super::words::{
     LimitWord, MeasurementWord, PlaneWord, PurposeWord, SchemaWord, StepOriginWord,
 };
-use super::{ModelReadError, NotPortable};
+use super::{MAX_TOOL_DEPTH, ModelReadError, NotPortable};
 use crate::json::{Name, Number};
 
 /// Most parameters that need each other in a row. Working them out goes one call deeper for each
@@ -112,7 +113,8 @@ enum OperandText {
         sketch: SketchText,
         height: FormulaText,
     },
-    Construction(Box<PartText>),
+    // read one chain at a time so the tool limit applies before serde descends
+    Construction(Box<RawValue>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -336,7 +338,9 @@ impl ModelText {
                     formula: FormulaText::of(formula)?,
                 })
             })?,
-            parts: each(model.parts(), |own| PartText::of(own, &mut solids))?,
+            parts: each(model.parts(), |own| {
+                PartText::of(own, &mut solids, MAX_TOOL_DEPTH)
+            })?,
             occurrences: model.occurrences().iter().map(OccurrenceText::of).collect(),
             mates: each(model.mates(), MateText::of)?,
             requirements: each(model.requirements(), |(own, _)| RequirementText::of(own))?,
@@ -360,7 +364,7 @@ impl ModelText {
         check_rows(&parameters)?;
         let parts = ModelParts {
             parameters: Parameters::new(parameters)?,
-            parts: each(self.parts, |own| own.part(solids))?,
+            parts: each(self.parts, |own| own.part(solids, MAX_TOOL_DEPTH))?,
             occurrences: each(self.occurrences, OccurrenceText::occurrence)?,
             mates: each(self.mates, MateText::mate)?,
             requirements: each(self.requirements, RequirementText::requirement)?,
@@ -417,7 +421,11 @@ fn check_rows(all: &[(Key, feruscad_files::parametric::Formula)]) -> Read<()> {
 }
 
 impl PartText {
-    fn of(own: &PlannedPart, solids: &mut BTreeMap<Key, SolidText>) -> Written<Self> {
+    fn of(
+        own: &PlannedPart,
+        solids: &mut BTreeMap<Key, SolidText>,
+        remaining: usize,
+    ) -> Written<Self> {
         let work = match &own.first.work {
             FirstWork::Pad {
                 on,
@@ -443,11 +451,11 @@ impl PartText {
                 name: (&own.first.name).into(),
                 work,
             },
-            then: each(&own.then, StepText::of)?,
+            then: each(&own.then, |step| StepText::of(step, remaining))?,
         })
     }
 
-    fn part(self, solids: &BTreeMap<Key, Arc<Solid>>) -> Read<PlannedPart> {
+    fn part(self, solids: &BTreeMap<Key, Arc<Solid>>, remaining: usize) -> Read<PlannedPart> {
         let name = self.name.0;
         let work = match self.first.work {
             FirstWorkText::Pad {
@@ -473,13 +481,13 @@ impl PartText {
                 name: self.first.name.0,
                 work,
             },
-            then: each(self.then, StepText::step)?,
+            then: each(self.then, |step| step.step(remaining))?,
         })
     }
 }
 
 impl StepText {
-    fn of(own: &PlannedFeature) -> Written<Self> {
+    fn of(own: &PlannedFeature, remaining: usize) -> Written<Self> {
         let edges = |all: &[EdgeName]| each(all, |own| pair(own.0.each_ref(), FaceText::of));
         let work = match &own.work {
             Work::Boolean { op, tool } => {
@@ -489,9 +497,13 @@ impl StepText {
                         sketch: SketchText::of(sketch)?,
                         height: FormulaText::of(height)?,
                     },
-                    Operand::Construction(part) => OperandText::Construction(Box::new(
-                        PartText::of(part, &mut BTreeMap::new())?,
-                    )),
+                    Operand::Construction(part) => {
+                        let next = remaining.checked_sub(1).ok_or(NotPortable::ToolNesting)?;
+                        let nested = PartText::of(part, &mut BTreeMap::new(), next)?;
+                        OperandText::Construction(
+                            to_raw_value(&nested).map_err(|e| NotPortable::Text(e.to_string()))?,
+                        )
+                    }
                 };
                 match op {
                     Boolean::Join => WorkText::Join(tool),
@@ -529,15 +541,15 @@ impl StepText {
         })
     }
 
-    fn step(self) -> Read<PlannedFeature> {
+    fn step(self, remaining: usize) -> Read<PlannedFeature> {
         let edges = |all: Vec<[FaceText; 2]>| {
             let all = all.into_iter();
             all.map(|own| EdgeName(own.map(FaceText::face))).collect()
         };
         let work = match self.work {
-            WorkText::Join(tool) => tool.boolean(Boolean::Join)?,
-            WorkText::Cut(tool) => tool.boolean(Boolean::Cut)?,
-            WorkText::Common(tool) => tool.boolean(Boolean::Common)?,
+            WorkText::Join(tool) => tool.boolean(Boolean::Join, remaining)?,
+            WorkText::Cut(tool) => tool.boolean(Boolean::Cut, remaining)?,
+            WorkText::Common(tool) => tool.boolean(Boolean::Common, remaining)?,
             WorkText::Pad { on, sketch, height } => Work::Pad {
                 on: on.support(),
                 sketch: sketch.sketch()?,
@@ -570,15 +582,21 @@ impl StepText {
 }
 
 impl OperandText {
-    fn boolean(self, op: Boolean) -> Read<Work> {
+    fn boolean(self, op: Boolean, remaining: usize) -> Read<Work> {
         let tool = match self {
             Self::Prism { on, sketch, height } => Operand::Prism {
                 on: on.into(),
                 sketch: sketch.sketch()?,
                 height: height.formula()?,
             },
-            Self::Construction(part) => {
-                Operand::Construction(Box::new(part.part(&BTreeMap::new())?))
+            Self::Construction(raw) => {
+                let next = remaining
+                    .checked_sub(1)
+                    .ok_or(ModelReadError::ToolNesting)?;
+                let part: PartText = serde_json::from_str(raw.get())
+                    .map_err(|e| ModelReadError::Text(e.to_string()))?;
+                drop(raw);
+                Operand::Construction(Box::new(part.part(&BTreeMap::new(), next)?))
             }
         };
         Ok(Work::Boolean { op, tool })

@@ -369,3 +369,83 @@ fn many_face_names_on_a_portable_mesh_open_in_linear_time() {
     };
     assert_eq!(reopened.face_names().len(), 8_000);
 }
+
+#[test]
+fn nested_tools_stop_at_the_project_limit_on_save_and_open() {
+    use crate::bracket::{SOURCE, bracket, key, sources};
+    use crate::zipped::relist;
+    use feruscad_files::parametric::{
+        Boolean, Operand, PlannedFeature, PlannedPart, StepOrigin, Work,
+    };
+    use feruscad_project::{ModelReadError, NotPortable, Project, ProjectError, ProjectParts};
+
+    let nested = |levels| {
+        let original = bracket();
+        let stock = &original.parts()[0].first;
+        let mut steps = vec![];
+        for i in 0..levels {
+            let mut first = stock.clone();
+            first.name = key(&format!("stock_{i}"));
+            let name = key(&format!("tool_{i}"));
+            let part = PlannedPart {
+                name: name.clone(),
+                first,
+                then: steps,
+            };
+            steps = vec![PlannedFeature {
+                name,
+                origin: StepOrigin::Authored,
+                work: Work::Boolean {
+                    op: Boolean::Common,
+                    tool: Operand::Construction(Box::new(part)),
+                },
+            }];
+        }
+        let model = original
+            .with_feature(&key("plate"), steps.pop().unwrap())
+            .unwrap();
+        Project::new(ProjectParts {
+            sources: sources(SOURCE),
+            model,
+            imports: Default::default(),
+            metadata: Default::default(),
+        })
+    };
+    assert!(matches!(
+        nested(9),
+        Err(ProjectError::NotPortable(NotPortable::ToolNesting))
+    ));
+    let project = nested(8).unwrap();
+    let bytes = save_project_bytes(&project).unwrap().bytes;
+    let opened = open_project_bytes(&bytes).unwrap();
+    assert_eq!(opened.project.model().parts(), project.model().parts());
+
+    let files = unzipped(&bytes);
+    // go beyond serde's generic nesting limit as well as the project limit
+    for more in [1, 32] {
+        let mut model: serde_json::Value = serde_json::from_slice(&files["model.json"]).unwrap();
+        let last = model["parts"][0]["then"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        let root = &mut last["work"]["common"]["construction"];
+        let mut link = root.clone();
+        link["then"][0]["work"]["common"]["construction"] = serde_json::Value::Null;
+        for i in 0..more {
+            let mut parent = link.clone();
+            parent["first"]["name"] = format!("extra_{i}").into();
+            parent["then"][0]["name"] = format!("extra_tool_{i}").into();
+            parent["then"][0]["work"]["common"]["construction"] = root.take();
+            *root = parent;
+        }
+        let mut altered = files.clone();
+        altered.insert("model.json".into(), serde_json::to_vec(&model).unwrap());
+        relist(&mut altered, "model.json");
+        let error = open_project_bytes(&zipped(&altered)).unwrap_err();
+        assert!(
+            matches!(error, OpenError::Model(ModelReadError::ToolNesting)),
+            "{error}"
+        );
+    }
+}

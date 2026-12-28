@@ -180,10 +180,14 @@ impl Formula {
     // bounds for a center written as (floor + half_height) - half_height
     pub(super) fn translated_origin(&self) -> Self {
         if let FormulaExpr::Both(sum, FormulaOp::Minus, half) = self.view()
-            && let FormulaExpr::Both(origin, FormulaOp::Plus, added) = sum.as_ref()
-            && added == half
+            && let FormulaExpr::Both(left, FormulaOp::Plus, right) = sum.as_ref()
         {
-            return Self(origin.as_ref().clone());
+            if right == half {
+                return Self(left.as_ref().clone());
+            }
+            if left == half {
+                return Self(right.as_ref().clone());
+            }
         }
         self.clone()
     }
