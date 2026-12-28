@@ -15,7 +15,8 @@ build_module() {
   printf '%s: %s bytes raw, %s bytes gzip -9\n' "$file" "$(wc -c < "$file")" "$(wc -c < "$file.gz")"
 }
 
-build_module feruscad_wasm
+# Keep the core browser module compact with fat LTO; the on-demand cadmpeg module stays on thin LTO
+CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 build_module feruscad_wasm
 build_module feruscad_wasm_cadmpeg --features cadmpeg
 
 # Cloudflare limits each deployed asset to 25 MiB
