@@ -144,7 +144,7 @@ impl Parameter {
     }
 
     /// A parameter like this one, for another size
-    pub fn like(&self, ordinal: u32, owner: u64, role: &str, size: &Formula) -> Self {
+    pub fn like(&self, ordinal: u32, owner: u64, role: &str, size: &Formula, name: String) -> Self {
         Self {
             form: self.form,
             flag: 0,
@@ -157,7 +157,7 @@ impl Parameter {
             role: role.to_owned(),
             text: String::new(),
             unit: size.unit.text().to_owned(),
-            name: size.name.clone().unwrap_or_else(|| format!("d{ordinal}")),
+            name,
             value: size.value,
             collection: self.collection,
         }

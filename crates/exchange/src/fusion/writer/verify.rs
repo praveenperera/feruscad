@@ -2,6 +2,7 @@
 
 use super::{
     formula::Kind,
+    readback::bindings::Dimensions,
     recipe::{BodyId, Recipe, Step},
     structure::{
         design::{SKETCH, changed_body},
@@ -30,10 +31,31 @@ use std::{
 const CM: f64 = 10.;
 const SPECK: f64 = 1e-6;
 
+// a Boolean can leave a mesh vertex on a chord where a plane cuts a cylinder.
+// STEP restores the analytic intersection. Use its exact trim as the reference
+// only when the original topology comparison fails, without relaxing edge checks
+fn restored_matches(source: &Solid, saved: &feruscad_kernel::Topology<'_>) -> Result<bool> {
+    let step = super::lower::exchange(
+        std::slice::from_ref(source),
+        feruscad_files::RoundFaces::Exact,
+    )?;
+    ensure!(step.curved.facets == 0, "cannot restore exact trims");
+    let model = feruscad_files::read_step(step.into_text().as_bytes(), fusion::tolerance())?;
+    let solids = model.solids()?;
+    let [restored] = solids.as_slice() else {
+        bail!("expected one exact solid")
+    };
+    exact::matches(&restored.topology()?, saved)
+}
+
 pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
     let (a, b) = (source.topology()?, saved.topology()?);
     ensure!(
-        exact::matches(&a, &b)?,
+        exact::matches(&a, &b)?
+            || (a.vertices().len() == b.vertices().len()
+                && a.faces().len() == b.faces().len()
+                && a.edges().len() == b.edges().len()
+                && restored_matches(source, &b)?),
         "face or edge mismatch ({} vs {} faces, {} vs {} edges)",
         a.faces().len(),
         b.faces().len(),
@@ -114,9 +136,9 @@ pub(super) fn archive(bytes: &[u8], expected: &[Solid], recipe: Option<&Recipe>)
         let segment = Segment::of(&package, "Design")?.1;
         names::check(&segment)?;
         sizes(recipe, &segment)?;
-        timeline(recipe, &segment)?;
+        let targets = timeline(recipe, &segment)?;
         dependencies(recipe, &segment)?;
-        super::readback::features(recipe, ir)?;
+        super::readback::features(recipe, ir, targets)?;
     }
     Ok(())
 }
@@ -165,15 +187,16 @@ fn items(segment: &Segment) -> Result<Vec<(u64, &'static str)>> {
     named.collect()
 }
 
-fn timeline(recipe: &Recipe, segment: &Segment) -> Result<()> {
+fn timeline(recipe: &Recipe, segment: &Segment) -> Result<Dimensions> {
+    let mut targets = Dimensions::new();
     let timeline = items(segment)?;
     let found: Vec<_> = timeline.iter().map(|&(_, kind)| kind).collect();
     let wanted: Vec<_> = recipe.steps().map(kind).collect();
     ensure!(found == wanted, "the timeline is {found:?}");
     for ((id, _), step) in timeline.into_iter().zip(recipe.steps()) {
-        super::readback::bindings::check(recipe, segment, id, step)?;
+        super::readback::bindings::check(recipe, segment, id, step, &mut targets)?;
     }
-    Ok(())
+    Ok(targets)
 }
 
 fn dependencies(recipe: &Recipe, segment: &Segment) -> Result<()> {

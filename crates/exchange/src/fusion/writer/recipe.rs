@@ -418,6 +418,8 @@ struct Entry {
 /// Named sizes, sketches and the steps that use them
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recipe {
+    // keep unreferenced names free without evaluating their formulas
+    taken: BTreeSet<String>,
     sizes: Vec<NamedSize>,
     sketches: Vec<Sketch>,
     /// The sketch and height of each body
@@ -426,6 +428,19 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    /// Reserve source names before allocating any local dimensions
+    pub fn with_names<'a>(names: impl Iterator<Item = &'a str>) -> Self {
+        Self {
+            taken: names.map(str::to_ascii_lowercase).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Source names and generated names already assigned, folded for comparison
+    pub fn taken(&self) -> &BTreeSet<String> {
+        &self.taken
+    }
+
     /// Adds a size with a formula of sizes that this recipe has
     pub fn add_size(&mut self, name: &str, formula: Formula) -> Result<SizeId> {
         let name = name.parse::<ParameterName>()?;
@@ -437,6 +452,7 @@ impl Recipe {
             return Err(NameError::Conflict(s.name().into(), name.as_str().into()).into());
         }
         let (value, kind) = self.value(name.as_str(), &formula)?;
+        self.taken.insert(name.as_str().to_ascii_lowercase());
         self.sizes.push(NamedSize {
             name,
             value,

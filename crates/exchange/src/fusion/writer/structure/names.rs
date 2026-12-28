@@ -3,13 +3,45 @@
 //! Each list of parameters has a companion record with the same parameters by name
 
 use super::super::formula::NameError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::{OptionExt, Result, ensure};
 
 use super::bytes::{Reader, Writer};
 use super::parameter::Parameter;
 use super::segment::{Record, Segment};
+
+/// Names already used by the library or needed by later features
+#[derive(Clone, Debug)]
+pub struct Taken {
+    names: BTreeSet<String>,
+    next: u64,
+}
+
+impl Taken {
+    /// Include library parameters already present in the base archive
+    pub fn new(segment: &Segment, mut taken: BTreeSet<String>) -> Result<Self> {
+        for (_, p) in super::parameter::all(segment)? {
+            taken.insert(p.name.to_ascii_lowercase());
+        }
+        Ok(Self {
+            names: taken,
+            next: 0,
+        })
+    }
+
+    /// Skip both user names and previous automatic names
+    pub fn next(&mut self, ordinal: u32) -> String {
+        self.next = self.next.max(u64::from(ordinal));
+        loop {
+            let name = format!("d{}", self.next);
+            self.next += 1;
+            if !self.names.contains(&name) {
+                return name;
+            }
+        }
+    }
+}
 
 /// The type of the list
 pub const COLLECTION: &str = "B0556F58-EE09-46A7-B18F-E296F48E5B13";

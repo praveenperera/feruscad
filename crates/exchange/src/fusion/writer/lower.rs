@@ -409,10 +409,7 @@ fn relation(id: SketchId, rule: Rule) -> Result<SketchRelation<Planar>> {
         },
         Rule::Angle(from, to, size) => SketchRelation::Angle {
             between: AngleOperands::Between([curve(from)?, curve(to)?]),
-            sector: Some(AngleSector::Directed {
-                second_reversed: false,
-                clockwise: false,
-            }),
+            sector: Some(AngleSector::Minor),
             value: Dimension::Parameter(parameter_id(size)?),
         },
         Rule::SameLength(a, b) => SketchRelation::Equal {

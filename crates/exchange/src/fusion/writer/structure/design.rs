@@ -151,6 +151,7 @@ pub struct Design {
     segment: Segment,
     lists: Lists,
     parameters: Collection,
+    taken: names::Taken,
     origin: u64,
     bodies: Vec<Body>,
     clock: Clock,
@@ -305,7 +306,7 @@ fn property(record: &Record, name: &str) -> Result<u64> {
 
 impl Design {
     /// Takes a design of sketches and extrusions that each made a body
-    pub fn open(segment: Segment) -> Result<Self> {
+    pub fn open(segment: Segment, parameters: BTreeSet<String>) -> Result<Self> {
         let mut timeline: Timeline = Table::of(&segment)?.1;
         let mut extrusions = Vec::new();
         for &id in timeline.items().iter() {
@@ -316,10 +317,11 @@ impl Design {
                 ensure!(guid == SKETCH, "item {id} is no sketch");
             }
         }
-        Self::with_bodies(segment, &extrusions)
+        let taken = names::Taken::new(&segment, parameters)?;
+        Self::with_bodies(segment, &extrusions, taken)
     }
 
-    fn with_bodies(segment: Segment, extrusions: &[u64]) -> Result<Self> {
+    fn with_bodies(segment: Segment, extrusions: &[u64], taken: names::Taken) -> Result<Self> {
         let lists = Lists {
             timeline: Table::of(&segment)?,
             owned: Table::of(&segment)?,
@@ -380,6 +382,7 @@ impl Design {
         ensure!(collections.len() == 1, "{} components", collections.len());
         Ok(Self {
             parameters: collections.remove(0),
+            taken,
             last: (last, state),
             segment,
             lists,
@@ -426,15 +429,18 @@ impl Design {
                 matches!(owner, Some(Ok(Some(id))) if id == container.id)
             })
         };
-        let points = inside(POINT).map(|record| {
-            // the place stands after the tag, a reference and eight more bytes
-            let mut r = Reader::at(&record.body, 130);
-            Ok(Point {
-                record: record.id,
-                tag: property(record, "pt_tag")?,
-                at: [r.f64()?, r.f64()?],
-            })
-        });
+        // the sketch frame has its own origin, even when a hole is drawn there
+        let points = inside(POINT)
+            .filter(|record| record.body.get(162) == Some(&1))
+            .map(|record| {
+                // the place stands after the tag, a reference and eight more bytes
+                let mut r = Reader::at(&record.body, 130);
+                Ok(Point {
+                    record: record.id,
+                    tag: property(record, "pt_tag")?,
+                    at: [r.f64()?, r.f64()?],
+                })
+            });
         let points = points.collect::<Result<Vec<_>>>()?;
         let point = |r: &mut Reader<'_>| {
             let id = r.reference()?.ok_or_eyre("a curve lacks a point")?;
@@ -559,7 +565,11 @@ impl Design {
             .first()
             .ok_or_eyre("the design has no size")?;
         let kind = self.segment.type_of(self.segment.get(first)?).clone();
-        let made = Parameter::read(&self.segment, first)?.like(ordinal, owner, role, size);
+        let name = size
+            .name
+            .clone()
+            .unwrap_or_else(|| self.taken.next(ordinal));
+        let made = Parameter::read(&self.segment, first)?.like(ordinal, owner, role, size, name);
         self.segment.add(parameter, &kind, made.encode()?, None)?;
         names::append(&mut self.segment, &self.parameters, &[parameter], ordinal)?;
         self.parameters.members.push(parameter);

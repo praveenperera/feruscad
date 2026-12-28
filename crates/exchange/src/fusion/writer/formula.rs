@@ -31,7 +31,7 @@ pub enum NameError {
     Reserved(String),
     #[error("{0:?} cannot stand in a Fusion formula")]
     Invalid(String),
-    #[error("Fusion parameter names are case-insensitive, so {0:?} and {1:?} conflict")]
+    #[error("The writer uses case-insensitive Fusion names, so {0:?} and {1:?} conflict")]
     Conflict(String, String),
 }
 
@@ -52,16 +52,22 @@ impl std::str::FromStr for ParameterName {
     type Err = NameError;
 
     fn from_str(name: &str) -> Result<Self, NameError> {
-        // reserve unit tokens even when the writer only emits mm and deg
+        // Autodesk Parameters reference and Unit types, plus common unit aliases
+        // https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/GUID-76272551-3275-46C4-AE4D-10D58B408C20.htm
+        // https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/DSN-REF-PARAMETERS-UNITS.htm
         const RESERVED: &str = "
             PI E Gravity SpeedOfLight
             if and or not true false max min abs sin cos tan asin acos atan atan2
             sinh cosh tanh asinh acosh atanh sqrt pow floor ceil round ln log log10
             exp sign random mod truncate trunc isolate unitless ul
-            mm cm dm m km um micron nm in inch ft yd mi mil nauticalMile
-            deg rad grad rev rpm gon g kg mg lb lbm oz slug ton tonne
-            s ms sec h hr day L mL gal qt pt N kN lbf Pa kPa MPa GPa bar psi ksi
-            J kJ W kW hp Hz kHz K degC degF degR A V Ohm
+            rad deg grad rpm acre circular_mil farad coulomb S mho dol A J erg
+            calorie Btu V ccs cis cfm cmh gpm lph N dyne lbforce ounceforce tonforce
+            Hz lx H mm cm m hm micron in ft yd mi nauticalMile mil cd EV lm Wb
+            maxwell T gamma gauss oersted g kg slug lbmass ouncemass tonmass pcs
+            W hp Pa psi psf ksi bar atm inH2O ftH2O mH2O mmHg inHg ohm sr mps fps
+            mph knots mmpm mpm inpm ftpm mole K C F R s min hr poise l gal qt pt cup fl_oz
+            dm km um nm inch rev gon mg lb lbm oz ton tonne ms sec day mL kN lbf
+            kPa MPa GPa kJ kW kHz degC degF degR
         ";
         if RESERVED
             .split_ascii_whitespace()

@@ -4,27 +4,35 @@ pub(super) mod bindings;
 
 use super::{
     build::{Corner, Reach},
-    recipe::{BodyId, PointId, Recipe, Step},
+    recipe::{Along, BodyId, Curve, Part, PointId, Recipe, Rule, Sketch, Step},
 };
 use cadmpeg_ir::CadIr;
-use eyre::{Result, ensure};
+use eyre::{OptionExt, Result, ensure};
 use feruscad_kernel::{V3, v3};
 
 use cadmpeg_ir::design::container::{Container, OrderedKind};
+use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::ids::{SketchEntityId, SketchId as DecodedId};
 use cadmpeg_ir::design::ops::dressup::FilletSet;
 use cadmpeg_ir::design::ops::shared::Limit;
+use cadmpeg_ir::design::ops::sketch::{
+    AngleOperands, AngleSector, DistanceAxis, EntityDefinition, Operand, Planar, PlanarCurve,
+    RadialMeasure, SketchRelation,
+};
 use cadmpeg_ir::design::ops::swept::ExtrudeOrigin;
 use cadmpeg_ir::design::options::{Boolean, BooleanOp};
 use cadmpeg_ir::design::refs::{EntityRef, Member};
+use cadmpeg_ir::design::selection::PrincipalEntity;
 use cadmpeg_ir::design::selection::{MemberOrder, Picked, Picks};
+use cadmpeg_ir::units::FinitePoint2;
 use cadmpeg_ir::units::UnitVector3;
 
 /// A step of a timeline with its inputs, as the format library reads it
 #[derive(Clone, Debug, PartialEq)]
 enum ReadStep {
     /// A sketch
-    Sketch,
+    Sketch(DecodedId),
     /// An extrusion
     Extrude {
         /// Whether it takes material away
@@ -51,7 +59,7 @@ enum ReadStep {
 impl ReadStep {
     fn of(operation: &FeatureOperation) -> Self {
         match operation {
-            FeatureOperation::Sketch(_) => Self::Sketch,
+            FeatureOperation::Sketch(id) => Self::Sketch(id.clone()),
             FeatureOperation::Extrude(extrude) => Self::Extrude {
                 is_cut: matches!(
                     extrude.output.boolean,
@@ -131,13 +139,120 @@ fn decoded_steps(ir: &CadIr) -> Vec<ReadStep> {
 
 const SPECK: f64 = 1e-6;
 
-pub(super) fn features(recipe: &Recipe, ir: &CadIr) -> Result<()> {
+// match the decoded geometry in its own sketch. Equal lengths and equal X/Y
+// coordinates cannot identify what a particular parameter measures
+struct Measured<'a> {
+    ir: &'a CadIr,
+    id: &'a DecodedId,
+    sketch: &'a Sketch,
+}
+
+impl Measured<'_> {
+    fn entity(&self, part: Part, actual: &SketchEntityId) -> bool {
+        let near = |point, value: &FinitePoint2| {
+            let [x, y] = self.sketch.place(point);
+            let at = value.get();
+            (x - at.u).abs() < SPECK && (y - at.v).abs() < SPECK
+        };
+        let mut matching = self.ir.design.sketch_entities.iter().filter(|entity| {
+            if &entity.sketch != self.id {
+                return false;
+            }
+            let EntityDefinition::Free(geometry) = &entity.definition else {
+                return false;
+            };
+            match (part, geometry) {
+                (Part::Point(p), PlanarCurve::Point(pos)) => near(p, pos),
+                (Part::Curve(c), g) => match (self.sketch.curve_of(c), g) {
+                    (Curve::Line { start: a, end: b }, PlanarCurve::Line { start, end }) => {
+                        near(a, start) && near(b, end)
+                    }
+                    (
+                        Curve::Circle {
+                            center: p,
+                            radius: r,
+                        },
+                        PlanarCurve::Circle { center, radius },
+                    ) => near(p, center) && (r.mm() - radius.get()).abs() < SPECK,
+                    _ => false,
+                },
+                _ => false,
+            }
+        });
+        matching.next().is_some_and(|entity| &entity.id == actual) && matching.next().is_none()
+    }
+
+    fn operand(&self, expected: Part, actual: &Operand<Planar>) -> bool {
+        match actual {
+            Operand::Frame(PrincipalEntity::Origin) => expected == Part::Origin,
+            Operand::Entity(id) => self.entity(expected, id),
+            _ => false,
+        }
+    }
+
+    // Fusion distances are unsigned. The decoder orders axial endpoints by
+    // coordinate, so a negative coordinate puts the origin second. A minor
+    // angle also measures the same two lines in either order
+    fn pair(&self, from: Part, to: Part, a: &Operand<Planar>, b: &Operand<Planar>) -> bool {
+        (self.operand(from, a) && self.operand(to, b))
+            || (self.operand(from, b) && self.operand(to, a))
+    }
+
+    fn matches(&self, rule: Rule, actual: &SketchRelation<Planar>) -> bool {
+        match (rule, actual) {
+            (
+                Rule::Distance(from, to, axis, _),
+                SketchRelation::Distance {
+                    a,
+                    b,
+                    along: Some(along),
+                    doubled: None,
+                    ..
+                },
+            ) => {
+                matches!(
+                    (axis, along),
+                    (Along::X, DistanceAxis::Horizontal)
+                        | (Along::Y, DistanceAxis::Vertical)
+                        | (Along::Shortest, DistanceAxis::Aligned)
+                ) && self.pair(from, to, a, b)
+            }
+            (
+                Rule::Radius(c, _),
+                SketchRelation::Radial {
+                    of,
+                    measure: RadialMeasure::Radius,
+                    ..
+                },
+            ) => self.entity(Part::Curve(c), of),
+            (
+                Rule::Angle(from, to, _),
+                SketchRelation::Angle {
+                    between: AngleOperands::Between([a, b]),
+                    sector: None | Some(AngleSector::Minor),
+                    ..
+                },
+            ) => self.pair(Part::Curve(from), Part::Curve(to), a, b),
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn features(
+    recipe: &Recipe,
+    ir: &CadIr,
+    mut targets: bindings::Dimensions,
+) -> Result<()> {
     let steps = decoded_steps(ir);
     ensure!(
         steps.len() == recipe.steps().len(),
         "incomplete decoded timeline"
     );
+    let mut sketches = std::collections::BTreeMap::new();
     for (step, found) in recipe.steps().zip(steps) {
+        if let (Step::Sketch(id), ReadStep::Sketch(decoded)) = (step, &found) {
+            sketches.insert(*id, decoded.clone());
+        }
         ensure!(
             is_as_stated(recipe, step, &found)?,
             "decoded operation changed: {found:?}"
@@ -154,12 +269,51 @@ pub(super) fn features(recipe: &Recipe, ir: &CadIr) -> Result<()> {
         ir.design.sketch_constraints.len() == rules,
         "sketch constraint count changed"
     );
+    for constraint in &ir.design.sketch_constraints {
+        let driver = match &constraint.relation {
+            SketchRelation::Distance {
+                value: Dimension::Parameter(p),
+                ..
+            }
+            | SketchRelation::Radial {
+                value: Dimension::Parameter(p),
+                ..
+            }
+            | SketchRelation::Angle {
+                value: Dimension::Parameter(p),
+                ..
+            } => p,
+            _ => continue,
+        };
+        let name = ir
+            .design
+            .parameters
+            .iter()
+            .find(|p| &p.id == driver)
+            .and_then(|p| p.name.as_ref())
+            .ok_or_eyre("missing decoded dimension name")?
+            .as_str();
+        let (id, rule) = targets
+            .remove(name)
+            .ok_or_eyre("unexpected decoded dimension")?;
+        let measured = Measured {
+            ir,
+            id: &constraint.sketch,
+            sketch: recipe.sketch_of(id),
+        };
+        ensure!(
+            sketches.get(&id) == Some(&constraint.sketch)
+                && measured.matches(rule, &constraint.relation),
+            "wrong sketch members or direction for {name}"
+        );
+    }
+    ensure!(targets.is_empty(), "missing decoded dimensions");
     Ok(())
 }
 
 fn is_as_stated(recipe: &Recipe, step: &Step, found: &ReadStep) -> Result<bool> {
     Ok(match (step, found) {
-        (Step::Sketch(_), ReadStep::Sketch) => true,
+        (Step::Sketch(_), ReadStep::Sketch(_)) => true,
         (Step::Extrude { .. }, ReadStep::Extrude { is_cut, is_offset }) => !is_cut && !is_offset,
         (Step::Pocket { .. }, ReadStep::Extrude { is_cut, is_offset }) => {
             let is_down = matches!(Reach::of(recipe, step)?, Reach::Down { .. });

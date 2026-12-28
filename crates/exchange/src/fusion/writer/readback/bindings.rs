@@ -3,7 +3,7 @@
 
 use super::super::{
     formula::Kind,
-    recipe::{From, Recipe, Rule, SizeId, Sketch, Step},
+    recipe::{From, Recipe, Rule, SizeId, SketchId, Step},
     structure::{
         bytes::Reader,
         design::CONTAINER,
@@ -13,6 +13,10 @@ use super::super::{
     },
 };
 use eyre::{OptionExt, Result, WrapErr, ensure};
+use std::collections::BTreeMap;
+
+/// Each local parameter belongs to one dimension, even for a shared driving size
+pub(crate) type Dimensions = BTreeMap<String, (SketchId, Rule)>;
 
 fn link(reader: &mut Reader<'_>) -> Result<u64> {
     reader
@@ -61,7 +65,7 @@ impl<'a> Scope<'a> {
         Ok(size)
     }
 
-    fn driver(&self, owner: u64, role: &str, wanted: SizeId) -> Result<()> {
+    fn driver(&self, owner: u64, role: &str, wanted: SizeId) -> Result<String> {
         let found = self.parameter(owner, role)?;
         let size = self.recipe.named(wanted);
         let name = size.name();
@@ -82,7 +86,7 @@ impl<'a> Scope<'a> {
             found.unit == unit && (value - size.value()).abs() < super::SPECK,
             "wrong unit or value for {role} driven by {name}"
         );
-        Ok(())
+        Ok(found.name)
     }
 
     fn extrusion(&self, offset: Option<SizeId>, depth: SizeId) -> Result<()> {
@@ -105,9 +109,11 @@ impl<'a> Scope<'a> {
         }
         ensure!(reader.reference()?.is_none(), "unexpected second offset");
         self.driver(link(&mut reader)?, "AlongDistance", depth)
+            .map(drop)
     }
 
-    fn sketch(&self, sketch: &Sketch) -> Result<()> {
+    fn sketch(&self, id: SketchId, targets: &mut Dimensions) -> Result<()> {
+        let sketch = self.recipe.sketch_of(id);
         let mut scope = Reader::at(&self.feature.body, 11);
         let count = scope.count(11)?;
         let owners = (0..count)
@@ -169,14 +175,18 @@ impl<'a> Scope<'a> {
                 link(&mut tail)? == owner && tail.count(11)? == members,
                 "dimension frame names another owner"
             );
-            self.driver(owner, role, size)?;
+            let name = self.driver(owner, role, size)?;
+            ensure!(
+                targets.insert(name, (id, *rule)).is_none(),
+                "dimension owner used twice"
+            );
         }
         Ok(())
     }
 
-    fn check(&self, step: &Step) -> Result<()> {
+    fn check(&self, step: &Step, targets: &mut Dimensions) -> Result<()> {
         match *step {
-            Step::Sketch(id) => self.sketch(self.recipe.sketch_of(id)),
+            Step::Sketch(id) => self.sketch(id, targets),
             Step::Extrude { height, .. } => self.extrusion(None, height),
             Step::Pocket {
                 body, from, depth, ..
@@ -187,26 +197,33 @@ impl<'a> Scope<'a> {
             Step::Hole { diameter, .. } => {
                 // the writer emits a simple through drill with no thread or counterbore
                 self.driver(at(self.feature, 182)?, "HoleDiameter", diameter)
+                    .map(drop)
             }
             Step::Fillet { radius, .. } => {
                 let set = self.record(at(self.feature, 14)?, item::FILLET_SET.guid())?;
-                self.driver(at(set, 52)?, "Radius", radius)
+                self.driver(at(set, 52)?, "Radius", radius).map(drop)
             }
             Step::Chamfer { size, .. } => {
                 let set = self.record(at(self.feature, 34)?, item::CHAMFER_SET.guid())?;
-                self.driver(at(set, 13)?, "Distance", size)
+                self.driver(at(set, 13)?, "Distance", size).map(drop)
             }
         }
     }
 }
 
 /// Check the dimensions of one entry after the timeline kinds match
-pub(crate) fn check(recipe: &Recipe, segment: &Segment, id: u64, step: &Step) -> Result<()> {
+pub(crate) fn check(
+    recipe: &Recipe,
+    segment: &Segment,
+    id: u64,
+    step: &Step,
+    targets: &mut Dimensions,
+) -> Result<()> {
     Scope {
         recipe,
         segment,
         feature: segment.get(id)?,
     }
-    .check(step)
+    .check(step, targets)
     .wrap_err_with(|| format!("parameter binding of feature {id}"))
 }

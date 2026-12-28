@@ -16,11 +16,11 @@ use super::structure::parameter::{self, Unit, set_equations};
 use super::structure::plain;
 use super::structure::segment::Segment;
 use super::structure::solid::{FaceName, Solid, Surface, history};
-use eyre::{OptionExt, Result, bail, ensure};
+use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_kernel::{Bounds, Solid as Shape, Tolerance, V3};
 
 use super::archive;
-use super::build::{Corner, Reach, pocket_loop, states};
+use super::build::{Corner, Reach, Stage, pocket_loop, states};
 use super::formula::{Formula, Sign};
 
 use super::lower::{body_of, lower};
@@ -115,7 +115,7 @@ pub fn write(
         let stage = built
             .stage_solid(index + start)
             .ok_or_eyre("missing stage")?;
-        super::verify::same(stage, &state[0])?;
+        super::verify::same(stage, &state[0]).wrap_err(Stage(index))?;
     }
     encode(recipe, &shapes)
 }
@@ -143,8 +143,8 @@ pub(super) fn encode(recipe: &Recipe, shapes: &[Vec<Shape>]) -> Result<Written> 
 
     if !split.items.is_empty() {
         let mut work = Work::open(recipe, &split, segment, &package)?;
-        for (step, state) in split.items.iter().zip(later) {
-            work.add(step, state)?;
+        for (index, (step, state)) in split.items.iter().zip(later).enumerate() {
+            work.add(step, state).wrap_err(Stage(bodies + index))?;
         }
         segment = work.finish(&mut package)?;
     }
@@ -222,7 +222,7 @@ impl<'a> Work<'a> {
         segment: Segment,
         package: &Package,
     ) -> Result<Self> {
-        let mut design = Design::open(segment)?;
+        let mut design = Design::open(segment, recipe.taken().clone())?;
         let sketches = design.sketches()?;
         let stream = Stream::read(package.get(one(package, ".smbh")?)?)?;
         let mut left = Solid::named(&stream)?;

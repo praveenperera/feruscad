@@ -1,6 +1,6 @@
 //! The bodies after each step of a recipe, from the FerusCAD engine
 
-use eyre::{OptionExt, Result, bail, ensure, eyre};
+use eyre::{OptionExt, Result, WrapErr, bail, ensure, eyre};
 use feruscad_kernel::trig::hypot;
 use feruscad_kernel::{
     Affine, ChamferSize, Curve as Edge, Loop, Profile, Solid, Tolerance, V3, extrude, v2, v3,
@@ -14,72 +14,82 @@ const SPECK: f64 = 1e-6;
 /// How far a tool goes out of the body that it cuts through, in mm, so that no skin stays
 const BEYOND: f64 = 1.0;
 
+/// Index of a failed solid in the retained history, including its base
+#[derive(Debug, thiserror::Error)]
+#[error("solid stage {0}")]
+pub(super) struct Stage(pub usize);
+
 /// The bodies after each step that makes or changes one, each at the place of its [`BodyId`]. The
 /// faces are exact, and `facets` only says how the engine draws and measures the round ones
 pub fn states(recipe: &Recipe, facets: Tolerance) -> Result<Vec<Vec<Solid>>> {
     let mut states: Vec<Vec<Solid>> = Vec::new();
-    for step in recipe.steps() {
+    for step in recipe.steps().filter(|s| s.body().is_some()) {
         let mut now = states.last().cloned().unwrap_or_default();
-        let before = |body: BodyId| {
-            let found = now.get(body.index());
-            found.ok_or_eyre("a step changes a body that is not there yet")
-        };
-        match step {
-            Step::Sketch(_) => continue,
-            Step::Extrude { sketch, height, .. } => {
-                let region = profile(recipe.sketch_of(*sketch))?;
-                let height = recipe.length(*height)?.mm();
-                now.push(extrude(&region, height, facets)?);
-            }
-            Step::Pocket { body, sketch, .. } => {
-                let sketch = recipe.sketch_of(*sketch);
-                let outline = drawn(sketch, &pocket_loop(sketch)?)?;
-                let reach = Reach::of(recipe, step)?;
-                let after = without(before(*body)?, outline, reach.tool(), facets)?;
-                now[body.index()] = after;
-            }
-            Step::Hole {
-                body,
-                sketch,
-                center,
-                diameter,
-            } => {
-                let center = recipe.sketch_of(*sketch).place(*center);
-                let radius = recipe.length(*diameter)?.mm() / 2.0;
-                let reach = Reach::of(recipe, step)?;
-                let outline = circle(center, radius)?;
-                let after = without(before(*body)?, outline, reach.tool(), facets)?;
-                now[body.index()] = after;
-            }
-            Step::Fillet {
-                body,
-                corners,
-                radius,
-            } => {
-                let solid = before(*body)?;
-                let edges = solid.edges_at(&middles(recipe, *body, corners)?);
-                let edges = edges.map_err(|e| eyre!("the edges to round: {e}"))?;
-                let radius = recipe.length(*radius)?.mm();
-                let after = solid.fillet(&edges, radius, facets)?;
-                now[body.index()] = after;
-            }
-            Step::Chamfer {
-                body,
-                corners,
-                size,
-            } => {
-                let solid = before(*body)?;
-                let edges = solid.edges_at(&middles(recipe, *body, corners)?);
-                let edges = edges.map_err(|e| eyre!("the edges to cut off: {e}"))?;
-                let size = ChamferSize::Even(recipe.length(*size)?.mm());
-                let after = solid.chamfer(&edges, size, None)?;
-                now[body.index()] = after;
-            }
-        }
+        apply(recipe, step, &mut now, facets).wrap_err(Stage(states.len()))?;
         states.push(now);
     }
     ensure!(!states.is_empty(), "no step makes a body");
     Ok(states)
+}
+
+fn apply(recipe: &Recipe, step: &Step, now: &mut Vec<Solid>, facets: Tolerance) -> Result<()> {
+    let before = |body: BodyId| {
+        let found = now.get(body.index());
+        found.ok_or_eyre("a step changes a body that is not there yet")
+    };
+    match step {
+        Step::Sketch(_) => unreachable!("a sketch has no body"),
+        Step::Extrude { sketch, height, .. } => {
+            let region = profile(recipe.sketch_of(*sketch))?;
+            let height = recipe.length(*height)?.mm();
+            now.push(extrude(&region, height, facets)?);
+        }
+        Step::Pocket { body, sketch, .. } => {
+            let sketch = recipe.sketch_of(*sketch);
+            let outline = drawn(sketch, &pocket_loop(sketch)?)?;
+            let reach = Reach::of(recipe, step)?;
+            let after = without(before(*body)?, outline, reach.tool(), facets)?;
+            now[body.index()] = after;
+        }
+        Step::Hole {
+            body,
+            sketch,
+            center,
+            diameter,
+        } => {
+            let center = recipe.sketch_of(*sketch).place(*center);
+            let radius = recipe.length(*diameter)?.mm() / 2.0;
+            let reach = Reach::of(recipe, step)?;
+            let outline = circle(center, radius)?;
+            let after = without(before(*body)?, outline, reach.tool(), facets)?;
+            now[body.index()] = after;
+        }
+        Step::Fillet {
+            body,
+            corners,
+            radius,
+        } => {
+            let solid = before(*body)?;
+            let edges = solid.edges_at(&middles(recipe, *body, corners)?);
+            let edges = edges.map_err(|e| eyre!("the edges to round: {e}"))?;
+            let radius = recipe.length(*radius)?.mm();
+            let after = solid.fillet(&edges, radius, facets)?;
+            now[body.index()] = after;
+        }
+        Step::Chamfer {
+            body,
+            corners,
+            size,
+        } => {
+            let solid = before(*body)?;
+            let edges = solid.edges_at(&middles(recipe, *body, corners)?);
+            let edges = edges.map_err(|e| eyre!("the edges to cut off: {e}"))?;
+            let size = ChamferSize::Even(recipe.length(*size)?.mm());
+            let after = solid.chamfer(&edges, size, None)?;
+            now[body.index()] = after;
+        }
+    }
+    Ok(())
 }
 
 /// Where a cut starts and ends above the plane of the sketches, in mm

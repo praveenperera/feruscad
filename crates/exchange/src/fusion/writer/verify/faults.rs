@@ -1,4 +1,4 @@
-//! Corrupt only the record links. Sizes, equations and the saved solid stay intact
+//! Corrupt only the dimension bindings. Sizes, equations and the saved solid stay intact
 
 use super::super::{
     build::states,
@@ -10,7 +10,14 @@ use super::super::{
 use eyre::{OptionExt, Result};
 use feruscad_kernel::Tolerance;
 
-fn plate() -> Result<(Recipe, Segment)> {
+#[derive(PartialEq)]
+enum Drawing {
+    Original,
+    SwappedSides,
+    SwappedAxes,
+}
+
+fn recipe(drawing: Drawing) -> Result<Recipe> {
     let mut recipe = Recipe::default();
     let mut size = |name, mm| recipe.add_size(name, Formula::amount(mm, Kind::Length)?);
     let width = size("width", 60.)?;
@@ -19,8 +26,8 @@ fn plate() -> Result<(Recipe, Segment)> {
     let radius = size("fillet", 3.)?;
     let diameter = size("diameter", 10.)?;
     let deep = size("depth", 4.)?;
-    let bore_x = size("bore_x", 30.)?;
-    let bore_y = size("bore_y", 24.)?;
+    let bore_x = size("bore_x", 20.)?;
+    let bore_y = size("bore_y", 20.)?;
     let cut_x = size("cut_x", 12.)?;
     let cut_y = size("cut_y", 18.)?;
     let cut_r = size("cut_radius", 2.)?;
@@ -28,27 +35,37 @@ fn plate() -> Result<(Recipe, Segment)> {
     let mut base = Sketch::default();
     let [a, b, c, d] = [[0., 0.], [60., 0.], [60., 60.], [0., 60.]].map(|[x, y]| base.point(x, y));
     let [ab, bc, cd, da] = base.polygon([a, b, c, d]);
+    let (wide, high) = if drawing == Drawing::SwappedSides {
+        (d, b)
+    } else {
+        (b, d)
+    };
     base.rules([
         Rule::Coincident(Part::Origin, Part::Point(a)),
         Rule::Horizontal(ab),
         Rule::Vertical(bc),
         Rule::Horizontal(cd),
         Rule::Vertical(da),
-        Rule::Distance(Part::Point(a), Part::Point(b), Along::Shortest, width),
-        Rule::Distance(Part::Point(a), Part::Point(d), Along::Shortest, tall),
+        Rule::Distance(Part::Point(a), Part::Point(wide), Along::Shortest, width),
+        Rule::Distance(Part::Point(a), Part::Point(high), Along::Shortest, tall),
     ]);
     let base = recipe.sketch(base)?;
     let body = recipe.extrude(base, height)?;
     let positioned = |x, y, dx, dy| {
+        let (horizontal, vertical) = if dx == bore_x && drawing == Drawing::SwappedAxes {
+            (Along::Y, Along::X)
+        } else {
+            (Along::X, Along::Y)
+        };
         let mut sketch = Sketch::default();
         let p = sketch.point(x, y);
         sketch.rules([
-            Rule::Distance(Part::Origin, Part::Point(p), Along::X, dx),
-            Rule::Distance(Part::Origin, Part::Point(p), Along::Y, dy),
+            Rule::Distance(Part::Origin, Part::Point(p), horizontal, dx),
+            Rule::Distance(Part::Origin, Part::Point(p), vertical, dy),
         ]);
         (sketch, p)
     };
-    let (bore, center) = positioned(30., 24., bore_x, bore_y);
+    let (bore, center) = positioned(20., 20., bore_x, bore_y);
     let bore = recipe.sketch(bore)?;
     let (mut cut, point) = positioned(12., 18., cut_x, cut_y);
     let arc = cut.curve(Curve::Circle {
@@ -60,6 +77,11 @@ fn plate() -> Result<(Recipe, Segment)> {
     recipe.fillet(body, vec![c], radius)?;
     recipe.hole(body, bore, center, diameter)?;
     recipe.pocket(body, cut, From::Top, deep)?;
+    Ok(recipe)
+}
+
+fn plate() -> Result<(Recipe, Segment)> {
+    let recipe = recipe(Drawing::Original)?;
     let shapes = states(&recipe, Tolerance::STANDARD)?;
     let written = encode(&recipe, &shapes)?;
     let package = Package::read(&written.bytes)?;
@@ -130,4 +152,30 @@ fn equal_values_do_not_make_width_and_tall_interchangeable() -> Result<()> {
     frame.body[index + 1..index + 9].copy_from_slice(&owner.to_le_bytes());
     rejected(&recipe, &segment, "must use tall, got width");
     Ok(())
+}
+
+fn reject_wrong_measurement(fault: Drawing, name: &str) -> Result<()> {
+    let expected = recipe(Drawing::Original)?;
+    let shapes = states(&expected, Tolerance::STANDARD)?;
+    let saved = |drawing| {
+        let written = encode(&recipe(drawing)?, &shapes)?;
+        super::archive(&written.bytes, shapes.last().unwrap(), Some(&expected))
+    };
+    saved(Drawing::Original)?;
+    let error = saved(fault).unwrap_err();
+    assert!(
+        format!("{error:#}").contains(&format!("wrong sketch members or direction for {name}")),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn equal_sides_cannot_exchange_measured_points() -> Result<()> {
+    reject_wrong_measurement(Drawing::SwappedSides, "width")
+}
+
+#[test]
+fn equal_coordinates_cannot_exchange_measured_axes() -> Result<()> {
+    reject_wrong_measurement(Drawing::SwappedAxes, "bore_x")
 }

@@ -287,6 +287,37 @@ struct Part<'a> {
     built: &'a RebuiltPart,
 }
 
+// a replay replaces the stored prefix with one base extrusion. Advance
+// beyond any known failure, or try the next source stage for a file error
+fn next_prefix(error: &eyre::Report, prefix: usize) -> usize {
+    if let Some(step) = error.downcast_ref::<model::FailedStep>() {
+        return step.prefix;
+    }
+    if let Some(stage) = error.downcast_ref::<build::Stage>() {
+        return (prefix.saturating_sub(1) + stage.0 + 1).max(prefix + 1);
+    }
+    prefix + 1
+}
+
+fn name_refusal(error: &eyre::Report) -> Option<Transfer> {
+    error.downcast_ref::<formula::NameError>().map(|failure| {
+        use formula::NameError::{Conflict, Invalid, Reserved};
+        let (item, reason) = match failure {
+            Reserved(name) => (name, "reserved_parameter_name"),
+            Invalid(name) => (name, "invalid_parameter_name"),
+            Conflict(name, _) => (name, "case_insensitive_parameter_conflict"),
+        };
+        evidence(
+            item,
+            "parameter",
+            Origin::Authored,
+            Outcome::Unsupported,
+            reason,
+        )
+        .detail(failure.to_string())
+    })
+}
+
 /// Write one rebuilt definition in local coordinates with offline verification
 ///
 /// Strict mode requires complete history. AllowFixed can store an intermediate
@@ -316,31 +347,40 @@ pub fn write_fusion(
         Ok(out) => out,
         Err(error) => {
             let why = format!("{error:#}");
-            let invalid_name = error.downcast_ref::<formula::NameError>().map(|failure| {
-                use formula::NameError::{Conflict, Invalid, Reserved};
-                let (item, reason) = match failure {
-                    Reserved(name) => (name, "reserved_parameter_name"),
-                    Invalid(name) => (name, "invalid_parameter_name"),
-                    Conflict(name, _) => (name, "case_insensitive_parameter_conflict"),
-                };
-                evidence(
-                    item,
-                    "parameter",
-                    Origin::Authored,
-                    Outcome::Unsupported,
-                    reason,
-                )
-                .detail(failure.to_string())
-            });
+            let mut refusals: Vec<_> = name_refusal(&error).into_iter().collect();
             if mode == HistoryMode::Strict {
                 let mut reasons = part.items(None, &why)?;
-                reasons.extend(invalid_name);
+                reasons.extend(refusals);
                 return Err(Error::StrictHistoryRefused {
                     part: key.clone(),
                     reasons,
                 });
             }
-            let replay = (first..part.built.stage_count()).find_map(|n| part.history(n, &why).ok());
+            let mut prefix = first.max(next_prefix(&error, 0));
+            let mut replay = None;
+            while prefix < part.built.stage_count() {
+                match part.history(prefix, &why) {
+                    Ok(history) => {
+                        replay = Some(history);
+                        break;
+                    }
+                    Err(failure) => {
+                        prefix = next_prefix(&failure, prefix);
+                        let item = &part.plan.then[prefix - 2];
+                        refusals.push(
+                            evidence(
+                                item.name.as_str(),
+                                "history",
+                                source(item.origin.into()),
+                                Outcome::Unsupported,
+                                "replay_refused",
+                            )
+                            .detail(format!("{failure:#}")),
+                        );
+                        refusals.extend(name_refusal(&failure));
+                    }
+                }
+            }
             let mut out = if let Some(out) = replay {
                 out
             } else {
@@ -349,7 +389,7 @@ pub fn write_fusion(
                 out.transfers.extend(part.items(None, &why)?);
                 out
             };
-            out.transfers.extend(invalid_name);
+            out.transfers.extend(refusals);
             out
         }
     };

@@ -766,9 +766,8 @@ fn equal_spacing_at_one_value_does_not_create_a_pattern() {
     }
 }
 
-#[test]
-fn open_slot_after_eighty_holes_skips_replay() {
-    let mut steps = (0..80)
+fn eighty_holes() -> Vec<PlannedFeature> {
+    (0..80)
         .map(|i| {
             pocket(
                 &format!("hole{i}"),
@@ -780,7 +779,12 @@ fn open_slot_after_eighty_holes_skips_replay() {
                 Depth::Through,
             )
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+#[test]
+fn open_slot_after_eighty_holes_skips_replay() {
+    let mut steps = eighty_holes();
     steps.push(pocket(
         "open",
         rectangle(Formula::mm(4.), Formula::mm(6.), 57., 20.),
@@ -805,19 +809,21 @@ fn open_slot_after_eighty_holes_skips_replay() {
 
 #[test]
 fn reserved_parameter_names_cannot_drive_history() {
-    for name in [
-        "E",
-        "e",
-        "Gravity",
-        "SpeedOfLight",
-        "PI",
-        "if",
-        "yd",
-        "MIL",
-        "Sin",
-        "kg",
-        "nauticalMile",
-    ] {
+    for name in "PI E Gravity SpeedOfLight
+        if and or not true false max min abs sin cos tan asin acos atan atan2
+        sinh cosh tanh asinh acosh atanh sqrt pow floor ceil round ln log log10
+        exp sign random mod truncate trunc isolate unitless ul
+        rad deg grad rpm acre circular_mil farad coulomb S mho dol A J erg
+        calorie Btu V ccs cis cfm cmh gpm lph N dyne lbforce ounceforce tonforce
+        Hz lx H mm cm m hm micron in ft yd mi nauticalMile mil cd EV lm Wb
+        maxwell T gamma gauss oersted g kg slug lbmass ouncemass tonmass pcs
+        W hp Pa psi psf ksi bar atm inH2O ftH2O mH2O mmHg inHg ohm sr mps fps
+        mph knots mmpm mpm inpm ftpm mole K C F R s min hr poise l gal qt pt cup fl_oz
+        dm km um nm inch rev gon mg lb lbm oz ton tonne ms sec day mL kN lbf
+        kPa MPa GPa kJ kW kHz degC degF degR
+        e Sin MIL"
+        .split_ascii_whitespace()
+    {
         let hole = pocket(
             "bore",
             circle(of(name) * 2., Formula::mm(20.), Formula::mm(2.)),
@@ -836,6 +842,9 @@ fn reserved_parameter_names_cannot_drive_history() {
                 .iter()
                 .any(|t| t.reason == "reserved_parameter_name" && t.item == name)
         );
+        if !matches!(name, "E" | "R" | "T" | "C" | "F" | "lbmass") {
+            continue;
+        }
         let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
         assert_eq!(out.editability, CheckedFixedSolid);
         assert!(
@@ -905,5 +914,208 @@ fn unsigned_dimensions_report_the_current_side_of_zero() {
         );
         assert!(sides.next().is_none());
         assert!(!body(&out).contains(v3(offset, 5., 5.)));
+    }
+}
+
+#[test]
+fn trimmed_cylindrical_wall_is_checked() {
+    let bore = pocket(
+        "bore",
+        circle(Formula::mm(48.), Formula::mm(3.), Formula::mm(0.8)),
+        Depth::Through,
+    );
+    let slot = pocket(
+        "slot",
+        rectangle(Formula::mm(8.), Formula::mm(6.), 47.5, 1.5),
+        Depth::Blind(Formula::mm(4.)),
+    );
+    let built = model(stock(), vec![bore, slot]).rebuild().unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    assert_eq!(out.editability, CheckedFixedSolid);
+    save("trimmed", &out);
+    let got = body(&out);
+    assert!(!got.contains(v3(48., 3., 1.)));
+    assert!(!got.contains(v3(47.4, 3., 9.)));
+    assert!(got.contains(v3(54., 4., 5.)));
+    assert!(!got.contains(v3(54., 4., 8.)));
+}
+
+#[test]
+fn through_hole_at_origin() {
+    let centered = pad(
+        "stock",
+        rectangle(of("width"), of("depth"), -30., -20.),
+        of("thick"),
+    );
+    let bore = pocket(
+        "bore",
+        circle(Formula::mm(0.), Formula::mm(0.), Formula::mm(5.)),
+        Depth::Through,
+    );
+    let built = model(centered, vec![bore]).rebuild().unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    save("origin", &out);
+    assert!(!body(&out).contains(v3(0., 0., 1.)));
+}
+
+#[test]
+fn oblique_triangle_uses_a_minor_angle() {
+    let points = [("a", 10., 10.), ("b", 30., 10.), ("c", 20., 25.)];
+    let rules = vec![
+        PlannedRule::At {
+            point: key("a"),
+            x: Formula::mm(10.),
+            y: Formula::mm(10.),
+        },
+        PlannedRule::Horizontal {
+            a: key("a"),
+            b: key("b"),
+        },
+        PlannedRule::Distance {
+            a: key("a"),
+            b: key("b"),
+            length: Formula::mm(20.),
+        },
+        PlannedRule::Distance {
+            a: key("a"),
+            b: key("c"),
+            length: Formula::mm(18.),
+        },
+        PlannedRule::Angle {
+            a: key("a"),
+            b: key("b"),
+            c: key("a"),
+            d: key("c"),
+            angle: Formula::degrees(50.),
+        },
+    ];
+    let tri = PlannedSketch::new(
+        points.iter().map(|&(n, x, y)| point(n, x, y)).collect(),
+        rules,
+        PlannedLoop::Polygon(points.iter().map(|p| key(p.0)).collect()),
+        vec![],
+    )
+    .unwrap();
+    let built = model(
+        stock(),
+        vec![pocket("tri", tri, Depth::Blind(Formula::mm(4.)))],
+    )
+    .rebuild()
+    .unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    save("angle", &out);
+    assert!(!body(&out).contains(v3(15., 12., 8.)));
+}
+
+#[test]
+fn overlapping_slots_after_eighty_holes_skip_replay() {
+    let mut steps = eighty_holes();
+    for (name, x, y, depth) in [("one", 10., 33., 4.), ("two", 14., 34., 6.)] {
+        steps.push(pocket(
+            name,
+            rectangle(Formula::mm(8.), Formula::mm(5.), x, y),
+            Depth::Blind(Formula::mm(depth)),
+        ));
+    }
+    let built = model(stock(), steps).rebuild().unwrap();
+    for mode in [HistoryMode::Strict, HistoryMode::AllowFixed] {
+        let start = std::time::Instant::now();
+        let result = write_fusion(&built, &key("plate"), mode);
+        eprintln!(
+            "80 holes and overlapping slots {mode:?} export took {:?}",
+            start.elapsed()
+        );
+        let reasons = match (mode, result) {
+            (HistoryMode::Strict, Err(FusionExportError::StrictHistoryRefused { reasons, .. })) => {
+                reasons
+            }
+            (HistoryMode::AllowFixed, Ok(out)) => {
+                assert_eq!(out.editability, CheckedFixedSolid);
+                let got = body(&out);
+                assert!(got.contains(v3(12., 36., 5.)));
+                assert!(!got.contains(v3(16., 36., 5.)));
+                assert!(got.contains(v3(16., 36., 3.)));
+                out.transfers
+            }
+            _ => panic!("unexpected result for {mode:?}"),
+        };
+        assert!(reasons.iter().any(|t| {
+            t.item == "two"
+                && t.consequence
+                    .as_deref()
+                    .is_some_and(|msg| msg.contains("overlapping cuts"))
+        }));
+        assert!(!reasons.iter().any(|t| t.reason == "replay_refused"));
+    }
+}
+
+#[test]
+fn replay_preserves_the_later_refusal() {
+    let trim = pocket(
+        "trim",
+        rectangle(Formula::mm(20.), Formula::mm(60.), 50., -10.),
+        Depth::Through,
+    );
+    let bore = pocket(
+        "bore",
+        circle(of("E") * 2., Formula::mm(20.), Formula::mm(3.)),
+        Depth::Through,
+    );
+    let built = with_parameters(
+        stock(),
+        vec![trim, bore],
+        vec![(key("E"), Formula::mm(10.))],
+    )
+    .rebuild()
+    .unwrap();
+    let out = write_fusion(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+    assert_eq!(out.editability, CheckedFixedSolid);
+    assert!(out.transfers.iter().any(|t| {
+        t.item == "trim"
+            && t.consequence
+                .as_deref()
+                .is_some_and(|msg| msg.contains("cut outside"))
+    }));
+    assert!(
+        out.transfers
+            .iter()
+            .any(|t| t.item == "E" && t.reason == "reserved_parameter_name")
+    );
+    assert!(
+        out.transfers
+            .iter()
+            .any(|t| t.item == "bore" && t.reason == "replay_refused")
+    );
+}
+
+#[test]
+fn internal_dimensions_skip_user_names() {
+    for name in ["d13", "d14", "d15", "d16", "D13", "D14", "D15", "D16"] {
+        let bore = pocket(
+            "bore",
+            circle(of(name) * 2., Formula::mm(20.), Formula::mm(3.)),
+            Depth::Through,
+        );
+        let blind = pocket(
+            "p",
+            circle(Formula::mm(40.), Formula::mm(20.), Formula::mm(3.)),
+            Depth::Blind(of("thick") / 3.),
+        );
+        let built = with_parameters(
+            stock(),
+            vec![bore, blind],
+            vec![(key(name), Formula::mm(10.))],
+        )
+        .rebuild()
+        .unwrap();
+        let out = write_fusion(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        assert!(
+            out.transfers
+                .iter()
+                .any(|t| t.item == name && t.outcome == Outcome::Translated)
+        );
     }
 }

@@ -34,18 +34,36 @@ enum Tool {
     },
 }
 
+/// A failure that can only be skipped by storing this step too
+#[derive(Debug, thiserror::Error)]
+#[error("{name}")]
+pub(super) struct FailedStep {
+    pub prefix: usize,
+    name: Key,
+}
+
+struct Cut {
+    index: usize,
+    outline: Loop,
+    low: f64,
+    high: f64,
+}
+
 /// Find the last step that must be stored before building any history solids
 pub(super) fn preflight(
     model: &ParametricModel,
     part: &PlannedPart,
     built: &RebuiltPart,
 ) -> Result<(), (usize, eyre::Report)> {
-    let outline = |name: &Key, path: &PlannedLoop| -> Result<Loop> {
-        let state = built
+    let solved = |name: &Key| {
+        built
             .sketches
             .iter()
             .find(|s| &s.feature == name)
-            .ok_or_eyre("missing solved sketch")?;
+            .ok_or_eyre("missing solved sketch")
+    };
+    let outline = |name: &Key, path: &PlannedLoop| -> Result<Loop> {
+        let state = solved(name)?;
         let point = |p: &Key| {
             let (_, local) = state
                 .places
@@ -95,10 +113,11 @@ pub(super) fn preflight(
         ])?)
     };
     let mut base = None;
-    let mut check = |step: &PlannedFeature| -> Result<()> {
+    let mut later: Vec<Cut> = Vec::new();
+    let check = |index, step: &PlannedFeature| -> Result<Option<Cut>> {
         let (on, sketch, depth) = match &step.work {
             Work::Pad { .. } => bail!("additional pad requires stored geometry"),
-            Work::Round { .. } | Work::Chamfer { .. } => return Ok(()),
+            Work::Round { .. } | Work::Chamfer { .. } => return Ok(None),
             Work::Pocket { on, sketch, depth } => (on, sketch, depth),
         };
         match (on, depth) {
@@ -110,19 +129,60 @@ pub(super) fn preflight(
             bail!("offset pocket or pocket with islands requires stored geometry");
         }
         let cut = outline(&step.name, sketch.outline())?;
-        let boundary = match &base {
-            Some(outline) => outline,
-            None => base.insert(base_outline()?),
+        let plane = solved(&step.name)?.plane;
+        let start = plane.origin().z;
+        let (low, high) = match depth {
+            Depth::Through => (f64::NEG_INFINITY, f64::INFINITY),
+            Depth::Blind(size) | Depth::AlongNormal(size) => {
+                let distance = model.parameters().value_of(size)?.value * plane.normal().vector().z;
+                let end = if matches!(depth, Depth::Blind(_)) {
+                    start - distance
+                } else {
+                    start + distance
+                };
+                (start.min(end), start.max(end))
+            }
         };
-        Profile::with_holes(boundary.clone(), vec![cut])
-            .wrap_err("cut outside the base outline")?;
-        Ok(())
+        Ok(Some(Cut {
+            index,
+            outline: cut,
+            low,
+            high,
+        }))
     };
     for (i, step) in part.then.iter().enumerate().rev() {
-        if let Err(error) = check(step) {
-            // count the base feature as well as the unsupported step
-            return Err((i + 2, error.wrap_err(step.name.to_string())));
+        let cut = match check(i, step) {
+            Ok(Some(cut)) => cut,
+            Ok(None) => continue,
+            Err(error) => return Err((i + 2, error.wrap_err(step.name.to_string()))),
+        };
+        let boundary = match &base {
+            Some(outline) => outline,
+            None => base.insert(base_outline().map_err(|e| (i + 2, e))?),
+        };
+        Profile::with_holes(boundary.clone(), vec![cut.outline.clone()])
+            .wrap_err_with(|| format!("{}: cut outside the base outline", step.name))
+            .map_err(|e| (i + 2, e))?;
+        // touching or nested tools can change the faces named by the later cut
+        let bounds = cut.outline.bounds();
+        for other in &later {
+            if cut.low <= other.high
+                && other.low <= cut.high
+                && bounds.meets(other.outline.bounds())
+                && Profile::with_holes(
+                    boundary.clone(),
+                    vec![cut.outline.clone(), other.outline.clone()],
+                )
+                .is_err()
+            {
+                let name = &part.then[other.index].name;
+                return Err((
+                    other.index + 2,
+                    eyre!("{name}: overlapping cuts with {}", step.name),
+                ));
+            }
         }
+        later.push(cut);
     }
     Ok(())
 }
@@ -136,7 +196,13 @@ pub(super) fn translate(
     let mut work = Translation {
         model,
         built,
-        recipe: Recipe::default(),
+        recipe: Recipe::with_names(
+            model
+                .parameters()
+                .formulas()
+                .iter()
+                .map(|(name, _)| name.as_str()),
+        ),
         assumptions: Vec::new(),
     };
     work.steps(part, prefix)?;
@@ -209,17 +275,7 @@ impl<'a> Translation<'a> {
         }
         let mut free = name.to_owned();
         let mut number = 2;
-        while self
-            .recipe
-            .sizes()
-            .any(|(_, s)| s.name().eq_ignore_ascii_case(&free))
-            || self
-                .model
-                .parameters()
-                .formulas()
-                .iter()
-                .any(|(k, _)| k.as_str().eq_ignore_ascii_case(&free))
-        {
+        while self.recipe.taken().contains(&free.to_ascii_lowercase()) {
             free = format!("{name}_{number}");
             number += 1;
         }
@@ -256,14 +312,20 @@ impl<'a> Translation<'a> {
             if let Work::Pocket { on, sketch, .. } = &step.work {
                 let tool = self
                     .pocket_sketch(&block, step, on, sketch, index, prefix > 0)
-                    .wrap_err_with(|| step.name.to_string())?;
+                    .wrap_err_with(|| FailedStep {
+                        prefix: index + 2,
+                        name: step.name.clone(),
+                    })?;
                 sketches.insert(&step.name, tool);
             }
         }
         for (index, step) in later {
             let sketch = sketches.get(&step.name).copied();
             self.step(&block, step, sketch, index)
-                .wrap_err_with(|| step.name.to_string())?;
+                .wrap_err_with(|| FailedStep {
+                    prefix: index + 2,
+                    name: step.name.clone(),
+                })?;
         }
         Ok(())
     }
