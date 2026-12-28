@@ -14,7 +14,7 @@ use feruscad_kernel::check_budget;
 use flate2::{Decompress, FlushDecompress, Status};
 use ruzstd::decoding::{StreamingDecoder, errors::FrameDecoderError};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap, HashSet},
     io::{Cursor, Read},
 };
 
@@ -188,6 +188,8 @@ pub(super) fn read(
     );
     let mut bodies = vec![];
     let mut graphics = None;
+    let mut suppressed = HashSet::new();
+    let mut suppression_checked = false;
     for token in meta {
         check_budget()?;
         let raw = stream(&mut file, &format!("/RSeStorage/M{token}"), allowance)?;
@@ -216,38 +218,133 @@ pub(super) fn read(
         match segment {
             Segment::PartGeometry => {
                 let start = bodies.len();
-                records(version, &tables, &data, |_, kind, payload| {
-                    if let Some(sab) = kernel(version, kind, payload)? {
+                let mut carriers = Vec::new();
+                let mut descriptors: HashMap<(u32, i32), u8> = HashMap::new();
+                records(version, &tables, &data, |index, kind, payload| {
+                    if kind == class::KERNEL_LINK && version.major() >= 15 && payload.len() == 23 {
+                        let desc = assembly::parse_descriptor(payload)?;
+                        if desc.carrier != 0
+                            && desc.key >= 0
+                            && let Some(prev) =
+                                descriptors.insert((desc.carrier, desc.key), desc.kind)
+                        {
+                            ensure!(
+                                prev == desc.kind,
+                                "conflicting body descriptor kinds {prev} and {} for body {} in carrier {}",
+                                desc.kind,
+                                desc.key,
+                                desc.carrier
+                            );
+                        }
+                    } else if let Some(sab) = kernel(version, kind, payload)? {
                         ensure!(!sab.is_empty(), "empty SAB carrier");
-                        readback::import(sab, &mut bodies)?;
+                        carriers.push((u32::try_from(index)?, sab.to_vec()));
                     }
                     Ok(())
                 })
                 .wrap_err("B-Rep records")?;
+                let map = (!descriptors.is_empty()).then_some(&descriptors);
+                let (mut skipped_non_final, mut unclassified) = (0usize, 0usize);
+                for (carrier, sab) in &carriers {
+                    let (skipped, plain) = readback::import_part(*carrier, sab, map, &mut bodies)
+                        .wrap_err("B-Rep records")?;
+                    skipped_non_final += skipped;
+                    unclassified += plain;
+                }
+                if skipped_non_final > 0 {
+                    inv.transfers.push(
+                        Transfer::imported(
+                            label,
+                            "geometry",
+                            Outcome::Unsupported,
+                            "inventor_non_final_body_skipped",
+                        )
+                        .detail(format!(
+                            "Skipped {skipped_non_final} stored non-final body (construction, mould, surface or source body)."
+                        )),
+                    );
+                }
+                if unclassified > 0 {
+                    inv.transfers.push(
+                        Transfer::imported(
+                            label,
+                            "geometry",
+                            Outcome::Translated,
+                            "inventor_unclassified_body",
+                        )
+                        .detail(format!(
+                            "Imported {unclassified} stored body without a kind descriptor."
+                        )),
+                    );
+                }
                 ensure!(bodies.len() > start, "empty or suppressed B-Rep segment");
             }
             Segment::PartDesign => inventory(inv, label, version, &tables, &data)?,
-            Segment::AssemblyDesign => inv.transfers.push(
-                Transfer::imported(
-                    label,
-                    "inventory",
-                    Outcome::Unsupported,
-                    "inventor_assembly_design_omitted",
-                )
-                .detail(
-                    "Assembly parameters, sketches and features are omitted from the inventory.",
-                ),
-            ),
+            Segment::AssemblyDesign => {
+                match read_suppressed_occurrences(version, &tables, &data) {
+                    Ok(found) => {
+                        suppressed.extend(found);
+                        suppression_checked = true;
+                    }
+                    Err(error)
+                        if error.is::<Refusal>() || error.is::<feruscad_kernel::ShapeError>() =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => {}
+                }
+                inv.transfers.push(
+                    Transfer::imported(
+                        label,
+                        "inventory",
+                        Outcome::Unsupported,
+                        "inventor_assembly_design_omitted",
+                    )
+                    .detail(
+                        "Assembly parameters, sketches and features are omitted from the inventory.",
+                    ),
+                );
+            }
             Segment::AssemblyGeometry => {
-                records(version, &tables, &data, |_, kind, payload| {
+                let mut carriers = Vec::new();
+                let mut cosmetic = HashSet::new();
+                records(version, &tables, &data, |index, kind, payload| {
                     if kind == class::KERNEL_LINK {
-                        assembly::check_descriptor(payload)?;
+                        let desc = assembly::parse_descriptor(payload)?;
+                        if desc.kind == 4 {
+                            if desc.carrier != 0 && desc.key >= 0 {
+                                cosmetic.insert((desc.carrier, desc.key));
+                            }
+                        } else {
+                            ensure!(
+                                desc.carrier == 0 || desc.key < 0,
+                                "assembly descriptor names body {} in carrier {} (possible cut or weld)",
+                                desc.key,
+                                desc.carrier
+                            );
+                        }
                     } else if let Some(sab) = kernel(version, kind, payload)? {
-                        readback::require_no_bodies(sab)?;
+                        carriers.push((u32::try_from(index)?, sab.to_vec()));
                     }
                     Ok(())
                 })
                 .wrap_err("assembly-level B-Rep")?;
+                let mut cosmetic_omitted = 0usize;
+                for (carrier, sab) in &carriers {
+                    cosmetic_omitted += readback::require_no_solid_bodies(*carrier, sab, &cosmetic)
+                        .wrap_err("assembly-level B-Rep")?;
+                }
+                if cosmetic_omitted > 0 || !cosmetic.is_empty() {
+                    inv.transfers.push(
+                        Transfer::imported(
+                            label,
+                            "geometry",
+                            Outcome::Unsupported,
+                            "inventor_cosmetic_weld_omitted",
+                        )
+                        .detail("Cosmetic weld geometry is omitted."),
+                    );
+                }
             }
             Segment::AssemblyGraphics => {
                 ensure!(
@@ -267,7 +364,85 @@ pub(super) fn read(
     }
     let graphics = graphics.ok_or_else(|| eyre!("no assembly graphics"))?;
     let links = stream(&mut file, "/UFRxDoc", allowance)?;
-    Ok(File::Assembly(assembly::read(&links, &graphics)?))
+    if !suppression_checked {
+        inv.transfers.push(
+            Transfer::imported(
+                label,
+                "assembly",
+                Outcome::Unsupported,
+                "inventor_suppression_unread",
+            )
+            .detail("Could not read assembly occurrence suppression flags from AmDc."),
+        );
+    }
+    Ok(File::Assembly(assembly::read(
+        &links,
+        &graphics,
+        &suppressed,
+        inv,
+    )?))
+}
+
+fn read_suppressed_occurrences(
+    version: Version,
+    tables: &[u8],
+    data: &[u8],
+) -> Result<HashSet<u32>> {
+    let prefix = match version.major() {
+        15..=27 => 30,
+        28..=31 => 34,
+        other => bail!("unsupported AmDc version {other}"),
+    };
+    let mut occurrences: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut states: HashMap<u32, u32> = HashMap::new();
+    records(version, tables, data, |index, kind, payload| {
+        if kind == class::ASSEMBLY_OCCURRENCE {
+            let mut r = Reader::new(payload);
+            r.take(prefix)?;
+            ensure!(
+                r.u32()? == 0x3000_0002,
+                "unexpected occurrence relation marker"
+            );
+            let rel_count = r.count()?;
+            if rel_count > 0 {
+                r.take(8)?;
+                r.take(rel_count.checked_mul(4).ok_or(Refusal::LimitExceeded)?)?;
+            }
+            let _ordinal = r.u32()?;
+            ensure!(
+                r.u32()? == 0x3000_0002,
+                "unexpected occurrence state marker"
+            );
+            let related_count = r.count()?;
+            let mut refs = Vec::with_capacity(related_count.min(64));
+            if related_count > 0 {
+                r.take(8)?;
+                for _ in 0..related_count {
+                    refs.push(r.u32()? & 0x7fff_ffff);
+                }
+            }
+            let _child = r.u32()?;
+            let _mode = r.u16()?;
+            let occ_id = r.u32()?;
+            occurrences.push((occ_id, refs));
+        } else if kind == class::OCCURRENCE_STATE {
+            let mut r = Reader::new(payload);
+            r.take(10)?;
+            let flags = r.u32()?;
+            states.insert(u32::try_from(index)?, flags);
+        }
+        Ok(())
+    })?;
+    let mut suppressed = HashSet::new();
+    for (occ_id, refs) in occurrences {
+        if refs
+            .iter()
+            .any(|id| states.get(id).is_some_and(|flags| flags & 0x100 != 0))
+        {
+            suppressed.insert(occ_id);
+        }
+    }
+    Ok(suppressed)
 }
 
 fn kernel(version: Version, kind: Id, payload: &[u8]) -> Result<Option<&[u8]>> {
@@ -378,6 +553,7 @@ fn records(
         .ok_or(Refusal::LimitExceeded)?;
     let classes = meta.take(types)?.as_chunks::<28>().0;
     let mut r = Reader::new(data);
+    let mut stored = 0usize;
     for (i, word) in blocks.as_chunks::<4>().0.iter().enumerate() {
         if i.is_multiple_of(1024) {
             check_budget()?;
@@ -386,6 +562,7 @@ fn records(
         if word >> 31 == 0 {
             continue;
         }
+        stored += 1;
         let index = r
             .count()?
             .checked_sub(256)
@@ -400,7 +577,9 @@ fn records(
         if version.major() > 18 {
             trailer(&mut r)?;
         }
-        record(i + 1, Id(class[..16].try_into()?), payload)?;
+        // versions 15 and below number only stored records; 16+ use block ordinals
+        let record_id = if version.major() <= 15 { stored } else { i + 1 };
+        record(record_id, Id(class[..16].try_into()?), payload)?;
     }
     ensure!(r.u32()? == u32::MAX, "missing end of RSe records");
     Ok(())
@@ -456,6 +635,7 @@ pub fn inventor_members(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
         let targets = assembly::targets(&mut Reader::new(&links))?;
         Ok(targets
             .into_values()
+            .map(|target| target.member)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect())

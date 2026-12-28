@@ -1,15 +1,30 @@
 //! Schema 12 document links and saved graphics transforms
 
 use super::{Reader, basename, text};
-use crate::Refusal;
+use crate::{Inventory, Outcome, Refusal, Transfer};
 use eyre::{Result, ensure, eyre};
 use feruscad_kernel::{Affine, Placement, check_budget, v3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct Occurrence {
     pub label: String,
     pub member: String,
+    pub document_id: [u8; 16],
+    pub database_id: [u8; 16],
     pub local: Placement,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BodyDescriptor {
+    pub kind: u8,
+    pub carrier: u32,
+    pub key: i32,
+}
+
+pub(super) struct LinkTarget {
+    pub member: String,
+    pub document_id: [u8; 16],
+    pub database_id: [u8; 16],
 }
 
 fn placement(one: u16, zero: u16, data: &[u8]) -> Result<Placement> {
@@ -75,23 +90,50 @@ fn placements(data: &[u8]) -> Result<HashMap<u32, Placement>> {
     Ok(places)
 }
 
-pub(super) fn check_descriptor(payload: &[u8]) -> Result<()> {
+pub(super) fn parse_descriptor(payload: &[u8]) -> Result<BodyDescriptor> {
     let mut r = Reader::new(payload);
     r.take(10)?;
-    let state = r.u8()?;
+    let kind = r.u8()?;
     let carrier = r.u32()? & 0x7fff_ffff;
     let key = i32::from_le_bytes(r.array()?);
     r.u32()?;
     r.finish()?;
-    // state 4 denotes cosmetic welds. Body keys, including zero, are local to a carrier
-    ensure!(
-        state == 4 || carrier == 0 || key < 0,
-        "assembly descriptor names body {key} in carrier {carrier} (possible cut or weld)"
-    );
+    Ok(BodyDescriptor { kind, carrier, key })
+}
+
+pub(super) fn check_member_ids(
+    seen: &mut HashMap<String, ([u8; 16], [u8; 16])>,
+    member: &str,
+    document_id: [u8; 16],
+    database_id: [u8; 16],
+) -> Result<()> {
+    let zero = [0u8; 16];
+    if document_id == zero && database_id == zero {
+        return Ok(());
+    }
+    if let Some((prev_doc, prev_db)) = seen.get_mut(member) {
+        if document_id != zero && *prev_doc != zero {
+            ensure!(
+                *prev_doc == document_id,
+                "ambiguous assembly member {member}: referenced with different document IDs"
+            );
+        } else if document_id != zero {
+            *prev_doc = document_id;
+        } else if database_id != zero && *prev_db != zero {
+            ensure!(
+                *prev_db == database_id,
+                "ambiguous assembly member {member}: referenced with different database IDs"
+            );
+        } else if database_id != zero {
+            *prev_db = database_id;
+        }
+    } else {
+        seen.insert(member.to_owned(), (document_id, database_id));
+    }
     Ok(())
 }
 
-pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, String>> {
+pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, LinkTarget>> {
     let schema = r.u16()?;
     ensure!(
         schema == 12,
@@ -111,6 +153,7 @@ pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, String>> {
     r.take(4)?;
     ensure!(n <= 16384, Refusal::LimitExceeded);
     let mut targets = HashMap::new();
+    let mut seen_ids = HashMap::new();
     for _ in 0..n {
         let path = text(r)?;
         let member = basename(&path).to_ascii_lowercase();
@@ -124,11 +167,30 @@ pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, String>> {
         text(r)?;
         r.take(2)?;
         text(r)?;
-        r.take(40)?;
+        r.take(8)?;
+        let document_id = r.array()?;
+        let database_id = r.array()?;
         let index = r.u32()?;
-        r.take(12)?;
+        let _occurrences = r.u32()?;
+        let _version = r.u32()?;
+        let flags = r.u32()?;
+        if flags & 0x20 != 0 {
+            // part or assembly family member carries a family-table row name and key
+            text(r)?;
+            r.u32()?;
+        }
+        check_member_ids(&mut seen_ids, &member, document_id, database_id)?;
         ensure!(
-            targets.insert(index, member).is_none(),
+            targets
+                .insert(
+                    index,
+                    LinkTarget {
+                        member,
+                        document_id,
+                        database_id,
+                    },
+                )
+                .is_none(),
             "duplicate member index"
         );
     }
@@ -136,10 +198,15 @@ pub(super) fn targets(r: &mut Reader<'_>) -> Result<HashMap<u32, String>> {
     Ok(targets)
 }
 
-pub(super) fn read(links: &[u8], graphics: &[u8]) -> Result<Vec<Occurrence>> {
+pub(super) fn read(
+    links: &[u8],
+    graphics: &[u8],
+    suppressed: &HashSet<u32>,
+    inv: &mut Inventory,
+) -> Result<Vec<Occurrence>> {
     let mut r = Reader::new(links);
     let targets = targets(&mut r)?;
-    let mut used = std::collections::HashSet::new();
+    let mut used = HashSet::new();
     let mut places = placements(graphics)?;
     let mut members = vec![];
     let count = r.count()?;
@@ -159,9 +226,10 @@ pub(super) fn read(links: &[u8], graphics: &[u8]) -> Result<Vec<Occurrence>> {
         r.take(76)?;
         let repeated = text(&mut r)?;
         r.take(27)?;
-        let member = targets
+        let link = targets
             .get(&target)
             .ok_or_else(|| eyre!("unknown target {target}"))?;
+        let member = &link.member;
         let repeated = basename(&repeated);
         let stem = member.rsplit_once('.').map(|(s, _)| s);
         ensure!(
@@ -170,17 +238,35 @@ pub(super) fn read(links: &[u8], graphics: &[u8]) -> Result<Vec<Occurrence>> {
                 || stem.is_some_and(|s| repeated.eq_ignore_ascii_case(s)),
             "conflicting member for occurrence {id}"
         );
-        let local = places
-            .remove(&id)
-            .ok_or_else(|| eyre!("missing or suppressed placement {id} for {member}"))?;
         let display = if name.trim().is_empty() {
             member
         } else {
             &name
         };
+        let label = format!("{display}[{id}]");
+        if suppressed.contains(&id) {
+            places.remove(&id);
+            inv.transfers.push(
+                Transfer::imported(
+                    &label,
+                    "occurrence",
+                    Outcome::Unsupported,
+                    "inventor_suppressed_occurrence",
+                )
+                .detail(format!(
+                    "Omitted suppressed component occurrence {label} ({member})."
+                )),
+            );
+            continue;
+        }
+        let local = places
+            .remove(&id)
+            .ok_or_else(|| eyre!("missing or suppressed placement {id} for {member}"))?;
         members.push(Occurrence {
-            label: format!("{display}[{id}]"),
+            label,
             member: member.clone(),
+            document_id: link.document_id,
+            database_id: link.database_id,
             local,
         });
     }
@@ -189,5 +275,9 @@ pub(super) fn read(links: &[u8], graphics: &[u8]) -> Result<Vec<Occurrence>> {
         "unused or suppressed assembly member"
     );
     ensure!(places.is_empty(), "unlinked assembly placement");
+    ensure!(
+        !members.is_empty(),
+        "all assembly occurrences are suppressed"
+    );
     Ok(members)
 }

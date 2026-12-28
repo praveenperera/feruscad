@@ -191,6 +191,10 @@ classes! {
     STEP_MARK = "fd40003e3b46b8a7d7f6e4ae58f42398";
     /// Results by feature
     RESULTS = "24af8a125e4632dfe3f0509dc05b0cca";
+    /// An assembly component occurrence in AmDc
+    ASSEMBLY_OCCURRENCE = "604d8790d011f8d10008cabc0663dc09";
+    /// Occurrence state flags in AmDc
+    OCCURRENCE_STATE = "614d8790d011f8d10008cabc0663dc09";
     /// A straight line in space
     AXIS = "896cf08ed1113c0460007cb801f31bb0";
     /// A plane

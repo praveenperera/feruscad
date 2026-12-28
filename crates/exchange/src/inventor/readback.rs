@@ -686,23 +686,76 @@ fn active_graphs(mut streams: &[u8], mut visit: impl FnMut(Graph) -> Result<()>)
     Ok(())
 }
 
-/// An assembly can store an empty kernel even when only its parts have geometry
-pub(super) fn require_no_bodies(streams: &[u8]) -> Result<()> {
-    active_graphs(streams, |graph| {
-        ensure!(
-            !graph.0.iter().any(|record| record.kind == "body"),
-            "assembly kernel contains a body (possible cut or weld)"
-        );
-        Ok(())
-    })
+fn mark_body_topology(graph: &Graph, body: &Record, used: &mut HashSet<i32>) -> Result<usize> {
+    let mut faces = 0usize;
+    for lump in graph.chain(body.link(0)?, "lump", used)? {
+        for shell in graph.chain(lump.link(1)?, "shell", used)? {
+            faces += graph.chain(shell.link(2)?, "face", used)?.len();
+        }
+    }
+    Ok(faces)
 }
 
-/// Decode the active bodies only, retaining the original curve and surface records
-pub(super) fn import(streams: &[u8], bodies: &mut Vec<ExactBody>) -> Result<()> {
+/// An assembly can store an empty kernel or wire-only cosmetic welds when only parts carry solids
+pub(super) fn require_no_solid_bodies(
+    carrier: u32,
+    streams: &[u8],
+    cosmetic: &HashSet<(u32, i32)>,
+) -> Result<usize> {
+    let mut cosmetic_omitted = 0usize;
+    active_graphs(streams, |graph| {
+        for body in graph.0.iter().filter(|record| record.kind == "body") {
+            let mut used = HashSet::new();
+            let faces = mark_body_topology(&graph, body, &mut used)?;
+            if cosmetic.contains(&(carrier, body.name)) && faces == 0 {
+                cosmetic_omitted += 1;
+                continue;
+            }
+            bail!("assembly kernel contains a body (possible cut or weld)");
+        }
+        Ok(())
+    })?;
+    Ok(cosmetic_omitted)
+}
+
+/// Decode active final-part bodies, skipping kind-3 non-final stored bodies when descriptors exist
+pub(super) fn import_part(
+    carrier: u32,
+    streams: &[u8],
+    descriptors: Option<&HashMap<(u32, i32), u8>>,
+    bodies: &mut Vec<ExactBody>,
+) -> Result<(usize, usize)> {
+    let mut skipped_non_final = 0usize;
+    let mut unclassified = 0usize;
     active_graphs(streams, |graph| {
         let mut used = HashSet::new();
-        let start = bodies.len();
+        let mut saw_body = false;
         for body in graph.0.iter().filter(|record| record.kind == "body") {
+            saw_body = true;
+            if let Some(kinds) = descriptors {
+                match kinds.get(&(carrier, body.name)).copied() {
+                    Some(0) => {}
+                    Some(3) => {
+                        mark_body_topology(&graph, body, &mut used)?;
+                        skipped_non_final += 1;
+                        continue;
+                    }
+                    Some(other) => {
+                        bail!(
+                            "unsupported Inventor body descriptor kind {other} for body {} in carrier {carrier}",
+                            body.name
+                        );
+                    }
+                    None => {
+                        bail!(
+                            "body {} in carrier {carrier} has no kind descriptor",
+                            body.name
+                        );
+                    }
+                }
+            } else {
+                unclassified += 1;
+            }
             let Boundary { trim, tips } = graph.trim(body, &mut used, false)?;
             // cylinder intersection trims need a finer chord for targets that facet them
             let tolerance = if trim
@@ -716,7 +769,7 @@ pub(super) fn import(streams: &[u8], bodies: &mut Vec<ExactBody>) -> Result<()> 
             };
             bodies.push(ExactBody::with_point_loops(trim, tips, tolerance)?);
         }
-        ensure!(bodies.len() > start, "no active SAB body");
+        ensure!(saw_body, "no active SAB body");
         ensure!(
             graph.0.iter().enumerate().all(|(index, row)| {
                 !matches!(row.kind.as_str(), "lump" | "shell" | "face")
@@ -725,7 +778,8 @@ pub(super) fn import(streams: &[u8], bodies: &mut Vec<ExactBody>) -> Result<()> 
             "unlinked or suppressed SAB topology"
         );
         Ok(())
-    })
+    })?;
+    Ok((skipped_non_final, unclassified))
 }
 
 /// Reopen only the finished CFB bytes, using the separate Inventor SAB reader

@@ -90,6 +90,7 @@ struct Definition {
 struct Import<'a> {
     supplied: HashMap<String, Input<'a>>,
     decoded: HashMap<String, Document>,
+    member_ids: HashMap<String, ([u8; 16], [u8; 16])>,
     active: HashSet<String>,
     definitions: Vec<Definition>,
     allowance: storage::Allowance,
@@ -164,6 +165,12 @@ impl<'a> Import<'a> {
             }
             Document::Assembly(links) => {
                 for link in links.iter() {
+                    assembly::check_member_ids(
+                        &mut self.member_ids,
+                        &link.member,
+                        link.document_id,
+                        link.database_id,
+                    )?;
                     let child = if path.is_empty() {
                         link.label.clone()
                     } else {
@@ -258,6 +265,7 @@ pub(crate) fn open(
     let import = Import {
         supplied: HashMap::new(),
         decoded: HashMap::new(),
+        member_ids: HashMap::new(),
         active: HashSet::new(),
         definitions: vec![],
         allowance,

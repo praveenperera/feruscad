@@ -80,10 +80,14 @@ All IAM tests used synthetic assemblies.
 
 Put all referenced IPT and IAM files in the same folder as the top assembly.
 The CLI matches filenames without regard to ASCII case. It ignores folders in saved
-paths and skips symbolic links. Missing or ambiguous files, cycles, missing placements
+paths and skips symbolic links. Missing or ambiguous files (including two distinct
+parts sharing a filename under different document IDs), cycles, missing placements
 and non-rigid transforms stop the import. The reader accepts empty assembly
-geometry records. It stops if the assembly names or contains a changed body,
-such as a part with an assembly cut or a weld bead.
+geometry records and omits wire-only cosmetic welds. It stops if the assembly names
+or contains a changed solid body, such as a part with an assembly cut or a weld bead.
+In parts with body kind descriptors, the reader imports finished solid bodies and
+reports skipped construction, mould, surface or source bodies. Suppressed assembly
+occurrences flagged in `AmDc` are omitted and reported in the transfer log.
 Use an occurrence ID from `inspect` with
 `--select` to export one placed body.
 

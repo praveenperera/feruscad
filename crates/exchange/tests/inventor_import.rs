@@ -882,3 +882,461 @@ fn all_missing_members_are_listed_once_including_nested_references() {
         "{error}"
     );
 }
+
+#[test]
+fn duplicate_filename_with_different_document_ids_is_refused() {
+    let part = fixed(0.);
+    let place = |x| [[1., 0., 0., x], IDENTITY[1], IDENTITY[2]];
+    let stamp = |bytes: Vec<u8>, path: &str, id: u8| {
+        replace(bytes, "/UFRxDoc", |links| {
+            let name = utf16(path);
+            let at = links.windows(name.len()).position(|w| w == name).unwrap() + name.len();
+            links[at + 22..at + 54].fill(id);
+        })
+    };
+
+    // single assembly referencing two different parts with the same basename
+    let single = assembly(&[
+        (r"C:\left\plate.ipt", "left", place(0.)),
+        (r"C:\right\plate.ipt", "right", place(10.)),
+    ]);
+    let single = stamp(single, r"C:\left\plate.ipt", 0xA1);
+    let single = stamp(single, r"C:\right\plate.ipt", 0xB2);
+    let error = open(
+        "root.iam",
+        &single,
+        &[("plate.ipt", &part)],
+        Limits::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("different document IDs"),
+        "{error}"
+    );
+
+    // nested subassemblies referencing two different parts with the same basename
+    let left = stamp(
+        assembly(&[(r"C:\left\Part1.ipt", "body", IDENTITY)]),
+        r"C:\left\Part1.ipt",
+        0xA1,
+    );
+    let right_diff = stamp(
+        assembly(&[(r"C:\right\Part1.ipt", "body", IDENTITY)]),
+        r"C:\right\Part1.ipt",
+        0xB2,
+    );
+    let right_same = stamp(
+        assembly(&[(r"C:\right\Part1.ipt", "body", IDENTITY)]),
+        r"C:\right\Part1.ipt",
+        0xA1,
+    );
+    let top = assembly(&[("left.iam", "l", place(0.)), ("right.iam", "r", place(10.))]);
+    let error = open(
+        "top.iam",
+        &top,
+        &[
+            ("left.iam", &left),
+            ("right.iam", &right_diff),
+            ("Part1.ipt", &part),
+        ],
+        Limits::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("different document IDs"),
+        "{error}"
+    );
+
+    // matching document IDs across subassemblies still open cleanly
+    let session = open(
+        "top.iam",
+        &top,
+        &[
+            ("left.iam", &left),
+            ("right.iam", &right_same),
+            ("Part1.ipt", &part),
+        ],
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(session.inspect().occurrences.known, 2);
+}
+
+#[test]
+fn non_final_kind_3_body_is_skipped_and_reported() {
+    const LINK: [u8; 16] = 0x21750fccd1112780e38619962259017au128.to_be_bytes();
+    const KERNEL: [u8; 16] = 0x5c5945f6d5113313100060a6bba647b5u128.to_be_bytes();
+    let descriptor = |kind: u8, carrier: u32, key: i32| {
+        let mut r = vec![0; 10];
+        r.push(kind);
+        r.extend((0x8000_0000 | carrier).to_le_bytes());
+        r.extend(key.to_le_bytes());
+        r.extend(43u32.to_le_bytes());
+        r
+    };
+    let sab_rows = |sab: &[u8], shift: i32, key: i32| -> (usize, Vec<u8>, i32) {
+        let mut pos = 31usize;
+        let mut header_end = 0usize;
+        let mut out = vec![];
+        let mut row_buf = vec![];
+        let mut row = 0i32;
+        let mut field = 0usize;
+        let mut head = String::new();
+        while pos < sab.len() {
+            let tag = sab[pos];
+            let start = pos;
+            pos += 1;
+            match tag {
+                4 | 12 | 21 => pos += 4,
+                6 => pos += 8,
+                7 | 13 | 14 => {
+                    let n = sab[pos] as usize;
+                    if field == 0 && matches!(tag, 13 | 14) {
+                        if !head.is_empty() {
+                            head.push('-');
+                        }
+                        head.push_str(&String::from_utf8_lossy(&sab[pos + 1..pos + 1 + n]));
+                    }
+                    pos += 1 + n;
+                }
+                10 | 11 | 15 | 16 => {}
+                17 => {
+                    if row == 0 {
+                        header_end = pos;
+                    } else {
+                        row_buf.push(17);
+                        out.extend(&row_buf);
+                    }
+                    row_buf.clear();
+                    row += 1;
+                    field = 0;
+                    head.clear();
+                    continue;
+                }
+                19 | 20 => pos += 24,
+                other => panic!("unexpected SAB tag {other}"),
+            }
+            if head == "End-of-ASM-data" {
+                break;
+            }
+            let mut token = sab[start..pos].to_vec();
+            if field == 1 && head == "body" && tag == 4 {
+                token[1..5].copy_from_slice(&key.to_le_bytes());
+            } else if tag == 12 {
+                let link = i32::from_le_bytes(token[1..5].try_into().unwrap());
+                if link > 0 {
+                    token[1..5].copy_from_slice(&(link + shift).to_le_bytes());
+                }
+            }
+            if !matches!(tag, 13 | 14) || field > 0 {
+                field += 1;
+            }
+            if row > 0 {
+                row_buf.extend(token);
+            }
+        }
+        (header_end, out, row)
+    };
+    let (a, _) = part_carriers(&fixed(0.));
+    let (b, _) = part_carriers(&fixed(30.));
+    let (a_sab, b_sab) = (&a[14..a.len() - 18], &b[14..b.len() - 18]);
+    let (header_end, first, rows) = sab_rows(a_sab, 0, 1);
+    let (_, extra, _) = sab_rows(b_sab, rows - 1, 2);
+    let end = a_sab.windows(5).rposition(|w| w == b"\x0e\x03End").unwrap();
+    let mut combined = a[..14].to_vec();
+    combined.extend(&a_sab[..header_end]);
+    combined.extend(first);
+    combined.extend(extra);
+    combined.extend(&a_sab[end..]);
+    combined.extend(&a[a.len() - 18..]);
+
+    // two kind-0 bodies both import (8,000 mm^3)
+    let both_final = with_records(
+        fixed(0.),
+        "brep",
+        25,
+        &[
+            (KERNEL, combined.clone()),
+            (LINK, descriptor(0, 1, 1)),
+            (LINK, descriptor(0, 1, 2)),
+        ],
+    );
+    let session = open("p.ipt", &both_final, &[], Limits::default()).unwrap();
+    assert_eq!(session.inspect().definitions.known, 2);
+    let stl = convert(&session, Selection::Whole, Target::StlBinary);
+    assert!((read_stl(&stl, FileUnit::Millimeter).unwrap().volume() - 8000.).abs() < 0.05);
+
+    // second body marked kind 3 is skipped and reported (4,000 mm^3)
+    let one_construction = with_records(
+        fixed(0.),
+        "brep",
+        25,
+        &[
+            (KERNEL, combined.clone()),
+            (LINK, descriptor(0, 1, 1)),
+            (LINK, descriptor(3, 1, 2)),
+        ],
+    );
+    let session = open("p.ipt", &one_construction, &[], Limits::default()).unwrap();
+    assert_eq!(session.inspect().definitions.known, 1);
+    assert!(
+        session
+            .inspect()
+            .transfers
+            .iter()
+            .any(|t| t.reason == "inventor_non_final_body_skipped")
+    );
+    let stl = convert(&session, Selection::Whole, Target::StlBinary);
+    assert!((read_stl(&stl, FileUnit::Millimeter).unwrap().volume() - 4000.).abs() < 0.05);
+
+    // unknown kind 2 is refused
+    let unknown_kind = with_records(
+        fixed(0.),
+        "brep",
+        25,
+        &[
+            (KERNEL, combined.clone()),
+            (LINK, descriptor(0, 1, 1)),
+            (LINK, descriptor(2, 1, 2)),
+        ],
+    );
+    let error = open("p.ipt", &unknown_kind, &[], Limits::default()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported Inventor body descriptor kind 2"),
+        "{error}"
+    );
+
+    // undescribed second body alongside a described body is refused
+    let missing_desc = with_records(
+        fixed(0.),
+        "brep",
+        25,
+        &[(KERNEL, combined), (LINK, descriptor(0, 1, 1))],
+    );
+    let error = open("p.ipt", &missing_desc, &[], Limits::default()).unwrap_err();
+    assert!(error.to_string().contains("no kind descriptor"), "{error}");
+}
+
+#[test]
+fn suppressed_occurrence_with_saved_placement_is_omitted_and_reported() {
+    const OCCURRENCE: [u8; 16] = 0x604d8790d011f8d10008cabc0663dc09u128.to_be_bytes();
+    const STATE: [u8; 16] = 0x614d8790d011f8d10008cabc0663dc09u128.to_be_bytes();
+    let part = fixed(0.);
+    let root = assembly(&[
+        ("plate.ipt", "kept", IDENTITY),
+        (
+            "plate.ipt",
+            "hidden",
+            [[1., 0., 0., 5.], IDENTITY[1], IDENTITY[2]],
+        ),
+    ]);
+    let occurrence = |id: u32, state_rec: u32| {
+        let mut r = vec![0; 30];
+        for n in [
+            0x3000_0002u32,
+            0,
+            id,
+            0x3000_0002,
+            1,
+            0,
+            0,
+            0x8000_0000 | state_rec,
+            0,
+        ] {
+            r.extend(n.to_le_bytes());
+        }
+        r.extend([0, 2]);
+        r.extend(id.to_le_bytes());
+        r.extend(3u32.to_le_bytes());
+        r.extend(utf16("DCx"));
+        r.extend([1, 0]);
+        r
+    };
+    let state = |flags: u32| {
+        let mut r = vec![0; 10];
+        r.extend(flags.to_le_bytes());
+        r
+    };
+    let bytes = with_records(
+        root,
+        "1",
+        25,
+        &[
+            (OCCURRENCE, occurrence(1, 2)),
+            (STATE, state(0)),
+            (OCCURRENCE, occurrence(2, 4)),
+            (STATE, state(0x100)),
+        ],
+    );
+    let session = open(
+        "root.iam",
+        &bytes,
+        &[("plate.ipt", &part)],
+        Limits::default(),
+    )
+    .unwrap();
+    let inv = session.inspect();
+    assert_eq!(inv.occurrences.known, 1);
+    assert_eq!(inv.items[0].occurrences, vec!["body1@kept[1]"]);
+    assert!(
+        inv.transfers
+            .iter()
+            .any(|t| t.reason == "inventor_suppressed_occurrence" && t.item == "hidden[2]")
+    );
+    let stl = convert(&session, Selection::Whole, Target::StlBinary);
+    assert!((read_stl(&stl, FileUnit::Millimeter).unwrap().volume() - 4000.).abs() < 0.05);
+}
+
+#[test]
+fn family_member_link_flag_0x20_parses_extra_fields() {
+    let part = fixed(0.);
+    let place = |x| [[1., 0., 0., x], IDENTITY[1], IDENTITY[2]];
+    let root = assembly(&[
+        ("bolt.ipt", "first", place(0.)),
+        ("plate.ipt", "second", place(5.)),
+    ]);
+    let root = replace(root, "/UFRxDoc", |links| {
+        let name = utf16("bolt.ipt");
+        let at = links.windows(name.len()).position(|w| w == name).unwrap() + name.len();
+        // flags is at +54 (fixed block) + 12 (index, occ_count, version) = +66
+        let flags_at = at + 66;
+        let flags = u32::from_le_bytes(links[flags_at..flags_at + 4].try_into().unwrap());
+        links[flags_at..flags_at + 4].copy_from_slice(&(flags | 0x20).to_le_bytes());
+        let mut extra = vec![];
+        extra.extend(5u32.to_le_bytes());
+        extra.extend(utf16("M6x20"));
+        extra.extend(7u32.to_le_bytes());
+        links.splice(flags_at + 4..flags_at + 4, extra);
+    });
+    let session = open(
+        "root.iam",
+        &root,
+        &[("bolt.ipt", &part), ("plate.ipt", &part)],
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(session.inspect().occurrences.known, 2);
+}
+
+#[test]
+fn cosmetic_weld_wire_body_is_omitted_while_solid_body_is_refused() {
+    const LINK: [u8; 16] = 0x21750fccd1112780e38619962259017au128.to_be_bytes();
+    const KERNEL: [u8; 16] = 0x5c5945f6d5113313100060a6bba647b5u128.to_be_bytes();
+    let stack = assembly(&[("plate.ipt", "lower", IDENTITY)]);
+    let stack = replace(stack, "/RSeStorage/RSeSegInfo", |registry| {
+        let old = utf16("AmDcSegmentType");
+        let pos = registry.windows(old.len()).position(|s| s == old).unwrap();
+        registry.splice(
+            pos - 4..pos + old.len(),
+            17u32
+                .to_le_bytes()
+                .into_iter()
+                .chain(utf16("AmBREPSegmentType")),
+        );
+    });
+    let part = fixed(0.);
+    let (carrier, empty) = part_carriers(&part);
+    // build a wire-only body (lump link = -1, body key = 1) inside the empty carrier
+    let end = empty.windows(5).rposition(|w| w == b"\x0e\x03End").unwrap();
+    let mut wire = empty[..end].to_vec();
+    wire.extend(b"\x0d\x04body");
+    wire.push(12);
+    wire.extend((-1i32).to_le_bytes()); // attribute
+    wire.push(4);
+    wire.extend(1i32.to_le_bytes()); // body key = 1
+    wire.push(4);
+    wire.extend(0i32.to_le_bytes());
+    for _ in 0..3 {
+        wire.push(12);
+        wire.extend((-1i32).to_le_bytes()); // lump, wire, transform = -1
+    }
+    wire.push(17);
+    wire.extend(&empty[end..]);
+
+    let mut desc = vec![0; 10];
+    desc.push(4); // cosmetic weld
+    desc.extend(0x8000_0001u32.to_le_bytes()); // carrier 1
+    desc.extend(1i32.to_le_bytes()); // key 1
+    desc.extend(43u32.to_le_bytes());
+
+    let wire_weld = with_records(
+        stack.clone(),
+        "1",
+        25,
+        &[(KERNEL, wire), (LINK, desc.clone())],
+    );
+    let session = open(
+        "stack.iam",
+        &wire_weld,
+        &[("plate.ipt", &part)],
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(session.inspect().occurrences.known, 1);
+    assert!(
+        session
+            .inspect()
+            .transfers
+            .iter()
+            .any(|t| t.reason == "inventor_cosmetic_weld_omitted")
+    );
+
+    // a solid body with faces is still refused even if tagged state 4
+    let solid_weld = with_records(stack, "1", 25, &[(KERNEL, carrier), (LINK, desc)]);
+    let error = open(
+        "stack.iam",
+        &solid_weld,
+        &[("plate.ipt", &part)],
+        Limits::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("kernel contains a body"),
+        "{error}"
+    );
+}
+
+#[test]
+fn version_15_record_numbers_count_only_stored_records() {
+    let id = [
+        0x26, 0x4d, 0x87, 0x90, 0xd0, 0x11, 0xf8, 0xd1, 0, 8, 0xca, 0xbc, 6, 0x63, 0xdc, 9,
+    ];
+    let make = |major: u8| {
+        let mut parameter = vec![0; 22];
+        parameter.extend(6u32.to_le_bytes());
+        parameter.extend(utf16("height"));
+        parameter.extend([0; 12]);
+        parameter.extend(1.25f64.to_le_bytes().repeat(2));
+        let mut table = vec![0; 14];
+        // two block slots: slot 0 is unstored (0), slot 1 is stored (len | 0x8000_0000)
+        table.extend(2u32.to_le_bytes());
+        table.extend(0u32.to_le_bytes());
+        table.extend((0x8000_0000 | parameter.len() as u32).to_le_bytes());
+        for n in [12u32, 0, 4, 0, 4, 1] {
+            table.extend(n.to_le_bytes());
+        }
+        table.extend(id);
+        table.extend([0; 12]);
+        let mut bulk = vec![];
+        bulk.extend(256u32.to_le_bytes());
+        bulk.extend(&parameter);
+        bulk.extend((parameter.len() as u32).to_le_bytes());
+        bulk.extend([255; 4]);
+        let bytes = replace(fixed(0.), "/RSeStorage/Mdesign", |data| {
+            data[41] = major;
+            data.truncate(metadata_offset(data));
+            let mut encoder = ZlibEncoder::new(vec![1], Compression::fast());
+            encoder.write_all(&table).unwrap();
+            data.extend(encoder.finish().unwrap());
+        });
+        replace(bytes, "/RSeStorage/Bdesign", |data| {
+            repack(data, false, |raw| *raw = bulk);
+        })
+    };
+    let v15 = open("v15.ipt", &make(15), &[], Limits::default()).unwrap();
+    assert_eq!(v15.inspect().inventor_history[0].parameters[0].record, 1);
+    let v16 = open("v16.ipt", &make(16), &[], Limits::default()).unwrap();
+    assert_eq!(v16.inspect().inventor_history[0].parameters[0].record, 2);
+}
