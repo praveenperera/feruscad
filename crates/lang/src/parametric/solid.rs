@@ -326,9 +326,18 @@ impl Lower<'_> {
                 let body = item.argument(1)?;
                 self.reach(body.written);
                 if let Some(part) = body.value.body(name) {
-                    if item.extra(2) {
-                        self.omitted(owner, IntentKind::Places, item.span);
-                    } else {
+                    // `place` (slot 4 in part_call!) moves the assembly occurrence;
+                    // other optional part settings (filament, supports, print, ...) do not
+                    const PART_PLACE_ARG: usize = 4;
+                    let has_place = item.arg(PART_PLACE_ARG).is_some();
+                    let has_other_option = item.extra_except(2, PART_PLACE_ARG);
+                    if has_place {
+                        self.omitted(owner.clone(), IntentKind::Places, item.span);
+                    }
+                    if has_other_option {
+                        self.omitted(owner, IntentKind::Requirements, item.span);
+                    }
+                    if !has_place {
                         captured.insert(item.span, part.name.clone());
                         let mut body = body.value.as_ref();
                         captured.insert(body.span, part.name.clone());

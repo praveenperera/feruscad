@@ -300,6 +300,17 @@ impl Node {
     fn extra(&self, from: usize) -> bool {
         matches!(&self.kind, Kind::Call(_, args) if args.iter().skip(from).any(Option::is_some))
     }
+    fn extra_except(&self, from: usize, skip: usize) -> bool {
+        matches!(
+            &self.kind,
+            Kind::Call(_, args)
+                if args
+                    .iter()
+                    .enumerate()
+                    .skip(from)
+                    .any(|(i, arg)| i != skip && arg.is_some())
+        )
+    }
     fn items(&self) -> Option<&[Value]> {
         match &self.kind {
             Kind::Items(all) => Some(all),

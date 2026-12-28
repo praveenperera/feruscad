@@ -4,23 +4,29 @@ A STEP file has the finished faces of a part. A FreeCAD document has what made t
 on top of each other. Someone who works in FreeCAD can change the diameter of a hole or the length of a pad there, and the rest follows.
 
 ```sh
-feruscad export models/bracket.fcad --fcstd bracket.FCStd
+feruscad export models/ladder/marble-track.fcad --fcstd pin.FCStd --cad-part pin --cad-history strict
 ```
 
 ```text
-wrote bracket.FCStd: 1 of 1 body is parametric, 8 features, 0 fixed surfaces
-  bracket: 20 sketch rules and 2 through pockets inferred from the shape, not stated by the model
+wrote pin.FCStd: 1 of 1 body is parametric, 1 feature, 0 fixed surfaces
+  editable_history, 0 native FreeCAD runs
 ```
 
 The checks come first, as for all files of an export. A design that is refused leaves an older document as it was.
 
 ## Edit shared sizes
 
-The command tries to keep the equations and constraints of the model. In FreeCAD, open
-`Parameters` and change an input such as `p_width`. If the model sets `half = width / 2`,
-changing the width from 60 to 72 mm moves a hole at `half` from 30 to 36 mm. A through
-pocket stays open through the stock. A blind pocket keeps its specified depth.
-Run the model checks again in FerusCAD after a change. FreeCAD does not enforce them.
+When a part uses steps that the shared history captures—rectangles, circles, slots, polygons,
+ground-plane and face-mounted extrusions, cuts and pockets, uniform fillets, and shared formulas—the
+command writes `Parameters` (`App::VarSet`) along with constrained sketches and `PartDesign`
+features driven by those equations. In FreeCAD, open `Parameters` and change an input such as
+`p_width`. If the model sets `half = width / 2`, changing the width from 60 to 72 mm moves a hole
+at `half` from 30 to 36 mm. A through pocket stays open through the stock, and a blind pocket keeps
+its specified depth. Run the model checks again in FerusCAD after a change; FreeCAD does not enforce
+them.
+
+Most models in `models/` still use steps outside shared history capture (such as helpers, loops,
+transforms, sweeps, or gears) and export via the numeric-feature or fixed-surface fallback below.
 
 Use `--cad-history strict` to stop if any part would lose editable construction.
 Use `--cad-part NAME` to export one part in its own coordinates. Without this option
@@ -28,8 +34,20 @@ the document includes the whole design. See the [command guide](command.md#edita
 
 ## Numeric features and fixed surfaces
 
-If the full history is unavailable, the default `--cad-history allow-fixed` keeps the
-verified geometry and individual sizes. The following table describes this fallback.
+If editable history is unavailable, the default `--cad-history allow-fixed` keeps the
+verified geometry and individual numeric sizes:
+
+```sh
+feruscad export models/bracket.fcad --fcstd bracket.FCStd
+```
+
+```text
+wrote bracket.FCStd: 1 of 1 body is parametric, 8 features, 0 fixed surfaces
+  numeric_features, 0 native FreeCAD runs
+  bracket: 20 sketch rules and 2 through pockets inferred from the shape, not stated by the model
+```
+
+The following table describes this fallback.
 
 | in the model | in FreeCAD |
 |---|---|

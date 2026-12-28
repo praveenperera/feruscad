@@ -908,6 +908,24 @@ fn cad_json(file: &Sidecar<CadFile>) -> Json {
     ])
 }
 
+fn one_line(detail: &str) -> String {
+    let mut lines = detail
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or("");
+    let more = lines.next().is_some();
+    const MAX: usize = 96;
+    if first.chars().count() > MAX {
+        let short: String = first.chars().take(MAX).collect();
+        format!("{short}...")
+    } else if more {
+        format!("{first} ...")
+    } else {
+        first.to_owned()
+    }
+}
+
 /// What a person can change in a FreeCAD document, and why the rest stays as it is
 fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
     let own = fcstd.contents.document();
@@ -937,7 +955,13 @@ fn fcstd_text(out: &mut String, fcstd: &FcstdWritten) {
             match transfer.property {
                 "requirements" | "verdicts" => recheck = true,
                 _ => {
-                    let _ = writeln!(out, "  {} {}: {detail}", transfer.item, transfer.property);
+                    let _ = writeln!(
+                        out,
+                        "  {} {}: {}",
+                        transfer.item,
+                        transfer.property,
+                        one_line(detail)
+                    );
                 }
             }
         }

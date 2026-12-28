@@ -496,3 +496,128 @@ pub(crate) fn write(
     }
     Ok((archive(&model.name().as_str().parse()?, &planner)?, reports))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fcstd::object::Seams;
+    use crate::history::sketch::Sketched;
+    use feruscad_kernel::{Drawing, Loop, Profile, v2};
+    use std::io::{Cursor, Read, Write};
+    use zip::write::SimpleFileOptions;
+    use zip::{ZipArchive, ZipWriter};
+
+    fn replace_document_xml(bytes: &[u8], mutate: impl FnOnce(String) -> String) -> Vec<u8> {
+        let mut reader = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default();
+        let mut mutate = Some(mutate);
+        for i in 0..reader.len() {
+            let mut entry = reader.by_index(i).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            if name == "Document.xml" {
+                let text = String::from_utf8(data).unwrap();
+                let mutated = mutate.take().expect("Document.xml appears once")(text);
+                data = mutated.into_bytes();
+            }
+            out.start_file(name, options).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn check_authored_rejects_corrupted_variables_expressions_constraints_and_objects() {
+        let drawing = Drawing::from(
+            Profile::new(
+                Loop::polygon(&[v2(0., 0.), v2(20., 0.), v2(20., 10.), v2(0., 10.)]).unwrap(),
+            )
+            .unwrap(),
+        );
+        let drawn = Sketched::of(&drawing).unwrap();
+        let rule_count = drawn.rules.len();
+        assert!(rule_count > 0);
+
+        let mut planner = Planner::default();
+        let vars = planner
+            .objects
+            .add_hidden(Kind::Variables(vec![("p_thick".into(), 5.0)]));
+        planner
+            .objects
+            .bind(vars, vec![("p_half".into(), "(p_thick / 2)".into())]);
+        let sketch_id = planner
+            .objects
+            .add_hidden(Kind::Sketch { drawn, rides: None });
+        planner.objects.bind(
+            sketch_id,
+            vec![(
+                "Constraints[0]".into(),
+                "(Parameters.p_thick) * 1 mm".into(),
+            )],
+        );
+        planner.objects.name(sketch_id, "PlateSketch".into());
+        let pad_id = planner.objects.add_hidden(Kind::Pad {
+            seams: Seams::Merged,
+            sketch: sketch_id,
+            on: None,
+            length: 5.0,
+        });
+        planner.objects.bind(
+            pad_id,
+            vec![("Length".into(), "(Parameters.p_thick) * 1 mm".into())],
+        );
+        planner.objects.name(pad_id, "PlatePad".into());
+
+        let name: PartName = "plate".parse().unwrap();
+        let bytes = archive(&name, &planner).unwrap();
+        read::check_authored(&bytes, &planner.objects).expect("uncorrupted document passes");
+
+        let count_before = format!(r#"<ConstraintList count="{rule_count}">"#);
+        let count_after = format!(r#"<ConstraintList count="{}">"#, rule_count - 1);
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "variable value",
+                r#"<Float value="5"/>"#,
+                r#"<Float value="6"/>"#,
+            ),
+            (
+                "expression formula",
+                r#"expression="(Parameters.p_thick) * 1 mm""#,
+                r#"expression="(Parameters.p_thick) * 2 mm""#,
+            ),
+            ("expression path", r#"path=".Length""#, r#"path=".Length2""#),
+            ("constraint count", &count_before, &count_after),
+            (
+                "object label",
+                r#"<String value="PlatePad"/>"#,
+                r#"<String value="WrongPad"/>"#,
+            ),
+            (
+                "object type",
+                r#"type="PartDesign::Pad""#,
+                r#"type="PartDesign::Pocket""#,
+            ),
+            (
+                "missing object",
+                r#"<Object type="PartDesign::Pad" name="Pad" id="3" Touched="1"/>"#,
+                "",
+            ),
+        ];
+
+        for &(case, before, after) in cases {
+            let broken = replace_document_xml(&bytes, |xml| {
+                assert!(
+                    xml.contains(before),
+                    "{case}: needle `{before}` missing in XML"
+                );
+                xml.replacen(before, after, 1)
+            });
+            assert!(
+                read::check_authored(&broken, &planner.objects).is_err(),
+                "check_authored unexpectedly accepted corrupted {case}"
+            );
+        }
+    }
+}

@@ -10,7 +10,9 @@ use feruscad_exchange::{
     SolidworksExportError, Target, Transfer, export_inventor, write_fusion, write_fusion_fixed,
     write_solidworks, write_solidworks_fixed,
 };
-use feruscad_files::parametric::{self, Formula, HistoryMode, IntentKind, Key, Rebuilt};
+use feruscad_files::parametric::{
+    self, Formula, HistoryMode, IntentKind, Key, ModelError, Rebuilt,
+};
 use feruscad_files::{
     FcstdModel, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step,
 };
@@ -382,7 +384,12 @@ fn capture(
             (partial.into_partial_model(), notes)
         }
         Err(Error::Model(error, notes)) => {
-            let mut losses = loss("capture_failed", error.to_string());
+            let summary = if matches!(error, ModelError::Empty) && !notes.is_empty() {
+                "no part could be captured for editable history".into()
+            } else {
+                error.to_string()
+            };
+            let mut losses = loss("capture_failed", summary);
             losses.extend(notes.iter().map(omission));
             return Err(losses);
         }

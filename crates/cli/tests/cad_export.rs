@@ -707,6 +707,8 @@ fn build() -> Result<Design> {
     let report = export(
         &folder,
         &[
+            "--fcstd",
+            "plate.FCStd",
             "--ipt",
             "plate.IPT",
             "--sldprt",
@@ -717,6 +719,10 @@ fn build() -> Result<Design> {
             "strict",
         ],
     );
+    assert_eq!(
+        report["export"]["fcstd_history"]["editability"],
+        "editable_history"
+    );
     let cad = report["export"]["cad"].as_array().unwrap();
     assert_eq!(cad.len(), 3);
     for entry in cad {
@@ -726,14 +732,12 @@ fn build() -> Result<Design> {
         assert!(
             transfers
                 .iter()
-                .any(|t| t["property"] == "places" && t["reason"] == "capture_omission"),
+                .any(|t| t["property"] == "requirements" && t["reason"] == "capture_omission"),
             "{entry}"
         );
         assert!(
-            transfers
-                .iter()
-                .any(|t| t["property"] == "requirements" && t["reason"] == "capture_omission"),
-            "{entry}"
+            !transfers.iter().any(|t| t["property"] == "places"),
+            "print/filament options must not be reported as placement losses: {entry}"
         );
         assert!((reopen(&folder, entry["path"].as_str().unwrap()).volume() - 864.).abs() < 0.01);
     }
@@ -1535,4 +1539,100 @@ fn build() -> Result<Design> {
     assert_eq!(exit, 2, "{text}");
     assert_has(&text, &["mates would become fixed placements"]);
     assert_eq!(fs::read(folder.0.join("model.FCStd")).unwrap(), bytes);
+}
+
+#[test]
+fn freecad_whole_design_keeps_filament_and_supports_but_refuses_place() {
+    let model = r#"//! Two-part design with non-placement part options
+/// Plate thickness
+input thick: Length = 4mm in 2mm..=8mm
+fn build() -> Result<Design> {
+    let blue = filament(slot: 1, name: "blue", color: rgb(20, 40, 200))?
+    let a = rectangle(width: 24mm, height: 12mm, at: (12mm, 6mm))?.extrude(thick)?
+    let b = rectangle(width: 10mm, height: 10mm, at: (40mm, 5mm))?.extrude(thick)?
+    design(parts: [
+        part("plate", a, filament: blue, supports: .Off)?,
+        part("tab", b)?,
+    ])
+}
+"#;
+    let folder = Folder::new("cad-freecad-part-options", &[("model.fcad", model)]);
+    let (report, bytes) = editable_document(&folder, &["--cad-history", "strict"]);
+    assert_eq!(
+        report["export"]["fcstd"]["bodies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let gui = xml(&bytes, "GuiDocument.xml");
+    let packed = u32::from_be_bytes([20, 40, 200, 0]);
+    assert!(
+        gui.contains(&format!("<PropertyColor value=\"{packed}\"/>")),
+        "blue whole-body color preserved"
+    );
+
+    let placed_model = r#"//! Plate moved with place:
+/// Plate thickness
+input thick: Length = 4mm in 2mm..=8mm
+fn build() -> Result<Design> {
+    let s = rectangle(width: 24mm, height: 12mm, at: (12mm, 6mm))?.extrude(thick)?
+    design(parts: [part("plate", s, place: (10mm, 0mm, 0mm))?])
+}
+"#;
+    let placed_dir = Folder::new(
+        "cad-freecad-placed-part",
+        &[("model.fcad", placed_model), ("model.FCStd", "keep")],
+    );
+    let (exit, text) = placed_dir.told(&[
+        "export",
+        "model.fcad",
+        "--fcstd",
+        "model.FCStd",
+        "--cad-history",
+        "strict",
+    ]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(&text, &["places"]);
+    assert_eq!(fs::read(placed_dir.0.join("model.FCStd")).unwrap(), b"keep");
+
+    // Selecting the part itself still exports in local coordinates with a places note
+    let (local_report, _) = editable_document(
+        &placed_dir,
+        &["--cad-part", "plate", "--cad-history", "strict"],
+    );
+    assert!(
+        local_report["export"]["fcstd_history"]["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["property"] == "places" && t["outcome"] == "unsupported")
+    );
+}
+
+#[test]
+fn freecad_fallback_text_stays_one_line_per_loss() {
+    let model = r#"//! Multi-line unsupported construction
+fn build() -> Result<Design> {
+    let body = cone(
+        bottom: 10mm,
+        top: 4mm,
+        height: 12mm,
+        at: (0mm, 0mm, 0mm),
+    )?
+    design(parts: [part("cone", body)?])
+}
+"#;
+    let folder = Folder::new("cad-freecad-short-fallback", &[("model.fcad", model)]);
+    let (exit, text) = folder.told(&["export", "model.fcad", "--fcstd", "cone.FCStd"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_has(&text, &["no part could be captured for editable history"]);
+    assert!(
+        !text.contains("the model has no part"),
+        "misleading empty-model text should not appear: {text}"
+    );
+    assert!(
+        !text.contains("top: 4mm"),
+        "multi-line raw source should stay collapsed in text output: {text}"
+    );
 }
