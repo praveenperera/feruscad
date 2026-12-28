@@ -720,31 +720,240 @@ mod inventor {
     }
 
     #[test]
-    fn document_identity_includes_the_model_and_part_content() {
+    fn through_slot_freezes_editable_pad_when_fixed_base_rises_above_its_sketch() {
+        // authored case: blind pocket fixes stock + 14 mm rib; boss starts at z=10
+        let rib = Work::Pad {
+            on: Support::Plane(PlaneName::Xy),
+            sketch: box_sketch(42., 5., 14., 30.),
+            height: Formula::mm(14.),
+        };
+        let pocket = Work::Pocket {
+            on: Support::Face(FaceName::feature("rib").end()),
+            sketch: box_sketch(45., 24., 6., 8.),
+            depth: Depth::Blind(Formula::mm(2.)),
+        };
+        let boss = Work::Pad {
+            on: Support::Face(FaceName::feature("stock").end()),
+            sketch: box_sketch(10., 10., 20., 20.),
+            height: size("boss_h"),
+        };
+        let slot = Work::Pocket {
+            on: Support::Face(FaceName::feature("boss").end()),
+            sketch: box_sketch(15., 15., 35., 6.),
+            depth: Depth::Through,
+        };
+        let authored = model(stock(
+            60.,
+            vec![(key("boss_h"), Formula::mm(6.))],
+            vec![
+                feature("rib", rib),
+                feature("pocket", pocket),
+                feature("boss", boss),
+                feature("slot", slot.clone()),
+            ],
+        ))
+        .rebuild()
+        .unwrap();
+        let out = export_inventor(&authored, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(
+            out.editability,
+            InventorEditability::CheckedIntermediateSolid
+        );
+        assert!(!out.lengths_mm.contains_key("boss_h"));
+        assert!(!out.lengths_mm.contains_key("boss_height"));
+        assert!(out.transfers.iter().any(|t| {
+            t.item == "boss"
+                && t.property == "feature"
+                && t.reason == "fixed_construction"
+                && t.consequence
+                    .as_deref()
+                    .is_some_and(|d| d.contains("slot") && d.contains("moving_plane_required"))
+        }));
+        assert!(
+            out.transfers
+                .iter()
+                .any(|t| t.item == "slot" && t.reason == "through_all")
+        );
+
+        // imported base case: 10 mm imported block + editable rib from XY + through slot
+        let imported_block = feruscad_kernel::block(
+            v3(60., 40., 10.),
+            feruscad_kernel::BoxPosition::Corner(feruscad_kernel::ORIGIN),
+        )
+        .unwrap();
+        let imported_model = ParametricModel::new(
+            key("imported_rib"),
+            ModelParts {
+                parameters: Parameters::new(vec![(key("rib_h"), Formula::mm(15.))]).unwrap(),
+                parts: vec![PlannedPart {
+                    name: key("plate"),
+                    first: FirstFeature {
+                        name: key("base"),
+                        work: FirstWork::Imported(imported_block.into()),
+                    },
+                    then: vec![
+                        feature(
+                            "rib",
+                            Work::Pad {
+                                on: Support::Plane(PlaneName::Xy),
+                                sketch: box_sketch(40., 5., 15., 30.),
+                                height: size("rib_h"),
+                            },
+                        ),
+                        feature(
+                            "slot",
+                            Work::Pocket {
+                                on: Support::Face(FaceName::feature("rib").end()),
+                                sketch: box_sketch(10., 15., 40., 6.),
+                                depth: Depth::Through,
+                            },
+                        ),
+                    ],
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .rebuild()
+        .unwrap();
+        let out = export_inventor(&imported_model, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(
+            out.editability,
+            InventorEditability::CheckedIntermediateSolid
+        );
+        assert!(!out.lengths_mm.contains_key("rib_h"));
+        assert!(!out.lengths_mm.contains_key("rib_height"));
+        assert!(out.transfers.iter().any(|t| {
+            t.item == "rib"
+                && t.property == "feature"
+                && t.reason == "fixed_construction"
+                && t.consequence
+                    .as_deref()
+                    .is_some_and(|d| d.contains("slot") && d.contains("moving_plane_required"))
+        }));
+
+        // positive control: flat 10 mm fixed stock + editable boss on z=10 + through hole
+        let boss_with_hole = model(stock(
+            60.,
+            vec![(key("boss_h"), Formula::mm(6.))],
+            vec![
+                feature(
+                    "boss",
+                    Work::Pad {
+                        on: Support::Face(FaceName::feature("stock").end()),
+                        sketch: box_sketch(10., 10., 20., 20.),
+                        height: size("boss_h"),
+                    },
+                ),
+                feature(
+                    "bore",
+                    Work::Pocket {
+                        on: Support::Face(FaceName::feature("boss").end()),
+                        sketch: hole(Formula::mm(20.), 4.),
+                        depth: Depth::Through,
+                    },
+                ),
+            ],
+        ))
+        .rebuild()
+        .unwrap();
+        let out = export_inventor(&boss_with_hole, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(
+            out.editability,
+            InventorEditability::CheckedIntermediateSolid
+        );
+        near(out.lengths_mm["boss_h"], 6.);
+        near(out.lengths_mm["boss_height"], 6.);
+        assert!(
+            out.transfers
+                .iter()
+                .any(|t| t.item == "bore" && t.reason == "through_all")
+        );
+        assert!(out.transfers.iter().any(|t| {
+            t.item == "stock"
+                && t.property == "feature"
+                && t.reason == "fixed_construction"
+                && t.consequence
+                    .as_deref()
+                    .is_some_and(|d| d.contains("boss") && d.contains("moving_plane_required"))
+        }));
+    }
+
+    #[test]
+    fn unused_implied_parameter_name_is_never_reused() {
+        let unused: Vec<_> = (0..25)
+            .map(|n| (key(&format!("d{n}")), Formula::mm(1.)))
+            .collect();
+        let slot = Work::Pocket {
+            on: Support::Face(FaceName::feature("stock").end()),
+            sketch: box_sketch(10., 10., 20., 8.),
+            depth: Depth::Through,
+        };
+        let rebuilt = model(stock(60., unused, vec![feature("slot", slot)]))
+            .rebuild()
+            .unwrap();
+        let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+        for n in 0..25 {
+            let name = format!("d{n}");
+            assert!(!out.lengths_mm.contains_key(&name), "collided with {name}");
+            assert!(
+                out.transfers
+                    .iter()
+                    .any(|t| t.item == name && t.reason == "unused_parameter")
+            );
+        }
+    }
+
+    #[test]
+    fn document_identity_keeps_part_id_across_edits_and_updates_revision() {
         use std::io::{Cursor, Read};
-        let export = |name, width| {
-            let rebuilt = ParametricModel::new(key(name), stock(width, vec![], vec![]))
+        let export = |name, width, steps| {
+            let rebuilt = ParametricModel::new(key(name), stock(width, vec![], steps))
                 .unwrap()
                 .rebuild()
                 .unwrap();
-            export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict)
+            export_inventor(&rebuilt, &key("plate"), HistoryMode::AllowFixed)
                 .unwrap()
                 .bytes
         };
-        let id = |bytes: &[u8]| {
+        let ids = |bytes: &[u8]| {
             let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
-            let mut id = [0; 16];
+            let mut doc = [0; 16];
             file.open_stream("/RSeStorage/V1/RSeDb")
                 .unwrap()
-                .read_exact(&mut id)
+                .read_exact(&mut doc)
                 .unwrap();
-            id
+            let mut rev_stream = [0; 24];
+            file.open_stream("/RSeStorage/RSeDbRevisionInfo")
+                .unwrap()
+                .read_exact(&mut rev_stream)
+                .unwrap();
+            let mut rev = [0; 16];
+            rev.copy_from_slice(&rev_stream[8..24]);
+            (doc, rev)
         };
-        let first = export("one", 60.);
-        assert_eq!(first, export("one", 60.));
-        assert_ne!(id(&first), id(&export("two", 33.)));
-        assert_ne!(id(&first), id(&export("one", 33.)));
-        assert_ne!(id(&first), id(&export("two", 60.)));
+        let first = export("one", 60., vec![]);
+        assert_eq!(first, export("one", 60., vec![]));
+        let (doc_one_60, rev_one_60) = ids(&first);
+        let (doc_one_33, rev_one_33) = ids(&export("one", 33., vec![]));
+        let (doc_two_60, rev_two_60) = ids(&export("two", 60., vec![]));
+        assert_eq!(doc_one_60, doc_one_33);
+        assert_ne!(rev_one_60, rev_one_33);
+        assert_ne!(doc_one_60, doc_two_60);
+        assert_ne!(rev_one_60, rev_two_60);
+
+        // fixed-only fallback exports also isolate model identity
+        let fixed_step = vec![feature(
+            "slant",
+            Work::Pad {
+                on: Support::Face(FaceName::feature("stock").side(0, 4)),
+                sketch: box_sketch(1., 1., 4., 4.),
+                height: Formula::mm(2.),
+            },
+        )];
+        let (fdoc_one, _) = ids(&export("one", 60., fixed_step.clone()));
+        let (fdoc_two, _) = ids(&export("two", 60., fixed_step));
+        assert_ne!(fdoc_one, fdoc_two);
     }
 
     fn boss(sketch: PlannedSketch) -> Work {

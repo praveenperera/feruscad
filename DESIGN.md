@@ -393,6 +393,25 @@ The writer reads back the document and its embedded Parasolid body offline. Ther
 **0 native SOLIDWORKS runs**. Opening and rebuilding the files in SOLIDWORKS remain unverified.
 Equations that drive sketch sizes omit the dimension handle because its layout is unknown.
 
+## Inventor parts
+
+The `inventor` feature of `feruscad-exchange` provides `export_inventor` alongside the fixed-solid
+IPT path. `export_inventor` takes one rebuilt part in local coordinates and exports equations,
+constrained XY sketches, pads, pockets, through holes, and named upright fillets and chamfers with
+per-stage ShapeManager SAB readback.
+
+- `EditableHistory` keeps all steps. `HistoryMode::Strict` refuses a part if any step would be lost
+- `HistoryMode::AllowFixed` freezes the shortest checked prefix needed for top-face bosses, blind
+  cuts, or through cuts over another editable pad or taller fixed base (`CheckedIntermediateSolid`),
+  replaying later steps only with unique face or edge tags and recording the triggering cause on
+  frozen steps. When replay is not possible, it writes and checks the exact final solid alone
+  (`CheckedFixedSolid`)
+- Document identity stays stable for a given model and part name across edits while revision
+  identity changes with saved equations and geometry
+
+The writer verifies the saved compound file and SAB states offline. There have been **0 native
+Autodesk Inventor runs**. Opening and rebuilding the files in Inventor remain unverified.
+
 ## FreeCAD documents
 
 `Rebuilt::write` exports a named FreeCAD output with shared parameters in an App::VarSet. Expressions use the model's

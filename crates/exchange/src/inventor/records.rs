@@ -179,17 +179,19 @@ pub struct Records {
     pub table: Ref,
     units: Units,
     parameters: Vec<(String, Ref)>,
+    reserved: Vec<String>,
 }
 
 impl Records {
     /// Starts a segment whose table is already numbered
-    pub fn new(mut arena: Arena, table: Ref) -> Self {
+    pub fn new(mut arena: Arena, table: Ref, reserved: &[String]) -> Self {
         let units = Units::new(&mut arena);
         Self {
             arena,
             table,
             units,
             parameters: Vec::new(),
+            reserved: reserved.to_vec(),
         }
     }
 
@@ -334,7 +336,10 @@ impl Records {
     /// A parameter that the feature needs and the graph does not speak of
     pub fn implied(&mut self, amount: Amount) -> Ref {
         let mut number = self.parameters.len();
-        let taken = |name: &str| self.parameters.iter().any(|(other, _)| other == name);
+        let taken = |name: &str| {
+            self.parameters.iter().any(|(other, _)| other == name)
+                || self.reserved.iter().any(|other| other == name)
+        };
         while taken(&format!("d{number}")) {
             number += 1;
         }

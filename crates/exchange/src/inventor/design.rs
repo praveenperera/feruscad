@@ -100,7 +100,7 @@ pub fn write(graph: &Graph, brep_segment: &str, solid: Foreign) -> Result<Design
     let [root, root_label, table, body] =
         [class::ROOT, class::LABEL, class::TABLE, class::BODY].map(|class| arena.reserve(class));
     let names = Names::new(&mut arena);
-    let mut out = Records::new(arena, table);
+    let mut out = Records::new(arena, table, &graph.reserved);
     let sizes = out.equations(graph.parameters());
     let mut d = Drafter {
         graph,

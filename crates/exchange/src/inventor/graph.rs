@@ -241,6 +241,8 @@ pub struct Graph {
     /// Steps already included in the initial fixed solid
     pub fixed_steps: usize,
     pub sizes: Parameters,
+    /// Source parameter names reserved even when unused in the exported suffix
+    pub reserved: Vec<String>,
     pub sketches: Vec<Sketch>,
     pub features: Vec<Feature>,
 }

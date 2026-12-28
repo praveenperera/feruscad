@@ -29,8 +29,9 @@ mod sab;
 /// through holes and selected upright rounds and chamfers. Strict mode
 /// refuses steps that need a fixed base. AllowFixed freezes the steps
 /// below top-face bosses, blind cuts and through cuts over other editable
-/// pads. Full-round ends and ambiguous multi-loop first sketches can fall
-/// back to a fixed solid. 0 native Autodesk Inventor runs
+/// pads or taller fixed bases. Full-round ends and ambiguous multi-loop
+/// first sketches can fall back to a fixed solid. 0 native Autodesk
+/// Inventor runs
 pub use history::{InventorEditability, InventorExport, InventorExportError, export_inventor};
 
 use crate::{ExactBody, Origin, Outcome, Transfer};
@@ -102,6 +103,16 @@ pub(super) fn write_body(body: &ExactBody, world: Placement, occurrence: &str) -
     let kernel = kernel::encode(body, world)?;
     let key = format!("fixed-{:x}-{occurrence}", Sha256::digest(&kernel.stream));
     part::write(kernel, &key, EDITABILITY)
+}
+
+pub(super) fn write_model_body(
+    body: &ExactBody,
+    world: Placement,
+    model: &str,
+    part_name: &str,
+) -> Result<Vec<u8>> {
+    let kernel = kernel::encode(body, world)?;
+    part::fixed(kernel, model, part_name, EDITABILITY)
 }
 
 pub(super) fn verify(bytes: &[u8], body: &ExactBody, world: Placement) -> Result<()> {

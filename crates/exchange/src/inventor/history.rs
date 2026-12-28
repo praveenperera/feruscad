@@ -252,6 +252,13 @@ impl Plan<'_> {
             ));
         }
         self.graph.sizes = std::mem::take(&mut self.sizes.own);
+        self.graph.reserved = self
+            .sizes
+            .source
+            .formulas()
+            .iter()
+            .map(|(name, _)| name.as_str().to_owned())
+            .collect();
         Ok(())
     }
 
@@ -353,7 +360,7 @@ impl Plan<'_> {
             PlaneUse::Sketch => maker,
             PlaneUse::Through => {
                 // a cut from XY follows a single pad's top, but another pad
-                // can grow above it even when the support itself is fixed
+                // or a taller fixed base can stand above it after a height edit
                 let other = features.iter().rposition(|f| {
                     f.name != face.feature_name()
                         && matches!(
@@ -364,7 +371,24 @@ impl Plan<'_> {
                             }
                         )
                 });
-                if other.is_none() {
+                let base_rises_above = maker.is_some_and(|index| {
+                    if !self.graph.has_base() {
+                        return false;
+                    }
+                    let Some(base) = self.rebuilt.stage_solid(self.graph.fixed_steps - 1) else {
+                        return true;
+                    };
+                    match &features[index].operation {
+                        Operation::Extrude {
+                            sketch,
+                            travel: Travel::Up,
+                            body: Body::New(_) | Body::Join(_),
+                            ..
+                        } => base.bounds().high.z > self.graph.level(*sketch) + 1e-6,
+                        _ => true,
+                    }
+                });
+                if other.is_none() && !base_rises_above {
                     return Ok(());
                 }
                 maker.max(other)
@@ -547,7 +571,8 @@ impl Plan<'_> {
 /// Strict mode requires editable construction. AllowFixed fixes the shortest
 /// verified prefix and reports lost dependencies. A top-face boss or blind cut
 /// fixes the support's maker. A through cut from that face also fixes any
-/// other pad that could rise above it. Later independent steps can stay editable.
+/// other pad that could rise above it, or the support pad itself when a fixed
+/// base rises above its sketch plane. Later independent steps can stay editable.
 /// Requirements remain FerusCAD checks and cannot certify an Inventor rebuild
 pub fn export_inventor(
     rebuilt: &Rebuilt,
@@ -599,6 +624,7 @@ pub fn export_inventor(
             .map_err(|err| eyre!("{err}"))
     };
     let final_body = std::cell::LazyCell::new(|| body(built.stage_count() - 1));
+    let mut freeze_causes: Vec<Option<String>> = vec![None; steps.len()];
     let mut fixed = 0;
     loop {
         feruscad_kernel::check_budget().map_err(|e| failure(e.into()))?;
@@ -614,6 +640,15 @@ pub fn export_inventor(
         };
         if let Err(refused) = plan.lower(&steps, fixed) {
             let Refusal { reason, retry } = *refused;
+            let cause = match reason.consequence.as_deref() {
+                Some(detail) => format!("{} ({}): {detail}", reason.item, reason.reason),
+                None => format!("{} ({})", reason.item, reason.reason),
+            };
+            for slot in &mut freeze_causes[fixed..retry.min(steps.len())] {
+                if slot.is_none() {
+                    *slot = Some(cause.clone());
+                }
+            }
             fixed = retry;
             if !reasons
                 .iter()
@@ -655,9 +690,13 @@ pub fn export_inventor(
             InventorEditability::CheckedIntermediateSolid
         };
         let bytes = match editability {
-            InventorEditability::CheckedFixedSolid => {
-                super::write_body(last, Placement::STILL, key.as_str()).map_err(failure)?
-            }
+            InventorEditability::CheckedFixedSolid => super::write_model_body(
+                last,
+                Placement::STILL,
+                rebuilt.model().name().as_str(),
+                key.as_str(),
+            )
+            .map_err(failure)?,
             InventorEditability::EditableHistory
             | InventorEditability::CheckedIntermediateSolid => {
                 let encoded = part::editable(
@@ -675,6 +714,11 @@ pub fn export_inventor(
                 match encoded {
                     Ok(bytes) => bytes,
                     Err(error) => {
+                        if let Some(slot) = freeze_causes.get_mut(fixed)
+                            && slot.is_none()
+                        {
+                            *slot = Some(format!("{} (history_encoding): {error:#}", key.as_str()));
+                        }
                         reasons.push(
                             note(
                                 key,
@@ -726,7 +770,15 @@ pub fn export_inventor(
                 transfers.push(reason);
             }
         }
-        for &(name, source) in &steps[..fixed] {
+        for (index, &(name, source)) in steps[..fixed].iter().enumerate() {
+            let detail = match &freeze_causes[index] {
+                Some(cause) => format!(
+                    "The checked solid replaces this step and its driving dependencies (frozen for {cause})"
+                ),
+                None => {
+                    "The checked solid replaces this step and its driving dependencies".to_owned()
+                }
+            };
             for property in ["feature", "sketch"] {
                 if property == "sketch" && rebuilt.model().sketch_id(key, name).is_none() {
                     continue;
@@ -739,7 +791,7 @@ pub fn export_inventor(
                         Outcome::Invalidated,
                         "fixed_construction",
                     )
-                    .detail("The checked solid replaces this step and its driving dependencies"),
+                    .detail(detail.clone()),
                 );
             }
         }

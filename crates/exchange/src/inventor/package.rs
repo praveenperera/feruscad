@@ -42,12 +42,15 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// Give each distinct export a document and first revision from its content digest
-    pub fn from_digest(digest: [u8; 32]) -> Self {
-        let (halves, _) = digest.as_chunks::<16>();
+    /// Pair a stable document identifier with a content-derived revision identifier
+    pub fn for_part(document: [u8; 32], revision: [u8; 32]) -> Self {
+        let mut doc = [0; 16];
+        let mut rev = [0; 16];
+        doc.copy_from_slice(&document[..16]);
+        rev.copy_from_slice(&revision[..16]);
         Self {
-            document: Id(halves[0]),
-            revision: Id(halves[1]),
+            document: Id(doc),
+            revision: Id(rev),
         }
     }
 

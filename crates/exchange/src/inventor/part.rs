@@ -28,6 +28,16 @@ pub fn write(kernel: Kernel, name: &str, subject: &str) -> Result<Vec<u8>> {
     )
 }
 
+pub fn fixed(kernel: Kernel, model: &str, name: &str, subject: &str) -> Result<Vec<u8>> {
+    assemble(
+        &Graph::default(),
+        name,
+        subject,
+        |_| Ok(kernel),
+        |kernel, design| part_identity(model, name, kernel, design),
+    )
+}
+
 pub fn editable(
     graph: &Graph,
     model: &str,
@@ -39,21 +49,38 @@ pub fn editable(
         name,
         "FerusCAD feature history",
         encode,
-        |kernel, design| {
-            // include equations even when they yield identical geometry
-            let mut hash = Sha256::new();
-            for field in [model.as_bytes(), name.as_bytes(), &kernel.stream] {
-                hash.update((field.len() as u64).to_le_bytes());
-                hash.update(field);
-            }
-            for (class, record) in design.records() {
-                hash.update(class.0);
-                hash.update((record.len() as u64).to_le_bytes());
-                hash.update(record);
-            }
-            Identity::from_digest(hash.finalize().into())
-        },
+        |kernel, design| part_identity(model, name, kernel, design),
     )
+}
+
+fn part_identity(model: &str, name: &str, kernel: &Kernel, design: &design::Design) -> Identity {
+    // keep the document id stable across size edits of the same model and part
+    let mut doc = Sha256::new();
+    for field in [
+        b"feruscad:inventor:document".as_slice(),
+        model.as_bytes(),
+        name.as_bytes(),
+    ] {
+        doc.update((field.len() as u64).to_le_bytes());
+        doc.update(field);
+    }
+    // include equations and solid stream so every edit gets a fresh revision id
+    let mut rev = Sha256::new();
+    for field in [
+        b"feruscad:inventor:revision".as_slice(),
+        model.as_bytes(),
+        name.as_bytes(),
+        &kernel.stream,
+    ] {
+        rev.update((field.len() as u64).to_le_bytes());
+        rev.update(field);
+    }
+    for (class, record) in design.records() {
+        rev.update(class.0);
+        rev.update((record.len() as u64).to_le_bytes());
+        rev.update(record);
+    }
+    Identity::for_part(doc.finalize().into(), rev.finalize().into())
 }
 
 fn assemble(
