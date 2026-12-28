@@ -73,17 +73,23 @@ never confers a design verification verdict.
 
 ### Geometry during file conversion
 
-`Solid::into_painted` takes ownership of the geometry and an optional base color.
+`Solid::into_painted` takes ownership of the geometry and an optional base color,
+so plain STEP solids move straight into their paint without copying triangles.
 The GLB and 3MF scene readers share the local mesh and colors of repeated parts.
-Each placement still counts against the file limits and has its own transform and reach check.
+Each placement still counts against the placed triangle limit (`Limits.triangles`)
+and has its own transform and reach check; `Limits.encoded_triangles` separately
+caps the triangles written into the output (counting each shared shape once for
+GLB, 3MF, STEP and IPT, and every placed copy for STL and OBJ).
 The world-space readers return a separate mesh for each placement.
 
-For bounded output checks, `feruscad-files` provides streaming building blocks:
-`read_glb_placements` measures the name, triangle count and bounds of each placed mesh
-without retaining triangle arrays, `StlWriter` accepts one checked `FileMesh` at a time
-and builds the binary output, and `read_stl_bounds` checks the header and each facet
-against the expected runs so callers can compare placement bounds without assembling an
-indexed mesh. These checks do not establish that a mesh is closed.
+For bounded output and readback checks, `feruscad-exchange` uses the streaming
+interfaces from `feruscad-files`: `StlWriter` encodes one checked `FileMesh` at a
+time into binary STL, `read_stl_bounds` verifies the header and each facet run
+against the expected placement bounds without assembling an indexed mesh, and
+`read_glb_placements` checks each placed mesh's name, triangle count and bounds
+without retaining triangle arrays. These checks do not establish that a mesh is
+closed. WASM callers can also pass `"preview": "none"` on convert requests to skip
+building a separate preview copy while keeping the checked output unchanged.
 
 ### What the SDK offers to a model
 

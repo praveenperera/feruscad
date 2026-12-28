@@ -31,7 +31,8 @@ The browser requests the page, fonts, scripts and WebAssembly module from the sa
 Conversion runs in a local worker. The converter sends no file contents, names, previews or analytics.
 It does not fetch external parts. The report can include file and part names. The command you copy includes the file name.
 
-The browser accepts up to 25 MiB and 500,000 triangles across the selected placements.
+The browser accepts up to 25 MiB, 500,000 placed triangles, and 500,000 encoded output triangles (shared meshes count once for GLB and 3MF, and once per placed copy for STL and OBJ).
+WASM callers that embed the module directly can pass `"preview": "none"` to skip building a separate preview mesh.
 For an STL or OBJ file above 25 MiB and up to 64 MiB, choose **Source unit**
 to show the local command with the correct scale.
 A complex file can exhaust browser memory before either limit. During a job, **Cancel** stops the worker and clears the job.
