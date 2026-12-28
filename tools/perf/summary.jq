@@ -13,7 +13,9 @@ group_by(.case)
   (if $name=="gear-edit" then 3*$count else $count end) as $n |
   group_by(.pair) | map(sort_by(.version)) |
   if map(.[0].pair)==[range(0;$n+1)] and
-     all(.[]; map(.version)==["A","B"] and .[0].result==.[1].result and .[0].artifact==.[1].artifact)
+     all(.[]; map(.version)==["A","B"] and .[0].result==.[1].result and .[0].artifact==.[1].artifact) and
+     (map(.[0].result) | unique | length == 1) and
+     (map(.[0].artifact) | unique | length == 1)
   then .[1:] as $pairs |
     ($pairs | map(.[0].ms / .[1].ms)) as $ratios |
     {case:$name, pairs:$n, A:($pairs|map(.[0])|stats),

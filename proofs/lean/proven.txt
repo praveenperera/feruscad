@@ -70,7 +70,8 @@ crates/kernel/src/field/pattern.rs loop_ways eb309bc60dbae6c5 Cells.Ways:ways_cl
 crates/kernel/src/gap.rs triangle_gap2 b750f532c36eff16 Triangles:triangle_gap_least Triangles:triangle_gap_is_there
 crates/kernel/src/gap.rs pierce_point 109bc965678546d7 Triangles:pierce_is_there Triangles:pierced_is_found
 crates/kernel/src/gap.rs point_triangle_gap2 6ddc0f72cc7240cd Triangles:point_gap_least Triangles:point_gap_is_there
-crates/kernel/src/gap.rs point_segment_gap2 4b93928535b3eded Edges:segment_gap_least
+crates/kernel/src/gap.rs point_segment_gap2 64639ba78307416b Edges:segment_gap_least
+crates/kernel/src/gap.rs along_segment 9ed9548501563777 Edges:segment_gap_least
 crates/kernel/src/gap.rs segment_gap2 aeaf3aef1fbadd19 Edges:segment_gap_least Edges:segment_gap_is_there
 crates/kernel/src/nearest.rs is_above 8f51b2f5ba687c30 Triangles:in_if_above
 crates/kernel/src/tolerance.rs facets 9d5a76f24982f925 Facets:turned_facet Facets:step_is_close Facets:round_twice

@@ -18,7 +18,7 @@ if [[ ${PERF_MAX_WORKERS:-2} == 4 ]]; then
     pool_sizes+=(4)
 fi
 if [[ $(hostname -s) == forge ]]; then
-    group=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+    group=/sys/fs/cgroup$(awk -F: '$1 == 0 { print $3; exit }' /proc/self/cgroup)
     [[ $(<"$group/memory.max") == 6442450944 && $(<"$group/memory.swap.max") == 0 ]] ||
         { echo 'Run under the 6 GiB memory wrapper' >&2; exit 2; }
 fi

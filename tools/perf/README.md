@@ -1,7 +1,7 @@
 # FerusCAD performance checks
 
 Compare two Linux release binaries from the same machine. Use a fresh directory for each run.
-The suite needs Bash 5, GNU time, GNU coreutils, awk, sed, jq, taskset and lscpu.
+The suite needs Bash 5, GNU time, GNU coreutils, cmp (diffutils), awk, sed, jq, taskset and lscpu.
 Profiling also needs GNU gprofng. The scripts do not fetch fixtures or run a slicer.
 
 ## Run

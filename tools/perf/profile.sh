@@ -4,10 +4,15 @@ set -euo pipefail
 export LC_ALL=C CUDA_VISIBLE_DEVICES="" RAYON_NUM_THREADS=2
 ref=$(realpath "${1:?reference binary}")
 candidate=$(realpath "${2:?candidate binary}")
+if [[ $(hostname -s) == forge ]]; then
+    group=/sys/fs/cgroup$(awk -F: '$1 == 0 { print $3; exit }' /proc/self/cgroup)
+    [[ $(<"$group/memory.max") == 6442450944 && $(<"$group/memory.swap.max") == 0 ]] ||
+        { echo 'Run under the 6 GiB memory wrapper' >&2; exit 2; }
+fi
 cd "${3:?completed comparison directory}"
 [[ -s summary.json ]]
 sha256sum --check --status inputs.sha256
-cmp binaries.sha256 <(sha256sum "$ref" "$candidate")
+cmp <(awk '{print $1}' binaries.sha256) <(sha256sum "$ref" "$candidate" | awk '{print $1}')
 mkdir profiles
 cd profiles
 cp -l ../inputs/* .
