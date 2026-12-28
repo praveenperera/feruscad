@@ -385,10 +385,14 @@ history in its error inventory.
 - Planar sketches and 3D `spatial_sketches` group entities and constraints by
   sketch ID. Constraints keep typed operands (`entity`, `frame`, `model`),
   distance measurement axes (`along`), centerline diameter flags (`doubled`,
-  reported as `linear_diameter`), and angle sectors (`sector`). Timelines
-  list features per product definition, with container IDs, ordered slots,
-  rollback flags and traversal problems. Joint features and articulation
-  roots describe saved relationships. No constraints or joints are solved
+  reported as `linear_diameter`), angle sectors (`sector`), sketch pattern
+  layouts and generated instances (`pattern`), and typed values on native
+  relations (`values`). Timelines list features per product definition, with
+  container IDs, ordered slots, rollback flags and traversal problems. Joint
+  features record the feature ID, kind and connected occurrence or definition
+  targets (`members`), while motion limits and offsets stay on the native
+  feature; articulation roots record stored physics roots. No constraints or
+  joints are solved
 - Direct dependencies name the reader, target and reference type. A stored
   reference is imported. Reads inferred from model state collapse to one
   `inferred` edge per referenced product definition scope (`state`) rather

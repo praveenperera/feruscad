@@ -40,9 +40,12 @@ pub use feruscad_files::{FileUnit, SvgLook};
 pub use fusion::{
     FusionAngleSector, FusionArticulation, FusionConstraint, FusionCurve, FusionDependency,
     FusionDimension, FusionDistanceAxis, FusionEditability, FusionEntity, FusionExport,
-    FusionExportError, FusionExpression, FusionFeature, FusionHistory, FusionJoint, FusionNode,
-    FusionOperand, FusionOperation, FusionParameter, FusionPrincipal, FusionRead, FusionReference,
-    FusionRoot, FusionSketch, FusionStep, FusionTimeline, FusionToken, FusionValue, write_fusion,
+    FusionExportError, FusionExpression, FusionFeature, FusionHistory, FusionJoint,
+    FusionJointMember, FusionNode, FusionOperand, FusionOperation, FusionParameter,
+    FusionPatternAxis, FusionPatternDirection, FusionPatternInstance, FusionPatternLayout,
+    FusionPatternSides, FusionPatternSpacing, FusionPrincipal, FusionRead, FusionReference,
+    FusionRoot, FusionScalarValue, FusionSketch, FusionSketchPattern, FusionStep,
+    FusionSymmetricMeasure, FusionTimeline, FusionToken, FusionValue, write_fusion,
     write_fusion_fixed,
 };
 #[cfg(feature = "inventor")]

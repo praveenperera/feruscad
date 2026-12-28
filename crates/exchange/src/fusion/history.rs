@@ -4,20 +4,26 @@ use crate::{Inventory, Origin, Outcome, Transfer};
 use cadmpeg_ir::{
     CadIr,
     design::{
+        construction::{AnyConstruction, ConstructionInput, InputReference, ScalarDimension},
         container::Container,
         dimension::{Dimension, ParameterRef, RefTarget},
         edit::{DependencyEdgeKind, DependencyNode},
         expr::{Expression, ExpressionToken, format_unit, print},
         feature::{FeatureOperation, OperationFamily},
+        names::NativeNameValue,
         ops::{
-            shared::{JointKind, JointMotion},
+            shared::{JointConnector, JointKind, JointMotion, RunSides, Spacing, UpToFill},
             sketch::{
                 AngleOperands, AngleSector, Contact, DistanceAxis, Operand, Planar, PlanarCurve,
-                SketchConstraint, SketchSpace, Spatial, SpatialCurve,
+                SketchConstraint, SketchPattern, SketchPatternAxis, SketchPatternDirection,
+                SketchPatternLayout, SketchSpace, SlotKind, Spatial, SpatialCurve,
             },
         },
+        options::SymmetricMeasure,
         parameter::{DesignParameter, ParameterDefinition, ParameterValue},
-        selection::PrincipalEntity,
+        selection::{
+            OccurrencePath, OrderedSelection, PickContext, Picks, PrincipalEntity, StepRef,
+        },
         timeline::Timelines,
         units::ValueKind,
     },
@@ -148,7 +154,7 @@ pub enum FusionReference {
     },
 }
 
-/// A planar sketch in the feature table
+/// A planar or 3D sketch in the feature table
 #[derive(Debug, Clone, Serialize)]
 pub struct FusionSketch {
     /// Sketch ID
@@ -159,13 +165,13 @@ pub struct FusionSketch {
     pub name: Option<String>,
     /// Entity table in source order
     pub entities: Vec<FusionEntity>,
-    /// Planar relations and dimensions
+    /// Planar or 3D relations and dimensions
     pub constraints: Vec<FusionConstraint>,
     /// Evidence for the sketch
     pub origin: Origin,
 }
 
-/// A planar sketch entity
+/// A planar or 3D sketch entity
 #[derive(Debug, Clone, Serialize)]
 pub struct FusionEntity {
     /// Entity ID
@@ -178,7 +184,7 @@ pub struct FusionEntity {
     pub origin: Origin,
 }
 
-/// Solved geometry of a planar sketch entity
+/// Solved geometry of a planar or 3D sketch entity
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FusionCurve {
@@ -273,6 +279,215 @@ pub enum FusionAngleSector {
     Native(String),
 }
 
+/// Symmetric run measurement mode for a sketch pattern
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FusionSymmetricMeasure {
+    /// Value measures each side
+    PerSide,
+    /// Value measures total extent across both sides
+    Total,
+}
+
+/// Spacing specification for one sketch pattern run
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum FusionPatternSpacing {
+    /// Count and step between neighbors
+    Pitch {
+        /// Number of instances including seed
+        #[serde(skip_serializing_if = "Option::is_none")]
+        count: Option<FusionDimension<u32>>,
+        /// Step in mm or radians
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pitch: Option<FusionDimension>,
+    },
+    /// Count and total span from first to last instance
+    Span {
+        /// Number of instances including seed
+        #[serde(skip_serializing_if = "Option::is_none")]
+        count: Option<FusionDimension<u32>>,
+        /// Total span in mm or radians
+        #[serde(skip_serializing_if = "Option::is_none")]
+        span: Option<FusionDimension>,
+    },
+    /// Step and total span with derived count
+    PitchSpan {
+        /// Step in mm or radians
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pitch: Option<FusionDimension>,
+        /// Total span in mm or radians
+        #[serde(skip_serializing_if = "Option::is_none")]
+        span: Option<FusionDimension>,
+    },
+    /// Count spread over the whole turn or path
+    Fit {
+        /// Number of instances including seed
+        #[serde(skip_serializing_if = "Option::is_none")]
+        count: Option<FusionDimension<u32>>,
+    },
+    /// Linear run filled up to a reference
+    UpTo {
+        /// Instance count when fill is by count
+        #[serde(skip_serializing_if = "Option::is_none")]
+        count: Option<FusionDimension<u32>>,
+        /// Step when fill is by pitch
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pitch: Option<FusionDimension>,
+        /// Stop offset short of the reference
+        #[serde(skip_serializing_if = "Option::is_none")]
+        offset: Option<FusionDimension>,
+    },
+    /// Explicit per-neighbor spacing list
+    List(Vec<Option<FusionDimension>>),
+    /// Unclassified source spacing
+    Native(String),
+}
+
+/// Where a sketch pattern run places instances relative to its seed
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum FusionPatternSides {
+    /// Along the run direction
+    One,
+    /// Against the run direction
+    Against,
+    /// Mirrored onto both sides
+    Symmetric {
+        /// How the stored count is measured
+        #[serde(skip_serializing_if = "Option::is_none")]
+        count: Option<FusionSymmetricMeasure>,
+        /// How the stored extent is measured
+        #[serde(skip_serializing_if = "Option::is_none")]
+        extent: Option<FusionSymmetricMeasure>,
+    },
+    /// Separate reverse arm with its own spacing
+    Reverse(Box<FusionPatternSpacing>),
+}
+
+/// Direction of one linear sketch pattern axis
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum FusionPatternDirection {
+    /// Along a sketch entity, frame axis or model pick
+    Along {
+        /// Line or axis operand
+        line: FusionOperand,
+        /// Whether the run goes opposite the line direction
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reversed: Option<bool>,
+    },
+    /// Angle from the sketch X axis in radians
+    Angle(FusionDimension),
+}
+
+/// One axis of a linear sketch pattern
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FusionPatternAxis {
+    /// Direction when stated
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<FusionPatternDirection>,
+    /// Count and step or span
+    pub spacing: FusionPatternSpacing,
+    /// Side placement mode when stated
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sides: Option<FusionPatternSides>,
+}
+
+/// Layout of a sketch pattern constraint
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum FusionPatternLayout {
+    /// One or two linear directions
+    Linear {
+        /// Directions in source order
+        directions: Vec<FusionPatternAxis>,
+    },
+    /// Circular turn about a center
+    Circular {
+        /// Center point or frame operand
+        center: FusionOperand,
+        /// Angular count and spacing
+        spacing: FusionPatternSpacing,
+        /// Side placement mode when stated
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sides: Option<FusionPatternSides>,
+    },
+    /// Unclassified source layout
+    Native(String),
+}
+
+/// One generated instance of a sketch pattern
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FusionPatternInstance {
+    /// Instance grid coordinates
+    pub index: Vec<i32>,
+    /// Generated entity IDs in seed order
+    pub entities: Vec<String>,
+    /// Whether this instance is suppressed
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suppressed: Option<bool>,
+}
+
+/// Layout and generated instances of a sketch pattern constraint
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FusionSketchPattern {
+    /// Pattern layout and driving parameters
+    pub layout: FusionPatternLayout,
+    /// Generated instances and their entity IDs
+    pub instances: Vec<FusionPatternInstance>,
+}
+
+/// Scalar or composite value carried by a native sketch relation
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum FusionScalarValue {
+    /// Length in mm
+    Length(FusionDimension),
+    /// Angle in radians
+    Angle(FusionDimension),
+    /// Dimensionless ratio or arc-length fraction
+    Ratio(FusionDimension),
+    /// Surface UV coordinates
+    Uv {
+        /// U parameter
+        u: FusionDimension,
+        /// V parameter
+        v: FusionDimension,
+    },
+    /// Point coordinates in mm
+    Position {
+        /// X coordinate
+        x: FusionDimension,
+        /// Y coordinate
+        y: FusionDimension,
+        /// Z coordinate
+        z: FusionDimension,
+    },
+    /// Direction or axis components
+    Components {
+        /// X component
+        x: FusionDimension,
+        /// Y component
+        y: FusionDimension,
+        /// Z component
+        z: FusionDimension,
+    },
+    /// Plane coefficients ax + by + cz = d
+    PlaneEquation {
+        /// X coefficient
+        a: FusionDimension,
+        /// Y coefficient
+        b: FusionDimension,
+        /// Z coefficient
+        c: FusionDimension,
+        /// Constant term in mm
+        d: FusionDimension,
+    },
+    /// Curve parameter-range fraction
+    ParameterRatio(FusionDimension),
+}
+
 /// A sketch relation or dimension with its typed operands
 #[derive(Debug, Clone, Serialize)]
 pub struct FusionConstraint {
@@ -295,12 +510,18 @@ pub struct FusionConstraint {
     /// Measured sector for an angle dimension
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sector: Option<FusionAngleSector>,
+    /// Pattern layout and instances for a sketch pattern constraint
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<FusionSketchPattern>,
+    /// Typed values carried by a native sketch relation
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<FusionScalarValue>,
     /// Evidence for the relation
     pub origin: Origin,
 }
 
 /// Binding of a dimension or flag
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FusionDimension<T = f64> {
     /// Value in mm, radians or scalar units, or a logical flag
@@ -409,6 +630,18 @@ pub enum FusionRead {
     Unknown,
 }
 
+/// Component or occurrence referenced by a joint or rigid group
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum FusionJointMember {
+    /// Path of occurrence IDs from the owning definition
+    Occurrence(Vec<String>),
+    /// Product definition ID referenced without an occurrence path
+    Definition(String),
+    /// Owning product definition itself
+    Owner,
+}
+
 /// A joint, as-built joint, mate or rigid group
 #[derive(Debug, Clone, Serialize)]
 pub struct FusionJoint {
@@ -416,6 +649,9 @@ pub struct FusionJoint {
     pub feature: String,
     /// Motion, relation or native kind, if known
     pub kind: String,
+    /// Connected occurrences or definitions referenced by the joint or rigid group
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<FusionJointMember>,
     /// Evidence for the feature
     pub origin: Origin,
 }
@@ -673,6 +909,165 @@ fn angle_sector(sector: &AngleSector) -> FusionAngleSector {
     }
 }
 
+fn symmetric_measure(m: SymmetricMeasure) -> FusionSymmetricMeasure {
+    match m {
+        SymmetricMeasure::PerSide => FusionSymmetricMeasure::PerSide,
+        SymmetricMeasure::Total => FusionSymmetricMeasure::Total,
+    }
+}
+
+fn pattern_spacing<Q>(s: &Spacing<Q>, value: impl Copy + Fn(&Q) -> f64) -> FusionPatternSpacing {
+    match s {
+        Spacing::Pitch { count, pitch } => FusionPatternSpacing::Pitch {
+            count: count.as_ref().map(|d| dimension(d, |n| *n)),
+            pitch: pitch.as_ref().map(|d| dimension(d, value)),
+        },
+        Spacing::Span { count, span } => FusionPatternSpacing::Span {
+            count: count.as_ref().map(|d| dimension(d, |n| *n)),
+            span: span.as_ref().map(|d| dimension(d, value)),
+        },
+        Spacing::PitchSpan { pitch, span } => FusionPatternSpacing::PitchSpan {
+            pitch: pitch.as_ref().map(|d| dimension(d, value)),
+            span: span.as_ref().map(|d| dimension(d, value)),
+        },
+        Spacing::Fit { count } => FusionPatternSpacing::Fit {
+            count: count.as_ref().map(|d| dimension(d, |n| *n)),
+        },
+        Spacing::UpTo {
+            reference: _,
+            fill,
+            offset,
+            from: _,
+        } => {
+            let (count, pitch) = match fill {
+                Some(UpToFill::Count(c)) => (Some(dimension(c, |n| *n)), None),
+                Some(UpToFill::Pitch(p)) => (None, Some(dimension(p, value))),
+                None => (None, None),
+            };
+            FusionPatternSpacing::UpTo {
+                count,
+                pitch,
+                offset: offset.as_ref().map(|d| dimension(d, value)),
+            }
+        }
+        Spacing::List(items) => FusionPatternSpacing::List(
+            items
+                .iter()
+                .map(|item| item.as_ref().map(|d| dimension(d, value)))
+                .collect(),
+        ),
+        Spacing::Native(name) => FusionPatternSpacing::Native(name.as_str().into()),
+    }
+}
+
+fn pattern_sides<Q>(sides: &RunSides<Q>, value: impl Copy + Fn(&Q) -> f64) -> FusionPatternSides {
+    match sides {
+        RunSides::One => FusionPatternSides::One,
+        RunSides::Against => FusionPatternSides::Against,
+        RunSides::Symmetric { count, extent } => FusionPatternSides::Symmetric {
+            count: count.map(symmetric_measure),
+            extent: extent.map(symmetric_measure),
+        },
+        RunSides::Reverse(spacing) => {
+            FusionPatternSides::Reverse(Box::new(pattern_spacing(spacing, value)))
+        }
+    }
+}
+
+fn pattern_direction<S: SketchSpace>(
+    dir: &SketchPatternDirection<S>,
+    entity_id: impl Copy + Fn(&S::Entity) -> &str,
+) -> FusionPatternDirection {
+    match dir {
+        SketchPatternDirection::Along { line, reversed } => FusionPatternDirection::Along {
+            line: operand(line, entity_id),
+            reversed: *reversed,
+        },
+        SketchPatternDirection::Angle(angle) => {
+            FusionPatternDirection::Angle(dimension(angle, |a| a.get()))
+        }
+    }
+}
+
+fn pattern_axis<S: SketchSpace>(
+    axis: &SketchPatternAxis<S>,
+    entity_id: impl Copy + Fn(&S::Entity) -> &str,
+) -> FusionPatternAxis {
+    FusionPatternAxis {
+        direction: axis
+            .direction
+            .as_ref()
+            .map(|d| pattern_direction(d, entity_id)),
+        spacing: pattern_spacing(&axis.spacing, |l| l.get()),
+        sides: axis.sides.as_ref().map(|s| pattern_sides(s, |l| l.get())),
+    }
+}
+
+fn sketch_pattern<S: SketchSpace>(
+    p: &SketchPattern<S>,
+    entity_id: impl Copy + Fn(&S::Entity) -> &str,
+) -> FusionSketchPattern {
+    let layout = match &p.layout {
+        SketchPatternLayout::Linear { directions } => FusionPatternLayout::Linear {
+            directions: directions
+                .iter()
+                .map(|d| pattern_axis(d, entity_id))
+                .collect(),
+        },
+        SketchPatternLayout::Circular {
+            center,
+            spacing,
+            sides,
+        } => FusionPatternLayout::Circular {
+            center: operand(center, entity_id),
+            spacing: pattern_spacing(spacing, |a| a.get()),
+            sides: sides.as_ref().map(|s| pattern_sides(s, |a| a.get())),
+        },
+        SketchPatternLayout::Native(name) => FusionPatternLayout::Native(name.as_str().into()),
+    };
+    let instances = p
+        .instances
+        .iter()
+        .map(|inst| FusionPatternInstance {
+            index: inst.index.0.clone(),
+            entities: inst.entities.iter().map(|e| entity_id(e).into()).collect(),
+            suppressed: inst.suppressed,
+        })
+        .collect();
+    FusionSketchPattern { layout, instances }
+}
+
+fn scalar_value(v: &ScalarDimension) -> FusionScalarValue {
+    match v {
+        ScalarDimension::Length(d) => FusionScalarValue::Length(dimension(d, |l| l.get())),
+        ScalarDimension::Angle(d) => FusionScalarValue::Angle(dimension(d, |a| a.get())),
+        ScalarDimension::Ratio(d) => FusionScalarValue::Ratio(dimension(d, |r| r.get())),
+        ScalarDimension::Uv { u, v } => FusionScalarValue::Uv {
+            u: dimension(u, |r| r.get()),
+            v: dimension(v, |r| r.get()),
+        },
+        ScalarDimension::Position { x, y, z } => FusionScalarValue::Position {
+            x: dimension(x, |l| l.get()),
+            y: dimension(y, |l| l.get()),
+            z: dimension(z, |l| l.get()),
+        },
+        ScalarDimension::Components { x, y, z } => FusionScalarValue::Components {
+            x: dimension(x, |r| r.get()),
+            y: dimension(y, |r| r.get()),
+            z: dimension(z, |r| r.get()),
+        },
+        ScalarDimension::PlaneEquation { a, b, c, d } => FusionScalarValue::PlaneEquation {
+            a: dimension(a, |r| r.get()),
+            b: dimension(b, |r| r.get()),
+            c: dimension(c, |r| r.get()),
+            d: dimension(d, |l| l.get()),
+        },
+        ScalarDimension::ParameterRatio(d) => {
+            FusionScalarValue::ParameterRatio(dimension(d, |r| r.get()))
+        }
+    }
+}
+
 fn constraint<S: SketchSpace>(
     c: &SketchConstraint<S>,
     constraint_id: &str,
@@ -684,6 +1079,8 @@ fn constraint<S: SketchSpace>(
     let mut doubled_out = None;
     let mut sector_out = None;
     let mut dim_out = None;
+    let mut pattern_out = None;
+    let mut values_out = Vec::new();
     let (kind, ops) = match &c.relation {
         R::Coincident { a, b } => ("coincident", operands([a, b], entity_id)),
         R::Concentric { a, b } => ("concentric", operands([a, b], entity_id)),
@@ -772,7 +1169,10 @@ fn constraint<S: SketchSpace>(
             dim_out = Some(dimension(&o.distance, |n| n.get()));
             ("offset", o.pairs.iter().flatten().map(entity).collect())
         }
-        R::Pattern(p) => ("pattern", p.seeds.iter().map(entity).collect()),
+        R::Pattern(p) => {
+            pattern_out = Some(sketch_pattern(p, entity_id));
+            ("pattern", p.seeds.iter().map(entity).collect())
+        }
         R::Polygon(p) => (
             "polygon",
             std::iter::once(&p.center)
@@ -782,7 +1182,13 @@ fn constraint<S: SketchSpace>(
                 .collect(),
         ),
         R::Slot(s) => (
-            "slot",
+            match &s.kind {
+                SlotKind::Straight => "straight_slot",
+                SlotKind::CenterStraight => "center_straight_slot",
+                SlotKind::Arc => "arc_slot",
+                SlotKind::CenterArc => "center_arc_slot",
+                SlotKind::Native(name) => name.as_str(),
+            },
             s.centers.iter().chain(&s.edges).map(entity).collect(),
         ),
         R::Weight { pole, value } => {
@@ -794,8 +1200,11 @@ fn constraint<S: SketchSpace>(
         R::Native {
             kind,
             operands: items,
-            values: _,
-        } => (kind.as_str(), operands(items, entity_id)),
+            values,
+        } => {
+            values_out = values.iter().map(scalar_value).collect();
+            (kind.as_str(), operands(items, entity_id))
+        }
     };
     FusionConstraint {
         id: constraint_id.into(),
@@ -806,6 +1215,8 @@ fn constraint<S: SketchSpace>(
         along: along_out,
         doubled: doubled_out,
         sector: sector_out,
+        pattern: pattern_out,
+        values: values_out,
         origin: origin(c.native_ref.is_some()),
     }
 }
@@ -1080,6 +1491,133 @@ fn timelines(ir: &CadIr) -> Result<Vec<FusionTimeline>> {
     Ok(result)
 }
 
+fn push_joint_member(out: &mut Vec<FusionJointMember>, member: FusionJointMember) {
+    if !out.contains(&member) {
+        out.push(member);
+    }
+}
+
+fn joint_member_from_path(path: &OccurrencePath) -> FusionJointMember {
+    if path.0.is_empty() {
+        return FusionJointMember::Owner;
+    }
+    FusionJointMember::Occurrence(
+        path.0
+            .iter()
+            .map(|step| match &step.occurrence {
+                StepRef::Occurrence(id) => id.as_str().into(),
+                StepRef::Native(name) => match &name.value {
+                    NativeNameValue::Text(text) => {
+                        format!("{}:{}", name.codec.as_str(), text.as_str())
+                    }
+                    NativeNameValue::Integers(nums) => format!("{}:{nums:?}", name.codec.as_str()),
+                    NativeNameValue::Bytes(_) => format!("{}:<bytes>", name.codec.as_str()),
+                },
+            })
+            .collect(),
+    )
+}
+
+fn collect_selection_members(sel: &OrderedSelection, out: &mut Vec<FusionJointMember>) {
+    let picks = match &sel.picks {
+        Picks::Named(members) => Some(members.as_slice()),
+        Picks::Rule {
+            resolved: Some(members),
+            ..
+        } => Some(members.as_slice()),
+        Picks::Unread | Picks::Rule { resolved: None, .. } => None,
+    };
+    let Some(picks) = picks else {
+        return;
+    };
+    for pick in picks {
+        match &pick.context {
+            Some(PickContext::Occurrence(path)) => {
+                push_joint_member(out, joint_member_from_path(path));
+            }
+            Some(PickContext::Definition(def)) => {
+                push_joint_member(
+                    out,
+                    FusionJointMember::Definition(def.definition.as_str().into()),
+                );
+            }
+            Some(PickContext::InContext {
+                assembly, target, ..
+            }) => {
+                if let Some(path) = target {
+                    push_joint_member(out, joint_member_from_path(path));
+                } else {
+                    push_joint_member(
+                        out,
+                        FusionJointMember::Definition(assembly.definition.as_str().into()),
+                    );
+                }
+            }
+            None => push_joint_member(out, FusionJointMember::Owner),
+        }
+    }
+}
+
+fn collect_construction_members(
+    inputs: &[ConstructionInput],
+    depth: usize,
+    out: &mut Vec<FusionJointMember>,
+) {
+    if depth == 0 {
+        return;
+    }
+    for input in inputs {
+        match &input.reference {
+            Some(InputReference::Picks(sel)) => collect_selection_members(sel, out),
+            Some(InputReference::Built(nested)) => {
+                let nested_inputs = match &**nested {
+                    AnyConstruction::Point(c) => &c.inputs,
+                    AnyConstruction::Direction(c) => &c.inputs,
+                    AnyConstruction::Axis(c) => &c.inputs,
+                    AnyConstruction::Plane(c) => &c.inputs,
+                    AnyConstruction::Frame(c) => &c.inputs,
+                    AnyConstruction::Curve(c) => &c.inputs,
+                };
+                collect_construction_members(nested_inputs, depth - 1, out);
+            }
+            None => {}
+        }
+    }
+}
+
+fn joint_members(op: &FeatureOperation) -> Vec<FusionJointMember> {
+    let mut out = Vec::new();
+    match op {
+        FeatureOperation::Joint(j) => {
+            for connector in &j.connectors {
+                match connector {
+                    JointConnector::Frame(c) => {
+                        collect_construction_members(&c.inputs, 8, &mut out)
+                    }
+                    JointConnector::Plane(c) => {
+                        collect_construction_members(&c.inputs, 8, &mut out)
+                    }
+                    JointConnector::Axis(c) => collect_construction_members(&c.inputs, 8, &mut out),
+                    JointConnector::Direction(c) => {
+                        collect_construction_members(&c.inputs, 8, &mut out)
+                    }
+                    JointConnector::Point(c) => {
+                        collect_construction_members(&c.inputs, 8, &mut out)
+                    }
+                    JointConnector::Entity(sel) => collect_selection_members(sel, &mut out),
+                }
+            }
+        }
+        FeatureOperation::RigidGroup(group) => {
+            for path in &group.members {
+                push_joint_member(&mut out, joint_member_from_path(path));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 fn extract(
     ir: &CadIr,
     timelines: Vec<FusionTimeline>,
@@ -1119,6 +1657,7 @@ fn extract(
             joints.push(FusionJoint {
                 feature: f.id.as_str().into(),
                 kind: kind.into(),
+                members: joint_members(op),
                 origin,
             });
         }
@@ -1224,37 +1763,53 @@ pub(super) fn inspect(ir: &CadIr, inv: &mut Inventory) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FusionAngleSector, FusionCurve, FusionDistanceAxis, FusionOperand, FusionPrincipal,
-        FusionRoot, inspect,
+        FusionAngleSector, FusionCurve, FusionDimension, FusionDistanceAxis, FusionJointMember,
+        FusionOperand, FusionPatternInstance, FusionPatternLayout, FusionPatternSpacing,
+        FusionPrincipal, FusionRead, FusionRoot, FusionScalarValue, FusionSketchPattern, inspect,
     };
     use crate::{Format, Inventory, Origin};
+    use cadmpeg_core::text::NonBlankString;
     use cadmpeg_ir::{
         design::{
+            construction::{Construction, ScalarDimension},
+            container::{Container, OrderedKind},
             dimension::{Dimension, ParameterRef, RefTarget},
             evaluation::EvaluationStatus,
             expr::{Expression, ExpressionDialect},
+            feature::{Feature, FeatureDefinition, FeatureOperation},
             ids::{
                 ContainerId, FeatureId, ParameterId, SketchConstraintId, SketchEntityId, SketchId,
                 SpatialSketchEntityId, SpatialSketchId,
             },
-            ops::sketch::{
-                AngleOperands, AngleSector, BoundedCurve, DistanceAxis, EntityDefinition, Operand,
-                Planar, Sketch, SketchConstraint, SketchEntity, SketchPlane, SketchRelation,
-                SketchSolve, Spatial, SpatialCurve, SpatialSketch,
+            names::InstanceIndex,
+            ops::{
+                assembly::RigidGroup,
+                body::DeleteBodies,
+                shared::{Joint, JointConnector, JointKind, JointMotion, JointOffset, Spacing},
+                sketch::{
+                    AngleOperands, AngleSector, BoundedCurve, DistanceAxis, EntityDefinition,
+                    Operand, Planar, Sketch, SketchConstraint, SketchEntity, SketchPattern,
+                    SketchPatternInstance, SketchPatternLayout, SketchPlane, SketchRelation,
+                    SketchSolve, Spatial, SpatialCurve, SpatialSketch,
+                },
             },
             parameter::{DesignParameter, ParameterDefinition},
-            selection::PrincipalEntity,
+            refs::Member,
+            selection::{
+                Anchor, OccurrencePath, OrderedSelection, PickContext, PickTarget, Picked,
+                PrincipalEntity, SetSelection,
+            },
             units::Quantity,
         },
         examples::unit_cube,
-        ids::ArticulationId,
+        ids::{ArticulationId, OccurrenceId},
         math::Point3,
         physics::{Articulation, PhysicsTarget},
         references::InstanceTarget,
         scalar::{Angle, Length},
         units::FinitePoint3,
     };
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn missing_container_is_a_scope_problem_and_articulation_keeps_its_root() {
@@ -1480,6 +2035,302 @@ mod tests {
                     .as_deref()
                     .unwrap()
                     .contains("timeline scope or container limit")
+        }));
+    }
+
+    #[test]
+    fn sketch_pattern_native_values_and_joint_members_survive() {
+        let mut ir = unit_cube().unwrap();
+        let owner = FeatureId::mint("test:design:feature#sk1").unwrap();
+        let sk_id = SketchId::mint("test:design:sketch#1").unwrap();
+        let seed = SketchEntityId::mint("test:design:entity#seed").unwrap();
+        let center = SketchEntityId::mint("test:design:entity#center").unwrap();
+        let copy1 = SketchEntityId::mint("test:design:entity#copy1").unwrap();
+        let count_p = ParameterId::mint("test:design:parameter#count").unwrap();
+        let angle_p = ParameterId::mint("test:design:parameter#angle").unwrap();
+        let gap_p = ParameterId::mint("test:design:parameter#gap").unwrap();
+        ir.design.sketches.push(Sketch {
+            id: sk_id.clone(),
+            owner,
+            name: Some("Patterned".into()),
+            plane: SketchPlane::Block,
+            origin: None,
+            solve: SketchSolve {
+                state: None,
+                status: EvaluationStatus::Current,
+            },
+            loops: Vec::new(),
+            native_options: BTreeMap::new(),
+            source_settings: BTreeMap::new(),
+            native_ref: None,
+        });
+        let add_constraint = |id: &str, relation: SketchRelation<Planar>| SketchConstraint {
+            id: SketchConstraintId::mint(id).unwrap(),
+            sketch: sk_id.clone(),
+            relation,
+            name: None,
+            active: None,
+            native_options: BTreeMap::new(),
+            source_settings: BTreeMap::new(),
+            native_ref: None,
+        };
+        ir.design.sketch_constraints.push(add_constraint(
+            "test:design:constraint#pattern",
+            SketchRelation::Pattern(Box::new(SketchPattern {
+                seeds: vec![seed.clone()],
+                layout: SketchPatternLayout::Circular {
+                    center: Operand::Entity(center.clone()),
+                    spacing: Spacing::Span {
+                        count: Some(Dimension::Parameter(count_p.clone())),
+                        span: Some(Dimension::Parameter(angle_p.clone())),
+                    },
+                    sides: None,
+                },
+                instances: vec![SketchPatternInstance {
+                    index: InstanceIndex(vec![1]),
+                    entities: vec![copy1.clone()],
+                    suppressed: Some(false),
+                }],
+            })),
+        ));
+        ir.design.sketch_constraints.push(add_constraint(
+            "test:design:constraint#native",
+            SketchRelation::Native {
+                kind: NonBlankString::new("f3d:repeated_distance").unwrap(),
+                operands: vec![
+                    Operand::Entity(seed.clone()),
+                    Operand::Entity(copy1.clone()),
+                ],
+                values: vec![
+                    ScalarDimension::Length(Dimension::Parameter(gap_p.clone())),
+                    ScalarDimension::Ratio(Dimension::Literal(
+                        cadmpeg_ir::scalar::FiniteReal::new(2.5).unwrap(),
+                    )),
+                ],
+            },
+        ));
+        let occ_a = OccurrenceId::mint("test:model:occurrence#a").unwrap();
+        let occ_b = OccurrenceId::mint("test:model:occurrence#b").unwrap();
+        let pick_occ = |occ: &OccurrenceId| {
+            OrderedSelection::one(
+                Anchor::Input,
+                Picked {
+                    target: PickTarget::Component,
+                    context: Some(PickContext::Occurrence(OccurrencePath::from_iter([
+                        occ.clone()
+                    ]))),
+                    native: None,
+                    domain: None,
+                    witness: None,
+                    resolved: None,
+                    resolution: None,
+                },
+            )
+        };
+        let pick_owner = OrderedSelection::one(
+            Anchor::Input,
+            Picked {
+                target: PickTarget::Component,
+                context: None,
+                native: None,
+                domain: None,
+                witness: None,
+                resolved: None,
+                resolution: None,
+            },
+        );
+        let joint_id = FeatureId::mint("test:design:feature#joint1").unwrap();
+        ir.design.features.push(Feature {
+            id: joint_id.clone(),
+            name: Some("Rigid1".into()),
+            suppressed: None,
+            definition: FeatureDefinition {
+                operation: FeatureOperation::Joint(Box::new(Joint {
+                    connectors: [
+                        JointConnector::Frame(Construction::on_pick(None, pick_occ(&occ_a), None)),
+                        JointConnector::Entity(pick_owner),
+                    ],
+                    kind: JointKind::Motion {
+                        motion: JointMotion::Rigid,
+                        axes: None,
+                        offset: JointOffset {
+                            x: None,
+                            y: None,
+                            z: None,
+                            angle: None,
+                        },
+                        limits: Vec::new(),
+                        drives: Vec::new(),
+                    },
+                    alignment: None,
+                    native_options: BTreeMap::new(),
+                    source_settings: BTreeMap::new(),
+                })),
+                assembly: None,
+                refine: None,
+                fuzzy_tolerance: None,
+            },
+            placement: None,
+            component: None,
+            driven_by: None,
+            unstated: None,
+            native_ref: None,
+        });
+        let group_id = FeatureId::mint("test:design:feature#rg1").unwrap();
+        let mut members = BTreeSet::new();
+        members.insert(OccurrencePath::from_iter([occ_a.clone()]));
+        members.insert(OccurrencePath::from_iter([occ_b.clone()]));
+        ir.design.features.push(Feature {
+            id: group_id.clone(),
+            name: Some("Group1".into()),
+            suppressed: None,
+            definition: FeatureDefinition {
+                operation: FeatureOperation::RigidGroup(Box::new(RigidGroup {
+                    members,
+                    native_options: BTreeMap::new(),
+                    source_settings: BTreeMap::new(),
+                })),
+                assembly: None,
+                refine: None,
+                fuzzy_tolerance: None,
+            },
+            placement: None,
+            component: None,
+            driven_by: None,
+            unstated: None,
+            native_ref: None,
+        });
+        let mut inv = Inventory::new("patterns-and-joints", Format::F3d, Some(10.));
+        inspect(&ir, &mut inv).unwrap();
+        let h = inv.fusion_history.unwrap();
+        let cs = &h.sketches[0].constraints;
+        assert_eq!(
+            cs[0].pattern,
+            Some(FusionSketchPattern {
+                layout: FusionPatternLayout::Circular {
+                    center: FusionOperand::Entity(center.as_str().into()),
+                    spacing: FusionPatternSpacing::Span {
+                        count: Some(FusionDimension::Parameter(count_p.as_str().into())),
+                        span: Some(FusionDimension::Parameter(angle_p.as_str().into())),
+                    },
+                    sides: None,
+                },
+                instances: vec![FusionPatternInstance {
+                    index: vec![1],
+                    entities: vec![copy1.as_str().into()],
+                    suppressed: Some(false),
+                }],
+            })
+        );
+        assert_eq!(
+            cs[1].values,
+            vec![
+                FusionScalarValue::Length(FusionDimension::Parameter(gap_p.as_str().into())),
+                FusionScalarValue::Ratio(FusionDimension::Literal(2.5)),
+            ]
+        );
+        assert_eq!(h.joints.len(), 2);
+        assert_eq!(h.joints[0].feature, joint_id.as_str());
+        assert_eq!(h.joints[0].kind, "rigid");
+        assert_eq!(
+            h.joints[0].members,
+            vec![
+                FusionJointMember::Occurrence(vec![occ_a.as_str().into()]),
+                FusionJointMember::Owner,
+            ]
+        );
+        assert_eq!(h.joints[1].feature, group_id.as_str());
+        assert_eq!(h.joints[1].kind, "rigid_group");
+        assert_eq!(
+            h.joints[1].members,
+            vec![
+                FusionJointMember::Occurrence(vec![occ_a.as_str().into()]),
+                FusionJointMember::Occurrence(vec![occ_b.as_str().into()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn single_scope_512_feature_limit_and_linear_state_dependencies() {
+        let mut ir = unit_cube().unwrap();
+        let root = ir.model.product_definitions[0].id.clone();
+        let container_id = ContainerId::mint("test:design:container#main").unwrap();
+        let make_step = |n: usize| {
+            let fid = FeatureId::mint(format!("test:design:feature#f{n}")).unwrap();
+            let feature = Feature {
+                id: fid.clone(),
+                name: Some(format!("Step{n}")),
+                suppressed: None,
+                definition: FeatureDefinition {
+                    operation: FeatureOperation::DeleteBodies(Box::new(DeleteBodies {
+                        bodies: SetSelection::one(
+                            Anchor::Input,
+                            Picked {
+                                target: PickTarget::Component,
+                                context: None,
+                                native: None,
+                                domain: None,
+                                witness: None,
+                                resolved: None,
+                                resolution: None,
+                            },
+                        ),
+                        retain: None,
+                        native_options: BTreeMap::new(),
+                        source_settings: BTreeMap::new(),
+                    })),
+                    assembly: None,
+                    refine: None,
+                    fuzzy_tolerance: None,
+                },
+                placement: None,
+                component: None,
+                driven_by: None,
+                unstated: None,
+                native_ref: None,
+            };
+            (fid, feature)
+        };
+        let mut members = Vec::with_capacity(512);
+        for n in 0..512 {
+            let (fid, feature) = make_step(n);
+            ir.design.features.push(feature);
+            members.push(Member::Feature(fid));
+        }
+        ir.design.containers.push(Container::Ordered {
+            id: container_id.clone(),
+            name: None,
+            kind: OrderedKind::Timeline,
+            members,
+            folders: Vec::new(),
+            rollback: None,
+            placement: None,
+        });
+        ir.scope_entry(&root).roots = vec![container_id];
+
+        let mut ok_inv = Inventory::new("scope512", Format::F3d, Some(10.));
+        inspect(&ir, &mut ok_inv).unwrap();
+        let h = ok_inv.fusion_history.unwrap();
+        assert_eq!(h.features.len(), 512);
+        assert_eq!(h.timelines[0].steps.len(), 512);
+        let deps = h.dependencies.as_ref().unwrap();
+        let state_edges = deps.iter().filter(|e| e.via == FusionRead::State).count();
+        assert!(
+            state_edges > 0 && state_edges <= 512,
+            "state_edges={state_edges}"
+        );
+
+        let (extra, feature) = make_step(512);
+        ir.design.features.push(feature);
+        if let Container::Ordered { members, .. } = &mut ir.design.containers[0] {
+            members.push(Member::Feature(extra));
+        }
+        let mut over_inv = Inventory::new("scope513", Format::F3d, Some(10.));
+        inspect(&ir, &mut over_inv).unwrap();
+        assert!(over_inv.fusion_history.is_none());
+        assert!(over_inv.transfers.iter().any(|t| {
+            t.reason == "fusion_history_unavailable"
+                && t.consequence.as_deref().unwrap().contains("feature limit")
         }));
     }
 }
