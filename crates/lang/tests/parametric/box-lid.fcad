@@ -1,0 +1,21 @@
+//! Box and lid with an explicit clearance
+/// Outside width
+input width: Length = 60mm in 40mm..=100mm
+/// Outside depth
+input depth: Length = 40mm in 30mm..=60mm
+/// Outside height
+input height: Length = 25mm in 15mm..=40mm
+/// Floor and wall thickness
+input wall: Length = 2mm in 1mm..=3mm
+/// Lid clearance per side
+input gap: Length = 0.25mm in 0.1mm..=0.5mm
+let lip = 4mm
+
+fn build() -> Result<Design> {
+    let room = box(width: width - 2 * wall, depth: depth - 2 * wall, height, center: (0mm, 0mm, wall + height / 2))?
+    let base = box(width, depth, height, center: (0mm, 0mm, 0mm + height / 2))?.cut(room)?
+    let inset = 2 * (wall + gap)
+    let tongue = box(width: width - inset, depth: depth - inset, height: lip + wall / 2, center: (0mm, 0mm, height - lip + (lip + wall / 2) / 2))?
+    let lid = box(width, depth, height: wall, center: (0mm, 0mm, height + wall / 2))?.join(tongue)?
+    design(parts: [part("base", base)?, part("lid", lid)?])
+}

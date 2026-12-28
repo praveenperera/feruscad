@@ -8,9 +8,10 @@ use feruscad_exchange::{
     write_fusion, write_fusion_fixed,
 };
 use feruscad_files::parametric::{
-    Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit, ModelParts,
-    Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart, PlannedPoint,
-    PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Status, StepOrigin, Support, Work,
+    Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
+    ModelParts, Operand, Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart,
+    PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Status, StepOrigin,
+    Support, Work,
 };
 use feruscad_kernel::{
     BoxPosition, FaceName, ORIGIN, Placement, PlaneName, Solid, Surface, Tolerance, block, v2, v3,
@@ -1379,4 +1380,53 @@ fn replay_recovers_after_base_name_clash_and_avoids_duplicate_non_block_noise() 
         .collect();
     assert_eq!(replay_refusals.len(), 1);
     assert_eq!(replay_refusals[0].item, "open");
+}
+
+#[test]
+fn capped_free_tool_leaves_the_driven_floor_after_stock_edits() {
+    let tool = Operand::Prism {
+        on: PlaneName::Xy,
+        sketch: rectangle(of("width") - Formula::mm(4.), Formula::mm(36.), 2., 2.)
+            .with_offset(Formula::mm(2.)),
+        height: of("thick"),
+    };
+    let cut = later(
+        "room",
+        Work::Boolean {
+            op: Boolean::Cut,
+            tool,
+        },
+    );
+    let source = model(stock(), vec![cut]);
+    let mut design = ParametricModel::new(
+        key("box"),
+        ModelParts {
+            parts: source.parts().to_vec(),
+            parameters: source.parameters().clone(),
+            requirements: vec![PlannedRequirement {
+                name: key("minimum"),
+                purpose: Purpose::Functional,
+                reason: "leave room above the floor".into(),
+                check: Check::Formula {
+                    left: of("thick"),
+                    limit: Limit::GreaterOrEqual,
+                    right: Formula::mm(6.),
+                },
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for height in [10., 14., 10.] {
+        design = design
+            .with_parameter(&key("thick"), Formula::mm(height))
+            .unwrap();
+        let rebuilt = design.rebuild().unwrap();
+        let out = write_fusion(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        let solid = body(&out);
+        assert!((solid.volume() - (2400. * height - 56. * 36. * (height - 2.))).abs() < 1e-5);
+        assert!(solid.contains(v3(15., 10., 1.99)));
+        assert!(!solid.contains(v3(15., 10., 2.01)));
+    }
 }

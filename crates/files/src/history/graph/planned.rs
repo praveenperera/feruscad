@@ -12,9 +12,9 @@ use super::{
     GraphSize, GraphSketch, GraphTransfer,
 };
 use crate::history::parametric::{
-    Check, Checker, Depth, FirstWork, Formula, Key, OccurrenceFace, Parameters, ParametricModel,
-    PlannedLoop, PlannedPart, PlannedSketch, Rebuilt, RebuiltPart, Sized, SketchState, Status,
-    Work, WrittenOutput,
+    Boolean, Check, Checker, Depth, FirstWork, Formula, Key, OccurrenceFace, Parameters,
+    ParametricModel, PlannedLoop, PlannedPart, PlannedSketch, Rebuilt, RebuiltPart, Sized,
+    SketchState, Status, Work, WrittenOutput,
 };
 use crate::history::{Origin, Transfer};
 
@@ -184,13 +184,29 @@ fn part(
     plan: &PlannedPart,
     built: &RebuiltPart,
 ) -> Result<GraphPart, InspectError> {
+    let features = chain(model, &plan.name, plan, built);
+    let (faces, edges) = described(&built.solid, |topology, face| {
+        let names = topology.names_of(face)?;
+        Ok(names.iter().map(GraphFaceName::from).collect())
+    })?;
+    Ok(GraphPart {
+        id: model.body_id(&plan.name).map(|own| own.to_string()),
+        name: plan.name.to_string(),
+        features,
+        faces,
+        edges,
+    })
+}
+
+fn chain(
+    model: &ParametricModel,
+    owner: &Key,
+    plan: &PlannedPart,
+    built: &RebuiltPart,
+) -> Vec<GraphFeature> {
     let known = model.parameters();
-    let feature_id = |step: &Key| {
-        model
-            .feature_id(&plan.name, step)
-            .map(|own| own.to_string())
-    };
-    let sketch_id = |step: &Key| model.sketch_id(&plan.name, step).map(|own| own.to_string());
+    let feature_id = |step: &Key| model.feature_id(owner, step).map(|own| own.to_string());
+    let sketch_id = |step: &Key| model.sketch_id(owner, step).map(|own| own.to_string());
     let state = |name: &str| {
         let mut all = built.sketches.iter();
         all.find(|own| own.feature.as_str() == name)
@@ -222,6 +238,11 @@ fn part(
             .map(|own| own.name.clone())
             .into_iter()
             .collect();
+        if let Some(tool) = own.construction() {
+            let operand = built.tool(&own.name).expect("rebuilt operand");
+            features.extend(chain(model, owner, tool, operand));
+            needs.push(features.last().expect("tool seed").name.clone());
+        }
         for face in own.faces() {
             let feature = face.feature_name().to_string();
             // a name that an imported solid brought along belongs to the first step
@@ -251,6 +272,11 @@ fn part(
             id: feature_id(&own.name),
             name: own.name.to_string(),
             kind: match own.work {
+                Work::Boolean { op, .. } => match op {
+                    Boolean::Join => FeatureKind::Join,
+                    Boolean::Cut => FeatureKind::Cut,
+                    Boolean::Common => FeatureKind::Common,
+                },
                 Work::Pad { .. } => FeatureKind::Pad,
                 Work::Pocket { .. } => FeatureKind::Pocket,
                 Work::Round { .. } => FeatureKind::Fillet,
@@ -268,17 +294,7 @@ fn part(
             note,
         });
     }
-    let (faces, edges) = described(&built.solid, |topology, face| {
-        let names = topology.names_of(face)?;
-        Ok(names.iter().map(GraphFaceName::from).collect())
-    })?;
-    Ok(GraphPart {
-        id: model.body_id(&plan.name).map(|own| own.to_string()),
-        name: plan.name.to_string(),
-        features,
-        faces,
-        edges,
-    })
+    features
 }
 
 fn place_of(own: &SketchState) -> [f64; 12] {

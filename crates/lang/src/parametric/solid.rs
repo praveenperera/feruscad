@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Lower, Node, Owner, Scope, key};
 use crate::source::Span;
 use feruscad_files::parametric::{
-    Check, Depth, EdgeName, FirstFeature, FirstWork, IntentKind, Key, Limit, Measurement,
-    Occurrence, OccurrenceFace, Parameters, PlannedFeature, PlannedMate, PlannedMateRule,
+    Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, IntentKind, Key, Limit, Measurement,
+    Occurrence, OccurrenceFace, Operand, Parameters, PlannedFeature, PlannedMate, PlannedMateRule,
     PlannedPart, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{FaceName, Placement, PlaneName};
@@ -97,28 +97,42 @@ impl Node {
 
     fn steps(&self) -> impl Iterator<Item = &Node> {
         std::iter::successors(Some(self), |step| match step.call() {
-            "cut" | "join" | "drill" | "fillet" | "chamfer" => step.arg(0),
+            "cut" | "join" | "common" | "drill" | "fillet" | "chamfer" => step.arg(0),
             _ => None,
         })
     }
 
     fn tool(&self) -> Option<&Node> {
         match self.call() {
-            "cut" | "join" => self.arg(1),
+            "cut" | "join" | "common" => self.arg(1),
             _ => Some(self),
         }
     }
 
     fn feature_names(&self) -> impl Iterator<Item = Key> {
-        self.steps()
-            .filter_map(Node::tool)
-            .filter(|tool| tool.call() == "named")
-            .filter_map(|tool| tool.arg(1)?.key())
+        let mut labels = Vec::new();
+        let mut pending = vec![self];
+        while let Some(body) = pending.pop() {
+            for step in body.steps() {
+                if let Some(tool) = step.tool() {
+                    if tool.call() == "named" {
+                        labels.extend(tool.arg(1).and_then(Node::key));
+                        pending.extend(tool.arg(0));
+                    } else if matches!(step.call(), "cut" | "join" | "common") {
+                        pending.push(tool);
+                    }
+                }
+            }
+        }
+        labels.into_iter()
     }
 
     fn body(&self, name: Key) -> Option<PlannedPart> {
+        self.chain(name, &mut FeatureNames::new(self))
+    }
+
+    fn chain(&self, name: Key, names: &mut FeatureNames) -> Option<PlannedPart> {
         let mut steps: Vec<_> = self.steps().collect();
-        let mut names = FeatureNames::new(self);
         let (first, base) = names.identify(steps.pop()?, key("base"))?;
         let (sketch, height) = base.pad()?;
         let mut top = sketch.offset().is_none().then(|| height.clone());
@@ -138,29 +152,32 @@ impl Node {
             let (name, tool) = names.identify(step.tool()?, key(&format!("step_{}", i + 1)))?;
             let work = match step.call() {
                 "drill" => Work::Pocket {
-                    on: Support::Plane(PlaneName::Xy),
+                    on: Support::Face(FaceName::feature(part.first.name.as_str()).end()),
                     sketch: step.drill(top.as_ref()?)?,
                     depth: match step.arg(4) {
                         Some(d) => Depth::Blind(d.length()?),
                         None => Depth::Through,
                     },
                 },
-                "cut" | "join" => {
-                    let (sketch, height) = tool.pad()?;
-                    if step.call() == "cut" {
-                        Work::Pocket {
-                            on: Support::Plane(PlaneName::Xy),
-                            sketch,
-                            depth: Depth::AlongNormal(height),
-                        }
-                    } else {
+                "cut" | "join" | "common" => {
+                    let op = match step.call() {
+                        "cut" => Boolean::Cut,
+                        "join" => Boolean::Join,
+                        _ => Boolean::Common,
+                    };
+                    if op != Boolean::Cut {
                         top = None;
-                        Work::Pad {
-                            on: Support::Plane(PlaneName::Xy),
+                    }
+                    let tool = if let Some((sketch, height)) = tool.pad() {
+                        Operand::Prism {
+                            on: PlaneName::Xy,
                             sketch,
                             height,
                         }
-                    }
+                    } else {
+                        Operand::Construction(Box::new(tool.chain(name.clone(), names)?))
+                    };
+                    Work::Boolean { op, tool }
                 }
                 "fillet" | "chamfer" if !step.extra(3) => {
                     let choice = step.arg(1)?;

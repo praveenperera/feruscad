@@ -344,3 +344,32 @@ fn unsupported_edge_refuses_strict_and_checks_the_fixed_solid() {
             .any(|t| t.why.contains("broken dependency: sketch support"))
     );
 }
+
+#[test]
+fn compound_tool_round_trips_with_independent_stages() {
+    let text = include_str!("../../lang/tests/parametric/compound.fcad");
+    let source = Source::new("tool.fcad", text);
+    let model = lower(&source, key("hollow"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let entry: FileName = "tool.fcad".parse().unwrap();
+    let project = Project::new(ProjectParts {
+        sources: Sources::new(entry.clone(), [(entry, text.as_bytes().to_vec())]).unwrap(),
+        model,
+        imports: Default::default(),
+        metadata: Default::default(),
+    })
+    .unwrap();
+    let saved = reopen(&project);
+    let wider = saved
+        .model()
+        .with_parameter(&key("width"), Formula::mm(16.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let pin = wider.part(&key("pin")).unwrap();
+    assert_eq!(pin.stage_count(), 2);
+    assert_eq!(pin.tool(&key("step_1")).unwrap().stage_count(), 2);
+    assert!((pin.solid.volume() - 832.).abs() < 1e-5);
+}

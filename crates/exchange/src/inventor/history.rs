@@ -125,11 +125,28 @@ impl Stage {
     }
 }
 
+fn stock_ceiling(model: &parametric::ParametricModel, part: &PlannedPart) -> Option<f64> {
+    let FirstWork::Pad {
+        on: PlaneName::Xy,
+        height,
+        sketch,
+        ..
+    } = &part.first.work
+    else {
+        return None;
+    };
+    if sketch.offset().is_some() {
+        return None;
+    }
+    model.required_ceiling(height)
+}
+
 struct Plan<'a> {
     part: &'a PlannedPart,
     rebuilt: &'a RebuiltPart,
     graph: Graph,
     sizes: Sizes<'a>,
+    ceiling: Option<f64>,
     transfers: Vec<Transfer>,
 }
 
@@ -403,6 +420,67 @@ impl Plan<'_> {
         ensure!(self.graph.has_base(), "missing support for {face}");
         Ok(())
     }
+    // a fixed plane at the highest permitted stock level gives a downward
+    // extrusion an editable floor without filling material from earlier cuts
+    fn top_cut(
+        &mut self,
+        name: &Key,
+        face: &FaceName,
+        depth: &parametric::Formula,
+        mut drawing: Sketch,
+        region: Region,
+    ) -> Result<()> {
+        let Some(Feature {
+            operation:
+                Operation::Extrude {
+                    body: Body::New(stock),
+                    ..
+                },
+            ..
+        }) = self.graph.features.first()
+        else {
+            bail!("no stock extrusion")
+        };
+        let Some(ceiling) = self.ceiling.filter(|_| {
+            *face == FaceName::feature(self.part.first.name.as_str()).end()
+                && !self.graph.features.iter().any(|f| {
+                    matches!(
+                        f.operation,
+                        Operation::Extrude {
+                            body: Body::Join(_),
+                            ..
+                        }
+                    )
+                })
+        }) else {
+            self.require_fixed(face, PlaneUse::Sketch)?;
+            bail!("no upper bound for moving stock")
+        };
+        drawing.z = ceiling;
+        let depth = self.sizes.size(&format!("{name}_depth"), depth, |v| v)?;
+        let travel = self.sizes.add(
+            &format!("{name}_travel"),
+            Expression::pair(
+                Operator::Plus,
+                Expression::pair(
+                    Operator::Minus,
+                    Expression::Length(ceiling),
+                    Expression::Parameter(*stock),
+                ),
+                Expression::Parameter(depth),
+            ),
+        )?;
+        self.extrude(
+            name.as_str(),
+            drawing,
+            region,
+            Travel::Down,
+            Body::Cut(Reach::Length(travel)),
+        );
+        self.transfers.push(note(name, "support", Origin::Generated, Outcome::Translated, "bounded_top_cut")
+            .detail(format!("Cut from Z = {ceiling} mm to stock height minus depth. Keep stock height within its declared bound")));
+        Ok(())
+    }
     fn fixed_level(&self, name: &Key) -> Result<f64> {
         let plane = self
             .rebuilt
@@ -425,6 +503,7 @@ impl Plan<'_> {
             topology.named_face(face)?;
         }
         match &step.work {
+            Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
             Work::Round {
                 edges,
                 radius: size,
@@ -542,6 +621,13 @@ impl Plan<'_> {
                     }
                     return Ok("through_all");
                 }
+                if let (Support::Face(face), Depth::Blind(depth)) = (on, depth)
+                    && up
+                    && !self.graph.has_base()
+                {
+                    self.top_cut(name, face, depth, drawing, region)?;
+                    return Ok("blind_cut");
+                }
                 let (Depth::Blind(depth) | Depth::AlongNormal(depth)) = depth else {
                     unreachable!()
                 };
@@ -569,7 +655,7 @@ impl Plan<'_> {
 /// Export one rebuilt definition in part coordinates, without assembly placements
 ///
 /// Strict mode requires editable construction. AllowFixed fixes the shortest
-/// verified prefix and reports lost dependencies. A top-face boss or blind cut
+/// verified prefix and reports lost dependencies. A top-face boss or unbounded blind cut
 /// fixes the support's maker. A through cut from that face also fixes any
 /// other pad that could rise above it, or the support pad itself when a fixed
 /// base rises above its sketch plane. Later independent steps can stay editable.
@@ -579,13 +665,11 @@ pub fn export_inventor(
     key: &Key,
     mode: HistoryMode,
 ) -> Result<InventorExport, InventorExportError> {
-    let part = rebuilt
-        .model()
-        .parts()
-        .iter()
-        .find(|p| p.name == *key)
+    let (part, built) = rebuilt
+        .extrusions(key)
         .ok_or_else(|| InventorExportError::UnknownPart(key.clone()))?;
-    let built = rebuilt.part(key).expect("rebuilt definition");
+    let (part, built) = (part.as_ref(), built.as_ref());
+    let ceiling = stock_ceiling(rebuilt.model(), part);
     let failure = |err: eyre::Report| InventorExportError::Solid(format!("{err:#}"));
     let steps: Vec<_> = std::iter::once((&part.first.name, part.first.origin()))
         .chain(part.then.iter().map(|s| (&s.name, s.origin.into())))
@@ -636,6 +720,7 @@ pub fn export_inventor(
                 ..Default::default()
             },
             sizes: Sizes::new(rebuilt.model().parameters()),
+            ceiling,
             transfers: vec![],
         };
         if let Err(refused) = plan.lower(&steps, fixed) {
@@ -770,7 +855,10 @@ pub fn export_inventor(
                 transfers.push(reason);
             }
         }
-        for (index, &(name, source)) in steps[..fixed].iter().enumerate() {
+        let members = part.members();
+        let frozen = || members.iter().take_while(|m| m.stage < fixed);
+        for member in frozen() {
+            let (index, name, source) = (member.stage, member.name, member.origin);
             let detail = match &freeze_causes[index] {
                 Some(cause) => format!(
                     "The checked solid replaces this step and its driving dependencies (frozen for {cause})"
@@ -803,7 +891,7 @@ pub fn export_inventor(
                     .affected_by(name)
                     .map_err(|e| failure(e.into()))?;
                 for (owner, feature) in affected.features {
-                    if owner == *key && steps[..fixed].iter().any(|(step, _)| **step == feature) {
+                    if owner == *key && frozen().any(|m| *m.name == feature) {
                         used = true;
                         transfers.push(
                             note(

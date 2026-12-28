@@ -294,7 +294,16 @@ Inputs (declared sizes with ranges) + Printer
   adds parameters with equations, sketches with rules, faces by name, mates, requirements and outputs. It can rebuild the full model
 - `lang::parametric::lower_part` follows the checked declarations that the selected solid reads, including through aliases and shadowed names.
   It keeps those equations and input bounds. A missing step in another named part stays with that part. A loss with no known owner applies to all parts
-- A box or cylinder starts on the XY plane if its base offset evaluates to exactly zero without any parameters. A zero default keeps its formula
+- A stock or tool can use the XY plane when its offset is a constant zero or identical terms cancel.
+  Writers can follow a derived equation such as `half = width / 2` to prove the same for a sketch coordinate.
+  A driver at zero or a difference that vanishes only at the current sizes keeps its formula
+- A free Boolean tool has its own datum prism or construction chain. Replay builds that chain before the
+  cut, join or intersection (`common`). Each chain has one stage for its stock and one for each later step.
+  The project saves the operand and the graph lists its dependencies before the Boolean
+- An extrusion writer can use a pad or finite pocket for a single prism. A tool that reaches the cap
+  at one size could stop inside the stock after an edit. Conversion to a pocket from the cap requires
+  bounds that prove the same cut over the declared range and a matching replay. Only an explicit
+  through cut follows the material through any thickness. Strict export refuses separate operands
 - `FeatureGraph` is a report about either, as JSON with `"purpose": "report"`. It has no reader and no way back to a model, because it can lack what a
   step needs. Whoever wants the part again takes the model or the CAD file
 - `Key` is a name that a person reads and may change. `ParamId`, `FeatureId`, `BodyId` and the others are types of their own that stay through a new name
@@ -578,8 +587,11 @@ constrained XY sketches, pads, pockets, through holes, and named upright fillets
 per-stage ShapeManager SAB readback.
 
 - `EditableHistory` keeps all steps. `HistoryMode::Strict` refuses a part if any step would be lost
-- `HistoryMode::AllowFixed` freezes the shortest checked prefix needed for top-face bosses, blind
-  cuts, or through cuts over another editable pad or taller fixed base (`CheckedIntermediateSolid`),
+- A blind cut on the top of the first XY pad can start at a checked upper bound on stock height
+  if no later pad adds material. The downward travel is `bound - stock height + depth`.
+  The report records the bound. Edits in Inventor must stay within it
+- `HistoryMode::AllowFixed` freezes the shortest checked prefix needed for top-face bosses, unbounded
+  blind cuts, or through cuts over another editable pad or taller fixed base (`CheckedIntermediateSolid`),
   replaying later steps only with unique face or edge tags and recording the triggering cause on
   frozen steps. When replay is not possible, it writes and checks the exact final solid alone
   (`CheckedFixedSolid`)

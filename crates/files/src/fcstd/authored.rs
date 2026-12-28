@@ -130,6 +130,7 @@ fn feature(
         (sketch, None, Action::Pad(p.height), p)
     } else {
         match &plan.then[row - 1].work {
+            Work::Boolean { op, .. } => return Err(op.extrusion_limit()),
             Work::Pad { on, sketch, height } => {
                 let Step::Join(all) = stage.history.step() else {
                     return Err("missing union");
@@ -453,7 +454,11 @@ pub(crate) fn editable(
                 "{label}: individual face colors would be lost"
             )));
         }
-        let body = Body::plan(plan, rebuilt, HistoryMode::Strict)?;
+        let body = Body::plan(
+            &plan.extrusion_plan(model.parameters()),
+            rebuilt,
+            HistoryMode::Strict,
+        )?;
         let first = planner.objects.len();
         let root = body.emit(&mut planner.objects)?;
         Ok(planner.planned(own, first, root, Vec::new()))
@@ -483,7 +488,7 @@ pub(crate) fn write(
             reports.push(None);
             continue;
         }
-        let body = Body::plan(plan, part, mode)?;
+        let body = Body::plan(&plan.extrusion_plan(model.parameters()), part, mode)?;
         for place in places {
             let id = body.emit(&mut planner.objects)?;
             planner.objects.name(id, plan.name.to_string());

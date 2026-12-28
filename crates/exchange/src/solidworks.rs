@@ -24,8 +24,8 @@ use cfb::{CompoundFile, Version};
 use eyre::{Result, ensure};
 use feruscad_files::{
     parametric::{
-        Check, FirstWork, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart,
-        Rebuilt, Status, Work,
+        Check, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart, Rebuilt, Status,
+        Work,
     },
     parasolid::{ParasolidAssembly, ParasolidSchema, intent::Kept, write_parasolid_xb},
 };
@@ -158,20 +158,9 @@ fn source(origin: Source) -> Origin {
 
 fn history_items(part: &PlannedPart, plan: Option<&lower::Plan>, why: &str) -> Vec<Transfer> {
     let owner = |name: &Key| plan.and_then(|p| p.features.get(name)).copied();
-    let first = (
-        &part.first.name,
-        part.first.origin(),
-        matches!(part.first.work, FirstWork::Pad { .. }),
-    );
-    let rest = part.then.iter().map(|step| {
-        (
-            &step.name,
-            step.origin.into(),
-            matches!(step.work, Work::Pocket { .. } | Work::Pad { .. }),
-        )
-    });
     let mut items = Vec::new();
-    for (name, origin, drawn) in std::iter::once(first).chain(rest) {
+    for member in part.members() {
+        let (name, origin, drawn) = (member.name, member.origin, member.sketch.is_some());
         for property in std::iter::once("feature").chain(drawn.then_some("sketch")) {
             items.push(if let Some(feature) = owner(name) {
                 let item = evidence(
@@ -225,9 +214,11 @@ fn parameter_items(
     history: Option<(&graph::Solved, usize)>,
 ) -> Result<Vec<Transfer>, Error> {
     let frozen = history.map_or(part.then.len() + 1, |(_, prefix)| prefix);
-    let stored: BTreeSet<_> = std::iter::once(&part.first.name)
-        .chain(part.then.iter().map(|s| &s.name))
-        .take(frozen)
+    let stored: BTreeSet<_> = part
+        .members()
+        .into_iter()
+        .take_while(|m| m.stage < frozen)
+        .map(|m| m.name)
         .collect();
     let mut items = Vec::new();
     for (name, _) in model.parameters().formulas() {
@@ -301,14 +292,10 @@ pub fn write_solidworks(
     mode: HistoryMode,
 ) -> Result<SolidworksExport, Error> {
     let model = rebuilt.model();
-    let built = rebuilt
-        .part(key)
+    let (part, built) = rebuilt
+        .extrusions(key)
         .ok_or_else(|| Error::UnknownPart(key.clone()))?;
-    let part = model
-        .parts()
-        .iter()
-        .find(|p| p.name == *key)
-        .ok_or_else(|| Error::UnknownPart(key.clone()))?;
+    let (part, built) = (part.as_ref(), built.as_ref());
     let write = |prefix: usize, why: &str| -> Result<SolidworksExport> {
         let plan = lower::lower(model, part, built, prefix)?;
         let mut items = history_items(part, Some(&plan), why);

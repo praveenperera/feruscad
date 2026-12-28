@@ -733,3 +733,31 @@ fn models_that_do_not_fit_together_are_refused_with_the_reason() {
         "{wide:?}"
     );
 }
+
+#[test]
+fn zero_coordinates_require_an_identity_under_the_current_equations() {
+    let params = Parameters::new(vec![
+        (key("width"), Formula::mm(20.)),
+        (key("half"), of("width") / 2.),
+        (key("thick"), Formula::mm(10.)),
+        (key("shift"), Formula::mm(0.)),
+    ])
+    .unwrap();
+    let half = of("width") / 2.;
+    for formula in [
+        half.clone() - half.clone(),
+        of("half") - half.clone(),
+        Formula::mm(0.) + half.clone() - half,
+    ] {
+        assert!(params.is_zero(&formula), "{formula}");
+    }
+    for formula in [
+        of("thick") - Formula::mm(10.),
+        of("shift"),
+        of("half") - of("thick"),
+        of("width") / of("thick") - of("width") / of("thick"),
+    ] {
+        assert_eq!(params.value_of(&formula).unwrap().value, 0.);
+        assert!(!params.is_zero(&formula), "{formula}");
+    }
+}

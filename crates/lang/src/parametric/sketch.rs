@@ -209,11 +209,7 @@ impl Node {
             center: plan.pin([x, y]),
             radius: self.arg(3)?.length()?,
         };
-        Some(
-            PlannedSketch::new(plan.points, plan.rules, outline, vec![])
-                .ok()?
-                .with_offset(z),
-        )
+        PlannedSketch::new(plan.points, plan.rules, outline, vec![]).ok()
     }
 
     pub(super) fn pad(&self) -> Option<(PlannedSketch, Formula)> {
@@ -244,8 +240,8 @@ impl Node {
             .map(|hole| plan.profile(hole))
             .collect::<Option<_>>()?;
         let mut sketch = PlannedSketch::new(plan.points, plan.rules, outline, holes).ok()?;
-        // an empty environment can only evaluate expressions without drivers
         if let Some(offset) = offset
+            && !offset.cancels()
             && !Parameters::default()
                 .value_of(&offset)
                 .is_ok_and(|q| q.value == 0.)

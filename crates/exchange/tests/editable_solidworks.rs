@@ -1013,6 +1013,18 @@ fn derived_anchor_cancels_in_either_order() {
             && t.reason == "untranslated_dependency"
             && t.outcome == Outcome::Invalidated));
         assert!((body(&out).volume() - 24000.).abs() < 1e-6);
+        // a new independent value breaks the identity even at the same coordinates
+        let independent = built
+            .model()
+            .with_parameter(&key("half"), Formula::mm(30.))
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        assert!(matches!(
+            write_solidworks(&independent, &key("plate"), HistoryMode::Strict),
+            Err(SolidworksExportError::StrictHistoryRefused { reasons, .. })
+                if reasons.iter().any(|t| t.consequence.as_deref() == Some("stock: offset boss"))
+        ));
     }
 }
 
@@ -1295,4 +1307,21 @@ fn strict_refusal_names_the_failing_step() {
         }),
         "{reasons:?}"
     );
+}
+
+#[test]
+fn circular_stock_refuses_even_at_the_origin() {
+    let base = pad(
+        "stock",
+        circle(Formula::mm(0.), Formula::mm(0.), of("thick") / 2.),
+        of("thick"),
+    );
+    let built = model(base, vec![]).rebuild().unwrap();
+    let Err(SolidworksExportError::StrictHistoryRefused { reasons, .. }) =
+        write_solidworks(&built, &key("plate"), HistoryMode::Strict)
+    else {
+        panic!("no circular boss record")
+    };
+    assert!(reasons.iter().any(|t| t.item == "stock"
+        && t.consequence.as_deref() == Some("stock: circular stock is unsupported (expected a rectangle with one corner at the origin)")));
 }

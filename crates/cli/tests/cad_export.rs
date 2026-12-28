@@ -10,7 +10,7 @@ use std::io::{Cursor, Read as _};
 use cfb::CompoundFile;
 use feruscad_exchange::{Exchange, Inputs, Limits, Policy, Selection, Target};
 use feruscad_files::{FileUnit, parasolid::read_parasolid, read_fcstd, read_stl};
-use feruscad_kernel::{Mesh, Surface, Tolerance};
+use feruscad_kernel::{Mesh, Surface, Tolerance, v2};
 use flate2::read::ZlibDecoder;
 use folder::{Folder, assert_has};
 use serde_json::Value;
@@ -89,29 +89,26 @@ fn check_files(
     folder: &Folder,
     report: &Value,
     width: f64,
-    depth: f64,
-    inventor: &str,
-    fusion: &str,
+    thick: f64,
+    bore: [f64; 2],
+    blind: [f64; 2],
 ) {
+    let depth = bore[1] - bore[0];
     let output = &report["export"];
     assert_eq!(output["fcstd"]["file"], "plate.FCStd");
     assert_eq!(output["fcstd_history"]["editability"], "editable_history");
     assert!(output["history"].is_null());
     let cad = output["cad"].as_array().unwrap();
     assert_eq!(cad.len(), 3);
-    for (entry, format, editability) in [
-        (&cad[0], "ipt", inventor),
-        (&cad[1], "sldprt", "editable_history"),
-        (&cad[2], "f3d", fusion),
-    ] {
+    for (entry, format) in cad.iter().zip(["ipt", "sldprt", "f3d"]) {
         assert_eq!(entry["format"], format);
         assert_eq!(entry["path"], format!("plate.{}", format.to_uppercase()));
         assert_eq!(entry["part"], "plate");
-        assert_eq!(entry["editability"], editability, "{entry}");
+        assert_eq!(entry["editability"], "editable_history", "{entry}");
         assert_eq!(entry["native_verified"], false);
         assert!(!entry["transfers"].as_array().unwrap().is_empty());
     }
-    let volume = width * 400. - 90. * (1. - PI / 4.) - PI * (9. * depth + 16.);
+    let volume = width * 40. * thick - 9. * thick * (1. - PI / 4.) - PI * (9. * depth + 16.);
     // the pad needs recomputation in FreeCAD, so check the saved sketch directly
     let fcstd = fs::read(folder.0.join("plate.FCStd")).unwrap();
     let document = read_fcstd(&fcstd).unwrap();
@@ -132,9 +129,23 @@ fn check_files(
         assert!(
             (size.x - width).abs() < 1e-4
                 && (size.y - 40.).abs() < 1e-4
-                && (size.z - 10.).abs() < 1e-4,
+                && (size.z - thick).abs() < 1e-4,
             "{path} {size:?}"
         );
+        for (x, radius, [low, high]) in [(width / 2., 3., bore), (12., 2., blind)] {
+            let levels = mesh
+                .places()
+                .flatten()
+                .filter(|p| (v2(p.x - x, p.y - 20.).len() - radius).abs() < 1e-5)
+                .map(|p| p.z);
+            let (bottom, top) = levels.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), z| {
+                (a.min(z), b.max(z))
+            });
+            assert!(
+                (bottom - low).abs() < 1e-5 && (top - high).abs() < 1e-5,
+                "{path} bore at {x} spans {bottom}..{top}"
+            );
+        }
         // readers triangulate the two bores and the corner with different chord tolerances
         assert!(
             (mesh.volume() - volume).abs() < 3.,
@@ -145,64 +156,29 @@ fn check_files(
 }
 
 #[test]
-fn checked_history_and_strict_refusal_for_the_top_blind_hole() {
-    let folder = Folder::new("cad-top", &[("model.fcad", PLATE), ("plate.IPT", "mine")]);
-    let (exit, text) = folder.told(
-        &[
-            &["export", "model.fcad", "--cad-history", "strict"][..],
-            ALL,
-        ]
-        .concat(),
-    );
-    assert_eq!(exit, 2, "{text}");
-    assert_has(
-        &text,
-        &[
-            "strict Inventor history refused",
-            "plate",
-            "zero dimension loses its parameter",
-        ],
-    );
-    assert_eq!(fs::read(folder.0.join("plate.IPT")).unwrap(), b"mine");
-    assert!(!folder.0.join("plate.FCStd").exists());
-    // a later refusal must also leave an earlier writer's destination untouched
-    fs::write(folder.0.join("plate.SLDPRT"), "old").unwrap();
-    let (exit, text) = folder.told(&[
-        "export",
-        "model.fcad",
-        "--cad-history",
-        "strict",
-        "--sldprt",
-        "plate.SLDPRT",
-        "--f3d",
-        "plate.F3D",
-        "--json",
-    ]);
-    assert_eq!(exit, 2, "{text}");
-    let report: Value = serde_json::from_str(&text).unwrap();
-    assert_has(
-        report["export"]["problem"]["message"].as_str().unwrap(),
-        &["Fusion", "unsupported pocket support or direction"],
-    );
-    assert_eq!(fs::read(folder.0.join("plate.SLDPRT")).unwrap(), b"old");
-    assert!(!folder.0.join("plate.F3D").exists());
-    for (args, width) in [(&[][..], 60.), (&["width=72mm"][..], 72.)] {
-        let report = export(
+fn strict_history_preserves_the_unmodified_plate() {
+    let folder = Folder::new("cad-top", &[("model.fcad", PLATE)]);
+    for (args, width, thick) in [
+        (&[][..], 60., 10.),
+        (&["width=72mm"][..], 72., 10.),
+        (&["width=72mm", "thick=12mm"][..], 72., 12.),
+        (&["width=60mm"][..], 60., 10.),
+    ] {
+        let report = export(&folder, &[ALL, &["--cad-history", "strict"], args].concat());
+        check_files(
             &folder,
-            &[ALL, &["--cad-history", "allow-fixed"], args].concat(),
+            &report,
+            width,
+            thick,
+            [0., thick],
+            [thick - 4., thick],
         );
-        check_files(&folder, &report, width, 10., "fixed_solid", "fixed_solid");
     }
 }
 
 #[test]
 fn strict_history_keeps_a_plate_with_both_cuts_from_the_xy_plane() {
-    // the Inventor writer needs a literal zero at the stock origin and sketches without offsets
     let plate = PLATE
-        .replace(
-            "rectangle(width, height: 40mm, at: (half, 20mm))",
-            "rectangle(width: 60mm, height: 40mm, at: (30mm, 20mm))",
-        )
         .replace(
             "rounded.drill(at: (half, 20mm, thick), way: -Z, radius: 3mm)?",
             "rounded.cut(circle(radius: 3mm, at: (half, 20mm))?.extrude(8mm)?)?",
@@ -213,14 +189,7 @@ fn strict_history_keeps_a_plate_with_both_cuts_from_the_xy_plane() {
         );
     let folder = Folder::new("cad-bottom", &[("model.fcad", &plate)]);
     let report = export(&folder, &[ALL, &["--cad-history", "strict"]].concat());
-    check_files(
-        &folder,
-        &report,
-        60.,
-        8.,
-        "editable_history",
-        "editable_history",
-    );
+    check_files(&folder, &report, 60., 10., [0., 8.], [0., 4.]);
 }
 
 #[test]
@@ -746,9 +715,22 @@ fn build() -> Result<Design> {
 const STRICT_PIN: &[&str] = &["--cad-part", "pin", "--cad-history", "strict"];
 
 fn strict_refusal(folder: &Folder, flag: &str, file: &str, why: &str) -> String {
+    refuse_part(folder, "pin", flag, file, why)
+}
+
+fn refuse_part(folder: &Folder, part: &str, flag: &str, file: &str, why: &str) -> String {
     let path = folder.0.join(file);
     fs::write(&path, "previous").unwrap();
-    let (exit, text) = folder.told(&[&["export", "model.fcad", flag, file], STRICT_PIN].concat());
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        flag,
+        file,
+        "--cad-part",
+        part,
+        "--cad-history",
+        "strict",
+    ]);
     assert_eq!(exit, 2, "{text}");
     assert_has(&text, &[why]);
     assert_eq!(fs::read(path).unwrap(), b"previous");
@@ -803,7 +785,7 @@ fn check_pin(folder: &Folder, sizes: &[&str]) {
 }
 
 fn check_boss_refusal(folder: &Folder) {
-    let text = strict_refusal(folder, "--sldprt", "pin.SLDPRT", "offset boss");
+    let text = strict_refusal(folder, "--sldprt", "pin.SLDPRT", "circular stock");
     assert!(
         !text.contains("offset pad") && !text.contains("capture_omission"),
         "{text}"
@@ -820,7 +802,11 @@ fn constant_ground_primitives_match_extrusions() {
             "//! Block\nfn build() -> Result<Design> {{\n    design(parts: [part(\"pin\", {shape})?])\n}}"
         );
         let folder = Folder::new("cad-block", &[("model.fcad", &model)]);
-        let report = export(&folder, &[&ALL[2..], STRICT_PIN].concat());
+        let report = export(&folder, &[ALL, STRICT_PIN].concat());
+        assert_eq!(
+            report["export"]["fcstd_history"]["editability"],
+            "editable_history"
+        );
         let cad = report["export"]["cad"].as_array().unwrap();
         assert_eq!(cad.len(), 3);
         for entry in cad {
@@ -838,6 +824,13 @@ fn constant_ground_primitives_match_extrusions() {
         );
         let folder = Folder::new("cad-cylinder", &[("model.fcad", &model)]);
         check_pin(&folder, &[]);
+        let (_, bytes) = editable_document(&folder, STRICT_PIN);
+        let text = xml(&bytes, "Document.xml");
+        assert_has(
+            object(&text, "Sketch"),
+            &["<Circle CenterX=\"0\" CenterY=\"-60\"", "Radius=\"2.5\""],
+        );
+        assert_has(object(&text, "Pad"), &["<Float value=\"16\"/>"]);
         check_boss_refusal(&folder);
     }
 }
@@ -1635,4 +1628,251 @@ fn build() -> Result<Design> {
         !text.contains("top: 4mm"),
         "multi-line raw source should stay collapsed in text output: {text}"
     );
+}
+
+#[test]
+fn compound_and_common_need_independent_operands() {
+    let source = include_str!("../../lang/tests/parametric/compound.fcad");
+    for (shape, reason) in [
+        (
+            "stock.common(tool)?",
+            "intersection requires a separate Boolean operand",
+        ),
+        (
+            "stock.cut(tool)?",
+            "compound cut requires a separate Boolean operand",
+        ),
+        (
+            "stock.join(tool)?",
+            "compound join requires a separate Boolean operand",
+        ),
+    ] {
+        let model = source.replace("stock.common(tool)?", shape);
+        let folder = Folder::new("cad-operand", &[("model.fcad", &model)]);
+        for [flag, path] in ALL.as_chunks::<2>().0 {
+            let text = strict_refusal(&folder, flag, path, reason);
+            assert_has(&text, &["pin", "step_1"]);
+        }
+    }
+}
+
+#[test]
+fn symbolic_ground_keeps_driven_stock_on_every_target() {
+    let model = r#"//! Stock
+/// Width
+input width: Length = 30mm in 20mm..=50mm
+/// Height
+input height: Length = 6mm in 4mm..=12mm
+fn build() -> Result<Design> {
+    let half = width / 2
+    let stock = box(width, depth: 20mm, height, center: (half, 10mm, 0mm + height / 2))?
+    design(parts: [part("pin", stock)?])
+}"#;
+    let folder = Folder::new("cad-ground", &[("model.fcad", model)]);
+    for (w, h) in [(30, 6), (42, 10), (30, 6)] {
+        let report = export(
+            &folder,
+            &[
+                ALL,
+                STRICT_PIN,
+                &[&format!("height={h}mm"), &format!("width={w}mm")],
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            report["export"]["fcstd_history"]["editability"],
+            "editable_history"
+        );
+        let document = xml(
+            &fs::read(folder.0.join("plate.FCStd")).unwrap(),
+            "Document.xml",
+        );
+        assert_has(
+            &document,
+            &[
+                "Parameters.p_width",
+                "Parameters.p_height",
+                &format!("EndX=\"{w}\""),
+            ],
+        );
+        let cad = report["export"]["cad"].as_array().unwrap();
+        assert_eq!(cad.len(), 3);
+        for entry in cad {
+            assert_eq!(entry["editability"], "editable_history", "{entry}");
+            let mesh = reopen(&folder, entry["path"].as_str().unwrap());
+            assert!((mesh.volume() - f64::from(w * h * 20)).abs() < 1e-4);
+            assert!(mesh.bounds().unwrap().low.len() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn starter_box_and_lid_reopen_after_width_changes() {
+    let source = include_str!("../../lang/tests/parametric/box-lid.fcad");
+    let folder = Folder::new("cad-lid", &[("model.fcad", source)]);
+    for (w, volume) in [(60., 13632.), (70., 15352.), (60., 13632.)] {
+        let width = format!("width={w}mm");
+        let (report, base) = editable_document(
+            &folder,
+            &[
+                "--cad-part",
+                "base",
+                "--cad-history",
+                "strict",
+                "--ipt",
+                "base.IPT",
+                "--f3d",
+                "base.F3D",
+                &width,
+            ],
+        );
+        let cad = report["export"]["cad"].as_array().unwrap();
+        assert_eq!(cad.len(), 2);
+        for entry in cad {
+            assert_eq!(entry["editability"], "editable_history", "{entry}");
+            let mesh = reopen(&folder, entry["path"].as_str().unwrap());
+            assert!((mesh.volume() - volume).abs() < 1e-4);
+            let bounds = mesh.bounds().unwrap();
+            assert_eq!(
+                [bounds.size().x, bounds.size().y, bounds.size().z],
+                [w, 40., 25.]
+            );
+            for x in [2. - w / 2., w / 2. - 2.] {
+                assert!(mesh.places().flatten().any(|p| (p.x - x).abs() < 1e-5
+                    && (p.z - 2.).abs() < 1e-5
+                    && (p.y.abs() - 18.).abs() < 1e-5));
+            }
+        }
+        let (lid_report, lid) = editable_document(
+            &folder,
+            &["--cad-part", "lid", "--cad-history", "strict", &width],
+        );
+        for (part, report, bytes, span, z, feature, expected) in [
+            ("base", report, base, w - 4., 2., "Pocket", volume),
+            (
+                "lid",
+                lid_report,
+                lid,
+                w - 4.5,
+                21.,
+                "Pad001",
+                w * 80. + (w - 4.5) * 35.5 * 4.,
+            ),
+        ] {
+            let saved = read_fcstd(&bytes).unwrap();
+            assert_eq!(
+                saved
+                    .objects
+                    .iter()
+                    .filter(|o| o.kind == "PartDesign::Body")
+                    .count(),
+                1
+            );
+            let text = xml(&bytes, "Document.xml");
+            let tool = object(&text, "Sketch001");
+            assert_has(
+                tool,
+                &[
+                    "Parameters.p_width",
+                    "Parameters.p_wall",
+                    ".Placement.Base.z",
+                    &format!("Pz=\"{z}\""),
+                    &format!("EndX=\"{}\"", span / 2.),
+                ],
+            );
+            assert_has(object(&text, feature), &[".Length", "Parameters.p_"]);
+            if part == "lid" {
+                assert_has(object(&text, "Parameters"), &[".p_gap", ".p_inset"]);
+                assert_has(tool, &["Parameters.p_lip", "Parameters.p_inset"]);
+                assert_has(
+                    object(&text, "Pad001"),
+                    &["Parameters.p_lip", "Parameters.p_wall"],
+                );
+            } else {
+                assert!(!text.contains("p_gap"));
+                assert_has(
+                    object(&text, "Pocket"),
+                    &["Parameters.p_height", "<Bool value=\"true\"/>"],
+                );
+            }
+            let body = &report["export"]["fcstd"]["bodies"][0];
+            assert_eq!(body["features"], 2);
+            assert!((body["volume_mm3"].as_f64().unwrap() - expected).abs() < 1e-5);
+        }
+    }
+    for (part, flag, path, why) in [
+        ("base", "--sldprt", "base.SLDPRT", "offset boss"),
+        ("lid", "--sldprt", "lid.SLDPRT", "offset pad"),
+        ("lid", "--ipt", "lid.IPT", "offset sketch plane"),
+        (
+            "lid",
+            "--f3d",
+            "lid.F3D",
+            "additional pad requires stored geometry",
+        ),
+    ] {
+        refuse_part(&folder, part, flag, path, why);
+    }
+}
+
+#[test]
+fn a_late_history_refusal_preserves_every_destination() {
+    let model = include_str!("../../lang/tests/parametric/box-lid.fcad");
+    let folder = Folder::new(
+        "cad-atomic",
+        &[
+            ("model.fcad", model),
+            ("lid.FCStd", "prior"),
+            ("lid.F3D", "saved"),
+        ],
+    );
+    let (exit, text) = folder.told(&[
+        "export",
+        "model.fcad",
+        "--cad-history",
+        "strict",
+        "--cad-part",
+        "lid",
+        "--fcstd",
+        "lid.FCStd",
+        "--f3d",
+        "lid.F3D",
+    ]);
+    assert_eq!(exit, 2, "{text}");
+    assert_has(
+        &text,
+        &["Fusion", "additional pad requires stored geometry"],
+    );
+    assert_eq!(fs::read(folder.0.join("lid.FCStd")).unwrap(), b"prior");
+    assert_eq!(fs::read(folder.0.join("lid.F3D")).unwrap(), b"saved");
+}
+
+#[test]
+fn a_zero_at_the_default_thickness_is_a_live_coordinate() {
+    let source = r#"//! Moving stock
+/// Thickness
+input thick: Length = 10mm in 8mm..=12mm
+fn build() -> Result<Design> {
+    let stock = box(width: 30mm, depth: 20mm, height: thick, center: (thick - 10mm + 15mm, 10mm, thick / 2))?
+    design(parts: [part("pin", stock)?])
+}"#;
+    let folder = Folder::new("cad-moving", &[("model.fcad", source)]);
+    for (thick, x) in [(10, 0), (11, 1), (10, 0)] {
+        let (_, bytes) = editable_document(
+            &folder,
+            &[STRICT_PIN, &[&format!("thick={thick}mm")]].concat(),
+        );
+        let xml = xml(&bytes, "Document.xml");
+        assert_has(
+            object(&xml, "Sketch"),
+            &["Parameters.p_thick", &format!("StartX=\"{x}\"")],
+        );
+    }
+    for (flag, path, reason) in [
+        ("--ipt", "pin.IPT", "zero dimension loses its parameter"),
+        ("--sldprt", "pin.SLDPRT", "offset boss"),
+        ("--f3d", "pin.F3D", "is 0 now"),
+    ] {
+        strict_refusal(&folder, flag, path, reason);
+    }
 }

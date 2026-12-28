@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use feruscad_files::parametric::{
-    Check, Depth, EdgeName, FirstFeature, FirstWork, Key, ModelParts, Occurrence, OccurrenceFace,
-    OutputFormat, Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedMate,
-    PlannedMateRule, PlannedOutput, PlannedPart, PlannedPoint, PlannedRequirement, PlannedRule,
-    PlannedSketch, Support, Work,
+    Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Key, ModelParts, Occurrence,
+    OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PlannedFeature,
+    PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput, PlannedPart, PlannedPoint,
+    PlannedRequirement, PlannedRule, PlannedSketch, Support, Work,
 };
 use feruscad_kernel::{Affine, FaceName, FacePart, Placement, Solid, v2, v3};
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,9 @@ struct StepText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum WorkText {
+    Join(OperandText),
+    Cut(OperandText),
+    Common(OperandText),
     Pad {
         on: SupportText,
         sketch: SketchText,
@@ -99,6 +102,17 @@ enum WorkText {
         edges: Vec<[FaceText; 2]>,
         size: FormulaText,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum OperandText {
+    Prism {
+        on: PlaneWord,
+        sketch: SketchText,
+        height: FormulaText,
+    },
+    Construction(Box<PartText>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -468,6 +482,23 @@ impl StepText {
     fn of(own: &PlannedFeature) -> Written<Self> {
         let edges = |all: &[EdgeName]| each(all, |own| pair(own.0.each_ref(), FaceText::of));
         let work = match &own.work {
+            Work::Boolean { op, tool } => {
+                let tool = match tool {
+                    Operand::Prism { on, sketch, height } => OperandText::Prism {
+                        on: (*on).into(),
+                        sketch: SketchText::of(sketch)?,
+                        height: FormulaText::of(height)?,
+                    },
+                    Operand::Construction(part) => OperandText::Construction(Box::new(
+                        PartText::of(part, &mut BTreeMap::new())?,
+                    )),
+                };
+                match op {
+                    Boolean::Join => WorkText::Join(tool),
+                    Boolean::Cut => WorkText::Cut(tool),
+                    Boolean::Common => WorkText::Common(tool),
+                }
+            }
             Work::Pad { on, sketch, height } => WorkText::Pad {
                 on: SupportText::of(on)?,
                 sketch: SketchText::of(sketch)?,
@@ -504,6 +535,9 @@ impl StepText {
             all.map(|own| EdgeName(own.map(FaceText::face))).collect()
         };
         let work = match self.work {
+            WorkText::Join(tool) => tool.boolean(Boolean::Join)?,
+            WorkText::Cut(tool) => tool.boolean(Boolean::Cut)?,
+            WorkText::Common(tool) => tool.boolean(Boolean::Common)?,
             WorkText::Pad { on, sketch, height } => Work::Pad {
                 on: on.support(),
                 sketch: sketch.sketch()?,
@@ -532,6 +566,22 @@ impl StepText {
             work,
             origin: self.origin.into(),
         })
+    }
+}
+
+impl OperandText {
+    fn boolean(self, op: Boolean) -> Read<Work> {
+        let tool = match self {
+            Self::Prism { on, sketch, height } => Operand::Prism {
+                on: on.into(),
+                sketch: sketch.sketch()?,
+                height: height.formula()?,
+            },
+            Self::Construction(part) => {
+                Operand::Construction(Box::new(part.part(&BTreeMap::new())?))
+            }
+        };
+        Ok(Work::Boolean { op, tool })
     }
 }
 

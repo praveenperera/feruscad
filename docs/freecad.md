@@ -25,6 +25,13 @@ at `half` from 30 to 36 mm. A through pocket stays open through the stock, and a
 its specified depth. Run the model checks again in FerusCAD after a change; FreeCAD does not enforce
 them.
 
+A box or cylinder with a base at zero can start on XY. If a parameter can move the base,
+the sketch placement keeps the expression even when the base starts at zero. A separate
+extruded tool becomes a pad for `join` or a pocket for `cut`. Its sketch keeps the tool's
+offset and its length stays finite even if it passes through the stock. This lets a raised
+lid and its overlapping tongue stay in one body. Strict export refuses `common` and tools
+that need their own sequence of features.
+
 Most models in `models/` still use steps outside shared history capture (such as helpers, loops,
 transforms, sweeps, or gears) and export via the numeric-feature or fixed-surface fallback below.
 

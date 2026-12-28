@@ -85,8 +85,15 @@ pub(super) fn lower(
                 bail!("needs an XY pad")
             };
             ensure!(sketch.offset().is_none(), "offset pad");
+            ensure!(
+                !matches!(sketch.outline(), PlannedLoop::Circle { .. }),
+                "circular stock is unsupported (expected a rectangle with one corner at the origin)"
+            );
             let (x, y) = anchor(sketch)?;
-            ensure!(compiler.zero(x)? && compiler.zero(y)?, "offset boss");
+            ensure!(
+                parameters.is_zero(x) && parameters.is_zero(y),
+                "offset boss"
+            );
             let [w, h] = compiler.rectangle(sketch)?;
             ensure!(
                 !sketch
@@ -244,7 +251,8 @@ pub(super) fn lower(
                     features.insert(name.clone(), kind.owner());
                     Ok(1)
                 }
-                _ => bail!("unsupported feature {name}"),
+                Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
+                Work::Pad { .. } => bail!("additional boss is unsupported for {name}"),
             }
         })()
         .wrap_err_with(|| name.to_string())?;
@@ -381,21 +389,6 @@ impl Compiler<'_> {
         equations.append(&mut self.intermediates);
         ensure!(equations.len() <= 768, "too many equation variables");
         Ok(equations)
-    }
-
-    fn zero(&self, f: &Shared) -> Result<bool> {
-        if f.is_fixed() {
-            return Ok(self.parameters.value_of(f)?.value == 0.);
-        }
-        let Expr::Both(left, Op::Minus, right) = f.view() else {
-            return Ok(false);
-        };
-        // a driving value can change independently of an equal literal
-        let derived = |param: &Expr, rhs: &Expr| {
-            matches!(param, Expr::Parameter(k) if self.parameters.formulas().iter()
-                .any(|(n, v)| n == k && !v.is_fixed() && v.view() == rhs))
-        };
-        Ok(left == right || derived(left, right) || derived(right, left))
     }
 
     fn rectangle(&mut self, s: &PlannedSketch) -> Result<[Size; 2]> {

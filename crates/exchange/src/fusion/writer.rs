@@ -21,8 +21,8 @@ use eyre::{Result, ensure};
 use feruscad_files::{
     RoundFaces,
     parametric::{
-        Check, FirstWork, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart,
-        Rebuilt, RebuiltPart, Status, Work,
+        Check, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart, Rebuilt,
+        RebuiltPart, Status,
     },
 };
 use feruscad_kernel::{Placement, Solid};
@@ -338,14 +338,11 @@ pub fn write_fusion(
 ) -> Result<FusionExport, Error> {
     let model = rebuilt.model();
     let unknown = || Error::UnknownPart(key.clone());
+    let (plan, built) = rebuilt.extrusions(key).ok_or_else(unknown)?;
     let part = Part {
         model,
-        plan: model
-            .parts()
-            .iter()
-            .find(|p| p.name == *key)
-            .ok_or_else(unknown)?,
-        built: rebuilt.part(key).ok_or_else(unknown)?,
+        plan: &plan,
+        built: &built,
     };
     let (first, attempt) = match model::preflight(model, part.plan, part.built) {
         Ok(()) => (1, part.history(0, "")),
@@ -571,21 +568,15 @@ impl Part<'_> {
     fn items(&self, history: Option<(&Recipe, usize)>, why: &str) -> Result<Vec<Transfer>, Error> {
         let prefix = history.map_or(self.built.stage_count(), |(_, n)| n);
         let part = self.plan;
-        let first = (
-            &part.first.name,
-            part.first.origin(),
-            matches!(part.first.work, FirstWork::Pad { .. }),
-        );
-        let rest = part.then.iter().map(|s| {
-            (
-                &s.name,
-                s.origin.into(),
-                matches!(s.work, Work::Pad { .. } | Work::Pocket { .. }),
-            )
-        });
         let mut fixed = BTreeSet::new();
         let mut items = Vec::new();
-        for (i, (name, origin, drawn)) in std::iter::once(first).chain(rest).enumerate() {
+        for member in part.members() {
+            let (i, name, origin, drawn) = (
+                member.stage,
+                member.name,
+                member.origin,
+                member.sketch.is_some(),
+            );
             if i < prefix {
                 fixed.insert(name);
             }

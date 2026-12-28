@@ -297,7 +297,10 @@ impl Drawing<'_, '_> {
         let turned = axis == 1 && self.mirrored;
         if value == 0. {
             // a dimension of zero has no side, so a formula that only comes to zero now is lost
-            ensure!(formula.is_fixed(), "zero dimension loses its parameter");
+            ensure!(
+                self.sizes.source.is_zero(formula),
+                "zero dimension loses its parameter"
+            );
             self.sketch.relations.push(match axis {
                 0 => Relation::Plumb(ORIGIN, at),
                 _ => Relation::Level(ORIGIN, at),
@@ -321,9 +324,7 @@ impl Drawing<'_, '_> {
         let relation = match rule {
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
                 let at = self.point(point)?;
-                let is_zero =
-                    |it: &Formula| Ok::<_, eyre::Report>(it.is_fixed() && self.sizes.mm(it)? == 0.);
-                if is_zero(x)? && is_zero(y)? {
+                if self.sizes.source.is_zero(x) && self.sizes.source.is_zero(y) {
                     Relation::Coincident(ORIGIN, at)
                 } else {
                     self.place(point, at, 0, x)?;

@@ -121,6 +121,7 @@ pub(super) fn preflight(
     let mut later: Vec<Cut> = Vec::new();
     let check = |index, step: &PlannedFeature| -> Result<Option<Cut>> {
         let (on, sketch, depth) = match &step.work {
+            Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
             Work::Pad { .. } => bail!("additional pad requires stored geometry"),
             Work::Round { .. } | Work::Chamfer { .. } => return Ok(None),
             Work::Pocket { on, sketch, depth } => (on, sketch, depth),
@@ -549,6 +550,7 @@ impl<'a> Translation<'a> {
         index: usize,
     ) -> Result<()> {
         match &step.work {
+            Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
             Work::Pad { .. } => {
                 bail!("a later pad is not written, as no reference shows one");
             }
@@ -678,8 +680,7 @@ impl<'a> Translation<'a> {
         let rules = match rule {
             PlannedRule::At { point, x, y } | PlannedRule::Coordinates { point, x, y } => {
                 let at = Part::Point(drawing.point(point)?);
-                let on_axis =
-                    [x, y].map(|own| own.is_fixed() && matches!(self.value(own), Ok(0.0)));
+                let on_axis = [x, y].map(|own| self.model.parameters().is_zero(own));
                 if on_axis == [true; 2] {
                     vec![Rule::Coincident(Part::Origin, at)]
                 } else {

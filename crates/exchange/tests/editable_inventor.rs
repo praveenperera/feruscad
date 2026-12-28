@@ -184,6 +184,48 @@ mod inventor {
     }
 
     #[test]
+    fn bounded_top_cut_keeps_its_depth_as_the_stock_moves() {
+        let mut parts = plate();
+        parts.requirements.push(PlannedRequirement {
+            name: key("upper"),
+            purpose: Purpose::Functional,
+            reason: "maximum thickness".into(),
+            check: Check::Formula {
+                left: size("thick"),
+                limit: Limit::LessOrEqual,
+                right: Formula::mm(20.),
+            },
+        });
+        let mut design = model(parts);
+        for thickness in [10., 6., 20., 10.] {
+            design = design
+                .with_parameter(&key("thick"), Formula::mm(thickness))
+                .unwrap();
+            let rebuilt = design.rebuild().unwrap();
+            let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
+            assert_eq!(out.editability, InventorEditability::EditableHistory);
+            near(out.lengths_mm["blind_depth"], 4.);
+            near(out.lengths_mm["blind_travel"], 20. - thickness + 4.);
+            near(out.lengths_mm["thick"], thickness);
+            assert!(
+                out.transfers
+                    .iter()
+                    .any(|t| t.item == "blind" && t.reason == "bounded_top_cut")
+            );
+            assert!(out.solid.topology().unwrap().faces().iter().any(|f| {
+                matches!(f.surface(), Surface::Flat { through, outward }
+                    if outward.vector().z > 0.99 && (through.z - (thickness - 4.)).abs() < 1e-6)
+            }));
+        }
+        let exceeded = design
+            .with_parameter(&key("thick"), Formula::mm(21.))
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        refuses_moving_plane(&exceeded, "blind");
+    }
+
+    #[test]
     fn rebuild_plate() {
         let mut design = model(plate());
         for (name, value, width, height, radius) in [

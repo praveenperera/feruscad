@@ -28,8 +28,8 @@ pub use super::origin::{IntentKind, Origin, Outcome, Transfer};
 
 pub use assembly::{Occurrence, OccurrenceFace, PlannedMate, PlannedMateRule};
 pub use feature::{
-    Depth, EdgeName, FirstFeature, FirstWork, PlannedFeature, PlannedPart, StepOrigin, Support,
-    Work,
+    Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedFeature,
+    PlannedPart, StepOrigin, Support, Work,
 };
 pub use formula::{Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
 pub use intent::{Check, Checker, Limit, Measurement, PlannedRequirement, Purpose, Status};
@@ -74,6 +74,9 @@ pub enum ModelError {
         /// What is wrong with it
         why: FormulaError,
     },
+    /// A tool must have its own construction
+    #[error("{0}: an imported solid has no tool construction")]
+    ImportedTool(Key),
     /// The model has no part
     #[error("the model has no part")]
     Empty,
@@ -219,15 +222,12 @@ impl ModelParts {
     }
 
     fn check_part(&self, part: &PlannedPart) -> Result<(), ModelError> {
-        let steps = || part.then.iter().map(|own| &own.name);
-        unique([&part.first.name].into_iter().chain(steps()))?;
-        // the solid came with names of its own, which no step may take a second time
+        let members = part.members();
+        let names = || members.iter().map(|m| m.name);
+        unique(names())?;
+        // imported names cannot be taken a second time
         let brought: BTreeSet<String> = part.imported_names().into_iter().collect();
-        if let Some(name) = [&part.first.name]
-            .into_iter()
-            .chain(steps())
-            .find(|own| brought.contains(own.as_str()))
-        {
+        if let Some(name) = names().find(|own| brought.contains(own.as_str())) {
             return Err(ModelError::Twice { name: name.clone() });
         }
         let mut known = brought;
@@ -240,6 +240,13 @@ impl ModelParts {
                         face: face.clone(),
                     });
                 }
+            }
+            if let Some(tool) = own.construction() {
+                if matches!(tool.first.work, FirstWork::Imported(_)) {
+                    return Err(ModelError::ImportedTool(own.name.clone()));
+                }
+                self.check_part(tool)?;
+                known.extend(tool.face_owners());
             }
             known.insert(own.name.to_string());
         }
@@ -278,15 +285,20 @@ impl ModelParts {
 impl Ids {
     /// The ids after a change. What was there before keeps its own
     fn with(&self, own: &ModelParts) -> Self {
-        let steps = own.parts.iter().flat_map(|part| {
-            let then = part.then.iter().map(|own| &own.name);
-            let all = [&part.first.name].into_iter().chain(then);
-            all.map(|name| (part.name.clone(), name.clone()))
-        });
-        let sketched = own.parts.iter().flat_map(|part| {
-            let all = part.sketched();
-            all.map(|name| (part.name.clone(), name.clone()))
-        });
+        let members = own
+            .parts
+            .iter()
+            .flat_map(|part| {
+                part.members()
+                    .into_iter()
+                    .map(|m| ((part.name.clone(), m.name.clone()), m.sketch.is_some()))
+            })
+            .collect::<Vec<_>>();
+        let steps = members.iter().map(|(id, _)| id.clone());
+        let sketched = members
+            .iter()
+            .filter(|(_, drawn)| *drawn)
+            .map(|(id, _)| id.clone());
         let named = own.parameters.formulas().iter();
         Self {
             params: self.params.with(named.map(|own| own.0.clone())),

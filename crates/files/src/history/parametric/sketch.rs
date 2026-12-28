@@ -354,6 +354,14 @@ impl PlannedSketch {
         self.offset.as_ref()
     }
 
+    pub(super) fn has_zero_offset(&self, parameters: &Parameters) -> bool {
+        self.offset.as_ref().is_some_and(|f| parameters.is_zero(f))
+    }
+
+    pub(super) fn clear_offset(&mut self) {
+        self.offset = None;
+    }
+
     /// Its points
     pub fn points(&self) -> &[PlannedPoint] {
         &self.points

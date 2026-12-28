@@ -1,8 +1,9 @@
 //! Checked models, edits and rebuilds through the public interface.
 use feruscad::{Design, Exceptions, Printer, Volume};
+use feruscad_files::graph::FeatureGraph;
 use feruscad_files::parametric::{
-    FirstWork, Formula, IntentKind, Key, Origin, Outcome, ParametricModel, PlannedRule, Status,
-    StepOrigin, Work,
+    Boolean, EdgeName, FirstWork, Formula, IntentKind, Key, ModelError, Operand, Origin, Outcome,
+    ParametricModel, PlannedFeature, PlannedRule, Status, StepOrigin, Work,
 };
 use feruscad_kernel::FaceName;
 use feruscad_lang::parametric::{Capture, Error, lower, lower_part};
@@ -85,8 +86,12 @@ fn changes_reach_the_tool_edge_mate_and_guards() {
             .iter()
             .any(|r| matches!(r, PlannedRule::Horizontal { .. }))
     );
-    let Work::Pocket { sketch, .. } = &p.then[0].work else {
-        panic!("the drill should cut a pocket")
+    let Work::Boolean {
+        op: Boolean::Cut,
+        tool: Operand::Prism { sketch, .. },
+    } = &p.then[0].work
+    else {
+        panic!("the cylinder should be a finite free tool")
     };
     assert_eq!(
         m.parameters()
@@ -1009,4 +1014,244 @@ fn build() -> Result<Design> {
         "{:?}",
         partial.omissions()
     );
+}
+
+fn edited_volumes(program: &str, width: f64) -> Vec<f64> {
+    let source = Source::new("edited.fcad", program);
+    let outcome = run(&Job {
+        source: &source,
+        sizes: &[("width".into(), format!("{width}mm"))],
+        printer: Printer::unmeasured(),
+        limits: Default::default(),
+        read: &|_| unreachable!(),
+    });
+    let design = outcome
+        .design
+        .unwrap_or_else(|| panic!("{:?}", outcome.checked.problems));
+    design.parts().iter().map(|p| p.volume().in_mm3()).collect()
+}
+
+#[test]
+fn free_tools_follow_the_box_and_lid_dimensions() {
+    let program = include_str!("box-lid.fcad");
+    let mut current = model(program);
+    let gap = current.affected_by(&k("gap")).unwrap();
+    assert_eq!(gap.features, [(k("lid"), k("step_1"))].into());
+    for (width, volume) in [(60., 13632.), (70., 15352.), (60., 13632.)] {
+        let expected = edited_volumes(program, width);
+        current = current
+            .with_parameter(&k("width"), Formula::mm(width))
+            .unwrap();
+        let built = current.rebuild().unwrap();
+        let base = built.part(&k("base")).unwrap();
+        let lid = built.part(&k("lid")).unwrap();
+        for (part, value) in [(base, expected[0]), (lid, expected[1])] {
+            assert_eq!(part.stage_count(), 2);
+            assert!(part.stage_solid(2).is_none());
+            assert_eq!(part.solid.bodies().unwrap().len(), 1);
+            assert!((part.solid.volume() - value).abs() < 1e-5);
+        }
+        assert!((base.solid.volume() - volume).abs() < 1e-5);
+        let room = &base.sketches[1];
+        assert_eq!(room.plane.origin().z, 2.);
+        assert_eq!(room.places[0].1.x, -width / 2. + 2.);
+        assert_eq!(room.places[1].1.x, width / 2. - 2.);
+        assert_eq!(room.places[0].1.y, -18.);
+        assert_eq!(room.places[2].1.y, 18.);
+        let tongue = &lid.sketches[1];
+        assert_eq!(tongue.places[1].1.x - tongue.places[0].1.x, width - 4.5);
+        assert_eq!(
+            lid.stage_solid(0).unwrap().bounds().low.z - lid.solid.bounds().low.z,
+            4.
+        );
+        assert!((lid.solid.volume() - (width * 40. * 2. + (width - 4.5) * 35.5 * 4.)).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn intersection_replays_the_tool_chain_before_consuming_it() {
+    let program = include_str!("compound.fcad");
+    let initial = model(program).rebuild().unwrap();
+    let pin = k("pin");
+    let operation = k("step_1");
+    let mut current = initial.model().clone();
+    let id = current.feature_id(&pin, &k("blank")).unwrap();
+    let stock = current.feature_id(&pin, &k("base")).unwrap();
+    let Work::Boolean {
+        op: Boolean::Common,
+        tool: Operand::Construction(plan),
+    } = &current.parts()[0].then[0].work
+    else {
+        panic!("missing tool chain")
+    };
+    assert_eq!(plan.then.len(), 1);
+    assert_eq!(current.affected_by(&k("width")).unwrap().features.len(), 3);
+    for width in [12., 16., 12.] {
+        current = current
+            .with_parameter(&k("width"), Formula::mm(width))
+            .unwrap();
+        assert_eq!(current.requirements().count(), 2);
+        assert!(
+            current
+                .requirements()
+                .all(|(_, status)| matches!(status, Status::Invalidated { .. }))
+        );
+        assert_eq!(current.feature_id(&pin, &k("blank")), Some(id));
+        let built = current.rebuild().unwrap();
+        let graph = FeatureGraph::of_model(&built, &[]).unwrap();
+        assert_eq!(
+            graph.feature("pin", "step_1").unwrap().needs,
+            ["base", "core"]
+        );
+        assert_eq!(graph.feature("pin", "core").unwrap().needs, ["blank"]);
+        assert_eq!(
+            graph.feature("pin", "blank").unwrap().id,
+            Some(id.to_string())
+        );
+        let result = built.part(&pin).unwrap();
+        let operand = result.tool(&operation).unwrap();
+        for chain in [result, operand] {
+            assert_eq!(chain.stage_count(), 2);
+            assert!(chain.stage_solid(chain.stage_count()).is_none());
+        }
+        assert!((operand.solid.volume() - (width * 14. - 16.) * 6.).abs() < 1e-5);
+        assert!((result.solid.volume() - (width * 14. - 16.) * 4.).abs() < 1e-5);
+        assert!((result.solid.volume() - edited_volumes(program, width)[0]).abs() < 1e-5);
+        current = built.model().clone();
+    }
+    let renamed = current
+        .with_parameter_renamed(&k("width"), &k("span"))
+        .unwrap();
+    let edited = renamed
+        .with_parameter(&k("span"), Formula::mm(14.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    assert!((edited.part(&pin).unwrap().solid.volume() - 720.).abs() < 1e-5);
+    let blank = FaceName::feature("blank");
+    let dependent = current
+        .with_feature(
+            &pin,
+            PlannedFeature {
+                name: k("edge"),
+                origin: StepOrigin::Authored,
+                work: Work::Round {
+                    edges: vec![EdgeName([blank.side(0, 4), blank.side(1, 4)])],
+                    radius: Formula::mm(1.),
+                },
+            },
+        )
+        .unwrap();
+    assert!(matches!(dependent.without_feature(&pin, &operation),
+        Err(ModelError::NotYet { feature, face }) if feature == k("edge") && face.feature_name() == "blank"));
+
+    let plain = current.without_feature(&pin, &operation).unwrap();
+    assert_eq!(plain.feature_id(&pin, &k("base")), Some(stock));
+    for key in [k("blank"), k("core"), operation] {
+        assert_eq!(plain.feature_id(&pin, &key), None);
+        assert_eq!(plain.sketch_id(&pin, &key), None);
+    }
+    assert_eq!(plain.rebuild().unwrap().parts()[0].stage_count(), 1);
+}
+
+#[test]
+fn a_live_zero_stays_in_the_tool_when_it_cannot_reach_the_cap() {
+    let program = include_str!("box-lid.fcad")
+        .replace("wall + height / 2", "shift + height / 2")
+        .replace(
+            "let lip = 4mm",
+            "/// Tool start\ninput shift: Length = 0mm in -2mm..=2mm\nlet lip = 4mm",
+        );
+    let source = Source::new("base.fcad", &program);
+    let mut plan = lower_part(&source, k("box"), k("base"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    for shift in [0., -2., 2., 0.] {
+        plan = plan
+            .with_parameter(&k("shift"), Formula::mm(shift))
+            .unwrap();
+        let built = plan.rebuild().unwrap();
+        let (extrusions, base) = built.extrusions(&k("base")).unwrap();
+        let Work::Pocket {
+            sketch,
+            depth: feruscad_files::parametric::Depth::AlongNormal(height),
+            ..
+        } = &extrusions.then[0].work
+        else {
+            panic!("this tool has finite travel from a moving datum");
+        };
+        assert!(sketch.offset().unwrap().parameters().contains(&k("shift")));
+        assert_eq!(height.parameters(), [k("height")].into());
+        assert_eq!(base.sketches[1].plane.origin().z, shift);
+        let expected = 60000. - 56. * 36. * (25. - shift.abs());
+        assert!((base.solid.volume() - expected).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn a_rounded_cutter_keeps_its_own_stock_and_edge_references() {
+    let program = r#"//! Rounded tool
+/// Tool width
+input width: Length = 12mm in 10mm..=18mm
+fn build() -> Result<Design> {
+    let stock = box(width: 24mm, depth: 20mm, height: 6mm, center: (12mm, 10mm, 3mm))?
+    let blank = rectangle(width, height: 14mm, at: (12mm, 10mm))?.extrude(3mm)?.named("blank")?
+    let edge = blank.named_edges("blank".side(1, of: 4), "blank".side(2, of: 4))?
+    let tool = blank.fillet(edge, radius: 2mm)?
+    design(parts: [part("pin", stock.cut(tool)?)?])
+}"#;
+    let initial = model(program);
+    for width in [12., 16., 12.] {
+        let built = initial
+            .with_parameter(&k("width"), Formula::mm(width))
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        let pin = built.part(&k("pin")).unwrap();
+        let tool = pin.tool(&k("step_1")).unwrap();
+        assert_eq!(tool.stage_count(), 2);
+        assert!(tool.stage_solid(0).unwrap().volume() > tool.solid.volume());
+        assert!((pin.solid.volume() - edited_volumes(program, width)[0]).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn one_free_prism_keeps_its_own_extent_for_each_boolean() {
+    let source = r#"//! Finite tool
+/// Stock thickness
+input thick: Length = 6mm in 4mm..=12mm
+fn build() -> Result<Design> {
+    let stock = box(width: 24mm, depth: 20mm, height: thick, center: (12mm, 10mm, thick / 2))?
+    let block = box(width: 12mm, depth: 14mm, height: 6mm, center: (12mm, 10mm, 5mm))?
+    design(parts: [part("result", stock.common(block)?)?])
+}"#;
+    for (method, operation) in [
+        ("common", Boolean::Common),
+        ("cut", Boolean::Cut),
+        ("join", Boolean::Join),
+    ] {
+        let design = model(&source.replace("common", method));
+        assert!(matches!(&design.parts()[0].then[0].work,
+            Work::Boolean { op, tool: Operand::Prism { .. } } if *op == operation));
+        for thick in [6_f64, 10., 6.] {
+            let stock = 24. * 20. * thick;
+            let tool = 12. * 14. * 6.;
+            let overlap = 12. * 14. * (thick.min(8.) - 2.);
+            let expected = match operation {
+                Boolean::Common => overlap,
+                Boolean::Cut => stock - overlap,
+                Boolean::Join => stock + tool - overlap,
+            };
+            let built = design
+                .with_parameter(&k("thick"), Formula::mm(thick))
+                .unwrap()
+                .rebuild()
+                .unwrap();
+            let part = built.part(&k("result")).unwrap();
+            assert_eq!(part.stage_count(), 2);
+            assert!((part.stage_solid(0).unwrap().volume() - stock).abs() < 1e-5);
+            assert!((part.solid.volume() - expected).abs() < 1e-5);
+        }
+    }
 }

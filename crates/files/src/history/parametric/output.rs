@@ -6,7 +6,7 @@ use feruscad_kernel::{InspectError, Painted, Placement, ShapeErrorKind, Solid, S
 use thiserror::Error;
 
 use super::{
-    IntentKind, ItemId, Key, OutputId, ParametricModel, PlannedPart, Rebuilt, RebuiltPart,
+    IntentKind, ItemId, Key, Member, OutputId, ParametricModel, PlannedPart, Rebuilt, RebuiltPart,
 };
 use crate::fcstd::authored;
 use crate::history::{Origin, Outcome, Transfer};
@@ -167,19 +167,15 @@ impl Told<'_> {
         self.say(IntentKind::Geometry, of, origin, outcome, why);
     }
 
-    fn step(&mut self, part: &PlannedPart, row: usize, outcome: Outcome, why: &str) {
-        let Some((name, origin)) = part.step(row) else {
-            return;
-        };
+    fn step(&mut self, part: &PlannedPart, member: Member<'_>, outcome: Outcome, why: &str) {
+        let Member { name, origin, .. } = member;
         let of = self.model.feature_id(&part.name, name);
         let of = of.map(ItemId::Feature);
         self.say(IntentKind::Features, of, origin, outcome, why);
     }
 
-    fn sketch(&mut self, part: &PlannedPart, row: usize, outcome: Outcome, why: &str) {
-        let Some((name, origin)) = part.step(row) else {
-            return;
-        };
+    fn sketch(&mut self, part: &PlannedPart, member: Member<'_>, outcome: Outcome, why: &str) {
+        let Member { name, origin, .. } = member;
         let of = self.model.sketch_id(&part.name, name);
         let of = of.map(ItemId::Sketch);
         self.say(IntentKind::Sketches, of, origin, outcome, why);
@@ -398,7 +394,7 @@ impl Rebuilt {
             } else {
                 told.body(plan, Outcome::Preserved, "every face is exact");
             }
-            for step in 0..=plan.then.len() {
+            for step in plan.members() {
                 told.step(plan, step, Outcome::Fixed, "the file has finished faces");
                 told.sketch(plan, step, Outcome::Unsupported, "the file has no sketches");
             }
@@ -417,7 +413,7 @@ impl Rebuilt {
             } else {
                 let why = "no occurrence puts it anywhere";
                 told.body(plan, Outcome::Missing, why);
-                for row in 0..=plan.then.len() {
+                for row in plan.members() {
                     told.step(plan, row, Outcome::Missing, why);
                     told.sketch(plan, row, Outcome::Missing, why);
                 }
@@ -477,12 +473,12 @@ fn freecad_body(
             told.body(plan, Outcome::Approximated, why);
         }
     }
-    for step in 0..=plan.then.len() {
-        if let Some(why) = losses.get(step) {
+    for step in plan.members() {
+        if let Some(why) = losses.get(step.stage) {
             told.step(plan, step, Outcome::Fixed, why);
             told.sketch(plan, step, Outcome::Missing, why);
         } else {
-            let inferred = matches!(plan.step(step), Some((_, Origin::Inferred)));
+            let inferred = step.origin == Origin::Inferred;
             let why = if inferred {
                 "inferred feature and rules, check design intent"
             } else {

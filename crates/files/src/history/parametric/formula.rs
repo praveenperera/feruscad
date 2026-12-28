@@ -171,6 +171,23 @@ impl Formula {
         self.parameters().is_empty()
     }
 
+    /// Whether a difference cancels without substituting any parameter values
+    pub fn cancels(&self) -> bool {
+        self.0.cancels(&|_| None)
+    }
+
+    // the original offset stays in the depth equation. This term only supplies
+    // bounds for a center written as (floor + half_height) - half_height
+    pub(super) fn translated_origin(&self) -> Self {
+        if let FormulaExpr::Both(sum, FormulaOp::Minus, half) = self.view()
+            && let FormulaExpr::Both(origin, FormulaOp::Plus, added) = sum.as_ref()
+            && added == half
+        {
+            return Self(origin.as_ref().clone());
+        }
+        self.clone()
+    }
+
     /// Magnitude in the original dimension.
     pub fn abs(self) -> Self {
         Self(FormulaExpr::Absolute(Box::new(self.0)))
@@ -197,6 +214,49 @@ impl Formula {
 }
 
 impl FormulaExpr {
+    // only discard additive identities and compare identical expression trees.
+    // regrouping terms could hide rounding, or a divisor that becomes zero
+    fn cancels<'a>(&'a self, definition: &impl Fn(&Key) -> Option<&'a Self>) -> bool {
+        let reduced = |mut e: &'a Self| {
+            loop {
+                e = match e {
+                    Self::Parameter(k) => match definition(k) {
+                        Some(rhs) => rhs,
+                        None => return e,
+                    },
+                    Self::Both(a, FormulaOp::Plus, b) if a.zero_literal() => b,
+                    Self::Both(a, FormulaOp::Plus | FormulaOp::Minus, b) if b.zero_literal() => a,
+                    _ => return e,
+                };
+            }
+        };
+        match reduced(self) {
+            Self::Both(a, FormulaOp::Minus, b) => {
+                let term = reduced(a);
+                term == reduced(b) && term.total()
+            }
+            other => other.zero_literal(),
+        }
+    }
+
+    // cancellation must not hide a division that an edit could invalidate
+    fn total(&self) -> bool {
+        match self {
+            Self::Value(q) => q.value.is_finite(),
+            Self::Parameter(_) => true,
+            Self::Negative(e) | Self::Absolute(e) | Self::Squared(e) => e.total(),
+            Self::Both(a, FormulaOp::Over, b) => {
+                a.total()
+                    && matches!(b.as_ref(), Self::Value(q) if q.value.is_finite() && q.value != 0.)
+            }
+            Self::Both(a, _, b) => a.total() && b.total(),
+        }
+    }
+
+    fn zero_literal(&self) -> bool {
+        matches!(self, Self::Value(q) if q.value == 0.)
+    }
+
     fn collect(&self, found: &mut BTreeSet<Key>) {
         match self {
             Self::Value(_) => {}
@@ -441,6 +501,18 @@ impl Parameters {
     pub fn value(&self, name: &Key) -> Result<Quantity, FormulaError> {
         let found = self.values.get(name).map(|own| own.value);
         found.ok_or_else(|| FormulaError::Unknown { name: name.clone() })
+    }
+
+    /// Proves a coordinate is zero under the current equations, for all input values
+    ///
+    /// A parameter with a constant definition is an independent driver, even at zero
+    pub fn is_zero(&self, formula: &Formula) -> bool {
+        self.value_of(formula).is_ok_and(|q| q.value == 0.)
+            && (formula.is_fixed()
+                || formula.0.cancels(&|name| {
+                    let (_, rhs) = self.formulas.iter().find(|(k, _)| k == name)?;
+                    (!rhs.is_fixed()).then_some(rhs.view())
+                }))
     }
 
     /// The value of a formula of these parameters

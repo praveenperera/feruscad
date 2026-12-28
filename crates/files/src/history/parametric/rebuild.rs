@@ -1,5 +1,6 @@
 //! Builds the solids of a parametric model from its sizes of now
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use feruscad_kernel::{
 use feruscad_units::Dimension;
 use thiserror::Error;
 
-use super::feature::{Depth, EdgeName, FirstWork, Support, Work};
+use super::feature::{Boolean, Depth, EdgeName, FirstWork, Operand, Support, Work};
 use super::formula::{Parameters, Worked};
 use super::intent::{Check, Checker, Limit, Measurement, Status};
 use super::sketch::SolvedPlan;
@@ -135,9 +136,15 @@ pub struct RebuiltPart {
     pub sketches: Vec<SketchState>,
     /// What there was after each step
     pub(crate) steps: Vec<Stage>,
+    tools: BTreeMap<Key, RebuiltPart>,
 }
 
 impl RebuiltPart {
+    /// Independent chain consumed by a compound Boolean step
+    pub fn tool(&self, step: &Key) -> Option<&Self> {
+        self.tools.get(step)
+    }
+
     /// The solid after step `index`, where `0` is the first feature and `1..` follow [`PlannedPart::then`]
     pub fn stage_solid(&self, index: usize) -> Option<&Arc<Solid>> {
         self.steps.get(index).map(|stage| &stage.solid)
@@ -324,6 +331,7 @@ struct Growing {
     solid: Arc<Solid>,
     history: History,
     sketches: Vec<SketchState>,
+    tools: BTreeMap<Key, RebuiltPart>,
 }
 
 impl Growing {
@@ -351,6 +359,36 @@ impl Growing {
     ) -> Result<(), RebuildError> {
         let before = Arc::clone(&self.solid);
         match work {
+            Work::Boolean { op, tool } => {
+                let (solid, history) = match tool {
+                    Operand::Prism { on, sketch, height } => {
+                        let prism = first_pad(step, *on, sketch, height, parameters)?;
+                        self.sketches.extend(prism.sketches);
+                        (prism.solid, prism.history)
+                    }
+                    Operand::Construction(plan) => {
+                        let built = plan.built(parameters)?;
+                        let solid = built.solid.named(step.name.as_str()).map_err(step.lost())?;
+                        let history = built.history.clone();
+                        self.tools.insert(step.name.clone(), built);
+                        (Arc::new(solid), history)
+                    }
+                };
+                let made = match op {
+                    Boolean::Join => before.union(&solid),
+                    Boolean::Cut => before.cut(&solid),
+                    Boolean::Common => before.intersect(&solid),
+                };
+                let made = Arc::new(made.map_err(step.shape())?);
+                self.history = match op {
+                    Boolean::Join => History::join(vec![self.history.clone(), history], &made),
+                    Boolean::Cut => {
+                        History::cut_blind(&self.history, vec![history], before.bounds(), &made)
+                    }
+                    Boolean::Common => History::common(vec![self.history.clone(), history], &made),
+                };
+                self.solid = made;
+            }
             Work::Pad { on, sketch, height } => {
                 let plane = step.offset(step.plane_on(&before, on)?, sketch, parameters)?;
                 let height = step.size(parameters, "height", height)?;
@@ -437,6 +475,7 @@ impl PlannedPart {
                     history: History::fixed(Arc::clone(&solid), FixedReason::Imported),
                     solid,
                     sketches: Vec::new(),
+                    tools: BTreeMap::new(),
                 }
             }
         };
@@ -454,6 +493,7 @@ impl PlannedPart {
             solid: growing.solid,
             history: growing.history,
             sketches: growing.sketches,
+            tools: growing.tools,
             steps,
         })
     }
@@ -481,6 +521,7 @@ fn first_pad(
         solid: Arc::new(solid),
         history,
         sketches: vec![state],
+        tools: BTreeMap::new(),
     })
 }
 
@@ -654,7 +695,116 @@ fn geometry(
     })
 }
 
+impl ParametricModel {
+    // use only checked, inclusive bounds with no manufacturing slack
+    fn required_bound(&self, size: &Formula, direction: Limit) -> Option<f64> {
+        let current = self.parameters().value_of(size).ok()?.value;
+        if size.is_fixed() {
+            return Some(current);
+        }
+        self.requirements()
+            .filter_map(|(requirement, status)| {
+                let Check::Formula { left, limit, right } = &requirement.check else {
+                    return None;
+                };
+                if *limit != direction
+                    || left != size
+                    || !right.is_fixed()
+                    || *status != Status::Measured
+                {
+                    return None;
+                }
+                Some(self.parameters().value_of(right).ok()?.value)
+            })
+            .reduce(if direction == Limit::LessOrEqual {
+                f64::min
+            } else {
+                f64::max
+            })
+    }
+
+    /// Highest permitted value from a checked inclusive bound or a constant
+    pub fn required_ceiling(&self, size: &Formula) -> Option<f64> {
+        self.required_bound(size, Limit::LessOrEqual)
+    }
+
+    fn floor(&self, size: &Formula) -> Option<f64> {
+        self.required_bound(size, Limit::GreaterOrEqual)
+    }
+}
+
+impl PlannedPart {
+    // a tool as tall as the stock, starting strictly inside it, removes exactly
+    // the interval from the tool's base to the stock cap for every permitted size
+    fn capped_cut(&self, model: &ParametricModel) -> Option<Work> {
+        let FirstWork::Pad {
+            on: PlaneName::Xy,
+            sketch: stock,
+            height,
+            ..
+        } = &self.first.work
+        else {
+            return None;
+        };
+        let [cut] = self.then.as_slice() else {
+            return None;
+        };
+        let Work::Pocket {
+            on: Support::Plane(PlaneName::Xy),
+            sketch,
+            depth: Depth::AlongNormal(travel),
+        } = &cut.work
+        else {
+            return None;
+        };
+        let offset = sketch.offset()?;
+        let floor = offset.translated_origin();
+        if stock.offset().is_some()
+            || height != travel
+            || model.floor(&floor)? <= 0.
+            || model.required_ceiling(&floor)? >= model.floor(height)?
+        {
+            return None;
+        }
+        let mut profile = sketch.clone();
+        profile.clear_offset();
+        Some(Work::Pocket {
+            on: Support::Face(FaceName::feature(self.first.name.as_str()).end()),
+            sketch: profile,
+            depth: Depth::Blind(height.clone() - offset.clone()),
+        })
+    }
+}
+
 impl Rebuilt {
+    /// A matching plan and replay for writers that cut from a cap or a datum
+    ///
+    /// A finite tool can become a cap pocket only when its limits prove the
+    /// same cut for the whole declared range and the new replay matches
+    pub fn extrusions(&self, name: &Key) -> Option<(Cow<'_, PlannedPart>, Cow<'_, RebuiltPart>)> {
+        let part = self.model.parts().iter().find(|p| p.name == *name)?;
+        let built = self.part(name)?;
+        let parameters = self.model.parameters();
+        let plan = part.extrusion_plan(parameters);
+        if matches!(
+            part.then.first().map(|s| &s.work),
+            Some(Work::Boolean {
+                op: Boolean::Cut,
+                ..
+            })
+        ) && let Some(work) = plan.capped_cut(&self.model)
+        {
+            let mut capped = plan.as_ref().clone();
+            capped.then[0].work = work;
+            if let Ok(replay) = capped.built(parameters)
+                && replay.matches_solid(&built.solid)
+            {
+                return Some((Cow::Owned(capped), Cow::Owned(replay)));
+            }
+        }
+        Some((plan, Cow::Borrowed(built)))
+    }
+
     /// The model with the verdicts of this rebuild on its requirements
     pub fn model(&self) -> &ParametricModel {
         &self.model

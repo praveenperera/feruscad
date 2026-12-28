@@ -782,7 +782,8 @@ Use `--fcstd FILE.FCStd` for a [FreeCAD document](freecad.md), `--ipt FILE.ipt` 
 `--f3d FILE.f3d` for an Autodesk Fusion archive. File extensions can use upper or lower case.
 
 ```sh
-feruscad export plate.fcad width=72mm --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --fcstd plate.FCStd
+feruscad export crates/project/tests/fixtures/plate.fcad width=72mm --cad-history strict \
+  --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --fcstd plate.FCStd
 feruscad export plate.fcad --file sizes.json --variant wide --sldprt wide.sldprt --cad-history strict --json
 feruscad export models/starter.fcad --cad-part base --ipt base.ipt --cad-history allow-fixed
 feruscad export models/ladder/marble-track.fcad --cad-part pin --fcstd pin.FCStd --cad-history strict
@@ -800,7 +801,13 @@ assembly placements, mates and verification requirements do not prevent editable
 are recorded in `transfers`. The history includes only the inputs and equations that the selected solid uses.
 For example, you can export the pin in `models/ladder/marble-track.fcad` to Inventor or Fusion even though
 the writers cannot keep the track sweeps editable. A box or cylinder with a constant zero base offset uses
-the XY plane. An offset driven by an input stays editable in the model even when its default is zero.
+the XY plane. This includes `height / 2 - height / 2`. If `half = width / 2`, the sketch coordinate
+`half - width / 2` also stays at zero. An input with a zero default and a coordinate such as
+`thick - 10mm` at 10 mm keep their dependencies.
+
+A free extruded tool can become a pad or a finite pocket. Strict export to all four formats refuses
+an intersection (`common`) or a tool that needs its own sequence of features. The shared model
+retains those steps for edits and rebuilds.
 
 With `--cad-history strict`, export stops before it replaces any file if the selected shape lacks a step
 or equation, if a missing step could affect any part, if the rebuilt solid differs, or if the writer cannot
@@ -835,6 +842,14 @@ A part with several bodies (`part_of_bodies`) exports as a fixed solid without s
 filament colors; touching bodies merge into one solid. `--cad-history strict` refuses it; `allow-fixed`
 reports lost names, colors and any merge in `transfers`. Use `--step` or `--fcstd` to keep separate bodies
 and colors. `--ipt` and `--sldprt` require one connected solid; omit them for a part with separate pieces.
+
+The plate example above keeps the width, through hole and 4 mm blind cut editable in all four
+formats. For a blind cut on the top of bounded stock, Inventor can start at the maximum height
+and calculate the travel from the stock height and cut depth. Check the `bounded_top_cut`
+transfer and keep edits within the stated bound. A box cavity can use a pocket from the top in
+Inventor and Fusion when the tool is as tall as the stock and its base stays strictly inside it.
+Neither writer keeps a raised lid and a separate offset tongue editable. SOLIDWORKS requires a
+rectangular first boss with one corner at the origin. This excludes centered boxes and circular stock.
 
 With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
 The transfers explain which steps and sizes you can change and what was lost.
