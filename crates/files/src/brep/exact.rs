@@ -93,10 +93,12 @@ pub(crate) enum Rounds {
     },
 }
 
-/// Who finds the seam of a cone that keeps its tip
+/// Who has the last word on the seam of a cone that keeps its tip
+///
+/// The recovery always leaves a corner on a free meridian where a round rim has one
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConeSeams {
-    /// The format, which may need none or can cut a rim that is no circle
+    /// The format, which may need none or can cut a rim that has no free corner
     Deferred,
     /// The recovery. A cone without a clear one between two circles stays facets
     Required,
@@ -690,23 +692,27 @@ impl Patches {
             let mut shells = Vec::with_capacity(grouped.len());
             // retry every unsupported trim together so repeated features cost one attempt
             let mut unfit = Vec::new();
+            // a side opening can leave the seam of a cone one way out, while a ball beside it can turn
+            // or go without a seam. So cones choose their place on a shared rim first
+            for g in groups.all() {
+                let f = FaceNumber::new(g.row());
+                if !cone::interior_tip(&body, f, mesh, groups.members(g)) {
+                    continue;
+                }
+                match ConeTip::fit(&mut body, f, &mut fixed) {
+                    // a plain circle alone already bounds the cone without an explicit seam
+                    Some(tip) if body.faces[f].outlines.len() > 1 => {
+                        tips.insert(f, tip);
+                    }
+                    None if self.seams == ConeSeams::Required => unfit.push(g),
+                    Some(_) | None => {}
+                }
+            }
             for shell in &grouped {
                 let mut members = Vec::with_capacity(shell.len());
                 for g in shell {
                     let f = FaceNumber::new(g.row());
-                    if self.seams == ConeSeams::Required
-                        && cone::interior_tip(&body, f, mesh, groups.members(*g))
-                    {
-                        // an interior apex needs a complete rim and a clear meridian. A plain
-                        // circle alone already bounds the cone without an explicit seam
-                        let Some(tip) = ConeTip::fit(&mut body, f, &mut fixed) else {
-                            unfit.push(*g);
-                            continue;
-                        };
-                        if body.faces[f].outlines.len() > 1 {
-                            tips.insert(f, tip);
-                        }
-                    } else if let Some(trim) = SphereTrim::fit(&mut body, f, &mut fixed) {
+                    if let Some(trim) = SphereTrim::fit(&mut body, f, &mut fixed) {
                         spheres.insert(f, trim);
                     } else if let TrimmedSurface::Plain(Surface::Sphere {
                         center,

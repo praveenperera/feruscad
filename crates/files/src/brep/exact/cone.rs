@@ -88,7 +88,10 @@ impl ConeTip {
             }
             body.corners[corner] = places_around(center, a, b).find(|&p| clear(p))?;
         }
-        fixed.insert(corner);
+        // without side openings any corner will do, so the face beside it may still move this one
+        if !sides.is_empty() {
+            fixed.insert(corner);
+        }
         Some(Self { rim, corner })
     }
 }
