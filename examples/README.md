@@ -1,8 +1,8 @@
 # FerusCAD examples
 
-15 runnable `.fcad` models covering enclosures, brackets, threads, text, lofts, split parts, moving assemblies, textures, and STL inspection. Run all commands below from the repository root.
+16 runnable `.fcad` models covering enclosures, brackets, editable CAD export, threads, text, lofts, split parts, moving assemblies, textures, and STL inspection. Run all commands below from the repository root.
 
-If `feruscad` is not installed yet, see [docs/install.md](../docs/install.md) or build from source with `cargo build --release -p feruscad-cli`.
+If `feruscad` is not installed yet, see [docs/install.md](../docs/install.md) or build from source with `cargo build --release -p feruscad-cli`. Editable CAD flags (`--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`.
 
 ## Common workflow
 
@@ -11,15 +11,16 @@ feruscad list examples/starter.fcad                              # inspect param
 feruscad check examples/starter.fcad width=80mm                  # verify printability and clearances
 feruscad look examples/starter.fcad --view iso --cut y=0         # render a quick cross-section PNG
 feruscad export examples/starter.fcad --out out/starter          # write 3MF, STL, PNGs, and viewer.html
-feruscad export examples/bracket.fcad --step bracket.step --step-schema ap242 --fcstd bracket.FCStd
+feruscad export examples/plate.fcad --fcstd plate.FCStd --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --cad-history strict --out out/plate
 ```
 
 ## Example index
 
 | Example | What it demonstrates | Inspect, check, or export |
 | --- | --- | --- |
-| [starter.fcad](starter.fcad) | Parametric box with drop-in lid and printer-calibrated fit (`width`, `depth`, `height`, `wall`, `fit`) | `feruscad check examples/starter.fcad width=80mm fit=.Snug` / `feruscad export examples/starter.fcad --cad-part base --ipt base.ipt` |
-| [bracket.fcad](bracket.fcad) | Wall bracket with tangent-arc inside corner, chamfer, and two countersunk screw holes (`width`, `screw`) | `feruscad check examples/bracket.fcad width=40mm` / `feruscad export examples/bracket.fcad --step bracket.step --fcstd bracket.FCStd` |
+| [plate.fcad](plate.fcad) | Parametric plate with corner fillet, through hole, and blind hole; passes `--cad-history strict` with `editable_history` across FreeCAD, Inventor, SOLIDWORKS, and Fusion 360 (`width`, `thick`, `corner`) | `feruscad check examples/plate.fcad width=72mm` / `feruscad export examples/plate.fcad --fcstd plate.FCStd --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --cad-history strict --out out/plate` |
+| [starter.fcad](starter.fcad) | Parametric box with drop-in lid and printer-calibrated fit (`width`, `depth`, `height`, `wall`, `fit`); exports to commercial CAD via checked `allow-fixed` fallback | `feruscad check examples/starter.fcad width=80mm fit=.Snug` / `feruscad export examples/starter.fcad --cad-part base --ipt base.ipt --out out/starter` |
+| [bracket.fcad](bracket.fcad) | Wall bracket with tangent-arc inside corner, chamfer, and two countersunk screw holes (`width`, `screw`); exports `--fcstd` via checked `allow-fixed` fallback | `feruscad check examples/bracket.fcad width=40mm` / `feruscad export examples/bracket.fcad --step bracket.step --step-schema ap242 --fcstd bracket.FCStd --out out/bracket` |
 | [screw.fcad](screw.fcad) | Printable hex-head bolt and matching nut with thread clearance checks (`diameter`, `pitch`, `length`, `clearance`) | `feruscad check examples/screw.fcad diameter=14mm length=35mm` / `feruscad export examples/screw.fcad --out out/screw` |
 | [knob.fcad](knob.fcad) | Diamond-knurled potentiometer knob with wrapped raised text and a D-shaft bore (`name`, `size`, `font`) | `feruscad check examples/knob.fcad name=GAIN` / `feruscad export examples/knob.fcad --out out/knob` |
 | [label.fcad](label.fcad) | Raised and engraved signs checked for 0.4 mm nozzle stroke legibility (`text`, `size`, `font`) | `feruscad check examples/label.fcad text=TEST` / `feruscad export examples/label.fcad --out out/label` |

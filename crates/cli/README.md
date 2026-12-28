@@ -7,9 +7,8 @@ cargo binstall feruscad-cli           # downloads the prebuilt release binary
 cargo install --locked feruscad-cli   # or builds from source (up to 6 GB RAM; use -j 2 if tight)
 
 feruscad demo                         # verified tube clamp with 3MF, STL, STEP, PNGs, and viewer.html
-feruscad new cable-box                # starter box with lid
+feruscad new cable-box                # starter box with lid (add `test "..." { ... }` blocks before running `feruscad test`)
 feruscad check cable-box.fcad --ends
-feruscad test cable-box.fcad
 feruscad export cable-box.fcad --out out/cable-box --step cable-box.step --step-schema ap242
 ```
 
@@ -49,7 +48,8 @@ Supported inputs include Fusion 360 (`.f3d`, `.f3z`), Autodesk Inventor (`.ipt`,
 ## Slicing, optimization, and toolpath checks
 
 - `feruscad ready model.fcad` runs verification checks, declared model tests, range ends, and OrcaSlicer inside **Docker** (pass `--no-slicer` without Docker).
-- `feruscad slice` and `feruscad optimize` run a **local `orca-slicer`** binary with three flattened JSON presets (`--printer-profile`, `--filament-profile`, `--process-profile`):
+- `feruscad slice` runs a **local `orca-slicer`** binary with three flattened JSON presets (`--printer-profile`, `--filament-profile`, `--process-profile`).
+- `feruscad optimize` runs **standalone** without OrcaSlicer or profiles for volume, rough mass, cost, height, and orientation search, and optionally takes the three local `orca-slicer` presets for sliced mass, cost, and print-time scoring:
 
 ```sh
 feruscad slice cable-box.fcad --printer-profile machine.json \

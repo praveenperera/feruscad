@@ -55,13 +55,18 @@ For STL or OBJ files between 25 MiB and 64 MiB, choose **Source unit** to genera
 
 ## Editable CAD export from `.fcad`
 
-`feruscad convert` converts existing files into fixed solids. When you author a model in `.fcad`, use `feruscad export` to write **editable parametric CAD** alongside your slicer files:
+`feruscad convert` converts existing files into fixed solids. When you author a model in `.fcad`, use `feruscad export` (requires `feruscad --version` >= `0.3.0` for `--ipt`, `--sldprt`, `--f3d`, `--cad-part`, and `--cad-history`) to write **editable parametric CAD** alongside your slicer files:
 
 ```sh
+# full editable history across all four CAD formats under strict mode
+feruscad export examples/plate.fcad --fcstd plate.FCStd --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --cad-history strict --out out/plate --json
+
+# models outside shared history (such as starter.fcad and bracket.fcad) export via checked allow-fixed fallback
 feruscad export examples/bracket.fcad --step bracket.step --step-schema ap242 --fcstd bracket.FCStd
 feruscad export examples/starter.fcad --cad-part base --ipt base.ipt --sldprt base.sldprt --f3d base.f3d
-feruscad export part.fcad --cad-part body --fcstd body.FCStd --cad-history strict --json
 ```
+
+`examples/plate.fcad` preserves full `editable_history` in FreeCAD, Inventor, SOLIDWORKS, and Fusion 360 under `--cad-history strict`. Models that use steps outside shared history capture—such as `examples/starter.fcad` and `examples/bracket.fcad`—currently export via the default checked `--cad-history allow-fixed` fallback and report each loss in `transfers`.
 
 | Format flag | Target app | Multi-part support | Default (`--cad-history allow-fixed`) | Strict (`--cad-history strict`) |
 | --- | --- | --- | --- | --- |
@@ -138,7 +143,7 @@ Put all referenced IPT and IAM files in the same folder as the top assembly. Fil
 
 ## SOLIDWORKS parts and assemblies
 
-Use `feruscad inspect` or `feruscad convert` for `.sldprt` and `.sldasm` files. In Rust, enable the `solidworks` feature on `feruscad-exchange` and use `solidworks_format`, `solidworks_members`, or `solidworks_members_within` (passing a shared `remaining` budget initialized from `limits.expanded_bytes` across nested assemblies, stopping on `Refusal::LimitExceeded` or zero bytes remaining), then supply discovered files in `Inputs.dependencies` to `Exchange::open`. Matching uses only the final filename component, ignores ASCII case, and never reads saved paths directly. Duplicate names with conflicting `swCreationTime` values stop import.
+Use `feruscad inspect` or `feruscad convert` for `.sldprt` and `.sldasm` files. In Rust, enable the `solidworks` feature on `feruscad-exchange` and use `solidworks_format`, `solidworks_members`, or `solidworks_members_within` (passing a shared `remaining` budget initialized from `limits.expanded_bytes` across nested assemblies, stopping on `Refusal::LimitExceeded` or zero bytes remaining), then supply discovered files in `Inputs.dependencies` to `Exchange::open`. Matching uses only the final filename component, ignores ASCII case, and never reads saved paths directly. If two saved paths end in the same filename, the reader uses the same supplied file for both and reports the match—verify that both paths refer to the same component. Conflicting `swCreationTime` values or two supplied files with the same name stop import.
 
 The reader imports saved solids in millimeters with supported analytic surfaces, names, and face colors, skipping non-solid bodies and suppressed occurrences (listed in the report). Hidden active components become visible and are flagged. Components must use the default configuration; missing or ambiguous files, cycles, mirrors, scale changes, virtual parts, flexible components, and unreadable Features indexes stop import.
 

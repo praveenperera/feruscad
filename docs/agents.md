@@ -1,6 +1,6 @@
 # Guide for coding assistants
 
-FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](install.md) for prebuilt releases or [start.md](start.md#install) to build `master` from source.
+FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](install.md) for prebuilt releases. Commands introduced in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release such as `0.2.0` is installed or before `0.3.0` is published, build from source per [install.md](install.md#build-from-source).
 
 1. **Read [quick.md](quick.md) once.** It has a complete model, common traps, and the calls most parts use.
 2. **Look up calls and docs from the CLI instead of guessing:**
@@ -101,7 +101,7 @@ See [convert.md](convert.md) for the full format matrix, browser vs. CLI limits,
 - Compare reported sizes, volume, and hole counts against your own calculations from the request
 - Resolve every warning with a print orientation, `supports:`, `brim:`, or a clear explanation to the user
 - Run `feruscad export ledge.fcad` after the final edit with the intended sizes. The first output line names the active printer (`printer.json` beside the model is picked up automatically)
-- Two OrcaSlicer modes exist: `feruscad ready ledge.fcad` runs design checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings (`--no-slicer` skips Docker slicing, and never reports `READY`); `slice` and `optimize` run a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help` and [command.md](command.md#slice-a-verified-design))
+- Two OrcaSlicer modes exist: `feruscad ready ledge.fcad` runs design checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings (`--no-slicer` skips Docker slicing, and never reports `READY`); `slice` runs a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help` and [command.md](command.md#slice-a-verified-design)). `optimize` runs standalone without OrcaSlicer or profiles for geometry, rough mass, and orientation search, and optionally accepts local `orca-slicer` profiles for sliced mass, cost, and print-time scoring
 - Use `check-toolpath` to verify sliced G-code for closed bores, missing walls, fused gaps, and trapped support ([toolpath-check.md](toolpath-check.md))
 - Open `out/ledge/pictures/overview.png` and verify every requested feature is present, on the right side, and clear
 - Share `out/ledge/viewer.html` (inline if your interface supports HTML preview, or as a file to open in any desktop/mobile browser). [Viewer links](pictures.md#links-into-the-viewer) such as `viewer.html#view=front&cut=z:12` open at a specific view and cut

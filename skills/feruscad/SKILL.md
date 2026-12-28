@@ -17,7 +17,7 @@ cargo binstall feruscad-cli
 npm i -g feruscad
 ```
 
-Fallback for unreleased `master` changes or unsupported targets (requires stable Rust, several minutes, up to 6 GB RAM; pass `-j 2` if memory is tight):
+Check `feruscad --version`. Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `0.3.0` or newer. If an older release such as `0.2.0` is installed, before `0.3.0` is published, or on an unsupported target, build from source per `docs/install.md#build-from-source` (requires stable Rust, several minutes, up to 6 GB RAM; pass `-j 2` if memory is tight):
 
 ```sh
 cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-cli
@@ -51,7 +51,8 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
 
    ```sh
    feruscad check clip.fcad --json
-   feruscad test clip.fcad --json       # run declared model tests
+   # once you declare `test "..." { ... }` blocks in clip.fcad (a fresh `feruscad new` model has no tests and exits 2):
+   feruscad test clip.fcad --json
    ```
 
    `problems` gives each error with line number and `hint`. In `report`, `answers` entries include `verdict` and `is_warning`, and `counts` totals them. Exit code 0 can still include warnings—read every warning.
@@ -67,15 +68,17 @@ Search for a specific call rather than `Solid` (which prints ~35 kB). Bare `feru
 4. **Export slicer files or editable CAD:**
 
    ```sh
-   feruscad export clip.fcad --step clip.step --step-schema ap242 --fcstd clip.FCStd
-   feruscad export clip.fcad --cad-part base --ipt base.ipt --sldprt base.sldprt --f3d base.f3d --cad-history strict
+   # strict editable CAD export across all four formats (requires a model within shared history such as examples/plate.fcad)
+   feruscad export examples/plate.fcad --fcstd plate.FCStd --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --cad-history strict --out out/plate
+   # models outside shared history (such as clip.fcad from `feruscad new`) export via default checked allow-fixed fallback:
+   feruscad export clip.fcad --step clip.step --step-schema ap242 --fcstd clip.FCStd --cad-part base --ipt base.ipt
    ```
 
    - `--cad-part NAME` selects one part (required for multi-part `--ipt`, `--sldprt`, and `--f3d`; optional for `--fcstd`).
    - `--cad-history allow-fixed` (default) preserves editable sketches/features where supported and falls back to checked numeric/fixed geometry, recording every loss in `transfers`; `--cad-history strict` refuses any fallback. All checks run offline (`native_verified: false`).
-5. **Verify before printing (two OrcaSlicer modes):**
+5. **Verify before printing (two OrcaSlicer modes + standalone optimize):**
    - **Pre-print gate (`ready`, Docker):** `feruscad ready clip.fcad` runs checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings before writing `out/clip`. Only `READY` means every step passed. Without Docker, run `feruscad ready clip.fcad --no-slicer` and tell the user the part was not sliced.
-   - **Estimates and optimization (`slice` / `optimize`, local `orca-slicer`):** `feruscad slice` and `feruscad optimize` run a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help`). `feruscad check-toolpath plate.gcode --expect checks.json --support` verifies sliced G-code.
+   - **Local slicing (`slice`) and optimization (`optimize`):** `feruscad slice` runs a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help`). `feruscad optimize` works **standalone** without OrcaSlicer or profiles for geometry, rough mass, cost, height, and orientation search, and optionally takes local `orca-slicer` profiles for sliced mass, cost, and print-time scoring. `feruscad check-toolpath plate.gcode --expect checks.json --support` verifies sliced G-code.
    - Open `out/clip/pictures/overview.png` and share `out/clip/viewer.html` (links like `viewer.html#view=front&cut=z:12&hide=lid` open a specific view and cut).
 
 ## Inspect and convert CAD files

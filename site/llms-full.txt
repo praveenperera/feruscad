@@ -14,21 +14,20 @@ Change the model below: this page is enough for most parts. Look up the rest onl
 
 ## From nothing to a file
 
-Install the command once, as [start.md](https://github.com/praveenperera/feruscad/blob/master/docs/start.md#install) shows: `cargo install --locked --path crates/cli`, in a clone of this
-repository. Then save the model below as `sensorbox.fcad`, in any folder, and type there:
+Install `feruscad` with a prebuilt installer from [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md) (Linux, macOS, or Windows). Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release such as `0.2.0` is installed or before `0.3.0` is live, [build from source](https://github.com/praveenperera/feruscad/blob/master/docs/install.md#build-from-source). Save the model below as `sensorbox.fcad` in any folder and run:
 
 ```sh
-feruscad check sensorbox.fcad                    # builds it, and tells what is wrong. It writes no part
-feruscad check sensorbox.fcad width=90mm vents=5 # the same in other sizes, without a change of the file
-feruscad check sensorbox.fcad --ends             # also with each size at both ends of its range
-feruscad export sensorbox.fcad                   # the same as `check`, and then writes the files
+feruscad check sensorbox.fcad                    # builds and checks it without writing files
+feruscad check sensorbox.fcad width=90mm vents=5 # test other sizes without editing the file
+feruscad check sensorbox.fcad --ends             # test every input at both ends of its range
+feruscad export sensorbox.fcad                   # run all checks, then write slicer and viewer files
 ```
 
-The files are in `out/sensorbox`. Look at `pictures/overview.png` first (it marks overhangs and problems), also open `viewer.html` in a browser for an interactive offline 3D preview
-(orbit, build plate view, explode, cross-section), and open `sensorbox.3mf` in OrcaSlicer. For another slicer, take
-`plate-1.3mf`, or the parts one by one from `parts/`. A model with a fault writes no files.
-For a quick look between two checks, `feruscad look sensorbox.fcad --view iso --cut y=0` draws one picture.
-After a change `check` calls the old files stale, so `export` again before you print.
+The files go to `out/sensorbox`. Look at `pictures/overview.png` first (it marks overhangs and problems), open `viewer.html` in a browser for an offline 3D preview (orbit, build plate view, explode, cross-section), and open `sensorbox.3mf` in OrcaSlicer. For another slicer, use `plate-1.3mf` or individual STLs from `parts/`. A model with a failing check writes nothing.
+For a quick look between edits, `feruscad look sensorbox.fcad --view iso --cut y=0` writes one PNG.
+After any edit, `check` marks earlier exports stale, so `export` again before printing.
+
+To also write CAD files from `export`, add `--step` (`--step-schema ap242` for AP242), `--fcstd`, `--ipt`, `--sldprt`, or `--f3d` with `--cad-part NAME` for multi-part models. Default `--cad-history allow-fixed` keeps editable history where supported and falls back with a loss report; `--cad-history strict` refuses any fallback. To convert existing CAD files locally in your browser or CLI, see [convert.md](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md) or [feruscad.com/convert](https://feruscad.com/convert/).
 
 ## A whole model
 
@@ -246,19 +245,16 @@ feruscad fmt sensorbox.fcad     # puts the file into the usual form
 
 # Recipes
 
-35 things that parts often need, each with a short program that is complete. Copy the one that comes closest, and change it.
-If you have not made a part yet, begin with [quick.md](https://github.com/praveenperera/feruscad/blob/master/docs/quick.md).
+35 complete `.fcad` programs for common 3D-printed features. Copy the closest one and adapt it. If you are new to FerusCAD, start with [quick.md](https://github.com/praveenperera/feruscad/blob/master/docs/quick.md).
 
-Save a program under the name of its part, and run it:
+Save any program below under its filename and check or export it:
 
 ```sh
 feruscad check tray.fcad
 feruscad export tray.fcad
 ```
 
-`feruscad calls shell` shows what a call takes, here for `shell`.
-The numbers for screws and magnets are the usual ones: measure yours first.
-A program with `input file`, `font` or `logo` reads a file that lies beside it. Put yours there, and its name into the program.
+Use `feruscad calls shell` to inspect any call's signature and arguments, or `feruscad guide round edges` to search from the terminal. Hardware dimensions for screws and magnets are common defaults—measure your parts first. Programs with `input file`, `font`, or `logo` read that asset from the same folder as the `.fcad` file.
 
 - **Boxes and lids:** [a tray with round corners](#a-tray-with-round-corners), [a round box with a lid](#a-round-box-with-a-lid), [a lid that clicks](#a-lid-that-clicks), [a lid that screws on](#a-lid-that-screws-on)
 - **Screws, nuts and magnets:** [a hole for a flat head screw](#a-hole-for-a-flat-head-screw), [a hole for a cap screw](#a-hole-for-a-cap-screw), [pockets for a magnet and a nut](#pockets-for-a-magnet-and-a-nut), [a bolt and a nut](#a-bolt-and-a-nut), [hang it on a screw](#hang-it-on-a-screw), [a plate for a motor](#a-plate-for-a-motor)
@@ -1188,30 +1184,25 @@ fn build() -> Result<Design> {
 
 # Guide for coding assistants
 
-FerusCAD makes parts for a 3D printer. A part is one text file that ends in `.fcad`. The command `feruscad` checks it, builds it and
-writes the files for the slicer. If the command is missing, [install it](https://github.com/praveenperera/feruscad/blob/master/docs/start.md#install).
+FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md) for prebuilt releases. Commands introduced in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release such as `0.2.0` is installed or before `0.3.0` is published, build from source per [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md#build-from-source).
 
-1. **Read [quick.md](https://github.com/praveenperera/feruscad/blob/master/docs/quick.md) as a whole.** It has a complete model, the usual traps and the calls that most parts need. Write your
-   first model right after it.
-2. **Look up the rest, instead of reading the other pages.** Never guess a call:
+1. **Read [quick.md](https://github.com/praveenperera/feruscad/blob/master/docs/quick.md) once.** It has a complete model, common traps, and the calls most parts use.
+2. **Look up calls and docs from the CLI instead of guessing:**
 
    ```sh
-   feruscad guide round edges       # what the pages say about a task, with a program to copy
-   feruscad calls thread            # every call with this word in its name, and then those that tell of it
-   feruscad calls Drawing           # what makes a drawing, and what works on one
-   feruscad explain missing_unit    # the code of an error, with a wrong and a right program
+   feruscad guide round edges       # task guide with a complete program to copy
+   feruscad calls thread            # matching calls with signatures and docs
+   feruscad calls Drawing           # constructors and methods for a type
+   feruscad explain missing_unit    # error code with wrong and right examples
    ```
 
-   Ask `guide` for a task, and `calls` for a word: alone it prints more than 1700 lines. The list at the top of
-   [recipes.md](https://github.com/praveenperera/feruscad/blob/master/docs/recipes.md) has the names of all short programs.
-3. **Go on in small steps.** `feruscad new clip` writes a box with a lid to begin with, and `feruscad init --list` shows the printers that `init --printer` writes a profile for. Make the main body, `check` it, then add one feature after the other.
-4. **Fix the model, never the check.** The hint of an error is mostly the line to write. `--except` goes on without an answer that you
-   could not get. Use it only when the person agrees.
+   Pass a topic to `guide` and a word or type to `calls`; bare `calls` prints more than 1,700 lines. The index at the top of [recipes.md](https://github.com/praveenperera/feruscad/blob/master/docs/recipes.md) lists all 35 short programs.
+3. **Iterate in small steps.** `feruscad new clip` creates a starter box-with-lid in `clip.fcad`, and `feruscad init --list` lists built-in printer presets for `init --printer`. Build the main body, run `check`, then add features one at a time.
+4. **Fix the model, never the check.** Diagnostic hints usually give the exact fix. `--except` skips a named check and records the exception in the report; use it only when the user agrees.
 
 ## Read every answer to its end
 
-**The exit code 0 does not mean that there are no warnings.** A warning is a line that starts with `warns`, and the last line counts them.
-Save this as `ledge.fcad`:
+**Exit code 0 does not guarantee zero warnings.** Warnings start with `warns`, and the final line counts them. Save this as `ledge.fcad`:
 
 ```fcad ledge.fcad
 //! A ledge that is screwed to a wall
@@ -1237,7 +1228,7 @@ test "default ledge" {
 }
 ```
 
-This shows only the lines that matter:
+Filter to the diagnostic lines:
 
 ```sh
 feruscad check ledge.fcad | grep -E '^(dbg|part|reference|warns|error|fails|not_|refused|ok)'
@@ -1251,74 +1242,84 @@ warns overhang:ledge: 1529.4314mm2 (should be at most 1mm2) warning: faces down 
 ok, with 2 warnings, ..
 ```
 
-Both warnings go away when the ledge prints upside down, with `part("ledge", body, print: turn(180deg, around: X))?`. The exit code is 0
-when all holds, 1 when the model is refused, 2 for a wrong command or a file that cannot be read, and 3 for a mistake in feruscad itself.
-`--json` prints everything as one object. There a warning has `is_warning`, and `counts` has their number. After an export,
-`out/ledge/report.json` has the same answers.
+Both warnings disappear when the ledge prints upside down: `part("ledge", body, print: turn(180deg, around: X))?`. Exit codes: `0` all holds, `1` model refused, `2` bad command or unreadable file, `3` internal error in `feruscad`. Add `--json` for one JSON object (warnings have `is_warning: true` and `counts` summarizes them). After `export`, `out/ledge/report.json` holds the same report.
 
-`dbg(value)` prints a value and gives it back. `volume()`, `bounds()` and `find_features(..)` measure a part from inside of the model, and
-`ensure(what, "why not")?` keeps what the request says true at every size. Where inputs alone decide it, write `require what, "why not"` beside them:
-`feruscad list ledge.fcad` shows it, and sizes that break it are refused before anything is built.
+Use `dbg(value)` to print and return intermediate values, `volume()`, `bounds()`, and `find_features(..)` to inspect geometry inside the model, `ensure(cond, "why")?` for runtime invariants, and `require cond, "why"` beside `input` declarations so invalid input combinations are refused before building (`feruscad list ledge.fcad` prints them).
 
 ## Look while you work
 
-Numbers do not show a hole on the wrong side. This draws one PNG without a browser or an export, also while `check` still refuses the
-design:
+Numbers cannot catch a hole on the wrong face. Render a PNG without a browser or full export, even while `check` still refuses the model:
 
 ```sh
 feruscad look ledge.fcad --view iso --cut x=0
 ```
 
-`--view` takes `front`, `back`, `left`, `right`, `top`, `bottom`, `iso` or `sheet`, which has six views and is the default. `--explode 0.5`
-moves parts apart and `--hide NAME` leaves one out. `--json` has the path in `picture`. It checks nothing, so the numbers are still those of `check`.
+`--view` accepts `front`, `back`, `left`, `right`, `top`, `bottom`, `iso`, or `sheet` (six views, default). Add `--explode 0.5` to separate parts and `--hide NAME` to hide one. `--json` returns the output path in `picture`. `look` skips verification, so always rely on `check` for measurements and verdicts.
+
+## Export editable CAD and convert files
+
+`export` can write CAD files alongside slicer output: `--step` (AP214 default, or `--step-schema ap242`), `--fcstd` (FreeCAD), `--ipt` (Inventor), `--sldprt` (SOLIDWORKS), and `--f3d` (Fusion 360).
+
+```sh
+feruscad export ledge.fcad --step ledge.step --step-schema ap242 --fcstd ledge.FCStd --json
+```
+
+- **Part selection:** `--fcstd` exports the whole design by default. Pass `--cad-part NAME` to export one part in its own coordinates; `--ipt`, `--sldprt`, and `--f3d` require `--cad-part` whenever a design has multiple parts.
+- **History policy:** default `--cad-history allow-fixed` preserves editable parameters, sketches, and features where supported, and falls back to checked numeric features or fixed solids when needed, recording every loss in `transfers`. Pass `--cad-history strict` to fail before touching any file if editable history cannot be preserved.
+- **Inspect JSON editability:** check `export.fcstd_history.editability` (`editable_history`, `numeric_features`, `numeric_and_fixed`, `fixed_solid`) and `export.cad[].editability` (`editable_history`, `checked_intermediate_solid`, `fixed_solid`), plus `transfers`. All checks run offline (`native_verified: false`).
+
+To inspect or convert existing CAD, mesh, or drawing files, use `formats`, `inspect`, and `convert` (`--dry-run --json` checks the plan without writing geometry):
+
+```sh
+feruscad formats --json
+feruscad inspect motor.step --json
+feruscad convert motor.step --to glb --dry-run --json
+```
+
+See [convert.md](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md) for the full format matrix, browser vs. CLI limits, and common refusal fixes.
 
 ## Before you hand it over
 
-- Add [model tests](https://github.com/praveenperera/feruscad/blob/master/docs/language.md#tests-inside-a-model) for named sizes, assembled dimensions, gaps and expected refusals. Run them with
-  `feruscad test ledge.fcad`
-- `feruscad check ledge.fcad --ends` passes: the part works with each size at both ends of its range
-- The sizes, the volume and the number of holes are those that you worked out yourself from the request
-- Every warning has an answer: another way up, `supports:`, a `brim:`, or a reason that you tell the person
-- `feruscad export ledge.fcad` wrote the files after your last change, with the same sizes as in your last check. The first line of both
-  names the printer: a `printer.json` beside the model is used by itself
-- `feruscad slice --help` lists the three OrcaSlicer profiles needed to [estimate material and print time](https://github.com/praveenperera/feruscad/blob/master/docs/command.md#slice-a-verified-design)
-- `feruscad ready ledge.fcad` runs all checks, including declared model tests, and slices the file with OrcaSlicer if Docker is there. Only then it says `READY`
-- You looked at `pictures/overview.png` in `out/ledge`. Each feature of the request is there, on the right side, and open where it should be
-- Every export also writes a self-contained, offline `viewer.html` alongside `pictures/`. Show `viewer.html` inline when your interface supports HTML preview, or point the person to open `out/ledge/viewer.html` in any desktop or mobile browser so they can orbit, explode, and cross-section the 3D design interactively. [A link](https://github.com/praveenperera/feruscad/blob/master/docs/pictures.md#links-into-the-viewer) such as `viewer.html#view=front&cut=z:12` opens it at the place that you talk about
-- Tell the person which sizes you chose yourself, which side lies on the bed, and which file to open. Note that default fits are estimates until
-  [their printer is measured](https://github.com/praveenperera/feruscad/blob/master/docs/start.md#measure-your-printer). `feruscad calibrate` writes the plate for that. Record each [source](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#where-each-value-comes-from). A bare number is an estimate
+- Add [model tests](https://github.com/praveenperera/feruscad/blob/master/docs/language.md#tests-inside-a-model) for named sizes, dimensions, clearances, and expected refusals, and run `feruscad test ledge.fcad`
+- Verify range bounds with `feruscad check ledge.fcad --ends` (or `--all-sizes` for proof-backed range checks)
+- Compare reported sizes, volume, and hole counts against your own calculations from the request
+- Resolve every warning with a print orientation, `supports:`, `brim:`, or a clear explanation to the user
+- Run `feruscad export ledge.fcad` after the final edit with the intended sizes. The first output line names the active printer (`printer.json` beside the model is picked up automatically)
+- Two OrcaSlicer modes exist: `feruscad ready ledge.fcad` runs design checks, declared model tests, range ends, and OrcaSlicer inside **Docker** with built-in offline settings (`--no-slicer` skips Docker slicing, and never reports `READY`); `slice` runs a **local `orca-slicer`** binary using three user-supplied flattened JSON profiles (`--printer-profile`, `--filament-profile`, `--process-profile`; see `feruscad slice --help` and [command.md](https://github.com/praveenperera/feruscad/blob/master/docs/command.md#slice-a-verified-design)). `optimize` runs standalone without OrcaSlicer or profiles for geometry, rough mass, and orientation search, and optionally accepts local `orca-slicer` profiles for sliced mass, cost, and print-time scoring
+- Use `check-toolpath` to verify sliced G-code for closed bores, missing walls, fused gaps, and trapped support ([toolpath-check.md](https://github.com/praveenperera/feruscad/blob/master/docs/toolpath-check.md))
+- Open `out/ledge/pictures/overview.png` and verify every requested feature is present, on the right side, and clear
+- Share `out/ledge/viewer.html` (inline if your interface supports HTML preview, or as a file to open in any desktop/mobile browser). [Viewer links](https://github.com/praveenperera/feruscad/blob/master/docs/pictures.md#links-into-the-viewer) such as `viewer.html#view=front&cut=z:12` open at a specific view and cut
+- Report which sizes you chose, which face sits on the bed, which file to open, and that fits remain unmeasured defaults until the user prints the `feruscad calibrate` plate and records measured values with `{ "value": ..., "source": "measured" }` ([printers.md](https://github.com/praveenperera/feruscad/blob/master/docs/printers.md#where-each-value-comes-from))
 
 ## Search for a smaller design
 
-Declare explicit bounds on the dimensions you want to vary and put hard requirements in the model,
-such as `least_width`, a `clearance` fit, and `most_overhang`. Run
-`feruscad optimize ledge.fcad --goal mass --orientations --evaluations 8 --json`. Use the `best` index to read the winning
-entry in `evaluations`, then use `replay` to repeat its verification. Check the objective basis,
-printer defaults, warnings, and stop reason before using the result. See [Optimize a design](https://github.com/praveenperera/feruscad/blob/master/docs/command.md#optimize-a-design).
+Declare explicit input ranges and hard requirements (`least_width`, `clearance`, `most_overhang`), then run `feruscad optimize ledge.fcad --goal mass --orientations --evaluations 8 --json`. Read the winning candidate at `evaluations[best]` and use `replay` to re-verify it. Always check the objective basis, printer defaults, warnings, and `stop_reason` before adopting the result ([Optimize a design](https://github.com/praveenperera/feruscad/blob/master/docs/command.md#optimize-a-design)).
 
 
 <!-- source: docs/install.md -->
 
 # Install FerusCAD
 
-The programs run without anything else to install, and without a network. They are in one folder of yours, together with their licences,
-and nothing outside of it changes.
+FerusCAD installs self-contained binaries with their licenses into one folder and runs offline with no runtime dependencies.
 
-| System | Processor |
+| System | Architecture |
 | --- | --- |
-| Linux, any distribution, also one without glibc | x86_64, arm64 |
-| macOS 11 or newer | chips of Apple, Intel |
-| Windows 10 or newer | x86_64 |
+| Linux (any distro, glibc or musl) | `x86_64`, `arm64` |
+| macOS 11 or newer | Apple Silicon (`arm64`), Intel (`x86_64`) |
+| Windows 10 or newer | `x86_64` |
 
-There are three ways to get them. Each gives the same command `feruscad`:
+Choose any install method below. All of them provide the `feruscad` command:
 
-| Way | Line | Needs |
+| Method | Command | Requires |
 | --- | --- | --- |
-| a script | `curl ... \| bash` or `irm ... \| iex`, as below | nothing else |
+| Installer script | `curl ... \| bash` or `irm ... \| iex` | Nothing else |
 | [Cargo](#with-cargo) | `cargo binstall feruscad-cli` or `cargo install --locked feruscad-cli` | Rust |
 | [npm](#with-npm) | `npm i -g feruscad` or `npx feruscad` | Node 18 or newer |
+| [Build from source](#build-from-source) | `cargo install --locked --git ...` | Rust and Git |
 
-To use FerusCAD on another system or try unreleased changes, [build from source](https://github.com/praveenperera/feruscad/blob/master/README.md#build).
+Prebuilt installers, Cargo, and npm install the latest published release on [GitHub Releases](https://github.com/praveenperera/feruscad/releases), crates.io, and npm. To run unreleased features from `master` (such as CAD conversion and editable commercial CAD export before the next release) or build for another target, [build from source](#build-from-source).
+
+If you only need to convert an existing CAD file without installing anything, open [feruscad.com/convert](https://feruscad.com/convert/). Conversion runs locally in your browser with zero uploads ([convert.md](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md)).
 
 ## Linux and macOS
 
@@ -1326,94 +1327,98 @@ To use FerusCAD on another system or try unreleased changes, [build from source]
 curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash
 ```
 
-This takes the newest release into `~/.feruscad`. The [script](https://github.com/praveenperera/feruscad/blob/master/release/install.sh) is short, so read it first if you like. It finds your
-system, downloads one archive, compares its checksum, and tries the program before it puts anything in place. If one of these fails it says
-why, and an earlier version stays as it was. It never asks for the password of an administrator, and refuses to run with `sudo`.
+This installs the latest published release into `~/.feruscad`. You can read the [install script](https://github.com/praveenperera/feruscad/blob/master/release/install.sh) before running it. It detects your system, downloads the archive, verifies its SHA-256 checksum, and runs `feruscad --version` before replacing any files. If any step fails, it exits without touching an existing install. It does not require root and refuses to run under `sudo`.
 
-At the end it prints the line that makes your shell find the programs by their names. Add that line to the start file of your shell yourself.
+At the end, the script prints the `export PATH=...` line to add to your shell startup file (`~/.profile`, `~/.zshrc`, or `~/.bashrc`).
 
-Another version or folder goes at the end of the command:
+Pass `--version` or `--to` to pin a published release or pick another directory:
 
 ```sh
-curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash -s -- --version 0.1.0 --to ~/tools/cad
+curl -fsSL https://github.com/praveenperera/feruscad/releases/latest/download/install.sh | bash -s -- --version 0.2.0 --to ~/tools/cad
 ```
 
-The folder has to be new or empty, or have an earlier version in it.
+The target folder must be new, empty, or contain an earlier FerusCAD install.
 
 ## Windows
 
-Paste this into PowerShell:
+Run this in PowerShell:
 
 ```powershell
 irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1 | iex
 ```
 
-The [script](https://github.com/praveenperera/feruscad/blob/master/release/install.ps1) does the same as the one above, into `.feruscad` in your home, and keeps to the same rules. At the end it
-prints the line that adds the folder to the search path of your account. Another version or folder goes at the end of this one:
+The [PowerShell script](https://github.com/praveenperera/feruscad/blob/master/release/install.ps1) installs into `%USERPROFILE%\.feruscad` with the same checksum and smoke-test checks, then prints the command to add that folder to your user `Path`. Pass `-Version` or `-To` to pin a release or choose another directory:
 
 ```powershell
-& ([scriptblock]::Create((irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1))) -Version 0.1.0 -To C:\tools\cad
+& ([scriptblock]::Create((irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1))) -Version 0.2.0 -To C:\tools\cad
 ```
 
 ## With Cargo
 
 ```sh
-cargo binstall feruscad-cli          # takes the program out of the release
-cargo install --locked feruscad-cli  # builds it from its source
+cargo binstall feruscad-cli          # downloads the prebuilt release binary
+cargo install --locked feruscad-cli  # compiles from crates.io source
 ```
 
-The first one needs [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) and installs the prebuilt release binary without
-compiling on Linux (`x86_64`, `arm64`), macOS (`arm64`, `x86_64`), and Windows (`x86_64`). The second one builds from source on any system
-that Rust builds for. The compiler takes up to 6 GB for it, so add `-j 2` with little memory. The crates `feruscad-check` and
-`feruscad-view` have the programs that judge and draw finished files.
+`cargo binstall` uses [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) to fetch the prebuilt release archive without compiling on Linux (`x86_64`, `arm64`), macOS (`arm64`, `x86_64`), and Windows (`x86_64`). `cargo install` compiles from source on any platform Rust supports. Building `feruscad-lang` can use up to 6 GB of RAM; pass `-j 2` on memory-constrained machines. The separate crates `feruscad-check` and `feruscad-view` install the standalone checker and viewer binaries.
 
 ## With npm
 
 ```sh
 npm i -g feruscad
-npx feruscad check starter.fcad  # or without an install
+npx feruscad --version  # or run without a global install
 ```
 
-npm takes the program for your system out of a package of its own, such as `@feruscad/linux-x64`. That is an optional dependency, so it is missing
-after an install with `--omit=optional`. No script runs at the install, so `--ignore-scripts`, `pnpm` and `bun` work too.
+npm installs the platform binary through an optional dependency (such as `@feruscad/linux-x64`), so do not pass `--omit=optional`. No postinstall scripts run, so `--ignore-scripts`, `pnpm`, and `bun` work as well.
+
+## Build from source
+
+To build unreleased changes from `master` (or compile for an unsupported target), install stable Rust via [rustup](https://rustup.rs):
+
+```sh
+cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-cli
+```
+
+Or build from a local checkout as described in [README.md](https://github.com/praveenperera/feruscad/blob/master/README.md#build). Pass `-j 2` if RAM is tight.
 
 ## Try it
 
-A box with a lid is a good first model. This gets it, checks it, and writes files for a slicer:
+Run the built-in demo to build a parametric tube clamp, verify it, export 3MF/STL/STEP files, and open the offline 3D viewer:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/praveenperera/feruscad/master/models/starter.fcad
+feruscad demo --to demo
+```
+
+Or initialize a folder for your printer and export the starter box:
+
+```sh
+feruscad init --printer bambu-p1s
 feruscad check starter.fcad width=80mm
 feruscad export starter.fcad width=80mm --out box
 ```
 
-Look at `box/pictures/overview.png`, also open `box/viewer.html` in a browser, and then open `box/starter.3mf` in OrcaSlicer. [language.md](https://github.com/praveenperera/feruscad/blob/master/docs/language.md) goes on from there.
+Inspect `box/pictures/overview.png`, open `box/viewer.html` in a browser, and open `box/starter.3mf` in OrcaSlicer. Continue with [start.md](https://github.com/praveenperera/feruscad/blob/master/docs/start.md) or [quick.md](https://github.com/praveenperera/feruscad/blob/master/docs/quick.md).
 
-## By hand
+## Manual download
 
-Each [release](https://github.com/praveenperera/feruscad/releases) has an archive for each system, and `SHA256SUMS` with their checksums. Put
-both into one folder and compare them, on Linux with `sha256sum --check --ignore-missing SHA256SUMS`, and on macOS with
-`shasum -a 256 --check --ignore-missing SHA256SUMS`. Then unpack the archive wherever you want it.
+Each [GitHub release](https://github.com/praveenperera/feruscad/releases) includes one archive per platform plus `SHA256SUMS`. Put both in one folder, verify the checksum, and extract the archive:
 
-An archive has four programs: `feruscad`, and three more that judge, compare and draw finished files. The scripts put all of them into the folder.
-Cargo and npm only bring the first one.
+- Linux: `sha256sum --check --ignore-missing SHA256SUMS`
+- macOS: `shasum -a 256 --check --ignore-missing SHA256SUMS`
 
-The programs are not signed. A browser marks what it downloads, and then macOS and Windows refuse to start them. After you compared the
-checksum, take the mark away with `xattr -dr com.apple.quarantine FOLDER` on macOS, or with `Unblock-File` for the archive on Windows before
-you unpack it. The ways above leave no such mark.
+Release archives bundle four binaries: `feruscad`, `feruscad-check`, `feruscad-compare`, and `feruscad-view`. The installer scripts install all four; Cargo (`feruscad-cli`) and npm install `feruscad`.
 
-A checksum that agrees tells that nothing broke on the way. It comes from the same place as the archive, so it does not tell who made it.
+The binaries are unsigned. Browser downloads add a quarantine mark on macOS and Windows. After verifying the checksum, remove it with `xattr -dr com.apple.quarantine FOLDER` on macOS, or run `Unblock-File` on the `.zip` archive on Windows before extracting. The installer scripts, Cargo, and npm do not add quarantine marks.
+
+Note that `SHA256SUMS` is hosted beside the archive, so it checks download integrity rather than publisher identity.
 
 ## Update and remove
 
-Run the script again for the newest release. The files that you put into the folder yourself stay there. To remove it all, delete the folder,
-and the line in the start file of your shell or the folder in the search path of your account.
+Re-run the installer script to update to the latest release; any files you placed in the folder yourself stay untouched. To uninstall, delete the install folder and remove it from your shell `PATH` (or Windows user `Path`).
 
-`cargo install` and `cargo binstall` update it when they run again, and `cargo uninstall feruscad-cli` removes it. For npm these are
-`npm i -g feruscad@latest` and `npm rm -g feruscad`.
+With Cargo, re-run `cargo binstall feruscad-cli` or `cargo install --locked feruscad-cli` to update, and `cargo uninstall feruscad-cli` to remove. With npm, run `npm i -g feruscad@latest` to update and `npm rm -g feruscad` to remove.
 
-On Windows an export also leaves an empty file in the temporary folder, whose name begins with `feruscad-` and ends with `.lock`. You can delete it
-while no export runs.
+On Windows, an export may leave an empty `feruscad-*.lock` file in the temp directory. You can delete it when no export is running.
 
 
 <!-- source: docs/command.md -->
@@ -1434,6 +1439,7 @@ feruscad check models/starter.fcad --all-sizes --seconds 30         # check decl
 feruscad export models/starter.fcad width=80mm --out out/starter    # the same, then write the files
 feruscad slice models/starter.fcad --printer-profile machine.json \
   --filament-profile pla.json --process-profile fine.json           # estimate material and time with local OrcaSlicer
+feruscad check-toolpath plate.gcode --expect checks.json --support  # check sliced features and access to support
 feruscad optimize models/starter.fcad --goal mass --orientations    # find a lighter verified design within a budget
 feruscad ready models/starter.fcad                                   # everything before a print, with OrcaSlicer. Only then the files
 feruscad export models/starter.fcad --step starter.step               # also a STEP file of the finished object, for a CAD program
@@ -1467,35 +1473,222 @@ feruscad formats --json
 feruscad inspect motor.step --json
 feruscad convert motor.step --to glb -o motor.glb --report motor.json
 feruscad convert motor.step --select body-2 --to stl
+feruscad convert motor.x_t -o motor.fcstd
 feruscad convert plate.dxf --to svg --svg-look picture
 feruscad convert paths.svg --unit in --to dxf --dry-run --json
 ```
 
 Use `formats` to list the conversion pairs in this build. Use `inspect FILE` to
 see what the reader found, including names, missing parts, units, available
-targets and selection IDs. The reader uses file contents. All three commands
-accept `--json` for one JSON object on standard output.
+targets and selection IDs. The reader can identify Inventor and SOLIDWORKS parts
+and assemblies from their contents even without a file extension.
+For Parasolid, IGES and FreeCAD,
+the extension selects the reader if the contents show no known format.
+All three commands accept `--json` for one JSON object on standard output.
+
+In the table, *solids* means F3D, F3Z, IPT, IAM, SLDPRT, SLDASM, STEP,
+Parasolid (`.x_t` and `.x_b`), IGES (`.iges` and `.igs`) or FreeCAD (`.fcstd`).
+*Meshes* means 3MF, GLB, STL or OBJ.
 
 | Input | Output | What changes |
 | --- | --- | --- |
-| STEP AP203, AP214 or AP242 | `--to glb` | Solid surfaces become triangles. Copies share meshes. GLB keeps placements, part names and plain colors in a flat assembly, in meters with Y up |
-| STEP | `--to stl` | Binary STL combines placed triangles in one file. Read the coordinates as millimeters. STL has no unit, color, part name or assembly information |
+| F3D, F3Z, IPT, IAM, SLDPRT, SLDASM or STEP | `--to ipt` | One fixed Inventor solid in world coordinates |
+| Solids | `--to step` | AP242 solids with their placements. Check the report for curved faces written as facets |
+| Solids | `--to xt` or `--to xb` | Parasolid text or neutral binary with names, colors, shared solids and placements. No licensed Parasolid program or SOLIDWORKS has opened the output |
+| Solids | `--to iges` | IGES 5.3 with a separate solid for every copy. Face colors transfer. Names become ASCII |
+| Solids | `--to fcstd` | A FreeCAD document with one fixed solid for every copy. It has no sketches, features or sizes to edit |
+| Solids or meshes | `--to 3mf` | Core 3MF keeps names and shared meshes at their nominal placements in millimeters with Z up. Display colors transfer except from Fusion and FreeCAD |
+| Solids or meshes | `--to glb` | GLB keeps names and rigid placements in meters with Y up. Plain colors transfer except from Fusion and FreeCAD |
+| Solids or meshes | `--to obj` | One named object per placed solid. The coordinates use millimeters. There is no material library |
+| Solids or meshes | `--to stl` | Binary STL combines placed triangles in one file. Read the coordinates as millimeters. STL has no unit, color, part name or assembly information |
 | Text DXF | `--to svg` | Use `--svg-look cut` (the default) for thin lines or `--svg-look picture` for a page with margins and filled areas |
 | SVG | `--to dxf` | Named groups become layers. Coordinates use the page corner as the origin. DXF uses millimeters with Y up |
 
-By default `convert` writes beside the input with the target extension. Use
-`-o OUT` to choose another path. Select one or more IDs after `--select`.
+By default `convert` writes beside the input with the target extension, which
+is `.x_t` for `xt` and `.x_b` for `xb`. Use `-o OUT` to choose another path.
+Without `--to`, the extension of `OUT` sets the format, in upper or lower case.
+`--to` also accepts `stp`, `x_t`, `x_b` and `igs`. Give a different path when the
+input and output formats are the same. Select one or more IDs after `--select`.
 For example, `body-1` includes every copy and `body-1.2` includes only the
-second copy. Drawings use IDs such as `layer-1`. An incomplete assembly
+second copy. Mesh files use `mesh-1` and `mesh-1.2`. Drawings use IDs such as `layer-1`. An incomplete assembly
 requires an explicit selection. Every selected item must be available. The
 report lists all excluded items. Use `--allow-repairs` to accept STEP edges
 sewn by the reader or outlines it had to reverse.
 
-Selection uses the original STEP names and IDs. GLB labels fit on one line
-of up to 60 bytes. The report shows the output label if the writer shortens
-a name, replaces a control character, removes a trailing backslash or uses
-the body ID. STL stores no names. Each placed part is checked separately.
-The STL keeps both faces where two parts touch and does no Boolean union.
+### Parasolid, IGES and FreeCAD solids
+
+```sh
+feruscad inspect housing.x_b
+feruscad convert housing.x_b --to step --report housing.json
+feruscad convert bracket.igs --select body-1 --to fcstd
+```
+
+Conversion between solid formats keeps planes, cylinders, cones, spheres, tori and splines
+wherever the target can hold them. Meshes cannot become exact solids. FerusCAD reads each
+output back and compares the number of solids, volume and bounds with the source
+before it writes the file. For STEP and Parasolid it also compares each placement.
+
+- **Parasolid** files keep shared solids, so `body-1.2` selects the second copy.
+  A sheet, wire or damaged body appears as a missing item. The reader
+  accepts streams up to 32 MiB. It refuses files whose schema or header it does not know.
+- **IGES** files need closed solids or trimmed surfaces that the reader can join. Each placed copy is
+  its own item, such as `body-2`. A hidden or unreadable solid appears as a missing item.
+  Curves, text and drawing entities are omitted.
+- **FreeCAD** files supply the shapes that FreeCAD last saved. FerusCAD
+  recomputes nothing, and sketches, features, sizes and colors do not transfer. A
+  PartDesign body counts once, without its inner steps. The document does not tell
+  the reader which solids a Part boolean, fillet or script uses. If it has such a result
+  next to other solids, those are `unknown` and you select what you want.
+  Links and shapes without a saved result are missing items. Save the document in FreeCAD
+  after a recompute if a shape is out of date.
+
+Parasolid and IGES output never uses facets. If a curved face does not fit, conversion
+stops. STEP and FreeCAD output can use facets instead, which the report shows as
+`step_facets` or `fcstd_facets`. An open or hidden item stops a conversion of the whole file.
+Select the items that you want with `--select`.
+
+The FreeCAD reader limits a document to 64 MiB and a B-Rep shape to a fixed number
+of records. A large assembly can exceed this limit when FerusCAD reads its own FreeCAD output back.
+Conversion then stops with `readback_failed`, and STEP is the better target.
+
+### SOLIDWORKS parts and assemblies
+
+```sh
+feruscad inspect plate.sldprt --json
+feruscad convert plate.sldprt --to step
+feruscad inspect frame.sldasm
+feruscad convert frame.sldasm --to glb --report frame.json
+feruscad convert frame.sldasm --select body1@1/1/1 --to ipt -o plate.ipt
+```
+
+Put all referenced `.sldprt` and `.sldasm` files beside the top assembly,
+including the parts of each subassembly. The CLI matches file names without
+regard to ASCII letter case and ignores the directories in saved paths. Use regular
+files only. Missing or ambiguous files and circular references stop import.
+If a file contains a Git LFS pointer, the error names the component. Replace
+the pointer with the actual file. The CLI allows 128 MiB for all stored and
+expanded component lists together, and refuses any single component list over
+16 MiB. Import has a separate 128 MiB limit.
+
+FerusCAD reads the saved solids and uses rigid placements for components in
+their default configuration. It converts meters to millimeters, flattens the
+assembly and omits mates. Newer SOLIDWORKS partition schemas (beyond
+`SCH_1300000_13006` and `*_32001_13006`), flexible components and virtual
+components are refused. Hidden components import as visible. For IPT, replace
+`body1@1/1/1` with one occurrence ID from `inspect`. The part keeps its
+position in the assembly.
+
+FerusCAD stops if it detects an assembly cut or another feature that changes
+the geometry. If the saved indexes cannot confirm that the assembly has no
+cuts, the report lists `solidworks_assembly_features_unchecked`. Check the
+result against the original assembly before you use it.
+
+Use `inspect --json` to see the read-only `solidworks_history` inventory of
+available features, sketches, dimensions and equations. Conversion does not
+rebuild this history. To write a SOLIDWORKS part from a FerusCAD design,
+use `feruscad export --sldprt`. Assembly tests used synthetic files only.
+**0 native SOLIDWORKS runs**.
+
+### Fusion and Inventor solids
+
+```sh
+feruscad inspect bracket.f3z
+feruscad convert bracket.f3z --select body-1.2 --to ipt --out copy.ipt
+feruscad convert plate.f3d --to ipt --report plate.json
+feruscad convert plate.f3d --to step
+feruscad convert plate.step --to ipt --out imported.ipt
+feruscad inspect plate.ipt --json
+feruscad inspect stack.iam
+feruscad convert stack.iam --to step
+```
+
+Inventor input uses saved solids from IPT parts and rigid placements from IAM
+assemblies. Put all referenced IPT and IAM files beside the top assembly.
+The CLI uses regular files only and ignores directories in saved paths.
+Only IAM link schema 12 is supported. Missing files, cycles and invalid
+placements stop import. So does an assembly that names or contains a
+changed body, such as a cut part or a weld bead. Empty assembly geometry
+records are allowed. Use `inspect --json` for the read-only part inventory
+of parameters, sketches and features. The report lists incomplete or
+unavailable inventories.
+Assembly parameters, mates, appearance and the editable design history do
+not transfer. IAM tests used synthetic files only. **0 native Inventor runs**.
+
+IPT output holds **one fixed imported B-Rep solid** in its assembly position.
+If there is more than one placement, use `inspect` and select one occurrence.
+Use the ID from your file in place of `body-1.2`. The part has no editable
+feature timeline. FerusCAD reads the output back. No native Autodesk
+Inventor validation has been done. The IPT writer generates a new part
+name and reports the original name.
+
+The experimental IPT writer accepts one closed shell with planes, cylinders,
+cones and trimmed tori. Its edges can be lines, circles or ellipses. It refuses
+splines, complete untrimmed tori, open shells, sealed internal cavities and
+unsupported curves. It does not substitute triangles.
+The STEP input must have an exact boundary that matches the selected solid.
+
+Fusion input uses active solids, including hidden copies, in the local
+document or in F3D files embedded in an F3Z package. A missing member,
+an unresolved placement or a design with no active solid stops conversion.
+FerusCAD does not fetch cloud documents. Use `inspect --json` to read the
+saved `fusion_history` inventory of parameters, formulas, planar and 3D
+sketches, constraints, features, per-scope timelines, direct dependencies,
+joints and articulation roots. If the dependency graph or history exceeds its
+limits, the transfer log lists `fusion_dependencies_unavailable` or
+`fusion_history_unavailable` while keeping the saved solids. Fusion conversion
+omits the design history, display colors and materials and does not evaluate
+formulas or replay features. The report lists inactive items and omitted mesh
+bodies. If only meshes remain, conversion stops. Offline verification only.
+**0 native Fusion runs**.
+
+Run `inspect` to see which bodies are available. If a body has an open
+shell, a sealed internal cavity (multiple shells), an unsupported curve
+or an edge shared by more than two faces,
+select a different body with `--select`. A whole assembly must be complete.
+A conflicting local placement or an unknown geometry or placement warning stops import.
+
+The Fusion reader limits expanded structural data to 8 MiB per member
+and 32 MiB in total, including embedded documents. STEP export reports
+when it uses facets or fits a smooth patch. A smooth patch can differ
+from the source by up to 0.025 mm.
+
+### Mesh units, colors and names
+
+STL and OBJ require `--unit um|mm|cm|m|in|ft` for inspection and conversion.
+For example, `feruscad convert frame.obj --unit in --to 3mf` reads each
+unit as 25.4 mm. All other solid and mesh formats supply their own units. For mesh output, solid surfaces
+become triangles. 3MF and GLB retain shared definitions in a flat assembly.
+OBJ and STL apply each placement to the triangle coordinates. GLB does
+the same for non-rigid transforms. Only plain display colors transfer.
+The converter omits slicer settings, textures and OBJ material libraries.
+OBJ object records define parts. The report lists omitted group names
+and vertex colors.
+For a 3MF color gradient, it uses the first corner color of each triangle.
+The report identifies gradients, transparency and material names that
+cannot transfer. A transparent surface becomes opaque.
+In a partly colored mesh, GLB and 3MF use light gray (`#C8C8C8`) for
+unpainted faces. A 3MF mesh without colors stays unpainted.
+
+Inspection identifies meshes that cannot form closed solids. If a mesh
+is unavailable, hidden or skipped, select the available items explicitly.
+The converter does no hole filling or voxel repair. It checks the written
+triangle counts and placed bounds for each solid before it returns the file.
+If rounding coordinates to 32 bits removes small triangles in STL or OBJ,
+the report gives the original and final counts.
+
+Selection uses the original STEP names and IDs. GLB and OBJ keep a name
+for each copy, on one line of up to 60 bytes. A shared 3MF mesh uses the
+first selected copy's name for all copies. Conversion trims this name,
+limits it to 1,000 UTF-8 bytes and replaces control characters and invalid
+XML characters with underscores. The report shows changed names, including
+a body ID used in place of an empty GLB or OBJ label.
+A text STL can supply a solid name. Binary STL stores no names.
+The report lists changes once per selected item. Each placed solid is
+checked separately. When touching solids share a mesh, each set of
+triangles must form a closed shell in file order. Conversion keeps both
+faces at the contact and does no Boolean union.
+
+### DXF and SVG drawings
 
 Drawings keep open paths and closed contours, including holes, arcs, circles
 and ellipses. Open marks can share a layer with filled areas. Inspection shows
@@ -1518,6 +1711,8 @@ unsupported entities before using the paths.
 For a drawing without physical scale, give `--unit um|mm|cm|m|in|ft` to
 `inspect` or `convert`. This overrides any scale in a drawing. STEP uses
 the units in the file.
+
+### Conversion reports and output files
 
 Use `--dry-run` to check a plan without writing geometry. Use `--report FILE`
 to save the plan or the successful conversion report as JSON. The
@@ -1728,6 +1923,26 @@ can supply warnings. The answer identifies the `slicer`, its `version` when repo
 name, path and SHA-256 of each of the three `profiles`. In JSON, `slice` and `optimize`
 show invalid UTF-8 in paths as `�`. The digest still identifies the exact file contents.
 
+## Check sliced toolpaths
+
+```sh
+feruscad check-toolpath plate.gcode --support
+feruscad check-toolpath plate.gcode --expect checks.json --fallback-width 0.45 --json
+```
+
+Use the G-code you will send to the printer. Keep the slicer's comments.
+Give [expectations](https://github.com/praveenperera/feruscad/blob/master/docs/toolpath-check.md#expectations) for bores, wall lines,
+gaps between labeled objects or support access. Use `--support` alone or
+with `--expect` to check for trapped support. At least one check is required.
+If the slicer gives no width, `--fallback-width` overrides `fallback_width_mm`
+in the file. The default is 0.42 mm.
+
+With `--json`, `ok` and `passed` are true only if both `findings` and
+`uncheckable` are empty (exit 0). Either list with entries means exit 1.
+`coverage` shows how much of the print the reader could reconstruct.
+Bad arguments, unreadable files or invalid input give `ok: false` and
+`problems` (exit 2).
+
 ## Optimize a design
 
 ```sh
@@ -1896,7 +2111,7 @@ exit codes are the same with and without it:
 | Code | Meaning |
 | --- | --- |
 | 0 | all is well |
-| 1 | the model, its sizes or its design are refused |
+| 1 | the model, its sizes or its design are refused, or a toolpath check failed or could not finish |
 | 2 | an argument is wrong, a name is unknown, or a file cannot be read or written |
 | 3 | feruscad itself failed |
 
@@ -1950,7 +2165,8 @@ somebody changed. Such a file has the parts as they lay before, so do not use it
 `--anew` its part numbers do not fit either.
 
 `--viewer-only` checks the model as always and then writes only `viewer.html` and `report.json`, without files for a slicer and without
-pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`, `--history`, `--glb`, `--dxf`, `--svg`
+pictures. It does not look at the places of parts from before, and it cannot be used with `--layout`, `--anew`, `--step`, `--fcstd`,
+`--ipt`, `--sldprt`, `--f3d`, `--cad-part`, `--cad-history`, `--history`, `--glb`, `--dxf`, `--svg`
 or `--certificate`. `is_preview` in `report.json`
 is true then, and `check` calls older files in the folder stale until the next export, or changed where somebody changed them. More is in
 [motion.md](https://github.com/praveenperera/feruscad/blob/master/docs/motion.md#a-quick-look).
@@ -1967,11 +2183,11 @@ compact, the command reports `file_too_large`.
 `--history FILE.json` writes the steps that made each part, with their sizes, sketches and faces, and what nobody knows, such as the steps of
 an imported solid. [history.md](https://github.com/praveenperera/feruscad/blob/master/docs/history.md) says what is in it. With `--json`, `export.history` has `bodies`, `steps` and `faces_without_a_step`.
 
-When the design reads a STEP file with a body that nobody can read, `--step`, `--fcstd` and `--history` warn that no file from it is whole, and
+When the design reads a STEP file with a body that nobody can read, `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d` and `--history` warn that no file from it is whole, and
 `export.bought` has the names and reasons.
 
 `--glb FILE.glb` writes the finished object as binary glTF 2.0, for a web page, a phone or a renderer, with every part where it goes,
-its name and filament color, and also the [reference parts](https://github.com/praveenperera/feruscad/blob/master/docs/reference-parts.md). One export takes `--step`, `--fcstd`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
+its name and filament color, and also the [reference parts](https://github.com/praveenperera/feruscad/blob/master/docs/reference-parts.md). One export takes `--step`, `--fcstd`, `--ipt`, `--sldprt`, `--f3d`, `--history`, `--glb`, `--dxf`, `--svg` and `--certificate` together.
 They work on one build, so choose a `--variant` where there are several. The folders for those files must exist. Give each file a
 separate path. The command follows links, and refuses the export if any path leads to another one, to a file that this export or an earlier
 one wrote into the output folder, or to a file that the design is made from: the model, its sizes, its printer or a file that it reads. The
@@ -1983,6 +2199,88 @@ triangles, and [files.md](https://github.com/praveenperera/feruscad/blob/master/
 
 In the JSON, `step` in `export` has `file`, `bodies`, `faces`, `exact_curves`, `faceted_curves`, `lists_only_corners` and `schema`, which is
 `AP214` or `AP242`. `glb` in `export` has `file`, `parts`, `shapes`, `triangles` and `colors`, or is `null` without the option.
+
+## Editable FreeCAD documents and CAD parts
+
+Use `--fcstd FILE.FCStd` for a [FreeCAD document](https://github.com/praveenperera/feruscad/blob/master/docs/freecad.md), `--ipt FILE.ipt` for an Autodesk Inventor part,
+`--sldprt FILE.sldprt` for a SOLIDWORKS part and
+`--f3d FILE.f3d` for an Autodesk Fusion archive. File extensions can use upper or lower case.
+
+```sh
+feruscad export crates/project/tests/fixtures/plate.fcad width=72mm --cad-history strict \
+  --ipt plate.ipt --sldprt plate.sldprt --f3d plate.f3d --fcstd plate.FCStd
+feruscad export plate.fcad --file sizes.json --variant wide --sldprt wide.sldprt --cad-history strict --json
+feruscad export models/starter.fcad --cad-part base --ipt base.ipt --cad-history allow-fixed
+feruscad export models/ladder/marble-track.fcad --cad-part pin --fcstd pin.FCStd --cad-history strict
+```
+
+FreeCAD gets the full design by default. Use `--cad-part PART` to write only that part in its own
+coordinates to all requested CAD files. For a design with several parts, Inventor, SOLIDWORKS and
+Fusion require this selection. If a selection is missing or unknown, the command lists the available
+parts and stops. The print files still include the full design. Use `--cad-part` and `--cad-history`
+with at least one of the four CAD options.
+
+The command rebuilds the history with the selected sizes and checks that the rebuilt solid matches the
+verified part in bounds, volume, center of mass and symmetric difference. Omitted filaments, print turns,
+assembly placements, mates and verification requirements do not prevent editable single-part history; they
+are recorded in `transfers`. The history includes only the inputs and equations that the selected solid uses.
+For example, you can export the pin in `models/ladder/marble-track.fcad` to Inventor or Fusion even though
+the writers cannot keep the track sweeps editable. A box or cylinder with a constant zero base offset uses
+the XY plane. This includes `height / 2 - height / 2`. If `half = width / 2`, the sketch coordinate
+`half - width / 2` also stays at zero. An input with a zero default and a coordinate such as
+`thick - 10mm` at 10 mm keep their dependencies.
+
+A free extruded tool can become a pad or a finite pocket. Strict export to all four formats refuses
+an intersection (`common`) or a tool that needs its own sequence of features. The shared model
+retains those steps for edits and rebuilds.
+
+With `--cad-history strict`, export stops before it replaces any file if the selected shape lacks a step
+or equation, if a missing step could affect any part, if the rebuilt solid differs, or if the writer cannot
+keep the construction editable.
+
+### FreeCAD
+
+The default, `--cad-history allow-fixed`, first tries to keep the full construction history.
+FreeCAD gets shared sizes in `Parameters` and expressions on sketch constraints, placements and
+features. A part with constant dimensions needs no variable set. If any part in the document
+cannot keep its history, the command writes the verified bodies with numeric features or fixed
+surfaces. This keeps separate body names, body colors and reference parts. Individual face colors
+can be lost. Strict mode refuses this fallback. For the whole design, mates and part options that
+leave the placement unknown also require the fallback. With `--cad-part`, assembly mates and
+placements are outside the selected definition.
+
+With `--json`, `export.fcstd` reports the bodies, features, constraints and fixed surfaces.
+`export.fcstd_history` gives the transfers and the editability of the document. The values are
+`editable_history`, `numeric_features`, `numeric_and_fixed` and `fixed_solid`. Only the first keeps
+the model's equations. The offline check reads the saved objects and bindings. FreeCAD must
+recompute the editable solids when it opens the document. `native_verified` is false.
+
+### Inventor, SOLIDWORKS and Fusion
+
+The default, `--cad-history allow-fixed`, lets a writer keep a checked fixed base and editable later steps.
+If the command cannot capture the complete shape, the rebuild differs, or the history writer fails, it
+falls back to the checked fixed-solid route for the verified part and records why in `transfers`. None of
+the three writers substitutes flat facets for curved surfaces; if a part has curved faces that a format
+cannot represent exactly, or if the fixed-solid export fails, the export stops before replacing any file.
+
+A part with several bodies (`part_of_bodies`) exports as a fixed solid without separate body names or
+filament colors; touching bodies merge into one solid. `--cad-history strict` refuses it; `allow-fixed`
+reports lost names, colors and any merge in `transfers`. Use `--step` or `--fcstd` to keep separate bodies
+and colors. `--ipt` and `--sldprt` require one connected solid; omit them for a part with separate pieces.
+
+The plate example above keeps the width, through hole and 4 mm blind cut editable in all four
+formats. For a blind cut on the top of bounded stock, Inventor can start at the maximum height
+and calculate the travel from the stock height and cut depth. Check the `bounded_top_cut`
+transfer and keep edits within the stated bound. A box cavity can use a pocket from the top in
+Inventor and Fusion when the tool is as tall as the stock and its base stays strictly inside it.
+Neither writer keeps a raised lid and a separate offset tongue editable. SOLIDWORKS requires a
+rectangular first boss with one corner at the origin. This excludes centered boxes and circular stock.
+
+With `--json`, each entry in `export.cad` gives the `path`, `format`, `part`, `editability` and `transfers`.
+The transfers explain which steps and sizes you can change and what was lost.
+`editable_history` means editable construction, `checked_intermediate_solid` means a fixed base with
+editable steps, and `fixed_solid` means only the final shape. All checks are offline.
+`native_verified` is false. There were 0 native Inventor/SOLIDWORKS/Fusion runs.
 
 ## Flat drawings for a laser cutter
 
@@ -2147,13 +2445,14 @@ Usage: feruscad <COMMAND>
 Commands:
   formats         List the supported file conversions
   inspect         List available and missing parts or layers
-  convert         Convert a STEP assembly or a flat drawing
+  convert         Convert a CAD solid or assembly, mesh or flat drawing
   check           Check a model, build it, and look at everything that it has to hold
   certify-motion  Certify a JSON clearance path or stationary contact and print its proof as JSON
   test            Run the tests declared beside a model
   export          The same, and write files for a slicer if all of it holds
   ready           Run all checks, declared model tests, range ends and offline OrcaSlicer before writing files
   slice           Estimate one verified build with local OrcaSlicer and three JSON profiles
+  check-toolpath  Check bores, walls, gaps or support access in sliced G-code
   look            Draw a picture of a model, from any side, cut open or with its parts apart. It looks at nothing that `check` does
   optimize        Search declared input ranges for the best design found that passes verification
   list            Say what a model takes: each size with its default, its range and what it is for
@@ -2198,7 +2497,7 @@ Arguments:
   <FILE>
 
 Options:
-      --unit <UNIT>  Size of one drawing coordinate, overriding any scale in the file [possible values: um, mm, cm, m, in, ft]
+      --unit <UNIT>  Required for STL and OBJ. Overrides the scale in a drawing [possible values: um, mm, cm, m, in, ft]
       --json         Print one JSON object
   -h, --help         Print help
 ```
@@ -2206,24 +2505,62 @@ Options:
 ## feruscad convert
 
 ```text
-Convert a STEP assembly or a flat drawing
+Convert a CAD solid or assembly, mesh or flat drawing
 
-Usage: feruscad convert [OPTIONS] --to <TO> <FILE>
+Usage: feruscad convert [OPTIONS] <FILE>
 
 Arguments:
   <FILE>
 
+
 Options:
-      --unit <UNIT>          Size of one drawing coordinate, overriding any scale in the file [possible values: um, mm, cm, m, in, ft]
-      --json                 Print one JSON object
-      --to <TO>              [possible values: glb, stl, dxf, svg]
-  -o, --out <OUT>            Output path, by default beside the source
-      --select <ID>...       IDs from inspect, for example body-1 or body-1.2
-      --svg-look <SVG_LOOK>  SVG only, defaults to cut [possible values: cut, picture]
-      --allow-repairs        Accept STEP boundary sewing and outline repairs
-      --report <FILE>        Save the JSON report
-      --dry-run              Check the plan without producing geometry
-  -h, --help                 Print help
+      --unit <UNIT>
+          Required for STL and OBJ. Overrides the scale in a drawing
+
+          [possible values: um, mm, cm, m, in, ft]
+
+      --json
+          Print one JSON object
+
+      --to <TO>
+          Output format, by default from the extension of --out
+
+          Possible values:
+          - step
+          - xt:    Parasolid text
+          - xb:    Parasolid neutral binary
+          - iges
+          - fcstd: FreeCAD document with fixed solids
+          - ipt
+          - 3mf
+          - obj
+          - glb
+          - stl
+          - dxf
+          - svg
+
+  -o, --out <OUT>
+          Output path, by default beside the source
+
+      --select <ID>...
+          IDs from inspect, for example body-1 or body-1.2
+
+      --svg-look <SVG_LOOK>
+          SVG only, defaults to cut
+
+          [possible values: cut, picture]
+
+      --allow-repairs
+          Accept STEP boundary sewing and outline repairs
+
+      --report <FILE>
+          Save the JSON report
+
+      --dry-run
+          Check the plan without producing geometry
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## feruscad check
@@ -2351,7 +2688,25 @@ Options:
           - ap242: ISO 10303-242, `AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF`, for a program that asks for it
 
       --fcstd <FILE>
-          Also write the finished object into this FreeCAD document, with the sketches, pads, pockets and other features that made each part, so that a person can change their sizes there. It replaces a file that is there
+          Write a FreeCAD document with editable parameters and features where possible. Includes the whole design unless you select one part with --cad-part
+
+      --ipt <FILE>
+          Write an Autodesk Inventor part (editable where possible)
+
+      --sldprt <FILE>
+          Write a SOLIDWORKS part (editable where possible)
+
+      --f3d <FILE>
+          Write an Autodesk Fusion archive (editable where possible)
+
+      --cad-part <PART>
+          Select one part for all CAD files. Required for --ipt, --sldprt and --f3d with several parts
+
+      --cad-history <CAD_HISTORY>
+          Allow numeric features and fixed solids or require editable construction in all CAD files
+
+          [default: allow-fixed]
+          [possible values: allow-fixed, strict]
 
       --history <FILE>
           Also write the steps that made each part into this JSON file, for a program or an agent that goes on working with them: their sizes, sketches and rules, which step made each face, and what nobody knows, such as the steps of an imported solid. It replaces a file that is there
@@ -2494,6 +2849,24 @@ Options:
       --filament-profile <FILE>  OrcaSlicer filament JSON for all slots
       --process-profile <FILE>   OrcaSlicer print process JSON
   -h, --help                     Print help
+```
+
+## feruscad check-toolpath
+
+```text
+Check bores, walls, gaps or support access in sliced G-code
+
+Usage: feruscad check-toolpath [OPTIONS] <GCODE>
+
+Arguments:
+  <GCODE>  Sliced G-code with the slicer's comments
+
+Options:
+      --expect <FILE>        JSON checks in printer coordinates. Required unless you use --support
+      --support              Check for trapped support, also when the JSON omits this check
+      --fallback-width <MM>  Width when the slicer gives none. Overrides the JSON value (default 0.42 mm)
+      --json                 Print one JSON object
+  -h, --help                 Print help
 ```
 
 ## feruscad look

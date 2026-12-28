@@ -61,8 +61,7 @@ page() {
   sed -E \
     -e 's/^No check knows whether a part is strong,.*$/Inspect the drawing to check the hole positions./' \
     -e 's/Two arms bend inward and their hooks jump into windows in the walls; \*\*no check tells whether an arm bends far enough or breaks\*\*, so print it and try\./Two arms bend inward and their hooks latch into side windows./' \
-    -e 's/Say what$/Note that default fits are estimates until/' \
-    -e '/^  \[no check can know\]\([^)]+\), and that fits are guesses until$/d' \
+    -e 's/, what \[no check can catch\]\([^)]+\)//' \
     -e 's/Strong, light, and easy to print/Design for printing/g' \
     -e "s/^\`compression_spring\` makes the shape,.*/Use \`compression_spring\` for the coil geometry./" \
     -e "s/ A named \`--strength NAME\` requirement$//" \
