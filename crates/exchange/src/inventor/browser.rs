@@ -8,6 +8,7 @@ use super::{
     bytes::{Id, Writer},
     class,
     design::{Operand, Shown},
+    graph::Graph,
     origin::Item,
     records::{Arena, Drawn, Foreign, LIST, MAP, Ref, record_head, refs},
 };
@@ -18,6 +19,7 @@ const TREE: &str = "PmDefault";
 pub const NUMBERED: u16 = 7;
 const HIDDEN: u32 = 0x0400;
 const ORIGIN: u32 = 0x0200;
+const DRAWN: u32 = 0x4004;
 const WORK: u32 = 4;
 
 /// The tree while nodes are added
@@ -94,7 +96,7 @@ fn shared(w: &mut Writer, number: u32) {
 const ROOT: u32 = 5;
 
 /// Writes the tree of a part
-pub fn write(shown: &Shown, design: usize) -> Drawn {
+pub fn write(graph: &Graph, shown: &Shown, design: usize) -> Drawn {
     let mut arena = Arena::default();
     let [tree, nodes, open, owner, root] = [
         class::TREE,
@@ -108,8 +110,38 @@ pub fn write(shown: &Shown, design: usize) -> Drawn {
         arena,
         design,
         nodes: vec![],
-        spare: 14,
+        // after the nodes of all steps and sketches, and the thirteen that every part has
+        spare: (graph.features().len() + shown.sketches.len()) as u32 + 14,
     };
+    let mut kinds: Vec<(Id, u32)> = vec![];
+    let mut history = vec![];
+    for (feature, own) in graph.features().iter().zip(&shown.features) {
+        let sketch = feature.operation.sketch().map(|sketch| {
+            let head = Head {
+                name: &graph.sketches()[sketch.0].name,
+                flags: DRAWN,
+                nth: None,
+                children: &[],
+                plain: true,
+            };
+            t.node(class::SKETCH_NODE, shown.sketches[sketch.0], &head, |_| {})
+        });
+        let kind = own.kind;
+        let nth = kinds.iter().filter(|(other, _)| *other == kind).count() as u32 + 1;
+        kinds.push((kind, nth));
+        let children: Vec<_> = sketch.into_iter().collect();
+        let head = Head {
+            name: &feature.name,
+            flags: 0,
+            nth: Some(nth),
+            children: &children,
+            plain: true,
+        };
+        let tail = |w: &mut Writer| {
+            w.put(&kind.0).u32(0).u32(0).i32(-1);
+        };
+        history.push(t.node(class::FEATURE_NODE, own.operand, &head, tail));
+    }
     let folder = |flags, children| Head {
         name: "",
         flags,
@@ -118,10 +150,14 @@ pub fn write(shown: &Shown, design: usize) -> Drawn {
         plain: false,
     };
     let solid = Head {
-        name: "Imported solid",
+        name: if history.is_empty() {
+            "Imported solid"
+        } else {
+            "Solid1"
+        },
         flags: HIDDEN,
         nth: Some(1),
-        children: &[],
+        children: &history,
         plain: false,
     };
     let solid = [t.node(class::BODY_NODE, shown.body, &solid, |w| {
@@ -160,7 +196,7 @@ pub fn write(shown: &Shown, design: usize) -> Drawn {
     };
     let end = t.node(class::END_NODE, shown.end, &marker, |_| {});
 
-    let all = [solids, surfaces, origin, end];
+    let all = [vec![solids, surfaces, origin], history, vec![end]].concat();
     let mut w = Writer::default();
     w.u32(end.number());
     let head = Head {

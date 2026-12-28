@@ -1,16 +1,22 @@
-//! Placed FerusCAD boundaries to fixed Inventor parts
+//! Exact Inventor parts with optional editable history
 
+mod audit;
 mod browser;
 mod bytes;
 mod class;
 mod design;
 mod display;
 mod document;
+mod graph;
+mod history;
 mod kernel;
 mod lineage;
 mod links;
+mod lower;
+mod names;
 mod origin;
 mod package;
+mod parameters;
 mod part;
 mod properties;
 mod readback;
@@ -18,6 +24,8 @@ mod records;
 mod results;
 mod rse;
 mod sab;
+
+pub use history::{InventorEditability, InventorExport, InventorExportError, export_inventor};
 
 use crate::{ExactBody, Origin, Outcome, Transfer};
 use eyre::{Result, ensure};
@@ -92,11 +100,12 @@ pub(super) fn write_body(body: &ExactBody, world: Placement, occurrence: &str) -
 
 pub(super) fn verify(bytes: &[u8], body: &ExactBody, world: Placement) -> Result<()> {
     let saved = readback::solid(bytes)?;
+    verify_body(body, &saved, world)
+}
+
+fn verify_body(body: &ExactBody, saved: &ExactBody, world: Placement) -> Result<()> {
     let placed = body.solid.moved(world.map())?;
-    ensure!(
-        body.same_trims(&saved, world)?,
-        "IPT edge or vertex changed"
-    );
+    ensure!(body.same_trims(saved, world)?, "IPT edge or vertex changed");
     ensure!(
         crate::exact::matches(&placed.topology()?, &saved.solid.topology()?)?,
         "IPT face or surface changed"

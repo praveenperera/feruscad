@@ -56,7 +56,7 @@ pub fn write(tokens: &[Token]) -> Vec<u8> {
 }
 
 /// A name of several words, of which all but the last are stored as bases
-fn words(words: &[&str]) -> Vec<Token> {
+pub(super) fn words(words: &[&str]) -> Vec<Token> {
     let (last, first) = words.split_last().expect("a name has a word");
     let first = first.iter().map(|word| Token::Base((*word).into()));
     first.chain([Token::Name((*last).into())]).collect()
@@ -85,4 +85,82 @@ pub fn file(records: &[Token], flags: u32) -> Vec<u8> {
     tokens.extend(words(&["End", "of", "ASM", "data"]));
     head.put(&write(&tokens));
     head.into_bytes()
+}
+
+// each board rolls one complete state back. Keep the body at row one, and
+// give all other records private slots so an edge can never change owners
+pub(super) fn history(active: Vec<Vec<Token>>, prior: Vec<Vec<Vec<Token>>>) -> Vec<u8> {
+    const NONE: i32 = -1;
+    let mut next = active.len() as i32 + 1;
+    let mut live: Vec<i32> = (1..next).collect();
+    let mut boards = Vec::new();
+    let mut archive = Vec::new();
+    for older in prior.into_iter().rev() {
+        let mut changes = Vec::new();
+        let mut slots = vec![0];
+        for (index, _) in older.iter().enumerate() {
+            let old = live.get(index).copied().unwrap_or(NONE);
+            changes.push([next, old]);
+            slots.push(if old == NONE { next } else { old });
+            next += 1;
+        }
+        changes.extend(live.iter().skip(older.len()).map(|&old| [NONE, old]));
+        for token in older.into_iter().flatten() {
+            archive.push(match token {
+                Token::Ref(n) if n > 0 => Token::Ref(slots[n as usize]),
+                other => other,
+            });
+        }
+        live = slots.split_off(1);
+        boards.push(changes);
+    }
+    let mut tokens: Vec<_> = active.into_iter().flatten().collect();
+    let plain = |tokens: &mut Vec<Token>, values: &[i32]| {
+        tokens.extend(values.iter().map(|value| Token::Long(*value)));
+    };
+    let refs = |tokens: &mut Vec<Token>, values: &[i32]| {
+        tokens.extend(values.iter().map(|value| Token::Ref(*value)));
+    };
+    let newest = 2 + boards.len() as i32;
+    tokens.extend(words(&["Begin", "of", "ASM", "History", "Data"]));
+    tokens.push(Token::Name("history_stream".into()));
+    // nobody has explained the fourth number, so it only counts the records
+    plain(&mut tokens, &[newest, newest, 0, next - 1]);
+    refs(&mut tokens, &[NONE, 0, 1, NONE]);
+    tokens.push(Token::End);
+    // the newest node is the first and the oldest is the second, whatever lies between
+    let node = |at: usize| match at {
+        0 => 0,
+        at if at == boards.len() => 1,
+        at => at as i32 + 1,
+    };
+    for at in [0, boards.len()].into_iter().chain(1..boards.len()) {
+        tokens.push(Token::Name("delta_state".into()));
+        plain(&mut tokens, &[newest - at as i32, 1, 0]);
+        let before = at.checked_sub(1).map_or(NONE, node);
+        let after = if at == boards.len() {
+            NONE
+        } else {
+            node(at + 1)
+        };
+        refs(&mut tokens, &[before, after, node(at), NONE, 0]);
+        tokens.push(Token::Bool(false));
+        if let Some(changes) = boards.get(at) {
+            plain(&mut tokens, &[1]);
+            refs(&mut tokens, &[node(at)]);
+            plain(&mut tokens, &[2]);
+            for change in changes {
+                plain(&mut tokens, &[1]);
+                refs(&mut tokens, change);
+            }
+            // no further change
+            plain(&mut tokens, &[0]);
+        }
+        // no further list of changes, and the end of the state
+        plain(&mut tokens, &[0, 0]);
+        tokens.push(Token::End);
+    }
+    tokens.extend(words(&["End", "of", "ASM", "History", "Section"]));
+    tokens.extend(archive);
+    file(&tokens, 5)
 }

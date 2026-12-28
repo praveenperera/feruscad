@@ -11,7 +11,7 @@ use std::{
 
 pub(crate) const MAGIC: &[u8] = b"ASM BinaryFile4";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Value {
     Link(i32),
     Int(i32),
@@ -36,7 +36,9 @@ fn word(s: &mut &[u8]) -> Result<String> {
     s.read_exact(&mut v)?;
     Ok(String::from_utf8_lossy(&v).into_owned())
 }
+#[derive(Clone)]
 struct Record {
+    attribute: Option<i32>,
     kind: String,
     fields: Vec<Value>,
     name: i32,
@@ -138,11 +140,21 @@ impl Record {
     }
 }
 
-pub(crate) struct Graph(Vec<Record>);
-impl Graph {
-    pub(crate) fn parse(data: &[u8]) -> Result<Self> {
+struct Graph(Vec<Record>);
+
+struct Archive {
+    active: Graph,
+    versions: Vec<Record>,
+    deltas: Vec<Vec<Value>>,
+}
+
+impl Archive {
+    fn parse(data: &[u8]) -> Result<Self> {
         let mut s = data.get(31..).ok_or_else(|| eyre!("short SAB"))?;
         let mut rows = Vec::new();
+        let mut start = None;
+        let mut deltas = vec![];
+        let mut in_history = false;
         let mut fields = Vec::new();
         let mut kind = String::new();
         loop {
@@ -162,8 +174,18 @@ impl Graph {
                         kind.push('-')
                     }
                     kind.push_str(&w);
-                    if kind == "Begin-of-ASM-History-Data" || kind == "End-of-ASM-data" {
-                        break;
+                    match kind.as_str() {
+                        "Begin-of-ASM-History-Data" => {
+                            start = Some(rows.len());
+                            in_history = true;
+                            kind.clear();
+                        }
+                        "End-of-ASM-History-Section" => {
+                            in_history = false;
+                            kind.clear();
+                        }
+                        "End-of-ASM-data" => break,
+                        _ => {}
                     }
                     continue;
                 }
@@ -173,6 +195,16 @@ impl Graph {
                 }
                 15 | 16 => Value::Other,
                 17 => {
+                    if in_history {
+                        if kind == "delta_state" {
+                            deltas.push(std::mem::take(&mut fields));
+                        } else {
+                            ensure!(kind == "history_stream", "unknown SAB history record");
+                            fields.clear();
+                        }
+                        kind.clear();
+                        continue;
+                    }
                     if rows.is_empty() {
                         ensure!(
                             matches!(fields.get(3), Some(Value::Real(10.))),
@@ -183,7 +215,12 @@ impl Graph {
                         Some(Value::Int(i)) => *i,
                         _ => -1,
                     };
+                    let attribute = match fields.first() {
+                        Some(Value::Link(n)) if *n > 0 => Some(*n),
+                        _ => None,
+                    };
                     rows.push(Record {
+                        attribute,
                         kind: std::mem::take(&mut kind),
                         fields: fields.into_iter().skip(3).collect(),
                         name,
@@ -200,9 +237,168 @@ impl Graph {
             };
             fields.push(v);
         }
-        Ok(Self(rows))
+        ensure!(
+            s.is_empty() && !in_history && fields.is_empty(),
+            "incomplete SAB stream"
+        );
+        let versions = rows.split_off(start.unwrap_or(rows.len()));
+        Ok(Self {
+            active: Graph(rows),
+            versions,
+            deltas,
+        })
     }
-    pub(crate) fn names(&self) -> impl Iterator<Item = (usize, &str, i32)> {
+
+    fn check(
+        &self,
+        plan: &super::graph::Graph,
+        prior: &[&ExactBody],
+        audit: &super::audit::Evidence,
+    ) -> Result<()> {
+        if plan.features.is_empty() {
+            ensure!(self.deltas.is_empty(), "unexpected history");
+            return Ok(());
+        }
+        let n = plan.features.len();
+        ensure!(
+            self.deltas.len() == n + 1 && prior.len() + usize::from(!plan.fixed_base) == n,
+            "wrong SAB state count"
+        );
+        let mut live = self.active.0.clone();
+        let mut version = self.active.0.len();
+        // the first delta is current and the second is the oldest
+        for (at, delta) in self.deltas[0..1]
+            .iter()
+            .chain(&self.deltas[2..])
+            .enumerate()
+        {
+            let feature = n - 1 - at;
+            let maker = audit.makers[feature] as i32;
+            ensure!(
+                live.iter().any(|record| record
+                    .kind
+                    .ends_with("NMx_Brep_tag-NamingMatching-attrib")
+                    && matches!(record.fields.get(4),Some(Value::Int(k)) if *k==maker)),
+                "missing feature result tag"
+            );
+            ensure!(
+                matches!(delta.first(),Some(Value::Int(k)) if *k==feature as i32+3),
+                "wrong SAB revision"
+            );
+            let mut changes = delta.get(12..).ok_or_else(|| eyre!("short delta"))?;
+            let mut next = vec![live[0].clone()];
+            let mut slots = vec![0];
+            let mut retired = HashSet::new();
+            while let [
+                Value::Int(1),
+                Value::Link(old),
+                Value::Link(slot),
+                tail @ ..,
+            ] = changes
+            {
+                changes = tail;
+                if *slot > 0 {
+                    ensure!(retired.insert(*slot), "repeated SAB slot");
+                }
+                if *old < 0 {
+                    continue;
+                }
+                ensure!(*old as usize == version, "wrong SAB revision order");
+                let row = self
+                    .versions
+                    .get(version - self.active.0.len())
+                    .ok_or_else(|| eyre!("missing archived record"))?;
+                slots.push(if *slot > 0 { *slot } else { *old });
+                next.push(row.clone());
+                version += 1;
+            }
+            ensure!(
+                matches!(changes, [Value::Int(0), Value::Int(0), Value::Int(0)])
+                    && retired.len() + 1 == live.len(),
+                "incomplete SAB delta"
+            );
+            // reverse relocation to dense record numbers for this state
+            let numbers: HashMap<_, _> = slots.iter().copied().zip(0i32..).collect();
+            for row in next.iter_mut().skip(1) {
+                let relocate = |n: &mut i32| -> Result<()> {
+                    if *n > 0 {
+                        *n = *numbers
+                            .get(n)
+                            .ok_or_else(|| eyre!("SAB reference outside previous state"))?;
+                    }
+                    Ok(())
+                };
+                if let Some(n) = &mut row.attribute {
+                    relocate(n)?;
+                }
+                for value in &mut row.fields {
+                    if let Value::Link(n) = value {
+                        relocate(n)?;
+                    }
+                }
+            }
+            let previous = Graph(next);
+            if let Some(index) = feature.checked_sub(usize::from(!plan.fixed_base)) {
+                let mut bodies = previous.bodies();
+                let body = bodies
+                    .next()
+                    .ok_or_else(|| eyre!("missing prior solid"))?
+                    .1?;
+                ensure!(bodies.next().is_none(), "extra prior solid");
+                super::verify_body(prior[index], &body, feruscad_kernel::Placement::STILL)?;
+                previous.check_edges(plan, feature, &audit.selectors[feature])?;
+            } else {
+                ensure!(previous.0.len() == 1, "initial state has a body");
+            }
+            live = previous.0;
+        }
+        ensure!(
+            version == self.active.0.len() + self.versions.len(),
+            "unreferenced SAB records"
+        );
+        Ok(())
+    }
+}
+
+impl Graph {
+    fn check_edges(
+        &self,
+        plan: &super::graph::Graph,
+        feature: usize,
+        selectors: &[(u32, u32)],
+    ) -> Result<()> {
+        let edges = plan.features[feature].operation.edges();
+        ensure!(edges.len() == selectors.len(), "edge selector count");
+        for (edge, &(selector, key)) in edges.iter().zip(selectors) {
+            let mut matches=self.0.iter().enumerate().filter(|(_,r)|r.kind=="NMx_Matched_Entity-NamingMatching-attrib" && matches!(r.fields.as_slice(),
+                [_,_,Value::Int(43),Value::Int(1),Value::Int(s),Value::Int(-1),Value::Int(k),Value::Int(0)] if *s==selector as i32 && *k==key as i32));
+            let (at, tag) = matches
+                .next()
+                .ok_or_else(|| eyre!("no match for selected edge"))?;
+            let owner = self.get(tag.link(1)?)?;
+            ensure!(
+                matches.next().is_none()
+                    && owner.kind == "edge"
+                    && owner.attribute == Some(at as i32),
+                "ambiguous edge name"
+            );
+            let id = plan.features[edge.feature.0]
+                .operation
+                .sketch()
+                .ok_or_else(|| eyre!("no edge sketch"))?;
+            let [x, y] = plan.sketches[id.0].points[edge.corner.0];
+            for end in [0, 2] {
+                let p = self.get(self.get(owner.link(end)?)?.link(2)?)?.vec(0)? * 10.;
+                ensure!(
+                    (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6,
+                    "wrong selected edge"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn names(&self) -> impl Iterator<Item = (usize, &str, i32)> {
         self.0
             .iter()
             .enumerate()
@@ -314,6 +510,14 @@ impl Graph {
 
 /// Reopen only the finished CFB bytes, using the separate Inventor SAB reader
 pub fn solid(ipt: &[u8]) -> Result<ExactBody> {
+    Ok(checked(ipt, &super::graph::Graph::default(), &[])?.0)
+}
+
+pub(super) fn checked(
+    ipt: &[u8],
+    plan: &super::graph::Graph,
+    prior: &[&ExactBody],
+) -> Result<(ExactBody, std::collections::BTreeMap<String, f64>)> {
     use super::{class, document::Container};
     let file = Container::read(ipt)?;
     let segments = file.segments()?;
@@ -339,7 +543,10 @@ pub fn solid(ipt: &[u8]) -> Result<ExactBody> {
         .get(14..carrier.len().saturating_sub(18))
         .ok_or_else(|| eyre!("short kernel record"))?;
     ensure!(data.starts_with(MAGIC), "missing SAB signature");
-    let graph = Graph::parse(data)?;
+    let archive = Archive::parse(data)?;
+    let selectors = super::audit::check(&segments, plan)?;
+    archive.check(plan, prior, &selectors)?;
+    let graph = archive.active;
     let mut bodies = graph.bodies();
     let solid = bodies.next().ok_or_else(|| eyre!("no body"))?.1?;
     ensure!(bodies.next().is_none(), "multiple bodies");
@@ -348,11 +555,16 @@ pub fn solid(ipt: &[u8]) -> Result<ExactBody> {
         .find(|s| s.kind == "PmResultSegmentType")
         .and_then(|s| s.bulk.records.iter().find(|r| r.id == class::RESULTS))
         .ok_or_else(|| eyre!("missing result bounds"))?;
-    // the fixed result header, body reference and two empty lists precede
-    // the six coordinates, stored in cm
-    let mut coordinates = result
-        .payload
-        .get(50..98)
+    let mut lists = super::bytes::Reader::new(&result.payload);
+    lists.take(30)?;
+    let count = lists.count()?;
+    if count > 0 {
+        lists.take(4 + 4 * count)?;
+    }
+    lists.take(16)?;
+    let mut coordinates = lists
+        .rest()
+        .get(..48)
         .ok_or_else(|| eyre!("short result record"))?;
     let mut corner = || -> Result<V3> {
         Ok(v3(
@@ -375,7 +587,7 @@ pub fn solid(ipt: &[u8]) -> Result<ExactBody> {
         names.len() == graph.names().count() && !names.is_empty(),
         "invalid topology keys"
     );
-    Ok(solid)
+    Ok((solid, selectors.lengths))
 }
 
 #[cfg(test)]
@@ -385,6 +597,7 @@ mod tests {
     #[test]
     fn ellipse_readback_rejects_ratio_above_one() {
         let bad = Record {
+            attribute: None,
             kind: "ellipse-curve".into(),
             fields: vec![
                 Value::Vec(v3(0., 0., 0.)),
@@ -396,6 +609,7 @@ mod tests {
         };
         assert!(bad.curve().unwrap_err().to_string().contains("ratio"));
         let circle = Record {
+            attribute: None,
             kind: "ellipse-curve".into(),
             fields: vec![
                 Value::Vec(v3(0., 0., 0.)),
