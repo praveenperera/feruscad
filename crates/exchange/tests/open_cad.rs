@@ -299,6 +299,8 @@ fn only_solid_sources_offer_exact_targets() {
         let expected = match pair.source {
             #[cfg(feature = "inventor")]
             Format::Ipt | Format::Iam => [true; 5],
+            #[cfg(feature = "solidworks")]
+            Format::Sldprt | Format::Sldasm => [true; 5],
             Format::F3d
             | Format::F3z
             | Format::Step

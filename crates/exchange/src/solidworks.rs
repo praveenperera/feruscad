@@ -1,4 +1,4 @@
-//! SOLIDWORKS parts from shared placed boundaries and parametric histories
+//! SOLIDWORKS parts and assemblies with shared placed boundaries and part history export
 //!
 //! Every output is untested in SOLIDWORKS
 
@@ -13,6 +13,7 @@ mod ir;
 mod kernel;
 mod lower;
 mod property;
+pub(super) mod read;
 mod sketch;
 mod solid;
 mod units;

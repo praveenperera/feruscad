@@ -73,41 +73,27 @@ fn check_edges(trim: &TrimmedBody) -> Result<()> {
     Ok(())
 }
 
-use feruscad_kernel::{Assembly, Painted, Placement};
+pub(super) type ExactAssembly = crate::placed::ExactAssembly<ExactBody>;
 
-/// One kernel group per definition, with a child for each world placement
-#[derive(Debug)]
-pub(super) struct ExactAssembly {
-    tree: Assembly,
-    definitions: HashMap<String, (ExactBody, Painted, usize)>,
+impl crate::placed::BoundarySource for ExactBody {
+    fn solid(&self) -> &Arc<Solid> {
+        &self.solid
+    }
+    #[cfg(feature = "inventor")]
+    fn boundary_source(&self) -> crate::select::Boundary<'_> {
+        crate::select::Boundary::Exact(self)
+    }
 }
 
 impl ExactAssembly {
-    pub fn new() -> Result<Self> {
-        Ok(Self {
-            tree: Assembly::new("assembly")?,
-            definitions: HashMap::new(),
-        })
-    }
-
-    pub fn with_body(mut self, id: &str, body: ExactBody, places: Vec<Placement>) -> Result<Self> {
-        let mut group = Assembly::new(id)?;
-        for (i, world) in places.into_iter().enumerate() {
-            let child = Assembly::new(&format!("{id}-{}", i + 1))?
-                .with_shape(body.solid.clone())
-                .with_placement(world);
-            group = group.with_child(child)?;
-        }
-        self.tree = self.tree.with_child(group)?;
+    pub fn with_body(
+        self,
+        id: &str,
+        body: ExactBody,
+        places: Vec<feruscad_kernel::Placement>,
+    ) -> Result<Self> {
         let painted = body.solid.painted();
-        self.definitions
-            .insert(id.into(), (body, painted, self.tree.children().len() - 1));
-        Ok(self)
-    }
-
-    pub fn definition(&self, id: &str) -> Option<(&ExactBody, &Painted, &[Assembly])> {
-        let (body, paint, index) = self.definitions.get(id)?;
-        Some((body, paint, self.tree.children()[*index].children()))
+        self.with_definition(id, body, painted, places)
     }
 }
 

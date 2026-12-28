@@ -24,6 +24,8 @@ impl<'a> Ipt<'a> {
         let body = match part.boundary {
             Boundary::Step(source) => source.for_solid(part.shape.solid())?,
             Boundary::Exact(body) => body,
+            #[cfg(feature = "solidworks")]
+            Boundary::Solidworks(body) => body.for_ipt().map_err(encoding)?,
             Boundary::Unavailable => return Err(Refusal::UnsupportedPair),
         };
         inventor::supported(body).map_err(encoding)?;

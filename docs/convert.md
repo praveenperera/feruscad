@@ -105,3 +105,29 @@ has no editable timeline. Validation is offline only. **0 native Inventor runs**
 To serve a local copy, install the Rust target with `rustup target add wasm32-unknown-unknown`
 and run `site/build-convert.sh` from the repository root. Serve the whole `site/` folder over HTTP.
 The generated module is excluded from Git. See [the site instructions](../site/README.md).
+
+## Read SOLIDWORKS files with the Rust library
+
+Enable `solidworks` in `feruscad-exchange`. Use `solidworks_format` to identify
+SLDPRT parts and SLDASM assemblies by their contents. Call `solidworks_members`
+for each assembly, including subassemblies. Supply the files to `Exchange::open`
+in `Inputs.dependencies`. The reader uses only the last name in each path and
+ignores ASCII case. It never opens paths from the assembly.
+
+The reader imports saved solids in mm, with supported analytic surfaces,
+names and face colors. It skips non-solid bodies and suppressed occurrences
+and lists them in the report. It requires at least one solid. It uses saved
+rigid placements and flattens nested assemblies. You can select each copy
+separately. Components must use the default configuration. Missing or ambiguous
+files, cycles, mirrors, scale changes, virtual parts, assembly partitions and
+detected assembly cuts or welds stop import.
+
+Check `solidworks_history` for feature names, displayed dimensions and equation
+text. Missing indexes can leave this list incomplete. No feature replay, mates,
+materials or annotations transfer. Outputs include STEP, IGES, Parasolid XT
+and XB, FCStd, GLB, 3MF, STL and OBJ. With `inventor` enabled, one supported
+solid can also become a fixed IPT part.
+
+Only a subset of saved partition layouts is supported. Offline checks used
+generated parts, a CC0 blind-cut part and synthetic assemblies.
+**0 native SOLIDWORKS runs**.

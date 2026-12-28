@@ -76,6 +76,8 @@ pub(super) enum Boundary<'a> {
     /// The IPT writer has no original trims for these sources
     Unavailable,
     Exact(&'a crate::ExactBody),
+    #[cfg(feature = "solidworks")]
+    Solidworks(&'a crate::solidworks::read::Body),
 }
 
 #[derive(Debug)]
@@ -186,6 +188,11 @@ impl Session {
                     occurrences += positions.len();
                     solids.push(model.selected(item, positions)?);
                 }
+                #[cfg(feature = "solidworks")]
+                Model::Solidworks(model) => {
+                    occurrences += positions.len();
+                    solids.push(model.selected(item, positions)?);
+                }
                 Model::Neutral(definitions) => {
                     let own =
                         definitions[index]
@@ -255,6 +262,8 @@ impl Session {
             Model::Fusion(_) => Geometry::Solids(solids),
             #[cfg(feature = "inventor")]
             Model::Inventor(_) => Geometry::Solids(solids),
+            #[cfg(feature = "solidworks")]
+            Model::Solidworks(_) => Geometry::Solids(solids),
             Model::Meshes(_) => Geometry::Meshes(parts),
             Model::Drawing(_) => Geometry::Drawing(layers),
         };
@@ -301,8 +310,8 @@ impl Geometry<'_> {
     }
 }
 
-#[cfg(any(feature = "fusion", feature = "inventor"))]
-impl crate::exact::ExactAssembly {
+#[cfg(any(feature = "fusion", feature = "inventor", feature = "solidworks"))]
+impl<B: crate::placed::BoundarySource> crate::placed::ExactAssembly<B> {
     fn selected<'a>(
         &'a self,
         item: &'a Item,
@@ -324,7 +333,7 @@ impl crate::exact::ExactAssembly {
             colors: Colors::Exact,
             places,
             #[cfg(feature = "inventor")]
-            boundary: Boundary::Exact(_body),
+            boundary: _body.boundary_source(),
         })
     }
 }

@@ -1,0 +1,517 @@
+//! Import saved SOLIDWORKS boundaries and rigid component placements
+
+mod assembly;
+mod history;
+mod partition;
+mod storage;
+mod xml;
+
+pub use history::{SolidworksDimension, SolidworksFeature, SolidworksHistory};
+
+use crate::{
+    ExchangeError, Format, Input, Inventory, Item, Model, Outcome, Refusal, Transfer,
+    placed::ExactAssembly,
+};
+use eyre::{OptionExt, Result, WrapErr, bail, ensure};
+use feruscad_files::{MOST_BYTES, ParasolidReadError};
+use feruscad_kernel::{Painted, Placement, Solid, check_budget};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
+use storage::{Allowance, Storage, TREE};
+
+fn basename(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+fn failure(error: eyre::Report) -> Refusal {
+    error
+        .downcast_ref::<Refusal>()
+        .cloned()
+        .unwrap_or_else(|| Refusal::InvalidInput {
+            message: format!("SOLIDWORKS: {error:#}"),
+        })
+}
+
+fn configuration(path: &str) -> Option<u32> {
+    let suffix = path.strip_prefix("contents/config-")?;
+    let number = suffix.strip_suffix("-partition").unwrap_or(suffix);
+    let id = number.parse::<u32>().ok()?;
+    (number == id.to_string()).then_some(id)
+}
+
+pub(crate) struct Detected<'a> {
+    file: Storage<'a>,
+    format: Format,
+    allowance: Allowance,
+}
+
+fn identify(file: &Storage<'_>) -> Option<Format> {
+    if file.has(TREE) {
+        Some(Format::Sldasm)
+    } else if file.names.iter().any(|path| configuration(path).is_some()) {
+        Some(Format::Sldprt)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn detect(bytes: &[u8], limit: usize) -> Result<Option<Detected<'_>>, Refusal> {
+    let file = match Storage::open(bytes) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
+        Err(e) if e.downcast_ref::<Refusal>().is_some() => return Err(failure(e)),
+        Err(_) => return Ok(None),
+    };
+    Ok(identify(&file).map(|format| Detected {
+        format,
+        file,
+        allowance: Allowance::new(limit),
+    }))
+}
+
+/// Identify a SOLIDWORKS part or assembly by its streams even under another name
+pub fn solidworks_format(_name: &str, bytes: &[u8]) -> Option<Format> {
+    detect(bytes, MOST_BYTES)
+        .ok()
+        .flatten()
+        .map(|source| source.format)
+}
+
+/// Distinct active direct sibling basenames, in lowercase, without following saved paths
+pub fn solidworks_members(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
+    let mut source = detect(bytes, MOST_BYTES)?.ok_or(Refusal::UnsupportedFormat)?;
+    if source.format == Format::Sldprt {
+        return Ok(vec![]);
+    }
+    let data = source
+        .file
+        .read(TREE, &mut source.allowance)
+        .map_err(failure)?;
+    Ok(assembly::tree(&data)
+        .map_err(failure)?
+        .links
+        .into_iter()
+        .map(|link| link.member)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect())
+}
+
+/// The shared reader returns a kernel solid. Only IPT needs separate trim tables
+#[derive(Debug)]
+pub(crate) struct Body {
+    solid: Arc<Solid>,
+    #[cfg(feature = "inventor")]
+    trims: std::sync::OnceLock<crate::ExactBody>,
+}
+
+impl crate::placed::BoundarySource for Body {
+    fn solid(&self) -> &Arc<Solid> {
+        &self.solid
+    }
+    #[cfg(feature = "inventor")]
+    fn boundary_source(&self) -> crate::select::Boundary<'_> {
+        crate::select::Boundary::Solidworks(self)
+    }
+}
+
+#[cfg(feature = "inventor")]
+impl Body {
+    pub(crate) fn for_ipt(&self) -> Result<&crate::ExactBody> {
+        use feruscad_files::{IgesAssembly, PartName, read_iges, write_iges};
+        use feruscad_kernel::Tolerance;
+        if let Some(body) = self.trims.get() {
+            return Ok(body);
+        }
+        // recover shared trims through the portable exact boundary writer
+        let mut assembly = IgesAssembly::new();
+        assembly.part(PartName::from_label("solid")?, &self.solid);
+        let file = write_iges(&assembly)?;
+        ensure!(
+            file.report.faceted == 0 && file.report.splines == 0,
+            "IPT needs analytic faces"
+        );
+        let mut model = read_iges(file.text().as_bytes())?;
+        ensure!(
+            model.report.losses.is_empty() && model.bodies.len() == 1,
+            "incomplete trim recovery"
+        );
+        let trim = model.bodies.remove(0).boundary;
+        let body = crate::ExactBody::with_point_loops(trim, HashMap::new(), Tolerance::STANDARD)?;
+        ensure!(
+            crate::exact::matches(&self.solid.topology()?, &body.solid.topology()?)?,
+            "IPT trim recovery changed the source topology"
+        );
+        crate::exact::check_volume(&self.solid, &body.solid, 0.02)?;
+        check_budget()?;
+        Ok(self.trims.get_or_init(|| body))
+    }
+}
+
+struct Definition {
+    shape: Painted,
+    solid: Arc<Solid>,
+    places: Vec<Placement>,
+}
+
+#[derive(Clone)]
+enum Document {
+    Part(Rc<[(usize, Placement)]>),
+    Assembly(Rc<[assembly::Link]>),
+}
+
+struct Import<'a> {
+    supplied: HashMap<String, Input<'a>>,
+    decoded: HashMap<String, Document>,
+    active: HashSet<String>,
+    missing: BTreeSet<String>,
+    definitions: Vec<Definition>,
+    visits: usize,
+    allowance: Allowance,
+    inv: Inventory,
+}
+
+impl<'a> Import<'a> {
+    fn part(&mut self, label: &str, data: &[u8]) -> Result<Document> {
+        let model = partition::read(data, &mut self.allowance)?;
+        for missing in model.report.missing {
+            ensure!(
+                matches!(missing.reason, ParasolidReadError::NonSolid),
+                "unsupported body {}: {}",
+                missing.id,
+                missing.reason
+            );
+            self.inv.transfers.push(
+                Transfer::imported(
+                    label,
+                    "geometry",
+                    Outcome::Unsupported,
+                    "solidworks_non_solid_body",
+                )
+                .detail(format!("Non-solid body {} omitted", missing.id)),
+            );
+        }
+        ensure!(!model.bodies.is_empty(), "no closed solid");
+        for (property, reason, count) in [
+            (
+                "color",
+                "parasolid_color_lost",
+                model.report.missing_colors.len(),
+            ),
+            (
+                "name",
+                "parasolid_name_lost",
+                model.report.missing_names.len(),
+            ),
+        ] {
+            if count != 0 {
+                self.inv.transfers.push(
+                    Transfer::imported(label, property, Outcome::Missing, reason)
+                        .detail(format!("{count} unavailable records")),
+                );
+            }
+        }
+        let mut index = HashMap::new();
+        for (n, body) in model.bodies.into_iter().enumerate() {
+            check_budget()?;
+            let i = self.definitions.len();
+            ensure!(i < 16384, Refusal::LimitExceeded);
+            let shape = body.painted()?;
+            index.insert(body.id, i);
+            self.inv.items.push(Item {
+                id: format!("body{}", i + 1),
+                name: body.name.unwrap_or_else(|| format!("{label} #{}", n + 1)),
+                occurrences: vec![],
+                missing: None,
+            });
+            self.definitions.push(Definition {
+                shape,
+                solid: Arc::new(body.solid),
+                places: vec![],
+            });
+        }
+        let instances = model
+            .occurrences
+            .into_iter()
+            .map(|instance| (index[&instance.body], instance.placement))
+            .collect();
+        Ok(Document::Part(instances))
+    }
+
+    fn load(
+        &mut self,
+        label: &str,
+        mut file: Storage<'_>,
+        format: Format,
+        component: bool,
+    ) -> Result<Document> {
+        let config = history::inspect(&mut file, label, &mut self.allowance, &mut self.inv)?;
+        if component {
+            ensure!(
+                config
+                    .name
+                    .as_ref()
+                    .is_none_or(|s| s.eq_ignore_ascii_case("default")),
+                "non-default saved component {label}"
+            );
+        }
+        if format == Format::Sldasm {
+            let tree = assembly::tree(&file.read(TREE, &mut self.allowance)?)?;
+            ensure!(
+                config
+                    .name
+                    .as_ref()
+                    .is_none_or(|name| name == &tree.configuration),
+                "inconsistent active assembly configuration"
+            );
+            ensure!(
+                !component || tree.configuration.eq_ignore_ascii_case("default"),
+                "non-default subassembly"
+            );
+            for id in tree.suppressed {
+                self.inv.transfers.push(
+                    Transfer::imported(
+                        label,
+                        "occurrence",
+                        Outcome::Unsupported,
+                        "solidworks_suppressed_occurrence",
+                    )
+                    .detail(format!("Suppressed occurrence {id} omitted")),
+                );
+            }
+            ensure!(!tree.links.is_empty(), "no active occurrences");
+            assembly::check_geometry(&mut file, &mut self.allowance)?;
+            return Ok(Document::Assembly(tree.links.into()));
+        }
+        ensure!(!config.assembly, "missing assembly instance tree");
+        let ids = file
+            .names
+            .iter()
+            .filter_map(|path| configuration(path))
+            .collect::<BTreeSet<_>>();
+        let id = match config.id {
+            Some(id) => id,
+            None if ids.len() == 1 => *ids.first().ok_or_eyre("missing partition")?,
+            None => bail!("ambiguous saved configuration"),
+        };
+        let path = format!("contents/config-{id}");
+        let partition = format!("{path}-partition");
+        if file.has(&partition) {
+            if file.has(&path) {
+                history::assignments(&mut self.inv, label, file.read(&path, &mut self.allowance))?;
+            }
+            let data = file.read(&partition, &mut self.allowance)?;
+            self.part(label, &data)
+        } else {
+            let data = file.read(&path, &mut self.allowance)?;
+            self.part(label, &data)
+        }
+    }
+
+    fn visit(
+        &mut self,
+        name: &str,
+        format: Format,
+        source: Option<Storage<'a>>,
+        world: Placement,
+        path: &str,
+    ) -> Result<()> {
+        check_budget()?;
+        self.visits += 1;
+        ensure!(
+            self.visits <= 16384 && self.active.len() < 32 && path.len() <= 1024,
+            Refusal::LimitExceeded
+        );
+        let Some(&input) = self.supplied.get(name) else {
+            self.missing.insert(name.into());
+            return Ok(());
+        };
+        ensure!(self.active.insert(name.into()), "cyclic assembly at {name}");
+        let doc = if let Some(doc) = self.decoded.get(name) {
+            doc.clone()
+        } else {
+            let component = source.is_none();
+            let file = match source {
+                Some(file) => file,
+                None => Storage::open(input.bytes)?.ok_or_eyre("invalid supplied member")?,
+            };
+            ensure!(
+                identify(&file) == Some(format),
+                "wrong component type for {name}"
+            );
+            let doc = self
+                .load(basename(input.name), file, format, component)
+                .wrap_err_with(|| format!("reading {name}"))?;
+            self.decoded.insert(name.into(), doc.clone());
+            doc
+        };
+        match doc {
+            Document::Part(instances) => {
+                for (i, &(index, local)) in instances.iter().enumerate() {
+                    ensure!(self.inv.occurrences.known < 16384, Refusal::LimitExceeded);
+                    let item = &mut self.inv.items[index];
+                    item.occurrences
+                        .push(format!("{}@{path}{}", item.id, i + 1));
+                    self.definitions[index]
+                        .places
+                        .push(Placement::new(local.then(world).map())?);
+                    self.inv.occurrences.known += 1;
+                }
+            }
+            Document::Assembly(links) => {
+                for link in links.iter() {
+                    self.visit(
+                        &link.member,
+                        link.format,
+                        None,
+                        Placement::new(link.place.then(world).map())?,
+                        &format!("{path}{}/", link.id),
+                    )?;
+                }
+            }
+        }
+        self.active.remove(name);
+        Ok(())
+    }
+
+    fn resolve(
+        &mut self,
+        primary: Input<'a>,
+        dependencies: &[Input<'a>],
+        file: Storage<'a>,
+    ) -> Result<ExactAssembly<Body>> {
+        for input in std::iter::once(&primary).chain(dependencies) {
+            check_budget()?;
+            let name = basename(input.name).to_ascii_lowercase();
+            ensure!(
+                self.supplied.insert(name.clone(), *input).is_none(),
+                "ambiguous supplied member {name}"
+            );
+        }
+        self.visit(
+            &basename(primary.name).to_ascii_lowercase(),
+            self.inv.format,
+            Some(file),
+            Placement::STILL,
+            "",
+        )?;
+        if !self.missing.is_empty() {
+            let names = std::mem::take(&mut self.missing)
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("missing supplied members {names}");
+        }
+        let mut model = ExactAssembly::new()?;
+        for (item, def) in self.inv.items.iter().zip(self.definitions.drain(..)) {
+            check_budget()?;
+            model = model.with_definition(
+                &item.id,
+                Body {
+                    solid: def.solid,
+                    #[cfg(feature = "inventor")]
+                    trims: Default::default(),
+                },
+                def.shape,
+                def.places,
+            )?;
+        }
+        Ok(model)
+    }
+}
+
+pub(crate) fn open<'a>(
+    primary: Input<'a>,
+    dependencies: &[Input<'a>],
+    Detected {
+        file,
+        format,
+        allowance,
+    }: Detected<'a>,
+) -> Result<(Inventory, Model), ExchangeError> {
+    let mut inv = Inventory::new(primary.name, format, Some(1000.));
+    for (property, outcome, reason, detail) in [
+        (
+            "history",
+            Outcome::Unsupported,
+            "solidworks_read_only_history",
+            "Saved indexes are read-only. No feature or equation replay.",
+        ),
+        (
+            "appearance",
+            Outcome::Unsupported,
+            "solidworks_metadata_omitted",
+            "Materials, annotations and document properties omitted.",
+        ),
+        (
+            "units",
+            Outcome::Translated,
+            "physical_scale_to_mm",
+            "Parasolid coordinates and placements converted from m to mm.",
+        ),
+        (
+            "validation",
+            Outcome::Unsupported,
+            "no_native_validation",
+            "0 native SOLIDWORKS runs",
+        ),
+    ] {
+        inv.transfers
+            .push(Transfer::imported("document", property, outcome, reason).detail(detail));
+    }
+    if format == Format::Sldasm {
+        inv.transfers.push(
+            Transfer::imported(
+                "document",
+                "assembly",
+                Outcome::Translated,
+                "solidworks_saved_placements",
+            )
+            .detail("Saved rigid placements only. Groups flattened and mates omitted."),
+        );
+    }
+    let mut import = Import {
+        supplied: HashMap::new(),
+        decoded: HashMap::new(),
+        active: HashSet::new(),
+        missing: BTreeSet::new(),
+        definitions: vec![],
+        visits: 0,
+        allowance,
+        inv,
+    };
+    let result = import.resolve(primary, dependencies, file);
+    let mut inv = import.inv;
+    inv.definitions.known = inv.items.len();
+    match result {
+        Ok(model) => {
+            inv.transfers.push(Transfer::imported(
+                "document",
+                "geometry",
+                Outcome::Translated,
+                "fixed_imported_brep",
+            ));
+            Ok((inv, Model::Solidworks(Box::new(model))))
+        }
+        Err(error) => {
+            let reason = failure(error);
+            inv.occurrences.unknown += 1;
+            inv.transfers.push(
+                Transfer::imported(
+                    "document",
+                    "geometry",
+                    Outcome::Missing,
+                    "solidworks_incomplete",
+                )
+                .detail(reason.to_string()),
+            );
+            Err(ExchangeError::InvalidSource {
+                reason,
+                inventory: Box::new(inv),
+            })
+        }
+    }
+}

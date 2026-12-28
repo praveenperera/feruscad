@@ -1,0 +1,694 @@
+//! Portable SOLIDWORKS import and offline evidence
+#![cfg(feature = "solidworks")]
+
+use cfb::{CompoundFile, Version};
+use feruscad_exchange::{
+    Exchange, ExchangeError, Format, Input, Inputs, Limits, Origin, Outcome, Policy, Refusal,
+    Selection, Session, Target, solidworks_format, solidworks_members, write_solidworks,
+    write_solidworks_fixed,
+};
+use feruscad_files::{
+    FileUnit, ParasolidAssembly, ParasolidName, ParasolidSchema,
+    parametric::{
+        FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts, Parameters,
+        ParametricModel, PlannedLoop, PlannedPart, PlannedPoint, PlannedRule, PlannedSketch,
+        StepOrigin,
+    },
+    read_parasolid, read_stl, write_parasolid_xb,
+};
+use feruscad_kernel::{
+    BoxPosition, Budget, Limit, ORIGIN, Placement, PlaneName, RoundOptions, Surface, block,
+    cylinder, v2, v3,
+};
+use flate2::{Compression, write::ZlibEncoder};
+use std::{
+    io::{Cursor, Read, Write},
+    sync::{Arc, atomic::AtomicBool},
+};
+
+const PARTITION: &str = "Contents/Config-0-Partition";
+const TREE: &str = "swXmlContents/COMPINSTANCETREE";
+const STILL: &str = "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1";
+
+fn compound(streams: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut file = CompoundFile::create_with_version(Version::V3, Cursor::new(vec![])).unwrap();
+    file.create_storage("Contents").unwrap();
+    file.create_storage("swXmlContents").unwrap();
+    for (name, bytes) in streams {
+        file.create_stream(name).unwrap().write_all(bytes).unwrap();
+    }
+    file.flush().unwrap();
+    file.into_inner().into_inner()
+}
+
+fn stream(bytes: &[u8], path: &str) -> Vec<u8> {
+    let mut file = CompoundFile::open_strict(Cursor::new(bytes)).unwrap();
+    let mut data = vec![];
+    file.open_stream(path)
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    data
+}
+
+fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut writer = ZlibEncoder::new(vec![], Compression::default());
+    writer.write_all(data).unwrap();
+    writer.finish().unwrap()
+}
+
+fn editable() -> Vec<u8> {
+    let key = |s: &str| s.parse::<Key>().unwrap();
+    let points = [
+        ("a", 0., 0.),
+        ("b", 20., 0.),
+        ("c", 20., 16.),
+        ("d", 0., 16.),
+    ];
+    let sketch = PlannedSketch::new(
+        points
+            .map(|(name, x, y)| PlannedPoint {
+                name: key(name),
+                near: v2(x, y),
+            })
+            .to_vec(),
+        vec![
+            PlannedRule::At {
+                point: key("a"),
+                x: Formula::mm(0.),
+                y: Formula::mm(0.),
+            },
+            PlannedRule::Horizontal {
+                a: key("a"),
+                b: key("b"),
+            },
+            PlannedRule::Horizontal {
+                a: key("c"),
+                b: key("d"),
+            },
+            PlannedRule::Vertical {
+                a: key("b"),
+                b: key("c"),
+            },
+            PlannedRule::Vertical {
+                a: key("a"),
+                b: key("d"),
+            },
+            PlannedRule::Distance {
+                a: key("a"),
+                b: key("b"),
+                length: Formula::mm(20.),
+            },
+            PlannedRule::Distance {
+                a: key("a"),
+                b: key("d"),
+                length: Formula::mm(16.),
+            },
+        ],
+        PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).to_vec()),
+        vec![],
+    )
+    .unwrap();
+    let model = ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: Parameters::new(vec![(key("height"), Formula::mm(10.))]).unwrap(),
+            parts: vec![PlannedPart {
+                name: key("plate"),
+                first: FirstFeature {
+                    name: key("base"),
+                    work: FirstWork::Pad {
+                        on: PlaneName::Xy,
+                        sketch,
+                        height: Formula::of(&key("height")),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                then: vec![],
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    write_solidworks(
+        &model.rebuild().unwrap(),
+        &key("plate"),
+        HistoryMode::Strict,
+    )
+    .unwrap()
+    .bytes
+}
+
+fn plate() -> feruscad_kernel::Solid {
+    block(v3(20., 16., 10.), BoxPosition::Corner(ORIGIN)).unwrap()
+}
+
+fn fixed() -> Vec<u8> {
+    let hole = cylinder(
+        3.,
+        14.,
+        RoundOptions {
+            at: v3(10., 8., -2.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    write_solidworks_fixed("Drilled", &plate().cut(&hole).unwrap(), Placement::STILL)
+        .unwrap()
+        .bytes
+}
+
+fn open(bytes: &[u8]) -> Session {
+    Exchange::open(Inputs::new("source", bytes), Limits::default()).unwrap()
+}
+
+fn convert(session: &Session, selection: Selection, target: Target) -> Vec<u8> {
+    let mut bytes = vec![];
+    let plan = session
+        .plan(session.select(selection).unwrap(), target, Policy::Standard)
+        .unwrap();
+    plan.execute(&mut bytes, |_| {})
+        .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+    bytes
+}
+
+fn measure(
+    session: &Session,
+    selection: Selection,
+) -> (f64, feruscad_kernel::V3, feruscad_kernel::V3) {
+    let stl = convert(session, selection, Target::StlBinary);
+    let mesh = read_stl(&stl, FileUnit::Millimeter).unwrap();
+    let bounds = mesh.bounds().unwrap();
+    (mesh.volume(), bounds.low, bounds.high)
+}
+
+fn has(session: &Session, reason: &str) -> bool {
+    session
+        .inspect()
+        .transfers
+        .iter()
+        .any(|t| t.reason == reason && t.origin == Origin::Imported)
+}
+
+#[test]
+fn both_writers_reach_exact_and_mesh_targets() {
+    for (bytes, hole) in [(editable(), false), (fixed(), true)] {
+        let volume = if hole {
+            3200. - 90. * std::f64::consts::PI
+        } else {
+            3200.
+        };
+        assert_eq!(
+            solidworks_format("wrong.sldasm", &bytes),
+            Some(Format::Sldprt)
+        );
+        let session = open(&bytes);
+        let inv = session.inspect();
+        assert_eq!(
+            (inv.format, inv.millimeters_per_unit),
+            (Format::Sldprt, Some(1000.))
+        );
+        assert!(inv.transfers.iter().any(
+            |t| t.reason == "solidworks_read_only_history" && t.outcome == Outcome::Unsupported
+        ));
+        for reason in [
+            "physical_scale_to_mm",
+            "solidworks_metadata_omitted",
+            "no_native_validation",
+        ] {
+            assert!(has(&session, reason));
+        }
+        assert_eq!(inv.solidworks_history.len(), 1);
+        let history = &inv.solidworks_history[0];
+        assert_eq!(history.configuration.as_deref(), Some("Default"));
+        if !hole {
+            assert!(history.features.iter().any(
+                |f| f.kind == "Boss-Extrude" && f.dimensions.iter().any(|d| d.value == "10mm")
+            ));
+            assert!(history.equations.iter().any(|e| e == "\"height\" = 10mm"));
+        }
+        for target in [
+            Target::Step,
+            Target::Xt,
+            Target::Xb,
+            Target::Iges,
+            Target::Fcstd,
+            Target::Glb,
+            Target::Threemf,
+            Target::StlBinary,
+            Target::Obj,
+            #[cfg(feature = "inventor")]
+            Target::Ipt,
+        ] {
+            let saved = convert(&session, Selection::Whole, target);
+            let mut input = Inputs::new("saved", &saved);
+            if matches!(target, Target::StlBinary | Target::Obj) {
+                input.unit = Some(FileUnit::Millimeter);
+            }
+            let reopened = Exchange::open(input, Limits::default()).unwrap();
+            let (v, low, high) = measure(&reopened, Selection::Whole);
+            assert!((v - volume).abs() < 3., "{target:?}: {v}");
+            assert!(
+                low.distance_to(ORIGIN) < 1e-4 && high.distance_to(v3(20., 16., 10.)) < 1e-4,
+                "{target:?}: {low:?} {high:?}"
+            );
+            if matches!(
+                target,
+                Target::Step | Target::Xt | Target::Xb | Target::Iges | Target::Fcstd | Target::Ipt
+            ) {
+                let xb = convert(&reopened, Selection::Whole, Target::Xb);
+                let body = read_parasolid(&xb).unwrap().bodies.remove(0);
+                assert_eq!(body.solid.face_numbers().iter().any(|&id|matches!(body.solid.surface(id),Some(Surface::Cylinder{radius,..}) if (radius-3.).abs()<1e-6)),hole,"{target:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires SW_CC0 and SW_EVIDENCE for the offline geometry check"]
+fn offline() {
+    let dir = std::path::PathBuf::from(std::env::var("SW_EVIDENCE").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let cc0 = std::fs::read(std::env::var("SW_CC0").unwrap()).unwrap();
+    for (name, bytes) in [("blind", cc0), ("editable", editable()), ("fixed", fixed())] {
+        assert_eq!(solidworks_format("source", &bytes), Some(Format::Sldprt));
+        let session = open(&bytes);
+        assert_eq!(session.inspect().definitions.known, 1);
+        if name == "blind" {
+            assert!((measure(&session, Selection::Whole).0 - 31500.).abs() < 1e-3);
+            assert!(
+                session.inspect().solidworks_history[0]
+                    .features
+                    .iter()
+                    .any(|f| f.name == "Cut-Extrude1")
+            );
+        } else {
+            std::fs::write(dir.join(format!("{name}.SLDPRT")), bytes).unwrap();
+        }
+        for (ext, target) in [("step", Target::Step), ("FCStd", Target::Fcstd)] {
+            std::fs::write(
+                dir.join(format!("{name}.{ext}")),
+                convert(&session, Selection::Whole, target),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn multibody_raw_and_compressed_partitions_keep_local_placements_and_color() {
+    let red = plate().painted().with_color("#ff0000".parse().unwrap());
+    let plain = plate().painted();
+    let group = ParasolidAssembly::Group {
+        name: ParasolidName::new("plates").unwrap(),
+        children: vec![
+            (
+                Placement::STILL,
+                ParasolidAssembly::part("red", &red).unwrap(),
+            ),
+            (
+                Placement::shift(v3(24., 0., 0.)).unwrap(),
+                ParasolidAssembly::part("plain", &plain).unwrap(),
+            ),
+        ],
+    };
+    let xb = write_parasolid_xb(&group, ParasolidSchema::V13006)
+        .unwrap()
+        .data;
+    for (path, data) in [(PARTITION, xb.clone()), ("Contents/Config-0", zlib(&xb))] {
+        let session = open(&compound(&[(path, &data)]));
+        assert!(has(&session, "solidworks_inventory_unavailable"));
+        assert_eq!(session.inspect().definitions.known, 2);
+        let (v, low, high) = measure(&session, Selection::Whole);
+        assert!((v - 6400.).abs() < 1e-5 && low == ORIGIN && high == v3(44., 16., 10.));
+        let out = read_parasolid(&convert(&session, Selection::Whole, Target::Xt)).unwrap();
+        assert_eq!(
+            out.bodies
+                .iter()
+                .find(|b| b.name.as_deref() == Some("red"))
+                .unwrap()
+                .painted()
+                .unwrap()
+                .triangle_colors()[feruscad_kernel::Id::new(0)],
+            Some("#ff0000".parse().unwrap())
+        );
+    }
+}
+
+#[test]
+fn a_partial_index_keeps_the_active_saved_solid() {
+    let part = editable();
+    let index = stream(&part, "swXmlContents/Features");
+    let index = String::from_utf8(index)
+        .unwrap()
+        .replace("swID=\"0\"", "swID=\"2\"")
+        .replace(
+            "</swSolidWorks>",
+            r#"<swFeature swName="Pad &amp; boss" swType="Boss-Extrude"/></swSolidWorks>"#,
+        );
+    let partition = stream(&part, PARTITION);
+    let bytes = compound(&[
+        ("Contents/Config-2-Partition", &partition),
+        (PARTITION, b"other configuration"),
+        ("swXmlContents/Features", index.as_bytes()),
+        ("swXmlContents/KeyWords", b"<Keywords><broken>"),
+    ]);
+    let session = open(&bytes);
+    assert!(has(&session, "solidworks_inventory_incomplete"));
+    assert_eq!(
+        session.inspect().solidworks_history[0].features[0].name,
+        "Pad & boss"
+    );
+    assert_eq!(
+        session.inspect().solidworks_history[0]
+            .configuration
+            .as_deref(),
+        Some("Default")
+    );
+    assert!((measure(&session, Selection::Whole).0 - 3200.).abs() < 1e-6);
+    let ambiguous = compound(&[
+        ("Contents/Config-2-Partition", &partition),
+        (PARTITION, &partition),
+    ]);
+    assert!(Exchange::open(Inputs::new("p", &ambiguous), Limits::default()).is_err());
+}
+
+fn tree(links: &[(&str, &str, bool)]) -> String {
+    let mut files = String::new();
+    let mut models = String::new();
+    let mut instances = String::new();
+    for (i, (name, transform, suppressed)) in links.iter().enumerate() {
+        let ty = if name.to_ascii_lowercase().ends_with(".sldasm") {
+            "ASSEMBLY"
+        } else {
+            "PART"
+        };
+        let flag = if *suppressed { "YES" } else { "NO" };
+        files += &format!(r#"<swFile id="f{i}" swDocType="{ty}" swPath="{name}"/>"#);
+        models +=
+            &format!(r#"<swModel id="m{i}" swFileRef="f{i}" swConfigurationName="Default"/>"#);
+        instances += &format!(
+            r#"<swReference id="{i}" swModelRef="m{i}" swSuppressed="{flag}" swTransform="{transform}"/>"#
+        );
+    }
+    format!(
+        r#"<swSolidWorks><swHeader><swFile id="root" swDocType="ASSEMBLY" swPath="root.sldasm"/>{files}</swHeader>
+        <swModelList><swModel id="base" swFileRef="root">{instances}</swModel>{models}</swModelList>
+        <swConfigurationList><swConfiguration swName="Default" swModelRef="base" swMostRecentConfiguration="YES"/></swConfigurationList></swSolidWorks>"#
+    )
+}
+
+fn assembly(links: &[(&str, &str, bool)]) -> Vec<u8> {
+    compound(&[(TREE, tree(links).as_bytes())])
+}
+
+fn resolve(root: &[u8], deps: &[(&str, &[u8])]) -> Result<Session, ExchangeError> {
+    let mut input = Inputs::new("Root.SLDASM", root);
+    input.dependencies = deps
+        .iter()
+        .map(|&(name, bytes)| Input { name, bytes })
+        .collect();
+    Exchange::open(input, Limits::default())
+}
+
+#[test]
+fn nested_shared_placements_compose_in_world_mm_and_omit_suppressed() {
+    let part = editable();
+    let sub = assembly(&[(
+        r"C:\work\Plate.SLDPRT",
+        "1 0 0 0 0 1 0 0 0 0 1 0 0.01 0 0 1",
+        false,
+    )]);
+    let root = assembly(&[
+        (
+            "dir/sub.sldasm",
+            "0.6 0.8 0 0 -0.8 0.6 0 0 0 0 1 0 0.05 0.02 0.03 1",
+            false,
+        ),
+        ("sub.sldasm", STILL, false),
+        ("omitted.sldprt", "", true),
+    ]);
+    assert_eq!(
+        solidworks_format("wrong.sldprt", &root),
+        Some(Format::Sldasm)
+    );
+    assert_eq!(solidworks_members(&root).unwrap(), ["sub.sldasm"]);
+    assert_eq!(solidworks_members(&sub).unwrap(), ["plate.sldprt"]);
+    let session = resolve(
+        &root,
+        &[("supplied/PLATE.sldprt", &part), ("Sub.SLDASM", &sub)],
+    )
+    .unwrap();
+    let inv = session.inspect();
+    assert_eq!((inv.definitions.known, inv.occurrences.known), (1, 2));
+    assert!(has(&session, "solidworks_suppressed_occurrence"));
+    let ids = &inv.items[0].occurrences;
+    assert_ne!(ids[0], ids[1]);
+    for (id, want_low, want_high) in [
+        (&ids[0], v3(43.2, 28., 30.), v3(68., 53.6, 40.)),
+        (&ids[1], v3(10., 0., 0.), v3(30., 16., 10.)),
+    ] {
+        let selected = Selection::Subset(vec![id.clone()]);
+        let (volume, low, high) = measure(&session, selected);
+        assert!(
+            (volume - 3200.).abs() < 0.01
+                && low.distance_to(want_low) < 1e-4
+                && high.distance_to(want_high) < 1e-4,
+            "{volume} {low:?} {high:?}"
+        );
+    }
+    let out = read_parasolid(&convert(&session, Selection::Whole, Target::Xb)).unwrap();
+    assert_eq!((out.bodies.len(), out.occurrences.len()), (1, 2));
+}
+
+#[test]
+fn missing_nested_members_are_reported_once_and_ambiguous_or_cyclic_links_fail() {
+    let root = assembly(&[("sub.sldasm", STILL, false), ("x.sldprt", STILL, false)]);
+    let sub = assembly(&[("X.SLDPRT", STILL, false), ("y.sldprt", STILL, false)]);
+    let error = resolve(&root, &[("sub.sldasm", &sub)])
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "SOLIDWORKS: missing supplied members x.sldprt, y.sldprt"
+    );
+    let error = resolve(&root, &[("sub.sldasm", &sub), ("other/Sub.SLDASM", &sub)]).unwrap_err();
+    assert!(error.to_string().contains("ambiguous"));
+    let cyclic = assembly(&[("root.sldasm", STILL, false)]);
+    assert!(
+        resolve(&root, &[("sub.sldasm", &cyclic)])
+            .unwrap_err()
+            .to_string()
+            .contains("cyclic")
+    );
+}
+
+#[test]
+fn no_unplaced_or_embedded_geometry_can_disappear() {
+    for transform in [
+        "-1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1",
+        "1 0 0 0 0.1 1 0 0 0 0 1 0 0 0 0 1",
+        "1 0 0 0 0 2 0 0 0 0 1 0 0 0 0 1",
+        "1 0 0 0 0 1 0 0 0 0 1 0 NaN 0 0 1",
+    ] {
+        let input = assembly(&[("plate.sldprt", transform, false)]);
+        assert!(
+            solidworks_members(&input)
+                .unwrap_err()
+                .to_string()
+                .contains("non-rigid")
+        );
+    }
+    let inactive = assembly(&[("absent.sldprt", "", true)]);
+    assert!(
+        resolve(&inactive, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("no active occurrences")
+    );
+    let part = editable();
+    let tree = tree(&[("plate.sldprt", STILL, false)]);
+    for invalid in [
+        tree.replace("swSuppressed=\"NO\"", "swSuppressed=\"MAYBE\""),
+        tree.replace(
+            "swSuppressed=",
+            "swIsVirtualComponent=\"YES\" swSuppressed=",
+        ),
+        tree.replace("plate.sldprt", "bad:plate.sldprt"),
+        tree.replace(
+            "swConfigurationName=\"Default\"",
+            "swConfigurationName=\"Other\"",
+        ),
+        tree.replace("swTransform=", "swTransform=\"\" swTransform="),
+    ] {
+        assert!(solidworks_members(&compound(&[(TREE, invalid.as_bytes())])).is_err());
+    }
+    for feature in [
+        ("Contents/Config-0-ResolvedFeatures", b"moWeld_c".as_slice()),
+        (
+            "swXmlContents/KeyWords",
+            br#"<Keywords><Feature Name="Cut1" Type="Cut-Extrude"/></Keywords>"#,
+        ),
+    ] {
+        let cut = compound(&[(TREE, tree.as_bytes()), feature]);
+        assert!(
+            resolve(&cut, &[("plate.sldprt", &part)])
+                .unwrap_err()
+                .to_string()
+                .contains("assembly-level")
+        );
+    }
+    let cut = compound(&[
+        (TREE, tree.as_bytes()),
+        (PARTITION, &stream(&part, PARTITION)),
+    ]);
+    assert!(
+        resolve(&cut, &[("plate.sldprt", &part)])
+            .unwrap_err()
+            .to_string()
+            .contains("assembly-level")
+    );
+}
+
+fn limited(bytes: &[u8], input_bytes: usize) -> Result<Session, ExchangeError> {
+    Exchange::open(
+        Inputs::new("source", bytes),
+        Limits {
+            input_bytes,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn shared_sector_chains_and_zlib_expansion_each_consume_the_input_allowance() {
+    let partition = stream(&editable(), PARTITION);
+    let mut bytes = compound(&[
+        (PARTITION, &partition),
+        ("swXmlContents/Features", &vec![b' '; 65536]),
+        ("swXmlContents/KeyWords", b""),
+    ]);
+    let entry = |name: &str| {
+        let name = name
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        bytes
+            .as_chunks::<128>()
+            .0
+            .iter()
+            .position(|row| row[66] == 2 && row.starts_with(&name))
+            .unwrap()
+            * 128
+            + 116
+    };
+    let start = entry("Features");
+    let dest = entry("KeyWords");
+    bytes.copy_within(start..start + 12, dest);
+    assert!(bytes.len() < 100000);
+    assert_eq!(
+        limited(&bytes, 200000).unwrap().inspect().definitions.known,
+        1
+    );
+    let bomb = compound(&[(PARTITION, &zlib(&vec![0; 200000]))]);
+    for input in [&bytes, &bomb] {
+        assert!(matches!(
+            limited(input, 100000),
+            Err(ExchangeError::InvalidSource {
+                reason: Refusal::LimitExceeded,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn truncation_corruption_cancellation_and_triangle_limits_are_enforced() {
+    let part = editable();
+    let mut data = zlib(&stream(&part, PARTITION));
+    let mut damaged = part.clone();
+    damaged[30] = 0;
+    for bytes in [
+        &part[..part.len() - 1],
+        &damaged,
+        &compound(&[(PARTITION, &data[..data.len() - 1])]),
+    ] {
+        assert!(Exchange::open(Inputs::new("test.sldprt", bytes), Limits::default()).is_err());
+    }
+    *data.last_mut().unwrap() ^= 1;
+    assert!(
+        Exchange::open(
+            Inputs::new("source", &compound(&[(PARTITION, &data)])),
+            Limits::default()
+        )
+        .is_err()
+    );
+    let budget = Budget {
+        stop: Some(Arc::new(AtomicBool::new(true))),
+        ..Default::default()
+    };
+    assert!(matches!(
+        Exchange::open(
+            Inputs::new("p", &part),
+            Limits {
+                budget,
+                ..Default::default()
+            }
+        ),
+        Err(ExchangeError::Budget(Limit::Stopped))
+    ));
+    for limits in [
+        Limits {
+            triangles: 11,
+            ..Default::default()
+        },
+        Limits {
+            encoded_triangles: 11,
+            ..Default::default()
+        },
+    ] {
+        let session = Exchange::open(Inputs::new("p", &part), limits).unwrap();
+        let selection = session.select(Selection::Whole).unwrap();
+        assert!(matches!(
+            session.plan(selection, Target::StlBinary, Policy::Standard),
+            Err(Refusal::LimitExceeded)
+        ));
+    }
+}
+
+#[test]
+fn non_solid_beside_a_ball_is_reported_but_a_broken_solid_stops_the_import() {
+    let header = "T51 : TRANSMIT FILE created by modeller version 130000017 SCH_1300000_130060 ";
+    let ball = concat!(
+        "12 2 7 0 0 0 0 0 0 1e3 1e-8 0 0 0 1 0 1 1 5 8 0 0 3 0 0 ",
+        "19 3 1 0 2 4 0 6 V19 4 2 0 2 0 3 5 S",
+        "13 5 3 0 2 0 7 0 0 4 0 13 6 4 0 0 0 0 0 0 3 7 ",
+        "14 7 5 0 ?0 0 0 5 8 +0 0 0 0 6 53 8 6 0 7 0 0 0 +0 0 0 .005 0 0 1 1 0 0 ",
+    );
+    let source = |kind, with_ball| {
+        let roots = if with_ball {
+            format!("74 2 1 2 0 2 12 {ball}")
+        } else {
+            "74 1 1 1 0 12 ".into()
+        };
+        let text = format!(
+            "{header}{roots}12 12 7 0 0 0 0 0 0 1e3 1e-8 0 0 0 1 0 {kind} 1 0 0 0 0 0 0 0 1 0 "
+        );
+        compound(&[(PARTITION, text.as_bytes())])
+    };
+    let session = open(&source(6, true));
+    assert_eq!(session.inspect().definitions.known, 1);
+    assert!(has(&session, "solidworks_non_solid_body"));
+    assert!((measure(&session, Selection::Whole).0 - 500. * std::f64::consts::PI / 3.).abs() < 5.);
+    for (data, why) in [
+        (source(6, false), "no closed solid"),
+        (source(1, true), "unsupported body"),
+    ] {
+        assert!(
+            Exchange::open(Inputs::new("part", &data), Limits::default())
+                .unwrap_err()
+                .to_string()
+                .contains(why)
+        );
+    }
+}

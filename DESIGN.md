@@ -406,9 +406,38 @@ The optional `fusion` feature of `feruscad-exchange` writes F3D parts.
 **0 native Fusion runs**. Open, recompute, save and reopen in Autodesk Fusion
 remain unverified.
 
-## SOLIDWORKS parts
+## SOLIDWORKS parts and assemblies
 
-The `solidworks` feature of `feruscad-exchange` provides two SLDPRT writers.
+The optional `solidworks` reader accepts host-supplied bytes. It detects SLDPRT
+configuration streams and the SLDASM component tree in compound documents and
+indexed version 4 archives. It checks the directory against local archive entries
+and checks sizes and CRCs on extraction. Logical stream reads and all decompression
+share the smaller of `Limits.input_bytes` and 128 MiB across the import. Aliases
+of one sector chain consume the allowance on each read.
+
+The reader uses the saved configuration ID, or the only configuration if the
+index is unavailable. It reads raw or zlib-compressed transmissions and framed
+partitions. For supported 13006 and embedded 32001 partition worlds, it follows
+the body chain and supplies a root list to `feruscad_files::read_parasolid`.
+The embedded adapter adds absent mesh links as null references. It supports
+two-byte references and a subset of analytic and attribute records. Unknown
+layouts and incomplete solid bodies stop import. Non-solid bodies are reported
+and omitted. Rollback data never supplies the final shape.
+
+`solidworks_members` returns direct active basenames. The caller supplies the
+transitive set in `Inputs.dependencies`. The reader composes rigid placements,
+shares definitions across copies and keeps each occurrence selectable in world
+coordinates. It accepts external components in their default configuration.
+It refuses missing or ambiguous members, cycles, virtual components and assembly
+partitions. It also checks for cuts and welds in known feature records. It does
+not evaluate assembly features or solve mates. Assembly tests are synthetic.
+
+The optional inventory contains read-only index entries and quoted assignments.
+Names and face colors come from Parasolid where available. IPT export recovers
+analytic trims on demand through the portable IGES writer and reader and checks
+topology and volume. The SOLIDWORKS reader has no native or cadmpeg dependency.
+
+The same feature of `feruscad-exchange` provides two SLDPRT writers.
 `write_solidworks` takes one rebuilt part in local coordinates. It supports a rectangular XY pad at the
 origin and up to 100 steps after the pad. Circular pockets can start on either cap. Rectangular
 pockets can start on the top face or on the XY plane along its normal. A rectangular pocket on

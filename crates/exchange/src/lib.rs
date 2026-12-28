@@ -18,6 +18,8 @@ mod inventor;
 mod mesh;
 mod neutral;
 mod output;
+#[cfg(any(feature = "fusion", feature = "inventor", feature = "solidworks"))]
+mod placed;
 mod plan;
 mod report;
 mod select;
@@ -50,8 +52,13 @@ pub use inventor::{InventorEditability, InventorExport, InventorExportError, exp
 pub use plan::{Artifact, Plan, Progress};
 pub use report::{Coverage, ExchangeError, Origin, Outcome, Refusal, Report, Transfer};
 pub use select::{Selected, Selection};
-/// SLDPRT writers for rebuilt parts and placed fixed solids, with offline checks and transfer reports
 #[cfg(feature = "solidworks")]
+pub use solidworks::read::{
+    SolidworksDimension, SolidworksFeature, SolidworksHistory, solidworks_format,
+    solidworks_members,
+};
+#[cfg(feature = "solidworks")]
+/// SLDPRT writers for rebuilt parts and placed fixed solids, with offline checks and transfer reports
 pub use solidworks::{
     SolidworksEditability, SolidworksExport, SolidworksExportError, write_solidworks,
     write_solidworks_fixed,
@@ -71,7 +78,7 @@ pub struct Input<'a> {
 pub struct Inputs<'a> {
     /// File to open
     pub primary: Input<'a>,
-    /// Explicit local dependencies, matched by basename for Inventor assemblies
+    /// Explicit local dependencies, matched by basename for external assemblies
     pub dependencies: Vec<Input<'a>>,
     /// Required for STL and OBJ, optional override for drawing coordinates
     pub unit: Option<FileUnit>,
@@ -128,6 +135,12 @@ pub enum Format {
     Ipt,
     /// Inventor assembly
     Iam,
+    /// SOLIDWORKS part
+    #[cfg(feature = "solidworks")]
+    Sldprt,
+    /// SOLIDWORKS assembly
+    #[cfg(feature = "solidworks")]
+    Sldasm,
     /// STEP solids and assemblies
     Step,
     /// Parasolid text transmission
@@ -161,6 +174,10 @@ impl Format {
             Self::F3z => "f3z",
             Self::Ipt => "ipt",
             Self::Iam => "iam",
+            #[cfg(feature = "solidworks")]
+            Self::Sldprt => "sldprt",
+            #[cfg(feature = "solidworks")]
+            Self::Sldasm => "sldasm",
             Self::Step => "step",
             Self::Xt => "xt",
             Self::Xb => "xb",
@@ -187,6 +204,8 @@ impl Format {
             | Self::Xb
             | Self::Iges
             | Self::Fcstd => true,
+            #[cfg(feature = "solidworks")]
+            Self::Sldprt | Self::Sldasm => true,
             Self::Threemf | Self::Obj | Self::Glb | Self::Stl | Self::Svg | Self::Dxf => false,
         }
     }
@@ -207,6 +226,10 @@ impl Format {
             "f3z" => Self::F3z,
             "ipt" => Self::Ipt,
             "iam" => Self::Iam,
+            #[cfg(feature = "solidworks")]
+            "sldprt" => Self::Sldprt,
+            #[cfg(feature = "solidworks")]
+            "sldasm" => Self::Sldasm,
             "step" | "stp" => Self::Step,
             "x_t" => Self::Xt,
             "x_b" => Self::Xb,
@@ -237,7 +260,7 @@ pub fn supported_formats() -> &'static [Capability] {
     use Format::{Dxf, Fcstd, Glb, Iges, Obj, Step, Stl, Svg, Threemf, Xb, Xt};
     const MESH: &[Format] = &[Glb, Stl, Threemf, Obj];
     const SOLID: &[Format] = &[Glb, Stl, Threemf, Obj, Step, Xt, Xb, Iges, Fcstd];
-    #[cfg(any(feature = "fusion", feature = "inventor"))]
+    #[cfg(any(feature = "fusion", feature = "inventor", feature = "solidworks"))]
     const FIXED_PART: &[Format] = &[
         Glb,
         Stl,
@@ -293,6 +316,16 @@ pub fn supported_formats() -> &'static [Capability] {
         #[cfg(feature = "inventor")]
         Capability {
             source: Format::Iam,
+            targets: FIXED_PART,
+        },
+        #[cfg(feature = "solidworks")]
+        Capability {
+            source: Format::Sldprt,
+            targets: FIXED_PART,
+        },
+        #[cfg(feature = "solidworks")]
+        Capability {
+            source: Format::Sldasm,
             targets: FIXED_PART,
         },
         Capability {
@@ -436,6 +469,10 @@ pub struct Inventory {
     #[cfg(feature = "inventor")]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inventor_history: Vec<InventorHistory>,
+    /// Read-only records from the saved SOLIDWORKS indexes
+    #[cfg(feature = "solidworks")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub solidworks_history: Vec<SolidworksHistory>,
 }
 
 /// The entry point for byte-based conversion
@@ -460,6 +497,8 @@ enum Model {
     Fusion(Box<exact::ExactAssembly>),
     #[cfg(feature = "inventor")]
     Inventor(Box<exact::ExactAssembly>),
+    #[cfg(feature = "solidworks")]
+    Solidworks(Box<placed::ExactAssembly<solidworks::read::Body>>),
     Neutral(Vec<Option<neutral::Definition>>),
     Meshes(Vec<Option<mesh::Definition>>),
     Drawing(Vec<drawing::SourceLayer>),
@@ -508,6 +547,16 @@ impl Exchange {
     ) -> Result<Session, ExchangeError> {
         let (mut inventory, model) = limits.budget.run(|| {
             let bytes = source.as_ref();
+            #[cfg(feature = "solidworks")]
+            if let Some(document) = solidworks::read::detect(bytes, limits.input_bytes)? {
+                if unit.is_some() {
+                    return Err(Refusal::InvalidInput {
+                        message: "SOLIDWORKS units come from the file".into(),
+                    }
+                    .into());
+                }
+                return solidworks::read::open(Input { name, bytes }, _dependencies, document);
+            }
             #[cfg(feature = "inventor")]
             if let Some(source) = inventor::read::detect(name, bytes, limits.input_bytes)? {
                 if unit.is_some() {
@@ -598,6 +647,8 @@ impl Inventory {
             transfers: Vec::new(),
             #[cfg(feature = "inventor")]
             inventor_history: Vec::new(),
+            #[cfg(feature = "solidworks")]
+            solidworks_history: Vec::new(),
         }
     }
 }
