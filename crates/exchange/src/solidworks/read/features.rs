@@ -3,6 +3,20 @@
 use eyre::{Result, bail, ensure};
 use feruscad_kernel::check_budget;
 
+#[derive(Clone, Copy)]
+pub(super) enum Archive {
+    Document,
+    Resolved,
+}
+
+// geometry changes and unreadable evidence are errors, never clear results
+#[derive(Default)]
+pub(super) enum Check {
+    #[default]
+    Unchecked,
+    CheckedClear,
+}
+
 enum Class {
     Bookkeeping,
     Geometry,
@@ -12,7 +26,28 @@ enum Class {
 impl Class {
     fn parse(name: &str) -> Self {
         match name {
-            "moAssembly_c"
+            "moReference_c"
+            | "moReferenceChain_c"
+            | "moReferencePattern_c"
+            | "moExtFeature_c"
+            | "moExtFeatureList_c"
+            | "moLocalLPattern_c"
+            | "moLocalCirPattern_c"
+            | "moPatternParam_c"
+            | "moLPatternData_c"
+            | "moCirPatternData_c"
+            | "moLPatternItemId_c"
+            | "moCirPatternItemId_c"
+            | "moMateInPlace"
+            | "moMateCoordinate"
+            | "moMatePath"
+            | "moMateSlot"
+            | "moMateSymmetric"
+            | "moMateWidth"
+            | "moMateGearDim_c"
+            | "moMateLimitDistanceDim_c"
+            | "moMateLimitPlanarAngleDim_c"
+            | "moAssembly_c"
             | "moAssemblyTimings_c"
             | "moConfigurationMgr_c"
             | "moPartConfiguration_c"
@@ -96,7 +131,11 @@ impl Class {
             | "moBlendCut_c" | "moCombineBodies_c" | "moMirrorSolid_c" | "moShell_c"
             | "moCavity_c" | "moBody_c" | "moBaseBody_c" | "moDeleteBody_c"
             | "moMoveCopyBody_c" | "Fillet_c" | "VarFillet_c" | "Chamfer_c" | "moHoleWzd_c"
-            | "moWeld_c" | "moWeldMemberFeat_c" => Self::Geometry,
+            | "moWeld_c" | "moWeldMemberFeat_c" | "moHole_c" | "moBlend_c" | "moNetBlend_c"
+            | "moThicken_c" | "moSweepThread_c" | "moDome_c" | "moRib_c" | "moDraft_c"
+            | "moEmboss_c" | "moBending_c" | "moDelFace_c" | "moMoveFace_c" | "moReplaceFace_c"
+            | "moSculpt_c" | "moLPattern_c" | "moCirPattern_c" | "moMirrorPattern_c"
+            | "moCurvePattern_c" | "moSketchPattern_c" | "moAPattern_c" => Self::Geometry,
             _ => Self::Unknown,
         }
     }
@@ -104,45 +143,95 @@ impl Class {
 
 // an MFC new-class tag carries a schema and a counted identifier. The
 // marker also occurs inside scalar fields, including negative integers
-fn declaration(data: &[u8]) -> Option<&str> {
+fn declaration(data: &[u8]) -> Result<Option<&str>> {
     let [255, 255, lo, hi, n, 0, rest @ ..] = data else {
-        return None;
+        return Ok(None);
     };
     if [*lo, *hi] == [255, 255] || !(1..=63).contains(n) {
-        return None;
+        return Ok(None);
     }
-    let name = rest.get(..usize::from(*n))?;
-    if name[0].is_ascii_digit() || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') {
-        return None;
+    if rest
+        .first()
+        .is_some_and(|b| !b.is_ascii_alphabetic() && *b != b'_')
+    {
+        return Ok(None);
     }
-    std::str::from_utf8(name).ok()
+    let name = rest
+        .get(..usize::from(*n))
+        .ok_or_else(|| eyre::eyre!("truncated assembly-level class"))?;
+    ensure!(
+        name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_'),
+        "damaged assembly-level class"
+    );
+    Ok(Some(std::str::from_utf8(name)?))
 }
 
-pub(super) fn check(data: &[u8], config: bool) -> Result<()> {
-    if config {
-        ensure!(
-            declaration(data) == Some("moAssembly_c"),
-            "unsupported assembly geometry"
-        );
-    }
-    let mut found = false;
-    for (at, marker) in data.windows(2).enumerate() {
-        if at.is_multiple_of(16384) {
-            check_budget()?;
+impl Check {
+    pub fn archive(&mut self, kind: Archive, data: &[u8]) -> Result<()> {
+        if matches!(kind, Archive::Document) {
+            ensure!(
+                declaration(data)? == Some("moAssembly_c"),
+                "unsupported assembly geometry"
+            );
         }
-        if marker == b"PS" && data[at..].starts_with(b"PS\0\0") {
-            bail!("assembly-level Parasolid geometry");
-        }
-        if marker == [255, 255]
-            && let Some(name) = declaration(&data[at..])
-        {
-            match Class::parse(name) {
-                Class::Bookkeeping => found = true,
-                Class::Geometry => bail!("assembly-level {name} feature"),
-                Class::Unknown => bail!("unknown assembly-level class {name}"),
+        let mut found = false;
+        for (at, marker) in data.windows(2).enumerate() {
+            if at.is_multiple_of(16384) {
+                check_budget()?;
+            }
+            if marker == b"PS" && data[at..].starts_with(b"PS\0\0") {
+                bail!("assembly-level Parasolid geometry");
+            }
+            if marker == [255, 255]
+                && let Some(name) = declaration(&data[at..])?
+            {
+                match Class::parse(name) {
+                    Class::Bookkeeping => found = true,
+                    Class::Geometry => bail!("assembly-level {name} feature"),
+                    // configuration archives also contain view, lighting, unit and document records
+                    Class::Unknown if matches!(kind, Archive::Document) => (),
+                    Class::Unknown => bail!("unknown assembly-level class {name}"),
+                }
             }
         }
+        ensure!(found, "unrecognized assembly-level feature archive");
+        *self = Self::CheckedClear;
+        Ok(())
     }
-    ensure!(found, "unrecognized assembly-level feature archive");
-    Ok(())
+
+    pub fn xml(&mut self, nodes: &[super::xml::Element<'_>]) -> Result<()> {
+        for node in nodes {
+            check_budget()?;
+            for label in [Some(node.tag), node.get("Type"), node.get("swType")]
+                .into_iter()
+                .flatten()
+            {
+                let lower = label.to_ascii_lowercase();
+                ensure!(
+                    ![
+                        "cut",
+                        "weld",
+                        "hole",
+                        "extrusion",
+                        "extrude",
+                        "boss",
+                        "cavity",
+                        "fillet",
+                        "chamfer",
+                        "revolution",
+                        "revolve",
+                        "sweep",
+                        "mirror",
+                        "shell",
+                        "combine"
+                    ]
+                    .iter()
+                    .any(|kind| lower.contains(kind)),
+                    "assembly-level {label} feature"
+                );
+            }
+        }
+        *self = Self::CheckedClear;
+        Ok(())
+    }
 }

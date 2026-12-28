@@ -414,6 +414,9 @@ indexed version 4 archives. It checks the directory against local archive entrie
 and checks sizes and CRCs on extraction. Logical stream reads and all decompression
 share the smaller of `Limits.input_bytes` and 128 MiB across the import. Aliases
 of one sector chain consume the allowance on each read.
+The directory maps plain and `__ZLB` names to one logical stream per name.
+Duplicates stop import. Wrapped streams use checked zlib frames or one zlib
+member. The allowance covers both stored and expanded bytes.
 
 The reader uses the saved configuration ID, or the only configuration if the
 index is unavailable. It reads raw or zlib-compressed transmissions and framed
@@ -429,17 +432,27 @@ and omitted. Rollback data never supplies the final shape.
 transitive set in `Inputs.dependencies`. The reader composes rigid placements,
 shares definitions across copies and keeps each occurrence selectable in world
 coordinates. It accepts external components in their default configuration.
+When a component has a Features index, the reader requires a readable active
+configuration named Default. Without this index, a part needs a single
+configuration with ID 0. A subassembly supplies its active name in its tree.
 It refuses missing or ambiguous members, cycles and virtual or flexible components.
 When the parent includes nested records, the reader compares the local placements,
 member names and suppression states with the supplied subassembly. Reference IDs
-can differ between documents. Hidden occurrences become visible. The report
-identifies them and warns when distinct paths resolve to one supplied file.
+can differ between documents. Each copy must match a distinct placement within
+0.000001 mm in position and 0.000000001 in each rotation component. Only the
+fully resolved assembly needs an active solid. Hidden occurrences become visible.
+The report identifies them and warns when distinct paths resolve to one supplied
+file. Conflicting creation times for one basename stop import.
 
 Assembly partitions stop import. A ghost partition is safe to omit only when
 empty or when the shared reader finds no solid or unresolved geometry. The reader
-checks declared archive classes and both XML tags and type labels. Operations
-that change geometry and unknown archive classes stop import. The reader does
-not evaluate assembly features or solve mates. Assembly tests are synthetic.
+requires the assembly header in each `Config-N` document archive. It accepts
+document records such as units, views and lights. Embedded Parasolid data or
+known geometry operations stop import. In `ResolvedFeatures`, unknown classes
+also stop import. The reader checks XML tags and type labels in Features and
+KeyWords. A damaged archive or unreadable index stops assembly import. If all
+four sources are absent, the reader reports `solidworks_assembly_features_unchecked`.
+It does not evaluate assembly features or solve mates. Assembly tests are synthetic.
 
 The optional inventory contains read-only index entries and quoted assignments.
 Local index limits can truncate the inventory. Shared stream limits stop import.

@@ -1,5 +1,6 @@
 //! Logical stream accounting is independent of physical sector ownership
 
+use super::super::kernel::SECTION;
 use crate::Refusal;
 use cfb::CompoundFile;
 use eyre::{OptionExt, Result, ensure};
@@ -100,9 +101,36 @@ impl Seek for Sectors<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Encoding {
+    Plain,
+    Wrapped,
+}
+
+const SUFFIX: &str = "__zlb";
+
+// the directory has a single logical namespace, including wrapped streams
+fn streams(names: impl IntoIterator<Item = String>) -> Result<BTreeMap<String, Encoding>> {
+    let mut result = BTreeMap::new();
+    for mut name in names {
+        let encoding = if name.ends_with(SUFFIX) {
+            name.truncate(name.len() - SUFFIX.len());
+            ensure!(!name.ends_with(SUFFIX), "nested SOLIDWORKS wrapper");
+            Encoding::Wrapped
+        } else {
+            Encoding::Plain
+        };
+        ensure!(
+            result.insert(name, encoding).is_none(),
+            "duplicate SOLIDWORKS stream"
+        );
+    }
+    Ok(result)
+}
+
 pub(crate) struct Storage<'a> {
     source: Source<'a>,
-    pub(super) names: Vec<String>,
+    streams: BTreeMap<String, Encoding>,
 }
 
 impl<'a> Storage<'a> {
@@ -134,26 +162,42 @@ impl<'a> Storage<'a> {
             }
             Ok(Some(Self {
                 source: Source::Compound(file),
-                names,
+                streams: streams(names)?,
             }))
         } else if bytes.get(4..8) == Some(&[0, 0, 0, 4]) {
             let entries = directory(bytes)?;
-            let names = entries.keys().cloned().collect();
+            let streams = streams(entries.keys().cloned())?;
             Ok(Some(Self {
                 source: Source::Archive(entries),
-                names,
+                streams,
             }))
         } else {
             Ok(None)
         }
     }
 
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.streams.keys().map(String::as_str)
+    }
+
     pub fn has(&self, path: &str) -> bool {
-        self.names.iter().any(|s| s == path)
+        self.streams.contains_key(path)
     }
 
     pub fn read(&mut self, path: &str, allowance: &mut Allowance) -> Result<Vec<u8>> {
         check_budget()?;
+        let encoding = self
+            .streams
+            .get(path)
+            .ok_or_eyre("missing SOLIDWORKS stream")?;
+        let physical;
+        let path = match encoding {
+            Encoding::Plain => path,
+            Encoding::Wrapped => {
+                physical = format!("{path}{SUFFIX}");
+                &physical
+            }
+        };
         let mut out = Vec::new();
         match &mut self.source {
             Source::Compound(file) => {
@@ -180,8 +224,43 @@ impl<'a> Storage<'a> {
                 );
             }
         }
-        Ok(out)
+        match encoding {
+            Encoding::Plain => Ok(out),
+            Encoding::Wrapped if out.starts_with(&SECTION) => frames(&out, allowance),
+            Encoding::Wrapped => {
+                let mut data = Vec::new();
+                allowance.inflate(&out, true, &mut data)?;
+                Ok(data)
+            }
+        }
     }
+}
+
+// the same counted zlib frames occur in named wrappers and partition sections
+pub(super) fn frames(data: &[u8], allowance: &mut Allowance) -> Result<Vec<u8>> {
+    let mut frames = data
+        .strip_prefix(&SECTION)
+        .ok_or_eyre("invalid frame marker")?;
+    let mut bytes = vec![];
+    loop {
+        let size = length(&mut frames)?;
+        let packed = length(&mut frames)?;
+        if size == 0 && packed == 0 {
+            break;
+        }
+        let before = bytes.len();
+        allowance.inflate(take(&mut frames, packed)?, true, &mut bytes)?;
+        ensure!(
+            bytes.len() - before == size,
+            "wrong uncompressed frame length"
+        );
+    }
+    ensure!(!bytes.is_empty(), "empty SOLIDWORKS frame");
+    for padding in frames.chunks(16384) {
+        check_budget()?;
+        ensure!(padding.iter().all(|&b| b == 0), "trailing SOLIDWORKS frame");
+    }
+    Ok(bytes)
 }
 
 const MARKER: &[u8] = &[20, 0, 6, 0, 8, 0];

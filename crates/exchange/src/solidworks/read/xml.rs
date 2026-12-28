@@ -93,6 +93,17 @@ pub(super) fn parse<'a>(bytes: &'a [u8], root: &str) -> Result<Vec<Element<'a>>>
             let i = *stack.last().ok_or_eyre("text outside root")?;
             nodes[i].text.push_str(&unescape(text.trim())?);
         }
+        if let Some(comment) = rest.strip_prefix("!--") {
+            let (body, tail) = comment
+                .split_once("-->")
+                .ok_or_eyre("unfinished XML comment")?;
+            ensure!(
+                !body.contains("--") && !body.ends_with('-'),
+                "invalid XML comment"
+            );
+            s = tail;
+            continue;
+        }
         if let Some(close) = rest.strip_prefix('/') {
             let (tag, tail) = close.split_once('>').ok_or_eyre("unfinished XML close")?;
             let i = stack.pop().ok_or_eyre("unmatched XML close")?;

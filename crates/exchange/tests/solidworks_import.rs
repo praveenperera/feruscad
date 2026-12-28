@@ -693,6 +693,13 @@ fn non_solid_beside_a_ball_is_reported_but_a_broken_solid_stops_the_import() {
     }
 }
 
+fn declaration(name: &str) -> Vec<u8> {
+    let mut record = vec![255, 255, 2, 0];
+    record.extend((name.len() as u16).to_le_bytes());
+    record.extend(name.as_bytes());
+    record
+}
+
 #[test]
 fn assembly_feature_declarations_and_localized_keywords_cannot_hide_cuts() {
     let part = editable();
@@ -702,12 +709,6 @@ fn assembly_feature_declarations_and_localized_keywords_cannot_hide_cuts() {
             &compound(&[(TREE, xml.as_bytes()), (path, data)]),
             &[("plate.sldprt", &part)],
         )
-    };
-    let declaration = |name: &str| {
-        let mut record = vec![255, 255, 2, 0];
-        record.extend((name.len() as u16).to_le_bytes());
-        record.extend(name.as_bytes());
-        record
     };
     let path = "Contents/Config-0-ResolvedFeatures";
     let mut harmless = declaration("moFilletSurfIdRep_c");
@@ -970,4 +971,322 @@ fn optional_equation_and_feature_limits_preserve_a_single_saved_partition() {
         assert!(session.inspect().solidworks_history[0].equations.is_empty());
         assert!((measure(&session, Selection::Whole).0 - 3200.).abs() < 1e-5);
     }
+}
+
+const CONFIG: &str = "Contents/Config-0";
+const RESOLVED: &str = "Contents/Config-0-ResolvedFeatures";
+const FEATURES: &str = "swXmlContents/Features";
+const KEYWORDS: &str = "swXmlContents/KeyWords";
+
+fn wrapped(data: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![
+        0x23, 0x1d, 0xd5, 0x71, 0xda, 0x81, 0x48, 0xa2, 0xa8, 0x58, 0x98, 0xb2, 0x1b, 0x89, 0xef,
+        0x99,
+    ];
+    let compressed = zlib(data);
+    bytes.extend((data.len() as u32).to_le_bytes());
+    bytes.extend((compressed.len() as u32).to_le_bytes());
+    bytes.extend(compressed);
+    bytes.extend([0; 8]);
+    bytes
+}
+
+#[test]
+fn document_records_and_component_patterns_can_coexist_with_mates() {
+    let plate = editable();
+    let tree = tree(&[("plate.sldprt", STILL, false)]);
+    let read = |config: &[u8], features: &[u8]| {
+        let source = compound(&[
+            (TREE, tree.as_bytes()),
+            (CONFIG, config),
+            (RESOLVED, features),
+        ]);
+        resolve(&source, &[("plate.sldprt", &plate)])
+    };
+    // keep the full units, equation and light records from the writer
+    let settings = stream(&plate, CONFIG);
+    assert_eq!(&settings[6..14], b"moPart_c");
+    let mut config = declaration("moAssembly_c");
+    config.extend(&settings[14..]);
+    for name in [
+        "moNodeName_c",
+        "moVisualProperties_c",
+        "moUnitsTable_c",
+        "moUnitComponent_c",
+        "gcCurvatureObject_c",
+        "moTransRefPlaneData_c",
+        "moReference_c",
+        "moRelMgr_c",
+        "moEnvFolder_c",
+        "moView_c",
+        "moDirectionLight_c",
+        "moAmbientLight_c",
+        "moAnnotationView_c",
+        "moMateGroup_c",
+        "moMateConcentric",
+    ] {
+        config.extend(declaration(name));
+    }
+    let mut features = Vec::new();
+    for name in [
+        "moReference_c",
+        "moLocalLPattern_c",
+        "moLocalCirPattern_c",
+        "moReferencePattern_c",
+        "moExtFeature_c",
+        "moMateWidth",
+        "moMateSymmetric",
+        "moMateLimitDistanceDim_c",
+    ] {
+        features.extend(declaration(name));
+    }
+    let session = read(&config, &features).unwrap();
+    assert!(!has(&session, "solidworks_assembly_features_unchecked"));
+    assert!((measure(&session, Selection::Whole).0 - 3200.).abs() < 1e-5);
+    for change in [
+        declaration("moICE_c"),
+        declaration("Fillet_c"),
+        b"PS\0\0".to_vec(),
+    ] {
+        let mut modified = config.clone();
+        modified.extend(change);
+        assert!(
+            read(&modified, &features)
+                .unwrap_err()
+                .to_string()
+                .contains("assembly-level")
+        );
+    }
+    assert!(read(&settings, &features).is_err());
+    assert!(read(&config, &declaration("UnknownFeature_c")).is_err());
+    let mut damaged = features.clone();
+    damaged.extend(declaration("moICE_c"));
+    damaged.pop();
+    assert!(
+        read(&config, &damaged)
+            .unwrap_err()
+            .to_string()
+            .contains("truncated assembly-level class")
+    );
+}
+
+#[test]
+fn wrapped_streams_use_one_directory_and_one_byte_allowance() {
+    let plate = editable();
+    let xml = tree(&[("plate.sldprt", STILL, false)]);
+    let tree_data = wrapped(xml.as_bytes());
+    let part_data = wrapped(&stream(&plate, PARTITION));
+    let part = compound(&[(&format!("{PARTITION}__ZLB"), &part_data)]);
+    let root = compound(&[
+        (&format!("{TREE}__zlb"), &tree_data),
+        (CONFIG, &declaration("moAssembly_c")),
+        (
+            &format!("{RESOLVED}__ZLB"),
+            &wrapped(&declaration("moReference_c")),
+        ),
+    ]);
+    assert_eq!(solidworks_format("unknown", &root), Some(Format::Sldasm));
+    assert_eq!(solidworks_members(&root).unwrap(), ["plate.sldprt"]);
+    assert_eq!(solidworks_format("unknown", &part), Some(Format::Sldprt));
+    let session = resolve(&root, &[("plate.sldprt", &part)]).unwrap();
+    assert!((measure(&session, Selection::Whole).0 - 3200.).abs() < 1e-5);
+    let collision = compound(&[
+        (TREE, xml.as_bytes()),
+        (&format!("{TREE}__ZLB"), &tree_data),
+    ]);
+    assert!(solidworks_members(&collision).is_err());
+    let mut broken = tree_data;
+    broken[16] ^= 1;
+    assert!(solidworks_members(&compound(&[(&format!("{TREE}__ZLB"), &broken)])).is_err());
+    let large = compound(&[(&format!("{PARTITION}__ZLB"), &wrapped(&vec![0; 200000]))]);
+    assert!(matches!(
+        limited(&large, 100000),
+        Err(ExchangeError::InvalidSource {
+            reason: Refusal::LimitExceeded,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn every_present_assembly_index_must_be_readable_and_clear() {
+    let plate = editable();
+    let xml = tree(&[("plate.sldprt", STILL, false)]);
+    let read = |extra: &[(&str, &[u8])]| {
+        let mut streams = vec![(TREE, xml.as_bytes())];
+        streams.extend_from_slice(extra);
+        resolve(&compound(&streams), &[("plate.sldprt", &plate)])
+    };
+    let bare = read(&[]).unwrap();
+    assert!(
+        bare.inspect()
+            .transfers
+            .iter()
+            .any(|t| t.reason == "solidworks_assembly_features_unchecked"
+                && t.outcome == Outcome::Missing)
+    );
+    let clear = br#"<!--header--><Keywords><!--<Cut/>--><Sketch Name="s"/></Keywords><!--end-->"#;
+    let checked = read(&[(KEYWORDS, clear)]).unwrap();
+    assert!(!has(&checked, "solidworks_assembly_features_unchecked"));
+    assert_eq!(checked.inspect().occurrences.known, 1);
+    let cut =
+        br#"<Keywords><!--saved--><Extrusion Name="Schnitt" Type="Linear austragen"/></Keywords>"#;
+    let big = format!("<Keywords><Cut/>{}</Keywords>", "<Group/>".repeat(65535));
+    for (path, data) in [
+        (KEYWORDS, cut.as_slice()),
+        (KEYWORDS, big.as_bytes()),
+        (KEYWORDS, b"<Keywords><!--unfinished</Keywords>"),
+        (FEATURES, b"<swSolidWorks>"),
+        (CONFIG, b""),
+        (CONFIG, b"garbage"),
+        (RESOLVED, b""),
+        (RESOLVED, b"garbage"),
+        ("swXmlContents/KeyWords__ZLB", &zlib(cut)),
+        (
+            "swXmlContents/Features__ZLB",
+            &wrapped(b"<swSolidWorks><Cut/></swSolidWorks>"),
+        ),
+        (
+            "Contents/Config-0-ResolvedFeatures__ZLB",
+            &wrapped(&declaration("moICE_c")),
+        ),
+        ("Contents/Config-0-ResolvedFeatures__ZLB", b"unknown"),
+    ] {
+        assert!(read(&[(path, data)]).is_err(), "{path}");
+    }
+    assert!(read(&[(KEYWORDS, clear), (RESOLVED, b"broken")]).is_err());
+}
+
+#[test]
+fn a_component_needs_evidence_for_the_requested_default_configuration() {
+    let plate = editable();
+    let saved = stream(&plate, PARTITION);
+    let root = assembly(&[("plate.sldprt", STILL, false)]);
+    let read = |streams: &[(&str, &[u8])]| resolve(&root, &[("plate.sldprt", &compound(streams))]);
+    let other = "Contents/Config-1-Partition";
+    let index = |name: &str| {
+        format!(
+            r#"<swSolidWorks><swConfiguration swMostRecentConfiguration="YES" swName="{name}" swID="1"/></swSolidWorks>"#
+        )
+    };
+    let wrapped_name = "swXmlContents/Features__ZLB";
+    assert!(read(&[(other, &saved)]).is_err());
+    assert!(read(&[(other, &saved), (PARTITION, &saved)]).is_err());
+    for (path, data) in [
+        (FEATURES, b"<swSolidWorks>".as_slice()),
+        (wrapped_name, b"bad"),
+        (wrapped_name, &wrapped(index("Long").as_bytes())),
+        (FEATURES, index("Long").as_bytes()),
+    ] {
+        assert!(read(&[(other, &saved), (path, data)]).is_err());
+        assert!(read(&[(PARTITION, &saved), (path, data)]).is_err());
+    }
+    for part in [
+        read(&[(PARTITION, &saved)]),
+        read(&[
+            (other, &saved),
+            (wrapped_name, &wrapped(index("Default").as_bytes())),
+        ]),
+    ] {
+        assert!((measure(&part.unwrap(), Selection::Whole).0 - 3200.).abs() < 1e-5);
+    }
+    let alone = compound(&[(other, &saved), (FEATURES, b"damaged")]);
+    assert!(has(&open(&alone), "solidworks_inventory_incomplete"));
+}
+
+#[test]
+fn creation_times_must_agree_for_all_references_to_a_basename() {
+    let part = editable();
+    let xml = tree(&[
+        ("a/plate.sldprt", STILL, false),
+        ("b/PLATE.sldprt", STILL, false),
+        ("plate.sldprt", STILL, false),
+    ])
+    .replace(r#"id="f1""#, r#"id="f1" swCreationTime="1111""#)
+    .replace(r#"id="f2""#, r#"id="f2" swCreationTime="2222""#);
+    let read = |xml: &str| {
+        resolve(
+            &compound(&[(TREE, xml.as_bytes())]),
+            &[("plate.sldprt", &part)],
+        )
+    };
+    assert!(
+        read(&xml)
+            .unwrap_err()
+            .to_string()
+            .contains("conflicting creation times")
+    );
+    let same = read(&xml.replace("2222", "1111")).unwrap();
+    assert_eq!(same.inspect().occurrences.known, 3);
+    assert!(has(&same, "solidworks_distinct_paths"));
+}
+
+#[test]
+fn nested_matching_uses_each_copy_once_and_tolerates_rounding() {
+    let part = editable();
+    let root = tree(&[("sub.sldasm", STILL, false)]).replace(
+        "</swHeader>",
+        r#"<swFile id="pin" swDocType="PART" swPath="plate.sldprt"/></swHeader>"#,
+    );
+    let nested = |a: &str, b: &str| {
+        format!(
+            r#"swConfigurationName="Default">
+        <swReference id="11" swModelRef="p" swTransform="{a}"/>
+        <swReference id="12" swModelRef="p" swTransform="{b}"/>
+        </swModel><swModel id="p" swFileRef="pin"/>"#
+        )
+    };
+    let read = |a: &str, b: &str, c: &str| {
+        let xml = root.replace(r#"swConfigurationName="Default"/>"#, &nested(a, b));
+        let sub = assembly(&[("plate.sldprt", STILL, false), ("plate.sldprt", c, false)]);
+        resolve(
+            &compound(&[(TREE, xml.as_bytes())]),
+            &[("plate.sldprt", &part), ("sub.sldasm", &sub)],
+        )
+    };
+    let shifted = "1 0 0 0 0 1 0 0 0 0 1 0 0.2 0 0 1";
+    let noise = "1 6.1e-17 0 0 -6.1e-17 1 0 0 0 0 1 0 1e-18 0 0 1";
+    assert_eq!(
+        read(shifted, noise, shifted)
+            .unwrap()
+            .inspect()
+            .occurrences
+            .known,
+        2
+    );
+    assert!(read(noise, STILL, shifted).is_err());
+    assert!(read(shifted, "1 0 0 0 0 1 0 0 0 0 1 0 2e-9 0 0 1", shifted).is_err());
+    // only the first of the two parent positions can match the second saved copy
+    let middle = "1 0 0 0 0 1 0 0 0 0 1 0 8e-10 0 0 1";
+    let far = "1 0 0 0 0 1 0 0 0 0 1 0 1.6e-9 0 0 1";
+    assert_eq!(
+        read(middle, STILL, far)
+            .unwrap()
+            .inspect()
+            .occurrences
+            .known,
+        2
+    );
+}
+
+#[test]
+fn suppression_is_checked_after_the_entire_assembly_is_resolved() {
+    let part = editable();
+    let sub = assembly(&[("omit.sldprt", "", true)]);
+    let deps = [
+        ("sub.sldasm", sub.as_slice()),
+        ("plate.sldprt", part.as_slice()),
+    ];
+    let root = assembly(&[("sub.sldasm", STILL, false), ("plate.sldprt", STILL, false)]);
+    let session = resolve(&root, &deps).unwrap();
+    assert!(has(&session, "solidworks_suppressed_occurrence"));
+    assert_eq!(session.inspect().occurrences.known, 1);
+    assert!((measure(&session, Selection::Whole).0 - 3200.).abs() < 1e-5);
+    let empty = assembly(&[("sub.sldasm", STILL, false)]);
+    assert!(
+        resolve(&empty, &deps)
+            .unwrap_err()
+            .to_string()
+            .contains("no active occurrences")
+    );
 }

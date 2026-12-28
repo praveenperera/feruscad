@@ -1,7 +1,7 @@
 //! Unwrap the saved partition only. Delta records describe earlier states
 
 use super::super::kernel::SECTION;
-use super::storage::{Allowance, length, take};
+use super::storage::{Allowance, frames, length, take};
 use crate::Refusal;
 use eyre::{OptionExt, Result, bail, ensure};
 use feruscad_files::{ParasolidModel, ParasolidReadError, read_parasolid};
@@ -10,22 +10,7 @@ use std::collections::HashMap;
 
 fn section(input: &mut &[u8], allowance: &mut Allowance) -> Result<Vec<u8>> {
     let size = length(input)?;
-    let mut frames = take(input, size)?
-        .strip_prefix(&SECTION)
-        .ok_or_eyre("invalid partition marker")?;
-    let mut bytes = vec![];
-    loop {
-        let size = length(&mut frames)?;
-        let packed = length(&mut frames)?;
-        if size == 0 && packed == 0 {
-            break;
-        }
-        let before = bytes.len();
-        allowance.inflate(take(&mut frames, packed)?, true, &mut bytes)?;
-        ensure!(bytes.len() - before == size, "wrong partition frame length");
-    }
-    ensure!(frames.is_empty(), "trailing partition frame");
-    Ok(bytes)
+    frames(take(input, size)?, allowance)
 }
 
 fn framed(mut bytes: &[u8]) -> bool {

@@ -1,7 +1,8 @@
 //! Read-only search records, separate from model reconstruction
 
 use super::{
-    storage::{Allowance, FEATURES, KEYWORDS, Storage, TREE},
+    features::Check,
+    storage::{Allowance, FEATURES, KEYWORDS, Storage},
     xml,
 };
 use crate::{Inventory, Outcome, Refusal, Transfer};
@@ -149,64 +150,64 @@ fn configuration(nodes: &[xml::Element<'_>]) -> Result<Configuration> {
     })
 }
 
-// the XML limits bound one optional index. Stream charges and cancellation
-// still apply even if the index itself cannot be read
-fn index<'a>(
-    bytes: Option<&'a [u8]>,
-    root: &str,
-    assembly: bool,
-) -> Result<Option<Vec<xml::Element<'a>>>> {
-    let Some(bytes) = bytes else { return Ok(None) };
-    let Ok(nodes) = xml::parse(bytes, root) else {
-        check_budget()?;
-        return Ok(None);
-    };
-    if assembly {
-        for node in &nodes {
-            for label in [Some(node.tag), node.get("Type"), node.get("swType")]
-                .into_iter()
-                .flatten()
-            {
-                let lower = label.to_ascii_lowercase();
-                ensure!(
-                    ![
-                        "cut",
-                        "weld",
-                        "hole",
-                        "extrusion",
-                        "extrude",
-                        "boss",
-                        "cavity",
-                        "fillet",
-                        "chamfer",
-                        "revolution",
-                        "revolve",
-                        "sweep",
-                        "mirror",
-                        "shell",
-                        "combine"
-                    ]
-                    .iter()
-                    .any(|kind| lower.contains(kind)),
-                    "assembly-level {label} feature"
-                );
-            }
-        }
-    }
-    Ok(Some(nodes))
+pub(super) enum Role<'a> {
+    Standalone,
+    Component,
+    Assembly(&'a mut Check),
 }
 
-pub(super) fn inspect(
-    file: &mut Storage<'_>,
-    label: &str,
-    allowance: &mut Allowance,
-    inv: &mut Inventory,
-) -> Result<Configuration> {
-    let assembly = file.has(TREE);
-    let data = optional(file.read(FEATURES, allowance))?;
-    let nodes = index(data.as_deref(), "swSolidWorks", assembly)?;
-    let nodes = nodes.as_deref().unwrap_or_default();
-    let config = optional(configuration(nodes))?.unwrap_or_default();
+impl Role<'_> {
+    // a saved part already includes its cuts. An assembly needs every
+    // available index to rule out changes to the supplied component solids
+    fn index<T>(
+        &mut self,
+        file: &mut Storage<'_>,
+        allowance: &mut Allowance,
+        path: &str,
+        root: &str,
+        parse: impl FnOnce(&[xml::Element<'_>]) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if !file.has(path) {
+            return Ok(None);
+        }
+        let required = matches!(self, Self::Assembly(_))
+            || (matches!(self, Self::Component) && path == FEATURES);
+        let data = file.read(path, allowance);
+        let bytes = if required {
+            data?
+        } else if let Some(data) = optional(data)? {
+            data
+        } else {
+            return Ok(None);
+        };
+        let nodes = match xml::parse(&bytes, root) {
+            Ok(nodes) => nodes,
+            Err(error) if required => return Err(error),
+            Err(_) => {
+                check_budget()?;
+                return Ok(None);
+            }
+        };
+        if let Self::Assembly(check) = self {
+            check.xml(&nodes)?;
+        }
+        if required {
+            parse(&nodes).map(Some)
+        } else {
+            optional(parse(&nodes))
+        }
+    }
+}
+
+#[derive(Default)]
+struct SavedIndex {
+    config: Configuration,
+    features: Vec<SolidworksFeature>,
+    incomplete: bool,
+}
+
+fn saved_index(nodes: &[xml::Element<'_>]) -> Result<SavedIndex> {
+    let config = configuration(nodes)?;
     let mut incomplete = config.name.is_none();
     let mut features = Vec::new();
     for node in nodes
@@ -223,15 +224,29 @@ pub(super) fn inspect(
             dimensions: vec![],
         });
     }
-    let data = optional(file.read(KEYWORDS, allowance))?;
-    let keywords = index(data.as_deref(), "Keywords", assembly)?
-        .map(|nodes| keywords(&nodes))
-        .transpose();
-    if let Some(entries) = optional(keywords)?.flatten() {
-        features.extend(entries);
-    } else {
-        incomplete = true;
-    }
+    Ok(SavedIndex {
+        config,
+        features,
+        incomplete,
+    })
+}
+
+pub(super) fn inspect(
+    mut role: Role<'_>,
+    file: &mut Storage<'_>,
+    label: &str,
+    allowance: &mut Allowance,
+    inv: &mut Inventory,
+) -> Result<Configuration> {
+    let saved = role.index(file, allowance, FEATURES, "swSolidWorks", saved_index)?;
+    let keywords = role.index(file, allowance, KEYWORDS, "Keywords", keywords)?;
+    let incomplete = saved.as_ref().is_none_or(|saved| saved.incomplete) || keywords.is_none();
+    let SavedIndex {
+        config,
+        mut features,
+        ..
+    } = saved.unwrap_or_default();
+    features.extend(keywords.unwrap_or_default());
     if incomplete {
         let reason = if !file.has(FEATURES) && !file.has(KEYWORDS) {
             "solidworks_inventory_unavailable"

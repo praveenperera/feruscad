@@ -16,6 +16,7 @@ pub(super) struct Link {
     pub format: Format,
     pub place: Placement,
     path: Rc<str>,
+    created: Option<u64>,
     hidden: bool,
 }
 
@@ -82,10 +83,18 @@ pub(super) fn tree(bytes: &[u8]) -> Result<Tree> {
             children.entry(p).or_default().push(i);
         }
         match node.tag {
-            "swFile" => ensure!(
-                parent == Some("swHeader") && files.insert(node.require("id")?, node).is_none(),
-                "ambiguous component file"
-            ),
+            "swFile" => {
+                let created = node
+                    .get("swCreationTime")
+                    .map(str::parse::<u64>)
+                    .transpose()
+                    .wrap_err("invalid component creation time")?;
+                ensure!(
+                    parent == Some("swHeader")
+                        && files.insert(node.require("id")?, (node, created)).is_none(),
+                    "ambiguous component file"
+                );
+            }
             "swModel" => ensure!(
                 parent == Some("swModelList") && models.insert(node.require("id")?, i).is_none(),
                 "ambiguous component model"
@@ -114,7 +123,7 @@ pub(super) fn tree(bytes: &[u8]) -> Result<Tree> {
         .get(nodes[root].require("swFileRef")?)
         .ok_or_eyre("missing root file")?;
     ensure!(
-        root_file.require("swDocType")? == "ASSEMBLY",
+        root_file.0.require("swDocType")? == "ASSEMBLY",
         "not an assembly tree"
     );
     let mut tree = Tree {
@@ -157,7 +166,7 @@ pub(super) fn tree(bytes: &[u8]) -> Result<Tree> {
                 .and_then(|key| files.get(key));
             if node.flag("swSuppressed")? {
                 let name = file
-                    .and_then(|f| f.get("swPath"))
+                    .and_then(|(f, _)| f.get("swPath"))
                     .filter(|path| path.len() <= 4096)
                     .and_then(|path| member(path).ok());
                 instances.suppressed.push((id, name));
@@ -175,7 +184,7 @@ pub(super) fn tree(bytes: &[u8]) -> Result<Tree> {
                     .is_none_or(|n| n.eq_ignore_ascii_case("default")),
                 "unsupported component configuration"
             );
-            let file = file.ok_or_eyre("missing component file")?;
+            let &(file, created) = file.ok_or_eyre("missing component file")?;
             let path = file.require("swPath")?;
             ensure!(path.len() <= 4096, Refusal::LimitExceeded);
             let member = member(path)?;
@@ -202,6 +211,7 @@ pub(super) fn tree(bytes: &[u8]) -> Result<Tree> {
                 format,
                 place: placement(node.require("swTransform")?)?,
                 path: Rc::clone(path),
+                created,
                 hidden: node.flag("swHidden")?,
             });
         }
@@ -216,29 +226,20 @@ pub(super) fn tree(bytes: &[u8]) -> Result<Tree> {
 
 // reference IDs belong to one file. Compare multisets of local placements,
 // including repeated copies, across independently numbered component trees
-#[derive(PartialEq)]
 struct Snapshot {
-    active: Vec<(String, Placement)>,
+    active: HashMap<String, Vec<Placement>>,
     suppressed: Vec<Option<String>>,
 }
 
 impl From<&Instances> for Snapshot {
     fn from(instances: &Instances) -> Self {
-        let mut active: Vec<_> = instances
-            .links
-            .iter()
-            .map(|link| (link.member.clone(), link.place))
-            .collect();
-        active.sort_unstable_by(|(a, p), (b, q)| {
-            a.cmp(b).then_with(|| {
-                let axes = |place: Placement| {
-                    let m = place.map();
-                    [m.x, m.y, m.z, m.origin].map(|v| [v.x, v.y, v.z])
-                };
-                // rigid placements contain only finite coordinates
-                axes(*p).partial_cmp(&axes(*q)).expect("finite placement")
-            })
-        });
+        let mut active: HashMap<String, Vec<Placement>> = HashMap::new();
+        for link in &instances.links {
+            active
+                .entry(link.member.clone())
+                .or_default()
+                .push(link.place);
+        }
         let mut suppressed: Vec<_> = instances
             .suppressed
             .iter()
@@ -249,31 +250,122 @@ impl From<&Instances> for Snapshot {
     }
 }
 
+impl Snapshot {
+    fn agrees(&self, other: &Self) -> Result<bool> {
+        if self.suppressed != other.suppressed || self.active.len() != other.active.len() {
+            return Ok(false);
+        }
+        for (member, places) in &self.active {
+            let Some(saved) = other.active.get(member) else {
+                return Ok(false);
+            };
+            if !match_copies(places, saved)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn close(a: Placement, b: Placement) -> bool {
+    let (a, b) = (a.map(), b.map());
+    a.origin.distance_to(b.origin) <= 1e-6
+        && [a.x - b.x, a.y - b.y, a.z - b.z]
+            .into_iter()
+            .all(|d| d.x.abs() <= 1e-9 && d.y.abs() <= 1e-9 && d.z.abs() <= 1e-9)
+}
+
+// a copy may have two candidates within rounding tolerance. Reassign its
+// match if another copy needs that position. Each saved copy can be used once
+fn match_copies(places: &[Placement], saved: &[Placement]) -> Result<bool> {
+    if places.len() != saved.len() {
+        return Ok(false);
+    }
+    let mut owner = vec![None; places.len()];
+    let mut assigned = vec![None; places.len()];
+    for start in 0..places.len() {
+        check_budget()?;
+        if owner[start].is_none() && close(places[start], saved[start]) {
+            owner[start] = Some(start);
+            assigned[start] = Some(start);
+            continue;
+        }
+        let mut pending = vec![start];
+        let mut via = vec![None; places.len()];
+        let mut free = 'search: loop {
+            let Some(i) = pending.pop() else {
+                return Ok(false);
+            };
+            check_budget()?;
+            for (j, &candidate) in saved.iter().enumerate() {
+                if via[j].is_some() || !close(places[i], candidate) {
+                    continue;
+                }
+                via[j] = Some(i);
+                if let Some(previous) = owner[j] {
+                    pending.push(previous);
+                } else {
+                    break 'search j;
+                }
+            }
+        };
+        while let Some(i) = via[free] {
+            owner[free] = Some(i);
+            let Some(previous) = assigned[i].replace(free) else {
+                break;
+            };
+            free = previous;
+        }
+    }
+    Ok(true)
+}
+
+struct Source {
+    path: Rc<str>,
+    created: Option<u64>,
+    warned: bool,
+}
+
 #[derive(Default)]
 pub(super) struct References {
-    instances: HashMap<String, Snapshot>,
-    paths: HashMap<String, Rc<str>>,
-    warned: HashSet<String>,
+    supplied: HashMap<String, Snapshot>,
+    nested: Vec<(String, Snapshot)>,
+    sources: HashMap<String, Source>,
 }
 
 impl References {
+    // rounding tolerances are not transitive. Compare each parent's records
+    // with the supplied subassembly, never with another parent
+    pub fn verify(&self) -> Result<()> {
+        for (name, reference) in &self.nested {
+            check_budget()?;
+            let saved = self
+                .supplied
+                .get(name)
+                .ok_or_else(|| eyre::eyre!("unresolved nested assembly {name}"))?;
+            ensure!(
+                reference.agrees(saved)?,
+                "nested references disagree for {name}"
+            );
+        }
+        Ok(())
+    }
+
     pub fn register(&mut self, label: &str, tree: &Tree, inv: &mut Inventory) -> Result<()> {
         let root = label.to_ascii_lowercase();
+        self.supplied
+            .insert(root.clone(), Snapshot::from(&tree.root));
+        self.nested.extend(
+            tree.nested
+                .iter()
+                .map(|(name, instances)| (name.clone(), Snapshot::from(instances))),
+        );
         for (name, instances) in std::iter::once((&root, &tree.root)).chain(
             tree.nested
                 .iter()
                 .map(|(name, instances)| (name, instances)),
         ) {
             check_budget()?;
-            let snapshot = Snapshot::from(instances);
-            if let Some(previous) = self.instances.get(name) {
-                ensure!(
-                    snapshot == *previous,
-                    "nested references disagree for {name}"
-                );
-            } else {
-                self.instances.insert(name.clone(), snapshot);
-            }
             for link in &instances.links {
                 if link.hidden {
                     inv.transfers.push(
@@ -289,11 +381,23 @@ impl References {
                         )),
                     );
                 }
-                let path = self
-                    .paths
+                let source = self
+                    .sources
                     .entry(link.member.clone())
-                    .or_insert_with(|| link.path.clone());
-                if path != &link.path && self.warned.insert(link.member.clone()) {
+                    .or_insert_with(|| Source {
+                        path: link.path.clone(),
+                        created: link.created,
+                        warned: false,
+                    });
+                if let Some(time) = link.created {
+                    ensure!(
+                        *source.created.get_or_insert(time) == time,
+                        "conflicting creation times for {}",
+                        link.member
+                    );
+                }
+                if source.path != link.path && !source.warned {
+                    source.warned = true;
                     let warning = Transfer::imported(
                         label,
                         "reference",
@@ -316,19 +420,21 @@ impl References {
 pub(super) fn check_geometry(
     file: &mut super::Storage<'_>,
     allowance: &mut super::Allowance,
+    check: &mut features::Check,
 ) -> Result<usize> {
     let mut ghosts = 0;
-    for index in 0..file.names.len() {
-        let path = &file.names[index];
-        if !path.starts_with("contents/") {
-            continue;
-        }
+    for path in file
+        .names()
+        .filter(|p| p.starts_with("contents/"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+    {
         if path
             .strip_suffix("-ghostpartition")
             .and_then(super::configuration)
             .is_some()
         {
-            let data = file.read(&path.clone(), allowance)?;
+            let data = file.read(&path, allowance)?;
             if !data.is_empty() {
                 let model = partition::read(&data, allowance)
                     .wrap_err("unreadable assembly ghost partition")?;
@@ -354,16 +460,14 @@ pub(super) fn check_geometry(
                 && !path.contains("cut"),
             "assembly-level geometry stream {path}"
         );
-        let config = super::configuration(path).is_some();
-        if !config && !path.ends_with("-resolvedfeatures") && path != "contents/resolvedfeatures" {
+        let kind = if super::configuration(&path).is_some() {
+            features::Archive::Document
+        } else if path.ends_with("-resolvedfeatures") || path == "contents/resolvedfeatures" {
+            features::Archive::Resolved
+        } else {
             continue;
-        }
-        let path = path.clone();
-        let data = file.read(&path, allowance)?;
-        if data.is_empty() {
-            continue;
-        }
-        features::check(&data, config)?;
+        };
+        check.archive(kind, &file.read(&path, allowance)?)?;
     }
     Ok(ghosts)
 }

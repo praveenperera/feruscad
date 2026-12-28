@@ -52,7 +52,7 @@ pub(crate) struct Detected<'a> {
 fn identify(file: &Storage<'_>) -> Option<Format> {
     if file.has(TREE) {
         Some(Format::Sldasm)
-    } else if file.names.iter().any(|path| configuration(path).is_some()) {
+    } else if file.names().any(|path| configuration(path).is_some()) {
         Some(Format::Sldprt)
     } else {
         None
@@ -251,14 +251,22 @@ impl<'a> Import<'a> {
         format: Format,
         component: bool,
     ) -> Result<Document> {
-        let config = history::inspect(&mut file, label, &mut self.allowance, &mut self.inv)?;
-        if component {
+        let mut check = features::Check::default();
+        let role = if format == Format::Sldasm {
+            history::Role::Assembly(&mut check)
+        } else if component {
+            history::Role::Component
+        } else {
+            history::Role::Standalone
+        };
+        let config = history::inspect(role, &mut file, label, &mut self.allowance, &mut self.inv)?;
+        if component && file.has(storage::FEATURES) {
             ensure!(
                 config
                     .name
-                    .as_ref()
-                    .is_none_or(|s| s.eq_ignore_ascii_case("default")),
-                "non-default saved component {label}"
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("default")),
+                "unverified or non-default saved component {label}"
             );
         }
         if format == Format::Sldasm {
@@ -286,8 +294,18 @@ impl<'a> Import<'a> {
                     .detail(format!("Suppressed occurrence {id} omitted")),
                 );
             }
-            ensure!(!tree.root.links.is_empty(), "no active occurrences");
-            let ghosts = assembly::check_geometry(&mut file, &mut self.allowance)?;
+            let ghosts = assembly::check_geometry(&mut file, &mut self.allowance, &mut check)?;
+            if matches!(check, features::Check::Unchecked) {
+                let missing = Transfer::imported(
+                    label,
+                    "geometry",
+                    Outcome::Missing,
+                    "solidworks_assembly_features_unchecked",
+                );
+                self.inv.transfers.push(missing.detail(
+                    "No feature archive or index is available to check for assembly cuts.",
+                ));
+            }
             if ghosts != 0 {
                 self.inv.transfers.push(
                     Transfer::imported(
@@ -303,10 +321,15 @@ impl<'a> Import<'a> {
         }
         ensure!(!config.assembly, "missing assembly instance tree");
         let ids = file
-            .names
-            .iter()
-            .filter_map(|path| configuration(path))
+            .names()
+            .filter_map(configuration)
             .collect::<BTreeSet<_>>();
+        if component && !file.has(storage::FEATURES) {
+            ensure!(
+                ids.len() == 1 && ids.contains(&0),
+                "cannot verify default configuration for {label}"
+            );
+        }
         let id = match config.id {
             Some(id) => id,
             None if ids.len() == 1 => *ids.first().ok_or_eyre("missing partition")?,
@@ -420,6 +443,8 @@ impl<'a> Import<'a> {
                 .join(", ");
             bail!("missing supplied members {names}");
         }
+        self.references.verify()?;
+        ensure!(self.inv.occurrences.known > 0, "no active occurrences");
         let mut model = ExactAssembly::new()?;
         for (item, def) in self.inv.items.iter().zip(self.definitions.drain(..)) {
             check_budget()?;
