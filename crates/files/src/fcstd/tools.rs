@@ -118,6 +118,10 @@ fn through(prism: &Prism, room: &[V3; 8]) -> Prism {
 /// An explicit through cut follows the stock. Infer that intent only for a tool that
 /// extends beyond both faces, where neither end identifies a face of entry
 fn pocket(prism: Prism, room: &[V3; 8], said: CutDepth) -> (Prism, Depth) {
+    if said == CutDepth::Blind {
+        let depth = Depth::Blind(prism.height);
+        return (prism, depth);
+    }
     if said == CutDepth::Through {
         if prism.passes(room) {
             return (through(&prism, room), Depth::Through { is_inferred: false });

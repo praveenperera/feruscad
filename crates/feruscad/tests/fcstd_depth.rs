@@ -40,7 +40,7 @@ fn mouth() -> Point3 {
 
 #[test]
 fn blind_depth_stays_fixed_when_the_pad_grows() {
-    for depth in [10., 5.] {
+    for depth in [11., 10., 5.] {
         let drill = Drill::blind(mouth(), -Direction::Z, mm(3.), mm(depth));
         let xml = document(&pad().drill(drill).unwrap());
         let pocket = pocket(&xml);

@@ -71,7 +71,7 @@ impl Solid {
         if radius == 0.0 {
             return Ok(self.renamed(made));
         }
-        Ok(self.dressed(&edges.0, Finish::Round(radius), made, step))
+        Ok(self.dressed(&edges.0, Finish::Round(radius), made))
     }
 
     /// Rounds edges with radii of their own, all at once
@@ -189,7 +189,7 @@ impl Solid {
         let known = |made| match size {
             kernel::ChamferSize::Even(0.0) => self.renamed(made),
             kernel::ChamferSize::Even(size) => {
-                self.dressed(&edges.0, Finish::Chamfer(size), made, step)
+                self.dressed(&edges.0, Finish::Chamfer(size), made)
             }
             size => Transform::UnevenChamfer
                 .on(self, [])

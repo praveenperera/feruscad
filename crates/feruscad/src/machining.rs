@@ -42,22 +42,6 @@ pub struct Drill {
 }
 
 impl Drill {
-    // the shared history marks depth for the whole tool group. A seat has a
-    // finite depth even when the shaft passes through the stock
-    pub(crate) fn cut_history(
-        self,
-        base: &History,
-        tools: Vec<History>,
-        room: kernel::Bounds,
-        made: &Arc<kernel::Solid>,
-    ) -> History {
-        if self.depth == DepthPolicy::Through && self.head == DrillHead::Plain {
-            History::cut_through(base, tools, room, made)
-        } else {
-            History::cut(base, tools, room, made)
-        }
-    }
-
     /// A hole of this radius through the whole solid
     ///
     /// `at` is any point on its axis, and `way` the way that the drill moves, so down for a hole
@@ -153,14 +137,8 @@ impl Solid {
     pub(crate) fn drill_with_id(&self, hole: Drill, id: Option<FeatureId>) -> Result<Self> {
         let drilled = self.0.drill_traced(&hole.options());
         let (made, tool) = drilled.map_err(|e| Fault::of_machining("drill", e))?;
-        let rods = tool.rods.iter().map(|rod| rod_of(&tool, rod));
-        let output = Arc::new(made);
-        let history = match rods.collect::<std::result::Result<_, _>>() {
-            Ok(rods) => hole.cut_history(self.history(), rods, self.kernel().bounds(), &output),
-            Err(_) => History::fixed(output.clone(), feruscad_files::FixedReason::Step("drill")),
-        };
-        let record = DrillRecord::new(self, hole, &output, id);
-        Ok(self.drilled(output, history, Arc::new(record)))
+        let record = DrillRecord::new(self, hole, tool, &made, id);
+        Ok(self.drilled(Arc::new(made), Arc::new(record)))
     }
 
     /// The plane of a drawing on a flat face, with its origin in the middle of the face
@@ -337,6 +315,32 @@ impl Solid {
             DirectEdit::ChangeEdge(..) => "the finish has no replayable edge reference",
         };
         Ok(Self::direct(output, OpaqueEdit::new(self, edit, reason)))
+    }
+}
+
+impl DrillRecord {
+    pub(crate) fn lower(&self, base: &History, made: &Arc<kernel::Solid>) -> Option<History> {
+        // the kernel extends rods into air for the Boolean. Only trim an
+        // approach when doing so cannot leave material above the mouth
+        let mut rods = self.tool.rods.iter();
+        let shaft = rods.next()?;
+        let mut history = match self.depth {
+            DepthPolicy::Through => History::cut_through(base, vec![rod_of(&self.tool, shaft).ok()?], self.room, made),
+            DepthPolicy::Blind(depth) => {
+                if !self.clear_approach { return None; }
+                let shaft = History::primitive(Primitive {
+                    kind: cone(self.radius.in_mm(), self.radius.in_mm(), depth.in_mm()),
+                    place: Placement::onto(self.tool.mouth),
+                });
+                History::cut_blind(base, vec![shaft], self.room, made)
+            }
+        };
+        if !history.is_described() {return None;}
+        let seats = rods.map(|rod| rod_of(&self.tool, rod)).collect::<std::result::Result<Vec<_>, _>>().ok()?;
+        if !seats.is_empty() {
+            history = History::cut_blind(&history, seats, self.room, made);
+        }
+        Some(history)
     }
 }
 

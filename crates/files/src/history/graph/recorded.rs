@@ -171,6 +171,7 @@ impl Walk {
                     CutDepth::Through => {
                         "the tools go through all of the part, however thick it gets"
                     }
+                    CutDepth::Blind => "the tools keep their authored mouth and blind depth",
                     CutDepth::AsDrawn => "the tools go as deep as they were drawn",
                 };
                 self.push(GraphFeature {

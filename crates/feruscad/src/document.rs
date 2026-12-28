@@ -1,6 +1,6 @@
 //! Read-only links between the design, its construction and its evaluated bodies
 
-use feruscad_files::History;
+use std::collections::HashSet;
 
 use crate::{
     ConstructionNode, DefinitionId, Design, Filament, GeometryDescriptor, Input, Move, Name,
@@ -48,17 +48,15 @@ pub struct Intent {
     pub rigid_groups: Vec<RigidGroup>,
 }
 
-/// One modeled body and its file writer adapter
+/// One shared definition without evaluated meshes or file writer caches
 #[derive(Clone, Debug)]
 pub struct BodyConstruction {
-    /// Link to the assumptions and evaluation
-    pub key: BodyKey,
+
     /// Identity before placement
     pub definition: DefinitionId,
     /// Last operation, with its origin, reference change and dependencies
     pub node: ConstructionNode,
-    /// CAD steps for the existing writers
-    pub history: History,
+
 }
 
 /// One modeled body in its own frame and in the finished assembly
@@ -66,6 +64,8 @@ pub struct BodyConstruction {
 pub struct BodyGeometry {
     /// Link to the assumptions and construction
     pub key: BodyKey,
+    /// Shared construction at this occurrence
+    pub definition: DefinitionId,
     /// As modeled
     pub nominal: GeometryDescriptor,
     /// Transformation from model to assembly
@@ -88,12 +88,12 @@ impl Document {
         &self.intent
     }
 
-    /// Body definitions in design order
+    /// Distinct body definitions in first-use order
     pub fn construction(&self) -> &[BodyConstruction] {
         &self.construction
     }
 
-    /// Nominal and placed bodies in the same order
+    /// Nominal and placed bodies in intent order
     pub fn geometry(&self) -> &[BodyGeometry] {
         &self.geometry
     }
@@ -103,6 +103,7 @@ impl Design {
     /// Captures the design as evaluated, before splitting, compensation or packing
     pub fn document(&self) -> Document {
         let mut bodies = Vec::new();
+        let mut defined = HashSet::new();
         let mut construction = Vec::new();
         let mut geometry = Vec::new();
         for part in self.parts() {
@@ -119,15 +120,14 @@ impl Design {
                     interior: body.filament().cloned(),
                 });
                 let solid = body.solid();
-                construction.push(BodyConstruction {
-                    key: key.clone(),
-                    definition: solid.definition_id(),
-                    node: solid.construction().clone(),
-                    history: solid.history().clone(),
-                });
+                let definition = solid.definition_id();
+                if defined.insert(definition) {
+                    construction.push(BodyConstruction { definition, node: solid.construction().clone() });
+                }
                 let (nominal, placed) = solid.evaluated(placement.0);
                 geometry.push(BodyGeometry {
                     key,
+                    definition,
                     nominal,
                     placement,
                     placed,

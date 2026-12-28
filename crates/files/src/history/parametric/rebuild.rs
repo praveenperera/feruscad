@@ -369,7 +369,7 @@ impl Growing {
                 self.history = if is_through {
                     History::cut_through(&self.history, vec![history], room, &made)
                 } else {
-                    History::cut(&self.history, vec![history], room, &made)
+                    History::cut_blind(&self.history, vec![history], room, &made)
                 };
                 self.solid = made;
             }

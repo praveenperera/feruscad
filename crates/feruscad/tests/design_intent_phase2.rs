@@ -7,7 +7,7 @@ use std::path::Path;
 use feruscad::{
     Across, ArtifactId, Bar, Blend, Body, Clearance, Color, ConstructionClass, ConstructionNode,
     Design, Direction, Drawing, Drill, EdgeFinish, Exceptions, FaceName, Fewer, Filament, FileUnit,
-    FrameBodies, FrameOptions, Grip, GripEnd, GripPattern, HeightMap, History, Implicit, Inlay,
+    FrameBodies, FrameOptions, Grip, GripEnd, GripPattern, HeightMap, Implicit, Inlay,
     Input, InputValue, Lap, LapGaps, LatticeSurface, Loop, MeshFile, Move, OperationKind, Origin,
     Part, PartFit, Plane, Point2, Point3, Printer, Projection, PunchOptions, RadiusAt,
     ReferenceChange, Requirement, Resize, RigidGroup, Sampling, Solid, Texture, TextureSpan,
@@ -358,17 +358,15 @@ fn the_document_links_a_resized_drill_to_placed_geometry() {
         assert_eq!(intent.rigid_groups[0].name().as_str(), "pair");
         assert_eq!(intent.bodies[0].filaments, std::slice::from_ref(&filament));
         let stock = &doc.construction()[0];
-        assert_eq!(stock.key, intent.bodies[0].key);
         assert_eq!(stock.node.origin(), Origin::Authored);
         assert_eq!(stock.node.reference(), cut.construction().reference());
-        let history: &History = &stock.history;
-        assert!(history.is_described());
         let ConstructionNode::Replayable(drill) = &stock.node else {
             panic!("missing drill")
         };
         assert_eq!(drill.radius, mm(4.));
         let base = &doc.geometry()[0];
-        assert_eq!(base.key, stock.key);
+        assert_eq!(base.key, intent.bodies[0].key);
+        assert_eq!(base.definition, stock.definition);
         assert_eq!(base.nominal.id, resized.geometry_id());
         assert_eq!(base.nominal.triangles, resized.triangle_count());
         assert_eq!(base.nominal.faces, 7);

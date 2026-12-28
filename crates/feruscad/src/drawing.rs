@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use feruscad_files::{History, Prism, Turned};
+use feruscad_files::{Prism, Turned};
+use crate::operation::SourceShape;
 use feruscad_kernel::{
     self as kernel, Affine2, CornerCut, CornerJoin, RectanglePosition, Tolerance, V2,
 };
@@ -376,8 +377,7 @@ impl Drawing {
             height,
         };
         Ok(Source::Extrude
-            .make(made.step("extrude")?)
-            .known_as(History::prism(prism)))
+            .described(made.step("extrude")?, SourceShape::Prism(prism)))
     }
 
     /// The solid that the drawing passes over when it turns around an axis in the plane, where it
@@ -400,7 +400,6 @@ impl Drawing {
             degrees,
         };
         Ok(Source::Revolve
-            .make(made.step("revolve")?)
-            .known_as(History::turned(turned)))
+            .described(made.step("revolve")?, SourceShape::Turned(turned)))
     }
 }

@@ -8,7 +8,7 @@ use feruscad_units::{Angle, Length};
 
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, InStep, Result};
-use crate::operation::{Source, Transform};
+use crate::operation::{Source, SourceShape, Transform};
 use crate::place::Plane;
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -119,7 +119,7 @@ impl Drawing {
             plane: start.step("shaped extrude")?,
             height: options.back + height.in_mm(),
         };
-        Ok(made.known_as(History::prism(prism)))
+        Ok(Source::ShapedExtrude.described(made.0, SourceShape::Prism(prism)))
     }
 
     /// The solid from a plane up to a height, with a flat bevel of 45 degrees along all edges of

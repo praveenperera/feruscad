@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 pub use feruscad_files::parametric::Origin;
-use feruscad_files::{History, Step};
+
 use feruscad_kernel::{
     FaceNumber, Id, ORIGIN, Surface, Triangle, V3, check_budget, closest_on_triangle,
 };
@@ -234,7 +234,7 @@ impl ConstructionNode {
         }
     }
 
-    fn drills(&self) -> impl Iterator<Item = &DrillRecord> {
+    pub(crate) fn drills(&self) -> impl Iterator<Item = &DrillRecord> {
         std::iter::successors(self.drill(), |record| record.parent.drill())
     }
 
@@ -285,6 +285,9 @@ pub struct DrillRecord {
     pub depth: DepthPolicy,
     /// The requested seat
     pub head: DrillHead,
+    pub(crate) tool: feruscad_kernel::DrillTool,
+    pub(crate) room: feruscad_kernel::Bounds,
+    pub(crate) clear_approach: bool,
     parent: ConstructionNode,
     stock_geometry: Digest,
     // exact shaft numbers in this evaluation, independent of the construction ID
@@ -305,6 +308,7 @@ impl DrillRecord {
     pub(crate) fn new(
         parent: &Solid,
         drill: Drill,
+        tool: feruscad_kernel::DrillTool,
         made: &feruscad_kernel::Solid,
         id: Option<FeatureId>,
     ) -> Self {
@@ -333,6 +337,10 @@ impl DrillRecord {
             radius: drill.radius,
             depth: drill.depth,
             head: drill.head,
+            clear_approach: parent.kernel().points().iter().all(|&p|
+                (p - tool.mouth.origin()).dot(tool.mouth.normal().vector()) >= -PLANE_GAP),
+            room: parent.kernel().bounds(),
+            tool,
             parent: parent.construction().clone(),
             stock_geometry,
             // the initial Boolean appends the cutter's faces after the stock
@@ -653,8 +661,7 @@ impl<'s> LiveFaces<'s> {
     fn rebind(
         &self,
         before: &Solid,
-        source: &DrillRecord,
-        radius: Length,
+        replay: &Solid,
     ) -> Result<Option<Arc<DrillRecord>>> {
         let mut visible = vec![false; before.kernel().face_count()];
         for &face in before.kernel().face_numbers().iter() {
@@ -662,17 +669,15 @@ impl<'s> LiveFaces<'s> {
         }
         let mut assigned = vec![false; self.faces.len()];
         let mut previous = None;
+        let replacements: std::collections::HashMap<_, _> = replay.construction().drills().map(|r| (r.id, r)).collect();
         let drills: Vec<_> = before.construction().drills().collect();
         for record in drills.into_iter().rev() {
             check_budget().step("resize")?;
-            let mut next = record.clone();
+            let mut next = replacements.get(&record.id).copied().unwrap_or(record).clone();
             next.parent = previous.map_or_else(
                 || before.stock().construction().clone(),
                 ConstructionNode::Replayable,
             );
-            if record.id == source.id {
-                next.radius = radius;
-            }
             // a later cut may have removed the entire shaft of this drill
             next.shaft_faces.clear();
             if record.shaft_faces.iter().any(|face| visible[face.index()]) {
@@ -697,43 +702,6 @@ impl<'s> LiveFaces<'s> {
 }
 
 impl Solid {
-    // copy just the dependent links of the export history
-    fn isolated_history(&self, source: &DrillRecord, traced: &Self, made: &Self) -> History {
-        let mut history = self.history();
-        let mut later = Vec::new();
-        for record in self.construction().drills() {
-            if record.id == source.id {
-                break;
-            }
-            later.push((record, history));
-            if let Step::Cut { base, .. } = history.step() {
-                history = base;
-            }
-        }
-        // a history past the CAD depth limit has no path to the old cutter.
-        // Keep the edited surface in that case, never a fixed copy of the old one
-        let mut cad = match (history.step(), traced.history().step()) {
-            (Step::Cut { base, room, .. }, Step::Cut { tools, .. }) => Some(
-                source
-                    .drill()
-                    .cut_history(base, tools.clone(), *room, &made.0),
-            ),
-            _ => None,
-        };
-        for (record, old) in later.into_iter().rev() {
-            cad = match (cad, old.step()) {
-                (Some(base), Step::Cut { tools, room, .. }) => Some(record.drill().cut_history(
-                    &base,
-                    tools.clone(),
-                    *room,
-                    &made.0,
-                )),
-                _ => None,
-            };
-        }
-        cad.unwrap_or_else(|| made.history().clone())
-    }
-
     pub(crate) fn resized_drill(
         &self,
         feature: &Feature,
@@ -744,7 +712,7 @@ impl Solid {
             return Ok(None);
         };
         let live = LiveFaces::new(made, Region::Whole);
-        let history = if self
+        let replay = if self
             .construction()
             .drills()
             .all(|d| d.id == source.id || source.clears(d, radius))
@@ -763,7 +731,7 @@ impl Solid {
             {
                 return Ok(None);
             }
-            self.isolated_history(source, &traced, made)
+            traced
         } else {
             let drills: Vec<_> = self.construction().drills().collect();
             let mut rebuilt = self.stock().clone();
@@ -777,11 +745,11 @@ impl Solid {
             if !live.agrees_with(&LiveFaces::new(&rebuilt, Region::Whole), Region::Whole)? {
                 return Ok(None);
             }
-            rebuilt.history().clone()
+            rebuilt
         };
         Ok(live
-            .rebind(self, source, radius)?
-            .map(|node| self.drilled(made.0.clone(), history, node)))
+            .rebind(self, &replay)?
+            .map(|node| self.drilled(made.0.clone(), node)))
     }
 
     /// The definition of this stock and its recorded construction

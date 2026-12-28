@@ -98,6 +98,8 @@ pub enum Step {
 /// What is known about how deep the tools of a cut go
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CutDepth {
+    /// The tool starts at the authored mouth and stops at its specified length
+    Blind,
     /// Somebody said that they go all the way through, however thick the part gets
     Through,
     /// Keep the drawn depth even when it reaches the far face. FreeCAD export infers a through
@@ -231,6 +233,11 @@ impl History {
     /// The same for tools that go all the way through because somebody said so
     pub fn cut_through(base: &Self, tools: Vec<Self>, room: Bounds, made: &Arc<Solid>) -> Self {
         Self::cut_as(base, tools, room, CutDepth::Through, made)
+    }
+
+    /// Cuts from the specified mouth without inferring a through hole from the tool extent
+    pub fn cut_blind(base: &Self, tools: Vec<Self>, room: Bounds, made: &Arc<Solid>) -> Self {
+        Self::cut_as(base, tools, room, CutDepth::Blind, made)
     }
 
     fn cut_as(

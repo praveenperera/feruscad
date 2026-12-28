@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use feruscad_files::{Finish, FixedReason, History, Primitive, PrimitiveKind, Similarity};
+use feruscad_files::{Finish, History, Primitive, PrimitiveKind, Similarity};
 use feruscad_kernel::{
     self as kernel, Affine, BoxPosition, Id, Placement, PlacementError, RingOptions, RoundOptions,
     ShapeError, v3,
@@ -18,7 +18,7 @@ use crate::place::Move;
 use crate::point::Point3;
 
 pub use crate::operation::Solid;
-use crate::operation::{Dependencies, Source, Transform};
+use crate::operation::{Dependencies, OperationShape, Source, SourceShape, Transform};
 
 /// The solids of the kernel behind some
 pub(crate) fn inner(solids: &[Solid]) -> Vec<&kernel::Solid> {
@@ -54,28 +54,24 @@ impl Solid {
         tools: Vec<History>,
         inputs: Dependencies,
     ) -> Self {
-        inputs.describe(made, |made| {
-            History::cut(self.history(), tools, self.0.bounds(), made)
-        })
+        inputs.describe(made, OperationShape::Cut { base: self.history().clone(), tools, room: self.0.bounds() })
     }
 
     pub(crate) fn plus(&self, made: kernel::Solid, other: History, inputs: Dependencies) -> Self {
-        inputs.describe(made, |made| {
-            History::join(vec![self.history().clone(), other], made)
-        })
+        inputs.describe(made, OperationShape::Join(vec![self.history().clone(),other]))
     }
 
     pub(crate) fn shared(&self, made: kernel::Solid, other: &Self) -> Self {
         let both = vec![self.history().clone(), other.history().clone()];
         Transform::Common
             .on(self, [other])
-            .describe(made, |made| History::common(both, made))
+            .describe(made, OperationShape::Common(both))
     }
 
     pub(crate) fn after(&self, by: Affine, made: kernel::Solid) -> Self {
         let inputs = Transform::Move.on(self, []).with(&by);
         match Similarity::new(by) {
-            Some(by) => inputs.describe(made, |made| self.history().moved(by, made)),
+            Some(by) => inputs.describe(made, OperationShape::Move(self.history().clone(), by)),
             None => inputs.named(made, "stretch"),
         }
     }
@@ -94,16 +90,8 @@ impl Solid {
         let Some(places) = places.collect::<Option<Vec<_>>>() else {
             return inputs.named(made, step);
         };
-        inputs.describe(made, |made| {
-            let copy = |by: Similarity| self.history().moved(by, &self.0);
-            let copies: Vec<History> = places.into_iter().map(copy).collect();
-            // nobody has the surface of a single copy, only that of all of them
-            if copies.iter().all(History::is_described) {
-                History::join(copies, made)
-            } else {
-                History::fixed(Arc::clone(made), FixedReason::Step(step))
-            }
-        })
+        let copy = |by: Similarity| self.history().moved(by, &self.0);
+        inputs.describe(made, OperationShape::Copies(places.into_iter().map(copy).collect()))
     }
 
     /// It with work on some of its edges, which is `made`
@@ -112,7 +100,6 @@ impl Solid {
         edges: &kernel::ChosenEdges,
         finish: Finish,
         made: kernel::Solid,
-        step: &'static str,
     ) -> Self {
         let (op, size) = match finish {
             Finish::Round(r) => (Transform::Fillet, r),
@@ -121,11 +108,7 @@ impl Solid {
         op.on(self, [])
             .edges(self, edges)
             .with(&Length::mm(size))
-            .describe(made, |made| {
-                let known = self.history().finished(&self.0, edges, finish, made);
-                // the kernel has just worked on the same edges, so they are there
-                known.unwrap_or_else(|_| History::fixed(Arc::clone(made), FixedReason::Step(step)))
-            })
+            .describe(made, OperationShape::Finish {base:self.history().clone(), before:self.0.clone(), edges:edges.clone(), finish})
     }
 
     fn primitive(
@@ -134,10 +117,10 @@ impl Solid {
         kind: PrimitiveKind,
         place: std::result::Result<Placement, PlacementError>,
     ) -> Result<Self> {
-        let made = source.make(made.step(source.kind().name())?);
+        let made = made.step(source.kind().name())?;
         Ok(match place {
-            Ok(place) => made.known_as(History::primitive(Primitive { kind, place })),
-            Err(_) => made,
+            Ok(place) => source.described(made, SourceShape::Primitive(Primitive { kind, place })),
+            Err(_) => source.make(made),
         })
     }
 }
@@ -159,20 +142,12 @@ impl Solid {
         let size = v3(width.in_mm(), depth.in_mm(), height.in_mm());
         let center = kernel::V3::from(center.into());
         let made = kernel::block(size, BoxPosition::Center(center));
-        let place = Placement::shift(center - size * 0.5);
         let output = Arc::new(made.step("box")?);
-        let history = match place {
-            Ok(place) => History::primitive(Primitive {
-                kind: PrimitiveKind::Block { size },
-                place,
-            }),
-            Err(_) => History::fixed(output.clone(), FixedReason::Step("box")),
-        };
         let stock = BlockRecord {
             size: size.into(),
             center: center.into(),
         };
-        Ok(Self::block_result(output, history, stock))
+        Ok(Self::block_result(output, stock))
     }
 
     /// An upright cylinder that stands on a point. Its facets stay within 0.01 mm of the true one
@@ -282,7 +257,7 @@ impl Solid {
         let all = histories(solids);
         Ok(Transform::Join
             .on(&solids[0], &solids[1..])
-            .describe(made, |made| History::join(all, made)))
+            .describe(made, OperationShape::Join(all)))
     }
 
     /// What is left of it without any of the tools, in one step
@@ -312,10 +287,7 @@ impl Solid {
                 size: block.size,
             };
             let output = Arc::new(made);
-            let history = self
-                .history()
-                .moved(Similarity::new(by).expect("translation"), &output);
-            return Ok(Self::block_result(output, history, shifted));
+            return Ok(Self::block_result(output, shifted));
         }
         Ok(self.after(by, made))
     }

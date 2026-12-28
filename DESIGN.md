@@ -303,15 +303,18 @@ Inputs (declared sizes with ranges) + Printer
 ## Design documents and identity
 
 `Design::document()` and `Verified::document()` give the same read-only SDK view of a design.
-A part name and body name link three layers in design order.
+Part and body names link intent to occurrences. Each occurrence refers to a shared definition.
 
 - Intent holds inputs and defaults, fits, requirements, printer calibration, resolved filaments and rigid groups.
-- Construction holds each body definition, its latest instruction and its `History` for CAD writers.
+- Construction stores each definition once. It contains no evaluated solid or file cache.
   Follow `ConstructionNode::parents()` to see all predecessors. Each instruction identifies its operation,
   origin, replay class and any change to a feature reference.
 - Geometry gives nominal and assembly-placed surface identities, bounds, triangle counts and counts of faces
   that still have triangles. A split part appears whole. Print orientation, compensation, pieces, pins and
   packed plates belong to print preparation and `print::Project`.
+
+The SDK lowers construction to file history in one direction. A replay uses the drill records, including the
+mouth and authored depth. Cutter extensions into air cannot turn a blind instruction into a through cut.
 
 Each SDK geometry result passes through a private `OperationResult`. The `OperationKind` registry separates
 sources from transformations, which require at least one input. Blocks and drills have replayable instructions.
