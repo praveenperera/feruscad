@@ -989,4 +989,52 @@ fn build() -> Result<Design> {
     for entry in report["export"]["cad"].as_array().unwrap() {
         assert_eq!(entry["editability"], "editable_history", "{entry}");
     }
+
+    let named_limit = r#"//! Named check limit
+/// Pin height
+input tall: Length = 5mm in 1mm..=9mm
+fn build() -> Result<Design> {
+    let limit = 8mm
+    let pin = part("pin", rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(tall)?)?
+    ensure(tall < limit, "too tall")?
+    design(parts: [pin], requirements: [pin.fits_in((10mm, 10mm, limit))?])
+}"#;
+    let folder = Folder::new("cad-named-limit", &[("model.fcad", named_limit)]);
+    let report = export(&folder, &[&ALL[2..], STRICT_PIN].concat());
+    for entry in report["export"]["cad"].as_array().unwrap() {
+        assert_eq!(entry["editability"], "editable_history", "{entry}");
+        assert!(
+            !entry["transfers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["reason"] == "capture_omission"),
+            "{entry}"
+        );
+    }
+
+    let underscore_verify = r#"//! Named discard verify
+fn build() -> Result<Design> {
+    let pin = part("pin", rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(5mm)?)?
+    let other = part("other", rectangle(width: 8mm, height: 4mm, at: (20mm, 2mm))?.extrude(5mm)?)?
+    let _checked = design(parts: [pin])?.verify()?
+    design(parts: [pin, other])
+}"#;
+    let folder = Folder::new(
+        "cad-underscore-verify",
+        &[("model.fcad", underscore_verify)],
+    );
+    let report = export(&folder, &[STRICT_PIN, &["--ipt", "pin.IPT"]].concat());
+    let entry = &report["export"]["cad"][0];
+    assert_eq!(entry["editability"], "editable_history", "{entry}");
+    assert!(
+        entry["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["property"] == "requirements"
+                && t["reason"] == "capture_omission"
+                && t["consequence"].as_str().unwrap_or("").contains("verify")),
+        "{entry}"
+    );
 }

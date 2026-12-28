@@ -915,3 +915,98 @@ fn build() -> Result<Design> {
         .unwrap();
     assert_eq!(too_tall.model().open_requirements().count(), 1);
 }
+
+#[test]
+fn lower_part_keeps_named_constant_check_limits_and_reports_underscore_verify() {
+    let source = Source::new(
+        "named_limit.fcad",
+        r#"//! Named check limit
+/// Pin height
+input tall: Length = 5mm in 1mm..=9mm
+fn build() -> Result<Design> {
+    let base_limit = 7mm
+    let limit = base_limit + 1mm
+    let unused_const = 25mm
+    let pin = part("pin", rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(tall)?)?
+    ensure(tall < limit, "too tall")?
+    design(parts: [pin], requirements: [pin.fits_in((10mm, 10mm, limit))?])
+}"#,
+    );
+    let plan = lower_part(&source, k("named_limit"), k("pin"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let param_keys: Vec<_> = plan
+        .parameters()
+        .formulas()
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(param_keys.contains(&"tall"));
+    assert!(param_keys.contains(&"base_limit"));
+    assert!(param_keys.contains(&"limit"));
+    assert!(!param_keys.contains(&"unused_const"));
+    let rebuilt = plan.rebuild().unwrap();
+    assert_eq!(rebuilt.model().open_requirements().count(), 0);
+    let over = rebuilt
+        .model()
+        .with_parameter(&k("tall"), Formula::mm(9.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    // Both "too tall" and the Z fits_in limit fire when tall rises to 9 mm.
+    assert_eq!(over.model().open_requirements().count(), 2);
+
+    let cross_input = Source::new(
+        "cross_input.fcad",
+        r#"//! Cross-part limit
+/// Pin height
+input tall: Length = 5mm in 1mm..=9mm
+/// Other width
+input other_w: Length = 20mm in 10mm..=30mm
+fn build() -> Result<Design> {
+    let limit = other_w / 2
+    let other = part("other", rectangle(width: other_w, height: 4mm, at: (30mm, 2mm))?.extrude(4mm)?)?
+    let pin = part("pin", rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(tall)?)?
+    ensure(tall < limit, "under half other")?
+    design(parts: [pin, other])
+}"#,
+    );
+    let partial = lower_part(&cross_input, k("cross_input"), k("pin"))
+        .unwrap()
+        .into_complete()
+        .unwrap_err();
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .all(|t| t.what == IntentKind::Requirements),
+        "{:?}",
+        partial.omissions()
+    );
+    let model = partial.into_partial_model();
+    assert_eq!(model.parameters().formulas().len(), 1);
+
+    let verify_source = Source::new(
+        "underscore_verify.fcad",
+        r#"//! Named discard verify
+fn build() -> Result<Design> {
+    let pin = part("pin", rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(5mm)?)?
+    let other = part("other", rectangle(width: 8mm, height: 4mm, at: (20mm, 2mm))?.extrude(5mm)?)?
+    let _checked = design(parts: [pin])?.verify()?
+    design(parts: [pin, other])
+}"#,
+    );
+    let partial = lower_part(&verify_source, k("underscore_verify"), k("pin"))
+        .unwrap()
+        .into_complete()
+        .unwrap_err();
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .any(|t| t.what == IntentKind::Requirements && t.why.contains("verify")),
+        "{:?}",
+        partial.omissions()
+    );
+}

@@ -448,14 +448,97 @@ fn may_return_design(expr: &Expr) -> bool {
     }
 }
 
-fn check_uses_only(check: &Check, kept_params: &BTreeSet<Key>) -> bool {
+pub(super) struct CheckParams {
+    part_scope: bool,
+    available: BTreeSet<Key>,
+    touches_body: BTreeSet<Key>,
+    needed: BTreeSet<Key>,
+}
+
+impl CheckParams {
+    fn new(formulas: &[(Span, Key, Formula)], scope: &Scope, input_keys: &BTreeSet<Key>) -> Self {
+        let part_scope = matches!(scope, Scope::Part { .. });
+        let mut available = BTreeSet::new();
+        let mut touches_body = BTreeSet::new();
+        let mut needed = BTreeSet::new();
+        if part_scope {
+            // Formulas are already in declaration order, so one forward pass
+            // identifies every derived binding that reaches no unrelated input.
+            for (span, key, formula) in formulas {
+                if scope.includes(&Owner::Binding(*span)) {
+                    needed.insert(key.clone());
+                    available.insert(key.clone());
+                    touches_body.insert(key.clone());
+                } else if !input_keys.contains(key) {
+                    let deps = formula.parameters();
+                    if deps.is_subset(&available) {
+                        available.insert(key.clone());
+                        if !deps.is_disjoint(&touches_body) {
+                            touches_body.insert(key.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            part_scope,
+            available,
+            touches_body,
+            needed,
+        }
+    }
+
+    pub(super) fn keep_measured(&mut self, params: &BTreeSet<Key>) -> bool {
+        if !self.part_scope {
+            return true;
+        }
+        if !params.is_subset(&self.available) {
+            return false;
+        }
+        self.needed.extend(params.iter().cloned());
+        true
+    }
+
+    fn keep_formula(&mut self, params: &BTreeSet<Key>) -> bool {
+        if !self.part_scope {
+            return true;
+        }
+        if !params.is_subset(&self.available) {
+            return false;
+        }
+        if !params.is_empty() && params.is_disjoint(&self.touches_body) {
+            return false;
+        }
+        self.needed.extend(params.iter().cloned());
+        true
+    }
+
+    fn close_dependencies(&mut self, formulas: &[(Span, Key, Formula)]) {
+        if !self.part_scope {
+            return;
+        }
+        for (_, key, formula) in formulas.iter().rev() {
+            if self.needed.contains(key) {
+                self.needed.extend(formula.parameters());
+            }
+        }
+    }
+
+    fn includes(&self, key: &Key) -> bool {
+        !self.part_scope || self.needed.contains(key)
+    }
+}
+
+fn keep_check(check: &Check, checks: &mut CheckParams) -> bool {
     match check {
         Check::Formula { left, right, .. } => {
-            left.parameters().is_subset(kept_params) && right.parameters().is_subset(kept_params)
+            let mut params = left.parameters();
+            params.extend(right.parameters());
+            checks.keep_formula(&params)
         }
         Check::Measured { size, .. }
         | Check::Diameter { size, .. }
-        | Check::Distance { size, .. } => size.parameters().is_subset(kept_params),
+        | Check::Distance { size, .. } => checks.keep_measured(&size.parameters()),
         Check::Outside => true,
     }
 }
@@ -653,12 +736,12 @@ impl Lower<'_> {
         });
         for (span, (call, owner)) in std::mem::take(&mut self.calls) {
             if !represented.contains_key(&span) && FALLIBLE.contains(call) {
-                let kind = match call {
-                    "mated" => IntentKind::Mates,
+                let (owner, kind) = match call {
+                    "mated" => (Owner::Global, IntentKind::Mates),
                     "verify" | "check_clearance" | "check_inter_group_clearance" => {
-                        IntentKind::Requirements
+                        (Owner::Global, IntentKind::Requirements)
                     }
-                    _ => IntentKind::Features,
+                    _ => (owner, IntentKind::Features),
                 };
                 self.omitted(owner, kind, span);
             }
@@ -733,6 +816,7 @@ impl Lower<'_> {
     fn build(&mut self) -> Result<(), Error> {
         let syntax = self.syntax;
         let mut bounds = vec![];
+        let mut input_keys = BTreeSet::new();
         for (name, span, values) in syntax.inputs() {
             // an override must never address a local that shadows an unsupported input
             let key = name.parse::<Key>();
@@ -744,6 +828,7 @@ impl Lower<'_> {
                 self.definitions.insert(span, Resolved::unknown(span));
                 continue;
             };
+            input_keys.insert(k.clone());
             self.formulas.push((span, k.clone(), Formula::fixed(value)));
             let left = Formula::of(&k);
             self.definitions.insert(
@@ -813,18 +898,12 @@ impl Lower<'_> {
         } else {
             BTreeMap::new()
         };
-        let formulas: Vec<(Key, Formula)> = std::mem::take(&mut self.formulas)
-            .into_iter()
-            .filter(|(span, ..)| self.scope.includes(&Owner::Binding(*span)))
-            .map(|(_, key, formula)| (key, formula))
-            .collect();
-        let kept_params: BTreeSet<Key> = formulas.iter().map(|(key, _)| key.clone()).collect();
+        let mut checks = CheckParams::new(&self.formulas, &self.scope, &input_keys);
         if let Some(design) = &design {
-            self.design_requirements(design, &captured, &kept_params);
+            self.design_requirements(design, &captured, &mut checks);
             for guard in std::mem::take(&mut self.guards) {
                 if let Some(check) = guard.check(&captured)
-                    && (matches!(self.scope, Scope::Design)
-                        || check_uses_only(&check, &kept_params))
+                    && keep_check(&check, &mut checks)
                 {
                     guard.left.calls(&mut seen, &Owner::Global);
                     guard.right.calls(&mut seen, &Owner::Global);
@@ -838,6 +917,13 @@ impl Lower<'_> {
             }
             self.discarded(&seen);
         }
+        let raw_formulas = std::mem::take(&mut self.formulas);
+        checks.close_dependencies(&raw_formulas);
+        let formulas: Vec<(Key, Formula)> = raw_formulas
+            .into_iter()
+            .filter(|(_, key, _)| checks.includes(key))
+            .map(|(_, key, formula)| (key, formula))
+            .collect();
         for (span, reason, check) in bounds {
             if self.scope.includes(&Owner::Binding(span)) {
                 self.require(reason, check);

@@ -205,7 +205,7 @@ impl Lower<'_> {
         &mut self,
         design: &Node,
         captured: &BTreeMap<Span, Key>,
-        kept_params: &std::collections::BTreeSet<Key>,
+        checks: &mut super::CheckParams,
     ) {
         for list in [design.arg(1), design.arg(2)].into_iter().flatten() {
             let Some(items) = list.items() else {
@@ -213,7 +213,7 @@ impl Lower<'_> {
                 continue;
             };
             for item in items {
-                if self.measure(item, captured, kept_params).is_none() {
+                if self.measure(item, captured, checks).is_none() {
                     self.outside(item);
                 }
             }
@@ -224,11 +224,10 @@ impl Lower<'_> {
         &mut self,
         item: &Node,
         captured: &BTreeMap<Span, Key>,
-        kept_params: &std::collections::BTreeSet<Key>,
+        checks: &mut super::CheckParams,
     ) -> Option<()> {
         let part = captured.get(&item.arg(0)?.span)?;
         let bound = item.arg(1)?;
-        let part_scope = matches!(self.scope, Scope::Part { .. });
         let mut record = |measurement, limit, size| {
             self.require(
                 self.source.slice(item.span).into(),
@@ -243,11 +242,11 @@ impl Lower<'_> {
         match item.call() {
             "fits_in" => {
                 let coords = bound.coords::<3>()?;
-                if part_scope
-                    && coords
-                        .iter()
-                        .any(|size| !size.parameters().is_subset(kept_params))
-                {
+                let mut params = std::collections::BTreeSet::new();
+                for size in &coords {
+                    params.extend(size.parameters());
+                }
+                if !checks.keep_measured(&params) {
                     return None;
                 }
                 let axes = [Measurement::SizeX, Measurement::SizeY, Measurement::SizeZ];
@@ -257,14 +256,14 @@ impl Lower<'_> {
             }
             "volume_at_most" => {
                 let size = bound.scalar()?;
-                if part_scope && !size.parameters().is_subset(kept_params) {
+                if !checks.keep_measured(&size.parameters()) {
                     return None;
                 }
                 record(Measurement::Volume, Limit::LessOrEqual, size);
             }
             "volume_at_least" => {
                 let size = bound.scalar()?;
-                if part_scope && !size.parameters().is_subset(kept_params) {
+                if !checks.keep_measured(&size.parameters()) {
                     return None;
                 }
                 record(Measurement::Volume, Limit::GreaterOrEqual, size);
