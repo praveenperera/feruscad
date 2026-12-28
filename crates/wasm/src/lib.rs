@@ -85,6 +85,17 @@ enum Scope {
     Subset(Vec<String>),
 }
 
+/// What a written conversion returns next to the download
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Preview {
+    /// A file the page can draw, for a target that it cannot draw itself
+    #[default]
+    Auto,
+    /// Only the download, without the time and memory of a second conversion
+    None,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Job {
@@ -93,6 +104,8 @@ struct Job {
     target: Output,
     #[serde(default)]
     allow_repairs: bool,
+    #[serde(default)]
+    preview: Preview,
 }
 
 #[derive(Default, Deserialize)]
@@ -240,7 +253,11 @@ impl Worker {
         match plan.execute(&mut artifact, |_| {}) {
             Ok(done) => {
                 let report = done.report();
-                let mut reply = match preview(target, &artifact) {
+                let shown = match job.preview {
+                    Preview::Auto => preview(target, &artifact),
+                    Preview::None => Ok(None),
+                };
+                let mut reply = match shown {
                     Ok(Some((format, bytes))) => Reply {
                         preview: bytes,
                         ..Reply::data(json!({"report":report, "preview_format":format.format()}))
@@ -401,6 +418,91 @@ mod tests {
                 assert_eq!(count as usize, faces);
             }
         }
+    }
+
+    #[test]
+    fn an_export_without_a_preview_returns_the_same_download_and_report() {
+        let mut worker = Worker::default();
+        let motor = include_bytes!("../../feruscad/tests/samples/motor.step");
+        let file = call(&mut worker, json!({"op":"open","name":"motor.step"}), motor);
+        for target in ["3mf", "obj"] {
+            let mut request = json!({"op":"convert","handle":file["handle"],
+                "selection":{"kind":"whole"},"target":{"format":target}});
+            let mut run = |preview: Option<&str>| {
+                if let Some(preview) = preview {
+                    request["preview"] = preview.into();
+                }
+                let reply = worker.dispatch(&serde_json::to_vec(&request).unwrap(), &[]);
+                let data: Value = serde_json::from_slice(&reply.json).unwrap();
+                (reply, data)
+            };
+            let (full, full_data) = run(None);
+            assert!(!full.preview.is_empty());
+            let (auto, auto_data) = run(Some("auto"));
+            assert_eq!(auto_data, full_data);
+            assert!(auto.preview == full.preview && auto.artifact == full.artifact);
+            let (light, light_data) = run(Some("none"));
+            assert_eq!(light_data, json!({"report": full_data["report"]}));
+            assert_eq!(light_data["report"]["status"], "written");
+            assert!(light.artifact == full.artifact);
+            assert!(light.preview.is_empty());
+            let (_, unknown) = run(Some("small"));
+            assert!(unknown["error"].as_str().unwrap().contains("small"));
+        }
+    }
+
+    fn scene(glb: &[u8]) -> (usize, Value) {
+        let end = 20 + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        (end, serde_json::from_slice(&glb[20..end]).unwrap())
+    }
+
+    #[test]
+    fn a_preview_stores_each_repeated_mesh_once() {
+        let mut worker = Worker::default();
+        let motor = include_bytes!("../../feruscad/tests/samples/motor.step");
+        let mut convert = |name: &str, input: &[u8], target: &str| {
+            let file = call(&mut worker, json!({"op":"open","name":name}), input);
+            let request = json!({"op":"convert","handle":file["handle"],
+                "selection":{"kind":"whole"},"target":{"format":target}});
+            let reply = worker.dispatch(&serde_json::to_vec(&request).unwrap(), &[]);
+            let data: Value = serde_json::from_slice(&reply.json).unwrap();
+            assert_eq!(data["report"]["status"], "written", "{data}");
+            reply
+        };
+        let one = convert("motor.step", motor, "glb").artifact;
+        // forty more nodes for the first part
+        let (end, mut file) = scene(&one);
+        let nodes = file["nodes"].as_array_mut().unwrap();
+        let copy = nodes.iter().find(|n| n["mesh"] == 0).unwrap().clone();
+        for i in 1..=40 {
+            let mut copy = copy.clone();
+            copy["translation"] = json!([0.1 * f64::from(i), 0., 0.]);
+            nodes.push(copy);
+        }
+        let last = nodes.len();
+        let children = nodes[0]["children"].as_array_mut().unwrap();
+        children.extend((last - 40..last).map(Value::from));
+        let mut text = serde_json::to_vec(&file).unwrap();
+        text.resize(text.len().next_multiple_of(4), b' ');
+        let mut many = one[..20].to_vec();
+        many[12..16].copy_from_slice(&(text.len() as u32).to_le_bytes());
+        many.extend(text);
+        many.extend(&one[end..]);
+        let size = many.len() as u32;
+        many[8..12].copy_from_slice(&size.to_le_bytes());
+
+        let single = convert("one.glb", &one, "3mf").preview;
+        let shared = convert("many.glb", &many, "3mf").preview;
+        let (single_end, single_scene) = scene(&single);
+        let (shared_end, shared_scene) = scene(&shared);
+        let placed = |scene: &Value| {
+            let nodes = scene["nodes"].as_array().unwrap();
+            nodes.iter().filter(|n| n.get("mesh").is_some()).count()
+        };
+        assert_eq!((placed(&single_scene), placed(&shared_scene)), (2, 42));
+        assert_eq!(shared_scene["meshes"].as_array().unwrap().len(), 2);
+        // the same corners and triangles, so the copies add only their nodes
+        assert!(single[single_end..] == shared[shared_end..]);
     }
 
     #[test]

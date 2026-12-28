@@ -66,8 +66,6 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
   const job = { handle, selection, target: { format, look } };
   const plan = timed({ op: "plan", ...job });
   const done = timed({ op: "convert", ...job });
-  assert.equal(call({ op: "close", handle }).closed, handle);
-  memoryBytes.push(pages());
   const { output, command } = destination(name, job, unit);
   const args = command.split(" ").slice(1);
   const path = join(dir, output);
@@ -87,6 +85,12 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
     assert.equal(done.report.status, "written");
     assert.equal(done.report.checks.output_readback, "passed");
     assertMatchesCli(done.artifact, path);
+    // the same download and report without the second conversion
+    const light = call({ op: "convert", ...job, preview: "none" });
+    assert.deepEqual(light.report, done.report);
+    assert.ok(Buffer.from(light.artifact).equals(Buffer.from(done.artifact)));
+    assert.equal(light.preview, undefined);
+    assert.equal(light.preview_format, undefined);
     if (format === "dxf") assert.match(new TextDecoder().decode(done.preview), /<svg/);
     if (["glb", "stl", "3mf", "obj"].includes(format)) {
       assert.equal(done.preview_error, undefined);
@@ -105,6 +109,8 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
       }
     }
   }
+  assert.equal(call({ op: "close", handle }).closed, handle);
+  memoryBytes.push(pages());
   console.log(JSON.stringify({ name, format, ids, look, unit, failure, times, memoryBytes,
     bytes: done.artifact?.length, transfers: done.report.transfers.length }));
   return done.artifact;
