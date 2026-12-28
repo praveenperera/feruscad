@@ -374,15 +374,20 @@ legacy `digest()`.
 
 The `solidworks` feature of `feruscad-exchange` provides two SLDPRT writers.
 `write_solidworks` takes one rebuilt part in local coordinates. It supports a rectangular XY pad at the
-origin, separate circular or rectangular pockets (blind or through), rows and grids of equal holes
-with positive spacing, and rounds and chamfers on vertical corners. Only parameters that drive
-retained dimensions become global equations. The transfer report lists lost dependencies.
+origin and up to 100 steps after the pad. Circular pockets can start on either cap. Rectangular
+pockets can start on the top face or on the XY plane along its normal. A rectangular pocket on
+the bottom face requires fallback. Pockets must be separate and can be blind or through.
+Rows and grids of equal holes need positive symbolic spacing. One fillet or chamfer step can
+finish several vertical corners. Separate finish steps require fallback. Only parameters that
+drive retained dimensions become global equations. The writer puts each equation after its inputs.
+The transfer report gives the exported feature names and lists lost dependencies.
 
 - `EditableHistory` keeps all steps. `HistoryMode::Strict` refuses a part if any step would be lost
 - `HistoryMode::AllowFixed` can store the first steps as a checked block and keep later features
   with unique supports (`CheckedIntermediateSolid`). If replay fails, it checks the final body
   alone (`CheckedFixedSolid`)
-- `write_solidworks_fixed` writes one exact solid at the supplied placement without feature history
+- `write_solidworks_fixed` writes one exact solid at the supplied placement. The report marks
+  the solid as preserved and the feature history as unsupported
 
 The writer reads back the document and its embedded Parasolid body offline. There have been
 **0 native SOLIDWORKS runs**. Opening and rebuilding the files in SOLIDWORKS remain unverified.

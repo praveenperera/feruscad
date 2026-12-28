@@ -313,21 +313,29 @@ impl Repeat<Millimetres> {
     }
 }
 
-/// Rounded upright edges of the boss
-#[derive(Debug, Clone, PartialEq)]
-pub struct Round<T> {
-    /// The radius
-    pub radius: T,
-    /// The corners of the outline, each by the side before it, counted from the side on the x axis
-    pub corners: BTreeSet<usize>,
+/// The shape applied to all selected corners in one step
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FinishKind {
+    Round,
+    Bevel,
 }
 
-/// Upright edges of the boss with a flat at 45 degrees in their place
+impl FinishKind {
+    pub(super) fn owner(self) -> Owner {
+        match self {
+            Self::Round => Owner::Round,
+            Self::Bevel => Owner::Bevel,
+        }
+    }
+}
+
+/// One fillet or chamfer on vertical edges of the boss
 #[derive(Debug, Clone, PartialEq)]
-pub struct Bevel<T> {
-    /// How much it takes off both faces
+pub(super) struct EdgeFinish<T> {
+    pub kind: FinishKind,
+    /// The radius or equal setback on both faces
     pub size: T,
-    /// The corners of the outline, as in [`Round`]
+    /// Each corner by the side before it, counted from the side on the x axis
     pub corners: BTreeSet<usize>,
 }
 
@@ -346,10 +354,7 @@ pub struct Part<T> {
     pub cuts: Vec<Cut<T>>,
     /// The patterns, in order
     pub repeats: Vec<Repeat<T>>,
-    /// The fillet
-    pub round: Option<Round<T>>,
-    /// The chamfer
-    pub bevel: Option<Bevel<T>>,
+    pub finish: Option<EdgeFinish<T>>,
     pub order: Vec<Owner>,
 }
 
@@ -474,18 +479,18 @@ impl<T> Part<T> {
         let repeats = repeats
             .map(|(at, repeat)| repeat.try_map(at, &mut size))
             .collect::<Result<_, E>>()?;
-        let round = match &self.round {
-            Some(Round { radius, corners }) => Some(Round {
-                radius: size(SizeId::RADIUS, radius)?,
-                corners: corners.clone(),
-            }),
-            None => None,
-        };
-        let bevel = match &self.bevel {
-            Some(Bevel { size: own, corners }) => Some(Bevel {
-                size: size(SizeId::BEVEL, own)?,
-                corners: corners.clone(),
-            }),
+        let finish = match &self.finish {
+            Some(edge) => {
+                let id = match edge.kind {
+                    FinishKind::Round => SizeId::RADIUS,
+                    FinishKind::Bevel => SizeId::BEVEL,
+                };
+                Some(EdgeFinish {
+                    kind: edge.kind,
+                    size: size(id, &edge.size)?,
+                    corners: edge.corners.clone(),
+                })
+            }
             None => None,
         };
         Ok(Part {
@@ -495,8 +500,7 @@ impl<T> Part<T> {
             thickness,
             cuts,
             repeats,
-            round,
-            bevel,
+            finish,
             order: self.order.clone(),
         })
     }
@@ -568,18 +572,11 @@ impl Part<Size> {
             "two parameters have the same name"
         );
         let mut known = BTreeMap::new();
+        let mut equations = Vec::new();
         let part = self.try_map(|name, _| {
-            let value = value(&name, &values, &mut known, &mut Vec::new())?;
+            let value = value(&name, &values, &mut known, &mut Vec::new(), &mut equations)?;
             Ok::<_, eyre::Report>(Millimetres::new(value))
         })?;
-        // a parameter is a line of its own in the file, also when it is only a number
-        let equations = self.values().into_iter();
-        let equations = equations.filter_map(|(name, size)| match (&name, size) {
-            (_, Size::Driven(formula)) => Some((name, formula.clone())),
-            (Name::Parameter(_), Size::Driving(number)) => Some((name, Formula::mm(*number))),
-            (Name::Size(_), Size::Driving(_)) => None,
-        });
-        let equations = equations.collect();
         check(&part)?;
         Ok(Solved {
             part,
@@ -595,6 +592,7 @@ fn value(
     values: &BTreeMap<Name, &Size>,
     known: &mut BTreeMap<Name, f64>,
     trail: &mut Vec<Name>,
+    equations: &mut Vec<(Name, Formula)>,
 ) -> Result<f64> {
     if let Some(value) = known.get(name) {
         return Ok(*value);
@@ -602,11 +600,18 @@ fn value(
     ensure!(!trail.contains(name), "{name} depends on itself");
     let found = match values.get(name) {
         None => bail!("an equation uses {name}, which the part doesn't have"),
-        Some(Size::Driving(value)) => *value,
+        Some(Size::Driving(value)) => {
+            if matches!(name, Name::Parameter(_)) {
+                equations.push((name.clone(), Formula::mm(*value)));
+            }
+            *value
+        }
         Some(Size::Driven(formula)) => {
             trail.push(name.clone());
-            let found = formula.value(|of| value(of, values, known, trail))?;
+            let found = formula.value(|of| value(of, values, known, trail, equations))?;
             trail.pop();
+            // emit once, after solving every symbol on the right side
+            equations.push((name.clone(), formula.clone()));
             found
         }
     };
@@ -632,7 +637,7 @@ impl Solved {
         &self.part
     }
 
-    /// The parameters, and then the sizes that follow others in the order of the tree
+    /// Each equation follows all the equations it reads
     pub fn equations(&self) -> &[(Name, Formula)] {
         &self.equations
     }
@@ -654,13 +659,13 @@ impl Solved {
                 .map(|left| if left { missing } else { -missing })
                 .sum()
         };
-        let rounded = part.round.as_ref().map_or(0.0, |round| {
-            let radius = round.radius.value();
-            finished(&round.corners, (1.0 - PI / 4.0) * radius * radius)
-        });
-        let bevelled = part.bevel.as_ref().map_or(0.0, |bevel| {
-            let size = bevel.size.value();
-            finished(&bevel.corners, size * size / 2.0)
+        let removed = part.finish.as_ref().map_or(0.0, |edge| {
+            let size = edge.size.value();
+            let factor = match edge.kind {
+                FinishKind::Round => 1.0 - PI / 4.0,
+                FinishKind::Bevel => 0.5,
+            };
+            finished(&edge.corners, factor * size * size)
         });
         let cut = |cut: &Cut<Millimetres>| {
             let area = match &cut.shape {
@@ -678,7 +683,7 @@ impl Solved {
         let copies: f64 = repeats
             .map(|repeat| repeat.copies().len() as f64 * cut(&part.cuts[repeat.cut]))
             .sum();
-        (area(&outline) - rounded - bevelled) * thickness - cuts - copies
+        (area(&outline) - removed) * thickness - cuts - copies
     }
 }
 

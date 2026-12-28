@@ -136,6 +136,7 @@ pub(super) fn document(
             );
         }
         dimensions(solved, &tree, &config)?;
+        body_walls(solved, &tree, &config)?;
         edge_names(solved, &tree)?;
         pocket_walls(solved, &tree)?;
         for owner in solved.part().owners() {
@@ -156,28 +157,14 @@ pub(super) fn document(
         model.report
     );
     let got = &model.bodies[0].solid;
-    if let Some(solved) = history {
+    let (allowance, delta) = if let Some(solved) = history {
         face_names(&xb, &model.bodies[0], solved)?;
-        compare_faces(source, got)?;
-    }
-    let (a, b) = (got.bounds(), source.bounds());
-    // for fixed bodies the original XB records must match exactly above. Independently
-    // tessellated curved surfaces can differ by the two standard chord allowances
-    let curved = source
-        .topology()?
-        .faces()
-        .iter()
-        .any(|f| !matches!(f.surface(), Surface::Flat { .. }));
-    let allowance = match (history, curved) {
-        (_, false) => source.volume() * 1e-8,
-        (Some(_), true) => volume_allowance(source)? + volume_allowance(got)?,
-        (None, true) => source.volume() * 0.005,
-    };
-    let delta = if history.is_none() && curved {
-        0.04
+        compare_faces(source, got, same_surface)?;
+        (volume_allowance(source)? + volume_allowance(got)?, 1e-5)
     } else {
-        1e-5
+        fixed_allowances(source, got)?
     };
+    let (a, b) = (got.bounds(), source.bounds());
     ensure!(
         (a.low - b.low).len() < delta && (a.high - b.high).len() < delta,
         "partition bounds differ: {a:?} vs {b:?}"
@@ -194,6 +181,39 @@ pub(super) fn document(
 
 // the kernel keeps the chord of Tolerance::STANDARD private. Imported faces can lack a chord bound
 const STANDARD_CHORD_MM: f64 = 0.01;
+
+/// Compare exact planes and cylinders before allowing for independent facet samples
+fn fixed_allowances(source: &Solid, got: &Solid) -> Result<(f64, f64)> {
+    let topology = source.topology()?;
+    let faces = topology.faces();
+    if faces
+        .iter()
+        .all(|f| matches!(f.surface(), Surface::Flat { .. }))
+    {
+        return Ok((source.volume() * 1e-8, 1e-5));
+    }
+    if faces
+        .iter()
+        .all(|f| matches!(f.surface(), Surface::Flat { .. } | Surface::Cylinder { .. }))
+    {
+        compare_faces(source, got, same_support)?;
+    }
+    // the readback mesh uses standard sampling. The source can use a much larger chord
+    let mut volume = source.volume() * 1e-8;
+    let mut bounds = 0_f64;
+    for face in faces
+        .iter()
+        .filter(|f| !matches!(f.surface(), Surface::Flat { .. }))
+    {
+        let chord = source
+            .chord_bound(face.number())
+            .unwrap_or(2. * STANDARD_CHORD_MM)
+            + 2. * STANDARD_CHORD_MM;
+        volume += face.area() * chord;
+        bounds = bounds.max(chord);
+    }
+    Ok((volume, bounds * 3_f64.sqrt()))
+}
 
 /// Volume between cylindrical walls and their facets, plus roundoff on the rest of the solid
 pub(super) fn volume_allowance(mesh: &Solid) -> Result<f64> {
@@ -249,14 +269,14 @@ fn face_names(xb: &[u8], body: &ParasolidBody, solved: &Solved) -> Result<()> {
 }
 
 /// Match the solved axes, radii and limits independently of the volume check
-fn compare_faces(source: &Solid, got: &Solid) -> Result<()> {
+fn compare_faces(source: &Solid, got: &Solid, matches: fn(&Face, &Face) -> bool) -> Result<()> {
     let before = source.topology()?;
     let after = got.topology()?;
     let mut remaining: Vec<_> = after.faces().iter().collect();
     for face in before.faces().iter() {
         let i = remaining
             .iter()
-            .position(|candidate| same_surface(face, candidate))
+            .position(|candidate| matches(face, candidate))
             .ok_or_eyre("partition changed a face or its limits")?;
         remaining.swap_remove(i);
     }
@@ -267,7 +287,23 @@ fn compare_faces(source: &Solid, got: &Solid) -> Result<()> {
 fn same_surface(a: &Face, b: &Face) -> bool {
     const EPS: f64 = 1e-5;
     let (p, q) = (a.bounds(), b.bounds());
-    if !b.is_exact() || (p.low.z - q.low.z).abs() > EPS || (p.high.z - q.high.z).abs() > EPS {
+    if !same_support(a, b) || (p.low.z - q.low.z).abs() > EPS || (p.high.z - q.high.z).abs() > EPS {
+        return false;
+    }
+    match a.surface() {
+        // a circular floor has chordal XY bounds. Its wall gives the axis and radius
+        Surface::Flat { outward, .. } => {
+            outward.vector().z.abs() > 1. - EPS
+                || ((p.low - q.low).len() < EPS && (p.high - q.high).len() < EPS)
+        }
+        Surface::Cylinder { axis, .. } => axis.direction.vector().z.abs() > 1. - EPS,
+        _ => false,
+    }
+}
+
+fn same_support(a: &Face, b: &Face) -> bool {
+    const EPS: f64 = 1e-5;
+    if !b.is_exact() {
         return false;
     }
     match (a.surface(), b.surface()) {
@@ -280,12 +316,7 @@ fn same_surface(a: &Face, b: &Face) -> bool {
                 through: y,
                 outward: m,
             },
-        ) => {
-            (n.vector() - m.vector()).len() < EPS
-                && (x - y).dot(n.vector()).abs() < EPS
-                // a circular floor has chordal XY bounds. Its wall gives the axis and radius
-                && (n.vector().z.abs() > 1.-EPS || ((p.low-q.low).len()<EPS && (p.high-q.high).len()<EPS))
-        }
+        ) => (n.vector() - m.vector()).len() < EPS && (x - y).dot(n.vector()).abs() < EPS,
         (
             Surface::Cylinder {
                 axis: x,
@@ -300,10 +331,8 @@ fn same_surface(a: &Face, b: &Face) -> bool {
         ) => {
             h == k
                 && (r - s).abs() < EPS
-                && (x.through.x - y.through.x).abs() < EPS
-                && (x.through.y - y.through.y).abs() < EPS
-                && x.direction.vector().z.abs() > 1. - EPS
-                && y.direction.vector().z.abs() > 1. - EPS
+                && x.direction.vector().cross(y.direction.vector()).len() < EPS
+                && (x.through - y.through).cross(x.direction.vector()).len() < EPS
         }
         _ => false,
     }
@@ -334,25 +363,63 @@ fn dimensions(solved: &Solved, features: &[u8], config: &[u8]) -> Result<()> {
 }
 
 fn selections(features: &[u8], count: u32, kind: u32) -> impl Iterator<Item = &[u8]> + Clone {
-    let selector = [1_u32, 0, count, kind << 8, 0]
+    let mut selector = [1_u32, 0, count, kind << 8, 0]
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect::<Vec<_>>();
+    selector.extend(0x54b2_49ad_2594_c37d_u64.to_le_bytes().repeat(2));
+    selector.extend([0; 2]);
+    let size = selector.len();
     features
-        .windows(selector.len())
+        .windows(size)
         .enumerate()
         .filter(move |(_, w)| *w == selector)
-        .filter_map(|(i, _)| features.get(i + 38..))
+        .map(move |(i, _)| &features[i + size..])
+}
+
+/// Match every body and retained wall in step order, including the final material selection
+fn body_walls(solved: &Solved, features: &[u8], config: &[u8]) -> Result<()> {
+    let tree = Tree { solved };
+    let mut bodies = selections(features, 6, 0);
+    let base = tree.base();
+    let mut walls =
+        selections(features, 6, 3).filter(|bytes| selected_face(bytes, base, &[4]).is_some());
+    let mut saved = selections(config, 6, 0);
+    let steps = solved.part().steps();
+    for step in 1..=steps.len() {
+        let (body, retained) = match steps.get(step) {
+            Some(Owner::Cut(_)) => (
+                bodies.next(),
+                Some(walls.next().ok_or_eyre("missing retained wall")?),
+            ),
+            Some(Owner::Repeat(_)) => (bodies.next(), None),
+            None => (saved.next(), None),
+            _ => continue,
+        };
+        let body = body.ok_or_eyre("missing body selection")?;
+        let solid = solid::after(solved, step).ok_or_eyre("missing wall stage")?;
+        let ring = solid.left_wall()?.map(|id| tree.surface(id));
+        for mut input in std::iter::once(body).chain(retained) {
+            for face in ring {
+                input = selected_face(input, face.maker(), &face.own()).ok_or_else(|| {
+                    eyre::eyre!("wrong left wall reference at step {step}: {face:?}")
+                })?;
+            }
+        }
+    }
+    ensure!(
+        bodies.next().is_none() && walls.next().is_none() && saved.next().is_none(),
+        "extra body selection"
+    );
+    Ok(())
 }
 
 /// Check the two side names and both end names of each selected vertical edge
 fn edge_names(solved: &Solved, features: &[u8]) -> Result<()> {
     let part = solved.part();
-    let fillets = part.round.iter().flat_map(|r| &r.corners);
-    let bevels = part.bevel.iter().flat_map(|b| &b.corners);
     let base = Tree { solved }.base();
     let edges = selections(features, 4, 2);
-    for &corner in fillets.chain(bevels) {
+    for &corner in part.finish.iter().flat_map(|finish| &finish.corners) {
         let sides = [corner as u32 + 1, (corner as u32 + 1) % 4 + 1];
         let names = [&sides[..1], &sides[1..], &[0, 0], &[1, 0]];
         ensure!(
@@ -402,26 +469,99 @@ fn pocket_walls(solved: &Solved, features: &[u8]) -> Result<()> {
 
 fn selected_faces<const N: usize>(mut input: &[u8], names: [(Maker, &[u32]); N]) -> Option<()> {
     for (base, own) in names {
-        // first use of a surface class includes its schema and name
-        let class = if input.starts_with(&[255; 2]) {
-            let [_, _, _, _, lo, hi] = input.first_chunk::<6>()?;
-            6 + usize::from(u16::from_le_bytes([*lo, *hi]))
-        } else {
-            2
-        };
-        // the null pointer, feature class and document reference precede the maker
-        input = input.get(class + 6..)?;
-        for n in [base.id, base.stamp.unix()].iter().chain(own) {
-            input = input.strip_prefix(&n.to_le_bytes())?;
-        }
+        input = selected_face(input, base, own)?;
     }
     Some(())
 }
 
+fn skip_class(input: &[u8]) -> Option<&[u8]> {
+    // only the first use carries the schema and class name
+    if input.starts_with(&[255; 2]) {
+        let [_, _, _, _, lo, hi] = input.first_chunk::<6>()?;
+        input.get(6 + usize::from(u16::from_le_bytes([*lo, *hi]))..)
+    } else {
+        input.get(2..)
+    }
+}
+
+fn skip_text(input: &[u8]) -> Option<&[u8]> {
+    let rest = input.strip_prefix(&[255, 254, 255])?;
+    rest.get(1 + 2 * usize::from(*rest.first()?)..)
+}
+
+fn selected_face<'a>(input: &'a [u8], maker: Maker, own: &[u32]) -> Option<&'a [u8]> {
+    let feature = skip_class(input)?.strip_prefix(&[0, 0])?;
+    let document = skip_class(feature)?;
+    let mut input = skip_class(document)?;
+    if document.starts_with(&[255; 2]) {
+        // the material selection defines the document for all subsequent references
+        for _ in 0..2 {
+            input = skip_text(skip_class(input)?)?;
+        }
+        input = input.get(7..)?;
+        for _ in 0..3 {
+            input = skip_text(input)?;
+        }
+        input = skip_text(input.get(18..)?)?.get(12..)?;
+    }
+    for n in [maker.id, maker.stamp.unix()].iter().chain(own) {
+        input = input.strip_prefix(&n.to_le_bytes())?;
+    }
+    Some(input)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{STANDARD_CHORD_MM, compare_faces, volume_allowance};
-    use feruscad_kernel::{BoxPosition, ORIGIN, RoundOptions, Tolerance, block, cylinder, v3};
+    use super::{
+        Construction, STANDARD_CHORD_MM, compare_faces, document, same_surface, volume_allowance,
+    };
+    use crate::solidworks::{author, compound, fixed_body};
+    use feruscad_kernel::{
+        BoxPosition, ORIGIN, Placement, RoundOptions, Solid, Tolerance, block, cylinder, v3,
+    };
+
+    #[test]
+    fn coarse_chords_cannot_hide_a_different_fixed_cylinder() {
+        let pin = |x, radius, height| {
+            cylinder(
+                radius,
+                height,
+                RoundOptions {
+                    at: v3(x, 0., 0.),
+                    tolerance: Tolerance::new(0.1, 30.).unwrap(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let (source, xb) = fixed_body("Pin", &pin(0., 5., 12.), Placement::STILL).unwrap();
+        let streams = author::imported("Pin", &xb).unwrap();
+        let bytes = compound(&streams).unwrap();
+        let read = |expected: &Solid| {
+            document(
+                &bytes,
+                &streams,
+                expected,
+                Construction::Fixed {
+                    name: "Pin",
+                    xb: &xb,
+                },
+            )
+        };
+        read(&source).unwrap();
+        for wrong in [
+            pin(0.001, 5., 12.),
+            pin(0., 5.001, 12.),
+            pin(0., 5., 12.001),
+        ] {
+            assert!(
+                read(&wrong)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("changed a face")
+            );
+        }
+    }
 
     #[test]
     fn chord_allowance_cannot_hide_a_changed_hole() {
@@ -445,14 +585,14 @@ mod tests {
         let source = drill(5., 3., 6.);
         let allowance = volume_allowance(&source).unwrap();
         assert!(allowance > 0.);
-        compare_faces(&source, &source).unwrap();
+        compare_faces(&source, &source, same_surface).unwrap();
         for other in [
             drill(5.001, 3., 6.),
             drill(5., 3.001, 6.),
             drill(5., 3., 6.001),
         ] {
             assert!((source.volume() - other.volume()).abs() < allowance);
-            assert!(compare_faces(&source, &other).is_err());
+            assert!(compare_faces(&source, &other, same_surface).is_err());
         }
     }
 }

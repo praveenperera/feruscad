@@ -4,9 +4,9 @@
 //! the step and the sketch curve that make the entity. That lets the kernel history say which entities a step adds,
 //! changes or removes. Lengths are in metres
 
-use std::collections::BTreeSet;
+use eyre::{OptionExt, Result};
 
-use super::graph::{Owner, Reach, Solved, turn};
+use super::graph::{FinishKind, Owner, Reach, Solved, turn};
 use super::ir::{Curve, Sketch, distance};
 
 /// One end of the boss or a cut
@@ -293,21 +293,18 @@ fn outline(solved: &Solved, done: &[Owner]) -> Vec<Piece> {
     let sketch = Sketch::outline(&part.outline);
     let corners = sketch.corners();
     let count = corners.len();
-    let place = |all: &BTreeSet<usize>, at| all.iter().position(|corner| *corner == at);
+    let edge = part
+        .finish
+        .as_ref()
+        .filter(|edge| done.contains(&edge.kind.owner()));
     let finish = |at: usize| {
-        done.iter().find_map(|owner| match owner {
-            Owner::Round => {
-                let round = part.round.as_ref()?;
-                let place = place(&round.corners, at)?;
-                Some((Finish::Round(place), round.radius.metres()))
-            }
-            Owner::Bevel => {
-                let bevel = part.bevel.as_ref()?;
-                let place = place(&bevel.corners, at)?;
-                Some((Finish::Bevel(place), bevel.size.metres()))
-            }
-            _ => None,
-        })
+        let edge = edge?;
+        let place = edge.corners.iter().position(|corner| *corner == at)?;
+        let id = match edge.kind {
+            FinishKind::Round => Finish::Round(place),
+            FinishKind::Bevel => Finish::Bevel(place),
+        };
+        Some((id, edge.size.metres()))
     };
     let mut pieces = Vec::new();
     let sharp = ring(&sketch, Profile::Boss, [0.0; 2]);
@@ -358,6 +355,34 @@ fn rim(ring: &[Piece], end: End, forward: bool) -> Vec<Use> {
 }
 
 impl Solid {
+    /// Follow the left wall from its bottom edge, across each edge to the opposite face
+    pub(super) fn left_wall(&self) -> Result<[FaceId; 5]> {
+        let left = FaceId::Wall(Profile::Boss, 3);
+        let wall = self
+            .faces
+            .iter()
+            .find(|f| f.id == left)
+            .ok_or_eyre("missing left wall")?;
+        let [edges] = wall.loops.as_slice() else {
+            eyre::bail!("expected a single left wall loop")
+        };
+        let [a, b, c, d] = edges.as_slice() else {
+            eyre::bail!("expected four left wall edges")
+        };
+        let across = |edge: &Use| {
+            let other = Use {
+                edge: edge.edge,
+                forward: !edge.forward,
+            };
+            self.faces
+                .iter()
+                .find(|f| f.loops.iter().any(|ring| ring.contains(&other)))
+                .map(|f| f.id)
+                .ok_or_eyre("open left wall")
+        };
+        Ok([left, across(a)?, across(b)?, across(c)?, across(d)?])
+    }
+
     /// Adds the walls of a ring between two heights, with the material on the left or on the right
     fn walls(&mut self, ring: &[Piece], heights: [f64; 2], left: bool) {
         for (at, piece) in ring.iter().enumerate() {

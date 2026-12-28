@@ -2,7 +2,8 @@
 
 use super::formula::{Formula, Name, Operator, Term};
 use super::graph::{
-    Axis, Bevel, Count, Cut, Outline, Owner, Part, Reach, Repeat, Round, Row, Shape, Size, Solved,
+    Axis, Count, Cut, EdgeFinish, FinishKind, Outline, Owner, Part, Reach, Repeat, Row, Shape,
+    Size, Solved,
 };
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{
@@ -16,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Plan {
     pub solved: Solved,
-    pub copies: Vec<Key>,
+    pub features: BTreeMap<Key, Owner>,
 }
 
 /// Only six distinct axis-aligned planes enclosing the entire box can seed this replay
@@ -105,12 +106,14 @@ pub(super) fn lower(
         thickness,
         cuts: vec![],
         repeats: vec![],
-        round: None,
-        bevel: None,
+        finish: None,
         order,
     };
     let base = FaceName::feature(part.first.name.as_str());
-    let mut copies = vec![];
+    let mut features = BTreeMap::new();
+    if prefix == 0 {
+        features.insert(part.first.name.clone(), Owner::Boss);
+    }
     let mut index = prefix.saturating_sub(1);
     while let Some(step) = part.then.get(index) {
         let name = &step.name;
@@ -192,40 +195,48 @@ pub(super) fn lower(
                     Depth::AlongNormal(_) => bail!("unsupported direction for {name}"),
                 };
                 let cut = target.cuts.len();
+                features.insert(name.clone(), Owner::Cut(cut));
                 target
                     .order
                     .extend([Owner::CutSketch(cut), Owner::Cut(cut)]);
                 target.cuts.push(Cut { shape, reach });
                 if top
-                    && target.round.is_none()
-                    && target.bevel.is_none()
+                    && target.finish.is_none()
                     && let Some((repeat, len)) = compiler.pattern(&part.then[index..], cut)?
                 {
-                    target.order.push(Owner::Repeat(target.repeats.len()));
+                    let pattern = Owner::Repeat(target.repeats.len());
+                    target.order.push(pattern);
                     target.repeats.push(repeat);
-                    copies.extend(
+                    features.extend(
                         part.then[index + 1..index + len]
                             .iter()
-                            .map(|s| s.name.clone()),
+                            .map(|s| (s.name.clone(), pattern)),
                     );
                     index += len - 1;
                 }
             }
-            Work::Round { edges, radius } if target.round.is_none() => {
-                let corners = corners(before(index)?, edges).wrap_err_with(|| name.to_string())?;
-                target.round = Some(Round {
-                    corners,
-                    radius: compiler.size(radius)?,
-                });
-                target.order.push(Owner::Round);
+            Work::Round {
+                edges,
+                radius: size,
             }
-            Work::Chamfer { edges, size } if target.bevel.is_none() => {
+            | Work::Chamfer { edges, size } => {
+                ensure!(
+                    target.finish.is_none(),
+                    "only one edge finish step is supported"
+                );
+                let kind = if matches!(step.work, Work::Round { .. }) {
+                    FinishKind::Round
+                } else {
+                    FinishKind::Bevel
+                };
                 let corners = corners(before(index)?, edges).wrap_err_with(|| name.to_string())?;
-                target.bevel = Some(Bevel {
+                target.finish = Some(EdgeFinish {
+                    kind,
                     corners,
                     size: compiler.size(size)?,
                 });
-                target.order.push(Owner::Bevel);
+                target.order.push(kind.owner());
+                features.insert(name.clone(), kind.owner());
             }
             _ => bail!("unsupported feature {name}"),
         }
@@ -253,7 +264,7 @@ pub(super) fn lower(
             <= super::verify::volume_allowance(&built.solid)?,
         "rebuilt and analytic volumes differ"
     );
-    Ok(Plan { solved, copies })
+    Ok(Plan { solved, features })
 }
 
 fn corners(body: &Solid, edges: &[EdgeName]) -> Result<BTreeSet<usize>> {
@@ -371,8 +382,12 @@ impl Compiler<'_> {
         let Expr::Both(left, Op::Minus, right) = f.view() else {
             return Ok(false);
         };
-        Ok(left == right
-            || matches!(left.as_ref(), Expr::Parameter(k) if self.parameters.formulas().iter().any(|(n,v)| n==k && v.view()==right.as_ref())))
+        // a driving value can change independently of an equal literal
+        let derived = |param: &Expr, rhs: &Expr| {
+            matches!(param, Expr::Parameter(k) if self.parameters.formulas().iter()
+                .any(|(n, v)| n == k && !v.is_fixed() && v.view() == rhs))
+        };
+        Ok(left == right || derived(left, right) || derived(right, left))
     }
 
     fn rectangle(&mut self, s: &PlannedSketch) -> Result<[Size; 2]> {

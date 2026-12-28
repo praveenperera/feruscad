@@ -1,16 +1,14 @@
 //! One part as streams: a configuration, a feature tree on the same object map, a saved solid and the logs
 
-use std::collections::BTreeSet;
-
-use eyre::Result;
+use eyre::{OptionExt, Result};
 
 use super::archive::Archive;
 use super::equation;
 use super::feature::{
     self, Copying, Corners, Course, Driven, Face, Head, Ids, Maker, Names, Profile, Saved, Seed,
-    Stamp, Step, Target, VERSION, boss, chamfer, cut, fillet, head, material, pattern,
+    Stamp, Step, Target, VERSION, Wall, boss, chamfer, cut, fillet, head, material, pattern,
 };
-use super::graph::{Axis, Outline, Owner, Reach, Row, SizeId, Solved};
+use super::graph::{Axis, FinishKind, Outline, Owner, Reach, Row, SizeId, Solved};
 use super::ir::{CurveId, Measure, Millimetres, Sketch};
 use super::kernel;
 use super::property::{Format, Section, Value, stream};
@@ -20,7 +18,7 @@ use super::units;
 
 pub const EPOCH: u32 = 1_735_689_600;
 const UPPER: u32 = 50;
-const FIRST_BODY: u32 = 201;
+const MIN_BODY: u32 = 201;
 pub const FIRST_FEATURE: u32 = 64;
 pub(super) const FIRST_SIZE: u32 = 1000;
 
@@ -66,10 +64,17 @@ impl Tree<'_> {
             _ => None,
         }
     }
-}
 
-impl kernel::Names for Tree<'_> {
-    fn face(&self, face: FaceId) -> Vec<u32> {
+    fn wall(&self, solid: Option<&solid::Solid>) -> Result<Wall> {
+        let faces = solid.ok_or_eyre("missing body")?.left_wall()?;
+        let [face, a, b, c, d] = faces.map(|id| self.surface(id));
+        Ok(Wall {
+            face,
+            around: [a, b, c, d],
+        })
+    }
+
+    pub(super) fn surface(&self, face: FaceId) -> Face {
         let maker = |owner| self.maker(owner);
         let hole = |tool, seed: &dyn Fn(usize) -> Seed| match tool {
             Tool::Cut(cut) => seed(cut).into(),
@@ -78,7 +83,7 @@ impl kernel::Names for Tree<'_> {
                 Face::Copied(maker(Owner::Repeat(repeat)), steps, seed(cut))
             }
         };
-        let name = match face {
+        match face {
             FaceId::Cap(end) => Face::End(self.base(), end),
             FaceId::Wall(solid::Profile::Boss, curve) => Face::Side(self.base(), CurveId(curve)),
             FaceId::Wall(solid::Profile::Hole(tool), curve) => hole(tool, &|cut| {
@@ -87,8 +92,13 @@ impl kernel::Names for Tree<'_> {
             FaceId::Floor(tool) => hole(tool, &|cut| Seed::Floor(maker(Owner::Cut(cut)))),
             FaceId::Finish(Finish::Round(place)) => Face::Blend(maker(Owner::Round), place),
             FaceId::Finish(Finish::Bevel(place)) => Face::Blend(maker(Owner::Bevel), place),
-        };
-        name.integers()
+        }
+    }
+}
+
+impl kernel::Names for Tree<'_> {
+    fn face(&self, face: FaceId) -> Vec<u32> {
+        self.surface(face).integers()
     }
 
     fn feature(&self, step: usize) -> u32 {
@@ -103,13 +113,17 @@ fn configuration(
     a: &mut Archive,
     name: &str,
     names: &mut Names,
-    tree: Option<&Tree<'_>>,
+    history: Option<(&Tree<'_>, Wall)>,
 ) -> Vec<Step> {
+    let tree = history.map(|(tree, _)| tree);
+    let first_body = tree.map_or(MIN_BODY, |tree| {
+        MIN_BODY.max(FIRST_FEATURE + tree.solved.part().order.len() as u32)
+    });
     let bodies = tree.map_or(1, |tree| {
         let part = tree.solved.part();
         (1 + part.cuts.len() + part.repeats.len()) as u32
     });
-    let next = FIRST_BODY + bodies;
+    let next = first_body + bodies;
     a.open("moPart_c");
     a.section(|a| {
         a.words(&[0, VERSION.number]);
@@ -118,14 +132,13 @@ fn configuration(
         settings(a, next);
         // no hatch for sections
         a.u16(0);
-        if let Some(tree) = tree {
+        if let Some((_, wall)) = history {
             material(
                 a,
                 names,
                 &Saved {
                     body: next - 1,
-                    boss: tree.base(),
-                    sides: Sketch::outline(&tree.solved.part().outline).curves.len(),
+                    wall,
                 },
             );
         } else {
@@ -146,7 +159,7 @@ fn configuration(
                 a.zeros(64);
                 Step {
                     object,
-                    body: FIRST_BODY + index,
+                    body: first_body + index,
                     mark: index + 1,
                 }
             })
@@ -166,7 +179,7 @@ fn configuration(
         a.u16(0);
         a.u16(0);
         a.zeros(51);
-        a.u32(FIRST_BODY);
+        a.u32(first_body);
         a.zeros(8);
         steps
     })
@@ -241,7 +254,12 @@ pub fn streams(solved: &Solved) -> Result<Vec<Stream>> {
     let owners = part.owners();
     let mut a = Archive::new();
     let mut names = Names::new(&part.name, Stamp::new(EPOCH));
-    let steps = configuration(&mut a, &part.name, &mut names, Some(&tree));
+    let operations = part.steps();
+    let solids: Vec<_> = (0..=operations.len())
+        .map(|step| solid::after(solved, step))
+        .collect();
+    let final_wall = tree.wall(solids[operations.len()].as_ref())?;
+    let steps = configuration(&mut a, &part.name, &mut names, Some((&tree, final_wall)));
     // the front plane, the origin and the plane's own data object come with the features. The count starts below two
     let upper = part
         .cuts
@@ -250,7 +268,7 @@ pub fn streams(solved: &Solved) -> Result<Vec<Stream>> {
     let config = a.next_stream(owners.len() as u16 + 1 + u16::from(upper));
     let mut ids = Ids::new(FIRST_SIZE);
     let planes = Stamp::new(EPOCH);
-    let reference = FIRST_BODY + steps.len() as u32;
+    let reference = steps[0].body + steps.len() as u32;
     sketch::reference_geometry(&mut a, planes, reference);
 
     let outline = Sketch::outline(&part.outline);
@@ -300,7 +318,7 @@ pub fn streams(solved: &Solved) -> Result<Vec<Stream>> {
     let extent = outline_extent(&part.outline);
     let mut last = steps[0];
     let mut bodies = steps.iter().copied().skip(1);
-    for owner in part.steps().into_iter().skip(1) {
+    for (index, owner) in operations.into_iter().enumerate().skip(1) {
         let before = last;
         if matches!(owner, Owner::Repeat(_) | Owner::Cut(_)) {
             last = bodies.next().expect("each cut or pattern makes a body");
@@ -352,8 +370,7 @@ pub fn streams(solved: &Solved) -> Result<Vec<Stream>> {
                     Target {
                         before,
                         after: last,
-                        boss: base,
-                        sides: outline.curves.len(),
+                        wall: tree.wall(solids[index].as_ref())?,
                         thickness: part.thickness,
                     },
                 )?;
@@ -380,7 +397,7 @@ pub fn streams(solved: &Solved) -> Result<Vec<Stream>> {
                 let owner = Owner::Repeat(at);
                 let copying = Copying {
                     seed: cuts[repeat.cut],
-                    boss: base,
+                    wall: tree.wall(solids[index].as_ref())?,
                     sides,
                     before,
                     after: last,
@@ -392,53 +409,34 @@ pub fn streams(solved: &Solved) -> Result<Vec<Stream>> {
                 pattern(&mut a, &mut names, &courses, copying, &owner);
             }
             Owner::Round | Owner::Bevel => {
-                let edges = |corners: &BTreeSet<usize>| -> Vec<_> {
-                    let corners = corners.iter();
-                    corners
-                        .map(|at| [CurveId(*at), CurveId((at + 1) % sides)])
-                        .collect()
+                let finish = part.finish.as_ref().ok_or_eyre("missing edge finish")?;
+                let edges: Vec<_> = finish
+                    .corners
+                    .iter()
+                    .map(|at| [CurveId(*at), CurveId((at + 1) % sides)])
+                    .collect();
+                let corners = Corners {
+                    edges: &edges,
+                    boss: base,
+                    step: last,
                 };
-                if owner == Owner::Round {
-                    let round = part.round.as_ref().expect("round step");
-                    let radius = Driven {
-                        size: round.radius,
-                        id: ids.take(),
-                    };
-                    let corners = Corners {
-                        edges: &edges(&round.corners),
-                        boss: base,
-                        step: last,
-                    };
-                    let owner = feature::Owner {
-                        name: &Owner::Round.name(),
-                        maker: tree.maker(Owner::Round),
-                    };
-                    fillet(&mut a, &mut names, corners, radius, &owner)?;
-                } else {
-                    let bevel = part.bevel.as_ref().expect("bevel step");
-                    let size = Driven {
-                        size: bevel.size,
-                        id: ids.take(),
-                    };
-                    let corners = Corners {
-                        edges: &edges(&bevel.corners),
-                        boss: base,
-                        step: last,
-                    };
-                    let owner = feature::Owner {
-                        name: &Owner::Bevel.name(),
-                        maker: tree.maker(Owner::Bevel),
-                    };
-                    chamfer(&mut a, &mut names, corners, size, &owner)?;
+                let size = Driven {
+                    size: finish.size,
+                    id: ids.take(),
+                };
+                let owner = feature::Owner {
+                    name: &owner.name(),
+                    maker: tree.maker(owner),
+                };
+                match finish.kind {
+                    FinishKind::Round => fillet(&mut a, &mut names, corners, size, &owner)?,
+                    FinishKind::Bevel => chamfer(&mut a, &mut names, corners, size, &owner)?,
                 }
             }
             _ => unreachable!("base or sketch in subsequent solid steps"),
         }
     }
     let header = log(&tree, ids.free())?;
-    let solids: Vec<_> = (0..=part.steps().len())
-        .map(|step| solid::after(solved, step))
-        .collect();
     document(
         &part.name,
         Some(solved),
@@ -659,7 +657,7 @@ pub(super) fn imported(name: &str, xb: &[u8]) -> Result<Vec<Stream>> {
     let mut a = Archive::new();
     configuration(&mut a, name, &mut Names::new(name, Stamp::new(EPOCH)), None);
     let config = a.next_stream(1);
-    sketch::reference_geometry(&mut a, Stamp::new(EPOCH), FIRST_BODY + 1);
+    sketch::reference_geometry(&mut a, Stamp::new(EPOCH), MIN_BODY + 1);
     document(
         name,
         None,

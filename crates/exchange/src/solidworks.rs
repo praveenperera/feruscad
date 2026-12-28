@@ -155,7 +155,8 @@ fn source(origin: Source) -> Origin {
     }
 }
 
-fn history_items(part: &PlannedPart, frozen: usize, copies: &[Key], why: &str) -> Vec<Transfer> {
+fn history_items(part: &PlannedPart, plan: Option<&lower::Plan>, why: &str) -> Vec<Transfer> {
+    let owner = |name: &Key| plan.and_then(|p| p.features.get(name)).copied();
     let first = (
         &part.first.name,
         part.first.origin(),
@@ -169,9 +170,26 @@ fn history_items(part: &PlannedPart, frozen: usize, copies: &[Key], why: &str) -
         )
     });
     let mut items = Vec::new();
-    for (index, (name, origin, drawn)) in std::iter::once(first).chain(rest).enumerate() {
+    for (name, origin, drawn) in std::iter::once(first).chain(rest) {
         for property in std::iter::once("feature").chain(drawn.then_some("sketch")) {
-            items.push(if index < frozen {
+            items.push(if let Some(feature) = owner(name) {
+                let item = evidence(
+                    name.as_str(),
+                    property,
+                    source(origin),
+                    Outcome::Translated,
+                    if matches!(feature, graph::Owner::Repeat(_)) {
+                        "pattern_instance"
+                    } else {
+                        "resolved_feature"
+                    },
+                );
+                if property == "feature" {
+                    item.detail(feature.name())
+                } else {
+                    item
+                }
+            } else {
                 evidence(
                     name.as_str(),
                     property,
@@ -180,31 +198,14 @@ fn history_items(part: &PlannedPart, frozen: usize, copies: &[Key], why: &str) -
                     "stored_body",
                 )
                 .detail(why)
-            } else {
-                evidence(
-                    name.as_str(),
-                    property,
-                    source(origin),
-                    Outcome::Translated,
-                    if copies.contains(name) {
-                        "pattern_instance"
-                    } else {
-                        "resolved_feature"
-                    },
-                )
             });
         }
     }
     for (index, (step, origin, _)) in part.constraints().enumerate() {
-        let lost = items
-            .iter()
-            .any(|item| item.item == step.as_str() && item.outcome == Outcome::Unsupported);
-        let (outcome, reason) = if lost {
-            (Outcome::Invalidated, "fixed_sketch")
-        } else if copies.contains(step) {
-            (Outcome::Translated, "pattern_spacing_and_seed")
-        } else {
-            (Outcome::Translated, "sketch_relation")
+        let (outcome, reason) = match owner(step) {
+            None => (Outcome::Invalidated, "fixed_sketch"),
+            Some(graph::Owner::Repeat(_)) => (Outcome::Translated, "pattern_spacing_and_seed"),
+            Some(_) => (Outcome::Translated, "sketch_relation"),
         };
         items.push(evidence(
             &format!("{step}/{}", index + 1),
@@ -229,13 +230,23 @@ fn parameter_items(
         .collect();
     let mut items = Vec::new();
     for (name, _) in model.parameters().formulas() {
+        let translated = history.is_some_and(|(solved, _)| {
+            solved
+                .value(&formula::Name::Parameter(name.clone()))
+                .is_some()
+        });
+        let mut used = false;
         let mut fixed = false;
-        if !stored.is_empty() {
+        if !translated || !stored.is_empty() {
             let affected = model
                 .affected_by(name)
                 .map_err(|e| Error::Encoding(e.to_string()))?;
             for (owner, step) in affected.features {
-                if owner == part.name && stored.contains(&step) {
+                if owner != part.name {
+                    continue;
+                }
+                used = true;
+                if stored.contains(&step) {
                     fixed = true;
                     if history.is_some() {
                         items.push(
@@ -252,15 +263,12 @@ fn parameter_items(
                 }
             }
         }
-        let translated = history.is_some_and(|(solved, _)| {
-            solved
-                .value(&formula::Name::Parameter(name.clone()))
-                .is_some()
-        });
         let (outcome, reason) = if translated {
             (Outcome::Translated, "global_equation")
         } else if fixed {
             (Outcome::Invalidated, "fixed_dimensions")
+        } else if used {
+            (Outcome::Invalidated, "untranslated_dependency")
         } else {
             (Outcome::Unsupported, "not_used_by_part")
         };
@@ -280,8 +288,11 @@ fn parameter_items(
 /// Strict mode refuses history loss. AllowFixed first tries to keep later features on
 /// a checked intermediate body. A requirement verdict never certifies the output
 ///
-/// Supports a rectangular XY pad at the origin, isolated circular and rectangular
-/// pockets, symbolic rows and grids of holes, and upright corner finishes.
+/// Supports a rectangular XY pad at the origin and up to 100 subsequent steps.
+/// Circular pockets can start on either cap. Rectangular pockets can start on
+/// the top face or on the XY plane along its normal, but not on the bottom face.
+/// Rows and grids of holes need positive symbolic spacing. One fillet or chamfer
+/// step can finish several upright corners. Separate finish steps require fallback.
 /// Replay requires a rectangular block and unique references on the rebuilt part
 pub fn write_solidworks(
     rebuilt: &Rebuilt,
@@ -299,8 +310,11 @@ pub fn write_solidworks(
         .ok_or_else(|| Error::UnknownPart(key.clone()))?;
     let write = |prefix: usize, why: &str| -> Result<SolidworksExport> {
         let plan = lower::lower(model, part, built, prefix)?;
-        let mut items = history_items(part, prefix, &plan.copies, why);
-        for copy in &plan.copies {
+        let mut items = history_items(part, Some(&plan), why);
+        for (copy, owner) in &plan.features {
+            if !matches!(owner, graph::Owner::Repeat(_)) {
+                continue;
+            }
             items.push(evidence(
                 copy.as_str(),
                 "pattern",
@@ -339,7 +353,7 @@ pub fn write_solidworks(
         Ok(out) => out,
         Err(problem) => {
             let why = format!("{problem:#}");
-            let lost = history_items(part, part.then.len() + 1, &[], &why);
+            let lost = history_items(part, None, &why);
             if mode == HistoryMode::Strict {
                 return Err(Error::StrictHistoryRefused {
                     part: key.clone(),
@@ -396,13 +410,22 @@ pub fn write_solidworks_fixed(
     finish(
         &placed,
         Construction::Fixed { name, xb: &xb },
-        vec![evidence(
-            name,
-            "history",
-            Origin::Generated,
-            Outcome::Preserved,
-            "exact_fixed_body",
-        )],
+        vec![
+            evidence(
+                name,
+                "solid",
+                Origin::Generated,
+                Outcome::Preserved,
+                "exact_fixed_body",
+            ),
+            evidence(
+                name,
+                "history",
+                Origin::Generated,
+                Outcome::Unsupported,
+                "no_feature_history",
+            ),
+        ],
     )
 }
 

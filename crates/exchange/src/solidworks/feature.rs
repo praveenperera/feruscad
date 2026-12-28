@@ -181,7 +181,7 @@ impl From<Seed> for Face {
 }
 
 impl Face {
-    fn maker(self) -> Maker {
+    pub(super) fn maker(self) -> Maker {
         match self {
             Self::End(maker, _)
             | Self::Side(maker, _)
@@ -205,7 +205,7 @@ impl Face {
     }
 
     /// The numbers that tell it from the other faces of its feature
-    fn own(self) -> Vec<u32> {
+    pub(super) fn own(self) -> Vec<u32> {
         match self {
             Self::End(_, end) => vec![u32::from(end == End::Far), 0],
             Self::Side(_, curve) => vec![curve.0 as u32 + 1],
@@ -317,12 +317,8 @@ impl Names {
         object
     }
 
-    /// Names a body by the last side of its boss, with the faces around that
-    ///
-    /// They run counter-clockwise as seen from outside, and start at the start face
-    fn body(&mut self, archive: &mut Archive, boss: Maker, sides: usize) {
-        let (kept, around) = kept(boss, sides);
-        self.face_ref(archive, FaceUse::Body, kept, &[&around]);
+    fn wall(&mut self, archive: &mut Archive, purpose: FaceUse, wall: Wall) {
+        self.face_ref(archive, purpose, wall.face, &[&wall.around]);
     }
 
     /// Writes the edge that a direction of a pattern runs along, and then the line of it from the origin
@@ -510,6 +506,13 @@ pub fn boss(
     Ok(())
 }
 
+/// The left wall and its neighbours in the solid at the selected step
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Wall {
+    pub face: Face,
+    pub around: [Face; 4],
+}
+
 /// The body that a cut changes
 #[derive(Debug, Clone, Copy)]
 pub struct Target {
@@ -517,10 +520,8 @@ pub struct Target {
     pub before: Step,
     /// The body after it
     pub after: Step,
-    /// The boss that made the body
-    pub boss: Maker,
-    /// The number of sides of the boss
-    pub sides: usize,
+    /// The wall retained by the cut
+    pub wall: Wall,
     /// The depth of the boss
     pub thickness: Millimetres,
 }
@@ -555,10 +556,10 @@ pub fn cut(
     let Target {
         before,
         after,
-        boss,
-        sides,
+        wall: retained,
         thickness,
     } = target;
+    let boss = retained.face.maker();
 
     let object = archive.open("moICE_c");
     let stamp = maker.stamp;
@@ -594,7 +595,7 @@ pub fn cut(
     };
     archive.open("moCompSolidBody_c");
     unit(archive, before.body, before.body);
-    names.body(archive, boss, sides);
+    names.wall(archive, FaceUse::Body, retained);
     archive.u32(1);
     archive.u32(before.body);
     archive.u32(boss.id);
@@ -625,8 +626,7 @@ pub fn cut(
         };
         names.face_ref(archive, FaceUse::Face, wall(0), &[&ring]);
     }
-    let (kept, around) = kept(boss, sides);
-    names.face_ref(archive, FaceUse::Face, kept, &[&around]);
+    names.wall(archive, FaceUse::Face, retained);
     archive.u16(0);
     archive.u16(1);
     let depth = match reach {
@@ -683,13 +683,6 @@ pub fn cut(
         }
     }
     Ok(object)
-}
-
-/// The face that names the body of `boss`, and the faces around it
-fn kept(boss: Maker, sides: usize) -> (Face, [Face; 4]) {
-    let side = |curve| Face::Side(boss, CurveId(curve));
-    let [start, far] = [End::Start, End::Far].map(|end| Face::End(boss, end));
-    (side(sides - 1), [start, side(0), far, side(sides - 2)])
 }
 
 fn metres(value: Millimetres) -> f64 {
@@ -905,8 +898,8 @@ pub struct Course {
 pub struct Copying {
     /// The object of the cut in the tree
     pub seed: Object,
-    /// The boss that made the body
-    pub boss: Maker,
+    /// The wall retained by the pattern
+    pub wall: Wall,
     /// The number of sides of the boss
     pub sides: usize,
     /// The body before the pattern
@@ -925,11 +918,12 @@ pub fn pattern(
 ) {
     let Copying {
         seed,
-        boss,
+        wall,
         sides,
         before,
         after,
     } = copying;
+    let boss = wall.face.maker();
     let maker = owner.maker;
     archive.open("moLPattern_c");
     head(
@@ -958,7 +952,7 @@ pub fn pattern(
     archive.u16(1);
     archive.open("moCompSolidBody_c");
     unit(archive, before.body, before.body);
-    names.body(archive, boss, sides);
+    names.wall(archive, FaceUse::Body, wall);
     archive.u32(1);
     archive.u32(before.body);
     archive.words(&[boss.id, 0, 0, 1]);
@@ -1030,17 +1024,15 @@ pub const DENSITY: f64 = 1000.0;
 pub struct Saved {
     /// The id of the body
     pub body: u32,
-    /// The boss that made it
-    pub boss: Maker,
-    /// The number of sides of the boss
-    pub sides: usize,
+    /// The wall after the last step
+    pub wall: Wall,
 }
 
 /// Writes the material with one body, and then the record that names that body
 pub fn material(archive: &mut Archive, names: &mut Names, saved: &Saved) {
     /// A light grey
     const COLOUR: u32 = 0x00d0_d0d0;
-    let Saved { body, boss, sides } = *saved;
+    let Saved { body, wall } = *saved;
     archive.open("moMaterial_c");
     archive.open("moDensityParameter_c");
     archive.u16(0);
@@ -1070,8 +1062,8 @@ pub fn material(archive: &mut Archive, names: &mut Names, saved: &Saved) {
 
     archive.open("moCompSolidBody_c");
     unit(archive, body, body);
-    names.body(archive, boss, sides);
-    archive.words(&[1, body, u32::MAX, 0, 0, 0, boss.id, 0]);
+    names.wall(archive, FaceUse::Body, wall);
+    archive.words(&[1, body, u32::MAX, 0, 0, 0, wall.face.maker().id, 0]);
 }
 
 /// A face or an edge of a body, up to its name

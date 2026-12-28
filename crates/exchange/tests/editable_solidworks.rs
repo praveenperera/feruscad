@@ -17,10 +17,12 @@ use feruscad_files::{
     parasolid::read_parasolid,
 };
 use feruscad_kernel::{
-    BoxPosition, FaceName, ORIGIN, Placement, PlaneName, Solid, Surface, block, cylinder, v2, v3,
+    BoxPosition, FaceName, ORIGIN, Placement, PlaneName, RoundOptions, Solid, Surface, Tolerance,
+    block, cylinder, v2, v3,
 };
 use flate2::read::ZlibDecoder;
 use std::{
+    collections::BTreeSet,
     f64::consts::PI,
     io::{Cursor, Read},
 };
@@ -297,6 +299,17 @@ fn check_plate(label: &str, model: &ParametricModel, w: f64, t: f64, r: f64) {
         assert!(contains(&config, &wide(&equation)), "{equation}");
     }
     let tree = stream(&out, "Contents/Config-0-ResolvedFeatures");
+    for (step, exported) in [
+        ("stock", "Boss-Extrude1"),
+        ("rounded", "Fillet1"),
+        ("bore", "Cut-Extrude1"),
+        ("blind", "Cut-Extrude2"),
+    ] {
+        assert!(out.transfers.iter().any(|t| t.item == step
+            && t.property == "feature"
+            && t.consequence.as_deref() == Some(exported)));
+        assert!(contains(&tree, &wide(exported)));
+    }
     let keywords = String::from_utf8(stream(&out, "swXmlContents/KeyWords")[1..].to_vec()).unwrap();
     for class in ["moEdgeRef_c", "moEndSpec_c", "moExtrusion_c", "moICE_c"] {
         assert!(contains(&tree, class.as_bytes()), "{class}");
@@ -582,11 +595,28 @@ fn no_editable_suffix_keeps_the_final_exact_body() {
 
 #[test]
 fn exact_cylinder_stays_round() {
-    let boss = cylinder(5., 12., Default::default()).unwrap();
-    let out = write_solidworks_fixed("Pin", &boss, Placement::STILL).unwrap();
-    let pin = body(&out);
-    assert!(pin.topology().unwrap().faces().iter().any(|f| f.is_exact()
-        && matches!(f.surface(),Surface::Cylinder{radius,..} if (radius-5.).abs()<1e-9)));
+    for (r, tolerance) in [
+        (5., Tolerance::STANDARD),
+        (5., Tolerance::new(0.1, 30.).unwrap()),
+        (100., Tolerance::new(1., 45.).unwrap()),
+    ] {
+        let boss = cylinder(
+            r,
+            12.,
+            RoundOptions {
+                tolerance,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let out = write_solidworks_fixed("Pin", &boss, Placement::STILL).unwrap();
+        assert_eq!(out.editability, CheckedFixedSolid);
+        let pin = body(&out);
+        assert!(pin.topology().unwrap().faces().iter().any(|f| f.is_exact()
+            && matches!(f.surface(),Surface::Cylinder{radius,axis,..}
+                if (radius-r).abs()<1e-9 && axis.through.x.abs()<1e-9 && axis.through.y.abs()<1e-9)));
+        assert!((pin.bounds().size().z - 12.).abs() < 1e-9);
+    }
 }
 
 #[test]
@@ -658,6 +688,7 @@ fn captured_coordinates_and_offset_follow_the_pad() {
         .rebuild()
         .unwrap();
     let out = write_solidworks(&changed, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
     let config = stream(&out, "Contents/Config-0");
     assert!(contains(&config, &wide("\"D3@LPattern1\" = \"pitch\"")));
     assert!(contains(&config, &wide("\"D1@Sketch2\" = \"fillet\" * 2")));
@@ -668,10 +699,9 @@ fn captured_coordinates_and_offset_follow_the_pad() {
     save("row", &out);
 }
 
-#[test]
-fn raised_pad_after_eighty_holes_skips_replay() {
+fn separate_holes(count: i32) -> Vec<PlannedFeature> {
     let mut steps = Vec::new();
-    for i in 0..80 {
+    for i in 0..count {
         steps.push(pocket(
             &format!("hole{i}"),
             circle(
@@ -682,6 +712,12 @@ fn raised_pad_after_eighty_holes_skips_replay() {
             Depth::Through,
         ));
     }
+    steps
+}
+
+#[test]
+fn raised_pad_after_eighty_holes_skips_replay() {
+    let mut steps = separate_holes(80);
     steps.push(later(
         "raised",
         Work::Pad {
@@ -847,9 +883,9 @@ fn only_reachable_parameters_become_equations() {
     }
     let mut rest = config.as_slice();
     for eq in [
-        "\"height\" = \"unit\" * \"factor\"",
         "\"unit\" = 3mm",
         "\"factor\" = 3",
+        "\"height\" = \"unit\" * \"factor\"",
     ] {
         let needle = wide(eq);
         let at = rest
@@ -885,4 +921,300 @@ fn rectangular_pocket_walls_follow_the_starting_cap() {
     assert!(got.contains(v3(34., 12., 5.)));
     assert!((got.volume() - 23328.).abs() < 1e-6);
     save("rectangles", &out);
+}
+
+fn anchored_stock(x: Formula) -> FirstFeature {
+    let template = rectangle(of("width"), of("depth"), 0., 0.);
+    let mut rules = template.rules().to_vec();
+    rules[0] = PlannedRule::At {
+        point: key("a"),
+        x,
+        y: Formula::mm(0.),
+    };
+    let sketch = PlannedSketch::new(
+        template.points().to_vec(),
+        rules,
+        template.outline().clone(),
+        vec![],
+    )
+    .unwrap();
+    pad("stock", sketch, of("thick"))
+}
+
+#[test]
+fn driving_offset_is_not_a_symbolic_zero() {
+    let literal = Formula::mm(5.);
+    for x in [of("x0") - literal.clone(), literal.clone() - of("x0")] {
+        for hole in [false, true] {
+            let steps = hole
+                .then(|| {
+                    pocket(
+                        "bore",
+                        circle(
+                            of("x0") + Formula::mm(20.),
+                            Formula::mm(20.),
+                            Formula::mm(3.),
+                        ),
+                        Depth::Through,
+                    )
+                })
+                .into_iter()
+                .collect();
+            let built = with_parameters(
+                anchored_stock(x.clone()),
+                steps,
+                vec![(key("x0"), literal.clone())],
+            )
+            .rebuild()
+            .unwrap();
+            assert!(
+                built
+                    .model()
+                    .affected_by(&key("x0"))
+                    .unwrap()
+                    .features
+                    .contains(&(key("plate"), key("stock")))
+            );
+            assert!(
+                matches!(write_solidworks(&built, &key("plate"), HistoryMode::Strict),
+                Err(SolidworksExportError::StrictHistoryRefused {reasons, ..})
+                if reasons.iter().any(|t| t.item == "stock" && t.consequence.as_deref() == Some("offset boss")))
+            );
+            let out = write_solidworks(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+            assert!(
+                !out.transfers
+                    .iter()
+                    .any(|t| t.item == "x0" && t.reason == "not_used_by_part")
+            );
+            if hole {
+                assert_eq!(out.editability, CheckedIntermediateSolid);
+                assert!(out.transfers.iter().any(|t| t.item == "x0"
+                    && t.property == "dependency"
+                    && t.outcome == Outcome::Invalidated
+                    && t.consequence.as_deref() == Some("No longer drives stock")));
+                assert!(!body(&out).contains(v3(25., 20., 5.)));
+            } else {
+                assert_eq!(out.editability, CheckedFixedSolid);
+                assert!(out.transfers.iter().any(|t| t.item == "x0"
+                    && t.property == "parameter"
+                    && t.outcome == Outcome::Invalidated));
+            }
+        }
+    }
+}
+
+#[test]
+fn derived_anchor_cancels_in_either_order() {
+    for x in [of("half") - of("width") / 2., of("width") / 2. - of("half")] {
+        let built = model(anchored_stock(x), vec![]).rebuild().unwrap();
+        let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        assert!(out.transfers.iter().any(|t| t.item == "half"
+            && t.property == "parameter"
+            && t.reason == "untranslated_dependency"
+            && t.outcome == Outcome::Invalidated));
+        assert!((body(&out).volume() - 24000.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn bottom_face_rectangle_and_direct_fixed_export_report_no_history() {
+    let slot = later(
+        "slot",
+        Work::Pocket {
+            on: Support::Face(face("stock").start()),
+            sketch: rectangle(Formula::mm(8.), Formula::mm(6.), 10., -15.),
+            depth: Depth::Blind(Formula::mm(4.)),
+        },
+    );
+    let built = model(stock(), vec![slot]).rebuild().unwrap();
+    let part = &built.part(&key("plate")).unwrap().solid;
+    for out in [
+        write_solidworks(&built, &key("plate"), HistoryMode::AllowFixed).unwrap(),
+        write_solidworks_fixed("plate", part, Placement::STILL).unwrap(),
+    ] {
+        assert_eq!(out.editability, CheckedFixedSolid);
+        assert!(out.transfers.iter().any(|t| t.property == "solid"
+            && t.reason == "exact_fixed_body"
+            && t.outcome == Outcome::Preserved));
+        let history: Vec<_> = out
+            .transfers
+            .iter()
+            .filter(|t| t.property == "history")
+            .map(|t| (t.outcome, t.reason))
+            .collect();
+        assert_eq!(history, [(Outcome::Unsupported, "no_feature_history")]);
+        assert!((body(&out).volume() - 23808.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn equations_define_every_input_before_use() {
+    let base = pad(
+        "stock",
+        rectangle(of("w2"), of("depth"), 0., 0.),
+        of("thick"),
+    );
+    let built = with_parameters(
+        base,
+        vec![],
+        vec![(key("w2"), (of("width") + of("depth")) / 2.)],
+    )
+    .rebuild()
+    .unwrap();
+    let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    let config = stream(&out, "Contents/Config-0");
+    let mut defined = BTreeSet::new();
+    for (i, header) in config.windows(4).enumerate() {
+        if !header.starts_with(&[255, 254, 255]) {
+            continue;
+        }
+        let bytes = &config[i + 4..i + 4 + 2 * usize::from(header[3])];
+        let line = String::from_utf16(
+            &bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| u16::from_le_bytes(b))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        if let Some((name, rhs)) = line.split_once(" = ") {
+            for symbol in rhs.split('"').skip(1).step_by(2) {
+                assert!(defined.contains(symbol), "{symbol} missing before {line}");
+            }
+            assert!(defined.insert(name.trim_matches('"').to_owned()));
+        }
+    }
+    assert_eq!(defined.len(), 8);
+    assert!(contains(&config, &wide("\"w2\" = \"Intermediate0\" / 2")));
+    assert!(contains(
+        &config,
+        &wide("\"Intermediate0\" = \"width\" + \"depth\"")
+    ));
+    assert!((body(&out).bounds().high.x - 50.).abs() < 1e-8);
+}
+
+fn little_word(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[..4].try_into().unwrap())
+}
+
+#[test]
+fn separate_cuts_keep_feature_and_body_ids_disjoint() {
+    let built = model(stock(), separate_holes(75)).rebuild().unwrap();
+    let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+    assert_eq!(out.editability, EditableHistory);
+    let tree = stream(&out, "Contents/Config-0-ResolvedFeatures");
+    let config = stream(&out, "Contents/Config-0");
+    let mut features = BTreeSet::new();
+    let mut rest = tree.as_slice();
+    for i in 1..=76 {
+        let feature = if i == 1 {
+            "Boss-Extrude1".into()
+        } else {
+            format!("Cut-Extrude{}", i - 1)
+        };
+        for name in [format!("Sketch{i}"), feature] {
+            let mut text = vec![255, 254, 255, name.len() as u8];
+            text.extend(wide(&name));
+            let pos = rest.windows(text.len()).position(|w| w == text).unwrap();
+            rest = &rest[pos + text.len()..];
+            assert!(features.insert(little_word(&rest[8..])));
+        }
+    }
+    assert_eq!(features.len(), 152);
+    let first = little_word(&config[config.len() - 12..]);
+    for id in first..first + 76 {
+        assert!(!features.contains(&id), "body {id} is also a feature");
+        let mut unit = vec![2, 0, 0, 0, 0, 0, 0];
+        unit.extend(id.to_le_bytes().repeat(2));
+        assert!(
+            contains(if id == first + 75 { &config } else { &tree }, &unit),
+            "missing body {id}"
+        );
+    }
+    assert_eq!(body(&out).topology().unwrap().faces().len(), 81);
+}
+
+fn finish_corner(at: usize, round: bool) -> PlannedFeature {
+    let edges = vec![EdgeName(
+        [at, (at + 1) % 4].map(|i| face("stock").side(i, 4)),
+    )];
+    if round {
+        later(
+            "rounded",
+            Work::Round {
+                edges,
+                radius: of("fillet"),
+            },
+        )
+    } else {
+        later(
+            "bevel",
+            Work::Chamfer {
+                edges,
+                size: Formula::mm(2.),
+            },
+        )
+    }
+}
+
+#[test]
+fn finished_corner_then_hole_uses_the_adjacent_faces() {
+    for at in 0..4 {
+        for round in [true, false] {
+            let built = model(stock(), vec![finish_corner(at, round), through()])
+                .rebuild()
+                .unwrap();
+            let out = write_solidworks(&built, &key("plate"), HistoryMode::Strict).unwrap();
+            assert_eq!(out.editability, EditableHistory);
+            if at == 3 && round {
+                save("left-fillet-hole", &out);
+            }
+            let tree = stream(&out, "Contents/Config-0-ResolvedFeatures");
+            // the boss has ID 65 and the finish has ID 66. The caps have two local words
+            let front = if at == 3 { (66, 1) } else { (65, 1) };
+            let back = if at == 2 { (66, 1) } else { (65, 3) };
+            let mut matches = 0;
+            for (i, bytes) in tree.windows(12).enumerate() {
+                if little_word(bytes) != 65
+                    || little_word(&bytes[4..]) != 1_735_689_665
+                    || little_word(&bytes[8..]) != 4
+                {
+                    continue;
+                }
+                // skip the class references, null pointer and document handle between faces
+                let adjacent = |offset| {
+                    (
+                        little_word(&tree[i + offset..]),
+                        little_word(&tree[i + offset + 8..]),
+                    )
+                };
+                if adjacent(20) == (65, 0) && adjacent(64) == (65, 1) {
+                    assert_eq!(adjacent(44), front);
+                    assert_eq!(adjacent(88), back);
+                    matches += 1;
+                }
+            }
+            assert_eq!(matches, 2, "cut target and retained wall for corner {at}");
+            assert!(!body(&out).contains(v3(30., 20., 5.)));
+        }
+    }
+}
+
+#[test]
+fn separate_corner_finishes_require_fallback() {
+    for round in [true, false] {
+        let mut second = finish_corner(1, round);
+        second.name = key("second");
+        let built = model(stock(), vec![finish_corner(3, true), second])
+            .rebuild()
+            .unwrap();
+        assert!(matches!(
+            write_solidworks(&built, &key("plate"), HistoryMode::Strict),
+            Err(SolidworksExportError::StrictHistoryRefused { .. })
+        ));
+        let out = write_solidworks(&built, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(out.editability, CheckedFixedSolid);
+    }
 }

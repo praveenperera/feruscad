@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use eyre::{Result, ensure};
 
-use super::graph::{Owner, Part, Reach, Shape, turn};
+use super::graph::{FinishKind, Owner, Part, Reach, Shape, turn};
 use super::ir::{Millimetres, Sketch, distance};
 
 /// The space that a cut takes in the sketch plane: a box that grows by a radius
@@ -172,18 +172,18 @@ pub(crate) fn check(part: &Part<Millimetres>) -> Result<()> {
 fn finishes(part: &Part<Millimetres>, outline: &[[f64; 2]]) -> Result<BTreeMap<usize, Finish>> {
     let count = outline.len();
     let mut finishes = BTreeMap::new();
-    let round = part.round.as_ref();
-    let round = round.map(|round| (&round.corners, Finish::Round(round.radius.value())));
-    let bevel = part.bevel.as_ref();
-    let bevel = bevel.map(|bevel| (&bevel.corners, Finish::Bevel(bevel.size.value())));
-    for (corners, finish) in round.into_iter().chain(bevel) {
-        ensure!(!corners.is_empty(), "a fillet or a chamfer needs an edge");
-        for corner in corners {
+    if let Some(edge) = &part.finish {
+        let finish = match edge.kind {
+            FinishKind::Round => Finish::Round(edge.size.value()),
+            FinishKind::Bevel => Finish::Bevel(edge.size.value()),
+        };
+        ensure!(
+            !edge.corners.is_empty(),
+            "a fillet or a chamfer needs an edge"
+        );
+        for corner in &edge.corners {
             ensure!(*corner < count, "the outline has {count} corners");
-            ensure!(
-                finishes.insert(*corner, finish).is_none(),
-                "corner {corner} has a fillet and a chamfer"
-            );
+            finishes.insert(*corner, finish);
         }
     }
     for at in 0..count {
