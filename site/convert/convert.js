@@ -3,7 +3,7 @@ import { preview } from "./preview.js";
 
 const byId = id => document.getElementById(id);
 const text = (id, value) => { byId(id).textContent = value; };
-const solidFormats = new Set(["step", "xt", "xb", "iges", "fcstd", "3mf", "glb", "stl", "obj"]);
+const solidFormats = new Set(["step", "xt", "xb", "iges", "fcstd", "ipt", "iam", "sldprt", "sldasm", "3mf", "glb", "stl", "obj"]);
 const urls = [];
 let dispose;
 let worker;
@@ -139,14 +139,14 @@ function opened(data) {
     current.command = null;
     return state("refused", "This file exceeds both the 25 MiB browser limit and the 64 MiB local CLI limit. Export a smaller file first.");
   }
-  const pair = sourcePair(current.file, inventory?.format);
+  const pair = sourcePair(current.file, inventory?.format ?? data.report?.source?.format);
   const format = pair?.source;
   const unitless = format === "stl" || format === "obj";
   const needsUnit = data.report?.code === "unspecified_units" ||
     (data.tooLarge === "browser" && unitless && !current.unit);
   byId("options").hidden = !pair && !needsUnit;
   byId("convert").hidden = !pair;
-  const labels = { stl: "Binary STL", xt: "Parasolid XT", xb: "Parasolid XB", fcstd: "FCStd" };
+  const labels = { stl: "Binary STL", xt: "Parasolid XT", xb: "Parasolid XB", fcstd: "FCStd", ipt: "Inventor IPT" };
   byId("target").replaceChildren(...(pair?.targets ?? []).map(t =>
     new Option(labels[t] ?? t.toUpperCase(), t)));
   if (pair?.targets.includes(current.previous)) byId("target").value = current.previous;
@@ -159,6 +159,8 @@ function opened(data) {
       const advice = needsUnit ? "Choose the source unit to get the local command."
         : pair ? "Use the local command below." : "Choose a smaller file.";
       current.refusal = "This file exceeds 25 MiB. " + advice;
+    } else if (format === "iam" || format === "sldasm") {
+      current.refusal = data.message + ". Put all referenced files beside the assembly and run the local command below.";
     } else {
       current.refusal = needsUnit ? "Choose the source unit for this mesh." : data.message;
     }
@@ -283,6 +285,7 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
       incomplete_assembly: report.definitions?.available === 0
         ? "None of the items in this file can be converted."
         : "Some parts are missing. Select complete items to export a subset.",
+      one_solid_required: "For Inventor IPT, select one solid and only one placement.",
       limit_exceeded: "The browser limit is 25 MiB or 500,000 triangles. Select fewer parts or use the local command.",
       unit_required: "Choose a drawing unit to set the file scale.",
       repair_required: "Review the repairs below. Accept them to continue.",

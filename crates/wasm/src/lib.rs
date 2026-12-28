@@ -1,8 +1,8 @@
 //! One decoded file per worker, with versioned JSON messages and separate binary buffers
 
 use feruscad_exchange::{
-    Exchange, ExchangeError, FileUnit, Inputs, Limits, Policy, Refusal, Report, Selection, Session,
-    SvgLook, Target, supported_formats,
+    Exchange, ExchangeError, FileUnit, Format, Inputs, Limits, Policy, Refusal, Report, Selection,
+    Session, SvgLook, Target, supported_formats,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -34,20 +34,22 @@ impl From<Unit> for FileUnit {
     }
 }
 
+// internally tagged unit variants silently ignore extra fields, so use empty structs
 #[derive(Deserialize)]
 #[serde(tag = "format", rename_all = "lowercase", deny_unknown_fields)]
 enum Output {
     #[serde(rename = "3mf")]
-    Threemf,
-    Obj,
-    Glb,
-    Stl,
-    Step,
-    Xt,
-    Xb,
-    Iges,
-    Fcstd,
-    Dxf,
+    Threemf {},
+    Obj {},
+    Glb {},
+    Stl {},
+    Step {},
+    Ipt {},
+    Xt {},
+    Xb {},
+    Iges {},
+    Fcstd {},
+    Dxf {},
     Svg {
         #[serde(default)]
         look: Look,
@@ -65,16 +67,17 @@ enum Look {
 impl From<Output> for Target {
     fn from(output: Output) -> Self {
         match output {
-            Output::Threemf => Self::Threemf,
-            Output::Obj => Self::Obj,
-            Output::Glb => Self::Glb,
-            Output::Stl => Self::StlBinary,
-            Output::Step => Self::Step,
-            Output::Xt => Self::Xt,
-            Output::Xb => Self::Xb,
-            Output::Iges => Self::Iges,
-            Output::Fcstd => Self::Fcstd,
-            Output::Dxf => Self::Dxf,
+            Output::Threemf {} => Self::Threemf,
+            Output::Obj {} => Self::Obj,
+            Output::Glb {} => Self::Glb,
+            Output::Stl {} => Self::StlBinary,
+            Output::Step {} => Self::Step,
+            Output::Ipt {} => Self::Ipt,
+            Output::Xt {} => Self::Xt,
+            Output::Xb {} => Self::Xb,
+            Output::Iges {} => Self::Iges,
+            Output::Fcstd {} => Self::Fcstd,
+            Output::Dxf {} => Self::Dxf,
             Output::Svg { look: Look::Cut } => Self::Svg(SvgLook::Cut),
             Output::Svg {
                 look: Look::Picture,
@@ -141,7 +144,7 @@ impl Bounds {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
-    Init,
+    Init {},
     Open {
         name: String,
         unit: Option<Unit>,
@@ -195,9 +198,16 @@ impl Worker {
             Err(error) => return Reply::data(json!({"error":error.to_string()})),
         };
         match request {
-            Request::Init => Reply::data(json!({
-                "formats": supported_formats(), "input_bytes": MAX_INPUT, "triangles": MAX_TRIANGLES
-            })),
+            Request::Init {} => {
+                // workspace builds can unify the CLI's Fusion feature with the browser's features
+                let formats: Vec<_> = supported_formats()
+                    .iter()
+                    .filter(|pair| !matches!(pair.source, Format::F3d | Format::F3z))
+                    .collect();
+                Reply::data(json!({
+                    "formats": formats, "input_bytes": MAX_INPUT, "triangles": MAX_TRIANGLES
+                }))
+            }
             Request::Open { name, unit, limits } => {
                 self.session = None;
                 let mut inputs = Inputs::new(&name, input);
@@ -292,11 +302,12 @@ fn preview(output: Target, bytes: &[u8]) -> Result<Option<(Target, Vec<u8>)>, Ex
         Target::Threemf => ("preview.3mf", None, Target::Glb),
         Target::Obj => ("preview.obj", Some(FileUnit::Millimeter), Target::StlBinary),
         Target::Step => ("preview.step", None, Target::Glb),
+        Target::Ipt => ("preview.ipt", None, Target::Glb),
         Target::Xt => ("preview.x_t", None, Target::Glb),
         Target::Xb => ("preview.x_b", None, Target::Glb),
         Target::Iges => ("preview.iges", None, Target::Glb),
         Target::Fcstd => ("preview.fcstd", None, Target::Glb),
-        Target::Glb | Target::StlBinary | Target::Svg(_) | Target::Ipt => return Ok(None),
+        Target::Glb | Target::StlBinary | Target::Svg(_) => return Ok(None),
     };
     let mut inputs = Inputs::new(file, bytes);
     inputs.unit = unit;
@@ -361,7 +372,11 @@ mod abi {
 }
 
 #[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::{inventor, solidworks};
     use super::*;
     use serde_json::Value;
 
@@ -369,6 +384,128 @@ mod tests {
         let reply = worker.dispatch(&serde_json::to_vec(&request).unwrap(), input);
         assert!(reply.artifact.is_empty());
         serde_json::from_slice(&reply.json).unwrap()
+    }
+
+    #[test]
+    fn browser_offers_fixed_ipt_for_parts_and_step_without_fusion() {
+        let init = call(&mut Worker::default(), json!({"op":"init"}), &[]);
+        let formats = init["formats"].as_array().unwrap();
+        for source in ["step", "ipt", "sldprt"] {
+            let pair = formats.iter().find(|p| p["source"] == source).unwrap();
+            assert!(pair["targets"].as_array().unwrap().contains(&json!("ipt")));
+        }
+        assert!(
+            formats
+                .iter()
+                .all(|p| p["source"] != "f3d" && p["source"] != "f3z")
+        );
+    }
+
+    #[test]
+    fn unexpected_options_are_rejected_before_planning() {
+        let mut worker = Worker::default();
+        for request in [
+            json!({"op":"init","extra":true}),
+            json!({"op":"plan","handle":1,"selection":{"kind":"whole"},
+                "target":{"format":"ipt","extra":true}}),
+        ] {
+            let reply = call(&mut worker, request, &[]);
+            assert!(
+                reply["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unknown field `extra`")
+            );
+        }
+    }
+
+    fn open_plate(worker: &mut Worker, format: &str, bytes: &[u8]) -> Value {
+        let open = json!({"op":"open","name":format!("plate.{format}")});
+        let file = call(worker, open, bytes);
+        assert_eq!(file["inventory"]["format"], format, "{file}");
+        assert_eq!(file["inventory"]["occurrences"]["known"], 1);
+        file["handle"].clone()
+    }
+
+    fn convert_plate(worker: &mut Worker, handle: &Value, format: &str) -> Vec<u8> {
+        let mut job = json!({"op":"plan","handle":handle,
+            "selection":{"kind":"whole"},"target":{"format":format}});
+        let plan = call(worker, job.clone(), &[]);
+        assert_eq!(plan["report"]["status"], "planned", "{plan}");
+        job["op"] = "convert".into();
+        let reply = worker.dispatch(&serde_json::to_vec(&job).unwrap(), &[]);
+        let data: Value = serde_json::from_slice(&reply.json).unwrap();
+        let report = &data["report"];
+        assert_eq!(report["status"], "written", "{data}");
+        assert_eq!(report["target"]["format"], format);
+        assert_eq!(report["checks"]["output_readback"], "passed");
+        assert!(!reply.artifact.is_empty());
+        if format == "ipt" {
+            assert_eq!(report["target"]["geometry"], "fixed_imported_brep");
+            assert_eq!(report["target"]["editable_timeline"], false);
+            assert_eq!(report["target"]["native_inventor_runs"], 0);
+        }
+        assert!(data.get("preview_error").is_none(), "{data}");
+        match format {
+            "stl" => {
+                assert!(reply.preview.is_empty());
+                assert_eq!(reply.artifact.len(), 84 + 50 * 12);
+            }
+            "glb" => {
+                assert!(reply.preview.is_empty());
+                assert!(reply.artifact.starts_with(b"glTF"));
+            }
+            _ => {
+                assert_eq!(data["preview_format"], "glb");
+                assert!(reply.preview.starts_with(b"glTF"));
+                assert_eq!(
+                    scene(&reply.preview).1["meshes"].as_array().unwrap().len(),
+                    1
+                );
+            }
+        }
+        reply.artifact
+    }
+
+    #[test]
+    fn solidworks_plate_round_trips_through_step_and_fixed_inventor() {
+        let mut worker = Worker::default();
+        let plate = open_plate(&mut worker, "sldprt", &solidworks::plate());
+        for target in ["glb", "stl", "3mf"] {
+            convert_plate(&mut worker, &plate, target);
+        }
+        let step = convert_plate(&mut worker, &plate, "step");
+        let plate = open_plate(&mut worker, "step", &step);
+        let ipt = convert_plate(&mut worker, &plate, "ipt");
+        let plate = open_plate(&mut worker, "ipt", &ipt);
+        for target in ["step", "glb", "stl", "3mf"] {
+            convert_plate(&mut worker, &plate, target);
+        }
+    }
+
+    #[test]
+    fn assemblies_name_missing_siblings_and_leave_no_session() {
+        let iam = inventor::assembly(&[
+            ("pin.ipt", "pin", inventor::IDENTITY),
+            ("plate.ipt", "plate", inventor::IDENTITY),
+        ]);
+        let sldasm = solidworks::assembly(&[
+            ("pin.sldprt", solidworks::STILL),
+            ("plate.sldprt", solidworks::STILL),
+        ]);
+        let mut worker = Worker::default();
+        for (name, bytes, missing) in [
+            ("frame.iam", iam, "pin.ipt, plate.ipt"),
+            ("frame.sldasm", sldasm, "pin.sldprt, plate.sldprt"),
+        ] {
+            let data = call(&mut worker, json!({"op":"open","name":name}), &bytes);
+            assert_eq!(data["report"]["code"], "invalid_input", "{data}");
+            assert!(
+                data["message"].as_str().unwrap().contains(missing),
+                "{data}"
+            );
+            assert!(data.get("handle").is_none() && worker.session.is_none());
+        }
     }
 
     #[test]

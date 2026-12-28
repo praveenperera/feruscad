@@ -6,13 +6,13 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
-import { assertMatchesCli } from "./artifact.mjs";
+import { assertMatchesCli, plateFiles } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
 const motor = readFileSync("crates/feruscad/tests/samples/motor.step", "utf8");
 const none = motor.replaceAll("CYLINDRICAL_SURFACE", "OFFSET_SURFACE").replaceAll(" = PLANE(", " = OFFSET_SURFACE(");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
-  ".wasm": "application/wasm", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
+  ".gz": "application/gzip", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const requests = [], errors = [];
 const server = createServer((req, res) => {
   requests.push(req.method + " " + req.url);
@@ -97,8 +97,12 @@ try {
   assert.equal(await page.innerText("#name"), "replacement.step");
   assert.ok(await page.isHidden("#download"));
   assert.ok(await page.isHidden("#cancel"));
+  await page.selectOption("#target", "ipt");
+  await status("select one solid");
+  assert.ok(await page.isDisabled("#convert"));
+  assert.ok(await page.isHidden("#download"));
 
-  for (const ext of ["step", "stp", "x_t", "x_b", "iges", "igs", "fcstd", "3mf", "glb", "stl", "obj", "dxf", "svg"]) {
+  for (const ext of ["step", "stp", "x_t", "x_b", "iges", "igs", "fcstd", "ipt", "sldprt", "iam", "sldasm", "3mf", "glb", "stl", "obj", "dxf", "svg"]) {
     assert.ok((await page.getAttribute("#file", "accept")).split(",").includes("." + ext));
   }
   async function mesh(name, bytes, target, unit, expectRed = false) {
@@ -115,8 +119,10 @@ try {
     assert.match(await page.innerText("#counts"), /Placements/);
     await page.selectOption("#target", target);
     await ready();
+    if (target === "ipt") assert.equal(await page.innerText("#target option:checked"), "Inventor IPT");
     await page.click("#convert");
     await page.waitForSelector("#view canvas");
+    await status("verified by reading the output back");
     await page.waitForFunction(red => {
       const surface = document.querySelector("#view canvas");
       const pixels = surface.getContext("2d").getImageData(0, 0, surface.width, surface.height).data;
@@ -132,6 +138,9 @@ try {
     const file = await download;
     const output = file.suggestedFilename();
     assert.notEqual(output, name);
+    if (target === "ipt") {
+      assert.equal(await page.innerText("#command"), `feruscad convert ${name} --to ipt -o ${output}`);
+    }
     const result = readFileSync(await file.path());
     writeFileSync(join(dir, name), bytes);
     const args = ["convert", name, "--to", target, "-o", output];
@@ -141,6 +150,11 @@ try {
     console.log(name, "to", target, "preview visible and download matches CLI");
     return result;
   }
+  const plate = plateFiles(cli, dir);
+  const ipt = await mesh("block.step", plate.step, "ipt");
+  await mesh("block.ipt", ipt, "glb");
+  await mesh("plate.IPT", plate.ipt, "ipt");
+  await mesh("plate.sldprt", plate.sldprt, "step");
   const core = await mesh("motor.step", motor, "3mf");
   const xt = await mesh("motor.step", motor, "xt");
   await mesh("motor.x_t", xt, "step");
@@ -204,10 +218,15 @@ try {
   assert.match(await page.innerText("#status"), /25 MiB/);
   assert.ok(await page.isHidden("#terminal"));
 
-  // inject a WASM trap at the worker boundary only in this test
+  // exercise the page with missing siblings and traps at the worker boundary
   await context.route("**/convert/wasm-loader.js", async route => {
     const source = readFileSync("site/convert/wasm-loader.js", "utf8");
     const body = source.replace("dispatch_v1(json.length);", `
+      if (request.name === "frame.IAM" || request.name === "frame.SLDASM") {
+        const part = request.name.endsWith(".IAM") ? "pin.ipt" : "pin.sldprt";
+        return { report: { status: "refused", code: "invalid_input", transfers: [] },
+          message: "missing supplied member " + part };
+      }
       if ((request.op === "convert" && request.target.format === "stl") || request.name === "trap.step")
         throw new WebAssembly.RuntimeError("unreachable");
       dispatch_v1(json.length);`);
@@ -215,6 +234,16 @@ try {
   });
   await page.reload();
   await page.waitForSelector("#choose:enabled");
+  for (const [name, part] of [["frame.IAM", "pin.ipt"], ["frame.SLDASM", "pin.sldprt"]]) {
+    await drop(name, "");
+    await status(part);
+    assert.ok(await page.isDisabled("#convert"));
+    assert.ok(await page.isHidden("#download"));
+    assert.ok(await page.isVisible("#copy"));
+    assert.equal(await page.innerText("#command"), `feruscad convert ${name} --to glb -o frame.glb`);
+    await page.selectOption("#target", "ipt");
+    assert.equal(await page.innerText("#command"), `feruscad convert ${name} --to ipt -o frame.ipt`);
+  }
   await upload("motor.step", motor);
   await ready();
   await page.selectOption("#target", "stl");
@@ -236,7 +265,8 @@ try {
   await page.click("#convert");
   await page.waitForSelector("#download");
   assert.deepEqual(errors, []);
-  assert.ok(requests.every(r => /^GET \/(convert\/(|[a-z-]+\.js|style\.css|feruscad_wasm\.wasm)|style\.css|icon\.svg|fonts\/[a-z-]+\.woff2)$/.test(r)));
+  assert.ok(requests.includes("GET /convert/feruscad_wasm.wasm.gz"));
+  assert.ok(requests.every(r => /^GET \/(convert\/(|[a-z-]+\.js|style\.css|feruscad_wasm\.wasm\.gz)|style\.css|icon\.svg|fonts\/[a-z-]+\.woff2)$/.test(r)));
   console.log(browser.version(), requests.length, "local GETs, no external requests or errors");
 } finally {
   await browser.close();

@@ -783,7 +783,10 @@ dependencies = [
 name = "feruscad-wasm"
 version = "0.2.0"
 dependencies = [
+ "cfb",
  "feruscad-exchange",
+ "feruscad-kernel",
+ "flate2",
  "serde",
  "serde_json",
 ]

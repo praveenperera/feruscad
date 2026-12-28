@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+
+// the same closed analytic solid in each source format, inside the test's temporary directory
+export function plateFiles(cli, dir) {
+  writeFileSync(join(dir, "plate.fcad"), `fn build() -> Result<Design> {
+    let plate = rectangle(width: 20mm, height: 16mm, at: (10mm, 8mm))?.extrude(10mm)?
+    design(parts: [part("plate", plate)?])
+}`);
+  execFileSync(cli, ["export", "plate.fcad", "--step", "plate.step",
+    "--ipt", "plate.ipt", "--sldprt", "plate.sldprt"], { cwd: dir });
+  const read = ext => readFileSync(join(dir, "plate." + ext));
+  return { step: read("step"), ipt: read("ipt"), sldprt: read("sldprt") };
+}
 
 // a deep assertion would format the entire binary diff on failure
 export function assertMatchesCli(bytes, path) {

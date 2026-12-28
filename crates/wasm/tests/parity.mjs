@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 import { load, destination } from "../../../site/convert/wasm-loader.js";
 import { triangles } from "../../../site/convert/preview.js";
-import { assertMatchesCli } from "./artifact.mjs";
+import { assertMatchesCli, plateFiles } from "./artifact.mjs";
 
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
 const wasm = readFileSync(process.argv[3] || "site/convert/feruscad_wasm.wasm");
@@ -33,18 +33,14 @@ const repeated = placed(1, 1382, 1377);
 const drawing = ("0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES " +
   "0 CIRCLE 8 plate 10 0 20 0 40 10 0 CIRCLE 8 plate 10 0 20 0 40 2 " +
   "0 LINE 8 marks 10 0 20 15 11 10 21 15 0 TEXT 8 marks 1 abc 0 ENDSEC 0 EOF").replaceAll(" ", "\n") + "\n";
+console.log({ raw: wasm.length, gzip: execFileSync("gzip", ["-9nc"], { input: wasm, maxBuffer: wasm.length }).length, brotli: brotliCompressSync(wasm).length });
 const dir = mkdtempSync(join(tmpdir(), "feruscad-"));
-console.log({ raw: wasm.length, gzip: execFileSync("gzip", ["-9nc"], { input: wasm, maxBuffer: 8 * 1024 * 1024 }).length, brotli: brotliCompressSync(wasm).length });
 
 function native(args, refused = false) {
   const result = spawnSync(cli, [...args, "--json"], { cwd: dir, encoding: "utf8" });
   if (result.error) throw result.error;
   assert.equal(result.status === 0, !refused, result.stderr || result.stdout);
-  const reply = JSON.parse(result.stdout);
-  // only the CLI can write Inventor parts from STEP
-  const inventory = reply.source ?? reply;
-  if (inventory.format === "step") inventory.targets = inventory.targets.filter(t => t !== "ipt");
-  return reply;
+  return JSON.parse(result.stdout);
 }
 
 async function compare(name, source, format, { look, ids, failure, unit } = {}) {
@@ -92,9 +88,9 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
     assert.equal(light.preview, undefined);
     assert.equal(light.preview_format, undefined);
     if (format === "dxf") assert.match(new TextDecoder().decode(done.preview), /<svg/);
-    if (["glb", "stl", "3mf", "obj", "step", "xt", "xb", "iges", "fcstd"].includes(format)) {
+    if (["glb", "stl", "3mf", "obj", "step", "xt", "xb", "iges", "fcstd", "ipt"].includes(format)) {
       assert.equal(done.preview_error, undefined);
-      if (["3mf", "step", "xt", "xb", "iges", "fcstd"].includes(format)) assert.equal(done.preview_format, "glb");
+      if (["3mf", "step", "xt", "xb", "iges", "fcstd", "ipt"].includes(format)) assert.equal(done.preview_format, "glb");
       if (format === "obj") assert.equal(done.preview_format, "stl");
       const vertices = triangles(done.preview ?? done.artifact, done.preview_format ?? format);
       assert.ok(vertices.length > 0 && vertices.every(Number.isFinite));
@@ -117,14 +113,27 @@ async function compare(name, source, format, { look, ids, failure, unit } = {}) 
 }
 
 try {
+  // a new binding with the same prefix still needs review
+  const changed = Buffer.from(wasm);
+  const prefix = "__wbg_getRandomValues_";
+  const offset = changed.indexOf(prefix);
+  assert.ok(offset >= 0);
+  changed.write("0000000000000000", offset + prefix.length);
+  await assert.rejects(load(changed), /Unexpected WASM import.*getRandomValues_0000000000000000/);
   const { call, memory } = await load(wasm);
   const limits = call({ op: "init" });
   const shared = native(["formats"]).formats
-    .filter(({ source }) => !["f3d", "f3z"].includes(source))
-    .map(({ source, targets }) => ({ source, targets: targets.filter(t => t !== "ipt") }));
+    .filter(({ source }) => !["f3d", "f3z"].includes(source));
   assert.deepEqual(limits.formats, shared);
   assert.equal(limits.input_bytes, 25 * 1024 * 1024);
   assert.equal(limits.triangles, 500000);
+  const plate = plateFiles(cli, dir);
+  const fixed = await compare("block.step", plate.step, "ipt");
+  await compare("block.ipt", fixed, "glb");
+  await compare("plate.IPT", plate.ipt, "ipt");
+  await compare("plate.sldprt", plate.sldprt, "step");
+  await compare("motor.step", motor, "ipt", { failure: "one_solid_required" });
+  assert.equal(destination("plate.IPT", { target: { format: "ipt" } }).output, "plate-converted.ipt");
   const mesh = ["glb", "stl", "3mf", "obj"];
   for (const source of mesh) {
     const input = await compare("motor.step", motor, source);

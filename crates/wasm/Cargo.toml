@@ -11,9 +11,14 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-feruscad-exchange.workspace = true
+feruscad-exchange = { workspace = true, features = ["inventor", "solidworks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[dev-dependencies]
+cfb = "0.14"
+feruscad-kernel.workspace = true
+flate2 = "1.1"
 
 [lints]
 workspace = true

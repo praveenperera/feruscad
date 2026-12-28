@@ -1,24 +1,32 @@
 export const protocol = "feruscad.convert.worker.v1";
 
 export async function load(bytes) {
-  // zip links encryption support even for unencrypted archives. Only accept
-  // the known unused bindings and fail if a conversion ever calls one
+  // cfb reads the clock when it creates a storage. The IPT writer resets the
+  // timestamps before publication. No conversion should use the other hooks
   function unused() { throw new Error("Unexpected JavaScript binding in the converter."); }
   const module = await WebAssembly.compile(bytes);
-  const bindings = { __wbindgen_describe: unused, __wbindgen_object_drop_ref: unused };
-  for (const entry of WebAssembly.Module.imports(module)) {
-    if (entry.module === "__wbindgen_placeholder__" && /^__wbg_getRandomValues_[a-f0-9]+$/.test(entry.name)) {
-      bindings[entry.name] = unused;
-    }
-  }
-  const instance = await WebAssembly.instantiate(module, {
-    __wbindgen_placeholder__: bindings,
+  const bindings = {
+    __wbindgen_placeholder__: {
+      __wbg_now_463ac581d2fc7ea3: Date.now,
+      __wbg_getRandomValues_2dd18d196cda08aa: unused,
+      __wbg___wbindgen_jspi_spawn_poll_30cbea9b93b9cd24: unused,
+      __wbg___wbindgen_throw_4c88d8bf264fd984: unused,
+      __wbindgen_describe: unused,
+      __wbindgen_object_drop_ref: unused,
+    },
     __wbindgen_externref_xform__: {
       __wbindgen_externref_statics_end: unused,
       __wbindgen_externref_table_set_null: unused,
       __wbindgen_externref_table_grow: unused,
     },
-  });
+  };
+  for (const entry of WebAssembly.Module.imports(module)) {
+    if (entry.kind !== "function" || !Object.hasOwn(bindings, entry.module) ||
+        !Object.hasOwn(bindings[entry.module], entry.name)) {
+      throw new Error(`Unexpected WASM import: ${entry.module}.${entry.name} (${entry.kind})`);
+    }
+  }
+  const instance = await WebAssembly.instantiate(module, bindings);
   const { memory, reserve_v1, dispatch_v1, read_v1 } = instance.exports;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();

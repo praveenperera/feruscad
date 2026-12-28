@@ -4,25 +4,29 @@ Open [the converter](https://feruscad.com/convert/) and choose one file, or drop
 Dropping another file replaces the current job and its downloads.
 You can also try the sample drawing without a file.
 
+The browser reads single **Inventor IPT** and **SOLIDWORKS SLDPRT** parts.
+Other solid CAD inputs are STEP (STP), Parasolid XT/XB, IGES (IGS) and FreeCAD FCStd.
+
 | Input | Output | What changes |
 | --- | --- | --- |
-| STEP, STP, Parasolid XT/XB, IGES, IGS or FCStd | STEP, Parasolid XT/XB, IGES or FCStd | Exact solid transfer with placements and colors where supported. Parasolid output is unverified in licensed Parasolid software, and FCStd writes fixed solids without editable feature history. |
-| STEP, STP, Parasolid XT/XB, IGES, IGS, FCStd, 3MF, GLB, STL or OBJ | Core 3MF | Shared meshes, placements and plain colors in millimeters with Z up. No printer settings, bed layout or compensation. |
-| STEP, STP, Parasolid XT/XB, IGES, IGS, FCStd, 3MF, GLB, STL or OBJ | GLB | Shared meshes, rigid placements and plain colors in meters with Y up. |
-| STEP, STP, Parasolid XT/XB, IGES, IGS, FCStd, 3MF, GLB, STL or OBJ | Binary STL | One file with all placed triangles. No names, colors or units. Read the coordinates as millimeters with Z up. |
-| STEP, STP, Parasolid XT/XB, IGES, IGS, FCStd, 3MF, GLB, STL or OBJ | OBJ | One object per placed solid in millimeters with Z up. No material library or unit record. |
+| Solid CAD, including IPT and SLDPRT | STEP, Parasolid XT/XB, IGES or FCStd | Exact solid transfer with placements and colors where supported. Parasolid output is unverified in licensed Parasolid software, and FCStd writes fixed solids without editable feature history. |
+| STEP, STP, IPT or SLDPRT | Inventor IPT | Select one placement of one closed solid with supported analytic faces and no facets. The part has fixed geometry and no editable feature history. |
+| Solid CAD, 3MF, GLB, STL or OBJ | Core 3MF | Shared meshes, placements and plain colors in millimeters with Z up. No printer settings, bed layout or compensation. |
+| Solid CAD, 3MF, GLB, STL or OBJ | GLB | Shared meshes, rigid placements and plain colors in meters with Y up. |
+| Solid CAD, 3MF, GLB, STL or OBJ | Binary STL | One file with all placed triangles. No names, colors or units. Read the coordinates as millimeters with Z up. |
+| Solid CAD, 3MF, GLB, STL or OBJ | OBJ | One object per placed solid in millimeters with Z up. No material library or unit record. |
 | DXF | SVG | Choose **Cut** for paths or **Picture** for display. The page origin and direction of the Y axis change. |
 | SVG | DXF | The writer uses millimeters. Styles can change and some elements can be omitted. |
 
 ## Check the plan
 
-1. Check the scale. STEP, Parasolid, IGES, FCStd, 3MF and GLB supply their own units. Choose **Source unit** for STL, OBJ or a drawing without a scale. For example, choose **in** if a distance of 1 means one inch.
+1. Check the scale. Solid CAD files, 3MF and GLB supply their own units. Choose **Source unit** for STL, OBJ or a drawing without a scale. For example, choose **in** if a distance of 1 means one inch.
 2. Check the counts. A part can have several placements. **Incomplete** means the reader found an item it cannot use. **Unknown** means the reader could not determine the contents. Missing references stay unresolved.
 3. Choose a target. To export a subset, select parts, individual placements or layers. If a whole assembly is incomplete, use **Use all available items** to leave out the missing items. Review any STEP repairs before you accept them.
 4. Read the plan. It lists where each property came from, what will change, and any available remedy. Select **Convert** to write and check the result.
 5. Drag to turn a mesh or move a drawing. Use the wheel or the zoom buttons to change the view. Download the file and **report.json** separately.
 
-The report uses `feruscad.exchange` version 1. A plan has no output. A written report includes the result of reading the output back. This check does not verify design requirements or printability. STEP, Parasolid, IGES, FCStd and 3MF previews use a local GLB copy with display colors. The OBJ preview uses a local binary STL copy. For DXF the preview is an SVG made from the output. A preview error leaves the checked download available. The drawing preview darkens the lines for visibility. The downloaded SVG keeps the original stroke widths and colors.
+The report uses `feruscad.exchange` version 1. A plan has no output. A written report includes the result of reading the output back. This check does not verify design requirements or printability. STEP, Parasolid, IGES, FCStd, IPT and 3MF previews use a local GLB copy made from the output. The OBJ preview uses a local binary STL copy. For DXF the preview is an SVG made from the output. A preview error leaves the checked download available. The drawing preview darkens the lines for visibility. The downloaded SVG keeps the original stroke widths and colors.
 
 When converting exact CAD to meshes, curved surfaces become triangles. Mesh conversion requires closed solids and does no Boolean union or hole filling. Nested groups become placed parts. A shared 3MF mesh uses one name for all copies. Check the report for changes to labels, gradients, material names and transparency.
 
@@ -31,6 +35,10 @@ When converting exact CAD to meshes, curved surfaces become triangles. Mesh conv
 The browser requests the page, fonts, scripts and WebAssembly module from the same site.
 Conversion runs in a local worker. The converter sends no file contents, names, previews or analytics.
 It does not fetch external parts. The report can include file and part names. The command you copy includes the file name.
+
+Use the [local command](#use-the-local-command) for multi-file Inventor IAM and SOLIDWORKS SLDASM assemblies
+and for Fusion F3D and F3Z files. When the browser reads an assembly with external references,
+it lists the missing files and shows a command you can copy. It does not export a partial assembly.
 
 The browser accepts up to 25 MiB, 500,000 placed triangles, and 500,000 encoded output triangles (shared meshes count once for GLB and 3MF, and once per placed copy for STL and OBJ).
 WASM callers that embed the module directly can pass `"preview": "none"` to skip building a separate preview mesh.
@@ -60,8 +68,9 @@ feruscad convert plate.svg --to dxf -o plate.dxf
 Use `--dry-run --json` to read the plan first. The CLI has its own limits.
 It cannot recover a missing part.
 
-The [local command](command.md#fusion-and-inventor-solids) also reads Fusion F3D and F3Z files
-and Inventor IPT parts and IAM assemblies. These conversions require the CLI.
+The CLI reads [Fusion and Inventor files](command.md#fusion-and-inventor-solids)
+and [SOLIDWORKS parts and assemblies](command.md#solidworks-parts-and-assemblies).
+For an assembly, put all parts and subassemblies in the same folder as the top assembly.
 
 ```sh
 feruscad inspect plate.f3d --json
@@ -107,7 +116,14 @@ feruscad inspect plate.ipt --json
 feruscad inspect frame.iam
 feruscad convert frame.iam -o frame.step
 feruscad convert plate.ipt -o plate.FCStd
+feruscad convert block.step --to ipt -o block.ipt
+feruscad inspect plate.sldprt --json
+feruscad convert plate.sldprt --to step -o plate.step
+feruscad inspect frame.sldasm
+feruscad convert frame.sldasm --to glb -o frame.glb
 ```
+
+## Inventor parts and assemblies
 
 The reader supports RSe metadata version 8 with zlib or Zstd compression,
 including Zstd streams used by Inventor 2026. It reads part parameter headers
@@ -141,13 +157,10 @@ curved faces that became facets. Available outputs include STEP, IGES, Parasolid
 and XB, FCStd, GLB, 3MF, STL and OBJ. IPT output requires one supported solid and
 has no editable timeline. Validation is offline only. **0 native Inventor runs**.
 
-To serve a local copy, install the Rust target with `rustup target add wasm32-unknown-unknown`
-and run `site/build-convert.sh` from the repository root. Serve the whole `site/` folder over HTTP.
-The generated module is excluded from Git. See [the site instructions](../site/README.md).
+## SOLIDWORKS parts and assemblies
 
-## Read SOLIDWORKS files with the Rust library
-
-Enable `solidworks` in `feruscad-exchange`. Use `solidworks_format` to identify
+Use `feruscad inspect` or `feruscad convert` for `.sldprt` and `.sldasm` files.
+In the Rust library, enable `solidworks` in `feruscad-exchange`. Use `solidworks_format` to identify
 SLDPRT parts and SLDASM assemblies by their contents. Call `solidworks_members`
 for each assembly, including subassemblies. Supply the files to `Exchange::open`
 in `Inputs.dependencies`. The reader uses only the last name in each path and
@@ -195,3 +208,9 @@ Supported saved partition schemas are `SCH_1300000_13006` and embedded
 with non-empty imported `Config-N-FeatureBodies` streams are refused. Offline
 checks used generated parts, a CC0 blind-cut part and synthetic assemblies.
 **0 native SOLIDWORKS runs**.
+
+## Run the converter locally
+
+To serve a local copy, install the Rust target with `rustup target add wasm32-unknown-unknown`
+and run `site/build-convert.sh` from the repository root. Serve the whole `site/` folder over HTTP.
+The generated module is excluded from Git. See [the site instructions](../site/README.md).

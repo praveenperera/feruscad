@@ -6,9 +6,10 @@ let limits;
 async function handle({ protocol: version, file, ...request }) {
   if (version !== protocol) throw new Error("Reload the converter to update the worker.");
   if (request.op === "init") {
-    const response = await fetch("./feruscad_wasm.wasm", { mode: "same-origin", redirect: "error" });
+    const response = await fetch("./feruscad_wasm.wasm.gz", { mode: "same-origin", redirect: "error" });
     if (!response.ok) throw new Error("The converter could not load. Reload the page to try again.");
-    engine = await load(await response.arrayBuffer());
+    const bytes = response.body.pipeThrough(new DecompressionStream("gzip"));
+    engine = await load(await new Response(bytes).arrayBuffer());
     limits = engine.call(request);
     return limits;
   }
