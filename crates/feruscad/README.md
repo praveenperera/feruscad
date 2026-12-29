@@ -109,19 +109,24 @@ let raised = bracket.turned_dim(&lean, Direction::X)?.moved_dim((mm(0.0), mm(0.0
 ```
 
 `moved_dim` and `turned_dim` take formulas, and a literal length or angle in them
-gets its own parameter. So does each length of a shift with `moved`. A `Move` with
-a turn in it stays as fixed numbers. A solid that a `Move` mirrors or stretches has
-no model. A hole drilled after a move stays where the program drills it, while the
-moved solid follows its parameters. A sketch on a face of a moved solid needs moves
-that keep the middle of the face and the way that it looks: a lift out of the face,
-a turn around its middle, or a `Move` of fixed numbers. Others are refused.
+gets its own parameter. So does each length of a shift with `moved`. A `Move` with a
+turn in it stays as fixed numbers. A solid that a `Move` mirrors or stretches has no
+model, and neither has one that goes by, or turns around, a place beyond 1 km. A
+hole drilled after a move stays where the program drills it, while the moved solid
+follows its parameters. An edit that puts the start of a blind hole inside the solid
+fails, as the program does. A sketch on a face of a moved solid needs moves that
+keep the middle of the face and the way that it looks: a lift out of the face, a
+turn around its middle, or a `Move` of fixed numbers. Others are refused.
 
-A blind hole needs a mouth with the same formula as the surface of the stock.
+On stock that did not move, a blind hole needs a mouth with the same formula as the
+surface of the stock, and one at a plain number follows that surface.
 Put a pocket or boss on a face before cuts, posts and holes beside its middle.
 An edit could bring even one of fixed size to the face and move the origin of the
 sketch. A formula can move a solved sketch that is extruded or punched from a
-plane, but not one on a face. The steps under a sketch on a parametric part have
-to lie exactly around the origin, as an edit can turn any gap into a larger one.
+plane, but not one on a face. The steps under a sketch on a face have to lie
+exactly around the origin, as an edit can turn any gap into a larger one. This goes
+for plain numbers too, since their sizes get parameters: two equal holes on both
+sides of the middle can become unequal, unless they are one `Loop` that moved.
 
 With both sides below zero, the corners of a rectangle are those of a valid one
 again. Where the ranges of the parameters in its sides don't rule that out, the

@@ -9,6 +9,7 @@ use feruscad_kernel::{self as kernel, FaceName, V2, V3, v2};
 use feruscad_units::{Angle, Length};
 
 use super::expr::{Dim, DimPoint2, DimPoint3, ScopeTag};
+use super::rigid;
 use crate::{
     BlockRecord, DimDrill, DimSketchRule, Edges, OperationKind, Pin, Point2, Point3, Solid,
 };
@@ -56,6 +57,21 @@ impl Outline {
             Self::Unsupported => ScopeTag::Literal,
         }
     }
+
+    /// Whether an edit of the model can change it. Lengths and angles have parameters, also those
+    /// that are plain numbers, and coordinates only have those of their formulas
+    fn is_editable(&self) -> bool {
+        match self {
+            Self::Rectangle(..) | Self::Circle(_) => true,
+            Self::Polygon(_) => self.tag() != ScopeTag::Literal,
+            Self::Solved(sketch, _) => {
+                let is_size =
+                    |own: &_| matches!(own, DimSketchRule::Distance(..) | DimSketchRule::Angle(..));
+                self.tag() != ScopeTag::Literal || sketch.rules.iter().any(is_size)
+            }
+            Self::Unsupported => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -87,17 +103,22 @@ impl LoopRecipe {
     ///
     /// No gap is too small to count, as an edit can leave little more of a face than the gap
     fn is_opposite(&self, other: &Self) -> bool {
+        let outline = &other.outline;
         let shifts = [self, other].map(|own| own.shift.tag());
         if shifts != [ScopeTag::Literal; 2] {
             return false;
         }
         let [by, back] = [self, other].map(|own| V2::from(own.shift.value()));
         let meet = |p: V2, q: V2| p + q == v2(0., 0.);
+        // equal numbers of two outlines have a parameter each
+        let is_same = |size: &Dim<Length>, other: &Dim<Length>| {
+            size == other && (!size.is_literal() || Arc::ptr_eq(&self.outline, outline))
+        };
         match (&*self.outline, &*other.outline) {
             (Outline::Rectangle(width, height), Outline::Rectangle(w, h)) => {
-                width == w && height == h && meet(by, back)
+                is_same(width, w) && is_same(height, h) && meet(by, back)
             }
-            (Outline::Circle(radius), Outline::Circle(r)) => radius == r && meet(by, back),
+            (Outline::Circle(radius), Outline::Circle(r)) => is_same(radius, r) && meet(by, back),
             (Outline::Polygon(corners), Outline::Polygon(others)) => {
                 let is_fixed = |p: &DimPoint2| p.tag() == ScopeTag::Literal;
                 let count = corners.len();
@@ -138,6 +159,17 @@ impl DrawingRecipe {
 
     pub fn tag(&self) -> ScopeTag {
         ScopeTag::all(self.loops().map(LoopRecipe::tag))
+    }
+
+    /// Whether no edit moves the middle of its area, wherever that is
+    fn keeps_its_middle(&self) -> bool {
+        let is_whole = self.holes.is_empty()
+            && matches!(
+                *self.outer.outline,
+                Outline::Rectangle(..) | Outline::Circle(_)
+            );
+        self.loops().all(|own| own.shift.tag() == ScopeTag::Literal)
+            && (is_whole || !self.loops().any(|own| own.outline.is_editable()))
     }
 
     /// Whether half a turn around the origin gives the same drawing for every edit
@@ -347,21 +379,16 @@ impl SolidRecipe {
             .fold(ScopeTag::Literal, ScopeTag::with)
     }
 
-    /// The stock below all moves, or the last step that is no move
-    fn unmoved(&self) -> &Self {
+    /// Whether it is stock of its own that nothing but moves changed
+    pub fn is_moved_stock(&self) -> bool {
         let mut own = self;
         while let Self::Shift { base, .. } | Self::Turn { base, .. } | Self::Placed { base, .. } =
             own
         {
             own = base;
         }
-        own
-    }
-
-    /// Whether it is stock of its own that nothing but moves changed
-    pub fn is_moved_stock(&self) -> bool {
         matches!(
-            self.unmoved(),
+            own,
             Self::Block { .. } | Self::Cylinder { .. } | Self::Extrude { .. } | Self::Imported(_)
         )
     }
@@ -384,56 +411,70 @@ impl SolidRecipe {
         }
     }
 
+    /// Whether nothing but names came after a shift of its stock
+    pub fn is_shifted_stock(&self) -> bool {
+        let mut own = self;
+        loop {
+            own = match own {
+                Self::Named { base, .. } => base,
+                Self::Shift { base, by } if *by == Point3::ORIGIN.into() => base,
+                Self::Shift { .. } => return true,
+                _ => return false,
+            };
+        }
+    }
+
     /// Whether any solid in the construction moves after it has a shape
     pub fn has_move_steps(&self) -> bool {
         self.steps(Self::is_move_step).any(|own| own)
     }
 
-    /// Whether an edit of the model can change how the solid moves here
-    ///
-    /// Each length of a move and each angle of a turn has a parameter, also those without a scope. A
-    /// literal shift of stock counts as one of its sizes, like the literals of the stock itself
-    fn is_editable_move(&self) -> bool {
+    /// Whether the model has a parameter for this step, be it one of a formula or that of a plain
+    /// number
+    fn is_editable(&self) -> bool {
         match self {
-            Self::Shift { by, .. } => {
-                by.tag() != ScopeTag::Literal
-                    || (self.is_move_step() && *by != Point3::ORIGIN.into())
-            }
-            Self::Turn { .. } => true,
-            _ => false,
+            Self::Block { .. }
+            | Self::Cylinder { .. }
+            | Self::Extrude { .. }
+            | Self::Turn { .. }
+            | Self::Drill { .. }
+            | Self::OnFace { .. }
+            | Self::Punch { .. }
+            | Self::Finish { .. } => true,
+            Self::Shift { by, .. } => *by != Point3::ORIGIN.into(),
+            Self::Imported(_)
+            | Self::Placed { .. }
+            | Self::Boolean { .. }
+            | Self::Named { .. }
+            | Self::Unsupported { .. } => false,
         }
     }
 
     /// Whether an edit of a parameter could move the middle of a flat face that looks along `normal`
     ///
     /// Only steps that each look the same after half a turn around that direction keep it there for
-    /// every size. A step of fixed sizes counts too, as an edit elsewhere can bring it to the face or
-    /// take it away. So does one that another step balances for now. A fixed shape that only moves as
-    /// a whole carries its face along, so only its moves count
+    /// every size. A step beside it counts for every size too, as an edit elsewhere can bring it to
+    /// the face or take it away. So does one that another step balances for now
     pub fn wanders_across(&self, normal: kernel::Direction) -> bool {
-        let is_uneven = |(step, normal): (&Self, _)| step.is_uneven(normal);
-        let is_edited = |own: &Self| {
-            own.tag() != ScopeTag::Literal || own.steps(Self::is_editable_move).any(|own| own)
-        };
-        if !is_edited(self) || self.is_fixed_across(normal) {
-            return false;
-        }
-        let shape = self.unmoved();
-        if is_edited(shape) {
-            return self.steps_across(normal).any(is_uneven);
-        }
-        self.steps_across(normal)
-            .take_while(|&(step, _)| !std::ptr::eq(step, shape))
-            .any(is_uneven)
+        self.steps(Self::is_editable).any(|own| own)
+            && !self.is_fixed_across(normal)
+            && self
+                .steps_across(normal)
+                .any(|(step, normal)| step.is_uneven(normal))
     }
 
-    /// Whether it is nothing but a prism whose parameters only move or stretch it along `normal`
+    /// Whether it is nothing but stock whose own middle stays, and moves that leave that where it is
     fn is_fixed_across(&self, normal: kernel::Direction) -> bool {
+        // a turn needs the middle on its axis, so no fixed move may lead there from elsewhere
+        let turns = self
+            .steps(|step| matches!(step, Self::Turn { .. }))
+            .any(|own| own);
         self.steps_across(normal).all(|(step, normal)| match step {
-            Self::Named { .. } | Self::Placed { .. } => true,
-            Self::Shift { base: _, by } => !step.is_editable_move() || !beside(by, normal),
+            Self::Named { .. } | Self::Imported(_) => true,
+            Self::Shift { .. } | Self::Turn { .. } => !step.is_uneven(normal),
+            Self::Placed { .. } => !turns || !step.is_uneven(normal),
             Self::Extrude { drawing, plane, .. } => {
-                drawing.tag() == ScopeTag::Literal && is_level(plane.normal(), normal)
+                drawing.keeps_its_middle() && is_level(plane.normal(), normal)
             }
             _ => false,
         })
@@ -586,8 +627,7 @@ fn settled(normal: kernel::Direction) -> kernel::Direction {
 
 /// Whether a fixed place is not on the line along a direction through the origin
 fn is_off(at: V3, normal: kernel::Direction) -> bool {
-    let normal = normal.vector();
-    (at - normal * at.dot(normal)).len() > TURNED * at.len()
+    rigid::beside(at, normal).len() > TURNED * at.len()
 }
 
 fn is_principal(normal: kernel::Direction) -> bool {

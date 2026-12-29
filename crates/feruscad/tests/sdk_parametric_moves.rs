@@ -565,17 +565,18 @@ fn a_sketch_stays_on_a_face_that_keeps_its_middle_and_its_way() {
 
 #[test]
 fn a_fixed_shape_carries_its_face_along() {
+    // no number of imported stock can change, so only its moves count
     let make = |[lift, spin]: [f64; 2]| {
         let mut scope = ParamScope::new();
         let lift = length(&mut scope, "lift", lift);
         let spin = angle(&mut scope, "spin", spin);
         let blank = plate(mm(30.0), mm(6.0));
-        // each hole is beside the middle, and both together leave it there
         let bored = [-9.0, 9.0].into_iter().fold(blank, |own, x| {
             let hole = Drill::through(at(x, 0.0, 3.0), -Direction::Z, mm(2.0));
             own.drill(hole).unwrap()
         });
-        let solid = topped(&bored, |own| {
+        let bought = Solid::imported(bored.kernel().clone());
+        let solid = topped(&bought, |own| {
             own.moved_dim((ZERO, ZERO, &lift))
                 .unwrap()
                 .turned_dim(&spin, Direction::Z)
@@ -658,6 +659,206 @@ fn a_tool_that_an_edit_turns_beside_the_middle_leaves_no_sketch() {
         &fresh,
         &[face("plate").end()],
     );
+}
+
+/// The one parameter whose name ends like this
+#[track_caller]
+fn parameter(model: &ParametricModel, tail: &str) -> String {
+    let all = model.parameters().formulas().iter();
+    let mut found = all.filter(|(name, _)| name.as_str().ends_with(tail));
+    let (name, _) = found.next().unwrap();
+    assert!(found.next().is_none(), "several end with {tail}");
+    name.to_string()
+}
+
+#[test]
+fn a_plain_number_that_can_move_the_middle_of_a_face_leaves_no_sketch() {
+    const WHY: &str = "could move the middle of the face";
+    let none = ParamScope::new();
+    let bored = |radii: [f64; 2]| {
+        let blank = plate(mm(30.0), mm(6.0));
+        radii
+            .into_iter()
+            .zip([-9.0, 9.0])
+            .fold(blank, |own, (r, x)| {
+                let hole = Drill::through(at(x, 0.0, 3.0), -Direction::Z, mm(r));
+                own.drill(hole).unwrap()
+            })
+    };
+    let turned = |own: &Solid| own.moved(Move::turn(degrees(30.0), Direction::Z)).unwrap();
+    let middle = |radii| {
+        let stock = turned(&bored(radii));
+        let boss = topped(&stock, |own| own.clone()).cut(&stock).unwrap();
+        boss.centroid()
+    };
+    // a fresh build puts the sketch elsewhere once one of the two holes grows
+    let gone = middle([3.0, 2.0]).distance_to(middle([2.0, 2.0])).in_mm();
+    assert!((gone - 0.252).abs() < 1e-3, "{gone}");
+    let whole = |own: &Solid| own.clone();
+    let spun = |own: &Solid| own.turned_dim(degrees(30.0), Direction::Z).unwrap();
+    refused(&topped(&bored([2.0; 2]), turned), &none, WHY);
+    refused(&topped(&bored([2.0; 2]), spun), &none, WHY);
+    refused(&topped(&bored([2.0; 2]), whole), &none, WHY);
+
+    // the same goes for two holes of one drawing, unless one number is behind both
+    let extruded = |holes: &[Loop]| {
+        let outline = Loop::rectangle(mm(30.0), mm(20.0)).unwrap();
+        let drawing = outline.with_holes(holes).unwrap();
+        drawing.extrude(mm(6.0)).unwrap().named("plate").unwrap()
+    };
+    let hole = |radius: f64, x: f64| {
+        let hole = Loop::circle(mm(radius)).unwrap();
+        hole.moved((mm(x), ZERO)).unwrap()
+    };
+    let apart = extruded(&[hole(2.0, -9.0), hole(2.0, 9.0)]);
+    refused(&topped(&apart, turned), &none, WHY);
+    let shared = |radius: f64| {
+        let hole = Loop::circle(mm(radius)).unwrap();
+        extruded(&[-9.0, 9.0].map(|x| hole.moved((mm(x), ZERO)).unwrap()))
+    };
+    let model = capture(&topped(&shared(2.0), turned), &none);
+    let own = only(&edited(&model, &[(&parameter(&model, "_radius"), 3.0)]));
+    let fresh = topped(&shared(3.0), turned);
+    let faces = [face("plate").end()];
+    same(&own.single_body().unwrap().solid, &fresh, &faces);
+}
+
+#[test]
+fn every_number_of_stock_below_a_sketch_edits_like_a_fresh_build() {
+    let none = ParamScope::new();
+    let turned = |own: &Solid| own.moved(Move::turn(degrees(30.0), Direction::Z)).unwrap();
+    let make = |[width, depth, height, radius]: [f64; 4]| {
+        let blank = Solid::block(mm(width), mm(depth), mm(height), Point3::ORIGIN);
+        let blank = blank.unwrap().named("plate").unwrap();
+        let hole = Drill::through(Point3::ORIGIN, -Direction::Z, mm(radius));
+        topped(&blank.drill(hole).unwrap(), turned)
+    };
+    let nominal = [30.0, 20.0, 6.0, 5.5];
+    let model = capture(&make(nominal), &none);
+    let names = ["_width", "_depth", "_height", "_radius"];
+    for (n, name) in names.into_iter().enumerate() {
+        let mut sizes = nominal;
+        sizes[n] += 1.0;
+        // the boss has a height too, and the one of the plate comes first
+        let all = model.parameters().formulas().iter();
+        let mut all = all.map(|(own, _)| own.as_str());
+        let name = all.find(|own| own.ends_with(name)).unwrap();
+        let own = only(&edited(&model, &[(name, sizes[n])]));
+        let faces = [face("plate").end()];
+        same(&own.single_body().unwrap().solid, &make(sizes), &faces);
+    }
+
+    // a shift on the way to the middle has a number as well
+    let blank = Solid::block(mm(30.0), mm(20.0), mm(6.0), at(-5.0, 0.0, 0.0)).unwrap();
+    let blank = blank.named("plate").unwrap();
+    let back = |own: &Solid| own.moved(at(5.0, 0.0, 0.0)).unwrap();
+    refused(
+        &topped(&blank, back),
+        &none,
+        "could move the middle of the face",
+    );
+
+    // the outline may lie anywhere in its drawing, as long as only its sides change
+    let make = |width: f64| {
+        let outline = Loop::rectangle(mm(width), mm(20.0)).unwrap();
+        let outline = outline.moved((mm(5.0), ZERO)).unwrap().drawing();
+        let plane = Plane::facing(at(-5.0, 0.0, 0.0), Direction::Z);
+        let blank = outline.extrude_on(plane.unwrap(), mm(6.0)).unwrap();
+        topped(&blank.named("plate").unwrap(), turned)
+    };
+    let model = capture(&make(30.0), &none);
+    let own = only(&edited(&model, &[(&parameter(&model, "_width"), 41.0)]));
+    same(
+        &own.single_body().unwrap().solid,
+        &make(41.0),
+        &[face("plate").end()],
+    );
+}
+
+#[test]
+fn a_blind_hole_in_shifted_stock_starts_where_the_program_says() {
+    let make = |lift: Dim<Length>, x: f64| {
+        let blank = plate(mm(30.0), mm(6.0));
+        let blank = blank.moved_dim((mm(x), ZERO, lift)).unwrap();
+        let hole = Drill::blind(at(4.0, 3.0, 5.0), -Direction::Z, mm(2.0), mm(3.0));
+        let bored = blank.drill(hole)?;
+        bored.with_new_faces_named("bore", &blank)
+    };
+    let mut scope = ParamScope::new();
+    let lift = length(&mut scope, "lift", 2.0);
+    let literal = capture(&make(mm(2.0).into(), 1.0).unwrap(), &ParamScope::new());
+    let scoped = capture(&make(lift, 1.0).unwrap(), &scope);
+    let faces = [face("plate").end()];
+    for (model, name) in [
+        (&literal, parameter(&literal, "_move_z")),
+        (&scoped, "lift".to_owned()),
+    ] {
+        for z in [2.0, 1.0, 0.5] {
+            let own = only(&edited(model, &[(&name, z)]));
+            let fresh = make(mm(z).into(), 1.0).unwrap();
+            same(&own.single_body().unwrap().solid, &fresh, &faces);
+        }
+        assert_eq!(
+            make(mm(3.0).into(), 1.0).unwrap_err().code,
+            FaultCode::Blocked
+        );
+        let error = edited(model, &[(&name, 3.0)]).rebuild().unwrap_err();
+        assert!(error.to_string().contains("bore"), "{error}");
+
+        let own = only(&edited(model, &[(&parameter(model, "_move_x"), -7.0)]));
+        let fresh = make(mm(2.0).into(), -7.0).unwrap();
+        same(&own.single_body().unwrap().solid, &fresh, &faces);
+    }
+}
+
+#[test]
+fn a_turn_does_not_care_how_far_along_its_axis_it_is_given() {
+    let solid = lopsided(&mm(30.0).into());
+    let diagonal = Direction::toward(at(3.0, 4.0, 0.0)).unwrap();
+    let far = at(3.0 + 1.2e6, 4.0 + 1.6e6, 5.0);
+    for around in [
+        Axis {
+            through: at(0.0, 0.0, 2e6),
+            direction: Direction::Z,
+        },
+        Axis {
+            through: at(7.0, -2e6, 3.0),
+            direction: -Direction::Y,
+        },
+        Axis {
+            through: far,
+            direction: diagonal,
+        },
+    ] {
+        let make = |[turn]: [f64; 1]| {
+            let mut scope = ParamScope::new();
+            let turn = angle(&mut scope, "turn", turn);
+            (solid.turned_dim(turn, around).unwrap(), scope)
+        };
+        follows(make, ["turn"], &[[30.0], [-75.0]], &lopsided_faces());
+    }
+}
+
+#[test]
+fn moves_that_a_rebuild_cannot_reach_are_refused() {
+    const WHY: &str = "beyond 1 km";
+    let none = ParamScope::new();
+    let solid = lopsided(&mm(30.0).into());
+    let beside = |x: f64| Axis {
+        through: at(x, 0.0, 0.0),
+        direction: Direction::Z,
+    };
+    // the solid stays near, but the axis or the shift behind the turn is too far away
+    let small = solid.turned_dim(degrees(0.001), beside(2e6)).unwrap();
+    refused(&small, &none, WHY);
+    let near = solid.moved(at(6e5, 0.0, 0.0)).unwrap();
+    let half = near.turned_dim(degrees(180.0), beside(6e5)).unwrap();
+    refused(&half, &none, WHY);
+    let half = near.moved(Move::turn(degrees(180.0), beside(6e5))).unwrap();
+    refused(&half, &none, WHY);
+    let across = solid.moved(at(-9e5, 0.0, 0.0)).unwrap();
+    let across = across.moved(at(18e5, 0.0, 0.0)).unwrap();
+    refused(&across, &none, WHY);
 }
 
 fn design(parts: Vec<Part>) -> Design {
@@ -765,9 +966,9 @@ fn moves_that_change_the_shape_are_refused() {
         Move::turn(degrees(20.0), Direction::X).then(Move::mirror(wall)),
     ] {
         let made = solid.moved(by).unwrap();
-        refused(&made, &none, "a move that mirrors or stretches");
+        refused(&made, &none, "a move that mirrors, stretches");
         let later = made.moved(at(1.0, 0.0, 0.0)).unwrap();
-        refused(&later, &none, "a move that mirrors or stretches");
+        refused(&later, &none, "a move that mirrors, stretches");
         let part = Part::new("sample", &solid).unwrap();
         assert_eq!(part.with_print(by).unwrap_err().code, FaultCode::BadOptions);
     }

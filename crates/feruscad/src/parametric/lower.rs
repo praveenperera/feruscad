@@ -5,7 +5,7 @@ use feruscad_files::parametric::{
     Boolean, Depth, EdgeName, FirstFeature, FirstWork, Formula, Key, Operand, PlannedBody,
     PlannedDirection, PlannedFeature, PlannedPlane, PlannedTransform, StepOrigin, Support, Work,
 };
-use feruscad_kernel::{Direction, FaceName, FacePart, Plane, PlaneName, V3, v2};
+use feruscad_kernel::{Direction, FaceName, FacePart, Placement, Plane, PlaneName, V3, v2};
 use feruscad_units::Length;
 
 use super::expr::{Dim, DimPoint2, DimPoint3};
@@ -184,8 +184,8 @@ impl Plan<'_> {
                     triangles,
                 } => {
                     return Err(Error::unsupported(format!(
-                        "a move that mirrors or stretches has no editable construction \
-                         ({triangles} triangles)"
+                        "a move that mirrors, stretches or goes beyond 1 km has no editable \
+                         construction ({triangles} triangles)"
                     )));
                 }
                 Recipe::Unsupported { kind, triangles } => {
@@ -391,9 +391,10 @@ impl Plan<'_> {
                 }
                 let (on, plane) = datum(drill.axis.0.reversed())?;
                 let mut profile = Profile::default();
-                // nothing tells where the stock begins once it moved, so the model drills as the builder
-                // did, along the whole axis or from the mouth
-                let is_moved = base.has_move_steps();
+                // nothing tells where the stock begins once it moved, and a mouth in space does not move
+                // with it. So the model drills as the builder did, along the whole axis or from there
+                let is_moved =
+                    base.has_move_steps() || (drill.depth.is_some() && base.is_shifted_stock());
                 let outer = profile.circle(
                     Shifts::default().center(&drill.at, plane, sizes),
                     sizes.size(recipe, "radius", &drill.radius),
@@ -446,8 +447,9 @@ impl Plan<'_> {
                 }
                 if base.wanders_across(plane.normal()) {
                     return Err(Error::unsupported(
-                        "a parameter could move the middle of the face, where the sketch begins. \
-                         Work on the face before the steps beside its middle",
+                        "a parameter could move the middle of the face, where the sketch begins, \
+                         and plain sizes have parameters too. Work on the face before the steps \
+                         beside its middle",
                     ));
                 }
                 if drawing.anchored()?.0 != Point2::ORIGIN.into() {
@@ -510,18 +512,27 @@ impl Plan<'_> {
                     },
                 }
             }
-            Recipe::Shift { by, .. } => Work::Move(PlannedTransform::Translate(
-                [("move_x", &by.x), ("move_y", &by.y), ("move_z", &by.z)]
-                    .map(|(label, size)| shifted_by(by, label, size, sizes)),
-            )),
+            Recipe::Shift { by, .. } => {
+                Placement::shift(by.value().into()).map_err(|_| too_far())?;
+                Work::Move(PlannedTransform::Translate(
+                    [("move_x", &by.x), ("move_y", &by.y), ("move_z", &by.z)]
+                        .map(|(label, size)| shifted_by(by, label, size, sizes)),
+                ))
+            }
             Recipe::Turn { angle, around, .. } => {
+                let now = angle.value().in_degrees();
+                let turn = rigid::Turn::new(now, *around).map_err(|_| too_far())?;
                 let angle = sizes.size(recipe, "angle", angle);
-                Work::Move(rigid::turn(angle, *around).ok_or_else(unclear_turn)?)
+                Work::Move(turn.planned(angle).ok_or_else(unclear_turn)?)
             }
             Recipe::Placed { by, .. } => Work::Move(rigid::fixed(*by).ok_or_else(unclear_turn)?),
             _ => return Err(Error::unsupported("expected a feature on stock")),
         })
     }
+}
+
+fn too_far() -> Error {
+    Error::unsupported("a rebuild cannot move a solid by, or turn it around, a place beyond 1 km")
 }
 
 fn unclear_turn() -> Error {
