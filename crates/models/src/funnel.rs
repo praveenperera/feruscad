@@ -1,7 +1,8 @@
 //! A funnel whose mouth is a rounded square and whose spout is round
 
 use feruscad::{
-    Design, Drawing, Length, LoftOptions, Loop, Part, Plane, Printer, Result, Solid, mm,
+    Design, Dim, Drawing, Length, LoftOptions, Loop, ParamScope, Part, Plane, Printer, Result,
+    Solid, mm,
 };
 
 use crate::{Inputs, Model};
@@ -26,6 +27,36 @@ fn square(width: Length, radius: Length) -> Result<Drawing> {
 
 fn round(radius: Length) -> Result<Drawing> {
     Ok(Loop::circle(radius)?.drawing())
+}
+
+impl Funnel {
+    /// The mouth, spout and both loft elevations follow the four lengths.
+    pub fn parametric(&self, printer: &Printer) -> Result<Design> {
+        let mut scope = ParamScope::new();
+        let width = scope.declare("width", self.width, mm(40.0)..=mm(160.0))?;
+        let spout = scope.declare("spout", self.spout, mm(10.0)..=mm(30.0))?;
+        let neck = scope.declare("neck", self.neck, mm(5.0)..=mm(60.0))?;
+        let wall = scope.declare("wall", self.wall, mm(1.2)..=mm(3.0))?;
+        let square = |side: Dim<Length>, radius| {
+            Loop::rounded_rectangle_dim(&side, &side, radius).map(|outline| outline.drawing())
+        };
+        let corner = 0.2 * &width;
+        let mouth = square(width.dim(), corner.clone())?
+            .cut(&square(&width - 2.0 * &wall, corner - &wall)?)?;
+        let ring = Loop::circle_dim(&spout / 2.0)?
+            .drawing()
+            .cut(&Loop::circle_dim(&spout / 2.0 - wall)?.drawing())?;
+        let slope = 0.75 * width - 0.6 * spout;
+        let sections = [
+            (mouth, Plane::ground().into()),
+            (ring.clone(), Plane::level_dim(&slope)?),
+            (ring, Plane::level_dim(slope + neck)?),
+        ];
+        let funnel = Solid::loft_dim(&sections, &LoftOptions::default())?;
+        Design::new(printer, vec![Part::new("funnel", &funnel)?], vec![], vec![])?
+            .with_name(Self::NAME)?
+            .with_parameters(&scope)
+    }
 }
 
 impl Model for Funnel {
@@ -54,8 +85,6 @@ impl Model for Funnel {
         let mouth = square(width, corner)?.cut(&square(width - 2.0 * wall, corner - wall)?)?;
         let ring = round(spout / 2.0)?.cut(&round(spout / 2.0 - wall)?)?;
 
-        // A parametric loft needs a symbolic plane (DimPlane) for both ring heights.
-        // Solid::loft takes a fixed Plane, which would freeze slope and neck on edits.
         let level = |height| Plane::ground().moved((Length::ZERO, Length::ZERO, height));
         // every drawing has a hole, so the loft is hollow already
         let sections = [

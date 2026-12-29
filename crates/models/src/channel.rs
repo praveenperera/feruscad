@@ -1,8 +1,8 @@
 //! A curved cable channel in pieces that a bed can hold
 
 use feruscad::{
-    Angle, Design, Direction, Dovetails, Joint, Length, Move, Part, Path, Pins, Plane, Point3,
-    Printer, Result, Seam, Solid, degrees, mm, polar,
+    Angle, Design, Dim, Direction, Dovetails, Joint, Length, Move, ParamScope, Part, Path, Pins,
+    Plane, Point3, Printer, Result, Seam, Solid, degrees, mm, polar,
 };
 
 use crate::{Inputs, Model};
@@ -24,6 +24,20 @@ pub struct Channel {
     pub wall: Length,
     /// Dovetails in place of pins
     pub tails: bool,
+}
+
+/// Dim has no trigonometric operators. Up to 46 degrees, the first omitted
+/// terms of the sine and cosine series are below 4e-18.
+fn sin_cos(angle: Dim<Angle>) -> (Dim<f64>, Dim<f64>) {
+    let x = angle / degrees(180.0) * std::f64::consts::PI;
+    let square = &x * &x;
+    let series = |offset| {
+        (1..=8).rev().fold(Dim::fixed(1.0), |sum, i| {
+            let n = f64::from(2 * i + offset);
+            Dim::fixed(1.0) - sum * &square / (n * (n - 1.0))
+        })
+    };
+    (x * series(1), series(0))
 }
 
 /// How many screws hold the channel
@@ -86,6 +100,53 @@ impl Model for Channel {
     }
 
     fn build(&self, printer: &Printer) -> Result<Design> {
+        self.design_for(printer, &self.whole()?)
+    }
+}
+
+impl Channel {
+    /// The whole channel remains editable. Print seams are chosen for the current bed.
+    pub fn parametric(&self, printer: &Printer) -> Result<Design> {
+        let mut scope = ParamScope::new();
+        let radius = scope.declare("radius", self.radius, mm(200.0)..=mm(900.0))?;
+        let turn = scope.declare("turn", self.turn, degrees(20.0)..=degrees(90.0))?;
+        let width = scope.declare("width", self.width, mm(40.0)..=mm(120.0))?;
+        let height = scope.declare("height", self.height, mm(15.0)..=mm(80.0))?;
+        let floor = scope.declare("floor", self.floor, mm(2.0)..=mm(20.0))?;
+        let wall = scope.declare("wall", self.wall, mm(2.0)..=mm(10.0))?;
+
+        let sector = |span: Dim<Length>, from: Dim<Length>, over: f64| {
+            let inner = &radius - &span / 2.0;
+            let outer = &radius + span / 2.0;
+            let (sin, cos) = sin_cos(&turn / 2.0 + degrees(over));
+            let start = (&inner * &cos, -&inner * &sin);
+            Path::start_dim(start.clone())?
+                .line_dim((&outer * &cos, -&outer * &sin))?
+                .arc_dim((&outer, Length::ZERO), (&outer * &cos, &outer * &sin))?
+                .line_dim((&inner * &cos, &inner * &sin))?
+                .arc_dim((&inner, Length::ZERO), start)?
+                .close()?
+                .extrude_dim(&height - &from + mm(over))?
+                .moved_dim((Length::ZERO, Length::ZERO, from))
+        };
+        let room = sector(&width - 2.0 * wall, floor.dim(), 1.0)?;
+        let mut whole = sector(width.dim(), Length::ZERO.into(), 0.0)?.cut(&room)?;
+        for i in 0..SCREWS {
+            let along = (i as f64 + 0.5) / SCREWS as f64 - 0.5;
+            let (sin, cos) = sin_cos(&turn * along);
+            let hole = Solid::cylinder_dim(
+                mm(2.5),
+                3.0 * &floor,
+                (&radius * cos, &radius * sin, -&floor),
+            )?;
+            whole = whole.cut(&hole)?;
+        }
+        self.design_for(printer, &whole)?
+            .with_name(Self::NAME)?
+            .with_parameters(&scope)
+    }
+
+    fn design_for(&self, printer: &Printer, whole: &Solid) -> Result<Design> {
         let joint = if self.tails {
             // a tail slides down from above, and its slot is closed at the table
             Joint::Dovetails(Dovetails {
@@ -115,7 +176,7 @@ impl Model for Channel {
                 Seam::new(at, joint)
             })
             .collect::<Result<_>>()?;
-        let part = Part::split("channel", &self.whole()?, seams)?;
+        let part = Part::split("channel", whole, seams)?;
         let part = if self.tails {
             part
         } else {
