@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vacuum hose adapter generator for 3D printing · FerusCAD</title>
+<meta name="description" content="Make a 3D printable vacuum or dust collection hose adapter from two measured diameters. Choose an inside or outside fit for each end and download .3mf and editable .fcad files.">
+<link rel="canonical" href="https://feruscad.com/tools/hose-adapter/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://feruscad.com/tools/hose-adapter/">
+<meta property="og:title" content="Vacuum hose adapter generator for 3D printing">
+<meta property="og:description" content="Measure both diameters, choose how each end fits, and download an adapter for your 3D printer.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="../../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../../fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../style.css">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="../../"><img src="../../icon.svg" width="34" height="34" alt="">FerusCAD</a>
+  <nav aria-label="Main">
+    <a href="../../#parts">Models</a>
+    <a href="/tools/" aria-current="page">Tools</a>
+    <a href="/convert/">Converter</a>
+    <a href="../../#install">Install</a>
+    <a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Docs ↗</a>
+    <a class="repo" href="https://github.com/praveenperera/feruscad" aria-label="GitHub">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.36-3.91-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.06-.73.08-.71.08-.71 1.16.08 1.78 1.2 1.78 1.2 1.04 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.3 1.2-3.12-.12-.29-.52-1.48.11-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.79.11 3.08a4.5 4.5 0 0 1 1.2 3.12c0 4.46-2.72 5.44-5.3 5.73.42.36.78 1.07.78 2.16v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
+      <span>GitHub</span>
+    </a>
+  </nav>
+</header>
+<main id="main" class="wrap hose">
+  <div class="hose-bench">
+    <div class="hose-start">
+      <div class="hose-intro">
+        <h1>Vacuum hose adapter<span>.</span></h1>
+        <p>Measure the two diameters you want to connect, then choose whether each end goes over a port or inside a hose.</p>
+      </div>
+      <div class="hose-presets" role="group" aria-labelledby="presets-label">
+        <div class="hose-presets-head">
+          <span id="presets-label" class="hose-label">Start from</span>
+          <div class="hose-segments hose-units" role="radiogroup" aria-label="Units">
+            <label><input type="radio" name="unit" value="mm"><span>mm</span></label>
+            <label><input type="radio" name="unit" value="in"><span>in</span></label>
+          </div>
+        </div>
+        <div id="presets" class="hose-preset-list"></div>
+        <p class="hose-note">Presets use nominal sizes. Hoses vary by brand, so measure yours before printing.</p>
+      </div>
+    </div>
+
+    <form id="controls" class="hose-controls" novalidate autocomplete="off">
+      <fieldset class="hose-card hose-end" data-end="a">
+        <legend>End A <small>bottom of the drawing, in <span class="unit-word">mm</span></small></legend>
+        <div class="hose-segments" role="radiogroup" aria-label="Fit of end A">
+          <label><input type="radio" name="a-fit" value="over"><span>Over port</span></label>
+          <label><input type="radio" name="a-fit" value="inside"><span>Inside hose</span></label>
+        </div>
+        <div class="hose-fields">
+          <label class="hose-field hose-measured" for="a-measured"><span id="a-measured-label">Measured outside diameter</span><input id="a-measured" type="number" inputmode="decimal" step="any" min="0"></label>
+          <label class="hose-field" for="a-clearance-id"><span>Clearance on diameter</span><select id="a-clearance-id"></select></label>
+          <label class="hose-field" for="a-collar"><span>Collar length</span><input id="a-collar" type="number" inputmode="decimal" step="any" min="0"></label>
+        </div>
+        <label class="hose-field hose-custom-clearance" id="a-custom-clearance" for="a-clearance" hidden><span>Custom clearance</span><input id="a-clearance" type="number" inputmode="decimal" step="any" min="0"></label>
+        <dl class="hose-sizes" id="a-sizes">
+          <div data-size="inner"><dt>Adapter ID</dt><dd id="a-inner"></dd><dd class="hose-size-note" id="a-inner-note"></dd></div>
+          <div data-size="outer"><dt>Adapter OD</dt><dd id="a-outer"></dd><dd class="hose-size-note" id="a-outer-note"></dd></div>
+        </dl>
+      </fieldset>
+
+      <fieldset class="hose-card hose-end" data-end="b">
+        <legend>End B <small>top of the drawing, in <span class="unit-word">mm</span></small></legend>
+        <div class="hose-segments" role="radiogroup" aria-label="Fit of end B">
+          <label><input type="radio" name="b-fit" value="over"><span>Over port</span></label>
+          <label><input type="radio" name="b-fit" value="inside"><span>Inside hose</span></label>
+        </div>
+        <div class="hose-fields">
+          <label class="hose-field hose-measured" for="b-measured"><span id="b-measured-label">Measured outside diameter</span><input id="b-measured" type="number" inputmode="decimal" step="any" min="0"></label>
+          <label class="hose-field" for="b-clearance-id"><span>Clearance on diameter</span><select id="b-clearance-id"></select></label>
+          <label class="hose-field" for="b-collar"><span>Collar length</span><input id="b-collar" type="number" inputmode="decimal" step="any" min="0"></label>
+        </div>
+        <label class="hose-field hose-custom-clearance" id="b-custom-clearance" for="b-clearance" hidden><span>Custom clearance</span><input id="b-clearance" type="number" inputmode="decimal" step="any" min="0"></label>
+        <dl class="hose-sizes" id="b-sizes">
+          <div data-size="inner"><dt>Adapter ID</dt><dd id="b-inner"></dd><dd class="hose-size-note" id="b-inner-note"></dd></div>
+          <div data-size="outer"><dt>Adapter OD</dt><dd id="b-outer"></dd><dd class="hose-size-note" id="b-outer-note"></dd></div>
+        </dl>
+      </fieldset>
+
+      <fieldset class="hose-card hose-more">
+        <legend>Transition and wall <small>in <span class="unit-word">mm</span></small></legend>
+        <div class="hose-row">
+          <span class="hose-field-name" id="transition-label">Transition length</span>
+          <div class="hose-fields two">
+            <div class="hose-segments" role="radiogroup" aria-labelledby="transition-label">
+              <label><input type="radio" name="transitionMode" value="auto"><span>Auto</span></label>
+              <label><input type="radio" name="transitionMode" value="custom"><span>Custom</span></label>
+            </div>
+            <input id="transition" type="number" inputmode="decimal" step="any" min="0" aria-labelledby="transition-label" aria-describedby="slope-note">
+          </div>
+          <p id="slope-note" class="hose-note"></p>
+        </div>
+        <div class="hose-row">
+          <span class="hose-field-name" id="taper-label">Friction taper, per side</span>
+          <div class="hose-segments" id="tapers" role="radiogroup" aria-labelledby="taper-label"></div>
+          <p id="taper-note" class="hose-note"></p>
+        </div>
+        <div class="hose-row">
+          <label class="hose-check"><input id="stops" type="checkbox" aria-describedby="stops-note">Add stop ridges</label>
+          <p id="stops-note" class="hose-note"></p>
+        </div>
+        <div class="hose-fields two">
+          <label class="hose-field" for="wall"><span>Wall thickness</span><input id="wall" type="number" inputmode="decimal" step="any" min="0"></label>
+          <div class="hose-field"><span id="bed-label">Printer bed</span>
+            <div class="hose-segments" id="beds" role="radiogroup" aria-labelledby="bed-label"></div>
+          </div>
+        </div>
+        <p id="bed-note" class="hose-note" hidden>The .3mf is centered on a 256 mm bed. Center the adapter again in your slicer.</p>
+      </fieldset>
+    </form>
+
+    <section id="results" class="hose-results" aria-label="Your adapter" data-view="diagram">
+      <div class="hose-fit" id="fit" data-state="fits">
+        <p id="fit-line" role="status"><strong id="fit-word"></strong> <span id="fit-size"></span> <span id="fit-bore"></span></p>
+      </div>
+      <div class="actions hose-downloads">
+        <a id="get-3mf" class="button primary" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .3mf<small>for your slicer</small></span></a>
+        <a id="get-fcad" class="button" role="link" aria-disabled="true"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg><span>Download .fcad<small>editable source</small></span></a>
+      </div>
+      <div class="hose-issues"><ul id="fit-problems" class="check-issues" hidden></ul></div>
+
+      <div class="hose-views">
+        <div class="hose-tabs-row">
+          <div class="tabs" role="tablist" aria-label="Views">
+            <button type="button" role="tab" id="diagram-tab" class="only-narrow" aria-controls="diagram-panel" data-view="diagram">Diagram</button>
+            <button type="button" role="tab" id="model-tab" aria-controls="model-panel" data-view="model">3D</button>
+            <button type="button" role="tab" id="checks-tab" aria-controls="checks-panel" data-view="checks">Checks</button>
+            <button type="button" role="tab" id="code-tab" aria-controls="code-panel" data-view="code">Code</button>
+          </div>
+          <div class="hose-status">
+            <p id="build-status" class="wb-status-text" role="status"></p>
+            <button type="button" id="retry" class="wb-btn wb-reset" hidden>Try again</button>
+          </div>
+          <div id="build-progress" class="wb-progress" data-active="false" aria-hidden="true"></div>
+        </div>
+        <figure id="diagram-panel" class="hose-panel hose-diagram" role="tabpanel" aria-labelledby="diagram-tab">
+          <div id="diagram" class="diagram"></div>
+          <figcaption class="hose-key"><span class="key-adapter">Printed adapter</span><span class="key-hose">Your port or hose, as measured</span></figcaption>
+        </figure>
+        <div id="model-panel" class="hose-panel stage hose-stage" role="tabpanel" aria-labelledby="model-tab">
+          <iframe id="model-view" title="Interactive 3D view of your adapter"></iframe>
+          <p id="model-empty" class="hose-empty">Building the 3D view…</p>
+          <p id="model-stale" class="hose-stale" hidden></p>
+        </div>
+        <div id="checks-panel" class="hose-panel hose-checks" role="tabpanel" aria-labelledby="checks-tab" tabindex="0">
+          <div id="checks" class="check-summary"></div>
+          <details id="check-details" class="check-raw" hidden>
+            <summary>Show technical details</summary>
+            <pre class="check-raw-pre"><code id="check-log"></code></pre>
+          </details>
+        </div>
+        <div id="code-panel" class="hose-panel hose-code" role="tabpanel" aria-labelledby="code-tab">
+          <button type="button" id="copy-code" class="wb-btn wb-reset">Copy</button>
+          <pre tabindex="0" aria-label="Source of the adapter"><code id="code"></code></pre>
+        </div>
+      </div>
+    </section>
+    <a id="dock" class="hose-dock" href="#results" hidden><strong id="dock-word"></strong> <span id="dock-size"></span><span class="hose-dock-go">View <span id="dock-arrow" aria-hidden="true">↑</span></span></a>
+  </div>
+
+  <section class="hose-guide" aria-labelledby="guide-heading">
+    <h2 id="guide-heading">Before you print</h2>
+    <div class="hose-guide-grid">
+      <div><h3>Measure</h3><p>Use calipers. Measure the outside of a port the adapter goes over, or the inside of a hose it goes into. If the part is slightly oval, average two readings taken at right angles.</p></div>
+      <div><h3>Test the fit</h3><p>Printers differ by a few tenths of a millimeter. If an end comes out too tight or too loose, change its clearance by 0.1 mm at a time and print again.</p></div>
+      <div><h3>Edit in CAD</h3><p>The <code>.fcad</code> file keeps every size editable. For a STEP file, run <code>feruscad export --step</code> on it with the <a href="../../#install">FerusCAD command line</a>.</p></div>
+    </div>
+  </section>
+</main>
+<footer class="wrap">
+  <a class="brand" href="../../"><img src="../../icon.svg" width="28" height="28" alt="">FerusCAD</a>
+  <nav aria-label="Footer">
+    <a href="https://github.com/praveenperera/feruscad">GitHub</a>
+    <a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Documentation</a>
+    <a href="/agents/">AI agents</a>
+    <a href="https://github.com/praveenperera/feruscad/blob/master/LICENSE">License</a>
+  </nav>
+</footer>
+</body>
+</html>
