@@ -38,6 +38,7 @@ pub(super) enum Native {
         bindings: Bindings,
     },
     Loft(Vec<Profile>),
+    Straight(Profile, f64, Bindings),
 }
 
 impl Profile {
@@ -45,6 +46,7 @@ impl Profile {
         let id = objects.add_placed(
             Kind::Sketch {
                 drawn: self.sketch.clone(),
+                ellipse: self.ellipse,
                 rides: None,
             },
             self.place,
@@ -55,6 +57,16 @@ impl Profile {
 }
 
 impl Native {
+    pub(super) fn has_ellipse(&self) -> bool {
+        match self {
+            Self::Primitive(..) => false,
+            Self::Revolution { profile, .. } | Self::Straight(profile, ..) => {
+                profile.ellipse.is_some()
+            }
+            Self::Loft(profiles) => profiles.iter().any(|p| p.ellipse.is_some()),
+        }
+    }
+
     pub(super) fn emit(&self, objects: &mut Objects) -> Id {
         let (kind, place, bindings) = match self {
             Self::Primitive(kind, place, bindings) => {
@@ -79,6 +91,14 @@ impl Native {
                     bindings.clone(),
                 )
             }
+            Self::Straight(profile, length, bindings) => (
+                Kind::Extrusion {
+                    sketch: profile.emit(objects),
+                    length: *length,
+                },
+                Placement::STILL,
+                bindings.clone(),
+            ),
             Self::Loft(profiles) => (
                 Kind::Loft(profiles.iter().map(|p| p.emit(objects)).collect()),
                 Placement::STILL,
@@ -98,7 +118,7 @@ fn section(
     state: &SketchState,
     p: &Parameters,
 ) -> Result<Profile, Reason> {
-    let bad = "loft or revolution profile cannot be mapped to one Sketcher wire";
+    let bad = "section cannot be mapped to one Sketcher wire";
     if !plan.holes().is_empty() {
         return Err(bad);
     }
@@ -135,12 +155,14 @@ fn section(
     let drawing = feruscad_kernel::Profile::new(outline)
         .map_err(|_| bad)?
         .into();
-    let (sketch, mut bindings) =
-        sketch::translate(plan, state, &drawing, Origin::Authored, p).ok_or(bad)?;
+    let (sketch, ellipse, mut bindings) =
+        sketch::translate(plan, state, &drawing, Origin::Authored, p)
+            .ok_or_else(|| sketch::loss(plan, p))?;
     bind_plane(on, state.plane, &mut bindings)?;
     Ok(Profile {
         place: Placement::onto(state.plane),
         sketch,
+        ellipse,
         bindings,
     })
 }
@@ -294,15 +316,48 @@ pub(super) fn shape(
         }
         PlannedShape::Advanced(adv) => {
             return Err(match adv.as_ref() {
-                PlannedAdvancedShape::Sweep { .. } => {
-                    "sweep fixed because sweep path and orientation cannot be bound"
+                PlannedAdvancedShape::Sweep {
+                    on,
+                    sketch,
+                    path,
+                    up,
+                } => {
+                    use crate::parametric::{CardinalAxis, PlannedPath3D};
+                    let why = "sweep fixed because path transitions or transported profile orientation cannot be bound";
+                    let PlannedPath3D::Polyline(points) = path else {
+                        return Err(why);
+                    };
+                    let [start, [x, y, z]] = points.as_slice() else {
+                        return Err(why);
+                    };
+                    // With +Y up (or the kernel's parallel +Z fallback) local
+                    // profile coordinates are unchanged along the positive normal.
+                    if !matches!(
+                        up,
+                        None | Some(PlannedDirection::Cardinal(
+                            CardinalAxis::PosY | CardinalAxis::PosZ
+                        ))
+                    ) || !start
+                        .iter()
+                        .chain([x, y])
+                        .all(|f| f.is_fixed() && v(f) == Ok(0.))
+                        || v(z)? <= 0.
+                    {
+                        return Err(why);
+                    }
+                    let profile = section(on, sketch, body.sketches.first().ok_or(why)?, p)?;
+                    bind(&mut bindings, "LengthFwd".into(), z)?;
+                    return Ok(Native::Straight(profile, v(z)?, bindings));
                 }
                 PlannedAdvancedShape::SweepBetween { .. } => {
-                    "section sweep fixed because multi-profile paths cannot be bound"
+                    "section sweep fixed because stop interpolation and transported frames cannot be bound"
                 }
-                PlannedAdvancedShape::BeveledExtrude { .. } => {
-                    "beveled extrusion fixed because end bevels cannot be bound"
-                }
+                PlannedAdvancedShape::BeveledExtrude {
+                    on,
+                    sketch,
+                    height,
+                    bevel,
+                } => return bevel_loft(on, sketch, height, bevel, body, p),
                 PlannedAdvancedShape::ThreadRidge { .. } => {
                     "thread ridge fixed because helical tooth geometry cannot be bound"
                 }
@@ -376,4 +431,92 @@ pub(super) fn mirror(on: &PlannedPlane, p: &Parameters) -> Result<Mirror, Reason
         normal,
         bindings,
     })
+}
+
+// Mirror the kernel's four ruled sections when the inward offset is
+// algebraically exact. No edge numbers need to survive a parameter edit.
+fn bevel_loft(
+    on: &PlannedPlane,
+    plan: &PlannedSketch,
+    height: &Formula,
+    bevel: &Formula,
+    body: &RebuiltBody,
+    p: &Parameters,
+) -> Result<Native, Reason> {
+    use crate::parametric::{PlannedProfile2d, PlannedSegment2d::LineTo};
+    let why =
+        "beveled extrusion fixed because the inset cannot be bound as four rectangular sections";
+    let PlannedPlane::Canonical { plane, offset } = on else {
+        return Err(why);
+    };
+    let PlannedLoop::Profile2d(profile) = plan.outline() else {
+        return Err(why);
+    };
+    let PlannedProfile2d::Path {
+        start: [left, bottom],
+        segments,
+        closed: true,
+    } = profile.as_ref()
+    else {
+        return Err(why);
+    };
+    let [
+        LineTo { x: right, y: b },
+        LineTo { x: r, y: top },
+        LineTo { x: l, y: t },
+    ] = segments.as_slice()
+    else {
+        return Err(why);
+    };
+    if !plan.holes().is_empty()
+        || !plan.points().is_empty()
+        || !plan.rules().is_empty()
+        || left != l
+        || right != r
+        || top != t
+        || bottom != b
+        || value(p, right)? <= value(p, left)?
+        || value(p, top)? <= value(p, bottom)?
+        || value(p, bevel)? <= 0.
+    {
+        return Err(why);
+    }
+    let zero = Formula::mm(0.);
+    let base = offset.as_deref().unwrap_or(&zero);
+    let mut profiles = vec![];
+    for (z, inset) in [
+        (zero.clone(), bevel),
+        (bevel.clone(), &zero),
+        (height.clone() - bevel.clone(), &zero),
+        (height.clone(), bevel),
+    ] {
+        let on = PlannedPlane::Canonical {
+            plane: *plane,
+            offset: Some(Box::new(base.clone() + z)),
+        };
+        let mut state = body.sketches.first().ok_or(why)?.clone();
+        state.plane = on.resolve(p).map_err(|_| why)?;
+        let x = left.clone() + inset.clone();
+        let y = bottom.clone() + inset.clone();
+        let u = right.clone() - inset.clone();
+        let v = top.clone() - inset.clone();
+        let path = PlannedProfile2d::Path {
+            start: [x.clone(), y.clone()],
+            segments: vec![
+                LineTo { x: u.clone(), y },
+                LineTo { x: u, y: v.clone() },
+                LineTo { x, y: v },
+            ],
+            closed: true,
+        };
+        let sketch = PlannedSketch::new(
+            vec![],
+            vec![],
+            PlannedLoop::Profile2d(Box::new(path)),
+            vec![],
+        )
+        .map_err(|_| why)?;
+        profiles.push(section(&on, &sketch, &state, p)?);
+    }
+    Ok(Native::Loft(profiles))
 }

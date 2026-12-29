@@ -1,4 +1,7 @@
-//! Write authored constraints and dimensions before considering fixed geometry
+//! Write authored constraints and dimensions before considering fixed geometry.
+//! Default mode can translate standalone Part features. Public strict export
+//! rejects all free shapes and shape operations in the shared extrusion-only
+//! preflight, before this adapter runs. Here strict also rejects any fixed step.
 
 mod sketch;
 mod solid;
@@ -189,6 +192,7 @@ enum Action {
 struct Profile {
     place: Placement,
     sketch: Sketched,
+    ellipse: Option<super::object::Ellipse>,
     bindings: Bindings,
 }
 
@@ -430,8 +434,9 @@ fn feature(
         .iter()
         .find(|s| s.feature == *name)
         .ok_or("missing solved sketch")?;
-    let (drawn, mut rules) = sketch::translate(sketch, state, &tool.drawing, origin, parameters)
-        .ok_or_else(|| sketch::loss(sketch))?;
+    let (drawn, ellipse, mut rules) =
+        sketch::translate(sketch, state, &tool.drawing, origin, parameters)
+            .ok_or_else(|| sketch::loss(sketch, parameters))?;
     if let Some(plane) = support_plane {
         bind_plane(plane, state.plane, &mut rules)?;
     } else if let Some((face, face_offset)) = support_face {
@@ -508,6 +513,7 @@ fn feature(
     let profile = Profile {
         place: Placement::onto(state.plane),
         sketch: drawn,
+        ellipse,
         bindings: rules,
     };
     Ok(Feature::Sweep {
@@ -550,7 +556,7 @@ fn move_bindings(by: &PlannedTransform) -> Result<Bindings, Reason> {
 struct Body {
     mirror: Option<solid::Mirror>,
     base: Option<brep::Surface>,
-    editable: Vec<(Key, Feature)>,
+    editable: Vec<(Key, Feature, Option<brep::Surface>)>,
     report: Report,
 }
 
@@ -560,6 +566,7 @@ impl Body {
         part: &RebuiltBody,
         parameters: &Parameters,
         mode: HistoryMode,
+        retry: bool,
     ) -> Result<Self, OutputError> {
         let mut mirror = None;
         let mut editable = Vec::new();
@@ -582,6 +589,30 @@ impl Body {
             } else {
                 feature(plan, part, row, losses.len(), parameters)
             };
+            let mut cache = None;
+            let result = result.and_then(|feature| {
+                let ellipse = match &feature {
+                    Feature::Sweep { profile, .. } => profile.ellipse.is_some(),
+                    Feature::Part(native) => native.has_ellipse(),
+                    _ => false,
+                };
+                if retry && ellipse {
+                    return Err("ellipse fixed after native FreeCAD archive failed readback");
+                }
+                if ellipse
+                    || (row == 0
+                        && matches!(
+                            &plan.first.work,
+                            FirstWork::Shape(crate::parametric::PlannedShape::Advanced(_))
+                        ))
+                {
+                    cache =
+                        Some(checked(&part.steps[row].solid).ok_or(
+                            "native feature cache failed boundary representation readback",
+                        )?);
+                }
+                Ok(feature)
+            });
             match result {
                 Ok(f) => {
                     // Shape proved the dressing clear of intervening tools on the original pad
@@ -590,7 +621,7 @@ impl Body {
                     } else {
                         editable.len()
                     };
-                    editable.insert(at, (name.clone(), f));
+                    editable.insert(at, (name.clone(), f, cache));
                 }
                 Err(why) => {
                     if mode == HistoryMode::Strict {
@@ -648,8 +679,12 @@ impl Body {
     }
 
     fn source(&self, objects: &mut Objects) -> Result<Id, OutputError> {
-        if let [(_, Feature::Part(native))] = self.editable.as_slice() {
-            return Ok(native.emit(objects));
+        if let [(_, Feature::Part(native), cache)] = self.editable.as_slice() {
+            let id = native.emit(objects);
+            if let Some(s) = cache {
+                objects.cache(id, s.clone());
+            }
+            return Ok(id);
         }
         let missing = || OutputError::History("no stock for the requested feature".into());
         if self.editable.is_empty() {
@@ -670,7 +705,7 @@ impl Body {
         };
         let mut place = Placement::STILL;
         let mut placement_bindings = Vec::new();
-        for (name, feature) in &self.editable {
+        for (name, feature, cache) in &self.editable {
             let (kind, bindings) = match feature {
                 Feature::Part(_) => return Err(missing()),
                 Feature::Move {
@@ -718,6 +753,9 @@ impl Body {
                 ),
             };
             let id = objects.add_hidden(kind);
+            if let Some(s) = cache {
+                objects.cache(id, s.clone());
+            }
             objects.name(id, name.to_string());
             objects.bind(id, bindings.clone());
             children.push(id);
@@ -813,6 +851,7 @@ pub(crate) fn editable(
             body_rebuilt,
             model.parameters(),
             HistoryMode::Strict,
+            false,
         )?;
         let first = planner.objects.len();
         let root = body.emit(&mut planner.objects)?;
@@ -831,6 +870,14 @@ pub(crate) type PartReports = Vec<Option<Vec<Report>>>;
 pub(crate) fn write(
     built: &Rebuilt,
     mode: HistoryMode,
+) -> Result<(Vec<u8>, PartReports), OutputError> {
+    write_archive(built, mode, false)
+}
+
+fn write_archive(
+    built: &Rebuilt,
+    mode: HistoryMode,
+    retry: bool,
 ) -> Result<(Vec<u8>, PartReports), OutputError> {
     let model = built.model();
     let mut planner = Planner::default();
@@ -855,6 +902,7 @@ pub(crate) fn write(
                 body_rebuilt,
                 model.parameters(),
                 mode,
+                retry,
             )?;
             planned_bodies.push((&body_plan.name, planned));
         }
@@ -875,7 +923,23 @@ pub(crate) fn write(
         return Err(super::FcstdWriteError::Empty.into());
     }
     let bytes = archive(&model.name().as_str().parse()?, &planner)?;
-    check_history(&bytes, &planner.objects)?;
+    if let Err(error) = check_history(&bytes, &planner.objects) {
+        if mode == HistoryMode::AllowFixed
+            && !retry
+            && planner.objects.all().any(|(_, o)| {
+                matches!(
+                    o.kind,
+                    Kind::Sketch {
+                        ellipse: Some(_),
+                        ..
+                    }
+                )
+            })
+        {
+            return write_archive(built, mode, true);
+        }
+        return Err(error);
+    }
     Ok((bytes, reports))
 }
 
@@ -911,6 +975,39 @@ mod tests {
     }
 
     #[test]
+    fn ellipse_readback_checks_dimensions_and_orientation() {
+        let drawing = Drawing::from(Profile::new(Loop::ellipse(6., 3.).unwrap()).unwrap());
+        let mut planner = Planner::default();
+        planner.objects.add_hidden(Kind::Sketch {
+            drawn: Sketched::geometry(&drawing).unwrap(),
+            rides: None,
+            ellipse: Some(crate::fcstd::object::Ellipse {
+                center: v2(0., 0.),
+                major: 6.,
+                minor: 3.,
+                vertical: false,
+            }),
+        });
+        let bytes = archive(&"oval".parse().unwrap(), &planner).unwrap();
+        read::check_authored(&bytes, &planner.objects).unwrap();
+        for attr in [
+            "MajorRadius",
+            "MinorRadius",
+            "CenterX",
+            "CenterY",
+            "AngleXU",
+        ] {
+            let broken = replace_document_xml(&bytes, |text| {
+                text.replacen(&format!(r#"{attr}=""#), &format!(r#"{attr}="9"#), 1)
+            });
+            assert!(
+                read::check_authored(&broken, &planner.objects).is_err(),
+                "{attr}"
+            );
+        }
+    }
+
+    #[test]
     fn check_authored_rejects_corrupted_variables_expressions_constraints_and_objects() {
         let drawing = Drawing::from(
             Profile::new(
@@ -929,9 +1026,11 @@ mod tests {
         planner
             .objects
             .bind(vars, vec![("p_half".into(), "(p_thick / 2)".into())]);
-        let sketch_id = planner
-            .objects
-            .add_hidden(Kind::Sketch { drawn, rides: None });
+        let sketch_id = planner.objects.add_hidden(Kind::Sketch {
+            drawn,
+            ellipse: None,
+            rides: None,
+        });
         planner.objects.bind(
             sketch_id,
             vec![(

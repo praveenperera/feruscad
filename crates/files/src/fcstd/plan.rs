@@ -125,6 +125,7 @@ impl Planner {
         ride: impl FnOnce(V3) -> Option<Ride>,
     ) -> Result<Id, Obstacle> {
         let sketch = Kind::Sketch {
+            ellipse: None,
             drawn: Sketched::of(drawing)?,
             rides: ride(plane.origin()),
         };
@@ -315,6 +316,7 @@ impl Planner {
         let origin = self.objects.add_origin();
         self.objects.add(Object {
             label: Some(name),
+            cache: None,
             expressions: Vec::new(),
             kind: Kind::Group { origin, children },
             place,

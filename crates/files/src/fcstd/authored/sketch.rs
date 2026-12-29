@@ -7,11 +7,12 @@ use std::ops::Range;
 use feruscad_kernel::{Drawing, Loop, Path, V2, v2};
 
 use super::{Bindings, bind};
+use crate::fcstd::object::Ellipse;
 use crate::history::Origin;
 use crate::history::sketch::{Element, Rule, Ruled, Sketched, Spot, Subject, independent};
 use crate::parametric::{
-    Formula, Parameters, PlannedLoop, PlannedProfile2d as Outline, PlannedRule, PlannedSegment2d,
-    PlannedSketch, SketchState,
+    Formula, FormulaExpr, FormulaOp, Parameters, PlannedLoop, PlannedProfile2d as Outline,
+    PlannedRule, PlannedSegment2d, PlannedSketch, SketchState,
 };
 
 type Dimension = (Rule, Option<Formula>, bool);
@@ -106,14 +107,114 @@ fn rounded(
     ])
 }
 
+// Only accept an ordering that survives edits over the valid positive
+// domain. Sketcher cannot swap the two internal alignment constraints.
+fn ordered(major: &Formula, minor: &Formula) -> bool {
+    use FormulaExpr::{Both, Value};
+    use FormulaOp::{Minus, Over, Plus, Times};
+    if major.is_fixed() && minor.is_fixed() {
+        return true;
+    }
+    // Compare positive multiples of the same expression, including the
+    // common case where one of the radii is the driver itself.
+    fn factor(expr: &FormulaExpr) -> (&FormulaExpr, f64) {
+        match expr {
+            Both(a, op, b) => match (a.as_ref(), op, b.as_ref()) {
+                (f, Times, Value(q)) | (Value(q), Times, f) => (f, q.value),
+                (f, Over, Value(q)) => (f, 1. / q.value),
+                _ => (expr, 1.),
+            },
+            _ => (expr, 1.),
+        }
+    }
+    let (a, b) = (major.view(), minor.view());
+    let ((x, u), (y, v)) = (factor(a), factor(b));
+    if x == y && u > v && v > 0. {
+        return true;
+    }
+    fn offset(expr: &FormulaExpr, base: &FormulaExpr) -> Option<f64> {
+        let Both(x, op, y) = expr else { return None };
+        match (x.as_ref(), op, y.as_ref()) {
+            (f, Plus, Value(q)) | (Value(q), Plus, f) if f == base => Some(q.value),
+            (f, Minus, Value(q)) if f == base => Some(-q.value),
+            _ => None,
+        }
+    }
+    offset(a, b).is_some_and(|d| d > 0.) || offset(b, a).is_some_and(|d| d < 0.)
+}
+
 pub(super) fn translate(
     sketch: &PlannedSketch,
     state: &SketchState,
     drawing: &Drawing,
     origin: Origin,
     parameters: &Parameters,
-) -> Option<(Sketched, Bindings)> {
+) -> Option<(Sketched, Option<Ellipse>, Bindings)> {
     let mut drawn = Sketched::geometry(drawing).ok()?;
+    if let PlannedLoop::Profile2d(profile) = sketch.outline()
+        && let Outline::Ellipse {
+            center: [x, y],
+            radius_x,
+            radius_y,
+        } = profile.as_ref()
+        && sketch.holes().is_empty()
+        && sketch.rules().is_empty()
+        && state.places.is_empty()
+    {
+        let value = |f| parameters.value_of(f).ok().map(|q| q.value);
+        let vertical = value(radius_y)? > value(radius_x)?;
+        let (a, b) = if vertical {
+            (radius_y, radius_x)
+        } else {
+            (radius_x, radius_y)
+        };
+        // At equality the focus coincides with the center. FreeCAD 1.0
+        // cannot solve the two aligned diameters reliably on reopen.
+        if value(a)? == value(b)? || !ordered(a, b) {
+            return None;
+        }
+        let e = Ellipse {
+            center: v2(value(x)?, value(y)?),
+            major: value(a)?,
+            minor: value(b)?,
+            vertical,
+        };
+        let mut bindings = vec![];
+        // Internal alignments occupy slots 0 and 1, then orientation.
+        let center = Subject::On(0, Spot::Middle);
+        for (rule, f) in [
+            (
+                if vertical {
+                    Rule::Vertical(1)
+                } else {
+                    Rule::Horizontal(1)
+                },
+                None,
+            ),
+            (Rule::Length(1, 2. * e.major), Some(a.clone() * 2.)),
+            (Rule::Length(2, 2. * e.minor), Some(b.clone() * 2.)),
+            (
+                Rule::DistanceX(Subject::Origin, center, e.center.x),
+                Some(x.clone()),
+            ),
+            (
+                Rule::DistanceY(Subject::Origin, center, e.center.y),
+                Some(y.clone()),
+            ),
+        ] {
+            if let Some(f) = f {
+                bind(
+                    &mut bindings,
+                    format!("Constraints[{}]", drawn.rules.len() + 2),
+                    &f,
+                )
+                .ok()?;
+            }
+            drawn.rules.push(Ruled { rule, origin });
+        }
+        drawn.freedom = 0;
+        return Some((drawn, Some(e), bindings));
+    }
     let mut points = BTreeMap::new();
     let mut centers = BTreeMap::new();
     let mut lines = BTreeMap::new();
@@ -296,10 +397,10 @@ pub(super) fn translate(
         }
         drawn.rules.push(Ruled { rule, origin });
     }
-    Some((drawn, expressions))
+    Some((drawn, None, expressions))
 }
 
-pub(super) fn loss(sketch: &PlannedSketch) -> super::Reason {
+pub(super) fn loss(sketch: &PlannedSketch, parameters: &Parameters) -> super::Reason {
     for outline in std::iter::once(sketch.outline()).chain(sketch.holes()) {
         if let PlannedLoop::Profile2d(profile) = outline {
             return match profile.as_ref() {
@@ -316,8 +417,16 @@ pub(super) fn loss(sketch: &PlannedSketch) -> super::Reason {
                     "path fixed because its strokes cannot be mapped independently to Sketcher"
                 }
                 Outline::Slot { .. } => "slot fixed because its end constraints cannot be bound",
+                Outline::Ellipse { .. } if !sketch.holes().is_empty() => {
+                    "ellipse fixed because internal diameters require a standalone outline in this exporter"
+                }
+                Outline::Ellipse {
+                    radius_x, radius_y, ..
+                } if parameters.value_of(radius_x).ok() == parameters.value_of(radius_y).ok() => {
+                    "ellipse fixed because equal radii leave no unique major axis for Sketcher"
+                }
                 Outline::Ellipse { .. } => {
-                    "ellipse fixed because semi-axis constraints cannot be bound in Sketcher"
+                    "ellipse fixed because parameter edits may swap major and minor axes"
                 }
                 Outline::Loop(_) => "nested outline fixed because its constraints cannot be bound",
             };
@@ -509,6 +618,17 @@ pub(super) fn wire(profile: &Outline, p: &Parameters) -> Option<Loop> {
     let value = |f: &Formula| p.value_of(f).ok().map(|q| q.value);
     let point = |[x, y]: &Point| Some(v2(value(x)?, value(y)?));
     let path = match profile {
+        Outline::Ellipse {
+            center,
+            radius_x,
+            radius_y,
+        } => {
+            let c = point(center)?;
+            return Loop::ellipse(value(radius_x)?, value(radius_y)?)
+                .ok()?
+                .moved(feruscad_kernel::Affine2::shift(c.x, c.y))
+                .ok();
+        }
         Outline::Path {
             start, segments, ..
         } => {

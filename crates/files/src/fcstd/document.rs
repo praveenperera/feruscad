@@ -6,7 +6,7 @@ use std::fmt::Write;
 use feruscad_kernel::{Color, Placement, V3};
 
 use super::brep;
-use super::object::{Coordinate, Depth, Id, Kind, Object, Objects, Ride, Seams};
+use super::object::{Coordinate, Depth, Ellipse, Id, Kind, Object, Objects, Ride, Seams};
 use crate::PartName;
 use crate::history::sketch::{Drawn, Element, Rule, Ruled, SketchAxis, Spot, Subject};
 use crate::history::{Finish, Origin, PrimitiveKind};
@@ -46,8 +46,8 @@ enum Value<'a> {
     Shape(Option<&'a str>),
     /// Numbered edges with a size each, in a file of its own
     Edges(&'a str),
-    Geometry(&'a [Drawn]),
-    Rules(&'a [Ruled]),
+    Geometry(&'a [Drawn], Option<Ellipse>),
+    Rules(&'a [Ruled], bool),
     /// A formula for the place of the object
     Ride(Ride),
     Cells(&'a [(String, String)]),
@@ -172,10 +172,14 @@ impl Kind {
             ],
             Self::Origin(all) => vec![with("OriginFeatures", Value::Links(all.to_vec()))],
             Self::Datum(datum) => vec![with("Role", Value::Text(datum.role()))],
-            Self::Sketch { drawn, rides } => {
+            Self::Sketch {
+                drawn,
+                rides,
+                ellipse,
+            } => {
                 let mut all = vec![
-                    with("Geometry", Value::Geometry(&drawn.elements)),
-                    with("Constraints", Value::Rules(&drawn.rules)),
+                    with("Geometry", Value::Geometry(&drawn.elements, *ellipse)),
+                    with("Constraints", Value::Rules(&drawn.rules, ellipse.is_some())),
                 ];
                 all.extend(rides.map(|own| with("ExpressionEngine", Value::Ride(own))));
                 all
@@ -376,8 +380,8 @@ impl Value<'_> {
             Self::Parts(..) => "App::PropertyLinkSub",
             Self::Shape(_) => "Part::PropertyPartShape",
             Self::Edges(_) => "Part::PropertyFilletEdges",
-            Self::Geometry(_) => "Part::PropertyGeometryList",
-            Self::Rules(_) => "Sketcher::PropertyConstraintList",
+            Self::Geometry(..) => "Part::PropertyGeometryList",
+            Self::Rules(..) => "Sketcher::PropertyConstraintList",
             Self::Cells(_) => "Spreadsheet::PropertySheet",
             Self::Variable(_) => "App::PropertyFloat",
             Self::Expressions(_) | Self::Ride(_) => "App::PropertyExpressionEngine",
@@ -537,38 +541,70 @@ impl Xml<'_> {
             Value::Shape(None) => "<Part/>".into(),
             Value::Shape(Some(file)) => format!("<Part file=\"{file}\"/>"),
             Value::Edges(file) => format!("<FilletEdges file=\"{file}\"/>"),
-            Value::Geometry(all) => return self.geometry(all),
-            Value::Rules(all) => return self.rules(all),
+            Value::Geometry(all, e) => return self.geometry(all, *e),
+            Value::Rules(all, e) => return self.rules(all, *e),
         };
         self.line(&line);
     }
 
-    fn geometry(&mut self, all: &[Drawn]) {
-        let _ = writeln!(self.out, "<GeometryList count=\"{}\">", all.len());
-        for (i, own) in all.iter().enumerate() {
-            let (kind, line) = shown(&own.element);
-            // the last sign says that a rule holds the whole element where it is
-            let fixed = u8::from(own.element.is_spline());
-            let id = i + 1;
-            let _ = write!(
-                self.out,
-                "<Geometry type=\"Part::{kind}\" id=\"{id}\" migrated=\"1\">\n\
-                 <GeoExtensions count=\"1\">\n\
-                 <GeoExtension type=\"Sketcher::SketchGeometryExtension\" id=\"{id}\" \
-                 internalGeometryType=\"0\" geometryModeFlags=\"{fixed:032}\" \
-                 geometryLayer=\"0\"/>\n\
-                 </GeoExtensions>\n\
-                 {line}\n\
-                 <Construction value=\"0\"/>\n\
-                 </Geometry>\n"
-            );
+    fn geometry(&mut self, all: &[Drawn], ellipse: Option<Ellipse>) {
+        if let Some(e) = ellipse {
+            self.line(r#"<GeometryList count="3">"#);
+            let c = e.center;
+            self.element(1,"GeomEllipse",&format!(r#"<Ellipse CenterX="{}" CenterY="{}" CenterZ="0" NormalX="0" NormalY="0" NormalZ="1" MajorRadius="{}" MinorRadius="{}" AngleXU="{}"/>"#,c.x,c.y,e.major,e.minor,e.angle()),0,0);
+            let x = if e.vertical {
+                feruscad_kernel::v2(0., 1.)
+            } else {
+                feruscad_kernel::v2(1., 0.)
+            };
+            let y = feruscad_kernel::v2(-x.y, x.x);
+            for (i, d) in [(1, x * e.major), (2, y * e.minor)] {
+                let (kind, line) = shown(&Element::Line {
+                    from: c + d,
+                    to: c - d,
+                });
+                self.element(i + 1, kind, &line, i, 2);
+            }
+        } else {
+            let _ = writeln!(self.out, "<GeometryList count=\"{}\">", all.len());
+            for (i, own) in all.iter().enumerate() {
+                let (kind, line) = shown(&own.element);
+                self.element(i + 1, kind, &line, 0, u8::from(own.element.is_spline()));
+            }
         }
         self.line("</GeometryList>");
     }
 
-    /// A rule that is only a guess has a name that says so, which FreeCAD shows in its list
-    fn rules(&mut self, all: &[Ruled]) {
-        let _ = writeln!(self.out, "<ConstraintList count=\"{}\">", all.len());
+    fn element(&mut self, id: usize, kind: &str, line: &str, internal: usize, flags: u8) {
+        let construction = u8::from(internal != 0);
+        let _ = write!(
+            self.out,
+            "<Geometry type=\"Part::{kind}\" id=\"{id}\" migrated=\"1\">\n\
+             <GeoExtensions count=\"1\">\n\
+             <GeoExtension type=\"Sketcher::SketchGeometryExtension\" id=\"{id}\" \
+             internalGeometryType=\"{internal}\" geometryModeFlags=\"{flags:032b}\" \
+             geometryLayer=\"0\"/>\n\
+             </GeoExtensions>\n\
+             {line}\n\
+             <Construction value=\"{construction}\"/>\n\
+             </Geometry>\n"
+        );
+    }
+
+    fn rules(&mut self, all: &[Ruled], ellipse: bool) {
+        let _ = writeln!(
+            self.out,
+            "<ConstraintList count=\"{}\">",
+            all.len() + if ellipse { 2 } else { 0 }
+        );
+        if ellipse {
+            for axis in 1..=2 {
+                let _ = writeln!(
+                    self.out,
+                    r#"<Constrain Name="" Type="15" InternalAlignmentType="{axis}" InternalAlignmentIndex="-1" Value="0" First="{axis}" FirstPos="0" Second="0" SecondPos="0" Third="-2000" ThirdPos="0" LabelDistance="10" LabelPosition="0" IsDriving="1" IsInVirtualSpace="0" IsActive="1"/>"#
+                );
+            }
+        }
         for (row, own) in (1..).zip(all) {
             let Constraint { kind, value, ends } = constraint(own.rule);
             let name = match own.origin {
@@ -784,7 +820,10 @@ impl Documents {
                     let text = brep::text_of_sketch(drawn, own.place);
                     ("Shape.brp", text.into_bytes())
                 }
-                _ => continue,
+                _ => match &own.cache {
+                    Some(surface) => ("Shape.brp", surface.text.clone().into_bytes()),
+                    None => continue,
+                },
             };
             let file = format!("{}.{end}", names.get(id));
             file_names.insert(id, file.clone());

@@ -386,7 +386,7 @@ fn height(records: &[Record], heights: &mut [usize], id: usize, depth: usize) ->
     Ok(heights[id])
 }
 
-// editable features have no cached solid before FreeCAD recomputes them
+// Check authored properties independently of any cached solid.
 pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
     let mut zip = Package::open(bytes)?;
     let xml = zip.entry("Document.xml", XML)?.ok_or(Document)?;
@@ -416,11 +416,32 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
     let mut constraints = expected
         .all()
         .filter_map(|(id, object)| match &object.kind {
-            Kind::Sketch { drawn, .. } => Some((id.row(), drawn.rules.len())),
+            Kind::Sketch { drawn, ellipse, .. } => Some((
+                id.row(),
+                drawn.rules.len() + if ellipse.is_some() { 2 } else { 0 },
+            )),
             _ => None,
         });
+    let mut ellipses = expected.all().filter_map(|(id, o)| match &o.kind {
+        Kind::Sketch {
+            ellipse: Some(e), ..
+        } => Some((id.row(), e)),
+        _ => None,
+    });
     let actual = records(text, |row, property, element| {
         match (property, element.name()) {
+            (Some("Geometry"), "Ellipse") => {
+                let (owner, e) = ellipses.next().ok_or(Document)?;
+                if row != owner
+                    || element.number("CenterX")? != e.center.x
+                    || element.number("CenterY")? != e.center.y
+                    || element.number("MajorRadius")? != e.major
+                    || element.number("MinorRadius")? != e.minor
+                    || element.number("AngleXU")? != e.angle()
+                {
+                    return Err(Document);
+                }
+            }
             (Some("cells"), "Cell") => {
                 let (index, (alias, content)) = cells.next().ok_or(Document)?;
                 if row != 0
@@ -455,7 +476,8 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
         }
         Ok(())
     })?;
-    if expressions.next().is_some()
+    if ellipses.next().is_some()
+        || expressions.next().is_some()
         || cells.next().is_some()
         || variables.next().is_some()
         || constraints.next().is_some()
@@ -464,6 +486,12 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
         return Err(Document);
     }
     for (record, (_, object)) in actual.iter().zip(expected.all()) {
+        if let Some(surface) = &object.cache {
+            let file = record.file.as_deref().ok_or(Document)?;
+            if zip.entry(file, BYTES)?.as_deref() != Some(surface.text.as_bytes()) {
+                return Err(Document);
+            }
+        }
         if !record.loaded
             || record.object.kind != object.kind.names().0
             || object

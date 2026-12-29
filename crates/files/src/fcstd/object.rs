@@ -16,11 +16,31 @@ impl Id {
     }
 }
 
+/// Sketcher uses two internally aligned construction diameters.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Ellipse {
+    pub center: feruscad_kernel::V2,
+    pub major: f64,
+    pub minor: f64,
+    pub vertical: bool,
+}
+
+impl Ellipse {
+    pub fn angle(self) -> f64 {
+        if self.vertical {
+            std::f64::consts::FRAC_PI_2
+        } else {
+            0.
+        }
+    }
+}
+
 /// An object of a document
 #[derive(Clone, Debug)]
 pub(super) struct Object {
     /// The name that a person reads. Without one, it says what the object is
     pub(super) label: Option<String>,
+    pub(super) cache: Option<super::brep::Surface>,
     pub(super) expressions: Vec<(String, String)>,
     pub(super) kind: Kind,
     pub(super) place: Placement,
@@ -102,6 +122,7 @@ pub(super) enum Kind {
     Datum(Datum),
     Sketch {
         drawn: Sketched,
+        ellipse: Option<Ellipse>,
         /// None for one that stays where it is
         rides: Option<Ride>,
     },
@@ -245,6 +266,7 @@ impl Objects {
     pub(super) fn add_placed(&mut self, kind: Kind, place: Placement) -> Id {
         self.add(Object {
             label: None,
+            cache: None,
             expressions: Vec::new(),
             kind,
             place,
@@ -257,6 +279,10 @@ impl Objects {
     pub(super) fn add_origin(&mut self) -> Id {
         let datums = Datum::ALL.map(|own| self.add_placed(Kind::Datum(own), own.place()));
         self.add_hidden(Kind::Origin(datums))
+    }
+
+    pub(super) fn cache(&mut self, id: Id, surface: super::brep::Surface) {
+        self.0[id.row()].cache = Some(surface);
     }
 
     pub(super) fn bind(&mut self, id: Id, expressions: Vec<(String, String)>) {
