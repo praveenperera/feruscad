@@ -12,7 +12,6 @@ the two it is, what it takes for granted, and what stays open.
 | Suite | What it is about | Tools |
 | --- | --- | --- |
 | [code](code/README.md) | Single functions, for every input up to a size: verdicts about sizes, volumes and masses, parts on their plates, readers of files, units, and the search in a tree of boxes | Kani, Verus |
-| [bloodlust](bloodlust/README.md) | That four functions never ask for memory, and that these and a fifth use no clock, files, network or other service. It runs on a copy of the code that ships | Bloodlust |
 | [geometry/solids](geometry/solids/README.md) | How joining, cutting and intersecting split triangles and put the pieces together, and what cleaning may change afterwards | Lean |
 | [geometry/clearance](geometry/clearance/README.md) | When the engine may say that parts are clear of each other, or that a movement is free | Verus |
 | [geometry/files](geometry/files/README.md) | Whether what was verified about a solid is still true of the file that gets printed | Lean, Kani |
@@ -31,7 +30,6 @@ From the root of the repository. These need nothing but Rust:
 ```sh
 cargo run --release --manifest-path proofs/code/run/Cargo.toml -- stamps
 cargo run --release --manifest-path proofs/geometry/clearance/run/Cargo.toml -- stamps
-cargo test --manifest-path proofs/bloodlust/Cargo.toml
 cargo test --manifest-path proofs/geometry/files/Cargo.toml
 cargo test --release --manifest-path proofs/geometry/certificates/Cargo.toml
 cargo run --manifest-path proofs/history/Cargo.toml -- stamps
@@ -47,7 +45,6 @@ crate of the language, which takes up to 7 GB. The tests that tie models to the 
 These need the tool in the last column of the table:
 
 ```sh
-cargo run --manifest-path proofs/bloodlust/Cargo.toml -- check
 cargo run --release --manifest-path proofs/code/run/Cargo.toml -- verus
 cargo run --release --manifest-path proofs/code/run/Cargo.toml -- kani
 cargo run --release --manifest-path proofs/geometry/clearance/run/Cargo.toml -- prove
