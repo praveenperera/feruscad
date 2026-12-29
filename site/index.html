@@ -103,9 +103,8 @@
               <button type="button" id="playground-reset" class="wb-btn wb-reset" disabled>Reset to example</button>
             </div>
           </div>
-          <div class="workbench-status">
-            <p id="playground-status" class="wb-status-text" role="status" aria-live="polite" data-state="idle">Adjust sliders or edit code and click Run to update.</p>
-            <span class="wb-runtime">Runs on this device</span>
+          <div id="playground-status-bar" class="workbench-status" data-state="idle">
+            <p id="playground-status" class="wb-status-text" role="status" aria-live="polite" data-state="idle"></p>
           </div>
           <div id="playground-error" class="workbench-error" role="alert" hidden>
             <span id="playground-error-text" class="wb-error-text"></span>

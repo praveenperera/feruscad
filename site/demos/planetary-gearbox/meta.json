@@ -1,7 +1,7 @@
 {
   "title": "Planetary gearbox",
   "slug": "planetary-gearbox",
-  "summary": "Hold the outer ring still and turn the sun gear. The carrier makes one turn for every four turns of the sun.",
+  "summary": "With the outer ring fixed, four turns of the center gear turn the carrier once.",
   "category": "featured",
   "order": 3,
   "sample_prompt": "Build a 4 to 1 planetary gearbox with three planets on a carrier. Show the planets turning as they travel around the sun. Let me adjust the tooth size, gear thickness and backlash.",

@@ -2,7 +2,7 @@
 
 const PARTS = {
   "phone-stand": {
-    about: "Tilt the backrest from 45° to 75°. Press Play to run the hinge motion or assembly order, or drag Explode and click Reassemble to return. Two front stops frame a charging slot at deck height (3–5 mm above the desk), so wired portrait charging needs a desk-edge overhang (or charge in landscape or wirelessly).",
+    about: "Backrest tilts from 45° to 75° on an M6 hinge. The split front lip leaves a charging slot 3–5 mm above the desk (wired portrait charging needs a desk-edge overhang).",
     parameter: "width=82mm",
     promptLabel: "Sample prompt",
     prompt: "Make a 76 mm wide desk stand for my phone. Give it an adjustable backrest, a split front lip and space for a charging cable. Use an M6 bolt for the hinge.",
@@ -19,7 +19,7 @@ const PARTS = {
     ],
   },
   "sensor-enclosure": {
-    about: "Drag Explode to lift the lid and inspect the snap hooks in the side windows, then click Reassemble to return. Seated lid clearance is 0.3 mm.",
+    about: "Two-part PCB enclosure with a flush snap-fit lid (0.3 mm seated clearance), four M2.5 posts, and a front USB-C cutout.",
     parameter: "board_x=65mm",
     promptLabel: "Sample prompt",
     prompt: "Design a two-part snap-fit enclosure for a small PCB (36–100 mm wide, 26–70 mm deep, 18–40 mm interior height) with 2 mm walls, four M2.5 self-tapping mounting posts, a front USB-C cutout, and a flush snap lid with 0.3 mm seated clearance and cantilevered hooks that latch into side windows.",
@@ -35,7 +35,7 @@ const PARTS = {
     ],
   },
   "planetary-gearbox": {
-    about: "Hold the outer 54-tooth ring still and turn the 18-tooth sun gear for 4:1 reduction. Press Play to watch the planets orbit on the carrier or step through the assembly order, or drag Explode and click Reassemble.",
+    about: "With the outer ring fixed, four turns of the center gear turn the carrier once.",
     parameter: "thickness=10mm",
     promptLabel: "Sample prompt",
     prompt: "Build a 4 to 1 planetary gearbox with three planets on a carrier. Show the planets turning as they travel around the sun. Let me adjust the tooth size, gear thickness and backlash.",
@@ -87,7 +87,7 @@ const PARTS = {
     ],
   },
   "barrel-hinge": {
-    about: "Prints in place without supports as one interlocked part with 0.35 mm internal cone clearance. Turn on Cross-section (X) to inspect the internal hinge cones.",
+    about: "Prints in place without supports as one interlocked part with 0.35 mm internal cone clearance.",
     parameter: "reach=40mm",
     promptLabel: "Sample prompt",
     prompt: "Build a support-free print-in-place barrel hinge with parametric leaf reach (28–60 mm), five 9.2 mm knuckles capturing internal cones with at least 0.35 mm body gap and first-layer clearance, and countersunk M4 mounting holes on both leaves.",
@@ -101,7 +101,7 @@ const PARTS = {
     ],
   },
   "spur-gears": {
-    about: "Pin spacing updates from the tooth count. Press Play to run the 2:1 gear mesh or assembly order, or drag Explode and click Reassemble to return.",
+    about: "An 18-tooth pinion meshed with a 24–60-tooth wheel on a two-pin base; pin spacing updates with the tooth count.",
     parameter: "teeth=54",
     promptLabel: "Sample prompt",
     prompt: "Create a meshing 18-tooth involute pinion and parametric wheel (24–60 teeth, module 2 mm, 0.2 mm backlash, 5–15 mm thickness, 8 mm bore) mounted on a two-pin base frame with chamfered pins, lightening cutouts in the wheel, and verified 360° counter-rotating gear mesh and drop-in assembly order.",

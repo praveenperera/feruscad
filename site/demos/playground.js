@@ -171,16 +171,12 @@ function lineColToOffset(text, line, col) {
   return offset + (clampedCol - 1);
 }
 
-function idleMessage(part) {
-  return part?.slowRebuild
-    ? "Drag a slider and release, or edit code and click Run (~15–20 s)."
-    : "Adjust sliders or edit code and click Run to update.";
+function idleMessage() {
+  return "";
 }
 
-function rebuildingMessage(part) {
-  return part?.slowRebuild
-    ? "Updating planetary gearbox (~15–20 s)…"
-    : "Updating model on this device…";
+function rebuildingMessage() {
+  return "Updating…";
 }
 
 function friendlyErrorMessage(raw) {
@@ -223,6 +219,7 @@ function phoneStandBoltLengthMm(widthMm) {
 function mountPlayground(api) {
   const slot = api.getParamsSlot?.();
   const workbench = document.getElementById("demo-workbench");
+  const statusBar = document.getElementById("playground-status-bar");
   const statusNode = document.getElementById("playground-status");
   const runButton = document.getElementById("playground-run");
   const runKey = document.getElementById("playground-run-key");
@@ -280,6 +277,7 @@ function mountPlayground(api) {
 
   function setStatus(state, kind, text) {
     if (active !== state) return;
+    if (statusBar) statusBar.dataset.state = kind;
     statusNode.dataset.state = kind;
     statusNode.textContent = text;
     const busy = kind === "rebuilding";
@@ -494,7 +492,7 @@ function mountPlayground(api) {
     syncSliderControls(state);
     setEditorSource(state, state.originalSource ?? "", { updateHighlight: false });
     api.restoreDefaults(state.slug, state.token);
-    setStatus(state, "idle", idleMessage(state.part));
+    setStatus(state, "idle", idleMessage());
     updateResetButton(state);
   }
 
@@ -519,7 +517,7 @@ function mountPlayground(api) {
       ) {
         restoreToDefaults(state);
       } else {
-        setStatus(state, "idle", idleMessage(state.part));
+        setStatus(state, "idle", idleMessage());
         updateResetButton(state);
       }
       return true;
@@ -541,9 +539,8 @@ function mountPlayground(api) {
     state.inFlightSource = source;
     markDownloadsPending(state);
     clearErrorBanner(state);
-    setStatus(state, "rebuilding", rebuildingMessage(state.part));
+    setStatus(state, "rebuilding", rebuildingMessage());
 
-    const startedAt = performance.now();
     try {
       const result = await client.rebuild({
         name: state.slug,
@@ -574,7 +571,7 @@ function mountPlayground(api) {
           editor.scrollTop = Math.max(0, (diagnostic.line - 1) * LINE_HEIGHT_PX - Math.floor(editor.clientHeight / 3));
           syncEditorScroll(state);
         }
-        setStatus(state, "error", "Could not update model — fix the error below.");
+        setStatus(state, "error", "Could not update model");
         updateResetButton(state);
         return;
       }
@@ -596,7 +593,6 @@ function mountPlayground(api) {
         }
       }
 
-      const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
       const threemfUrl = URL.createObjectURL(new Blob([result.threemfBytes], { type: "model/3mf" }));
       const fcadUrl = URL.createObjectURL(new Blob([finalSource], { type: "text/plain;charset=utf-8" }));
 
@@ -638,7 +634,7 @@ function mountPlayground(api) {
       const suffix = warningCount > 0
         ? ` · ${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`
         : "";
-      const readyText = `Updated (${elapsedMs} ms)${suffix}`;
+      const readyText = `Updated${suffix}`;
 
       state.applied = {
         source: finalSource,
@@ -663,7 +659,7 @@ function mountPlayground(api) {
       const message = friendlyErrorMessage(error instanceof Error ? error.message : "");
       const diagnostic = parseDiagnostic([message], "");
       showErrorBanner(state, diagnostic);
-      setStatus(state, "error", "Could not update model — check the message below.");
+      setStatus(state, "error", "Could not update model");
       updateResetButton(state);
     }
   }
@@ -707,7 +703,7 @@ function mountPlayground(api) {
         }
         const message = friendlyErrorMessage(error instanceof Error ? error.message : String(error));
         showErrorBanner(state, parseDiagnostic([message], ""));
-        setStatus(state, "error", "Could not update model — check the message below.");
+        setStatus(state, "error", "Could not update model");
         return;
       }
     }
@@ -740,7 +736,7 @@ function mountPlayground(api) {
         }
         const message = friendlyErrorMessage(error instanceof Error ? error.message : String(error));
         showErrorBanner(state, parseDiagnostic([message], ""));
-        setStatus(state, "error", "Could not update model — check the message below.");
+        setStatus(state, "error", "Could not update model");
         return;
       }
     }
@@ -863,10 +859,10 @@ function mountPlayground(api) {
         markDownloadsPending(state);
 
         if (state.part?.slowRebuild) {
-          setStatus(state, "pending", "Release slider to update planetary gearbox (~15–20 s).");
+          setStatus(state, "pending", "Release to update");
           return;
         }
-        setStatus(state, "rebuilding", rebuildingMessage(state.part));
+        setStatus(state, "rebuilding", rebuildingMessage());
         state.debounceTimer = setTimeout(() => {
           state.debounceTimer = null;
           if (active === state) void runSliderRebuild(state);
@@ -925,7 +921,7 @@ function mountPlayground(api) {
     state.codeDirty = true;
     markDownloadsPending(state);
     clearErrorBanner(state);
-    setStatus(state, "dirty", "Unsaved edits — click Run to update.");
+    setStatus(state, "dirty", "Unsaved edits");
     updateResetButton(state);
   }
 
@@ -1043,7 +1039,7 @@ function mountPlayground(api) {
     editor.scrollTop = 0;
     editor.scrollLeft = 0;
     syncEditorScroll(state);
-    setStatus(state, "idle", idleMessage(part));
+    setStatus(state, "idle", idleMessage());
     updateResetButton(state);
   }
 

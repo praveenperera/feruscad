@@ -105,7 +105,7 @@ const VIEWPORTS = [
   assert.match(hingeCheck, /^holds body-gap:hinge:/m, "barrel-hinge check.txt must verify body-gap:hinge");
 }
 
-const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli|physical\s+testing|unprinted|verified\s+in\s+cad|no\s+printed\s+photos|not\s+(?:yet\s+)?physically\s+printed|not\s+a\s+recorded\s+user\s+prompt|reconstructed)\b/i;
+const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli|physical\s+testing|unprinted|verified\s+in\s+cad|no\s+printed\s+photos|not\s+(?:yet\s+)?physically\s+printed|not\s+a\s+recorded\s+user\s+prompt|reconstructed|press\s+play|drag\s+explode|click\s+reassemble|turn\s+on\s+cross-section|drag\s+a\s+slider\s+and\s+release|adjust\s+sliders\s+or\s+edit\s+code)\b|~?\d+[–-]\d+\s*s\b|\(\d+\s*ms\)/i;
 
 function assertPublicPlaygroundCopy(text, label) {
   const match = FORBIDDEN_PUBLIC_COPY.exec(text || "");
@@ -477,6 +477,9 @@ try {
           runHeight: runBtn?.getBoundingClientRect().height ?? 0,
           minTabHeight: Math.min(...tabs.map((t) => t.getBoundingClientRect().height)),
           statusState: document.getElementById("playground-status")?.dataset.state ?? "",
+          statusText: document.getElementById("playground-status")?.textContent.trim() ?? "",
+          statusBarDisplay: getComputedStyle(document.getElementById("playground-status-bar")).display,
+          aboutText: document.getElementById("demo-about")?.textContent.trim() ?? "",
           editorText: document.getElementById("demo-editor")?.value ?? "",
           gutterCount: document.querySelectorAll("#playground-gutter span").length,
           sliders: inputs.map((el) => ({
@@ -493,6 +496,15 @@ try {
       assert.equal(sliderDom.customizeSelected, "true", `${demo.slug} Customize tab must be selected`);
       assert.equal(sliderDom.resetDisabled, true, `${demo.slug} Reset to example must start disabled`);
       assert.equal(sliderDom.statusState, "idle", `${demo.slug} status must start idle`);
+      assert.equal(sliderDom.statusText, "", `${demo.slug} idle status must not show control tutorial or timing filler`);
+      assert.equal(sliderDom.statusBarDisplay, "none", `${demo.slug} idle status bar must stay hidden`);
+      if (demo.slug === "planetary-gearbox") {
+        assert.equal(
+          sliderDom.aboutText,
+          "With the outer ring fixed, four turns of the center gear turn the carrier once.",
+          "planetary-gearbox about copy must be a concise one-sentence description",
+        );
+      }
       assert.equal(sliderDom.editorText, textFcad, `${demo.slug} editor textarea must match model.fcad`);
       assert.equal(sliderDom.gutterCount, textFcad.split("\n").length, `${demo.slug} gutter line count mismatch`);
       assert.deepEqual(
@@ -915,6 +927,7 @@ try {
       return {
         readout: document.querySelector('#demo-params .param-field[data-param="thickness"] .param-value').textContent,
         statusState: document.getElementById("playground-status").dataset.state,
+        statusText: document.getElementById("playground-status").textContent.trim(),
         ariaBusy: document.getElementById("demo-workbench").getAttribute("aria-busy"),
         disabled3mf: link3mf.getAttribute("aria-disabled"),
         disabledFcad: linkFcad.getAttribute("aria-disabled"),
@@ -925,6 +938,8 @@ try {
     });
     assert.equal(gearboxPending.readout, "10 mm", `${vp.name}: planetary-gearbox readout should update live on input`);
     assert.equal(gearboxPending.statusState, "pending", `${vp.name}: planetary-gearbox should wait for release on input`);
+    assert.equal(gearboxPending.statusText, "Release to update", `${vp.name}: planetary-gearbox pending status must omit timing filler`);
+    assertPublicPlaygroundCopy(gearboxPending.statusText, `${vp.name} planetary-gearbox pending`);
     assert.equal(gearboxPending.ariaBusy, "false");
     assert.equal(gearboxPending.disabled3mf, "true", `${vp.name}: default .3mf must be disabled while slider diverges`);
     assert.equal(gearboxPending.disabledFcad, "true", `${vp.name}: default .fcad must be disabled while slider diverges`);
@@ -1060,7 +1075,7 @@ try {
 
       assert.equal(wasmRequests.length, 1, `${vp.name}: WASM should be fetched lazily exactly once`);
       assert.equal(workerRequests.length, 1, `${vp.name}: worker should be spawned lazily exactly once`);
-      assert.match(await page.locator("#playground-status").textContent(), /Updated \(\d+ ms\)/);
+      assert.equal(await page.locator("#playground-status").textContent(), "Updated");
       assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} ready state`);
       assert.equal(await page.locator("#playground-reset").isDisabled(), false);
 
