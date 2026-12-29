@@ -145,6 +145,14 @@ separately. Count reprints, hardware changes, false passes and untested cases se
 
 ## Next
 
+- **Public custom drawer organizer (`feruscad.com/organizer`).** A focused public tool for
+  attracting first-time users, built from the existing drawer organizer example. Users enter
+  usable drawer dimensions, object dimensions, quantities and clearance; the tool generates
+  unequal compartments sized for those objects, shows a live preview, explains fit failures
+  clearly, checks print constraints and offers matching `.3mf` and editable `.fcad`
+  downloads. Keep first use simple and copy practical. Defer Gridfinity compatibility claims
+  until physical fit tests. Scheduled after active Shared IR work so Shared IR stays the
+  primary engineering focus.
 - **Frames.** A point belongs to the frame of its part or its assembly, and points of two frames do not mix without a move between them. That is
   the mistake that units cannot find
 
