@@ -21,7 +21,7 @@ Portable, offline inspection and conversion of CAD solids, meshes, and 2D drawin
 
 For STEP, `Inventory::millimeters_per_unit` is set only when every body has the same known scale. For mixed units, read the per-body `units` transfers. SOLIDWORKS color losses also name the affected body when its source record identifies the owner.
 
-GLB plans count a separate mesh for each copy that needs its original transform applied to the vertices. A rounded rotation can keep a shared mesh only when the correction fits the readback tolerance for that solid.
+GLB plans count a separate mesh for each copy that needs its original transform applied to the vertices. Copies with rounded 3D rotations share a mesh when the correction fits the readback tolerance for that solid. The writer keeps each translation separate from the shared vertices.
 
 All verification is offline (no native Fusion 360, Inventor, or SOLIDWORKS binaries are invoked). See [docs/convert.md](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md) for format details and limits.
 
