@@ -62,7 +62,8 @@ impl Design {
     /// volume that a part may have are measured again by every rebuild, and an edit takes back what was
     /// known about them. A part with a [`Relief`](crate::Relief) or with seams prints in another shape
     /// than the one in the model, so nothing there judges its limits. The same goes for the volume of a
-    /// part of several bodies, which can share room. The model never says that a design is verified
+    /// [reference part](Part::as_reference) of several bodies, which can share room. The model never says
+    /// that a design is verified
     ///
     /// Anything else, such as fits, motions, filaments and options for printing, is not in the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
@@ -221,8 +222,8 @@ pub(super) struct Draft {
     pub occurrences: Vec<Occurrence>,
     pub mates: Vec<PlannedMate>,
     requirements: Vec<PlannedRequirement>,
-    /// What the shape of a part lacks in the model, which keeps every limit on it from being judged
-    misshapen: BTreeMap<Key, &'static str>,
+    /// How the design measures a part in another way than the model
+    unlike: BTreeMap<Key, Unlike>,
     /// The names of requirements, also of those to come that nobody may take before
     names: Names,
     losses: Vec<Loss>,
@@ -237,7 +238,7 @@ impl Draft {
             occurrences: Vec::new(),
             mates: Vec::new(),
             requirements: Vec::new(),
-            misshapen: BTreeMap::new(),
+            unlike: BTreeMap::new(),
             names: Names::default(),
             losses: Vec::new(),
         };
@@ -341,8 +342,8 @@ impl Draft {
         self.parts
             .push(PlannedPart::new_bodies(name.clone(), planned)?);
         self.faces.insert(name.clone(), faces);
-        if let Some(lacks) = lost_shape(part) {
-            self.misshapen.insert(name.clone(), lacks);
+        if let Some(unlike) = Unlike::of(part) {
+            self.unlike.insert(name.clone(), unlike);
         }
         self.place(part, name);
         Ok(())
@@ -366,6 +367,15 @@ impl Draft {
         });
     }
 
+    /// Why nothing can judge a limit on a part, if that is so
+    fn why_untold(&self, part: &Key, measurement: Measurement) -> Option<String> {
+        if self.parts.iter().any(|own| own.name == *part) {
+            self.unlike.get(part)?.why_untold(measurement)
+        } else {
+            Some("the part is not in the model".into())
+        }
+    }
+
     fn requirement(&mut self, requirement: &Requirement) -> Result<()> {
         let Some(PartRule { part, rule }) = requirement.rule() else {
             let kind = requirement.kind();
@@ -377,16 +387,6 @@ impl Draft {
             return Ok(());
         };
         let key = key_of(part)?;
-        let (untold, bodies) = match self.parts.iter().find(|own| own.name == key) {
-            Some(own) => (self.misshapen.get(&key).copied(), own.body_count()),
-            None => (Some("the part is not in the model"), 0),
-        };
-        let untold = |measurement| match measurement {
-            Measurement::Volume if untold.is_none() && bodies > 1 => Some(format!(
-                "its {bodies} bodies can share room, which the model would count for each of them"
-            )),
-            _ => untold.map(String::from),
-        };
         let limits = match *rule {
             Rule::FitsIn(room) => [
                 ("_fits_in_x", Measurement::SizeX),
@@ -429,7 +429,7 @@ impl Draft {
             }
         };
         for (tail, reason, measurement, limit, size) in limits {
-            if let Some(untold) = untold(measurement) {
+            if let Some(untold) = self.why_untold(&key, measurement) {
                 let why = format!("{reason}: {untold}");
                 self.requires_outside(part.as_str(), tail, reason, why);
             } else {
@@ -503,17 +503,40 @@ impl Draft {
     }
 }
 
-/// What gives a part another shape when it prints than the one in the model
-fn lost_shape(part: &Part) -> Option<&'static str> {
-    let Stock::Printed(own) = part.stock() else {
-        return None;
-    };
-    if matches!(own.make, Make::Split { .. }) {
-        Some("the model has the part without the seams that split it")
-    } else if own.options.relief.is_some() {
-        Some("the model has the part without its first-layer relief")
-    } else {
-        None
+/// Why the model cannot judge limits on a part as a check of the design does
+enum Unlike {
+    /// It prints in another shape, which is about every limit
+    Shape(&'static str),
+    /// Nobody prints its bodies, of which there are so many. The design counts the room that they share
+    /// once, and the model for each of them
+    SharedRoom(usize),
+}
+
+impl Unlike {
+    fn of(part: &Part) -> Option<Self> {
+        match part.stock() {
+            Stock::Printed(own) if matches!(own.make, Make::Split { .. }) => Some(Self::Shape(
+                "the model has the part without the seams that split it",
+            )),
+            Stock::Printed(own) if own.options.relief.is_some() => Some(Self::Shape(
+                "the model has the part without its first-layer relief",
+            )),
+            Stock::Printed(_) => None,
+            Stock::Reference(_) => {
+                let bodies = part.bodies().len();
+                (bodies > 1).then_some(Self::SharedRoom(bodies))
+            }
+        }
+    }
+
+    fn why_untold(&self, measurement: Measurement) -> Option<String> {
+        match (self, measurement) {
+            (Self::Shape(lacks), _) => Some((*lacks).into()),
+            (Self::SharedRoom(bodies), Measurement::Volume) => Some(format!(
+                "its {bodies} bodies can share room, which the model would count for each of them"
+            )),
+            (Self::SharedRoom(_), _) => None,
+        }
     }
 }
 

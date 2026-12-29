@@ -201,7 +201,7 @@ fn machine(sizes: Sizes) -> (Design, Mated) {
     let mated = tree.mated(&["base-plate"], &mates).unwrap();
     let requirements = vec![
         Requirement::fits_in(&plate, at(90.0, 90.0, 90.0)).unwrap(),
-        Requirement::volume_at_most(&plate, Volume::mm3(30000.0)).unwrap(),
+        Requirement::volume_at_most(&badge, Volume::mm3(2000.0)).unwrap(),
     ];
     let parts = mated.assembly().parts().unwrap();
     let design = Design::new(&Printer::unmeasured(), parts, vec![], requirements)
@@ -404,7 +404,7 @@ fn a_parameter_affects_the_mates_and_requirements_behind_it() {
             "base_plate_fits_in_x",
             "base_plate_fits_in_y",
             "base_plate_fits_in_z",
-            "base_plate_volume_at_most",
+            "badge_volume_at_most",
         ])
     );
 
@@ -431,10 +431,7 @@ fn a_parameter_affects_the_mates_and_requirements_behind_it() {
         .filter(|(_, own)| matches!(own, Status::Failed { .. }))
         .map(|(own, _)| own.name.as_str())
         .collect();
-    assert_eq!(
-        failed,
-        ["base_plate_fits_in_x", "base_plate_volume_at_most"]
-    );
+    assert_eq!(failed, ["base_plate_fits_in_x", "badge_volume_at_most"]);
 }
 
 #[test]
@@ -921,7 +918,10 @@ fn tray(width: f64, wall: f64, filament: Option<&Filament>) -> Design {
         .unwrap()
         .with_place(Move::turn(degrees(33.0), Direction::Y).then(at(5.0, 6.0, 7.0)))
         .unwrap();
-    let requirements = vec![Requirement::fits_in(&tray, at(80.0, 40.0, 40.0)).unwrap()];
+    let requirements = vec![
+        Requirement::fits_in(&tray, at(80.0, 40.0, 40.0)).unwrap(),
+        Requirement::volume_at_most(&tray, Volume::mm3(9000.0)).unwrap(),
+    ];
     Design::new(&Printer::unmeasured(), vec![tray], vec![], requirements)
         .unwrap()
         .with_parameters(&scope)
@@ -946,8 +946,14 @@ fn every_body_of_a_part_follows_the_shared_parameters() {
         let fresh = tray(width, wall, None);
         let rebuilt = next.rebuild().unwrap();
         same(&rebuilt, &fresh);
-        let status = rebuilt.model().status(&key("tray_fits_in_x")).unwrap();
-        assert_eq!(status == &Status::Measured, width + 2.0 * wall <= 80.0);
+        let is_met = |name: &str| rebuilt.model().status(&key(name)).unwrap() == &Status::Measured;
+        assert_eq!(is_met("tray_fits_in_x"), width + 2.0 * wall <= 80.0);
+        let volume = fresh.parts()[0].volume();
+        assert_eq!(
+            is_met("tray_volume_at_most"),
+            volume <= Volume::mm3(9000.0),
+            "{volume}"
+        );
     }
     let steps: Vec<String> = model
         .affected_by(&key("width"))
@@ -1076,9 +1082,65 @@ fn a_name_of_two_features_finds_no_seat() {
     assert!(model.mates().is_empty());
 }
 
+/// The limits on volume that a check of the design itself finds broken
+fn volumes_refused(design: &Design) -> Vec<String> {
+    let Err(refused) = design.clone().verify(&Exceptions::none()) else {
+        return Vec::new();
+    };
+    let open = refused.report.open().map(|own| own.id());
+    open.filter(|id| id.starts_with("volume-")).collect()
+}
+
 #[test]
-fn volume_that_bodies_share_leaves_the_limits_on_it_open() {
-    let build = |depth: f64, is_bought: bool| {
+fn volume_of_printed_bodies_is_judged_like_in_a_check_of_the_design() {
+    let build = |height: f64| {
+        let mut scope = ParamScope::new();
+        let height = scope
+            .declare("height", mm(height), mm(2.0)..=mm(9.0))
+            .unwrap();
+        let body = |name: &str, side: f64| {
+            let middle = (ZERO, ZERO, side * &height / 2.0);
+            let solid = Solid::block_dim(mm(10.0), mm(10.0), &height, middle).unwrap();
+            Body::new(name, &solid, None).unwrap()
+        };
+        let pair = Part::of_bodies("pair", vec![body("low", -1.0), body("high", 1.0)]).unwrap();
+        let limits = vec![
+            Requirement::volume_at_most(&pair, Volume::mm3(900.0)).unwrap(),
+            Requirement::volume_at_least(&pair, Volume::mm3(700.0)).unwrap(),
+        ];
+        Design::new(&Printer::unmeasured(), vec![pair], vec![], limits)
+            .unwrap()
+            .with_parameters(&scope)
+            .unwrap()
+    };
+    let model = complete(&build(4.0));
+    for (height, broken) in [
+        (4.0, None),
+        (5.0, Some("volume-at-most:pair")),
+        (3.0, Some("volume-at-least:pair")),
+    ] {
+        let fresh = build(height);
+        assert_eq!(volumes_refused(&fresh), Vec::from_iter(broken));
+        let next = model.with_parameter(&key("height"), Formula::mm(height));
+        let rebuilt = next.unwrap().rebuild().unwrap();
+        same(&rebuilt, &fresh);
+        for (name, id) in [
+            ("pair_volume_at_most", "volume-at-most:pair"),
+            ("pair_volume_at_least", "volume-at-least:pair"),
+        ] {
+            let status = rebuilt.model().status(&key(name)).unwrap();
+            if broken == Some(id) {
+                assert!(matches!(status, Status::Failed { .. }), "{status:?}");
+            } else {
+                assert_eq!(status, &Status::Measured, "{name} at {height}");
+            }
+        }
+    }
+}
+
+#[test]
+fn volume_that_bought_bodies_share_leaves_the_limits_on_it_open() {
+    let build = |depth: f64| {
         let mut scope = ParamScope::new();
         let depth = scope
             .declare("depth", mm(depth), mm(2.0)..=mm(9.0))
@@ -1088,54 +1150,55 @@ fn volume_that_bodies_share_leaves_the_limits_on_it_open() {
         let inner = Solid::block_dim(mm(5.0), mm(5.0), &depth, Point3::ORIGIN).unwrap();
         let single = Part::new("single", &inner).unwrap();
         let single = single.with_place(at(30.0, 0.0, 0.0)).unwrap();
+        let single = single.as_reference().unwrap();
         let nested = vec![body("outer", outer), body("inner", inner)];
-        let mut nested = Part::of_bodies("nested", nested).unwrap();
-        if is_bought {
-            nested = nested.as_reference().unwrap();
-        }
+        let nested = Part::of_bodies("nested", nested).unwrap();
+        let nested = nested.as_reference().unwrap();
         let mut limits = vec![Requirement::fits_in(&nested, at(11.0, 11.0, 11.0)).unwrap()];
         for part in [&nested, &single] {
             limits.push(Requirement::volume_at_least(part, Volume::mm3(1050.0)).unwrap());
             limits.push(Requirement::volume_at_most(part, Volume::mm3(1050.0)).unwrap());
         }
-        let parts = vec![nested, single];
+        let stand = block("stand", 9.0, 9.0, 9.0);
+        let stand = stand.with_place(at(60.0, 0.0, 0.0)).unwrap();
+        let parts = vec![nested, single, stand];
         Design::new(&Printer::unmeasured(), parts, vec![], limits)
             .unwrap()
             .with_parameters(&scope)
             .unwrap()
     };
-    // a check of the design counts the shared room of a bought part once, and finds too little
-    let refused = build(5.0, true).verify(&Exceptions::none()).unwrap_err();
-    let failed: Vec<String> = refused.report.open().map(|own| own.id()).collect();
-    assert_eq!(failed, ["volume-at-least:nested", "volume-at-least:single"]);
+    // a check of the design counts the shared room once, and finds too little
+    let design = build(5.0);
+    assert_eq!(
+        volumes_refused(&design),
+        ["volume-at-least:nested", "volume-at-least:single"]
+    );
 
     let open = ["nested_volume_at_least", "nested_volume_at_most"];
-    for is_bought in [false, true] {
-        let (mut lost, model) = losses(&build(5.0, is_bought));
-        if is_bought {
-            assert!(lost.remove(0).why.contains("nobody prints it"));
+    let (lost, model) = losses(&design);
+    let (roles, lost): (Vec<_>, Vec<_>) = lost
+        .into_iter()
+        .partition(|own| own.why.contains("nobody prints it"));
+    assert_eq!((roles.len(), lost.len()), (2, open.len()), "{lost:#?}");
+    for (own, name) in lost.iter().zip(open) {
+        let of = ItemId::Requirement(model.requirement_id(&key(name)).unwrap());
+        assert_eq!((own.of, own.what), (of, IntentKind::Requirements));
+        assert!(own.why.contains("its 2 bodies can share"), "{own:?}");
+    }
+    for depth in [5.0, 8.0] {
+        let next = model.with_parameter(&key("depth"), Formula::mm(depth));
+        let rebuilt = next.unwrap().rebuild().unwrap();
+        same(&rebuilt, &build(depth));
+        let sum = rebuilt.part(&key("nested")).unwrap().volume();
+        assert!((sum - 1000.0 - 25.0 * depth).abs() < 1e-9, "{sum}");
+        let status = |name: &str| rebuilt.model().status(&key(name)).unwrap();
+        for name in open {
+            assert_eq!(status(name), &Status::Unchecked, "{name}");
         }
-        assert_eq!(lost.len(), open.len(), "{lost:#?}");
-        for (own, name) in lost.iter().zip(open) {
-            let of = ItemId::Requirement(model.requirement_id(&key(name)).unwrap());
-            assert_eq!((own.of, own.what), (of, IntentKind::Requirements));
-            assert!(own.why.contains("its 2 bodies can share"), "{own:?}");
-        }
-        for depth in [5.0, 8.0] {
-            let next = model.with_parameter(&key("depth"), Formula::mm(depth));
-            let rebuilt = next.unwrap().rebuild().unwrap();
-            same(&rebuilt, &build(depth, is_bought));
-            let sum = rebuilt.part(&key("nested")).unwrap().volume();
-            assert!((sum - 1000.0 - 25.0 * depth).abs() < 1e-9, "{sum}");
-            let status = |name: &str| rebuilt.model().status(&key(name)).unwrap();
-            for name in open {
-                assert_eq!(status(name), &Status::Unchecked, "{name}");
-            }
-            assert_eq!(status("nested_fits_in_x"), &Status::Measured);
-            assert_eq!(status("single_volume_at_most"), &Status::Measured);
-            let least = status("single_volume_at_least");
-            assert!(matches!(least, Status::Failed { .. }), "{least:?}");
-        }
+        assert_eq!(status("nested_fits_in_x"), &Status::Measured);
+        assert_eq!(status("single_volume_at_most"), &Status::Measured);
+        let least = status("single_volume_at_least");
+        assert!(matches!(least, Status::Failed { .. }), "{least:?}");
     }
 }
 
@@ -1244,4 +1307,47 @@ fn parts_of_a_group_know_that_mates_placed_it() {
     // somebody who chooses the place again needs no mates for it
     let place = find("cover").place();
     complete(&design(&find("cover").with_place(place).unwrap()));
+}
+
+#[test]
+fn a_part_that_joins_a_placed_group_is_not_one_of_the_mates() {
+    let [plate, lid] = plate_and_lid();
+    let cover = RigidGroup::of("cover", [&lid], []).unwrap();
+    let mated = group("all", &[&plate])
+        .with_rigid_group(&cover)
+        .unwrap()
+        .mated(&["plate"], &[on_top(&plate, &lid)])
+        .unwrap();
+    let cover = mated.assembly().rigid_group("cover").unwrap();
+    let solved = [
+        "rigid group cover",
+        "part lid: it moves along with cover",
+        "coincident mate of plate and lid",
+    ];
+    frozen(&mated, &solved);
+
+    let latch = block("latch", 2.0, 2.0, 2.0)
+        .with_place(at(1.0, 14.0, 30.0))
+        .unwrap();
+    // the mates took the cover down by 27 mm, so this lands on the plate that they hold there
+    let plate_too = plate.with_place(at(0.0, 0.0, 27.0)).unwrap();
+    for (joins, other) in [(&latch, Some(&plate)), (&plate_too, None)] {
+        let name = joins.name().as_str();
+        let parts = cover.clone().with_part(joins).unwrap().parts().unwrap();
+        let parts = other.into_iter().cloned().chain(parts).collect();
+        let without = Design::new(&Printer::unmeasured(), parts, vec![], vec![]).unwrap();
+        lacks_mates(&without, &["lid", name]);
+
+        let with = without.with_assembly(&mated).unwrap();
+        let (lost, model) = losses(&with);
+        assert_eq!(lost.len(), solved.len() + 1, "{lost:#?}");
+        for (own, reason) in lost.iter().zip(solved) {
+            assert!(own.why.contains(reason), "{own:?} has no {reason:?}");
+        }
+        let own = &lost[solved.len()];
+        let of = ItemId::Occurrence(model.occurrence_id(&key(name)).unwrap());
+        assert_eq!((own.of, own.what), (of, IntentKind::Mates));
+        assert!(own.why.contains("Design::with_assembly"), "{own:?}");
+        same(&model.rebuild().unwrap(), &with);
+    }
 }

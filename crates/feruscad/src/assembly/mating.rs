@@ -66,6 +66,12 @@ pub(crate) struct Mated {
     pub(crate) motion: Motion,
 }
 
+impl Mated {
+    fn is_moved(&self) -> bool {
+        self.motion != Motion::Still
+    }
+}
+
 /// What the mates do with a part
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Motion {
@@ -146,17 +152,19 @@ impl Mating {
     /// What it did to a part
     fn placed(&self, name: &Name) -> PlacedBy {
         match self.part(name) {
-            Some(own) if own.motion != Motion::Still => PlacedBy::Mates(self.id),
+            Some(own) if own.is_moved() => PlacedBy::Mates(self.id),
             _ => PlacedBy::Author,
         }
     }
 
     /// Whether a part has its place from these mates, or is told about as one that others had placed
     pub(crate) fn accounts_for(&self, part: &Part) -> bool {
+        let own = self.part(part.name());
         match part.placed_by() {
             PlacedBy::Author => true,
-            PlacedBy::Mates(by) if by == self.id => true,
-            PlacedBy::Mates(_) => self.part(part.name()).is_some_and(|own| own.was_mated),
+            // a part that joined a group after the mates had moved it is none of those that they moved
+            PlacedBy::Mates(by) if by == self.id => own.is_some_and(|own| own.is_moved()),
+            PlacedBy::Mates(_) => own.is_some_and(|own| own.was_mated),
         }
     }
 
