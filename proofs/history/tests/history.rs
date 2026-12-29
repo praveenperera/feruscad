@@ -93,10 +93,14 @@ fn requirement(name: &str, check: Check) -> PlannedRequirement {
 }
 
 fn design(left: Formula, right: Formula) -> ParametricModel {
-    let radius = key("r");
+    let parameters = Parameters::new(vec![(key("r"), Formula::mm(5.0))]).unwrap();
+    disc_design(parameters, left, right)
+}
+
+fn disc_design(parameters: Parameters, left: Formula, right: Formula) -> ParametricModel {
     let first = disc(0.0);
     let parts = ModelParts {
-        parameters: Parameters::new(vec![(radius, Formula::mm(5.0))]).unwrap(),
+        parameters,
         parts: vec![PlannedPart::single(key("part"), first, vec![])],
         requirements: vec![
             requirement(
@@ -112,6 +116,90 @@ fn design(left: Formula, right: Formula) -> ParametricModel {
         ..ModelParts::default()
     };
     ParametricModel::new(key("test"), parts).unwrap()
+}
+
+fn sizes(selected: &str) -> Result<Parameters, FormulaError> {
+    Parameters::new(vec![])?.with_choice(
+        key("size"),
+        vec!["large".into(), "small".into()],
+        selected,
+    )
+}
+
+#[test]
+fn choices_require_a_known_selection_and_one_arm_per_label() {
+    assert!(matches!(sizes("medium"), Err(FormulaError::Choice(name, _)) if name == key("size")));
+    for labels in [
+        vec!["large"],
+        vec!["large", "large"],
+        vec!["large", "medium"],
+        vec!["large", "small", "medium"],
+    ] {
+        let arms = labels
+            .into_iter()
+            .map(|label| (label.into(), Formula::mm(5.)))
+            .collect();
+        assert!(matches!(
+            sizes("large").unwrap().with_lookup(key("r"), key("size"), arms),
+            Err(FormulaError::Choice(name, _)) if name == key("size")
+        ));
+    }
+}
+
+#[test]
+fn incremental_rebuild_tracks_choice_inputs_and_current_outside_claims() {
+    let parameters = sizes("large")
+        .unwrap()
+        .with_lookup(
+            key("r"),
+            key("size"),
+            vec![
+                ("small".into(), Formula::mm(2.)),
+                ("large".into(), Formula::mm(5.)),
+            ],
+        )
+        .unwrap();
+    let model = disc_design(parameters, of("r"), Formula::mm(4.));
+    assert!(matches!(
+        model.with_choice(&key("size"), "medium"),
+        Err(ModelError::Formula { why: FormulaError::Choice(name, _), .. }) if name == key("size")
+    ));
+
+    let review = key("review");
+    let mass = key("mass");
+    let part = key("part");
+    let previous = model
+        .with_claim(&review, "inspection", Ok(()))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    assert_eq!(previous.model().status(&mass).unwrap(), &Status::Measured);
+    let (same, report) = previous.model().rebuild_from(&previous).unwrap();
+    assert_eq!(report.reused_parts, std::slice::from_ref(&part));
+    assert_eq!(report.reused_requirements, std::slice::from_ref(&mass));
+    assert!(matches!(
+        same.model().status(&review),
+        Ok(Status::Claimed { .. })
+    ));
+
+    let changed = previous.model().with_choice(&key("size"), "small").unwrap();
+    let (next, report) = changed.rebuild_from(&previous).unwrap();
+    assert_eq!(report.rebuilt_parts, std::slice::from_ref(&part));
+    assert!(report.rechecked_requirements.contains(&mass));
+    let volume = next.part(&part).unwrap().volume();
+    assert!(volume < previous.part(&part).unwrap().volume());
+    assert_eq!(
+        volume,
+        changed.rebuild().unwrap().part(&part).unwrap().volume()
+    );
+    assert!(matches!(
+        next.model().status(&mass),
+        Ok(Status::Failed { .. })
+    ));
+    assert!(matches!(
+        next.model().status(&review),
+        Ok(Status::Invalidated { .. })
+    ));
 }
 
 #[test]

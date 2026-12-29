@@ -369,3 +369,23 @@ pub fn run(root: &Path) -> Result<()> {
     println!("{} mistakes found", CODE.len() + MODELS.len());
     Ok(())
 }
+
+#[test]
+fn fault_targets_are_unique() -> Result<()> {
+    let root = home().join("../../crates/files/src");
+    for fault in CODE {
+        assert!(stamps::FILES.contains(&fault.file), "{}", fault.file);
+        let source = fs::read_to_string(root.join(fault.file))?;
+        assert_eq!(
+            source.matches(fault.change.right).count(),
+            1,
+            "{}",
+            fault.harness
+        );
+    }
+    let model = fs::read_to_string(home().join("lean/History.lean"))?;
+    for (theorem, change) in MODELS {
+        assert_eq!(model.matches(change.right).count(), 1, "{theorem}");
+    }
+    Ok(())
+}
