@@ -11,11 +11,7 @@ fn whole_channel_edits() {
     for tails in [false, true] {
         let channel = Channel { tails, ..read(&[]) };
         let design = channel.parametric(&Printer::unmeasured()).unwrap();
-        let mut omissions =
-            vec!["part channel: it is whole in the model, without the seams that split it"];
-        if !tails {
-            omissions.push("part channel: the model has no option `most_reach`");
-        }
+        let omissions = ["part channel: it is whole in the model, without the seams that split it"];
         let model = captured(design.to_parametric().unwrap(), &omissions);
         let before = rebuilds_as(&model, &channel);
         for (name, size) in [

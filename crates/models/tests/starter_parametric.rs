@@ -45,7 +45,7 @@ fn fresh(sizes: [f64; 4]) -> [Solid; 2] {
 fn rebuilds_as(model: &ParametricModel, sizes: [f64; 4]) {
     let rebuilt = model.rebuild().unwrap();
     assert_eq!(
-        rebuilt.model().status(&key("base_lid_clearance")).unwrap(),
+        rebuilt.model().status(&key("base_lid_fit_of")).unwrap(),
         &Status::Measured
     );
     for (name, solid) in ["base", "lid"].into_iter().zip(fresh(sizes)) {
@@ -107,7 +107,7 @@ fn every_length_edits_like_a_fresh_build() {
 #[test]
 fn the_lid_keeps_its_turn_for_the_bed_and_its_clearance() {
     let model = captured();
-    let fit = key("base_lid_clearance");
+    let fit = key("base_lid_fit_of");
     let rebuilt = model.rebuild().unwrap();
     let print = |part: &str| rebuilt.part(&key(part)).unwrap().print;
     assert_eq!(print("base"), None);
@@ -115,6 +115,7 @@ fn the_lid_keeps_its_turn_for_the_bed_and_its_clearance() {
     assert_eq!([x.x, y.y, z.z], [1.0, -1.0, -1.0]);
     assert_eq!([origin.x, origin.y, origin.z], [0.0; 3]);
     assert_eq!(rebuilt.model().status(&fit).unwrap(), &Status::Measured);
+    assert!(model.parameters().is_fit_of(&fit));
     let asked = model.requirements().find(|(own, _)| own.name == fit);
     assert!(matches!(
         asked.unwrap().0.check,
@@ -128,7 +129,7 @@ fn the_lid_keeps_its_turn_for_the_bed_and_its_clearance() {
 #[test]
 fn a_shallow_box_loses_clearance_even_after_lifting_the_lid() {
     // All in-range sizes leave room. Below the height range the lip can hit the floor.
-    let fit = key("base_lid_clearance");
+    let fit = key("base_lid_fit_of");
     let before = captured().rebuild().unwrap();
     for (height, passes) in [(10., true), (4.1, false)] {
         let model = before
@@ -187,7 +188,7 @@ fn ranges_follow_the_inputs_of_the_program() {
             "height_max",
             "wall_min",
             "wall_max",
-            "base_lid_clearance",
+            "base_lid_fit_of",
         ]
     );
     let thick = model
