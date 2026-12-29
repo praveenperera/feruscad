@@ -105,7 +105,7 @@ const VIEWPORTS = [
   assert.match(hingeCheck, /^holds body-gap:hinge:/m, "barrel-hinge check.txt must verify body-gap:hinge");
 }
 
-const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli)\b/i;
+const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli|physical\s+testing|unprinted|verified\s+in\s+cad|no\s+printed\s+photos|not\s+(?:yet\s+)?physically\s+printed|not\s+a\s+recorded\s+user\s+prompt|reconstructed)\b/i;
 
 function assertPublicPlaygroundCopy(text, label) {
   const match = FORBIDDEN_PUBLIC_COPY.exec(text || "");
@@ -389,24 +389,26 @@ try {
         }
       }
 
-      // check prompt transparency, material guidance, and exact Stage 2 parameter parity against model.fcad
+      // check prompt transparency, material guidance, absence of internal status/testing filler, and exact Stage 2 parameter parity against model.fcad
       const meta = await page.evaluate((slug) => ({
         promptBadge: document.getElementById("demo-prompt-badge").textContent.trim(),
         prompt: document.getElementById("demo-prompt").textContent.trim(),
-        testBadge: document.getElementById("demo-test-badge").textContent.trim(),
+        hasTestBadge: document.getElementById("demo-test-badge") !== null,
+        hasTestingRow: document.getElementById("demo-testing") !== null,
+        cardsText: document.querySelector(".demo-cards")?.textContent.replace(/\s+/g, " ").trim() || "",
         filament: document.getElementById("demo-filament").textContent.trim(),
         orientation: document.getElementById("demo-orientation").textContent.trim(),
         constraints: document.getElementById("demo-constraints").textContent.trim(),
-        testing: document.getElementById("demo-testing").textContent.trim(),
         inputs: window.FERUSCAD_SHOWCASE.getParameters(slug),
       }), demo.slug);
       assert.equal(meta.promptBadge, "Sample prompt");
       assert.ok(meta.prompt.length > 40, `${demo.slug} prompt too short`);
-      assert.match(meta.testBadge, /unprinted/i);
+      assert.equal(meta.hasTestBadge, false, `${demo.slug}: #demo-test-badge status filler must be removed`);
+      assert.equal(meta.hasTestingRow, false, `${demo.slug}: #demo-testing Physical testing block must be removed`);
+      assertPublicPlaygroundCopy(meta.cardsText, `${vp.name} (${demo.slug}) demo cards`);
       assert.ok(meta.filament.length > 20, `${demo.slug} missing filament guidance`);
       assert.ok(meta.orientation.length > 20, `${demo.slug} missing orientation guidance`);
       assert.ok(meta.constraints.length > 20, `${demo.slug} missing material constraints`);
-      assert.match(meta.testing, /not physically|neither pla nor petg/i);
 
       const expectedInputs = parseFcadInputs(textFcad);
       assert.deepEqual(
@@ -517,9 +519,8 @@ try {
       }
       if (demo.slug === "sensor-enclosure") {
         assert.match(meta.constraints, /0\.3 mm/i);
-        assert.match(meta.constraints, /not modeled in CAD/i);
+        assert.match(meta.constraints, /fit test/i);
         assert.match(meta.filament, /PETG/i);
-        assert.match(meta.testing, /neither PLA nor PETG has been physically verified yet/i);
       }
 
       // wait for viewer iframe URL, WebGL startup, and human-readable top-left model dropdown

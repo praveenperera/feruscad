@@ -4,7 +4,7 @@
   "summary": "Tilt the backrest from 45° to 75°. The split front lip leaves a desk-height slot for a charging cable at a desk edge.",
   "category": "featured",
   "order": 1,
-  "sample_prompt": "Sample prompt (reconstructed) — Make a 76 mm wide desk stand for my phone. Give it an adjustable backrest, a split front lip and space for a charging cable. Use an M6 bolt for the hinge.",
+  "sample_prompt": "Make a 76 mm wide desk stand for my phone. Give it an adjustable backrest, a split front lip and space for a charging cable. Use an M6 bolt for the hinge.",
   "sliders": [
     {"name":"width","label":"Width","unit":"mm","min":65,"max":95,"step":1,"default":76},
     {"name":"angle","label":"Backrest angle","unit":"deg","min":45,"max":75,"step":1,"default":60},
@@ -15,7 +15,6 @@
     "material": "PETG can flex slightly when you tighten the hinge.",
     "orientation": {"base":"Put the flat underside on the bed, with the stops up.","arm":"Put the flat face that touches the phone on the bed."},
     "assembly": "Fit a 0.5 mm friction washer on each side of the arm. Pass an M6 bolt through the hinge and add flat washers and a locknut. Choose a bolt long enough for the stand width and the hardware. Adjust the tension until the arm holds its angle.",
-    "constraints": "Check that the printer can bridge the bolt holes. Clear loose strands before assembly. Too much tension can crack the hinge. The charging slot sits at deck height (3–5 mm above the desk), so wired portrait charging needs a desk-edge overhang; otherwise charge in landscape or wirelessly. Check the fit with your phone and case.",
-    "physical_testing_status": "Not yet physically printed or verified"
+    "constraints": "Check that the printer can bridge the bolt holes. Clear loose strands before assembly. Too much tension can crack the hinge. The charging slot sits at deck height (3–5 mm above the desk), so wired portrait charging needs a desk-edge overhang; otherwise charge in landscape or wirelessly. Check the fit with your phone and case."
   }
 }

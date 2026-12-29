@@ -60,7 +60,7 @@ The guide includes the public command options and links back to the repository f
 After a geometry change, refresh the corresponding WebP image from the exported mesh.
 The gear annotations in `index.html` use the same camera angle and 25:18 frame as the image.
 For a new example, add a model tab in `index.html` and its description, example parameter, sample prompt,
-print/material `guide` (`status`, `filament`, `orientation`, `constraints`, `testing`), and `inputs` metadata to `PARTS` in `app.js`.
+print/material `guide` (`filament`, `orientation`, `constraints`), and `inputs` metadata to `PARTS` in `app.js`.
 
 To run the desktop and mobile homepage showcase verification suite (with `playwright-core` and Chromium installed):
 

@@ -7,11 +7,9 @@ const PARTS = {
     promptLabel: "Sample prompt",
     prompt: "Make a 76 mm wide desk stand for my phone. Give it an adjustable backrest, a split front lip and space for a charging cable. Use an M6 bolt for the hinge.",
     guide: {
-      status: "Unprinted · Verified in CAD",
       filament: "PETG can flex slightly when you tighten the hinge; PLA works for lighter desk use with gentle clamping tension.",
       orientation: "base: put the flat underside on the bed, with the stops up. arm: put the flat face that touches the phone on the bed (turned 180° around X).",
-      constraints: "Fit a 0.5 mm friction washer on each side of the arm and an M6 bolt with flat washers and locknut (hardware separate). The charging slot sits at deck height (3–5 mm above the desk), so wired portrait charging needs a desk-edge overhang (or charge in landscape or wirelessly). Check bolt-hole bridging, clear loose strands before assembly, and avoid overtightening the hinge; holding torque is not physically tested.",
-      testing: "Not physically printed or verified yet. Hinge clearance (0.3 mm min across 45°–75°) and drop-in assembly are verified in CAD; no printed photos yet.",
+      constraints: "Fit a 0.5 mm friction washer on each side of the arm and an M6 bolt with flat washers and locknut (hardware separate). The charging slot sits at deck height (3–5 mm above the desk), so wired portrait charging needs a desk-edge overhang (or charge in landscape or wirelessly). Check bolt-hole bridging, clear loose strands before assembly, and avoid overtightening the hinge; holding torque has not been physically tested.",
     },
     inputs: [
       { name: "width", label: "Width", doc: "Overall width", kind: "length", defaultValue: 76, min: 65, max: 95, step: 1, unit: "mm" },
@@ -26,11 +24,9 @@ const PARTS = {
     promptLabel: "Sample prompt",
     prompt: "Design a two-part snap-fit enclosure for a small PCB (36–100 mm wide, 26–70 mm deep, 18–40 mm interior height) with 2 mm walls, four M2.5 self-tapping mounting posts, a front USB-C cutout, and a flush snap lid with 0.3 mm seated clearance and cantilevered hooks that latch into side windows.",
     guide: {
-      status: "Unprinted · Verified in CAD",
-      filament: "PETG is a candidate because the cantilevered lid hooks must flex inward during insertion, removal, and repeated use. PLA is stiffer and more prone to cracking or permanent set over repeated cycles.",
+      filament: "PETG is a good fit because the cantilevered lid hooks must flex inward during insertion, removal, and repeated use. PLA is stiffer and more prone to cracking or permanent set over repeated cycles.",
       orientation: "base: bottom flat on the bed (USB-C top edge prints as a short bridge). lid: flipped upside-down (turned 180° around X) with the outer top face on the bed so both snap arms print upward without supports.",
-      constraints: "CAD checks verify the 0.3 mm seated lid clearance, while snap-hook deflection during insertion, removal, and repeated cycles is not modeled in CAD and still needs physical testing. Run a small fit test before a full print.",
-      testing: "Neither PLA nor PETG has been physically verified yet. Seated clearances and printability are verified in CAD; no printed photos yet.",
+      constraints: "Leaves 0.3 mm seated lid clearance; snap-hook flex during insertion, removal, and repeated cycles depends on filament and print settings, so run a small fit test before a full print.",
     },
     inputs: [
       { name: "board_x", label: "Board width", doc: "Board width (X)", kind: "length", defaultValue: 50, min: 36, max: 100, step: 1, unit: "mm" },
@@ -44,11 +40,9 @@ const PARTS = {
     promptLabel: "Sample prompt",
     prompt: "Build a 4 to 1 planetary gearbox with three planets on a carrier. Show the planets turning as they travel around the sun. Let me adjust the tooth size, gear thickness and backlash.",
     guide: {
-      status: "Unprinted · Verified in CAD",
       filament: "PLA holds fine tooth detail and works well for a hand-driven demonstration; use PETG or wear-resistant blends if heat or load increases.",
       orientation: "carrier: print with the pins up. ring, sun, and planets: lay all five gears flat on the bed with bores vertical and zero overhangs.",
       constraints: "Use an external support to hold the ring concentric (4 mm above the desk) and center the sun shaft. Check tooth edges and bores for stringing, keep gears upright, and run light loads since PLA softens under friction.",
-      testing: "Not physically printed or run-in tested yet. Both gear meshes (0.28 mm min gap), upright support, and five-step assembly order are verified in CAD; no printed photos yet.",
     },
     slowRebuild: true,
     inputs: [
@@ -63,11 +57,9 @@ const PARTS = {
     promptLabel: "Sample prompt",
     prompt: "Make a drawer tray 140 mm wide, 100 mm deep and 40 mm high with three columns and two rows. Round the corners and let me change the dimensions and wall thickness.",
     guide: {
-      status: "Unprinted · Verified in CAD",
       filament: "PLA shrinks little as it cools, which helps the wide base stay flat; switch to PETG if the drawer gets warm.",
       orientation: "tray: print with the floor flat on the bed and the compartments open at the top with zero overhangs.",
       constraints: "Leave clearance around the tray and check your usable build volume. Keep the first layer clean and even to limit corner lift on wide trays.",
-      testing: "Not physically printed or verified yet. Printability and volume across parameter ranges are verified in CAD; no printed photos yet.",
     },
     inputs: [
       { name: "width", label: "Width", doc: "Overall width", kind: "length", defaultValue: 140, min: 80, max: 220, step: 1, unit: "mm" },
@@ -84,11 +76,9 @@ const PARTS = {
     promptLabel: "Sample prompt",
     prompt: "Make a gusseted L-shaped wall bracket with parametric width (40–100 mm), reach (45–80 mm), and height (55–100 mm). Use 5 mm plates, a 6 mm center gusset with a 4 mm inside fillet, and pairs of countersunk M4 screw holes kept 10 mm from the side edges. Orient it flat on the backplate for support-free printing.",
     guide: {
-      status: "Unprinted · Verified in CAD",
       filament: "PETG or ASA with extra walls/perimeters for sustained wall loads (less creep under constant weight than PLA); PLA works for light indoor shelving.",
       orientation: "bracket: backplate flat on the build bed (turned -90° around X) so the gusset prints support-free. This puts layer lines perpendicular to the arm root, which is the weak direction under vertical arm loads; print on its side with supports if high arm load is needed.",
       constraints: "With the backplate flat on the bed, vertical arm loads pull across layer lines at the arm root — use PETG or ASA with 4+ perimeters, or reorient on its side with supports for heavier loads. Avoid PLA near heat sources and check horizontal hole fit on your printer before final install.",
-      testing: "Not physically printed or load-tested yet. Verified in CAD with default printer tolerances; no printed photos yet.",
     },
     inputs: [
       { name: "width", label: "Width", doc: "Bracket width along the wall", kind: "length", defaultValue: 44, min: 40, max: 100, step: 1, unit: "mm" },
@@ -102,11 +92,9 @@ const PARTS = {
     promptLabel: "Sample prompt",
     prompt: "Build a support-free print-in-place barrel hinge with parametric leaf reach (28–60 mm), five 9.2 mm knuckles capturing internal cones with at least 0.35 mm body gap and first-layer clearance, and countersunk M4 mounting holes on both leaves.",
     guide: {
-      status: "Unprinted · Verified in CAD",
       filament: "PLA for crisp internal clearances and easy break-free movement; PETG works for outdoor use or toughness, though stringing can tighten the 0.35 mm internal cone clearance.",
       orientation: "hinge: prints flat on the bed as one interlocked print-in-place object (open at 0°, Z = 0) with 45° under-barrel chamfers facing down for support-free printing.",
-      constraints: "First-layer elephant's foot can fuse the 0.5 mm knuckle gap on the bed (CAD checks first-layer clearance at 0.2 mm after default spread); enable elephant's-foot compensation in your slicer and tune retraction so the internal cones break free cleanly.",
-      testing: "Not physically printed or break-free tested yet. Two-body separation (0.35 mm gap) and first-layer bed clearance are verified in CAD; no printed photos yet.",
+      constraints: "First-layer elephant's foot can fuse the 0.5 mm knuckle gap on the bed; enable elephant's-foot compensation in your slicer and tune retraction so the internal cones break free cleanly.",
     },
     inputs: [
       { name: "reach", label: "Leaf reach", doc: "Distance from the hinge axis to each leaf edge", kind: "length", defaultValue: 32, min: 28, max: 60, step: 1, unit: "mm" },
@@ -118,11 +106,9 @@ const PARTS = {
     promptLabel: "Sample prompt",
     prompt: "Create a meshing 18-tooth involute pinion and parametric wheel (24–60 teeth, module 2 mm, 0.2 mm backlash, 5–15 mm thickness, 8 mm bore) mounted on a two-pin base frame with chamfered pins, lightening cutouts in the wheel, and verified 360° counter-rotating gear mesh and drop-in assembly order.",
     guide: {
-      status: "Unprinted · Verified in CAD",
       filament: "PLA for crisp tooth profiles and low friction on lightly loaded demos; PETG or wear-resistant engineering blends for higher heat tolerance and working drives.",
       orientation: "frame, pinion, and wheel: all three print flat on the bed on one plate with zero overhangs, giving uniform tooth perimeters and vertical pin bores.",
       constraints: "Vertical pins carry shear across layer lines under side loads; use 4+ walls and moderate outer-wall speeds for accurate involute teeth. Bore fit uses default loose clearance — run a quick pin-and-bore test if your printer runs tight.",
-      testing: "Not physically printed or run-in tested yet. Full 360° tooth clearance (0.19 mm min) and two-step assembly order are verified in CAD; no printed photos yet.",
     },
     inputs: [
       { name: "teeth", label: "Wheel teeth", doc: "Teeth on the larger gear", kind: "int", defaultValue: 36, min: 24, max: 60, step: 1, unit: "" },
@@ -512,11 +498,9 @@ function show(tab) {
   byId("demo-command").textContent = `feruscad check ${slug}.fcad`;
   byId("demo-prompt-badge").textContent = part.promptLabel;
   byId("demo-prompt").textContent = part.prompt;
-  byId("demo-test-badge").textContent = part.guide.status;
   byId("demo-filament").textContent = part.guide.filament;
   byId("demo-orientation").textContent = part.guide.orientation;
   byId("demo-constraints").textContent = part.guide.constraints;
-  byId("demo-testing").textContent = part.guide.testing;
   fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken, mySelectionToken);
   fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken, mySelectionToken);
   document.dispatchEvent(new CustomEvent("feruscad:demo-change", { detail: { slug, part, token: mySelectionToken } }));
