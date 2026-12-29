@@ -76,6 +76,9 @@ pub enum ModelError {
         /// What is wrong with it
         why: FormulaError,
     },
+    /// Drills require a circular profile without inner loops.
+    #[error("{0} needs one circle for its drill")]
+    DrillProfile(Key),
     /// A tool must have its own construction
     #[error("{0}: an imported solid has no tool construction")]
     ImportedTool(Key),
@@ -264,6 +267,16 @@ impl ModelParts {
         let mut known = brought;
         known.insert(body.first.name.to_string());
         for own in &body.then {
+            if let Work::Pocket {
+                sketch,
+                depth: Depth::Drill(_),
+                ..
+            } = &own.work
+                && (!matches!(sketch.outline(), PlannedLoop::Circle { .. })
+                    || !sketch.holes().is_empty())
+            {
+                return Err(ModelError::DrillProfile(own.name.clone()));
+            }
             for face in own.faces() {
                 if !known.contains(face.feature_name()) {
                     return Err(ModelError::NotYet {

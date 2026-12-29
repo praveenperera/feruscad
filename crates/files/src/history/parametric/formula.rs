@@ -51,6 +51,8 @@ pub enum FormulaExpr {
     Cos(Box<FormulaExpr>),
     /// Tan of the operand
     Tan(Box<FormulaExpr>),
+    /// A primitive size. The value must remain a strictly positive length.
+    PositiveLength(Box<FormulaExpr>),
     /// Sqrt of the operand
     Sqrt(Box<FormulaExpr>),
     /// The left operand, operation and right operand in that order
@@ -100,6 +102,9 @@ pub enum FormulaError {
         /// Each needs the next one, and the last one needs the first
         names: Vec<Key>,
     },
+    /// The length of a primitive cannot vanish or reverse.
+    #[error("{0} must be a positive length")]
+    NonPositive(String),
     /// At least one unit exponent is odd.
     #[error("{0} has no square root with integral unit powers")]
     NoRoot(Dimension),
@@ -227,6 +232,19 @@ impl Formula {
     pub fn tan(self) -> Self {
         Self(FormulaExpr::Tan(Box::new(self.0)))
     }
+    /// Require a positive length at every evaluation, including after edits.
+    pub fn positive_length(self) -> Self {
+        Self(FormulaExpr::PositiveLength(Box::new(self.0)))
+    }
+
+    /// The expression bound to a CAD feature that already requires positive travel.
+    pub(super) fn travel(&self) -> Self {
+        match &self.0 {
+            FormulaExpr::PositiveLength(inner) => Self(inner.as_ref().clone()),
+            _ => self.clone(),
+        }
+    }
+
     /// Sqrt of this quantity
     pub fn sqrt(self) -> Self {
         Self(FormulaExpr::Sqrt(Box::new(self.0)))
@@ -288,7 +306,7 @@ impl FormulaExpr {
             | Self::Squared(e)
             | Self::Sin(e)
             | Self::Cos(e) => e.total(),
-            Self::Sqrt(_) | Self::Tan(_) => false,
+            Self::PositiveLength(_) | Self::Sqrt(_) | Self::Tan(_) => false,
             Self::Both(a, FormulaOp::Over, b) => {
                 a.total()
                     && matches!(b.as_ref(), Self::Value(q) if q.value.is_finite() && q.value != 0.)
@@ -313,6 +331,7 @@ impl FormulaExpr {
             | Self::Sin(of)
             | Self::Cos(of)
             | Self::Tan(of)
+            | Self::PositiveLength(of)
             | Self::Sqrt(of) => of.collect(found),
             Self::Both(a, _, b) => {
                 a.collect(found);
@@ -331,6 +350,7 @@ impl FormulaExpr {
             Self::Sin(of) => Self::Sin(boxed(of)),
             Self::Cos(of) => Self::Cos(boxed(of)),
             Self::Tan(of) => Self::Tan(boxed(of)),
+            Self::PositiveLength(of) => Self::PositiveLength(boxed(of)),
             Self::Sqrt(of) => Self::Sqrt(boxed(of)),
             Self::Squared(of) => Self::Squared(boxed(of)),
             Self::Both(a, sign, b) => Self::Both(boxed(a), *sign, boxed(b)),
@@ -348,6 +368,18 @@ impl FormulaExpr {
             Self::Parameter(name) => {
                 let found = known.get(name).copied();
                 found.ok_or_else(|| FormulaError::Unknown { name: name.clone() })
+            }
+            Self::PositiveLength(of) => {
+                let result = of.worked(known)?;
+                if result
+                    .value
+                    .expect(Dimension::LENGTH)
+                    .map_err(|e| refused(e.into()))?
+                    <= 0.
+                {
+                    return Err(FormulaError::NonPositive(of.to_string()));
+                }
+                Ok(result)
             }
             Self::Sqrt(of) => {
                 let Worked { value, largest } = of.worked(known)?;
@@ -448,6 +480,7 @@ impl FormulaExpr {
             | Self::Sin(_)
             | Self::Cos(_)
             | Self::Tan(_)
+            | Self::PositiveLength(_)
             | Self::Sqrt(_)
             | Self::Both(_, FormulaOp::Maximum | FormulaOp::Minimum, _) => 3,
         }
@@ -469,6 +502,7 @@ impl fmt::Display for FormulaExpr {
             Self::Sin(of) => write!(f, "sin({of})"),
             Self::Cos(of) => write!(f, "cos({of})"),
             Self::Tan(of) => write!(f, "tan({of})"),
+            Self::PositiveLength(of) => write!(f, "positive_length({of})"),
             Self::Sqrt(of) => write!(f, "sqrt({of})"),
             Self::Squared(of) => write!(f, "squared({of})"),
             Self::Absolute(of) => write!(f, "abs({of})"),

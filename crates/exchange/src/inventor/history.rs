@@ -655,7 +655,7 @@ impl Plan<'_> {
                     return Ok("blind_cut");
                 }
                 let (Depth::Blind(depth) | Depth::AlongNormal(depth)) = depth else {
-                    unreachable!()
+                    bail!("drill requires a matching pocket")
                 };
                 let length = self.sizes.size(&format!("{name}_depth"), depth, |v| v)?;
                 if let Support::Face(face) = on

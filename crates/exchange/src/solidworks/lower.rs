@@ -200,6 +200,7 @@ pub(super) fn lower(
                         _ => bail!("unsupported cut profile for {name}"),
                     };
                     let reach = match depth {
+                        Depth::Drill(_) => bail!("drill requires a matching pocket"),
                         Depth::Through if top => Reach::ThroughFromTop,
                         Depth::Through => Reach::Through,
                         Depth::Blind(d) if top => Reach::FromTop(compiler.size(d)?),
@@ -529,6 +530,7 @@ impl Compiler<'_> {
             Expr::Sin(_) | Expr::Cos(_) | Expr::Tan(_) | Expr::Sqrt(_) => {
                 bail!("trigonometry and square roots are unsupported")
             }
+            Expr::PositiveLength(_) => bail!("unsupported positive length constraint"),
             Expr::Absolute(_) => bail!("absolute value has no supported equation token"),
             Expr::Squared(x) => Formula::from(self.term(x)?).then(Operator::Times, self.term(x)?),
             _ => self.term(e)?.into(),

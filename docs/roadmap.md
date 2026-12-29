@@ -170,6 +170,8 @@ inferred constraints and unresolved references. Use the same adapters for the CL
   fixed list can still depend on inputs. An input that changes the number of steps or
   selects a branch needs a live pattern or condition in the IR. Rigid moves, signed
   extrusions, rounded rectangles and print orientation keep their parameter formulas.
+  A through drill still cuts the whole stock if an edit reverses an extrusion. A blind
+  drill checks that it enters the stock. Box and cylinder heights must stay positive.
   Track each format's losses separately.
 
 ### Very high

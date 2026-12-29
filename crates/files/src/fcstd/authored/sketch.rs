@@ -132,7 +132,8 @@ pub(super) fn translate(
                 &mut expressions,
                 format!("Constraints[{}]", drawn.rules.len()),
                 formula,
-            );
+            )
+            .ok()?;
         }
         drawn.rules.push(Ruled { rule, origin });
     }

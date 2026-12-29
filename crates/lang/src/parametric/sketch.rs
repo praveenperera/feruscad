@@ -326,12 +326,12 @@ impl Node {
     }
 
     // the XY sketch keeps its coordinates only for a drill down from the top
-    pub(super) fn drill(&self, top: &Formula) -> Option<(PlannedPlane, PlannedSketch)> {
+    pub(super) fn drill(&self, end_z: &Formula) -> Option<(PlannedPlane, PlannedSketch)> {
         if self.extra(5) || !self.arg(2)?.is_down() {
             return None;
         }
         let [x, y, z] = self.arg(1)?.coords()?;
-        if &z != top {
+        if &z != end_z {
             return None;
         }
         let mut plan = Sketch::default();

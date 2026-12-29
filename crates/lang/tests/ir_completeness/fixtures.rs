@@ -19,7 +19,7 @@ use feruscad_lang::{
 use super::{Replay, check_edit, compare, edit, evaluate, key, replay, same_placement, selected};
 use feruscad_kernel::{FaceName, Placement, v3};
 
-fn strict(source: &Source, name: &str) -> Rebuilt {
+pub(super) fn strict(source: &Source, name: &str) -> Rebuilt {
     let design = evaluate(source, &[]);
     let model = lower_part(source, key("model"), key(name))
         .unwrap()
@@ -46,14 +46,14 @@ pub(super) fn plate() -> Source {
     assert!(matches!(
         plate.then[1].work,
         Work::Pocket {
-            depth: Depth::Through,
+            depth: Depth::Drill(None),
             ..
         }
     ));
     assert!(matches!(
         plate.then[2].work,
         Work::Pocket {
-            depth: Depth::Blind(_),
+            depth: Depth::Drill(Some(_)),
             ..
         }
     ));

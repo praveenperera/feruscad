@@ -8,12 +8,24 @@ use feruscad_files::parametric::{Formula, FormulaExpr};
 const MAX_ROUNDS: usize = 2048;
 const MAX_ITEMS: usize = 8192;
 
-type Frame = BTreeMap<Span, Value>;
+struct Frame {
+    expression: Span,
+    locals: BTreeMap<Span, Value>,
+}
+
+impl Frame {
+    fn new(expression: Span) -> Self {
+        Self {
+            expression,
+            locals: BTreeMap::new(),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Expansion {
     frames: Vec<Frame>,
-    helpers: Vec<(Span, Span)>,
+    helpers: Vec<Span>,
     origins: BTreeMap<Site, PartOrigin>,
     rounds: usize,
     visits: usize,
@@ -22,7 +34,7 @@ pub(super) struct Expansion {
 
 struct PartOrigin {
     binding: Option<Span>,
-    caller: Option<Span>,
+    enclosing: Span,
 }
 
 impl Expansion {
@@ -31,8 +43,8 @@ impl Expansion {
             super::Owner::Binding(span) => Some(*span),
             _ => None,
         };
-        let caller = self.helpers.first().map(|(_, span)| *span);
-        self.origins.insert(site, PartOrigin { binding, caller });
+        let enclosing = self.frames.first().map_or(site.span, |f| f.expression);
+        self.origins.insert(site, PartOrigin { binding, enclosing });
     }
 
     pub(super) fn visit(&mut self) -> bool {
@@ -43,7 +55,7 @@ impl Expansion {
         self.frames
             .iter()
             .rev()
-            .find_map(|frame| frame.get(&name))
+            .find_map(|frame| frame.locals.get(&name))
             .cloned()
     }
 }
@@ -81,14 +93,14 @@ impl Node {
 fn bind(frame: &mut Frame, target: &Target, value: Value) -> Option<()> {
     match target {
         Target::Name(n) => {
-            frame.insert(n.span, value);
+            frame.locals.insert(n.span, value);
         }
         Target::Parts(names, _) => {
             let items = value.items()?;
             if names.len() != items.len() {
                 return None;
             }
-            frame.extend(
+            frame.locals.extend(
                 names
                     .iter()
                     .zip(items)
@@ -116,6 +128,7 @@ pub(super) fn fits(formula: &Formula) -> bool {
             | FormulaExpr::Sin(x)
             | FormulaExpr::Cos(x)
             | FormulaExpr::Tan(x)
+            | FormulaExpr::PositiveLength(x)
             | FormulaExpr::Sqrt(x) => visit(x, remaining, depth - 1),
         }
     }
@@ -124,15 +137,17 @@ pub(super) fn fits(formula: &Formula) -> bool {
 
 impl Lower<'_> {
     pub(super) fn reach_origin(&mut self, site: Site) {
+        let super::Scope::Part { evaluated, .. } = &mut self.scope else {
+            return;
+        };
         if let Some(origin) = self.expansion.origins.get(&site) {
-            if let (super::Scope::Part { reached, .. }, Some(binding)) =
-                (&mut self.scope, origin.binding)
-            {
-                reached.insert(binding);
-            }
-            if let Some(caller) = origin.caller {
-                self.reach(caller);
-            }
+            evaluated.extend(origin.binding);
+            super::trace(
+                self.syntax,
+                &self.definitions,
+                evaluated,
+                vec![origin.enclosing],
+            );
         }
     }
 
@@ -199,25 +214,20 @@ impl Lower<'_> {
         args: Vec<&Expr>,
         caller: Span,
     ) -> Option<Value> {
-        if self.expansion.helpers.len() >= 16
-            || self
-                .expansion
-                .helpers
-                .iter()
-                .any(|(name, _)| *name == helper.name.span)
+        if self.expansion.helpers.len() >= 16 || self.expansion.helpers.contains(&helper.name.span)
         {
             return None;
         }
-        let mut frame = Frame::new();
+        let mut frame = Frame::new(caller);
         for (param, expr) in helper.parameters.iter().zip(args) {
             let value = self.expr(expr);
             if matches!(value.kind, Kind::Unknown) {
                 return None;
             }
             value.calls(&mut self.calls, &self.active);
-            frame.insert(param.name.span, value);
+            frame.locals.insert(param.name.span, value);
         }
-        self.expansion.helpers.push((helper.name.span, caller));
+        self.expansion.helpers.push(helper.name.span);
         self.expansion.frames.push(frame);
         let result = self.scoped(&helper.body);
         self.expansion.frames.pop();
@@ -226,7 +236,7 @@ impl Lower<'_> {
     }
 
     pub(super) fn scoped(&mut self, block: &Block) -> Option<Value> {
-        self.expansion.frames.push(Frame::new());
+        self.expansion.frames.push(Frame::new(block.span));
         let result = self.block_value(block);
         self.expansion.frames.pop();
         result
@@ -279,10 +289,10 @@ impl Lower<'_> {
         }
         let mut items = Vec::new();
         for value in values {
-            let mut frame = Frame::new();
+            let mut frame = Frame::new(span);
             bind(&mut frame, &step.target, value)?;
             if let (Some((name, _)), Some(previous)) = (&step.state, &state) {
-                frame.insert(name.span, previous.clone());
+                frame.locals.insert(name.span, previous.clone());
             }
             self.expansion.frames.push(frame);
             let guard = step

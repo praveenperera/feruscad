@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Kind, Lower, Node, Owner, Resolved, Scope, Site, Value, key};
 use crate::source::Span;
 use feruscad_files::parametric::{
-    Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, IntentKind, Key, Limit, Measurement,
-    Occurrence, OccurrenceFace, Operand, Parameters, PlannedBody, PlannedDirection, PlannedFeature,
-    PlannedMate, PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin, Support, Work,
+    Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind, Key, Limit,
+    Measurement, Occurrence, OccurrenceFace, Operand, Parameters, PlannedBody, PlannedDirection,
+    PlannedFeature, PlannedMate, PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin,
+    Support, Work,
 };
 use feruscad_kernel::{FaceName, Placement};
 
@@ -166,17 +167,23 @@ impl Node {
         self.chain(name, &mut FeatureNames::new(self)?)
     }
 
+    fn pad_height(&self, height: Formula) -> Formula {
+        match self.call() {
+            "box" | "cylinder" => height.positive_length(),
+            _ => height,
+        }
+    }
+
     fn chain(&self, name: Key, names: &mut FeatureNames) -> Option<PlannedBody> {
         let mut steps: Vec<_> = self.steps().collect();
         let (first, base) = names.identify(steps.pop()?, key("base"))?;
         let (on, sketch, height) = base.pad()?;
-        // only an unoffset XY base pad has a simple scalar top Z for downward drills
-        let mut top = on.is_canonical_xy().then(|| height.clone());
+        let mut end_z = on.is_canonical_xy().then(|| height.clone());
         let origin = StepOrigin::Authored;
         let work = FirstWork::Pad {
             on,
             sketch,
-            height,
+            height: base.pad_height(height),
             origin,
         };
         let mut body = PlannedBody {
@@ -188,18 +195,18 @@ impl Node {
             let (name, tool) = names.identify(step.tool()?, key(&format!("step_{}", i + 1)))?;
             let work = match step.call() {
                 "moved" => {
-                    top = None;
+                    end_z = None;
                     Work::Move(step.arg(1)?.motion()?)
                 }
                 "drill" => {
-                    let (on, sketch) = step.drill(top.as_ref()?)?;
+                    let (on, sketch) = step.drill(end_z.as_ref()?)?;
                     Work::Pocket {
                         on: Support::Plane(on),
                         sketch,
-                        depth: match step.arg(4) {
-                            Some(d) => Depth::Blind(d.length()?),
-                            None => Depth::Through,
-                        },
+                        depth: Depth::Drill(match step.arg(4) {
+                            Some(d) => Some(d.length()?),
+                            None => None,
+                        }),
                     }
                 }
                 "cut" | "join" | "common" => {
@@ -209,10 +216,14 @@ impl Node {
                         _ => Boolean::Common,
                     };
                     if op != Boolean::Cut {
-                        top = None;
+                        end_z = None;
                     }
                     let tool = if let Some((on, sketch, height)) = tool.pad() {
-                        Operand::Prism { on, sketch, height }
+                        Operand::Prism {
+                            on,
+                            sketch,
+                            height: tool.pad_height(height),
+                        }
                     } else {
                         Operand::Construction(Box::new(tool.chain(name.clone(), names)?))
                     };

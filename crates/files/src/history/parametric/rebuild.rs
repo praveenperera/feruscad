@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use feruscad_kernel::{
     Affine, Assembly, AssemblyError, Bounds, ChamferSize, ChosenEdges, Direction, Drawing,
-    EdgeError, FaceName, FaceNameError, FaceNameErrorKind, MateError, MateFailure, MateGeometry,
-    MatePair, MateRule, Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
+    DrillOptions, EdgeError, FaceName, FaceNameError, FaceNameErrorKind, FeatureError, MateError,
+    MateFailure, MateGeometry, MatePair, MateRule, Placement, Plane, PlaneName, ShapeError, Solid,
+    Surface, Tolerance, V2, V3,
 };
 use feruscad_units::Dimension;
 use thiserror::Error;
@@ -89,6 +90,14 @@ pub enum RebuildError {
         /// What is wrong
         why: ShapeError,
     },
+    /// A drill that cannot enter or cut the stock.
+    #[error("{of}: {why}")]
+    Drill {
+        /// The step
+        of: String,
+        /// Why the drill failed
+        why: FeatureError,
+    },
     /// A round or a chamfer that does not fit
     #[error("{of}: {why}")]
     Edge {
@@ -140,6 +149,12 @@ pub struct RebuiltBody {
     tools: BTreeMap<Key, RebuiltBody>,
 }
 
+fn stock_below(stock: &Solid, plane: Plane) -> bool {
+    corners_of(stock.bounds())
+        .into_iter()
+        .all(|p| (p - plane.origin()).dot(plane.normal().vector()) <= 0.)
+}
+
 impl RebuiltBody {
     /// Independent chain consumed by a compound Boolean step
     pub fn tool(&self, step: &Key) -> Option<&Self> {
@@ -149,6 +164,16 @@ impl RebuiltBody {
     /// The solid after step `index`, where `0` is the first feature and `1..` follow [`PlannedBody::then`]
     pub fn stage_solid(&self, index: usize) -> Option<&Arc<Solid>> {
         self.steps.get(index).map(|stage| &stage.solid)
+    }
+
+    pub(super) fn stock_below(&self, stage: usize, feature: &Key) -> bool {
+        let Some(stock) = self.stage_solid(stage) else {
+            return false;
+        };
+        let Some(sketch) = self.sketches.iter().find(|s| s.feature == *feature) else {
+            return false;
+        };
+        stock_below(stock, sketch.plane)
     }
 
     /// The number of rebuilt stages (`1 + PlannedBody::then.len()`)
@@ -339,6 +364,78 @@ impl Step<'_> {
         Ok((made, history))
     }
 
+    fn pocket(
+        &self,
+        before: &Solid,
+        plane: Plane,
+        sketch: &PlannedSketch,
+        depth: &Depth,
+        solved: SolvedPlan,
+        parameters: &Parameters,
+    ) -> Result<(Solid, History), RebuildError> {
+        let height = match depth {
+            Depth::Drill(length) => {
+                let super::PlannedLoop::Circle { center, radius } = sketch.outline() else {
+                    unreachable!("validated drill profile")
+                };
+                let point = solved
+                    .places
+                    .iter()
+                    .find(|(key, _)| key == center)
+                    .expect("solved center")
+                    .1;
+                let mut drill = DrillOptions::through(
+                    plane.to_world(point),
+                    plane.normal().reversed(),
+                    self.size(parameters, "radius", radius)?,
+                );
+                drill.depth = length
+                    .as_ref()
+                    .map(|d| self.size(parameters, "depth", d))
+                    .transpose()?;
+                let (made, trace) =
+                    before
+                        .drill_traced(&drill)
+                        .map_err(|why| RebuildError::Drill {
+                            of: self.to_string(),
+                            why,
+                        })?;
+                let made = made
+                    .with_new_faces_named(self.name.as_str(), before)
+                    .map_err(self.lost())?;
+                let rod = trace.rods[0];
+                // Omit travel through air above the datum so a pocket's depth starts at its sketch.
+                let from = if stock_below(before, plane) {
+                    0.
+                } else {
+                    rod.from
+                };
+                let start = plane
+                    .at(plane.origin() + drill.axis.vector() * from)
+                    .map_err(self.shape())?;
+                let history = History::prism(Prism {
+                    drawing: Arc::new(solved.drawing),
+                    plane: start,
+                    height: from - rod.to,
+                });
+                return Ok((made, history));
+            }
+            Depth::Blind(depth) => -self.size(parameters, "depth", depth)?,
+            Depth::AlongNormal(depth) => self.size(parameters, "depth", depth)?,
+            Depth::Through => {
+                let up = plane.normal().vector();
+                let below = |p: V3| (plane.origin() - p).dot(up);
+                -(corners_of(before.bounds())
+                    .map(below)
+                    .into_iter()
+                    .fold(0.0, f64::max)
+                    + BEYOND)
+            }
+        };
+        let (tool, history) = self.prism(solved.drawing, plane, height)?;
+        Ok((before.cut(&tool).map_err(self.shape())?, history))
+    }
+
     fn plane_on(
         &self,
         solid: &Solid,
@@ -499,20 +596,12 @@ impl Growing {
             Work::Pocket { on, sketch, depth } => {
                 let plane = step.plane_on(&before, on, parameters)?;
                 let room = before.bounds();
-                let is_through = *depth == Depth::Through;
-                let height = match depth {
-                    Depth::Blind(depth) => -step.size(parameters, "depth", depth)?,
-                    Depth::AlongNormal(depth) => step.size(parameters, "depth", depth)?,
-                    Depth::Through => {
-                        let up = plane.normal().vector();
-                        let below = |p: V3| (plane.origin() - p).dot(up);
-                        -(corners_of(room).map(below).into_iter().fold(0.0, f64::max) + BEYOND)
-                    }
-                };
                 let solved = step.solved(parameters, sketch)?;
                 self.sketched(step.name, plane, &solved);
-                let (tool, history) = step.prism(solved.drawing, plane, height)?;
-                let made = Arc::new(before.cut(&tool).map_err(step.shape())?);
+                let is_through = matches!(depth, Depth::Through | Depth::Drill(None));
+                let (made, history) =
+                    step.pocket(&before, plane, sketch, depth, solved, parameters)?;
+                let made = Arc::new(made);
                 self.history = if is_through {
                     History::cut_through(&self.history, vec![history], room, &made)
                 } else {
@@ -898,7 +987,7 @@ impl PlannedBody {
             return None;
         };
         let floor = offset.translated_origin();
-        if height != travel
+        if *height != travel.travel()
             || model.floor(&floor)? <= 0.
             || model.required_ceiling(&floor)? >= model.floor(height)?
         {
@@ -988,7 +1077,7 @@ impl Rebuilt {
         let body = part.single_body()?;
         let built = self.part(name)?.single_body()?;
         let parameters = self.model.parameters();
-        let plan = body.extrusion_plan(parameters);
+        let plan = body.extrusion_plan(parameters, built);
         if let Some(capped) = plan.on_caps(&self.model, built, body)
             && let Ok(replay) = capped.built(part.name.as_str(), parameters)
             && replay.matches_solid(&built.solid)

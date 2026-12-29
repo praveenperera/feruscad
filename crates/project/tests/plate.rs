@@ -448,3 +448,51 @@ fn build() -> Result<Design> {
     assert!(solid.volume() > original.parts()[0].single_body().unwrap().solid.volume());
     assert!(solid.bounds().low.z.abs() < 1e-8);
 }
+
+#[test]
+fn project_preserves_drill_entry_and_primitive_height_limits() {
+    let text = r#"//! Signed drill stock and a cylindrical tool
+/// Pad height
+input h: Length = 5mm in -5mm..=10mm
+/// Tool height
+input travel: Length = 9mm in -10mm..=12mm
+fn build() -> Result<Design> {
+    let stock = rectangle(width: 10mm, height: 8mm)?.extrude(h)?
+    let slot = cylinder(radius: 1mm, height: travel, at: (3mm,0mm,-4mm))?
+    let body = stock.cut(slot)?.drill(at: (0mm,0mm,h), way: -Z, radius: 1mm)?
+    design(parts: [part("pin", body)?])
+}"#;
+    let model = lower(&Source::new("holes.fcad", text), key("holes"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let entry: FileName = "holes.fcad".parse().unwrap();
+    let back = reopen(
+        &Project::new(ProjectParts {
+            sources: Sources::new(entry.clone(), [(entry, text.as_bytes().to_vec())]).unwrap(),
+            model,
+            imports: Default::default(),
+            metadata: Default::default(),
+        })
+        .unwrap(),
+    );
+    let model = back
+        .model()
+        .with_parameter_renamed(&key("travel"), &key("length"))
+        .unwrap();
+    let built = model
+        .with_parameter(&key("h"), Formula::mm(-4.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let solid = &built.parts()[0].single_body().unwrap().solid;
+    assert!(solid.contains(v3(-2., 0., -2.)));
+    assert!(!solid.contains(v3(0., 0., -2.)));
+    assert!(!solid.contains(v3(3., 0., -2.)));
+    for length in [0., -4.] {
+        let why = model
+            .with_parameter(&key("length"), Formula::mm(length))
+            .unwrap_err();
+        assert!(why.to_string().contains("length must be a positive length"));
+    }
+}

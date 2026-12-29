@@ -42,7 +42,7 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | examples/knob.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | examples/knob.fcad | knob | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | examples/label.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 |
-| examples/label.fcad | label-engraved | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 11, 12 |
+| examples/label.fcad | label-engraved | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 11, 12 |
 | examples/label.fcad | label-raised | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 9, 10 |
 | examples/measure.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 |
 | examples/measure.fcad | part | CaptureFailed (Empty) | 1, 3, 5, 6, 7, 8, 10, 12, 13 |
@@ -131,7 +131,7 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/knob.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | models/knob.fcad | knob | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | models/label.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 |
-| models/label.fcad | label-engraved | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 11, 12 |
+| models/label.fcad | label-engraved | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 11, 12 |
 | models/label.fcad | label-raised | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 9, 10 |
 | models/ladder/ball-mount.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | models/ladder/ball-mount.fcad | ball | CaptureFailed (Empty) | 2, 5, 7, 8, 9 |
@@ -244,7 +244,7 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/ladder/tool-grip.fcad | grip | CaptureFailed (Empty) | 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 |
 | models/ladder/tube-holder.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 |
 | models/ladder/tube-holder.fcad | cap | CaptureFailed (Empty) | 1, 4, 5, 6, 7, 14, 20, 21 |
-| models/ladder/tube-holder.fcad | holder | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11, 11, 12, 13, 15, 19, 21 |
+| models/ladder/tube-holder.fcad | holder | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11, 11, 12, 13, 15, 16, 17, 18, 19, 21 |
 | models/ladder/twisted-impeller.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7 |
 | models/ladder/twisted-impeller.fcad | part | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7 |
 | models/ladder/vent-grille.fcad | (whole) | CompleteEditableIr |  |

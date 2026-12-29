@@ -107,6 +107,7 @@ impl<'a> Sizes<'a> {
                 Expression::pair(op, self.expression(a)?, self.expression(b)?)
             }
             FormulaExpr::Squared(_) => bail!("square has no Inventor binding"),
+            FormulaExpr::PositiveLength(_) => bail!("unsupported positive length constraint"),
             FormulaExpr::Sin(_)
             | FormulaExpr::Cos(_)
             | FormulaExpr::Tan(_)

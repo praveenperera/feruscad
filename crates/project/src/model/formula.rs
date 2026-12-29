@@ -42,6 +42,7 @@ enum Token {
     Cos,
     Tan,
     Sqrt,
+    PositiveLength,
     Plus,
     Minus,
     Times,
@@ -139,6 +140,10 @@ impl FormulaText {
                     child(a)?;
                     Token::Tan
                 }
+                FormulaExpr::PositiveLength(a) => {
+                    child(a)?;
+                    Token::PositiveLength
+                }
                 FormulaExpr::Sqrt(a) => {
                     child(a)?;
                     Token::Sqrt
@@ -177,6 +182,7 @@ impl FormulaText {
                 | Token::Sin
                 | Token::Cos
                 | Token::Tan
+                | Token::PositiveLength
                 | Token::Sqrt => {
                     let (own, deep) = known.pop().ok_or(FormulaTextError::Loose)?;
                     (
@@ -185,6 +191,7 @@ impl FormulaText {
                             Token::Sin => own.sin(),
                             Token::Cos => own.cos(),
                             Token::Tan => own.tan(),
+                            Token::PositiveLength => own.positive_length(),
                             Token::Sqrt => own.sqrt(),
                             Token::Squared => own.squared(),
                             _ => -own,

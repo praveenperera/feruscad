@@ -150,6 +150,7 @@ pub(super) fn preflight(
         let plane = solved(&step.name)?.plane;
         let start = plane.origin().z;
         let (low, high) = match depth {
+            Depth::Drill(_) => bail!("drill requires a matching pocket"),
             Depth::Through => (f64::NEG_INFINITY, f64::INFINITY),
             Depth::Blind(size) | Depth::AlongNormal(size) => {
                 let distance = model.parameters().value_of(size)?.value * plane.normal().vector().z;
@@ -593,6 +594,7 @@ impl<'a> Translation<'a> {
                     None => bail!("missing pocket sketch"),
                 };
                 let (from, depth) = match depth {
+                    Depth::Drill(_) => bail!("drill requires a matching pocket"),
                     Depth::Through => (From::Sketch, block.height),
                     Depth::AlongNormal(_) if matches!(on, Support::Face(_)) => {
                         bail!("outward cut on a cap");
@@ -925,6 +927,7 @@ impl Translation<'_> {
                 Expr::Size(self.recipe.add_size(k.as_str(), expr)?)
             }
             FormulaExpr::Negative(a) => Expr::Negative(Box::new(self.lower_expr(a)?)),
+            FormulaExpr::PositiveLength(_) => bail!("unsupported positive length constraint"),
             FormulaExpr::Sin(_)
             | FormulaExpr::Cos(_)
             | FormulaExpr::Tan(_)

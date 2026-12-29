@@ -211,6 +211,7 @@ enum SupportText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum DepthText {
+    Drill(Option<FormulaText>),
     Blind(FormulaText),
     AlongNormal(FormulaText),
     Through,
@@ -809,6 +810,9 @@ impl StepText {
                 on: SupportText::of(on)?,
                 sketch: SketchText::of(sketch)?,
                 depth: match depth {
+                    Depth::Drill(own) => {
+                        DepthText::Drill(own.as_ref().map(FormulaText::of).transpose()?)
+                    }
                     Depth::Blind(own) => DepthText::Blind(FormulaText::of(own)?),
                     Depth::AlongNormal(own) => DepthText::AlongNormal(FormulaText::of(own)?),
                     Depth::Through => DepthText::Through,
@@ -854,6 +858,9 @@ impl StepText {
                     on: on.support(legacy_offset)?,
                     sketch,
                     depth: match depth {
+                        DepthText::Drill(own) => {
+                            Depth::Drill(own.map(|f| f.formula()).transpose()?)
+                        }
                         DepthText::Blind(own) => Depth::Blind(own.formula()?),
                         DepthText::AlongNormal(own) => Depth::AlongNormal(own.formula()?),
                         DepthText::Through => Depth::Through,

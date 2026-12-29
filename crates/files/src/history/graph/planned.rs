@@ -305,7 +305,7 @@ fn chain(
         let state = state(own.name.as_str());
         let note = match own.work {
             Work::Pocket {
-                depth: Depth::Through,
+                depth: Depth::Through | Depth::Drill(None),
                 ..
             } => Some("goes through all of the part".into()),
             Work::Pocket {

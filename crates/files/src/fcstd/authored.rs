@@ -20,43 +20,49 @@ use crate::parametric::{
 type Bindings = Vec<(String, String)>;
 
 // parameters use the model's storage units, with units attached at the consuming property
-fn expression(expr: &FormulaExpr, owner: &str) -> String {
+fn expression(expr: &FormulaExpr, owner: &str) -> Result<String, Reason> {
     let render = |e: &FormulaExpr| expression(e, owner);
-    match expr {
+    Ok(match expr {
+        FormulaExpr::PositiveLength(_) => return Err("unsupported positive length constraint"),
         FormulaExpr::Value(q) => q.value.to_string(),
         FormulaExpr::Parameter(key) => format!("{owner}.p_{key}"),
-        FormulaExpr::Negative(e) => format!("(-{})", render(e)),
-        FormulaExpr::Absolute(e) => format!("abs({})", render(e)),
-        FormulaExpr::Sin(e) => format!("sin({})", render(e)),
-        FormulaExpr::Cos(e) => format!("cos({})", render(e)),
-        FormulaExpr::Tan(e) => format!("tan({})", render(e)),
-        FormulaExpr::Sqrt(e) => format!("sqrt({})", render(e)),
-        FormulaExpr::Squared(e) => format!("({} ^ 2)", render(e)),
+        FormulaExpr::Negative(e) => format!("(-{})", render(e)?),
+        FormulaExpr::Absolute(e) => format!("abs({})", render(e)?),
+        FormulaExpr::Sin(e) => format!("sin({})", render(e)?),
+        FormulaExpr::Cos(e) => format!("cos({})", render(e)?),
+        FormulaExpr::Tan(e) => format!("tan({})", render(e)?),
+        FormulaExpr::Sqrt(e) => format!("sqrt({})", render(e)?),
+        FormulaExpr::Squared(e) => format!("({} ^ 2)", render(e)?),
         FormulaExpr::Both(a, op, b) => {
-            let (a, b) = (render(a), render(b));
+            let (a, b) = (render(a)?, render(b)?);
             let sign = match op {
                 FormulaOp::Plus => "+",
                 FormulaOp::Minus => "-",
                 FormulaOp::Times => "*",
                 FormulaOp::Over => "/",
-                FormulaOp::Minimum => return format!("min({a}; {b})"),
-                FormulaOp::Maximum => return format!("max({a}; {b})"),
+                FormulaOp::Minimum => return Ok(format!("min({a}; {b})")),
+                FormulaOp::Maximum => return Ok(format!("max({a}; {b})")),
             };
             format!("({a} {sign} {b})")
         }
-    }
+    })
 }
 
-fn bind(bindings: &mut Bindings, path: String, formula: &Formula) {
+fn bind(bindings: &mut Bindings, path: String, formula: &Formula) -> Result<(), Reason> {
     if !formula.is_fixed() {
         bindings.push((
             path,
-            format!("({}) * 1 mm", expression(formula.view(), "Parameters")),
+            format!("({}) * 1 mm", expression(formula.view(), "Parameters")?),
         ));
     }
+    Ok(())
 }
 
-fn bind_along_normal(bindings: &mut Bindings, state: &SketchState, offset: &Formula) {
+fn bind_along_normal(
+    bindings: &mut Bindings,
+    state: &SketchState,
+    offset: &Formula,
+) -> Result<(), Reason> {
     if !offset.is_fixed() {
         let v = state.plane.normal().vector();
         for (axis, n) in [("x", v.x), ("y", v.y), ("z", v.z)] {
@@ -65,10 +71,11 @@ fn bind_along_normal(bindings: &mut Bindings, state: &SketchState, offset: &Form
                     bindings,
                     format!("Placement.Base.{axis}"),
                     &(offset.clone() * n),
-                );
+                )?;
             }
         }
     }
+    Ok(())
 }
 
 fn bind_plane(
@@ -79,7 +86,7 @@ fn bind_plane(
     match plane {
         PlannedPlane::Canonical { offset, .. } => {
             if let Some(offset) = offset.as_deref() {
-                bind_along_normal(bindings, state, offset);
+                bind_along_normal(bindings, state, offset)?;
             }
             Ok(())
         }
@@ -93,7 +100,7 @@ fn bind_plane(
                 ("y", &facing.origin[1]),
                 ("z", &facing.origin[2]),
             ] {
-                bind(bindings, format!("Placement.Base.{axis}"), coord);
+                bind(bindings, format!("Placement.Base.{axis}"), coord)?;
             }
             Ok(())
         }
@@ -113,7 +120,10 @@ fn variables(objects: &mut Objects, parameters: &Parameters) -> Result<(), Outpu
             .map_err(|e| OutputError::History(e.to_string()))?;
         values.push((property.clone(), value.value));
         if !f.is_fixed() {
-            bindings.push((property, expression(f.view(), "")));
+            bindings.push((
+                property,
+                expression(f.view(), "").map_err(|why| OutputError::History(why.into()))?,
+            ));
         }
     }
     let id = objects.add_hidden(Kind::Variables(values));
@@ -178,7 +188,7 @@ fn feature(
         let Step::Prism(p) = stage.history.step() else {
             return Err("missing pad");
         };
-        bind(&mut bindings, "Length".into(), height);
+        bind(&mut bindings, "Length".into(), height)?;
         (sketch, Some(on), None, Action::Pad(p.height), p)
     } else {
         match &plan.then[row - 1].work {
@@ -191,7 +201,7 @@ fn feature(
                 let Some(Step::Prism(p)) = all.last().map(|tool| tool.step()) else {
                     return Err("missing added pad");
                 };
-                bind(&mut bindings, "Length".into(), height);
+                bind(&mut bindings, "Length".into(), height)?;
                 let (plane, face) = match on {
                     Support::Plane(p) => (Some(p), None),
                     Support::Face(f) => (None, Some((f, None))),
@@ -209,9 +219,10 @@ fn feature(
                     return Err("missing pocket");
                 };
                 let cut = match depth {
+                    Depth::Drill(_) => return Err("drill requires a matching pocket"),
                     Depth::Through => Cut::OneSided { reversed: false },
                     Depth::Blind(f) | Depth::AlongNormal(f) => {
-                        bind(&mut bindings, "Length".into(), f);
+                        bind(&mut bindings, "Length".into(), f)?;
                         Cut::Blind(p.height)
                     }
                 };
@@ -236,7 +247,7 @@ fn feature(
                     Finish::Round(_) => "Radius",
                     Finish::Chamfer(_) => "Size",
                 };
-                bind(&mut bindings, property.into(), f);
+                bind(&mut bindings, property.into(), f)?;
                 return Ok(Feature::Dress {
                     edges,
                     finish,
@@ -303,7 +314,7 @@ fn feature(
                     }
                     _ => return Err(broken),
                 };
-                bind_along_normal(&mut rules, state, &offset);
+                bind_along_normal(&mut rules, state, &offset)?;
             }
             PlannedPlane::Axial { .. } => return Err("cylinder axis cannot be bound in FreeCAD"),
             PlannedPlane::Facing(facing) => {
@@ -547,7 +558,7 @@ pub(crate) fn editable(
             )));
         }
         let body = Body::plan(
-            &body_plan.extrusion_plan(model.parameters()),
+            &body_plan.extrusion_plan(model.parameters(), body_rebuilt),
             body_rebuilt,
             HistoryMode::Strict,
         )?;
@@ -588,7 +599,7 @@ pub(crate) fn write(
         let mut planned_bodies = Vec::with_capacity(plan.body_count());
         for (body_plan, body_rebuilt) in plan.bodies().zip(part.bodies()) {
             let planned = Body::plan(
-                &body_plan.extrusion_plan(model.parameters()),
+                &body_plan.extrusion_plan(model.parameters(), body_rebuilt),
                 body_rebuilt,
                 mode,
             )?;

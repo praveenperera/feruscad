@@ -62,6 +62,8 @@ impl Support {
 /// How far a pocket goes into the material
 #[derive(Clone, Debug, PartialEq)]
 pub enum Depth {
+    /// A round drill against the support normal. With no depth, the entire axis cuts.
+    Drill(Option<Formula>),
     /// This far against the support normal
     Blind(Formula),
     /// This far along the support normal, preserving the tool's sketch axes
@@ -439,6 +441,7 @@ impl PlannedFeature {
                 all.extend(with_sketch(
                     sketch,
                     match depth {
+                        Depth::Drill(own) => own.as_mut(),
                         Depth::Blind(own) | Depth::AlongNormal(own) => Some(own),
                         Depth::Through => None,
                     },
@@ -496,7 +499,9 @@ impl PlannedFeature {
                     Support::Face(_) => Vec::new(),
                     Support::FaceOffset { offset, .. } => vec![Sized::length("offset", offset)],
                 };
-                if let Depth::Blind(depth) | Depth::AlongNormal(depth) = depth {
+                if let Depth::Drill(Some(depth)) | Depth::Blind(depth) | Depth::AlongNormal(depth) =
+                    depth
+                {
                     all.push(Sized::length("depth", depth));
                 }
                 all
@@ -555,7 +560,11 @@ impl PlannedBody {
     ///
     /// Keep intersections and compound tools explicit. Resolve zero offsets against
     /// the current equations only on the writer's copy, so edits can break aliases
-    pub(crate) fn extrusion_plan(&self, parameters: &Parameters) -> Cow<'_, Self> {
+    pub(crate) fn extrusion_plan(
+        &self,
+        parameters: &Parameters,
+        built: &super::RebuiltBody,
+    ) -> Cow<'_, Self> {
         let mut plan = Cow::Borrowed(self);
         if let FirstWork::Pad { on, .. } = &self.first.work
             && on.has_zero_offset(parameters)
@@ -563,7 +572,22 @@ impl PlannedBody {
         {
             on.clear_offset();
         }
+        if let FirstWork::Pad { height, .. } = &self.first.work
+            && matches!(height.view(), super::FormulaExpr::PositiveLength(_))
+            && let FirstWork::Pad { height, .. } = &mut plan.to_mut().first.work
+        {
+            *height = height.travel();
+        }
         for (i, step) in self.then.iter().enumerate() {
+            if let Work::Pocket {
+                depth: Depth::Drill(length),
+                ..
+            } = &step.work
+                && built.stock_below(i, &step.name)
+                && let Work::Pocket { depth, .. } = &mut plan.to_mut().then[i].work
+            {
+                *depth = length.clone().map_or(Depth::Through, Depth::Blind);
+            }
             if let Work::Boolean {
                 op,
                 tool: Operand::Prism { on, sketch, height },
@@ -581,12 +605,12 @@ impl PlannedBody {
                     Boolean::Join => Work::Pad {
                         on,
                         sketch: sketch.clone(),
-                        height: height.clone(),
+                        height: height.travel(),
                     },
                     Boolean::Cut => Work::Pocket {
                         on,
                         sketch: sketch.clone(),
-                        depth: Depth::AlongNormal(height.clone()),
+                        depth: Depth::AlongNormal(height.travel()),
                     },
                     Boolean::Common => continue,
                 };
@@ -680,12 +704,19 @@ impl PlannedBody {
 
     /// Face names from stock that a driven rigid motion can relocate.
     pub(super) fn moved_faces(&self, parameters: &BTreeSet<Key>) -> BTreeSet<String> {
-        let Some(last) = self.then.iter().rposition(|step| {
+        let last = self.then.iter().rposition(|step| {
             matches!(&step.work, Work::Move(by) if !driving(by.sizes(), None).is_disjoint(parameters))
-        }) else {
-            return BTreeSet::new();
-        };
-        self.face_owners_through(last)
+        });
+        let mut moved = last
+            .map(|i| self.face_owners_through(i))
+            .unwrap_or_default();
+        for tool in self.then[last.map_or(0, |i| i + 1)..]
+            .iter()
+            .filter_map(PlannedFeature::construction)
+        {
+            moved.extend(tool.moved_faces(parameters));
+        }
+        moved
     }
 
     /// Every step with the parameters in its stock and its own sizes

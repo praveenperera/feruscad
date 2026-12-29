@@ -2205,3 +2205,23 @@ fn build() -> Result<Design> {{
         );
     }
 }
+
+#[test]
+fn strict_part_export_keeps_omissions_from_loop_stock() {
+    let model = r#"//! Loop stock
+fn slab() -> Result<Solid> {
+    let _ = circle(radius: 1mm)?
+    rectangle(width: 20mm, height: 10mm)?.extrude(5mm)
+}
+fn build() -> Result<Design> {
+    let stocks = [slab()?]
+    let parts = for s in stocks { part("pin", s)? }
+    design(parts: parts)
+}"#;
+    let folder = Folder::new("cad-loop-stock", &[("model.fcad", model)]);
+    let reason = strict_refusal(&folder, "--fcstd", "pin.FCStd", "circle(radius: 1mm)");
+    assert_has(
+        &reason,
+        &["capture_omission", "strict FreeCAD history refused for pin"],
+    );
+}

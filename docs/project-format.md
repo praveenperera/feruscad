@@ -100,7 +100,7 @@ A role has to fit its folder. The other roles are `ledger`, `verifications`, `im
 ```
 
 A value has its amount in the stored unit, which is mm, degrees, tonnes, seconds and kelvin, with the exponents of its unit such as
-`"length": 1`. The signs are `plus`, `minus`, `times`, `over`, `minimum`, `maximum`, `negative`, `absolute`, `squared`, `sin`, `cos`, `tan` and `sqrt`.
+`"length": 1`. The signs are `plus`, `minus`, `times`, `over`, `minimum`, `maximum`, `negative`, `absolute`, `squared`, `sin`, `cos`, `tan`, `sqrt` and `positive_length`.
 The three trigonometric operations take an angle and return a number. A square root takes a
 nonnegative value with even unit exponents and halves each exponent. For example, the
 square root of an area is a length, and the square root of a squared angle is an angle.
@@ -117,6 +117,13 @@ of a finite cut or an explicit through cut. Requirements can also measure the fi
 An `axial` plane stores the origin and a vector normal for a cylinder between two points.
 Pad and prism heights are signed. The start cap stays on the sketch plane. A negative
 height puts the end cap on the opposite side of the plane from its normal.
+The unary `positive_length` operation preserves a length and rejects zero or negative values.
+Box and cylinder heights use it for both stock and Boolean tools.
+
+A round pocket can store its depth as `{"drill": null}` for a hole through the entire
+axis, or `{"drill": <formula>}` for a blind hole. The sketch must contain one circle.
+The drill points against the support normal. The through drill can start anywhere on
+the axis. A blind drill must enter the stock at the mouth, even after a change in pad direction.
 A `rounded_rectangle` loop has a center point key and length formulas for width, height
 and radius. The radius must be nonnegative and its diameter less than both side lengths.
 

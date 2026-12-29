@@ -120,13 +120,18 @@ pub fn lower_part(source: &Source, name: Key, part: Key) -> Result<Capture, Erro
         Scope::Part {
             part,
             reached: BTreeSet::new(),
+            evaluated: BTreeSet::new(),
         },
     )
 }
 
 enum Scope {
     Design,
-    Part { part: Key, reached: BTreeSet<Span> },
+    Part {
+        part: Key,
+        reached: BTreeSet<Span>,
+        evaluated: BTreeSet<Span>,
+    },
 }
 
 #[derive(Clone)]
@@ -137,6 +142,11 @@ enum Owner {
 }
 
 impl Scope {
+    fn retains_loss(&self, owner: &Owner) -> bool {
+        self.includes(owner)
+            || matches!((self, owner), (Self::Part { evaluated, .. }, Owner::Binding(span)) if evaluated.contains(span))
+    }
+
     fn includes(&self, owner: &Owner) -> bool {
         match (self, owner) {
             (Self::Design, _) | (_, Owner::Global) => true,
@@ -166,7 +176,7 @@ fn capture_scope(source: &Source, name: Key, scope: Scope) -> Result<Capture, Er
         let notes: Vec<_> = state
             .notes
             .into_iter()
-            .filter(|(owner, _)| state.scope.includes(owner))
+            .filter(|(owner, _)| state.scope.retains_loss(owner))
             .map(|(_, note)| note)
             .collect();
         let mut model =
@@ -685,26 +695,33 @@ fn keep_check(check: &Check, checks: &mut CheckParams) -> bool {
     }
 }
 
+// A loop evaluates every row, but only the selected row's formulas drive its part.
+fn trace(
+    syntax: &Syntax<'_>,
+    definitions: &BTreeMap<Span, Resolved>,
+    reached: &mut BTreeSet<Span>,
+    mut pending: Vec<Span>,
+) {
+    while let Some(span) = pending.pop() {
+        for helper in syntax.helper_bodies(span) {
+            if reached.insert(helper) {
+                pending.push(helper);
+            }
+        }
+        for declaration in syntax.reads(span) {
+            if let Some(definition) = definitions.get(&declaration)
+                && reached.insert(definition.written)
+            {
+                pending.push(definition.written);
+            }
+        }
+    }
+}
+
 impl Lower<'_> {
     fn reach(&mut self, body: Span) {
-        let Scope::Part { reached, .. } = &mut self.scope else {
-            return;
-        };
-        // follow checked declaration sites even through expressions that failed to lower
-        let mut pending = vec![body];
-        while let Some(span) = pending.pop() {
-            for helper in self.syntax.helper_bodies(span) {
-                if reached.insert(helper) {
-                    pending.push(helper);
-                }
-            }
-            for declaration in self.syntax.reads(span) {
-                if let Some(definition) = self.definitions.get(&declaration)
-                    && reached.insert(definition.written)
-                {
-                    pending.push(definition.written);
-                }
-            }
+        if let Scope::Part { reached, .. } = &mut self.scope {
+            trace(self.syntax, &self.definitions, reached, vec![body]);
         }
     }
 
@@ -1123,7 +1140,10 @@ impl Lower<'_> {
         } else {
             BTreeMap::new()
         };
-        if let Scope::Part { reached, .. } = &mut self.scope {
+        if let Scope::Part {
+            reached, evaluated, ..
+        } = &mut self.scope
+        {
             let mut used: BTreeSet<_> = self
                 .parts
                 .parts
@@ -1136,6 +1156,15 @@ impl Lower<'_> {
                     used.extend(formula.parameters());
                 }
             }
+            let missing = self
+                .notes
+                .iter()
+                .filter_map(|(owner, _)| match owner {
+                    Owner::Binding(span) if evaluated.contains(span) => Some(*span),
+                    _ => None,
+                })
+                .collect();
+            trace(self.syntax, &self.definitions, reached, missing);
         }
         let mut checks = CheckParams::new(&self.formulas, &self.scope, &input_keys);
         if let Some(design) = &design {

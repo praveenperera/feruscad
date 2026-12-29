@@ -25,6 +25,7 @@ fn every_formula_node_round_trips_through_the_public_view() {
             FormulaExpr::Sin(inner) => rebuild(inner).sin(),
             FormulaExpr::Cos(inner) => rebuild(inner).cos(),
             FormulaExpr::Tan(inner) => rebuild(inner).tan(),
+            FormulaExpr::PositiveLength(inner) => rebuild(inner).positive_length(),
             FormulaExpr::Sqrt(inner) => rebuild(inner).sqrt(),
             FormulaExpr::Squared(inner) => rebuild(inner).squared(),
             FormulaExpr::Both(left, op, right) => {
