@@ -209,7 +209,8 @@ function isOptionalAbsentCadManifest(urlPath) {
 const notFound = [];
 const server = createServer((req, res) => {
   const urlPath = new URL(req.url, "http://127.0.0.1").pathname;
-  const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
+  const clean = urlPath.replace(/^\/+/, "");
+  const rel = urlPath.endsWith("/") ? `${clean}index.html` : clean;
   const full = resolve(SITE_DIR, normalize(rel));
   if (!full.startsWith(SITE_DIR + "/") && full !== SITE_DIR) {
     res.writeHead(403).end();
@@ -3732,6 +3733,68 @@ fn build() -> Result<Design> {
     console.log(`PASS ${vp.name} (${vp.width}x${vp.height}): zoom, pan and orbit stay through rebuilds and rollback, and reset with the view or model`);
   };
   await Promise.all([...VIEWPORTS, SHORT_IPHONE_VIEWPORTS[0]].map(verifyViewerCamera));
+
+  const verifyFooterAndAgents = async () => {
+    const expectedFooter = ["GitHub", "Documentation", "AI agents", "License"];
+    const rawLlms = await Promise.all([
+      fetch(`${origin}/llms.txt`),
+      fetch(`${origin}/llms-full.txt`),
+    ]);
+    for (const [label, res] of [["/llms.txt", rawLlms[0]], ["/llms-full.txt", rawLlms[1]]]) {
+      assert.equal(res.status, 200, `${label} must remain publicly available`);
+      const text = await res.text();
+      assert.ok(text.includes("FerusCAD") && text.length > 500, `${label} must serve non-empty docs`);
+    }
+
+    for (const vp of [...VIEWPORTS, SHORT_IPHONE_VIEWPORTS[0]]) {
+      for (const colorScheme of ["light", "dark"]) {
+        const context = await browser.newContext({
+          viewport: { width: vp.width, height: vp.height },
+          colorScheme,
+          permissions: ["clipboard-read", "clipboard-write"],
+        });
+        const page = await context.newPage();
+        const errors = [];
+        page.on("pageerror", (e) => errors.push(e.message));
+        page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
+
+        for (const path of ["/", "/convert/", "/agents/"]) {
+          await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
+          const footerLinks = await page.locator("footer nav a").evaluateAll((els) =>
+            els.map((a) => ({ text: a.textContent.trim(), href: a.getAttribute("href") }))
+          );
+          assert.deepEqual(
+            footerLinks.map((l) => l.text),
+            expectedFooter,
+            `${vp.name} ${colorScheme} ${path}: footer links mismatch`
+          );
+          assert.ok(
+            !footerLinks.some((l) => /llms(?:-full)?\.txt/i.test(l.text) || /llms(?:-full)?\.txt/i.test(l.href || "")),
+            `${vp.name} ${colorScheme} ${path}: raw llms links must not appear in footer`
+          );
+          assert.equal(footerLinks[2].href, "/agents/", `${path}: AI agents footer link must target /agents/`);
+          const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+          assert.ok(overflow <= 1, `${vp.name} ${colorScheme} ${path}: horizontal overflow ${overflow}px`);
+        }
+
+        const agentsBody = await page.locator("main").innerText();
+        assertPublicPlaygroundCopy(agentsBody, `${vp.name} ${colorScheme} /agents/`);
+        const llmsLinks = await page.locator('main a[href="/llms.txt"], main a[href="/llms-full.txt"]').evaluateAll((els) =>
+          [...new Set(els.map((a) => a.getAttribute("href")))].sort()
+        );
+        assert.deepEqual(llmsLinks, ["/llms-full.txt", "/llms.txt"], `${vp.name} ${colorScheme} /agents/: must link both llms files`);
+
+        const firstCopy = page.locator(".cmd .copy").first();
+        await firstCopy.click();
+        await page.waitForFunction(() => document.querySelector(".cmd .copy")?.textContent === "Copied");
+
+        assert.deepEqual(errors, [], `${vp.name} ${colorScheme} /agents/ errors: ${errors.join("; ")}`);
+        await context.close();
+      }
+    }
+    console.log("PASS footer and /agents/ onboarding page (desktop + mobile, light + dark)");
+  };
+  await verifyFooterAndAgents();
 
   assert.deepEqual(notFound, [], `404 requests: ${notFound.join(", ")}`);
   console.log("ALL SHOWCASE CHECKS PASSED");

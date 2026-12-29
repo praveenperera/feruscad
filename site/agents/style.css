@@ -1,0 +1,132 @@
+.agents-main {
+  padding-block: clamp(2rem, 4vw, 3.75rem) clamp(3rem, 5vw, 4.5rem);
+}
+
+.agents-hero {
+  max-width: 48rem;
+  padding-bottom: clamp(2rem, 3.5vw, 3rem);
+  border-bottom: 1px solid var(--line);
+}
+
+.agents-hero h1 {
+  font-size: clamp(2.25rem, 4.4vw, 3.5rem);
+  line-height: 1.03;
+  letter-spacing: -.04em;
+}
+
+.agents-hero h1 span {
+  color: var(--orange);
+}
+
+.agents-hero .lead {
+  margin: 1.15rem 0 1.65rem;
+  font-size: clamp(1.04rem, 1.45vw, 1.2rem);
+  line-height: 1.55;
+  color: var(--soft);
+}
+
+.agents-section {
+  padding-top: clamp(2rem, 3.5vw, 3rem);
+}
+
+.agents-section h2 {
+  font-size: clamp(1.45rem, 2.3vw, 1.95rem);
+  margin-bottom: .75rem;
+}
+
+.section-intro {
+  color: var(--soft);
+  margin-bottom: 1.25rem;
+  max-width: 46rem;
+}
+
+.agents-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.agent-card {
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1.25rem 1.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+}
+
+.agent-card h3 {
+  font-size: 1.15rem;
+}
+
+.agent-card p {
+  color: var(--soft);
+  font-size: .98rem;
+}
+
+.agent-card .card-meta {
+  font-size: .9rem;
+  margin-top: auto;
+  padding-top: .25rem;
+}
+
+.workflow-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 1.25rem;
+  counter-reset: agent-step;
+}
+
+.workflow-steps li {
+  counter-increment: agent-step;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1.2rem 1.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+}
+
+.workflow-steps h3::before {
+  content: counter(agent-step) ". ";
+  color: var(--mark);
+}
+
+.workflow-steps p {
+  color: var(--soft);
+  font-size: .98rem;
+  max-width: 52rem;
+}
+
+.agents-main .cmd {
+  margin-top: .3rem;
+}
+
+.agents-main .cmd code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ref-links {
+  margin: .75rem 0 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: .65rem;
+  color: var(--soft);
+  max-width: 52rem;
+}
+
+.ref-links a {
+  color: var(--ink);
+  font-weight: 550;
+}
+
+@media (max-width: 780px) {
+  .agents-grid {
+    grid-template-columns: 1fr;
+  }
+}
