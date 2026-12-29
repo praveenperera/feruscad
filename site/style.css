@@ -183,7 +183,6 @@ figcaption a:hover { border-color: currentColor; }
   font-size: .82rem; line-height: 1.35; color: var(--soft);
 }
 .wb-status-text[data-state="dirty"],
-.wb-status-text[data-state="pending"],
 .wb-status-text[data-state="rebuilding"] { color: var(--mark); font-weight: 580; }
 .wb-status-text[data-state="rebuilding"]::before {
   content: ""; width: .48rem; height: .48rem; border-radius: 999px;

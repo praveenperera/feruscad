@@ -144,7 +144,7 @@ for (const { slug } of DEMOS) {
   assert.match(hingeCheck, /^holds body-gap:hinge:/m, "barrel-hinge check.txt must verify body-gap:hinge");
 }
 
-const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli|physical\s+testing|unprinted|verified\s+in\s+cad|no\s+printed\s+photos|not\s+(?:yet\s+)?physically\s+printed|not\s+a\s+recorded\s+user\s+prompt|reconstructed|press\s+play|drag\s+explode|click\s+reassemble|turn\s+on\s+cross-section|test-opened|will\s+print\s+successfully|guaranteed\s+to\s+print|checked\s+in\s+[\d.]+\s*ms|drag\s+a\s+slider|adjust\s+sliders\s+or\s+edit\s+code|until\s+[\d.]+\s+is\s+(?:released|live|published)|source\s+tab\s+until|before\s+[\d.]+\s+is\s+(?:released|live|published))\b|~?\d+[–-]\d+\s*s\b|\(\d+\s*ms\)/i;
+const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli|physical\s+testing|unprinted|verified\s+in\s+cad|no\s+printed\s+photos|not\s+(?:yet\s+)?physically\s+printed|not\s+a\s+recorded\s+user\s+prompt|reconstructed|press\s+play|drag\s+explode|click\s+reassemble|turn\s+on\s+cross-section|test-opened|will\s+print\s+successfully|guaranteed\s+to\s+print|checked\s+in\s+[\d.]+\s*ms|drag\s+a\s+slider|adjust\s+sliders\s+or\s+edit\s+code|release\s+to\s+update|until\s+[\d.]+\s+is\s+(?:released|live|published)|source\s+tab\s+until|before\s+[\d.]+\s+is\s+(?:released|live|published))\b|~?\d+[–-]\d+\s*s\b|\(\d+\s*ms\)/i;
 
 function assertPublicPlaygroundCopy(text, label) {
   const match = FORBIDDEN_PUBLIC_COPY.exec(text || "");
@@ -1035,6 +1035,7 @@ try {
         readout: document.querySelector('#demo-params .param-field[data-param="thickness"] .param-value').textContent,
         statusState: document.getElementById("playground-status").dataset.state,
         statusText: document.getElementById("playground-status").textContent.trim(),
+        statusBarDisplay: getComputedStyle(document.getElementById("playground-status-bar")).display,
         ariaBusy: document.getElementById("demo-workbench").getAttribute("aria-busy"),
         disabled3mf: link3mf.getAttribute("aria-disabled"),
         disabledFcad: linkFcad.getAttribute("aria-disabled"),
@@ -1044,9 +1045,10 @@ try {
       };
     });
     assert.equal(gearboxPending.readout, "10 mm", `${vp.name}: planetary-gearbox readout should update live on input`);
-    assert.equal(gearboxPending.statusState, "pending", `${vp.name}: planetary-gearbox should wait for release on input`);
-    assert.equal(gearboxPending.statusText, "Release to update", `${vp.name}: planetary-gearbox pending status must omit timing filler`);
-    assertPublicPlaygroundCopy(gearboxPending.statusText, `${vp.name} planetary-gearbox pending`);
+    assert.equal(gearboxPending.statusState, "idle", `${vp.name}: planetary-gearbox status must stay hidden while dragging`);
+    assert.equal(gearboxPending.statusText, "", `${vp.name}: planetary-gearbox must not show Release to update while dragging`);
+    assert.equal(gearboxPending.statusBarDisplay, "none", `${vp.name}: status bar must stay hidden while dragging without real work`);
+    assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} planetary-gearbox dragging`);
     assert.equal(gearboxPending.ariaBusy, "false");
     assert.equal(gearboxPending.disabled3mf, "true", `${vp.name}: default .3mf must be disabled while slider diverges`);
     assert.equal(gearboxPending.disabledFcad, "true", `${vp.name}: default .fcad must be disabled while slider diverges`);
@@ -1157,18 +1159,22 @@ try {
         el.dispatchEvent(new Event("input", { bubbles: true }));
       });
 
-      // while debouncing/rebuilding, downloads are immediately disabled and default CAD menu is hidden
+      // while debouncing before real work starts, status bar stays hidden and downloads disable immediately
       const trayPending = await page.evaluate(() => ({
         statusState: document.getElementById("playground-status").dataset.state,
+        statusText: document.getElementById("playground-status").textContent.trim(),
+        statusBarDisplay: getComputedStyle(document.getElementById("playground-status-bar")).display,
         ariaBusy: document.getElementById("demo-workbench").getAttribute("aria-busy"),
         disabled3mf: document.getElementById("demo-3mf").getAttribute("aria-disabled"),
         disabledFcad: document.getElementById("demo-get").getAttribute("aria-disabled"),
         cadHidden: document.getElementById("demo-cad-menu").hidden,
         cadListCount: document.querySelectorAll("#demo-cad-list a").length,
       }));
-      assert.equal(trayPending.statusState, "rebuilding");
-      assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} rebuilding state`);
-      assert.equal(trayPending.ariaBusy, "true");
+      assert.equal(trayPending.statusState, "idle");
+      assert.equal(trayPending.statusText, "");
+      assert.equal(trayPending.statusBarDisplay, "none");
+      assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} debouncing drag state`);
+      assert.equal(trayPending.ariaBusy, "false");
       assert.equal(trayPending.disabled3mf, "true", "downloads must disable immediately while custom rebuild is pending");
       assert.equal(trayPending.disabledFcad, "true");
       assert.equal(trayPending.cadHidden, true, "#demo-cad-menu must hide immediately while custom rebuild is pending");
@@ -1256,11 +1262,13 @@ try {
       });
       const awayState = await page.evaluate(() => ({
         statusState: document.getElementById("playground-status").dataset.state,
+        statusBarDisplay: getComputedStyle(document.getElementById("playground-status-bar")).display,
         ariaBusy: document.getElementById("demo-workbench").getAttribute("aria-busy"),
         disabled3mf: document.getElementById("demo-3mf").getAttribute("aria-disabled"),
       }));
-      assert.equal(awayState.statusState, "rebuilding");
-      assert.equal(awayState.ariaBusy, "true");
+      assert.equal(awayState.statusState, "idle");
+      assert.equal(awayState.statusBarDisplay, "none");
+      assert.equal(awayState.ariaBusy, "false");
       assert.equal(awayState.disabled3mf, "true");
 
       await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {

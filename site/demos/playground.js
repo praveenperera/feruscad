@@ -917,11 +917,10 @@ function mountPlayground(api) {
         invalidateInFlight(state);
         markDownloadsPending(state);
 
+        setStatus(state, "idle", idleMessage());
         if (state.part?.slowRebuild) {
-          setStatus(state, "pending", "Release to update");
           return;
         }
-        setStatus(state, "rebuilding", rebuildingMessage());
         state.debounceTimer = setTimeout(() => {
           state.debounceTimer = null;
           if (active === state) void runControlRebuild(state);
