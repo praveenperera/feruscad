@@ -79,20 +79,6 @@ impl<'a> MeshJob<'a> {
             if part.shapes.is_empty() || part.places.is_empty() {
                 return Err(Refusal::UnavailableItem { id: part.id.into() });
             }
-            if writer == Writer::Glb && part.places.iter().any(|p| p.rounded_rotation().is_some()) {
-                transfers.push(
-                    Transfer::imported(
-                        part.id,
-                        "rotation",
-                        Outcome::Approximated,
-                        "rounded_rotation_normalized",
-                    )
-                    .detail(format!(
-                        "Rounded {} axes were restored to a rigid rotation",
-                        source.name().to_ascii_uppercase()
-                    )),
-                );
-            }
             writer.describe(part, source, transfers);
             if writer == Writer::Threemf {
                 // the writer groups build items by object. Keep the first name and
@@ -150,21 +136,25 @@ impl<'a> MeshJob<'a> {
 
     /// Triangles stored before rounding, including a mesh for each baked placement
     pub(super) fn encoded_triangles(&self) -> usize {
-        let copies = |part: &Part<'_>| match self.writer {
+        let copies = |part: &Part<'_>, shape: &Solid| match self.writer {
             Writer::Stl | Writer::Obj => part.places.len(),
             Writer::Threemf => threemf_groups(part).count(),
             Writer::Glb => {
-                let baked = part.places.iter().filter(|p| p.glb_placement().is_none());
-                let baked = baked.count();
+                let baked = part
+                    .places
+                    .iter()
+                    .filter(|p| matches!(p.glb_transform(shape), GlbTransform::Bake))
+                    .count();
                 baked + usize::from(baked < part.places.len())
             }
         };
         self.parts
             .iter()
             .flat_map(|part| {
-                let copies = copies(part);
-                let shapes = part.shapes.iter();
-                shapes.map(move |s| s.solid().triangle_count().saturating_mul(copies))
+                part.shapes.iter().map(move |s| {
+                    let solid = s.solid();
+                    solid.triangle_count().saturating_mul(copies(part, solid))
+                })
             })
             .fold(0, usize::saturating_add)
     }
@@ -250,9 +240,11 @@ impl<'a> MeshJob<'a> {
         // only rigid maps fit a GLB placement in the solid writer
         let mut nodes = Vec::new();
         for (part, shape, node) in self.occurrences() {
-            let (shape, place): (Cow<'_, Painted>, _) = match node.glb_placement() {
-                Some(place) => (Cow::Borrowed(shape), place),
-                None => (
+            let (shape, place): (Cow<'_, Painted>, _) = match node.glb_transform(shape.solid()) {
+                GlbTransform::Rigid(place) | GlbTransform::Rounded(place) => {
+                    (Cow::Borrowed(shape), place)
+                }
+                GlbTransform::Bake => (
                     Cow::Owned(shape.moved(node.at).map_err(encoding)?),
                     Placement::STILL,
                 ),
@@ -391,41 +383,62 @@ fn threemf_groups<'a, 'n>(part: &'a Part<'n>) -> impl Iterator<Item = &'a [Occur
         .chunk_by(|a, b| !a.at.mirrors() && !b.at.mirrors())
 }
 
-impl<N> Occurrence<N> {
-    // encoding may restore a rounded rotation, but readback must use the source map
-    fn glb_placement(&self) -> Option<Placement> {
-        Placement::new(self.at)
-            .ok()
-            .or_else(|| self.rounded_rotation())
-    }
+enum GlbTransform {
+    Rigid(Placement),
+    Rounded(Placement),
+    Bake,
+}
 
-    // six decimal places can put a true rotation outside Placement's 1e-9 limit
-    fn rounded_rotation(&self) -> Option<Placement> {
-        if self.axes != MeshAxes::Matrix {
-            return None;
-        }
+impl<N> Occurrence<N> {
+    fn glb_transform(&self, solid: &Solid) -> GlbTransform {
         let at = self.at;
-        if Placement::new(at).is_ok() || at.x.cross(at.y).dot(at.z) <= 0. {
-            return None;
+        if let Ok(place) = Placement::new(at) {
+            return GlbTransform::Rigid(place);
         }
-        let x = at.x.unit();
-        let z = x.cross(at.y).unit();
-        let y = z.cross(x);
-        let delta = (at.x - x).len().max((at.y - y).len()).max((at.z - z).len());
-        if delta > 2e-6
-            || [at.x, at.y, at.z]
+        if self.axes != MeshAxes::Matrix {
+            return GlbTransform::Bake;
+        }
+
+        let mut turned_length = None;
+        for axis in [at.x, at.y, at.z] {
+            let length = axis.len();
+            let aligned = [axis.x, axis.y, axis.z]
                 .into_iter()
-                .all(|v| [v.x, v.y, v.z].into_iter().filter(|&c| c != 0.).count() == 1)
-        {
-            return None;
+                .filter(|&c| c != 0.)
+                .count()
+                == 1;
+            let expected = if aligned {
+                1.
+            } else {
+                *turned_length.get_or_insert(length)
+            };
+            if (length - expected).abs() > 1e-9 || (length - 1.).abs() > 2e-6 {
+                return GlbTransform::Bake;
+            }
         }
-        Placement::new(Affine {
-            x,
-            y,
-            z,
+        let unit = Affine {
+            x: at.x.unit(),
+            y: at.y.unit(),
+            z: at.z.unit(),
             origin: at.origin,
-        })
-        .ok()
+        };
+        let Ok(rotation) = Placement::new(unit) else {
+            return GlbTransform::Bake;
+        };
+
+        let local = solid.bounds();
+        let extent = local.high.high(-local.low);
+        let abs = |v: V3| v.high(-v);
+        let drift = abs(at.x - unit.x) * extent.x
+            + abs(at.y - unit.y) * extent.y
+            + abs(at.z - unit.z) * extent.z;
+        // reserve one float32 epsilon for vertex rounding during encoding
+        let radius = local.low.len().max(local.high.len());
+        if drift.len() <= bounds_tolerance(radius) - radius * f64::from(f32::EPSILON) {
+            GlbTransform::Rounded(rotation)
+        } else {
+            GlbTransform::Bake
+        }
     }
 }
 
@@ -442,6 +455,10 @@ fn bounds(points: impl Iterator<Item = V3>) -> Bounds {
     points.fold(Bounds::NONE, |b, p| b.join(Bounds { low: p, high: p }))
 }
 
+fn bounds_tolerance(scale: f64) -> f64 {
+    1e-6 + scale * f64::from(f32::EPSILON) * 2.
+}
+
 fn check_bounds(solid: &Solid, at: Affine, writer: Writer, actual: Bounds) -> Result<(), Refusal> {
     limit_now().map_or(Ok(()), Err)?;
     let expected = bounds(solid.points().iter().map(|&p| at.point(p)));
@@ -456,7 +473,7 @@ fn check_bounds(solid: &Solid, at: Affine, writer: Writer, actual: Bounds) -> Re
         let gain = at.x.len().max(at.y.len()).max(at.z.len()).max(1.);
         scale = scale.max(local.low.len().max(local.high.len()) * gain);
     }
-    let tolerance = 1e-6 + scale * f64::from(f32::EPSILON) * 2.;
+    let tolerance = bounds_tolerance(scale);
     if (actual.low - expected.low).len() > tolerance
         || (actual.high - expected.high).len() > tolerance
     {
@@ -490,8 +507,37 @@ impl Writer {
                 Self::Obj | Self::Stl => {
                     transfers.push(instances(Unsupported, "placements_baked_into_triangles"))
                 }
-                Self::Glb if part.places.iter().any(|p| p.glb_placement().is_none()) => {
-                    transfers.push(instances(Translated, "non_rigid_transform_baked"))
+                Self::Glb => {
+                    let mut rounded = false;
+                    let mut baked = false;
+                    for shape in part.shapes {
+                        for place in &part.places {
+                            match place.glb_transform(shape.solid()) {
+                                GlbTransform::Rigid(_) => {}
+                                GlbTransform::Rounded(_) => rounded = true,
+                                GlbTransform::Bake => baked = true,
+                            }
+                        }
+                    }
+                    if rounded {
+                        transfers.push(
+                            Transfer::imported(
+                                part.id,
+                                "rotation",
+                                Approximated,
+                                "rounded_rotation_normalized",
+                            )
+                            .detail(format!(
+                                "Rounded {} axes were restored to a rigid rotation",
+                                source.name().to_ascii_uppercase()
+                            )),
+                        );
+                    }
+                    transfers.push(if baked {
+                        instances(Translated, "non_rigid_transform_baked")
+                    } else {
+                        instances(Preserved, "shared_meshes_and_placements")
+                    });
                 }
                 Self::Threemf if part.places.iter().any(|p| p.at.mirrors()) => {
                     let mirrors = part.places.iter().filter(|p| p.at.mirrors()).count();

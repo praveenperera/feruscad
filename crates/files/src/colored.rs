@@ -62,20 +62,20 @@ impl ColoredTriangles {
             .iter()
             .flatten()
             .fold(Bounds::NONE, |b, &p| b.join(Bounds { low: p, high: p }));
-        let center = bounds.center();
-        // a rotation or stretch can also make the local span wider than the placed span
+        let center = bounds.low * 0.5 + bounds.high * 0.5;
         let half = (bounds.high - center).high(center - bounds.low);
-        let span = half.x.max(half.y).max(half.z);
-        let scale = if span > REACH {
-            (span / REACH).next_up()
-        } else {
-            1.
-        };
-        let inverse = scale.recip();
+        let [x, y, z] = [half.x, half.y, half.z].map(|span| {
+            if span > REACH {
+                (span / REACH).next_up()
+            } else {
+                1.
+            }
+        });
+        let inverse = Affine::scale(x.recip(), y.recip(), z.recip(), ORIGIN);
         for point in self.places.iter_mut().flatten() {
-            *point = (*point - center) * inverse;
+            *point = inverse.vector(*point - center);
         }
-        let mut basis = Affine::scale(scale, scale, scale, ORIGIN);
+        let mut basis = Affine::scale(x, y, z, ORIGIN);
         basis.origin = center;
         Ok((self.finish()?, basis))
     }
