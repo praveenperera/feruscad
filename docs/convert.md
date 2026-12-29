@@ -37,7 +37,7 @@ The browser reads **Fusion 360 F3D** documents, self-contained **F3Z** packages,
 
 1. Check the scale. Solid CAD, 3MF, and GLB carry units. Set **Source unit** for STL, OBJ, or scaleless drawings (for example, **in** if `1` means one inch).
 2. Check the counts. A part can have multiple placements. **Incomplete** means an item could not be used; **Unknown** means its contents could not be identified. Missing references stay unresolved.
-3. Choose a target and optional selection. Select specific parts, placements, or layers to export a subset. For an incomplete assembly, click **Use all available items** to omit missing members. Review any STEP repairs before accepting them.
+3. Choose a target and optional selection. Select specific parts, placements, or layers to export a subset. For an incomplete assembly, click **Use all available items** to omit missing members. Review any STEP, Parasolid, or SOLIDWORKS geometry repairs before accepting them.
 4. Read the plan. It lists property origins, changes, and remedies. Select **Convert** to write and read-back-check the output.
 5. Orbit a 3D preview or pan/zoom a 2D drawing, then download the converted file and **report.json**.
 
@@ -49,7 +49,7 @@ Converting exact solids to meshes tessellates curved faces into triangles. Mesh 
 
 The page loads HTML, scripts, styles, fonts, and WebAssembly modules only from the same origin (`default-src 'self'; connect-src 'self'`). The core WebAssembly module loads first; the extended module loads on demand only when you open a Fusion or Inventor file or export to Inventor IPT. All conversion runs inside a local Web Worker. No file contents, filenames, previews, or analytics leave your browser, and the converter never fetches external references.
 
-Browser limits: 25 MiB per file (128 MiB unpacked compound stream data for Inventor and SOLIDWORKS), 500,000 placed triangles, and 500,000 encoded output triangles (shared meshes count once for GLB/3MF and once per placed copy for STL/OBJ). Fusion limits unpacked structural data to 8 MiB per member and 32 MiB total (including embedded documents) in both browser and CLI. Direct WASM callers can pass `"preview": "none"` to skip building a preview mesh.
+Browser limits: 25 MiB per file (128 MiB unpacked compound stream data for Inventor and SOLIDWORKS), 500,000 placed triangles, and 500,000 encoded output triangles (shared meshes count once for GLB/3MF and once per placed copy for STL/OBJ). Fusion limits archives to 4,096 entries and unpacked structural data to 8 MiB per member and 32 MiB total (including embedded documents) in both browser and CLI. Direct WASM callers can pass `"preview": "none"` to skip building a preview mesh.
 
 For STL or OBJ files between 25 MiB and 64 MiB, choose **Source unit** to generate the matching local CLI command. Click **Cancel** during a job to terminate the worker and clear state; if the worker runs out of memory, the copyable CLI command stays available. Files over 64 MiB must be split or reduced in the source CAD application first. There is no server fallback.
 

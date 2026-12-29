@@ -10,7 +10,7 @@ not do its job.
 | A part, a hook or a clip is too weak | Print it, and load it with care. Parts split most easily between two layers, so let the load run along the layers |
 | A clip does not bend far enough, or breaks | Print the clip alone first |
 | A spring is too soft or too stiff | Print it and try |
-| A hinge, a slide or a lid jams on its way | Check `clearance` in more than one position, which you model yourself. The check looks at the position in the model and at no other |
+| A hinge, a slide or a lid jams on its way | Add a `motion` (`keeps_clear`), `slide`, `turn`, or `mechanism` check along the travel path; static `clearance` checks only the modeled pose, and no check tests friction, torque, or flex |
 | A floor or a lid is too thin | At least 0.8 mm. A floor of 0.1 mm passes every check, so look at the cut in the picture |
 | A hole is in the wrong place, or missing | Compare the volume, and look at the picture |
 | A cutter ended just below the surface | Let it stick out by 1 mm. The skin that stays is as thin as you left it, and passes |
@@ -152,8 +152,7 @@ External file contents are held at the declared defaults when checking ranges.
 - **Rounds need room.** `fillet` and `chamfer` refuse a size that does not fit. Choose all edges that meet at a corner in one step, since a
   second round across the first one is often refused
 - **`shell` refuses some shapes.** `any_shell` tries it too, and then builds the wall on a grid. Its `.way` says how far off that is
-- **No joints and movements.** There is no call for a hinge, a clip or a ball joint yet, so you draw them, as in [recipes.md](recipes.md). No check
-  moves a part. Only `mesh` proves that two gears turn
+- **Joint geometry is modeled explicitly.** There is no built-in call for a hinge, a clip, or a ball joint, so you model them as in [recipes.md](recipes.md). `motion` (`keeps_clear`, `stays_clear`, `stays_down`), `slide`, `turn`, `mesh`, and `mechanism` check geometric clearance along declared travel and assembly paths, but do not model friction, holding torque, or snap-clip deflection
 - **The program stops a model** that builds for more than 120 seconds, makes a solid of more than 4 million triangles or needs more than
   4 GB of memory. The error says which limit it was
 - **A design has at most 36 plates**, since OrcaSlicer opens no more in one file

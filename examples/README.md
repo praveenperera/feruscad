@@ -37,6 +37,15 @@ feruscad export examples/plate.fcad --fcstd plate.FCStd --ipt plate.ipt --sldprt
 
 Note that `knob.fcad`, `label.fcad`, `nameplate.fcad`, and `sensorbox.fcad` load `../fonts/inter/Inter-Bold-subset.ttf`, and `measure.fcad` loads `../models/ladder/given/machine.stl` relative to `examples/`.
 
+## Print, material, and testing notes
+
+None of these examples have been physically printed or verified yet; checks verify modeled geometry, clearances, and print-bed orientation only.
+
+- **General enclosures, boxes, and plates** (`starter.fcad`, `sensorbox.fcad`, `plate.fcad`, `channel.fcad`, `bassinet.fcad`): PLA works well for rigid indoor desk parts; PETG is better where lid/tab flex or mild heat resistance helps. Print each part on its flat outer base or lid top (see each file's `print:` orientation).
+- **Load-bearing brackets and tool handles** (`bracket.fcad`, `handle.fcad`): PETG resists creep and brittle fracture better than PLA under sustained load; print brackets flat on their side profile when possible so layer lines run across the load path rather than peeling along the bend.
+- **Threads and moving mechanisms** (`screw.fcad`, `crank.fcad`): PLA or PETG both print cleanly, with PETG offering more forgiveness on repeated assembly. Print screws upright or split per the file's `print:` setting, keep layer height `<= 0.2 mm` for threads, and test one pair on your printer before scaling up (modeled thread/pin clearances do not guarantee friction or wear life).
+- **Interactive showcase assemblies** ([site/demos/](../site/demos/)): `phone-stand`, `sensor-enclosure` (snap-fit enclosure: seated clearance is checked in CAD, while insertion/removal flex and repeated-use fatigue are unverified; PETG is a better candidate than PLA, neither physically verified), `planetary-gearbox`, and `drawer-organizer` include per-part bed orientations and material notes in each demo's `meta.json`.
+
 ## More models
 
 - [models/ladder/](../models/ladder/) contains 47 additional `.fcad` models from simple brackets to gearboxes
