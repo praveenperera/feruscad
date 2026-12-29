@@ -2,10 +2,13 @@
 
 /// Overall width
 input width: Length = 76mm in 65mm..=95mm
+
 /// Backrest angle above the desk
 input angle: Angle = 60deg in 45deg..=75deg
+
 /// Base and backrest thickness
 input thickness: Length = 4mm in 3mm..=5mm
+
 /// Phone stop above the deck
 input lip: Length = 13mm in 10mm..=18mm
 

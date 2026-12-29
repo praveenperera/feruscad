@@ -2,10 +2,12 @@
 
 /// Teeth on the larger gear
 input teeth: Int = 36 in 24..=60
+
 /// Gear thickness
 input thickness: Length = 8mm in 5mm..=15mm
 
 let bore = 8mm
+
 /// Frame base thickness
 let floor = 4mm
 

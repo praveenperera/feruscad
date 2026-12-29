@@ -2,13 +2,16 @@
 
 /// Board width (X)
 input board_x: Length = 50mm in 36mm..=100mm
+
 /// Board depth (Y)
 input board_y: Length = 30mm in 26mm..=70mm
+
 /// Interior height from floor to lid
 input room: Length = 20mm in 18mm..=40mm
 
 let wall = 2mm
 let post = 5mm
+
 /// Clearance between lid and walls
 let gap = 0.3mm
 

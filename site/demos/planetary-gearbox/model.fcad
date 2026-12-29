@@ -2,8 +2,10 @@
 
 /// Tooth size
 input module: Length = 1.6mm in 1.5mm..=2mm
+
 /// Gear face width
 input thickness: Length = 8mm in 6mm..=12mm
+
 /// Backlash at the pitch circle
 input backlash: Length = 0.3mm in 0.25mm..=0.4mm
 

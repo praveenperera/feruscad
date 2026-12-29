@@ -5,10 +5,13 @@ enum Battery { AAA, AA, C, Li18650 }
 
 /// Battery size
 input battery: Battery = .AA
+
 /// Cells across
 input cols: Int = 4 in 2..=6
+
 /// Cells front to back
 input rows: Int = 2 in 1..=4
+
 /// Outer wall, divider and floor thickness
 input wall: Length = 2.4mm in 2mm..=4mm
 

@@ -2,15 +2,19 @@
 
 /// Bracket width along the wall
 input width: Length = 44mm in 40mm..=100mm
+
 /// Arm depth from the wall
 input reach: Length = 55mm in 45mm..=80mm
+
 /// Backplate height along the wall
 input height: Length = 65mm in 55mm..=100mm
 
 /// Backplate and arm thickness
 let thick = 5mm
+
 /// Gusset thickness
 let web = 6mm
+
 /// Edge distance to each screw hole
 let inset = 10mm
 

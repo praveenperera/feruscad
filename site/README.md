@@ -83,6 +83,8 @@ The gear annotations in `index.html` use the same camera angle and 25:18 frame a
 For a new example, add a model tab in `index.html` and its description, example parameter, sample prompt,
 print/material `guide` (`filament`, `orientation`, `constraints`, optional `assembly`), and `inputs` metadata to `PARTS` in `app.js`.
 For `kind: "choice"`, set `choices` and `defaultValue` to the exact variant names. Use `choiceLabels` for display names only.
+In every `demos/*/model.fcad`, place each `///` doc comment directly above its `input` or documented top-level `let`,
+separate consecutive documented declarations with one blank line, and keep uncommented top-level groups compact.
 
 To run the desktop and mobile homepage showcase verification suite (with `playwright-core` and Chromium installed):
 

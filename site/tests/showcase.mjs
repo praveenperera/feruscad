@@ -95,6 +95,42 @@ const VIEWPORTS = [
   { name: "mobile", width: 390, height: 844, hasTouch: true, isMobile: true },
 ];
 
+// verify every demo model.fcad follows the top-level doc-comment spacing convention
+for (const { slug } of DEMOS) {
+  const source = readFileSync(join(SITE_DIR, "demos", slug, "model.fcad"), "utf8");
+  const lines = source.split("\n");
+  const headerEnd = lines.findIndex((line) => /^fn\s+build\b/.test(line));
+  assert.ok(headerEnd > 0, `${slug}/model.fcad must declare fn build`);
+  for (let i = 0; i < headerEnd; i += 1) {
+    const line = lines[i];
+    if (/^\/\/\//.test(line)) {
+      const next = lines[i + 1] ?? "";
+      assert.ok(
+        /^(?:\/\/\/|input\s+|let\s+|enum\s+)/.test(next),
+        `${slug}/model.fcad:${i + 1}: /// doc comment must sit directly above its declaration`,
+      );
+      const prev = i > 0 ? lines[i - 1] : "";
+      if (i > 0 && !/^\/\/\//.test(prev)) {
+        assert.equal(
+          prev,
+          "",
+          `${slug}/model.fcad:${i + 1}: documented declaration must be separated from previous line by one blank line`,
+        );
+      }
+      if (i > 1 && prev === "") {
+        assert.notEqual(
+          lines[i - 2],
+          "",
+          `${slug}/model.fcad:${i + 1}: use a single blank line before documented declarations`,
+        );
+      }
+    }
+    if (/^let\s+/.test(line) && i >= 2 && lines[i - 1] === "" && /^let\s+/.test(lines[i - 2])) {
+      assert.fail(`${slug}/model.fcad:${i + 1}: keep uncommented top-level let group compact`);
+    }
+  }
+}
+
 // verify barrel-hinge.3mf contains a single interlocked print-in-place object and check.txt keeps first-layer:hinge
 {
   const hinge3mf = join(SITE_DIR, "demos", "barrel-hinge", "barrel-hinge.3mf");
@@ -2484,6 +2520,132 @@ try {
     assert.deepEqual(errors, [], `early-run regression errors: ${errors.join("; ")}`);
     await context.close();
     console.log("PASS early-run regression: Run completed even when initial page fetch resolved first");
+  }
+
+  // Regression: .fcad doc-comment spacing and custom user spacing are preserved across Code, sliders, .fcad download, and Reset
+  if (existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"))) {
+    const errors = [];
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(20000);
+    page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+
+    const expectedDrawer = readFileSync(join(SITE_DIR, "demos", "drawer-organizer", "model.fcad"), "utf8");
+    await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+    await page.click("#code-tab");
+    await page.waitForFunction(
+      () => (document.getElementById("demo-editor")?.value || "").includes("input width: Length = 140mm"),
+    );
+
+    const initialCode = await page.evaluate(() => ({
+      editor: document.getElementById("demo-editor").value,
+      highlight: document.getElementById("demo-source").textContent,
+    }));
+    assert.equal(initialCode.editor, expectedDrawer, "Code editor must preserve exact example blank-line spacing");
+    assert.equal(initialCode.highlight, expectedDrawer, "Highlighted code must preserve exact example blank-line spacing");
+
+    // slider update must patch only the overridden literal and keep all blank lines in editor + downloaded .fcad
+    await page.click("#customize-tab");
+    await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+      el.value = "160";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.waitForFunction(
+      () => document.getElementById("playground-status")?.dataset.state === "ready" &&
+        document.getElementById("demo-get")?.getAttribute("href")?.startsWith("blob:"),
+      null,
+      { timeout: 30000 },
+    );
+    const expectedSlid = expectedDrawer.replace(
+      "input width: Length = 140mm in 80mm..=220mm",
+      "input width: Length = 160mm in 80mm..=220mm",
+    );
+    const afterSlide = await page.evaluate(async () => {
+      const fcadHref = document.getElementById("demo-get").getAttribute("href");
+      const downloaded = await (await fetch(fcadHref)).text();
+      return {
+        editor: document.getElementById("demo-editor").value,
+        highlight: document.getElementById("demo-source").textContent,
+        downloaded,
+      };
+    });
+    assert.equal(afterSlide.editor, expectedSlid, "Slider update must preserve doc-comment blank lines in editor");
+    assert.equal(afterSlide.highlight, expectedSlid, "Slider update must preserve doc-comment blank lines in highlight");
+    assert.equal(afterSlide.downloaded, expectedSlid, "Slider update must preserve doc-comment blank lines in .fcad download");
+
+    // custom user spacing/comment edits must stay untouched across Run, subsequent slider updates, and download
+    const customUserCode = expectedSlid.replace(
+      "fn build() -> Result<Design> {",
+      "// user custom note\n\n\nfn build() -> Result<Design> {",
+    );
+    await page.click("#code-tab");
+    await page.locator("#demo-editor").evaluate((el, src) => {
+      el.value = src;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }, customUserCode);
+    await page.click("#playground-run");
+    await page.waitForFunction(
+      () => document.getElementById("playground-status")?.dataset.state === "ready" &&
+        document.getElementById("demo-get")?.getAttribute("href")?.startsWith("blob:"),
+      null,
+      { timeout: 30000 },
+    );
+    const afterCustomRun = await page.evaluate(async () => {
+      const fcadHref = document.getElementById("demo-get").getAttribute("href");
+      const downloaded = await (await fetch(fcadHref)).text();
+      return {
+        editor: document.getElementById("demo-editor").value,
+        downloaded,
+      };
+    });
+    assert.equal(afterCustomRun.editor, customUserCode, "Run must not reformat user spacing or comments");
+    assert.equal(afterCustomRun.downloaded, customUserCode, "Downloaded .fcad must not reformat user spacing or comments");
+
+    // slider update on top of custom code keeps user custom spacing
+    await page.click("#customize-tab");
+    await page.locator('#demo-params input[data-param="depth"]').evaluate((el) => {
+      el.value = "110";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.waitForFunction(
+      () => document.getElementById("playground-status")?.dataset.state === "ready" &&
+        (document.getElementById("demo-editor")?.value || "").includes("input depth: Length = 110mm"),
+      null,
+      { timeout: 30000 },
+    );
+    const expectedCustomSlid = customUserCode.replace(
+      "input depth: Length = 100mm in 80mm..=220mm",
+      "input depth: Length = 110mm in 80mm..=220mm",
+    );
+    const afterCustomSlide = await page.evaluate(async () => {
+      const fcadHref = document.getElementById("demo-get").getAttribute("href");
+      const downloaded = await (await fetch(fcadHref)).text();
+      return {
+        editor: document.getElementById("demo-editor").value,
+        downloaded,
+      };
+    });
+    assert.equal(afterCustomSlide.editor, expectedCustomSlid, "Slider after custom Code edit must keep user spacing");
+    assert.equal(afterCustomSlide.downloaded, expectedCustomSlid, "Download after custom Code + slider must keep user spacing");
+
+    // Reset restores exact example source and spacing
+    await page.click("#playground-reset");
+    await page.waitForFunction(
+      () => document.getElementById("playground-status")?.dataset.state === "idle",
+      null,
+      { timeout: 5000 },
+    );
+    const afterReset = await page.evaluate(() => ({
+      editor: document.getElementById("demo-editor").value,
+      highlight: document.getElementById("demo-source").textContent,
+    }));
+    assert.equal(afterReset.editor, expectedDrawer, "Reset must restore exact example source and spacing");
+    assert.equal(afterReset.highlight, expectedDrawer, "Reset must restore exact highlighted source and spacing");
+    assert.deepEqual(errors, [], `spacing regression errors: ${errors.join("; ")}`);
+    await context.close();
+    console.log("PASS spacing regression: example and user spacing preserved across Code, Run, sliders, .fcad download, and Reset");
   }
 
   assert.deepEqual(notFound, [], `404 requests: ${notFound.join(", ")}`);

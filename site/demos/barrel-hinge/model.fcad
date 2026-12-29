@@ -5,8 +5,10 @@ input reach: Length = 32mm in 28mm..=60mm
 
 /// Knuckle length along the axis
 let section = 9.2mm
+
 /// Clearance between moving faces
 let gap = 0.5mm
+
 /// Total hinge length along the axis
 let length = 5 * section + 4 * gap
 

@@ -2,17 +2,22 @@
 
 /// Outer diameter of the pot body
 input diameter: Length = 95mm in 70mm..=130mm
+
 /// Overall pot height
 input height: Length = 85mm in 60mm..=120mm
+
 /// Center drainage hole diameter
 input drainage: Length = 10mm in 6mm..=14mm
+
 /// Pot and tray wall thickness
 input wall: Length = 3mm in 2.4mm..=4.4mm
 
 /// Radial clearance between the pot base and the tray centering stops
 let seat_gap = 0.8mm
+
 /// Riser rib height lifting the pot above the tray floor
 let riser = 3mm
+
 /// Saucer lip height
 let tray_height = 16mm
 

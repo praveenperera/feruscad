@@ -2,17 +2,22 @@
 
 /// Cable diameter
 input cable_dia: Length = 5.5mm in 4mm..=10mm
+
 /// Number of cable slots
 input count: Int = 5 in 3..=8
+
 /// Front-to-back clip depth
 input depth: Length = 22mm in 18mm..=30mm
+
 /// Base thickness under the channels
 input base: Length = 4mm in 3mm..=6mm
 
 /// Solid divider width between adjacent channels
 let rib = 5mm
+
 /// Solid outer end wall beside the first and last channels
 let end_wall = 6.5mm
+
 /// Lead-in chamfer height above each retention mouth
 let lead = 1.5mm
 
