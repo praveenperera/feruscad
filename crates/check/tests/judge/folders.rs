@@ -138,6 +138,39 @@ fn a_sound_folder_of_parts_passes_and_each_kind_of_damage_is_found() {
 }
 
 #[test]
+fn named_meshes_and_their_plate_share_one_byte_limit() {
+    let shape = block([6.0; 3], [0.0; 3]);
+    let part = file(&shape);
+    let mut list = two(8.0, 10.0);
+    for item in list["parts"].as_array_mut().unwrap() {
+        item["sha256"] = json!(sum(&part));
+    }
+    let folder = folder_of(&list, &[("a.stl", part.clone())]);
+    let mut limits = Limits {
+        bytes: (list.to_string().len() + 2 * part.len()) as u64,
+        ..Limits::USUAL
+    };
+    assert!(check_parts(folder.path(), &limits).unwrap().is_sound());
+    assert_eq!(read_parts(folder.path(), &limits).unwrap().len(), 2);
+    limits.bytes -= 1;
+    assert!(matches!(read_parts(folder.path(), &limits),
+        Err(ReadError::TooLarge { path, limit })
+            if path.ends_with("a.stl") && limit == part.len() as u64 - 1));
+    assert!(matches!(check_parts(folder.path(), &limits),
+        Err(ReadError::TooLarge { path, limit })
+            if path.ends_with("a.stl") && limit == part.len() as u64 - 1));
+
+    let plate = file(&all(&[shape, block([6.0; 3], [8.0, 0.0, 0.0])]));
+    write(folder.path().join("print/all.stl"), &plate).unwrap();
+    limits.bytes += plate.len() as u64;
+    assert!(matches!(check_parts(folder.path(), &limits),
+        Err(ReadError::TooLarge { path, limit })
+            if path.ends_with("print/all.stl") && limit == plate.len() as u64 - 1));
+    limits.bytes += 1;
+    assert!(check_parts(folder.path(), &limits).unwrap().is_sound());
+}
+
+#[test]
 fn the_file_of_a_whole_plate_has_to_hold_its_parts() {
     let part = file(&wedge(0.0, 6.0));
     let plate = |x| file(&all(&[wedge(0.0, 6.0), wedge(x, 6.0)]));

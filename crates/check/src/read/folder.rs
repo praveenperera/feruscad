@@ -7,7 +7,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::listed::Listed;
-use super::{Limits, ReadError, StlError, binary_corners, bytes};
+use super::{Limits, ReadError, StlError, binary_corners};
 use crate::place::Place;
 use crate::point::Point;
 
@@ -184,8 +184,8 @@ impl PartFile {
 }
 
 impl PartList {
-    pub(crate) fn read(folder: &Path, limits: &Limits) -> Result<Self, ReadError> {
-        let data = bytes(&folder.join("parts.json"), limits)?;
+    pub(crate) fn read(folder: &Path, left: &mut Limits) -> Result<Self, ReadError> {
+        let data = left.read(&folder.join("parts.json"))?;
         let text = str::from_utf8(&data).map_err(|_| PartsError::NoText)?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         Ok(serde_json::from_str(text).map_err(|e| PartsError::Unfit {
@@ -213,7 +213,7 @@ fn byte_of(text: &str, e: &serde_json::Error) -> usize {
 pub(crate) fn listed_bytes(
     folder: &Path,
     name: &str,
-    limits: &Limits,
+    left: &mut Limits,
 ) -> Result<Vec<u8>, ReadError> {
     let is_inside = Path::new(name)
         .components()
@@ -221,7 +221,7 @@ pub(crate) fn listed_bytes(
     if !is_inside || name.is_empty() {
         return Err(PartsError::Outside(name.to_owned()).into());
     }
-    bytes(&folder.join(name), limits)
+    left.read(&folder.join(name))
 }
 
 /// Twelve numbers as a place, when it only turns and moves
@@ -256,7 +256,10 @@ pub(crate) fn listed_corners(
 
 impl Listed {
     /// All parts of a folder with a `parts.json`, or nothing when there is none
-    pub(crate) fn read_all(folder: &Path, limits: &Limits) -> Result<Option<Vec<Self>>, ReadError> {
+    pub(crate) fn read_all(
+        folder: &Path,
+        left: &mut Limits,
+    ) -> Result<Option<Vec<Self>>, ReadError> {
         let list = folder.join("parts.json");
         if !exists(&list).map_err(|source| ReadError::Io {
             path: list.clone(),
@@ -264,17 +267,16 @@ impl Listed {
         })? {
             return Ok(None);
         }
-        let list = PartList::read(folder, limits)?;
+        let list = PartList::read(folder, left)?;
         if !list.is_known() {
             return Err(PartsError::Format.into());
         }
         if list.parts.is_empty() {
             return Err(PartsError::Empty.into());
         }
-        let mut left = Limits { ..*limits };
         list.parts
             .iter()
-            .map(|p| Self::read(folder, p, &mut left))
+            .map(|p| Self::read(folder, p, left))
             .collect::<Result<_, _>>()
             .map(Some)
     }

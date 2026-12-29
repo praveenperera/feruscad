@@ -24,6 +24,8 @@ pub enum Equation {
 pub enum SketchConstraint {
     /// A single solver equation.
     One(Equation),
+    /// Both coordinates agree
+    Coincident(i64, i64),
     /// The third point bisects the first two.
     Symmetric(i64, i64, i64),
 }
@@ -62,7 +64,7 @@ pub(super) fn register(all: &mut Registry) {
         "coincident",
         "both sketch points have the same position",
         ["a", "b"],
-        |a: i64, b: i64| One(Distance(a, b, Length::ZERO)),
+        SketchConstraint::Coincident,
     )
     .in_order();
     all.function(
@@ -141,12 +143,18 @@ fn polygon(near: List<Point2>, rules: List<SketchConstraint>, outline: List<i64>
     for rule in rules.0 {
         let eq = match rule {
             SketchConstraint::One(eq) => eq,
+            SketchConstraint::Coincident(a, b) => {
+                let (a, b) = (pin(a)?, pin(b)?);
+                sketch.require(SketchRule::Horizontal(a, b));
+                sketch.require(SketchRule::Vertical(a, b));
+                continue;
+            }
             SketchConstraint::Symmetric(a, b, c) => {
-                sketch.require(SketchRule::EqualLength(
-                    [pin(c)?, pin(a)?],
-                    [pin(c)?, pin(b)?],
-                ));
-                Equation::Angle(c, a, c, b, Angle::degrees(180.))
+                // the kernel compiles this SDK and replay pair into one linear midpoint
+                let (a, b, c) = (pin(a)?, pin(b)?, pin(c)?);
+                sketch.require(SketchRule::EqualLength([c, a], [c, b]));
+                sketch.require(SketchRule::Angle([c, a], [c, b], Angle::degrees(180.)));
+                continue;
             }
         };
         sketch.require(match eq {

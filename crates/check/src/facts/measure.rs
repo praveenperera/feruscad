@@ -319,10 +319,11 @@ impl Shape<'_> {
             // the axis goes through this triangle
             if !is_far && piece.len() >= 3 && around.abs() > PI {
                 let n = t.cross();
-                best = Some((
-                    0.0,
-                    f.at.along(f.way, (t.at[0] - f.at).dot(n) / f.way.dot(n)),
-                ));
+                let slope = f.way.dot(n);
+                // for a coplanar axis the edge search already found the nearest point
+                if slope.abs() > 1e-12 {
+                    best = Some((0.0, f.at.along(f.way, (t.at[0] - f.at).dot(n) / slope)));
+                }
             }
         }
         best
@@ -652,4 +653,34 @@ fn sides_of(points: &[super::cut::Spot], radius: f64) -> Vec<Side> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::Mesh;
+    use crate::overlap::{Owner, Solid};
+
+    #[test]
+    fn a_triangle_in_the_axis_plane_meets_it_at_a_finite_edge_point() {
+        // both crossings of the diagonal project to a turn of pi
+        let triangle = [
+            Point::new(-1.0, -1.0, 0.0),
+            Point::new(1.0, 1.0, 0.0),
+            Point::new(1.0, 1.0, 2.0),
+        ];
+        let solid = Solid::new(Mesh::new(&[triangle]).unwrap(), Owner::Nobody);
+        let shape = Shape::new(vec![&solid]);
+        let line = Line {
+            frame: Axis::Z.frame(),
+            ranges: vec![crate::facts::asked::Range {
+                from: -1.0,
+                to: 3.0,
+            }],
+        };
+        assert_eq!(
+            shape.farthest(&line, -1.0, 3.0, false),
+            Some((0.0, Point::ORIGIN))
+        );
+    }
 }

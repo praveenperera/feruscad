@@ -244,3 +244,86 @@ fn an_angle_on_a_collapsed_segment_is_refused() {
         }
     );
 }
+
+#[test]
+fn a_saved_zero_distance_fixes_both_coordinates_at_coincidence() {
+    let mut sketch = Sketch::new();
+    let a = sketch.pin(v2(1.0, 2.0));
+    let b = sketch.pin(v2(1.0, 2.0));
+    sketch.require(SketchRule::Distance { a, b, length: 0.0 });
+    assert_eq!(sketch.solve().unwrap().freedom(), 2);
+    let place = v2(-4.0, 9.0);
+    sketch.require(SketchRule::At { pin: a, place });
+    let solved = sketch.solve().unwrap();
+    assert_eq!(solved.freedom(), 0);
+    assert_eq!(solved.place(b).unwrap(), place);
+}
+
+#[test]
+fn symmetric_points_solve_from_collapsed_and_collinear_guesses() {
+    for guess in [v2(2.0, 3.0), v2(6.0, 5.0)] {
+        let mut sketch = Sketch::new();
+        let a = sketch.pin(v2(2.0, 3.0));
+        let b = sketch.pin(v2(4.0, 4.0));
+        let center = sketch.pin(guess);
+        sketch.require(SketchRule::At {
+            pin: a,
+            place: v2(2.0, 3.0),
+        });
+        sketch.require(SketchRule::At {
+            pin: b,
+            place: v2(4.0, 4.0),
+        });
+        sketch.require(SketchRule::EqualLength {
+            a: center,
+            b: a,
+            c: center,
+            d: b,
+        });
+        sketch.require(SketchRule::Angle {
+            a: center,
+            b: a,
+            c: center,
+            d: b,
+            degrees: 180.0,
+        });
+        let solved = sketch.solve().unwrap();
+        assert_eq!(solved.freedom(), 0);
+        assert_eq!(solved.place(center).unwrap(), v2(3.0, 3.5));
+    }
+}
+
+#[test]
+fn a_collapsed_reference_line_cannot_contain_a_point() {
+    for length in [0.0, 1e-6] {
+        let mut sketch = Sketch::new();
+        let a = sketch.pin(v2(0.0, 0.0));
+        let b = sketch.pin(v2(length, 0.0));
+        let pin = sketch.pin(v2(5.0, 0.0));
+        let line = SketchRule::OnLine { pin, a, b };
+        sketch.require(line);
+        assert!(
+            matches!(sketch.solve(), Err(SketchError::Conflict { rule, off })
+            if rule == line && off > 0.0 && off.is_finite())
+        );
+    }
+}
+
+#[test]
+fn an_angle_on_long_legs_removes_one_degree_of_freedom() {
+    let mut sketch = Sketch::new();
+    let a = sketch.pin(v2(-900_000.0, 0.0));
+    let b = sketch.pin(v2(900_000.0, 0.0));
+    let c = sketch.pin(v2(0.0, -900_000.0));
+    let d = sketch.pin(v2(0.0, 900_000.0));
+    let angle = SketchRule::Angle {
+        a,
+        b,
+        c,
+        d,
+        degrees: 90.0,
+    };
+    sketch.require(angle);
+    sketch.require(angle);
+    assert_eq!(sketch.solve().unwrap().freedom(), 7);
+}

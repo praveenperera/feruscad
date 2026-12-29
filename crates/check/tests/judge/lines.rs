@@ -35,6 +35,17 @@ fn points(shape: &[[P; 3]]) -> Vec<[feruscad_check::Point; 3]> {
 }
 
 #[test]
+fn slides_are_limited_by_total_distance_in_all_directions() {
+    for by in ["-100000000000000 0 0", "+-800000 800000 0"] {
+        let why = refused(&["a", "b"], &format!("stopped a slide {by}"));
+        assert!(
+            why.to_string().contains("a part slides at most 1000000 mm"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
 fn a_line_that_cannot_be_read_stops_everything_with_its_place_and_a_right_one() {
     let got = told(
         &[("cup", cup())],
