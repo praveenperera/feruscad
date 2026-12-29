@@ -619,6 +619,7 @@ fn read_extras(name: &str, r: &RawPart) -> Result<Extras> {
     let brim = match (r.brim.as_deref(), r.brim_mm) {
         (None, None) => None,
         (Some("auto"), None) => Some(Brim::Auto),
+        (Some("on"), None) => Some(Brim::On),
         (Some("off"), None) => Some(Brim::Off),
         (Some("width"), Some(mm)) => Some(Brim::Width(Length::mm(mm))),
         _ => {

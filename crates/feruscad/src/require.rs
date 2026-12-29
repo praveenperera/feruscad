@@ -344,6 +344,25 @@ impl PartFit {
         ])
     }
 
+    /// Measure a named printer gap from [`ParamScope::printer_gap`](crate::ParamScope::printer_gap)
+    /// or [`ParamScope::fit_gap_of`](crate::ParamScope::fit_gap_of), including press fits.
+    pub fn fit_dim(
+        first: impl Into<PartItem>,
+        second: impl Into<PartItem>,
+        gap: &crate::Param<Length>,
+    ) -> Result<Self> {
+        let class = gap.fit.ok_or_else(|| {
+            Fault::new(
+                FaultCode::BadOptions,
+                "fit",
+                "expected a calibrated printer gap",
+            )
+        })?;
+        let mut fit = Self::of_class(first, second, class, Point3::ORIGIN)?;
+        fit.dimensions.get_or_insert_default().gap = Some(gap.dim());
+        Ok(fit)
+    }
+
     /// A clearance whose exact gap can be a formula.
     pub fn clearance_dim(
         first: impl Into<FitSide>,
@@ -692,10 +711,10 @@ impl PartFit {
     /// The same, with the second part moved before the gap is measured
     ///
     /// The gap between parts that rest on each other is zero. Give the way the part comes off, far
-    /// enough to clear its seat and short enough to stay in the gap. Other fits than a clearance
-    /// have no such way
+    /// enough to clear its seat and short enough to stay in the gap. A calibrated press fit
+    /// can also measure interference after this displacement.
     pub fn pulled(mut self, by: impl Into<Point3>) -> Result<Self> {
-        let FitRule::Clearance { pull, .. } = &mut self.rule else {
+        let (FitRule::Clearance { pull, .. } | FitRule::Press { pull, .. }) = &mut self.rule else {
             return Err(self.only_for_clearance("pulled"));
         };
         *pull = by.into();

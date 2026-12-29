@@ -82,7 +82,7 @@ mod operation;
 mod parametric;
 pub use operation::{ConstructionClass, OpaqueOperation, OperationKind, OperationParent};
 pub use parametric::{
-    Dim, DimPoint2, DimPoint3, Param, ParamScope, ParametricCapture, ParametricError,
+    Choice, Dim, DimPoint2, DimPoint3, Param, ParamScope, ParametricCapture, ParametricError,
     PartialParametricCapture, ScalarDim, ScopeError,
 };
 pub mod optimize;

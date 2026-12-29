@@ -178,7 +178,10 @@ impl Filed<'_> {
 
     /// Whether the part asks for a brim, which holds a foot that is too small
     fn has_brim(&self) -> bool {
-        matches!(self.piece.options.brim, Some(Brim::Auto | Brim::Width(_)))
+        matches!(
+            self.piece.options.brim,
+            Some(Brim::Auto | Brim::On | Brim::Width(_))
+        )
     }
 
     fn is_firm(&self, f: Foot) -> bool {

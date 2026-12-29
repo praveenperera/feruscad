@@ -244,7 +244,7 @@ impl Parcel {
         // less than it should
         let brim = match piece.options.brim {
             Some(Brim::Width(wide)) => wide,
-            Some(Brim::Auto | Brim::Off) | None => Length::mm(0.0),
+            Some(Brim::Auto | Brim::On | Brim::Off) | None => Length::mm(0.0),
         };
         let supports = match piece.options.supports {
             Some(Supports::Everywhere | Supports::FromBed) => REACH,

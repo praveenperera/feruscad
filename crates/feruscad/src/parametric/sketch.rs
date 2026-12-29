@@ -106,7 +106,10 @@ impl Dimensions {
         }
         let key = (self.keys.len() + 1..)
             .map(|n| format!("d{n}_{label}").parse().expect("dimension key"))
-            .find(|key| self.formulas.iter().all(|(own, _)| own != key))
+            .find(|key| {
+                self.calibration.selected(key).is_none()
+                    && self.formulas.iter().all(|(own, _)| own != key)
+            })
             .expect("a free number");
         self.formulas.push((key.clone(), formula));
         let named = Formula::of(&key);
@@ -135,6 +138,43 @@ impl Dimensions {
         } else {
             [width.max(Formula::mm(0.)), height]
         }
+    }
+
+    /// Reuse an authored fixed calibration, never a choice that happens to match today.
+    pub fn printer_gap(&mut self, fit: crate::Fit) -> Result<Key> {
+        if let Some((key, _)) = self.formulas.iter().find(|(key, _)| {
+            self.calibration
+                .printer_rule(key)
+                .and_then(|rule| rule.fit())
+                == Some(fit.as_str())
+        }) {
+            return Ok(key.clone());
+        }
+        let key = (1..)
+            .map(|n| {
+                format!("gap_{}_{n}", fit.as_str())
+                    .parse()
+                    .expect("fit key")
+            })
+            .find(|key| {
+                self.calibration.selected(key).is_none()
+                    && self.formulas.iter().all(|(own, _)| own != key)
+            })
+            .expect("a free number");
+        self.calibration = super::expr::solve(
+            &self.calibration,
+            self.formulas.clone(),
+            self.printer.as_ref(),
+            Some((key.clone(), super::expr::PrinterRule::Gap(fit))),
+        )?;
+        self.formulas = self.calibration.formulas().to_vec();
+        Ok(key)
+    }
+
+    pub fn calibrated(&self, gap: &Formula) -> Option<Key> {
+        let key = gap.parameters().into_iter().next()?;
+        (gap == &Formula::of(&key) && super::expr::fit_class(&self.calibration, &key).is_some())
+            .then_some(key)
     }
 
     pub fn minimum(&self, formula: &Formula) -> Option<f64> {

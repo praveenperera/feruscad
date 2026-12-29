@@ -1006,13 +1006,7 @@ fn what_a_body_has_beside_its_shape_is_a_loss() {
     let cube = Solid::block(mm(3.0), mm(3.0), mm(3.0), at(20.0, 0.0, 0.0)).unwrap();
     let chosen = pair(&cube).with_plate(2).unwrap();
     let chosen = Design::new(&Printer::unmeasured(), vec![chosen], vec![], vec![]).unwrap();
-    let (lost, model) = losses(&chosen);
-    let whole = ItemId::Occurrence(model.occurrence_id(&key("pair")).unwrap());
-    assert_eq!(lost.len(), 1, "{lost:#?}");
-    assert_eq!(
-        (lost[0].of, &*lost[0].why),
-        (whole, "part pair: the model has no option `plate`")
-    );
+    assert_eq!(complete(&chosen).parts()[0].manufacturing.plate, Some(2));
 
     // a part never comes without one of its bodies
     let ball = Solid::sphere(mm(3.0), at(20.0, 0.0, 0.0))

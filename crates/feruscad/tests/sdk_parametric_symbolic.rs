@@ -617,7 +617,6 @@ fn whatever_the_model_cannot_hold_is_named() {
     let requirement = |name: &str| ItemId::Requirement(model.requirement_id(&key(name)).unwrap());
     use IntentKind::{Features, Mates, Requirements};
     let wanted = [
-        (body("turned"), Requirements, "no option `plate`"),
         (body("turned"), Requirements, "no filament"),
         (body("stop"), Requirements, "nobody prints it"),
         (body("stop"), Requirements, "no color"),
@@ -1413,11 +1412,12 @@ fn no_limit_passes_on_a_part_without_what_shapes_its_print() {
         .unwrap()
         .with_plate(1)
         .unwrap();
-    let (lost, model) = losses(&design(vec![turned.clone()], vec![], limits(&turned)));
-    let [plate] = &lost[..] else {
-        panic!("{lost:#?}")
-    };
-    assert!(plate.why.contains("no option `plate`"), "{}", plate.why);
+    let model = complete(
+        design(vec![turned.clone()], vec![], limits(&turned))
+            .to_parametric()
+            .unwrap(),
+    );
+    assert_eq!(model.parts()[0].manufacturing.plate, Some(1));
     let rebuilt = model.rebuild().unwrap();
     for name in names {
         assert_eq!(status(rebuilt.model(), name), Status::Measured);

@@ -19,7 +19,7 @@ use crate::group::RigidGroup;
 use crate::input::Input;
 use crate::part::{Make, Stock};
 use crate::require::{FitRule, GAP_WITHIN, GapLimits, PartRule, Rule};
-use crate::{AssemblyOrder, Direction, Gap, Point3, Printer, Sides};
+use crate::{AssemblyOrder, Direction, Gap, Point3, Sides};
 use crate::{Body, Design, Move, Name, Part, PartFit, Requirement, Solid};
 
 type Result<T> = std::result::Result<T, Error>;
@@ -65,9 +65,11 @@ impl Design {
     /// [reference part](Part::as_reference) of several bodies, which can share room. The model never says
     /// that a design is verified
     ///
-    /// The model also checks closest clearances, contact and straight insertions at the solved
-    /// places. The turn of [`Part::with_print`], supports, piece count, explicit brim width
-    /// or no brim, and explicit first-layer relief go with the part. Other fits, motions,
+    /// Choices retain their lookup tables and calibrated printer gaps. At the solved places
+    /// the model checks closest clearances, calibrated fits (including pulls), contact,
+    /// straight insertions and two-part clearance sweeps along a straight slide from rest.
+    /// Print orientation, supports, brim policy, piece count, plate and spot, overhang,
+    /// contact, reach and body gap limits and explicit relief go with the part. Other motions,
     /// filaments and unsupported print options stay outside the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
     /// capture is only partial then. The printer calibration is retained for hole and gap rules.
@@ -142,7 +144,7 @@ impl Design {
         }
         for fit in fits {
             fit.tag().within(scope)?;
-            draft.fit(fit, printer, parts);
+            draft.fit(fit, parts)?;
         }
         for group in rigid_groups {
             draft.group(group);
@@ -231,6 +233,13 @@ pub(super) struct Draft {
     /// The names of requirements, also of those to come that nobody may take before
     names: Names,
     losses: Vec<Loss>,
+    // These checks register their mode on the final parameter set.
+    clearances: Vec<(Key, String, [Key; 2], Clearance)>,
+}
+
+enum Clearance {
+    Fit(Key, Option<[Formula; 3]>),
+    Sweep([Formula; 3], Formula),
 }
 
 impl Draft {
@@ -245,6 +254,7 @@ impl Draft {
             unlike: BTreeMap::new(),
             names: Names::default(),
             losses: Vec::new(),
+            clearances: Vec::new(),
         };
         let checks: Vec<_> = scope.into_iter().flat_map(Scope::checks).collect();
         // a name that somebody chose stays as it is
@@ -366,6 +376,7 @@ impl Draft {
         planned.name = name.clone();
         planned.print = print;
         planned.print_settings = settings;
+        super::mechanical::manufacturing(&mut planned, part, &mut self.sizes)?;
         self.parts.push(planned);
         self.faces.insert(name.clone(), faces);
         if let Some(unlike) = Unlike::of(part) {
@@ -404,6 +415,25 @@ impl Draft {
 
     fn requirement(&mut self, requirement: &Requirement, fits: &[PartFit]) -> Result<()> {
         let Some(PartRule { part, rule }) = requirement.rule() else {
+            if let Some(([fixed, moving], travel, gap)) = requirement
+                .motion()
+                .and_then(|m| m.straight_clearance(fits))
+            {
+                let placed = |name| Name::new(name).ok().and_then(|n| self.placed(&n).ok());
+                if let (Some(a), Some(b)) = (placed(fixed), placed(moving)) {
+                    let name = self
+                        .names
+                        .free(&format!("{fixed}_{moving}"), "_keeps_clear");
+                    let travel = [travel.x, travel.y, travel.z].map(Formula::mm);
+                    self.clearances.push((
+                        name,
+                        format!("{moving} keeps clear of {fixed}"),
+                        [a, b],
+                        Clearance::Sweep(travel, Formula::mm(gap.in_mm())),
+                    ));
+                    return Ok(());
+                }
+            }
             let kind = requirement.kind();
             let parts: Vec<&str> = requirement.names().into_iter().map(Name::as_str).collect();
             let about = parts.first().copied().unwrap_or("design");
@@ -539,15 +569,50 @@ impl Draft {
         Ok(Check::AssemblyOrder { base, steps })
     }
 
-    fn fit(&mut self, fit: &PartFit, printer: &Printer, parts: &[Part]) {
+    fn fit(&mut self, fit: &PartFit, parts: &[Part]) -> Result<()> {
         let [first, second] = fit.sides().map(|side| side.item().name());
         let kind = fit.kind();
         let reason = format!("{kind} between {first} and {second}");
-        let check = self.fit_check(fit, printer, parts);
-        self.placed_check(&format!("{first}_{second}"), kind, reason, check);
+        let about = format!("{first}_{second}");
+        let dim = fit.dimensions.as_deref().and_then(|d| d.gap.as_ref());
+        let calibrated = match (dim, fit.rule) {
+            (Some(gap), _) => self.sizes.calibrated(&exact(gap)),
+            (_, FitRule::Press { .. }) => Some(self.sizes.printer_gap(crate::Fit::Press)?),
+            (
+                _,
+                FitRule::Clearance {
+                    gap: Gap::Fit(class),
+                    ..
+                },
+            ) => Some(self.sizes.printer_gap(class)?),
+            _ => None,
+        };
+        let check = self.fit_check(fit, parts, calibrated.as_ref());
+        if let (
+            Some(key),
+            Ok(Check::Clearance {
+                between,
+                within,
+                pulled,
+                ..
+            }),
+        ) = (calibrated, &check)
+            && *within == Formula::mm(GAP_WITHIN)
+        {
+            let name = self.names.free(&about, "_fit_of");
+            self.clearances.push((
+                name,
+                reason,
+                between.clone(),
+                Clearance::Fit(key, pulled.clone()),
+            ));
+        } else {
+            self.placed_check(&about, kind, reason, check);
+        }
+        Ok(())
     }
 
-    fn fit_check(&self, fit: &PartFit, printer: &Printer, parts: &[Part]) -> PlacedCheck {
+    fn fit_check(&self, fit: &PartFit, parts: &[Part], calibrated: Option<&Key>) -> PlacedCheck {
         if fit
             .sides()
             .iter()
@@ -563,72 +628,86 @@ impl Draft {
             d.and_then(|d| d.within.as_ref())
                 .map_or_else(|| Formula::mm(value.in_mm()), exact)
         };
-        match fit.rule {
+        let (gap, within, pull) = match fit.rule {
+            FitRule::Clearance {
+                in_round_hole: true,
+                ..
+            }
+            | FitRule::Press {
+                in_round_hole: true,
+                ..
+            } => return Err("in_round_hole needs the printer's hole allowance"),
             FitRule::Clearance {
                 gap,
                 within,
                 pull,
-                in_round_hole,
                 sides,
+                ..
             } => {
-                if in_round_hole {
-                    return Err("in_round_hole needs the printer's hole allowance");
-                }
                 if sides != Sides::Closest {
                     return Err("on_sides requires directional measurements");
                 }
-                if matches!(gap, Gap::Fit(_))
-                    && parts
-                        .iter()
-                        .filter(|p| fit.parts().contains(&p.name()))
-                        .flat_map(Part::bodies)
-                        .any(|b| b.filament().is_some())
-                {
-                    return Err("the model lacks the filament data that determines how parts fit");
-                }
-                let gap = d
-                    .and_then(|d| d.gap.as_ref())
-                    .map_or_else(|| Formula::mm(printer.gap(gap).in_mm()), exact);
-                let within = tolerance(within.gap());
-                // The SDK constructs an exact clearance with the default tolerance before
-                // applying a tighter one. A single IR check only sees the final tolerance.
-                if !gap.is_fixed()
-                    && !self
-                        .sizes
-                        .minimum(&gap)
-                        .is_some_and(|min| GapLimits::new(min, 0., GAP_WITHIN).is_ok())
-                    && !self
-                        .sizes
-                        .minimum(&within)
-                        .is_some_and(|min| min >= GAP_WITHIN)
-                {
-                    return Err(
-                        "the dynamic gap can fail the SDK default tolerance before within is applied",
-                    );
-                }
-                let pulled = match d.and_then(|d| d.pull.as_ref()) {
-                    Some(by) => Some([exact(&by.x), exact(&by.y), exact(&by.z)]),
-                    None if pull == Point3::ORIGIN => None,
-                    None => Some([pull.x, pull.y, pull.z].map(|v| Formula::mm(v.in_mm()))),
-                };
-                Ok(Check::Clearance {
-                    between: [first, second],
-                    gap,
-                    within,
-                    pulled,
-                })
+                (gap, tolerance(within.gap()), pull)
             }
-            FitRule::RestsOn(options) => Ok(Check::RestsOn {
-                upper: first,
-                lower: second,
-                down: direction(options.down),
-                within: tolerance(options.within),
-            }),
-            FitRule::Press { .. } | FitRule::PressBy { .. } => {
-                Err("press fits require a penetration check")
+            FitRule::Press { pull, .. } => {
+                (Gap::Fit(crate::Fit::Press), Formula::mm(GAP_WITHIN), pull)
             }
-            FitRule::Seats => Err("seats require contact on multiple sides"),
+            FitRule::RestsOn(options) => {
+                return Ok(Check::RestsOn {
+                    upper: first,
+                    lower: second,
+                    down: direction(options.down),
+                    within: tolerance(options.within),
+                });
+            }
+            FitRule::PressBy { .. } => return Err("chosen press fits require a penetration check"),
+            FitRule::Seats => return Err("seats require contact on multiple sides"),
+        };
+        let gap = if let Some(key) = calibrated {
+            if parts
+                .iter()
+                .filter(|p| fit.parts().contains(&p.name()))
+                .flat_map(Part::bodies)
+                .any(|b| b.filament().is_some())
+            {
+                return Err("the model lacks the filament data that determines how parts fit");
+            }
+            Formula::of(key)
+        } else if let Some(dim) = d.and_then(|d| d.gap.as_ref()) {
+            exact(dim)
+        } else if let Gap::Exact(size) = gap {
+            Formula::mm(size.gap().in_mm())
+        } else {
+            return Err("the fit has no printer calibration");
+        };
+        // The SDK constructs an exact clearance with the default tolerance before
+        // applying a tighter one. A single IR check only sees the final tolerance.
+        if calibrated.is_none()
+            && !gap.is_fixed()
+            && !self
+                .sizes
+                .minimum(&gap)
+                .is_some_and(|min| GapLimits::new(min, 0., GAP_WITHIN).is_ok())
+            && !self
+                .sizes
+                .minimum(&within)
+                .is_some_and(|min| min >= GAP_WITHIN)
+        {
+            return Err(
+                "the dynamic gap can fail the SDK default tolerance before within is applied",
+            );
         }
+        let pulled = match d.and_then(|d| d.pull.as_ref()) {
+            Some(by) => Some([exact(&by.x), exact(&by.y), exact(&by.z)]),
+            None if pull == Point3::ORIGIN => None,
+            None => Some([pull.x, pull.y, pull.z].map(|v| Formula::mm(v.in_mm()))),
+        };
+        Ok(Check::Clearance {
+            between: [first, second],
+            gap,
+            within,
+            pulled,
+        })
     }
 
     fn group(&mut self, group: &RigidGroup) {
@@ -660,14 +739,26 @@ impl Draft {
                 transfers: transfers.collect(),
             });
         }
+        let mut parameters = self.sizes.parameters()?;
+        let mut requirements = self.requirements;
+        for (name, reason, between, mode) in self.clearances {
+            let mut requirement = match mode {
+                Clearance::Fit(gap, pulled) => parameters.fit_of(name, between, gap, pulled)?,
+                Clearance::Sweep(travel, gap) => {
+                    parameters.keeps_clear(name, between, travel, gap)?
+                }
+            };
+            requirement.reason = reason;
+            requirements.push(requirement);
+        }
         let mut model = ParametricModel::new(
             name,
             ModelParts {
-                parameters: self.sizes.parameters()?,
+                parameters,
                 parts: self.parts,
                 occurrences: self.occurrences,
                 mates: self.mates,
-                requirements: self.requirements,
+                requirements,
                 ..ModelParts::default()
             },
         )?;

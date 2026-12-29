@@ -244,9 +244,9 @@ fn unsupported_print_options_are_individual_transfers() {
         .unwrap()
         .with_supports(Supports::Everywhere)
         .unwrap();
-    for (part, berth) in [
-        (part.with_plate(2).unwrap(), "plate"),
-        (part.with_spot(2, (mm(12.), mm(13.))).unwrap(), "spot"),
+    for part in [
+        part.with_plate(2).unwrap(),
+        part.with_spot(2, (mm(12.), mm(13.))).unwrap(),
     ] {
         let partial = Design::new(&Printer::unmeasured(), vec![part], vec![], vec![])
             .unwrap()
@@ -255,16 +255,8 @@ fn unsupported_print_options_are_individual_transfers() {
             .into_complete()
             .unwrap_err();
         let losses = partial.omissions();
-        assert_eq!(losses.len(), 7, "{losses:?}");
-        for option in [
-            "bed",
-            berth,
-            "least_contact",
-            "most_overhang",
-            "most_reach",
-            "most_mid_air",
-            "least_width",
-        ] {
+        assert_eq!(losses.len(), 3, "{losses:?}");
+        for option in ["bed", "most_mid_air", "least_width"] {
             assert!(
                 losses.iter().any(|t| matches!(t.of, ItemId::Body(_))
                     && t.what == IntentKind::Requirements
@@ -275,12 +267,10 @@ fn unsupported_print_options_are_individual_transfers() {
         }
         let model = partial.into_partial_model();
         let settings = model.parts()[0].print_settings.as_ref().unwrap();
+        assert_eq!(model.parts()[0].manufacturing.brim, Some(false));
+        assert_eq!(model.parts()[0].manufacturing.plate, Some(2));
         assert_eq!(settings.supports, Some(PlannedSupports::Everywhere));
-        for (formula, value) in [
-            (&settings.pieces, 2.),
-            (&settings.brim, 0.),
-            (&settings.first_layer_relief, 0.1),
-        ] {
+        for (formula, value) in [(&settings.pieces, 2.), (&settings.first_layer_relief, 0.1)] {
             assert_eq!(
                 model
                     .parameters()
@@ -474,7 +464,7 @@ fn mechanical_dimensions_follow_scope_edits() {
 }
 
 #[test]
-fn press_fit_stays_unchecked_with_a_requirement_omission() {
+fn press_fit_is_measured_against_printer_calibration() {
     let solid = Solid::block(mm(4.), mm(4.), mm(4.), Point3::ORIGIN).unwrap();
     let a = Part::new("a", &solid).unwrap();
     let b = Part::new("b", &solid)
@@ -483,20 +473,9 @@ fn press_fit_stays_unchecked_with_a_requirement_omission() {
         .unwrap();
     let press = PartFit::press(&a, &b).unwrap();
     let design = Design::new(&Printer::unmeasured(), vec![a, b], vec![press], vec![]).unwrap();
-    let partial = design.to_parametric().unwrap().into_complete().unwrap_err();
-    let [loss] = partial.omissions() else {
-        panic!("expected only the press fit omission")
-    };
-    assert_eq!(loss.outcome, Outcome::Unsupported);
-    assert_eq!(loss.what, IntentKind::Requirements);
-    assert!(loss.why.contains("press"));
-    let id = loss.of;
-    let rebuilt = partial.into_partial_model().rebuild().unwrap();
+    let model = design.to_parametric().unwrap().into_complete().unwrap();
+    let rebuilt = model.rebuild().unwrap();
     let (rule, status) = rebuilt.model().requirements().next().unwrap();
-    assert_eq!(
-        id,
-        ItemId::Requirement(rebuilt.model().requirement_id(&rule.name).unwrap())
-    );
-    assert_eq!(rule.check, Check::Outside);
-    assert_eq!(status, &Status::Unchecked);
+    assert!(model.parameters().is_fit_of(&rule.name));
+    assert!(matches!(status, Status::Failed { .. }));
 }

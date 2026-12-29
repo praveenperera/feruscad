@@ -17,7 +17,7 @@ use crate::filament::Filament;
 use crate::joint::Seam;
 use crate::name::Name;
 use crate::operation::Transform;
-use crate::parametric::ScopeTag;
+use crate::parametric::{DimPoint2, ScopeTag};
 use crate::place::Move;
 use crate::point::Point2;
 use crate::print::{MOST_PLATES, check_brim};
@@ -140,6 +140,8 @@ impl Digested for Supports {
 pub enum Brim {
     /// As the slicer sees fit
     Auto,
+    /// Enable a brim using the slicer’s configured width.
+    On,
     /// So wide
     Width(Length),
     /// None
@@ -151,6 +153,7 @@ impl Brim {
     pub(crate) fn told(self) -> (&'static str, Option<f64>) {
         match self {
             Self::Auto => ("auto", None),
+            Self::On => ("on", None),
             Self::Width(wide) => ("width", Some(wide.in_mm())),
             Self::Off => ("off", None),
         }
@@ -161,6 +164,7 @@ impl Digested for Brim {
     fn digest_into(&self, d: &mut Digester) {
         match self {
             Self::Auto => d.text("auto"),
+            Self::On => d.text("on"),
             Self::Width(width) => {
                 d.text("width");
                 width.digest_into(d);
@@ -225,6 +229,10 @@ pub(crate) struct PartOptions {
     pub(crate) bed: Option<FaceName>,
     pub(crate) place: Move,
     pub(crate) berth: Berth,
+    pub(crate) spot_dim: Option<Box<DimPoint2>>,
+    pub(crate) auto_supports: bool,
+    pub(crate) explicit_gap: bool,
+    pub(crate) explicit_contact: bool,
     pub(crate) pieces: usize,
     /// The room that the pieces need to come apart
     pub(crate) body_gap: Gap,
@@ -248,6 +256,10 @@ impl Default for PartOptions {
             bed: None,
             place: Move::NONE,
             berth: Berth::Anywhere,
+            spot_dim: None,
+            auto_supports: false,
+            explicit_gap: false,
+            explicit_contact: false,
             pieces: 1,
             body_gap: USUAL_BODY_GAP,
             least_contact: Area::mm2(LEAST_CONTACT),
@@ -303,6 +315,11 @@ impl Digested for PartOptions {
             bed,
             place,
             berth,
+            spot_dim,
+            auto_supports,
+            // Capture preserves explicit defaults, but the exported part is identical.
+            explicit_gap: _,
+            explicit_contact: _,
             pieces,
             body_gap,
             least_contact,
@@ -314,6 +331,13 @@ impl Digested for PartOptions {
             brim,
             relief,
         } = self;
+        if let Some(spot) = spot_dim {
+            d.text("spot formulas");
+            d.all(&[&spot.x, &spot.y]);
+        }
+        if *auto_supports {
+            d.text("auto supports");
+        }
         // a part without one is written as it always was
         if let Some(face) = bed {
             d.text("bed");
@@ -562,7 +586,10 @@ impl Part {
     pub fn with_plate(&self, number: usize) -> Result<Self> {
         let own = self.printed("plate")?;
         let berth = Berth::On(self.plate(number)?);
-        Ok(self.with(own, |o| o.berth = berth))
+        Ok(self.with(own, |o| {
+            o.berth = berth;
+            o.spot_dim = None;
+        }))
     }
 
     /// Puts it on a plate with its origin at `spot`, counted from the middle of the bed
@@ -572,8 +599,15 @@ impl Part {
     /// or turns it, and other parts go around the box of it. The report tells when it hangs over the
     /// bed or comes too close to another part. The pieces of a split part have no common spot
     pub fn with_spot(&self, plate: usize, spot: impl Into<Point2>) -> Result<Self> {
+        self.with_spot_dim(plate, spot.into())
+    }
+
+    /// Position this part on the plate with editable bed coordinates.
+    pub fn with_spot_dim(&self, plate: usize, spot: impl Into<DimPoint2>) -> Result<Self> {
         let own = self.printed("spot")?;
-        let spot = spot.into();
+        let dim = spot.into();
+        dim.tag().unmixed()?;
+        let spot = dim.value();
         if matches!(own.make, Make::Split { .. }) {
             let reason = "the pieces of a split part have no common spot";
             let fault = self.refused(FaultCode::BadOptions, reason);
@@ -583,7 +617,10 @@ impl Part {
             return Err(self.refused(FaultCode::OutOfRange, "its spot is out of reach"));
         }
         let plate = self.plate(plate)?;
-        Ok(self.with(own, |o| o.berth = Berth::At { plate, spot }))
+        Ok(self.with(own, |o| {
+            o.berth = Berth::At { plate, spot };
+            o.spot_dim = (dim.tag() != ScopeTag::Literal).then(|| Box::new(dim));
+        }))
     }
 
     /// Allows more than one separate piece, as in a chain that prints in place. Bodies that lie on
@@ -618,14 +655,20 @@ impl Part {
                     .map_err(|e| body_gap_fault(self.name(), e))?;
             }
         }
-        Ok(self.with(own, |o| o.body_gap = gap))
+        Ok(self.with(own, |o| {
+            o.body_gap = gap;
+            o.explicit_gap = true;
+        }))
     }
 
     /// The least area on the bed, in place of 10 mm²
     pub fn with_least_contact(&self, area: Area) -> Result<Self> {
         let own = self.printed("least_contact")?;
         let area = self.limit(area)?;
-        Ok(self.with(own, |o| o.least_contact = area))
+        Ok(self.with(own, |o| {
+            o.least_contact = area;
+            o.explicit_contact = true;
+        }))
     }
 
     /// The largest area that may hang over
@@ -663,7 +706,19 @@ impl Part {
     /// Where the slicer puts supports. Without this, the settings of the slicer decide
     pub fn with_supports(&self, supports: Supports) -> Result<Self> {
         let own = self.printed("supports")?;
-        Ok(self.with(own, |o| o.supports = Some(supports)))
+        Ok(self.with(own, |o| {
+            o.supports = Some(supports);
+            o.auto_supports = false;
+        }))
+    }
+
+    /// Explicitly delegate support placement to the slicer.
+    pub fn with_auto_supports(&self) -> Result<Self> {
+        let own = self.printed("supports")?;
+        Ok(self.with(own, |o| {
+            o.supports = None;
+            o.auto_supports = true;
+        }))
     }
 
     /// The ring around its first layer. Without this, the settings of the slicer decide
@@ -751,7 +806,16 @@ impl Part {
     /// The scope behind the sizes of all its bodies
     pub(crate) fn tag(&self) -> ScopeTag {
         let bodies = self.bodies();
-        ScopeTag::all(bodies.iter().map(|body| body.solid().recipe().tag()))
+        let tag = ScopeTag::all(bodies.iter().map(|body| body.solid().recipe().tag()));
+        match self.stock() {
+            Stock::Printed(own) => tag.with(
+                own.options
+                    .spot_dim
+                    .as_deref()
+                    .map_or(ScopeTag::Literal, DimPoint2::tag),
+            ),
+            Stock::Reference(_) => tag,
+        }
     }
 
     pub(crate) fn digest_checks(&self, d: &mut Digester) {

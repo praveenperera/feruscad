@@ -1309,9 +1309,10 @@ fn a_part_that_only_turns_for_the_bed_is_complete_and_other_options_are_named() 
         "{why:?}"
     );
     assert_eq!(print, None);
-    let (why, print) = lost(&turned.with_brim(feruscad::Brim::Auto).unwrap());
-    assert_eq!(why, ["part sample: the model has no option `brim`"]);
-    assert!(print.is_some());
+    let auto = turned.with_brim(feruscad::Brim::Auto).unwrap();
+    let model = complete(design(vec![auto]).to_parametric().unwrap());
+    assert!(model.parts()[0].manufacturing.auto_brim);
+    assert!(model.parts()[0].print.is_some());
 
     let seam = feruscad::Seam::new(
         Plane::facing(Point3::ORIGIN, Direction::X).unwrap(),

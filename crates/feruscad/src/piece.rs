@@ -187,6 +187,7 @@ impl fmt::Display for PrintedPiece {
         }
         match self.brim {
             None => {}
+            Some(Brim::On) => f.write_str(", brim on")?,
             Some(Brim::Auto) => f.write_str(", automatic brim")?,
             Some(Brim::Width(wide)) => write!(f, ", brim {} mm wide", plain(wide.in_mm()))?,
             Some(Brim::Off) => f.write_str(", brim off")?,

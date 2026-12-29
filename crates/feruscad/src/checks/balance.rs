@@ -284,7 +284,7 @@ impl Filed<'_> {
     fn brim_width(&self) -> f64 {
         match self.piece.options.brim {
             Some(Brim::Width(wide)) => wide.in_mm(),
-            Some(Brim::Auto | Brim::Off) | None => 0.0,
+            Some(Brim::Auto | Brim::On | Brim::Off) | None => 0.0,
         }
     }
 

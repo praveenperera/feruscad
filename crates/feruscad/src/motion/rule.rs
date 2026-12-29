@@ -543,6 +543,51 @@ impl AnyMotion {
 }
 
 impl MotionRule {
+    /// A sweep in the shared model starts at the assembled position.
+    /// Reverse a slide ending there, since clearance covers the entire path.
+    pub(crate) fn straight_clearance(
+        &self,
+        fits: &[PartFit],
+    ) -> Option<([&str; 2], kernel::V3, Length)> {
+        let (AnyMotion::Slides(m), Asked::KeepsClear { gap }) = (&self.motion, &self.asked) else {
+            return None;
+        };
+        if !m.bent.is_empty() || m.made.touching().next().is_some() {
+            return None;
+        }
+        let [from, to] = m.range.map(Length::in_mm);
+        let distance = if from == 0. {
+            to
+        } else if to == 0. {
+            from
+        } else {
+            return None;
+        };
+        let mut parts = m.made.parts();
+        let (a, b) = (parts.next()?, parts.next()?);
+        if parts.next().is_some()
+            || fits.iter().any(|fit| {
+                fit.is_press()
+                    && fit
+                        .parts()
+                        .iter()
+                        .all(|p| [a.name, b.name].contains(&p.as_str()))
+            })
+        {
+            return None;
+        }
+        let (PartTrack::Moves(left), PartTrack::Moves(right)) = (a.track, b.track) else {
+            return None;
+        };
+        let (names, along, ratio) = match (left.as_slice(), right.as_slice()) {
+            ([], [PartMove::Slide { along, ratio }]) => ([a.name, b.name], along, ratio),
+            ([PartMove::Slide { along, ratio }], []) => ([b.name, a.name], along, ratio),
+            _ => return None,
+        };
+        let by = along.vector() * (ratio * distance);
+        (by.len() > 0.).then_some((names, by, *gap))
+    }
+
     pub(crate) fn keys(&self, parts: &[Part]) -> Vec<AnswerKey> {
         let cast = Cast::new(self.motion.made(), parts);
         self.asked

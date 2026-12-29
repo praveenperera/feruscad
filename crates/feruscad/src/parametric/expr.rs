@@ -224,6 +224,26 @@ impl Dim<Length> {
     }
 }
 
+/// A named selection in a parameter scope.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    scope: ScopeId,
+    key: Key,
+    selected: String,
+}
+
+impl Choice {
+    /// Name to use with the captured model's `with_choice`.
+    pub fn key(&self) -> &Key {
+        &self.key
+    }
+
+    /// The label selected when the SDK design was built.
+    pub fn selected(&self) -> &str {
+        &self.selected
+    }
+}
+
 /// A named size of a [`ParamScope`], to build with and to edit later
 ///
 /// It works in formulas as it is or by reference, as in `&width / 2.0`
@@ -231,6 +251,7 @@ impl Dim<Length> {
 pub struct Param<Q: ScalarDim> {
     scope: ScopeId,
     key: Key,
+    pub(crate) fit: Option<Fit>,
     value: Q,
 }
 
@@ -648,6 +669,65 @@ impl ParamScope {
         Ok(param)
     }
 
+    /// Declare an editable selection from an ordered set of distinct labels.
+    pub fn declare_choice(
+        &mut self,
+        name: &str,
+        variants: impl IntoIterator<Item = impl Into<String>>,
+        selected: &str,
+    ) -> Result<Choice, ScopeError> {
+        let key: Key = name.parse()?;
+        self.0.parameters = self.parameters().clone().with_choice(
+            key.clone(),
+            variants.into_iter().map(Into::into).collect(),
+            selected,
+        )?;
+        Ok(Choice {
+            scope: self.0.id,
+            key,
+            selected: selected.into(),
+        })
+    }
+
+    /// Select a typed size from one formula per label, retaining inactive formulas for edits.
+    pub fn lookup<Q: ScalarDim, D: Into<Dim<Q>>>(
+        &mut self,
+        name: &str,
+        choice: &Choice,
+        arms: impl IntoIterator<Item = (impl Into<String>, D)>,
+    ) -> Result<Param<Q>, ScopeError> {
+        ScopeTag::Scoped(choice.scope).within(Some(&self.0))?;
+        let key: Key = name.parse()?;
+        let arms = arms
+            .into_iter()
+            .map(|(label, size)| Ok((label.into(), self.formula(&size.into())?)))
+            .collect::<Result<_, ScopeError>>()?;
+        let parameters =
+            self.parameters()
+                .clone()
+                .with_lookup(key.clone(), choice.key.clone(), arms)?;
+        self.install(key, parameters)
+    }
+
+    /// The printer's per-side gap for a choice of press, snug, sliding or loose.
+    pub fn fit_gap_of(
+        &mut self,
+        name: &str,
+        printer: &Printer,
+        choice: &Choice,
+    ) -> Result<Param<Length>, ScopeError> {
+        ScopeTag::Scoped(choice.scope).within(Some(&self.0))?;
+        let key: Key = name.parse()?;
+        let parameters = solve(
+            self.parameters(),
+            self.0.formulas().to_vec(),
+            Some(printer),
+            None,
+        )?
+        .with_fit_gap(key.clone(), choice.key.clone())?;
+        self.install(key, parameters)
+    }
+
     /// Declare a dimensionless integer driver. Edits also enforce the integer range.
     pub fn declare_count(
         &mut self,
@@ -779,6 +859,7 @@ impl ParamScope {
         self.0.parameters = parameters;
         Ok(Param {
             scope: self.0.id,
+            fit: fit_class(self.parameters(), &key),
             value: Q::of_amount(self.0.parameters.value(&key)?.value),
             key,
         })
@@ -803,11 +884,21 @@ impl Scope {
     }
 
     /// The sizes that somebody chose, unlike those that follow from them
-    pub fn declared(&self) -> impl Iterator<Item = (&Key, Quantity)> {
-        self.bounds.iter().map(|own| {
-            let value = self.parameters.value(&own.key);
-            (&own.key, value.expect("a declared parameter has a value"))
-        })
+    pub fn declared(&self) -> impl Iterator<Item = (&Key, crate::InputValue)> {
+        self.bounds
+            .iter()
+            .map(|own| {
+                let value = self.parameters.value(&own.key);
+                (
+                    &own.key,
+                    crate::InputValue::Quantity(value.expect("a declared parameter has a value")),
+                )
+            })
+            .chain(
+                self.parameters
+                    .choices()
+                    .map(|(key, _, selected)| (key, crate::InputValue::Choice(selected.into()))),
+            )
     }
 
     /// The ends of the range of every declared parameter
@@ -848,11 +939,33 @@ impl Scope {
 
 impl Digested for Scope {
     fn digest_into(&self, d: &mut Digester) {
+        for (key, labels, selected) in self.parameters.choices() {
+            d.text("choice");
+            d.text(key.as_str());
+            d.text(selected);
+            d.count(labels.len());
+            for label in labels {
+                d.text(label);
+            }
+        }
         let formulas = self.formulas();
         d.count(formulas.len());
         for (key, formula) in formulas {
             d.text(key.as_str());
             d.text(&formula.to_string());
+            if let Some((choice, arms)) = self.parameters.choice_rule(key) {
+                d.text("binding");
+                d.text(choice.as_str());
+                if let Some(arms) = arms {
+                    d.count(arms.len());
+                    for (label, arm) in arms {
+                        d.text(label);
+                        d.text(&arm.to_string());
+                    }
+                } else {
+                    d.text("fit gap");
+                }
+            }
             if let Some(rule) = self.parameters.printer_rule(key) {
                 d.text("printer");
                 d.text(rule.fit().unwrap_or("hole"));
@@ -869,6 +982,16 @@ impl Digested for Scope {
     }
 }
 
+pub(super) fn fit_class(p: &Parameters, key: &Key) -> Option<Fit> {
+    let label = match p.choice_rule(key) {
+        Some((choice, None)) => p.selected(choice)?,
+        _ => p.printer_rule(key)?.fit()?,
+    };
+    Fit::ALL
+        .into_iter()
+        .find(|fit| label.eq_ignore_ascii_case(fit.as_str()))
+}
+
 // Parameters::for_printer appends its own equations. Carry the original rules
 // across additions to the scope and the automatic dimensions of a capture.
 pub(super) fn solve(
@@ -877,6 +1000,11 @@ pub(super) fn solve(
     printer: Option<&Printer>,
     extra: Option<(Key, PrinterRule)>,
 ) -> Result<Parameters, FormulaError> {
+    if printer.is_none() && extra.is_none() {
+        return current
+            .clone()
+            .with_equations(formulas.split_off(current.formulas().len()));
+    }
     let profile = if let Some(printer) = printer {
         let profile = Parameters::calibration(
             printer.nozzle().in_mm(),
@@ -913,5 +1041,18 @@ pub(super) fn solve(
             },
         ));
     }
-    Parameters::for_printer(formulas, profile, rules)
+    let mut next = Parameters::for_printer(formulas, profile, rules)?;
+    for (name, labels, selected) in current.choices() {
+        next = next.with_choice(name.clone(), labels.to_vec(), selected)?;
+    }
+    // Restore all bindings together. Later equations can reference earlier lookups.
+    let bindings = current
+        .formulas()
+        .iter()
+        .filter_map(|(key, _)| {
+            let (choice, arms) = current.choice_rule(key)?;
+            Some((key.clone(), choice.clone(), arms.map(<[_]>::to_vec)))
+        })
+        .collect();
+    next.restore_choice_rules(bindings)
 }

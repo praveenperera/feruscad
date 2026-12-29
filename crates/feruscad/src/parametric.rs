@@ -15,7 +15,7 @@ mod sketch;
 
 pub(crate) use advanced::{AdvancedOp, AdvancedShape, EdgeFilter};
 pub use capture::{ParametricCapture, ParametricError, PartialParametricCapture};
-pub use expr::{Dim, DimPoint2, DimPoint3, Param, ParamScope, ScalarDim, ScopeError};
+pub use expr::{Choice, Dim, DimPoint2, DimPoint3, Param, ParamScope, ScalarDim, ScopeError};
 pub(crate) use expr::{Scope, ScopeTag};
 pub(crate) use pattern::PatternRecipe;
 pub(crate) use profiles2d::{PathRecipe, ProfileRecipe};

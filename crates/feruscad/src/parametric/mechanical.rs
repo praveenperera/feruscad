@@ -1,11 +1,11 @@
 use feruscad_files::parametric::{
-    Formula, PlannedMechanical, PlannedPlane, PlannedPrintSettings, PlannedSupports,
+    Formula, PlannedMechanical, PlannedPart, PlannedPlane, PlannedPrintSettings, PlannedSupports,
 };
 use feruscad_units::Length;
 
 use super::{Dim, ScopeTag, SolidRecipe, sketch::Dimensions};
 use crate::fault::InStep;
-use crate::part::Stock;
+use crate::part::{Berth, Stock};
 use crate::{
     Brim, CompressionSpring, GearOptions, Hand, Part, Relief, Solid, SpringEnds, SpringRise,
     SpringShape, SpringWire, Supports, ThreadOptions, ThreadSize,
@@ -400,8 +400,7 @@ pub(super) fn print_settings(part: &Part, sizes: &mut Dimensions) -> Option<Plan
             .then(|| sizes.size(part, "pieces", &Dim::fixed(options.pieces as f64))),
         brim: match options.brim {
             Some(Brim::Width(width)) => Some(sizes.size(part, "brim", &Dim::fixed(width))),
-            Some(Brim::Off) => Some(Formula::mm(0.)),
-            Some(Brim::Auto) | None => None,
+            Some(Brim::Off | Brim::On | Brim::Auto) | None => None,
         },
         first_layer_relief: match options.relief {
             Some(Relief::By(width)) => {
@@ -413,11 +412,68 @@ pub(super) fn print_settings(part: &Part, sizes: &mut Dimensions) -> Option<Plan
     (settings != PlannedPrintSettings::default()).then_some(settings)
 }
 
+pub(super) fn manufacturing(
+    planned: &mut PlannedPart,
+    part: &Part,
+    sizes: &mut Dimensions,
+) -> Result<(), super::ParametricError> {
+    use super::sketch::exact;
+    let Stock::Printed(own) = part.stock() else {
+        return Ok(());
+    };
+    let o = &own.options;
+    let (plate, spot) = match o.berth {
+        Berth::Anywhere => (None, None),
+        Berth::On(plate) => (Some(plate as u32), None),
+        Berth::At { plate, spot } => (
+            Some(plate as u32),
+            Some(match &o.spot_dim {
+                Some(dim) => [exact(&dim.x), exact(&dim.y)],
+                None => [spot.x, spot.y].map(|v| Formula::mm(v.in_mm())),
+            }),
+        ),
+    };
+    let body_gap = if o.explicit_gap {
+        Some(match o.body_gap {
+            crate::Gap::Exact(gap) => Formula::mm(gap.gap().in_mm()),
+            crate::Gap::Fit(class) => Formula::of(&sizes.printer_gap(class)?),
+        })
+    } else {
+        None
+    };
+    let m = &mut planned.manufacturing;
+    m.auto_supports = o.auto_supports;
+    m.auto_brim = o.brim == Some(Brim::Auto);
+    m.brim = match o.brim {
+        Some(Brim::Off) => Some(false),
+        Some(Brim::On) => Some(true),
+        _ => None,
+    };
+    m.plate = plate;
+    m.spot = spot;
+    m.body_gap = body_gap;
+    m.least_contact = o.explicit_contact.then(|| Formula::fixed(o.least_contact));
+    m.most_overhang = o.most_overhang.map(Formula::fixed);
+    m.most_reach = o.most_reach.map(|v| Formula::mm(v.in_mm()));
+    Ok(())
+}
+
 pub(super) fn represented(settings: Option<&PlannedPrintSettings>, name: &str) -> bool {
+    if matches!(
+        name,
+        "plate"
+            | "spot"
+            | "body_gap"
+            | "least_contact"
+            | "most_overhang"
+            | "most_reach"
+            | "supports"
+            | "brim"
+    ) {
+        return true;
+    }
     settings.is_some_and(|s| match name {
-        "supports" => s.supports.is_some(),
         "pieces" => s.pieces.is_some(),
-        "brim" => s.brim.is_some(),
         "relief" => s.first_layer_relief.is_some(),
         _ => false,
     })

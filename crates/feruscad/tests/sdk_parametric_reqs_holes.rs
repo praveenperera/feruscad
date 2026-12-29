@@ -340,7 +340,6 @@ fn unsupported_rules_are_attached_to_the_unchecked_requirement() {
             fit().on_sides(Sides::Around(Direction::Z)).unwrap(),
             "on_sides",
         ),
-        (PartFit::press(&a, &b).unwrap(), "press"),
         (PartFit::press_by(&a, &b, mm(0.1)).unwrap(), "press"),
     ] {
         outside(design(pair(), rule), why);

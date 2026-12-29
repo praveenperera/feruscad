@@ -27,7 +27,7 @@ pub(crate) fn check_brim(brim: Brim) -> Result<()> {
             let reason = format!("a brim is {least} to {most} mm wide. `Off` is for none");
             Err(Fault::new(FaultCode::OutOfRange, "brim", reason))
         }
-        Brim::Width(_) | Brim::Auto | Brim::Off => Ok(()),
+        Brim::Width(_) | Brim::Auto | Brim::On | Brim::Off => Ok(()),
     }
 }
 
@@ -65,6 +65,7 @@ impl Extras {
             .map(|&(name, value)| (name, value.into()))
             .collect();
         match self.brim {
+            Some(Brim::On) => out.push(("brim_type", "outer_only".into())),
             Some(Brim::Auto) => out.push(("brim_type", "auto_brim".into())),
             Some(Brim::Width(wide)) => out.extend([
                 ("brim_type", "outer_only".into()),

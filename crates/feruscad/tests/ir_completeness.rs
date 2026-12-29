@@ -206,7 +206,7 @@ const ASSEMBLY: SdkStatus = SdkStatus::TrackedSdkGap {
 };
 const CHECK: SdkStatus = SdkStatus::TrackedSdkGap {
     rank: 7,
-    reason: "press fits, side measurements, tool access and removal still need shared checks",
+    reason: "chosen overlaps, side measurements, tool access and removal still need shared checks",
 };
 const PRINT: SdkStatus = SdkStatus::TrackedSdkGap {
     rank: 7,
@@ -256,8 +256,7 @@ fn non_solid_choices_require_explicit_shared_ir_dispositions() {
         Supports::Everywhere | Supports::FromBed | Supports::Off => SdkStatus::ReplayableInSharedIr,
     };
     let brim_rule = match brim {
-        Brim::Auto => PRINT,
-        Brim::Width(_) | Brim::Off => SdkStatus::ReplayableInSharedIr,
+        Brim::Auto | Brim::On | Brim::Width(_) | Brim::Off => SdkStatus::ReplayableInSharedIr,
     };
     let relief_rule = match relief {
         Relief::ByPrinter => PRINT,
@@ -509,7 +508,7 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
         part,
         "struct PartOptions",
         "
-        print: Move, bed: Option<FaceName>, place: Move, berth: Berth, pieces: usize,
+        print: Move, bed: Option<FaceName>, place: Move, berth: Berth, spot_dim: Option<Box<DimPoint2>>, auto_supports: bool, explicit_gap: bool, explicit_contact: bool, pieces: usize,
         body_gap: Gap, least_contact: Area, most_overhang: Option<Area>,
         most_reach: Option<Length>, most_mid_air: Option<usize>, least_width: Option<Length>,
         supports: Option<Supports>, brim: Option<Brim>, relief: Option<Relief>",

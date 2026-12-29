@@ -161,7 +161,8 @@ impl Loop {
     /// # Ok::<(), feruscad::Fault>(())
     /// ```
     pub fn regular(sides: usize, across: Length) -> Result<Self> {
-        Self::regular_dim(sides as f64, across)
+        // Let the kernel diagnose oversized outlines before rounding the count to f64.
+        Self::regular_outline(sides, Dim::fixed(sides as f64), Dim::fixed(across))
     }
 
     /// Flat-to-flat polygon with editable side count and size.
@@ -173,6 +174,10 @@ impl Loop {
             .unmixed()
             .step("regular outline")?;
         let sides = crate::pattern::checked_count(&count)?;
+        Self::regular_outline(sides, count, across)
+    }
+
+    fn regular_outline(sides: usize, count: Dim<f64>, across: Dim<Length>) -> Result<Self> {
         if sides < 3 {
             let reason = format!("an outline has at least 3 sides, not {sides}");
             return Err(Fault::new(FaultCode::BadCount, "regular outline", reason));

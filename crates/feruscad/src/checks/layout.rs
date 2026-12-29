@@ -347,7 +347,7 @@ impl PlateNeed {
             |o: &PartOptions| matches!(o.supports, Some(Supports::Everywhere | Supports::FromBed));
         let brim = |o: &PartOptions| match o.brim {
             Some(Brim::Width(wide)) => wide.in_mm(),
-            Some(Brim::Auto | Brim::Off) | None => 0.0,
+            Some(Brim::Auto | Brim::On | Brim::Off) | None => 0.0,
         };
         let most = if asks(a) && asks(b) {
             Self::Supports

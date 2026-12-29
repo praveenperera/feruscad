@@ -244,13 +244,10 @@ fn print_settings_survive_edits() {
 }
 
 #[test]
-fn off_is_explicit_and_automatic_choices_are_omitted() {
+fn off_and_automatic_brim_are_explicit() {
     let base = Part::new("sample", &block()).unwrap();
     let model = capture(base.with_brim(Brim::Off).unwrap());
-    assert_eq!(
-        model.parts()[0].print_settings.as_ref().unwrap().brim,
-        Some(Formula::mm(0.))
-    );
+    assert_eq!(model.parts()[0].manufacturing.brim, Some(false));
     let auto = base
         .with_brim(Brim::Auto)
         .unwrap()
@@ -263,7 +260,7 @@ fn off_is_explicit_and_automatic_choices_are_omitted() {
         .unwrap()
         .into_complete()
         .unwrap_err();
-    assert_eq!(partial.omissions().len(), 2);
+    assert_eq!(partial.omissions().len(), 1);
     assert_eq!(
         partial.into_partial_model().parts()[0]
             .print_settings
