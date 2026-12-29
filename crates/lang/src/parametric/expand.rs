@@ -10,6 +10,7 @@ const MAX_ITEMS: usize = 8192;
 
 struct Frame {
     expression: Span,
+    condition: Option<Span>,
     locals: BTreeMap<Span, Value>,
 }
 
@@ -17,6 +18,15 @@ impl Frame {
     fn new(expression: Span) -> Self {
         Self {
             expression,
+            condition: None,
+            locals: BTreeMap::new(),
+        }
+    }
+
+    fn branch(expression: Span, condition: Span) -> Self {
+        Self {
+            expression,
+            condition: Some(condition),
             locals: BTreeMap::new(),
         }
     }
@@ -35,6 +45,7 @@ pub(super) struct Expansion {
 struct PartOrigin {
     binding: Option<Span>,
     enclosing: Span,
+    conditions: Vec<Span>,
 }
 
 impl Expansion {
@@ -44,7 +55,15 @@ impl Expansion {
             _ => None,
         };
         let enclosing = self.frames.first().map_or(site.span, |f| f.expression);
-        self.origins.insert(site, PartOrigin { binding, enclosing });
+        let conditions = self.frames.iter().filter_map(|f| f.condition).collect();
+        self.origins.insert(
+            site,
+            PartOrigin {
+                binding,
+                enclosing,
+                conditions,
+            },
+        );
     }
 
     pub(super) fn visit(&mut self) -> bool {
@@ -142,12 +161,10 @@ impl Lower<'_> {
         };
         if let Some(origin) = self.expansion.origins.get(&site) {
             evaluated.extend(origin.binding);
-            super::trace(
-                self.syntax,
-                &self.definitions,
-                evaluated,
-                vec![origin.enclosing],
-            );
+            let mut roots = Vec::with_capacity(1 + origin.conditions.len());
+            roots.push(origin.enclosing);
+            roots.extend(origin.conditions.iter().copied());
+            super::trace(self.syntax, &self.definitions, evaluated, roots);
         }
     }
 
@@ -237,6 +254,15 @@ impl Lower<'_> {
 
     pub(super) fn scoped(&mut self, block: &Block) -> Option<Value> {
         self.expansion.frames.push(Frame::new(block.span));
+        let result = self.block_value(block);
+        self.expansion.frames.pop();
+        result
+    }
+
+    pub(super) fn scoped_branch(&mut self, block: &Block, condition: Span) -> Option<Value> {
+        self.expansion
+            .frames
+            .push(Frame::branch(block.span, condition));
         let result = self.block_value(block);
         self.expansion.frames.pop();
         result

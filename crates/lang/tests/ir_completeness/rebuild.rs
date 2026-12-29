@@ -6,7 +6,7 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{FaceName, v3};
 use feruscad_lang::{
     BuildOutcome, Job, capture,
-    parametric::{lower, lower_part},
+    parametric::{Capture, lower, lower_part},
     source::Source,
 };
 
@@ -296,5 +296,123 @@ fn build() -> Result<Design> {
             affected.requirements.contains("height")
         ),
         (true, true)
+    );
+}
+
+#[test]
+fn if_condition_omissions_stay_in_lower_part_without_untaken_branch() {
+    for (name, body) in [
+        (
+            "bound",
+            r#"let p = if flag {
+        part("pin", rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?)?
+    } else {
+        let _ = sphere(radius: 2mm, center: (0mm, 0mm, 0mm))?
+        part("other", rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?)?
+    }
+    design(parts: [p])"#,
+        ),
+        (
+            "inline",
+            r#"design(parts: [if flag {
+        part("pin", rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?)?
+    } else {
+        let _ = sphere(radius: 2mm, center: (0mm, 0mm, 0mm))?
+        part("other", rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?)?
+    }])"#,
+        ),
+    ] {
+        let source = Source::new(
+            "cond.fcad",
+            format!(
+                r#"//! Selected stock
+fn slab() -> Result<Solid> {{
+    let _ = circle(radius: 1mm)?
+    rectangle(width: 20mm, height: 10mm)?.extrude(5mm)
+}}
+fn build() -> Result<Design> {{
+    let flag = {{
+        let _ = slab()?
+        true
+    }}
+    {body}
+}}"#
+            ),
+        );
+        let partial = match lower_part(&source, key("model"), key("pin")).unwrap() {
+            Capture::Partial(partial) => partial,
+            Capture::Complete(_) => panic!("{name}: expected partial capture from condition"),
+        };
+        let notes: Vec<_> = partial
+            .omissions()
+            .iter()
+            .map(|loss| loss.why.as_str())
+            .collect();
+        assert!(
+            notes.iter().any(|why| why.contains("circle(radius: 1mm)")),
+            "{name}: missing condition omission: {notes:?}"
+        );
+        assert!(
+            !notes.iter().any(|why| why.contains("sphere(radius: 2mm")),
+            "{name}: pulled untaken branch omission: {notes:?}"
+        );
+    }
+}
+
+#[test]
+fn loop_stock_discarded_call_keeps_input_bounds_and_require_checks() {
+    let source = Source::new(
+        "loop_discard.fcad",
+        r#"//! Loop discarded fallible call with input
+/// Radius
+input r: Length = 2mm in 1mm..=5mm
+require r >= 1.5mm
+fn slab(rad: Length) -> Result<Solid> {
+    let _ = circle(radius: rad)?
+    rectangle(width: 20mm, height: 10mm)?.extrude(5mm)
+}
+fn build() -> Result<Design> {
+    let stocks = [slab(r)?]
+    let parts = for s in stocks { part("pin", s)? }
+    design(parts: parts)
+}"#,
+    );
+    let partial = match lower_part(&source, key("model"), key("pin")).unwrap() {
+        Capture::Partial(partial) => partial,
+        Capture::Complete(_) => panic!("expected partial capture from discarded circle"),
+    };
+    let notes: Vec<String> = partial
+        .omissions()
+        .iter()
+        .map(|loss| loss.why.clone())
+        .collect();
+    let model = partial.into_partial_model();
+    let params: Vec<_> = model
+        .parameters()
+        .formulas()
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect();
+    assert_eq!(params, ["r"]);
+    let reasons: Vec<_> = model
+        .requirements()
+        .map(|(req, _)| req.reason.as_str())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("r >= 1.5mm")),
+        "missing require check: {reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.contains("r >= 1mm"))
+            && reasons.iter().any(|r| r.contains("r <= 5mm")),
+        "missing input bounds: {reasons:?}"
+    );
+    assert!(
+        notes.iter().any(|why| why.contains("circle(radius: rad)")),
+        "missing discarded call omission: {notes:?}"
+    );
+    assert!(
+        !notes.iter().any(|why| why.contains("r >= 1.5mm")),
+        "dropped representable require check: {notes:?}"
     );
 }

@@ -803,7 +803,7 @@ impl Lower<'_> {
                     None => None,
                 };
                 return branch
-                    .and_then(|b| self.scoped(b))
+                    .and_then(|b| self.scoped_branch(b, condition.span))
                     .unwrap_or_else(|| Resolved::unknown(e.span).value);
             }
             ExprKind::Block(block) => {
@@ -963,28 +963,11 @@ impl Lower<'_> {
     }
 
     fn discarded(&mut self, represented: &BTreeMap<Site, (&'static str, Owner)>) {
-        // a result can be discarded without a question mark. The SDK also checks
-        // side indices immediately, before it returns the face name
-        static FALLIBLE: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
-            crate::sdk::sketch_registry()
-                .functions()
-                .iter()
-                .filter(|f| f.result.must_use().is_some())
-                .map(|f| f.name)
-                .chain(["side"])
-                .collect()
-        });
         for (site, (call, owner)) in std::mem::take(&mut self.calls) {
-            let span = site.span;
-            if !represented.contains_key(&site) && FALLIBLE.contains(call) {
-                let (owner, kind) = match call {
-                    "mated" => (Owner::Global, IntentKind::Mates),
-                    "verify" | "check_clearance" | "check_inter_group_clearance" => {
-                        (Owner::Global, IntentKind::Requirements)
-                    }
-                    _ => (owner, IntentKind::Features),
-                };
-                self.omitted(owner, kind, span);
+            if !represented.contains_key(&site)
+                && let Some((owner, kind)) = discarded_omission(call, &owner)
+            {
+                self.omitted(owner, kind, site.span);
             }
         }
     }
@@ -1156,7 +1139,7 @@ impl Lower<'_> {
                     used.extend(formula.parameters());
                 }
             }
-            let missing = self
+            let mut missing: Vec<_> = self
                 .notes
                 .iter()
                 .filter_map(|(owner, _)| match owner {
@@ -1164,6 +1147,16 @@ impl Lower<'_> {
                     _ => None,
                 })
                 .collect();
+            if design.is_some() {
+                for (site, (call, owner)) in &self.calls {
+                    if !seen.contains_key(site)
+                        && let Some((Owner::Binding(span), _)) = discarded_omission(call, owner)
+                        && evaluated.contains(&span)
+                    {
+                        missing.push(span);
+                    }
+                }
+            }
             trace(self.syntax, &self.definitions, reached, missing);
         }
         let mut checks = CheckParams::new(&self.formulas, &self.scope, &input_keys);
@@ -1200,6 +1193,30 @@ impl Lower<'_> {
         self.parts.parameters = Parameters::new(formulas).map_err(Error::Formula)?;
         Ok(())
     }
+}
+
+fn discarded_omission(call: &str, owner: &Owner) -> Option<(Owner, IntentKind)> {
+    // a result can be discarded without a question mark. The SDK also checks
+    // side indices immediately, before it returns the face name
+    static FALLIBLE: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
+        crate::sdk::sketch_registry()
+            .functions()
+            .iter()
+            .filter(|f| f.result.must_use().is_some())
+            .map(|f| f.name)
+            .chain(["side"])
+            .collect()
+    });
+    if !FALLIBLE.contains(call) {
+        return None;
+    }
+    Some(match call {
+        "mated" => (Owner::Global, IntentKind::Mates),
+        "verify" | "check_clearance" | "check_inter_group_clearance" => {
+            (Owner::Global, IntentKind::Requirements)
+        }
+        _ => (owner.clone(), IntentKind::Features),
+    })
 }
 
 #[cfg(test)]
