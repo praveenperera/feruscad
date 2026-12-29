@@ -14,7 +14,8 @@ use crate::history::sketch::Sketched;
 use crate::history::{Finish, Similarity, Step};
 use crate::parametric::{
     Depth, FirstWork, Formula, FormulaExpr, FormulaOp, HistoryMode, Key, OutputError, Parameters,
-    PlannedBody, PlannedDrillHead, PlannedPlane, Rebuilt, RebuiltBody, SketchState, Support, Work,
+    PlannedBody, PlannedDrillHead, PlannedPlane, PlannedTransform, Rebuilt, RebuiltBody,
+    SketchState, Support, Work,
 };
 
 type Bindings = Vec<(String, String)>;
@@ -23,7 +24,8 @@ type Bindings = Vec<(String, String)>;
 fn expression(expr: &FormulaExpr, owner: &str) -> Result<String, Reason> {
     let render = |e: &FormulaExpr| expression(e, owner);
     Ok(match expr {
-        FormulaExpr::PositiveLength(_) => return Err("unsupported positive length constraint"),
+        // Parameters checks the domain before we serialize the driving value.
+        FormulaExpr::PositiveLength(inner) => render(inner)?,
         FormulaExpr::Value(q) => q.value.to_string(),
         FormulaExpr::Parameter(key) => format!("{owner}.p_{key}"),
         FormulaExpr::Negative(e) => format!("(-{})", render(e)?),
@@ -143,6 +145,10 @@ struct Profile {
 }
 
 enum Feature {
+    Move {
+        place: Placement,
+        bindings: Bindings,
+    },
     Sweep {
         profile: Profile,
         action: Action,
@@ -171,6 +177,7 @@ fn feature(
     part: &RebuiltBody,
     row: usize,
     fixed: usize,
+    parameters: &Parameters,
 ) -> Result<Feature, Reason> {
     let stage = &part.steps[row];
     if !matches!(stage.solid.bodies(), Ok(bodies) if bodies.len()==1) {
@@ -192,7 +199,18 @@ fn feature(
         (sketch, Some(on), None, Action::Pad(p.height), p)
     } else {
         match &plan.then[row - 1].work {
-            Work::Move(_) => return Err("rigid moves cannot be bound in FreeCAD"),
+            // A Body placement acts on every child, including earlier sketches.
+            Work::Move(by) => {
+                if row != plan.then.len() || fixed == row {
+                    return Err("only final moves of editable bodies can use the body placement");
+                }
+                return Ok(Feature::Move {
+                    place: by
+                        .resolve(parameters)
+                        .map_err(|_| "invalid body placement")?,
+                    bindings: move_bindings(by)?,
+                });
+            }
             Work::Boolean { op, .. } => return Err(op.extrusion_limit()),
             Work::Pad { on, sketch, height } => {
                 let Step::Join(all) = stage.history.step() else {
@@ -224,6 +242,8 @@ fn feature(
                 let cut = match depth {
                     Depth::Drill { .. } => return Err("drill requires a matching pocket"),
                     Depth::Through => Cut::OneSided { reversed: false },
+                    // The prism keeps the sketch axes. Positive travel sets Reversed
+                    // on the pocket, while Length is always a positive dimension.
                     Depth::Blind(f) | Depth::AlongNormal(f) => {
                         bind(&mut bindings, "Length".into(), f)?;
                         Cut::Blind(p.height)
@@ -296,42 +316,51 @@ fn feature(
             return Err(broken);
         }
         let extra = face_offset.cloned().unwrap_or_else(|| Formula::mm(0.));
-        match base_on {
-            PlannedPlane::Canonical {
-                offset: base_offset,
-                ..
-            } => {
-                let start = base_offset
+        // The IR projects the world origin onto the face. Bind that signed
+        // distance, including the extra travel along the outward normal.
+        let n = state.plane.normal().vector();
+        let start = match base_on {
+            PlannedPlane::Canonical { offset, .. } => {
+                let d = offset
                     .as_deref()
                     .cloned()
                     .unwrap_or_else(|| Formula::mm(0.));
-                let offset = match face.selection() {
-                    FacePart::End => extra + start + height.clone(),
-                    FacePart::Start => extra - start,
-                    FacePart::Side { .. }
-                        if base.sizes().iter().all(|item| item.formula.is_fixed())
-                            && start.is_fixed()
-                            && extra.is_fixed() =>
-                    {
-                        Formula::mm(0.)
-                    }
+                match face.selection() {
+                    FacePart::Start => -d,
+                    FacePart::End => d,
+                    FacePart::Side { .. } => Formula::mm(0.),
                     _ => return Err(broken),
-                };
-                bind_along_normal(&mut rules, state, &offset)?;
-            }
-            PlannedPlane::Axial { .. } => return Err("cylinder axis cannot be bound in FreeCAD"),
-            PlannedPlane::Facing(facing) => {
-                if !facing.normal.is_fixed()
-                    || facing.x.as_ref().is_some_and(|dir| !dir.is_fixed())
-                    || !facing.origin.iter().all(Formula::is_fixed)
-                    || !height.is_fixed()
-                    || !base.sizes().iter().all(|item| item.formula.is_fixed())
-                    || !extra.is_fixed()
-                {
-                    return Err(broken);
                 }
             }
-        }
+            PlannedPlane::Facing(f)
+                if f.normal.is_fixed() && f.x.as_ref().is_none_or(|x| x.is_fixed()) =>
+            {
+                f.origin[0].clone() * n.x + f.origin[1].clone() * n.y + f.origin[2].clone() * n.z
+            }
+            _ => return Err(broken),
+        };
+        let distance = match face.selection() {
+            FacePart::Start => start,
+            FacePart::End => start + height.clone(),
+            FacePart::Side { .. } if base.sizes().iter().all(|s| s.formula.is_fixed()) => {
+                let plane = part
+                    .sketches
+                    .iter()
+                    .find(|s| s.feature == plan.first.name)
+                    .ok_or(broken)?
+                    .plane;
+                let feruscad_kernel::Surface::Flat { through, .. } = part.steps[row - 1]
+                    .solid
+                    .named_surface(face)
+                    .map_err(|_| broken)?
+                else {
+                    return Err(broken);
+                };
+                start + Formula::mm((through - plane.origin()).dot(n))
+            }
+            _ => return Err(broken),
+        };
+        bind_along_normal(&mut rules, state, &(distance + extra))?;
     }
     let profile = Profile {
         place: Placement::onto(state.plane),
@@ -357,6 +386,24 @@ pub(crate) struct Report {
     pub(crate) losses: Vec<String>,
 }
 
+fn move_bindings(by: &PlannedTransform) -> Result<Bindings, Reason> {
+    let mut bindings = Vec::new();
+    match by {
+        PlannedTransform::Translate(distances) => {
+            for (axis, distance) in ["x", "y", "z"].into_iter().zip(distances) {
+                bind(&mut bindings, format!("Placement.Base.{axis}"), distance)?;
+            }
+        }
+        PlannedTransform::RotateAxis { angle, .. } if angle.is_fixed() => {}
+        PlannedTransform::Compose(parts)
+            if parts
+                .iter()
+                .all(|part| move_bindings(part).is_ok_and(|b| b.is_empty())) => {}
+        _ => return Err("unsupported parametric rotation or compound move"),
+    }
+    Ok(bindings)
+}
+
 struct Body {
     base: Option<brep::Surface>,
     editable: Vec<(Key, Feature)>,
@@ -367,6 +414,7 @@ impl Body {
     fn plan(
         plan: &PlannedBody,
         part: &RebuiltBody,
+        parameters: &Parameters,
         mode: HistoryMode,
     ) -> Result<Self, OutputError> {
         let mut editable = Vec::new();
@@ -375,7 +423,7 @@ impl Body {
             let (name, _) = plan
                 .step(row)
                 .ok_or_else(|| OutputError::History("missing feature".into()))?;
-            match feature(plan, part, row, losses.len()) {
+            match feature(plan, part, row, losses.len(), parameters) {
                 Ok(f) => {
                     // Shape proved the dressing clear of intervening tools on the original pad
                     let at = if matches!(f, Feature::Dress { .. }) {
@@ -445,8 +493,18 @@ impl Body {
         } else {
             Seams::Merged
         };
+        let mut place = Placement::STILL;
+        let mut placement_bindings = Vec::new();
         for (name, feature) in &self.editable {
             let (kind, bindings) = match feature {
+                Feature::Move {
+                    place: by,
+                    bindings,
+                } => {
+                    place = *by;
+                    placement_bindings = bindings.clone();
+                    continue;
+                }
                 Feature::Sweep {
                     profile,
                     action,
@@ -498,11 +556,15 @@ impl Body {
         }
         let tip = tip.ok_or_else(missing)?;
         objects.show(tip);
-        let id = objects.add_hidden(Kind::Body {
-            origin,
-            children,
-            tip,
-        });
+        let id = objects.add_placed(
+            Kind::Body {
+                origin,
+                children,
+                tip,
+            },
+            place,
+        );
+        objects.bind(id, placement_bindings);
         objects.show(id);
         Ok(id)
     }
@@ -535,7 +597,8 @@ pub(crate) fn editable(
             "expected one occurrence per verified part".into(),
         ));
     }
-    let file = assemble(assembly, &mut planner, |planner, part, own| {
+    let mut verified = HashMap::new();
+    for part in &assembly.parts {
         let label = &part.name;
         let (plan, rebuilt, place) = keys
             .get(label)
@@ -543,13 +606,30 @@ pub(crate) fn editable(
             .ok_or_else(|| {
                 OutputError::History(format!("{label}: no unique rebuilt definition"))
             })?;
-        if part.bodies.len() != 1 {
-            return Err(OutputError::History(format!("{label}: expected one body")));
+        if part.bodies.len() != plan.body_count() {
+            return Err(OutputError::History(format!("{label}: body count differs")));
         }
-        let (Some(body_plan), Some(body_rebuilt)) = (plan.single_body(), rebuilt.single_body())
-        else {
-            return Err(OutputError::History(format!("{label}: expected one body")));
-        };
+        for own in &part.bodies {
+            // A single body may have a display label unrelated to its key.
+            let name = own.name.to_string();
+            let pair = plan
+                .bodies()
+                .zip(rebuilt.bodies())
+                .find(|(body, _)| plan.body_count() == 1 || body.name.as_str() == name)
+                .ok_or_else(|| {
+                    OutputError::History(format!("{label}: unknown body {}", own.name))
+                })?;
+            if verified.insert((label, &own.name), (pair, place)).is_some() {
+                return Err(OutputError::History(format!(
+                    "{label}: duplicate body {}",
+                    own.name
+                )));
+            }
+        }
+    }
+    let file = assemble(assembly, &mut planner, |planner, part, own| {
+        let label = &part.name;
+        let ((body_plan, body_rebuilt), place) = verified[&(label, &own.name)];
         if place != part.place || !body_rebuilt.matches_solid(own.solid) {
             return Err(OutputError::History(format!(
                 "{label}: rebuilt placement or geometry differs from the verified body"
@@ -563,6 +643,7 @@ pub(crate) fn editable(
         let body = Body::plan(
             &body_plan.extrusion_plan(model.parameters(), body_rebuilt),
             body_rebuilt,
+            model.parameters(),
             HistoryMode::Strict,
         )?;
         let first = planner.objects.len();
@@ -604,6 +685,7 @@ pub(crate) fn write(
             let planned = Body::plan(
                 &body_plan.extrusion_plan(model.parameters(), body_rebuilt),
                 body_rebuilt,
+                model.parameters(),
                 mode,
             )?;
             planned_bodies.push((&body_plan.name, planned));
