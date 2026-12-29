@@ -1217,13 +1217,40 @@ select {
   }
 
   function holdCamera(camera) {
-    state.look = null;
+    if (camera.yaw !== state.yaw || camera.pitch !== state.pitch) state.look = null;
     state.yaw = camera.yaw;
     state.pitch = camera.pitch;
     state.dist = camera.dist;
     state.target = camera.target;
     state.moved = true;
     state.dirty = true;
+  }
+
+  // The view that a host page opened this one with: { link, camera, isWhole, isUntouched }. It is null once somebody goes to
+  // another place. `isWhole` is false for a model that lacks some of it, such as its plate
+  var opened = null;
+
+  function touched() {
+    if (opened) opened.isUntouched = false;
+  }
+
+  function goTo(mode, plate) {
+    opened = null;
+    state.mode = mode;
+    state.plate = plate;
+    resetCamera();
+    updateModeUI();
+  }
+
+  function resetView() {
+    resetCamera();
+    if (opened) {
+      var want = FCAD.readHash(opened.link);
+      delete want.look;
+      opened.link = FCAD.writeHash(want);
+      opened.camera = null;
+    }
+    changed();
   }
 
   function updateHeaderDims() {
@@ -1422,9 +1449,7 @@ select {
         b.textContent = "Plate " + num;
         b.setAttribute("data-plate", String(num));
         b.addEventListener("click", function () {
-          state.plate = num;
-          resetCamera();
-          updateModeUI();
+          goTo("plate", num);
           changed();
         });
         plateBar.appendChild(b);
@@ -1441,24 +1466,17 @@ select {
   // Wire UI events
   btnAssembled.addEventListener("click", function () {
     if (state.mode === "assembled") return;
-    state.mode = "assembled";
     if (state.playing) pause();
-    resetCamera();
-    updateModeUI();
+    goTo("assembled", state.plate);
     changed();
   });
   btnPlate.addEventListener("click", function () {
     if (state.mode === "plate") return;
-    state.mode = "plate";
     if (state.playing) pause();
-    resetCamera();
-    updateModeUI();
+    goTo("plate", state.plate);
     changed();
   });
-  btnReset.addEventListener("click", function () {
-    resetCamera();
-    changed();
-  });
+  btnReset.addEventListener("click", resetView);
   btnUp.addEventListener("click", function () {
     state.up = state.up === "y" ? "z" : "y";
     resetCamera();
@@ -1505,11 +1523,7 @@ select {
   }
 
   function reassembleAll() {
-    if (state.mode !== "assembled") {
-      state.mode = "assembled";
-      resetCamera();
-      updateModeUI();
-    }
+    if (state.mode !== "assembled") goTo("assembled", state.plate);
     setExplode(0);
     if (tracks.length > 0 && (state.playing || state.trackOn)) {
       rewind();
@@ -1560,8 +1574,7 @@ select {
   window.addEventListener("keydown", function (ev) {
     if (isIn(ev.target, "input, button, select")) return;
     if (ev.key === "r" || ev.key === "R") {
-      resetCamera();
-      changed();
+      resetView();
     } else if (ev.key === " " && tracks.length > 0 && state.mode === "assembled") {
       if (isIn(ev.target, ".part-row")) return;
       ev.preventDefault();
@@ -1674,6 +1687,7 @@ select {
 
   var hashTimer = null;
   function changed() {
+    touched();
     state.dirty = true;
     clearTimeout(hashTimer);
     hashTimer = setTimeout(function () {
@@ -1685,6 +1699,7 @@ select {
   }
 
   function applyHash() {
+    opened = null;
     showView(FCAD.readHash(location.hash), null);
   }
 
@@ -1725,13 +1740,23 @@ select {
   }
   window.addEventListener("hashchange", applyHash);
 
-  // The view as text, for a page that replaces this one by a rebuilt model. The camera is null while it frames the parts by itself
-  function writeView() {
+  // The view as text, for a page that replaces this one by a rebuilt model. The camera is null while it frames the parts by itself.
+  // Where the model lacks some of the view that it opened with, that view stays the one to hand over until somebody changes it,
+  // and for a model whose checks have not passed also after that
+  function writeView(isUnchecked) {
+    if (opened && (opened.isUntouched || (isUnchecked && !opened.isWhole))) {
+      return JSON.stringify({ link: opened.link, camera: opened.camera });
+    }
     return JSON.stringify({
       link: hashNow(),
       camera: state.moved
         ? { yaw: state.yaw, pitch: state.pitch, dist: state.dist, target: state.target } : null
     });
+  }
+
+  function openWith(given) {
+    showView(FCAD.readHash(given.link), given.camera);
+    opened = { link: given.link, camera: given.camera, isWhole: hashNow() === given.link, isUntouched: true };
   }
 
   function readCamera(own) {
@@ -1747,7 +1772,7 @@ select {
     if (!text) return null;
     try {
       var own = JSON.parse(text);
-      return { want: FCAD.readHash(String(own.link || "")), camera: readCamera(own.camera) };
+      return { link: FCAD.writeHash(FCAD.readHash(String(own.link || ""))), camera: readCamera(own.camera) };
     } catch (e) { return null; }
   }
 
@@ -1760,11 +1785,7 @@ select {
       reassembleAll();
     } else if (msg.action === "explode") {
       if (!isMultiPart) return;
-      if (state.mode !== "assembled") {
-        state.mode = "assembled";
-        resetCamera();
-        updateModeUI();
-      }
+      if (state.mode !== "assembled") goTo("assembled", state.plate);
       setExplode(msg.percent === undefined ? 60 : msg.percent);
       changed();
     } else if (msg.action === "play" && tracks.length > 0 && state.mode === "assembled") {
@@ -1839,6 +1860,7 @@ select {
   }
 
   function panBy(dx, dy) {
+    touched();
     var cam = cameraBasis();
     var h = canvas.clientHeight || 600;
     var scale = (2 * state.dist * Math.tan(FOV * 0.5)) / h;
@@ -1850,9 +1872,20 @@ select {
   }
 
   function orbitBy(dx, dy) {
-    state.yaw -= dx * 0.007;
-    state.pitch = Math.max(-1.54, Math.min(1.54, state.pitch + dy * 0.007));
+    var yaw = state.yaw - dx * 0.007;
+    var pitch = Math.max(-1.54, Math.min(1.54, state.pitch + dy * 0.007));
+    if (yaw === state.yaw && pitch === state.pitch) return;
+    touched();
+    state.yaw = yaw;
+    state.pitch = pitch;
     state.look = null;
+    state.moved = true;
+    state.dirty = true;
+  }
+
+  function zoomBy(factor) {
+    touched();
+    state.dist = clampZoom(state.dist * factor);
     state.moved = true;
     state.dirty = true;
   }
@@ -1864,8 +1897,7 @@ select {
   canvas.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
   canvas.addEventListener("dblclick", function (ev) {
     ev.preventDefault();
-    resetCamera();
-    changed();
+    resetView();
   });
   canvas.addEventListener("mousedown", function (ev) {
     if (ev.button === 2 || ev.button === 1 || (ev.button === 0 && ev.shiftKey)) {
@@ -1891,10 +1923,7 @@ select {
   window.addEventListener("mouseup", function () { mouseMode = null; });
   canvas.addEventListener("wheel", function (ev) {
     ev.preventDefault();
-    var factor = Math.pow(1.0014, Math.max(-240, Math.min(240, ev.deltaY)));
-    state.dist = clampZoom(state.dist * factor);
-    state.moved = true;
-    state.dirty = true;
+    zoomBy(Math.pow(1.0014, Math.max(-240, Math.min(240, ev.deltaY))));
   }, { passive: false });
 
   // Touch controls: 1-finger orbit, 2-finger pinch-zoom + pan
@@ -1933,11 +1962,7 @@ select {
       orbitBy(next.x - touchState.x, next.y - touchState.y);
     } else if (next.count === 2) {
       panBy(next.x - touchState.x, next.y - touchState.y);
-      if (touchState.dist > 1 && next.dist > 1) {
-        state.dist = clampZoom(state.dist * (touchState.dist / next.dist));
-        state.moved = true;
-        state.dirty = true;
-      }
+      if (touchState.dist > 1 && next.dist > 1) zoomBy(touchState.dist / next.dist);
     }
     touchState = next;
   }, { passive: false });
@@ -2343,7 +2368,7 @@ select {
   resize();
   var given = givenView();
   if (given) {
-    showView(given.want, given.camera);
+    openWith(given);
   } else {
     applyHash();
   }

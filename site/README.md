@@ -86,10 +86,16 @@ text alone does not load it.
 
 ### How the view stays through a rebuild
 
-Each rebuild opens a new viewer page. Before the old one goes, `app.js` reads its view with `window.fcadViewer.view()`
-and puts that text in `data-fcad-view` on the iframe. The new page starts from it, so its first frame already has the
-right camera. A page that is still loading is never asked, and a change of model removes the attribute.
+Each rebuild opens a new viewer page. `app.js` reads the view of the old one with `window.fcadViewer.view()`
+and puts that text in `data-fcad-view` on the iframe. It reads it again at the moment the old page goes, so a
+**Reset** or a turn while the new page loads counts. The new page starts from the text, so its first frame already
+has the right camera. A change of model removes the attribute.
 Treat the text as opaque: `crates/view/src/viewer/template.html` both writes and reads it.
+
+A new model may lack some of the view, such as the chosen build plate. The page then shows what it can and hands over
+the view that it was given, until somebody changes it. While the checks of a preview run, `app.js` asks with
+`view(true)`. A preview that lacks some of the view then always hands over the given one, so a refused model
+cannot replace the view of the last checked model.
 
 Viewer pages from an older template have neither side of this and open with the default view. After a change
 of the template, rebuild `demos/*/viewer.html` and `demos/feruscad_model.wasm.gz` and deploy them together.

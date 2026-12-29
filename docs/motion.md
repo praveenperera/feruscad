@@ -126,6 +126,7 @@ Other controls help to look into a mechanism:
 - **Z up** changes to **Y up** for something that hangs on a wall
 - **Ghost** beside a part makes it a faint skin with its edges, so that gears, slides and springs inside show. **Only** hides all others
 - The page fits a frame of any size, such as an `<iframe>` in a page of yours. A same-origin host page can drive it with `postMessage({ type: "fcad:viewer", action })`, where `action` is `"assemble"`, `"explode"` (with optional `percent` clamped to `0..100`), `"play"`, `"pause"`, or `"rewind"`
+- The host page can also carry the view, with its zoom, pan and orbit, from one viewer to the next. Read it from the old page with `iframe.contentWindow.fcadViewer.view()`, put that text in the `data-fcad-view` attribute of the `<iframe>`, and then load the new page. It needs the same origin too
 
 ## A link to a view
 

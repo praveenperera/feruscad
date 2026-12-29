@@ -590,29 +590,37 @@ function swapBlobUrl(slot, nextUrl) {
   activeBlobUrls[slot] = nextUrl || null;
 }
 
-// The page in the viewer owns its zoom, pan and orbit. While a rebuilt page replaces it, the iframe holds them for the new page
-let leavingPage = null;
+// The page in the viewer owns its view until a rebuilt page takes its place, and then the iframe holds it for that page.
+// `leaving` is the page that is still on screen after the request for the next one
+let leaving = null;
+let viewerUnchecked = false;
 
 function holdView(view) {
-  const page = view.contentDocument;
-  // a page on its way out has handed over its view already, or shows another model
-  if (!page || page === leavingPage) return;
-  const own = view.contentWindow.fcadViewer?.view();
+  if (!leaving.isSameModel) return;
+  const own = leaving.page.defaultView?.fcadViewer?.view(leaving.isUnchecked);
   if (own) view.dataset.fcadView = own;
 }
 
 function replaceViewer(view, url) {
-  holdView(view);
+  const page = view.contentDocument;
+  if (page && page !== leaving?.page) {
+    leaving = { page, isSameModel: true, isUnchecked: viewerUnchecked };
+    holdView(view);
+    // somebody can still turn or reset the old page while the new one loads
+    page.defaultView.addEventListener("pagehide", () => {
+      if (leaving?.page === page) holdView(view);
+    }, { once: true });
+  }
   navigateViewer(view, url);
 }
 
 function openNewModel(view, url) {
   delete view.dataset.fcadView;
+  leaving = { page: view.contentDocument, isSameModel: false, isUnchecked: false };
   navigateViewer(view, url);
 }
 
 function navigateViewer(view, url) {
-  leavingPage = view.contentDocument;
   view.removeAttribute("srcdoc");
   // keep viewer updates out of the browser history
   try {
@@ -661,6 +669,7 @@ function setDownloadLinksDisabled(disabled) {
 // Full screen opens a page of its own, which could not take back a model that its checks refuse
 function setViewerPending(slug, pending, token = undefined) {
   if (!isCurrent(slug, token)) return false;
+  viewerUnchecked = pending;
   setLinkDisabled("demo-open", pending, activeBlobUrls.viewer || `demos/${slug}/viewer.html`);
   return true;
 }
@@ -1169,7 +1178,7 @@ function enhanceViewerFrame(frame) {
 
 for (const frame of document.querySelectorAll(".stage iframe")) {
   frame.addEventListener("load", () => {
-    if (frame.contentDocument !== leavingPage) leavingPage = null;
+    if (frame.contentDocument !== leaving?.page) leaving = null;
     enhanceViewerFrame(frame);
   });
   if (frame.contentDocument?.readyState === "complete") enhanceViewerFrame(frame);

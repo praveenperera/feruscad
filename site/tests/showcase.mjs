@@ -3242,16 +3242,17 @@ fn build() -> Result<Design> {
       };
     });
     // runs `change` and waits until the last page that it asked for has replaced the present one and has drawn
-    const afterNewPage = async (label, change, protocol) => {
+    const afterNewPage = async (label, change, protocol, { isUnchecked = false } = {}) => {
       await page.evaluate(() => { window.pageBefore = document.getElementById("demo-view").contentDocument; });
       await change();
-      await page.waitForFunction((want) => {
+      await page.waitForFunction(([want, pending]) => {
         const frame = document.getElementById("demo-view");
+        const link = document.getElementById("demo-open");
         return frame.contentDocument !== window.pageBefore &&
-          frame.contentWindow.location.href.split("#")[0] === document.getElementById("demo-open").href &&
+          (pending ? !link.hasAttribute("href") : frame.contentWindow.location.href.split("#")[0] === link.href) &&
           frame.contentDocument?.readyState === "complete" &&
           frame.contentWindow.location.protocol === want;
-      }, protocol);
+      }, [protocol, isUnchecked]);
       assert.equal(
         await page.evaluate(() => typeof document.getElementById("demo-view").contentWindow.fcadViewer),
         "object",
@@ -3325,6 +3326,24 @@ fn build() -> Result<Design> {
       }
       return after;
     };
+    // zooms alone, which leaves the angle as it is
+    const zoom = async () => {
+      await showStage();
+      const box = await page.locator("#demo-view").boundingBox();
+      const x = Math.round(box.x + box.width / 2), y = Math.round(box.y + box.height / 2);
+      if (vp.hasTouch) {
+        const shield = page.locator(".stage .shield");
+        if (await shield.isVisible()) await shield.click();
+        await touch("touchStart", [[x - 30, y], [x + 30, y]]);
+        await touch("touchMove", [[x - 45, y], [x + 45, y]]);
+        await touch("touchEnd", []);
+      } else {
+        await page.mouse.click(x, y);
+        await page.mouse.wheel(0, -240);
+      }
+      await page.waitForFunction(() => JSON.parse(document.getElementById("demo-view").contentWindow.fcadViewer.view()).camera);
+      await drawn();
+    };
     const assertKept = (label, got, want, { inSight = true } = {}) => {
       assert.deepEqual(got.camera, want.camera, `${label}: zoom, pan and orbit must stay`);
       assert.equal(got.link, want.link, `${label}: the rest of the view must stay`);
@@ -3339,11 +3358,11 @@ fn build() -> Result<Design> {
       assert.equal(got.firstAxes, axes, `${label}: the first frame must have the default orbit`);
       assert.equal(got.axes, axes, `${label}: the default orbit must stay`);
     };
-    // calls that a rebuild, an early preview and a rollback make, with `null` for the static page
+    // calls that a rebuild, an early preview and a rollback make, with `null` for the static page and "html" for `staticHtml`
     const setViewer = (...pages) => page.evaluate(({ pages, html }) => {
       const api = window.FERUSCAD_SHOWCASE;
       for (const own of pages) {
-        if (!api.setViewerHtml(api.getActiveSlug(), own === null ? null : html, api.getSelectionToken())) {
+        if (!api.setViewerHtml(api.getActiveSlug(), own === "html" ? html : own, api.getSelectionToken())) {
           throw new Error("setViewerHtml refused the active model");
         }
       }
@@ -3436,10 +3455,11 @@ fn build() -> Result<Design> {
     assertKept(`${vp.name} restoreDefaults`, defaults, held);
 
     // both ways to reset the view also reset what the next rebuild opens with
-    for (const [name, reset] of [
+    const resets = [
       ["Reset", () => viewer.locator("#btnReset").evaluate((el) => el.click())],
       ["R", () => viewer.locator("body").evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true })))],
-    ]) {
+    ];
+    for (const [name, reset] of resets) {
       await moveCamera(`${vp.name} before ${name}`);
       await reset();
       await drawn();
@@ -3484,6 +3504,140 @@ fn build() -> Result<Design> {
     assert.match(held.link, /^#view=plate-\d+&up=y$/);
     assertKept(`${vp.name} build plate`, await afterNewPage(`${vp.name} build plate`, () => setViewer("html"), "blob:"), held);
     assert.equal(await viewer.locator("#btnPlate").getAttribute("class"), "active");
+
+    // a model without the chosen plate shows another one, and the choice comes back with the plate
+    const onePlate = staticHtml;
+    const twoPlates = staticHtml.replace(/var DATA = (.*);/, (_, text) => {
+      const data = JSON.parse(text);
+      data.plates.push({ ...data.plates[0], number: 2 });
+      data.parts[1].plate = 2;
+      return `var DATA = ${JSON.stringify(data)};`;
+    });
+    const show = (label, html, isUnchecked = false) => afterNewPage(`${vp.name} ${label}`, () => page.evaluate(([own, pending]) => {
+      const api = window.FERUSCAD_SHOWCASE;
+      const slug = api.getActiveSlug(), token = api.getSelectionToken();
+      if (!api.setViewerHtml(slug, own, token) || !api.setViewerPending(slug, pending, token)) throw new Error("refused the active model");
+    }, [html, isUnchecked]), "blob:", { isUnchecked });
+    const shownPlate = () => viewer.locator("#plateBar").evaluate((bar) =>
+      getComputedStyle(bar).display === "none" ? "only plate" : bar.querySelector(".active").textContent);
+    const choosePlate2 = async () => {
+      await viewer.locator('#plateBar button[data-plate="2"]').evaluate((el) => el.click());
+      await moveCamera(`${vp.name} plate 2`);
+      const own = await moveCamera(`${vp.name} plate 2 again`);
+      assert.equal(own.link, "#view=plate-2&up=y");
+      return own;
+    };
+    await show("two plates", twoPlates);
+    held = await choosePlate2();
+    assert.equal((await show("preview without the plate", onePlate, true)).axes, isoAxes, `${vp.name}: another plate must be framed anew`);
+    assert.equal(await shownPlate(), "only plate");
+    assertKept(`${vp.name} refused without the plate`, await show("refused without the plate", twoPlates), held);
+    assert.equal(await shownPlate(), "Plate 2");
+    await show("preview that somebody turns", onePlate, true);
+    await moveCamera(`${vp.name} preview that somebody turns`);
+    assertKept(`${vp.name} refused after a turn`, await show("refused after a turn", twoPlates), held);
+    await show("checked without the plate", onePlate);
+    assertKept(`${vp.name} the plate is back`, await show("the plate is back", twoPlates), held);
+    // a preview that has the plate keeps what somebody does while its checks run
+    await show("preview with the plate", twoPlates, true);
+    held = await moveCamera(`${vp.name} preview with the plate`);
+    assertKept(`${vp.name} refused with the plate`, await show("refused with the plate", twoPlates), held);
+    // Reset in a refused preview resets the camera, and the plate still comes back
+    await show("preview to reset", onePlate, true);
+    await viewer.locator("#btnReset").evaluate((el) => el.click());
+    const resetPlate = await show("refused after Reset", twoPlates);
+    assert.deepEqual([resetPlate.link, resetPlate.camera, resetPlate.firstAxes], ["#view=plate-2&up=y", null, isoAxes]);
+    // a model that passed is one that somebody works with, so its own camera counts
+    held = await choosePlate2();
+    await show("checked without the plate again", onePlate);
+    held = await moveCamera(`${vp.name} checked without the plate`);
+    assert.equal(held.link, "#view=plate-1&up=y");
+    assertKept(`${vp.name} moved on another plate`, await show("moved on another plate", twoPlates), held);
+
+    if (hasWasm) {
+      await page.click("#code-tab");
+      const example = await page.locator("#demo-editor").inputValue();
+      const run = async (label, placed, state) => {
+        const source = example.replace(/part\("(tray|pot)", /g, (own) => `${own}plate: ${placed.shift()}, spot: (0mm, 0mm), `);
+        assert.equal(placed.length, 0, "the example must have the tray and the pot");
+        return afterNewPage(`${vp.name} ${label}`, async () => {
+          await page.locator("#demo-editor").evaluate((el, text) => {
+            el.value = text;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          }, source);
+          await page.click("#playground-run");
+          await page.waitForFunction((want) => document.getElementById("playground-status").dataset.state === want, state);
+        }, "blob:");
+      };
+      await run("plates in the code", [1, 2], "ready");
+      await viewer.locator("#btnUp").evaluate((el) => el.closest("body").querySelector("#btnPlate").click());
+      held = await choosePlate2();
+      const overlapped = await run("overlap on plate 1", [1, 1], "error");
+      assert.match(await page.locator("#demo-check").textContent(), /tray|pot/);
+      assertKept(`${vp.name} overlap on plate 1`, overlapped, held, { inSight: false });
+      assert.equal(await shownPlate(), "Plate 2");
+      await page.click("#customize-tab");
+    }
+
+    // the old page works until the new one takes its place, and what somebody does there counts
+    await afterNewPage(`${vp.name} organizer`, () => tab("drawer-organizer"), "http:");
+    staticHtml = readFileSync(join(SITE_DIR, "demos", "drawer-organizer", "viewer.html"), "utf8");
+    const slowly = async (label, act) => {
+      await afterNewPage(`${vp.name} ${label}, rebuilt`, () => setViewer("html"), "blob:");
+      await moveCamera(`${vp.name} ${label}, before`);
+      let release;
+      const isReleased = new Promise((done) => { release = done; });
+      const slow = async (route) => { await isReleased; await route.continue(); };
+      await page.route("**/demos/drawer-organizer/viewer.html", slow);
+      let acted;
+      const opened = await afterNewPage(`${vp.name} ${label}`, async () => {
+        const asked = page.waitForRequest("**/demos/drawer-organizer/viewer.html");
+        await page.evaluate(() => {
+          const api = window.FERUSCAD_SHOWCASE;
+          api.restoreDefaults(api.getActiveSlug(), api.getSelectionToken());
+        });
+        await asked;
+        acted = await act();
+        release();
+      }, "http:");
+      await page.unroute("**/demos/drawer-organizer/viewer.html", slow);
+      return { opened, acted };
+    };
+    for (const [name, reset] of resets) {
+      assertFramed(`${vp.name} ${name} while the example loads`, (await slowly(`${name} while the example loads`, reset)).opened, isoAxes);
+    }
+    const turned = await slowly("a turn while the example loads", () => moveCamera(`${vp.name} a turn while the example loads`));
+    assertKept(`${vp.name} a turn while the example loads`, turned.opened, turned.acted);
+    assertFramed(`${vp.name} a new model right after a rebuild`, await afterNewPage(`${vp.name} a new model right after a rebuild`, () => page.evaluate((html) => {
+      const api = window.FERUSCAD_SHOWCASE;
+      api.setViewerHtml("drawer-organizer", html, api.getSelectionToken());
+      api.selectTab("d-battery-tray");
+    }, staticHtml), "http:"), isoAxes);
+
+    // a named angle stays in the link through a rebuild, until somebody turns the model away from it
+    await afterNewPage(`${vp.name} organizer again`, () => tab("drawer-organizer"), "http:");
+    await page.evaluate(() => { document.getElementById("demo-view").contentWindow.location.hash = "#view=front"; });
+    await page.waitForFunction((iso) => document.getElementById("demo-view").contentDocument.getElementById("axesSvg").innerHTML !== iso, isoAxes);
+    await zoom();
+    held = await readView();
+    assert.equal(held.link, "#view=front");
+    assert.ok(held.camera, `${vp.name}: the zoom must move the camera`);
+    assertKept(`${vp.name} named angle`,
+      await afterNewPage(`${vp.name} named angle`, () => hasWasm ? slide("width", "190") : setViewer("html"), "blob:"), held);
+    assertKept(`${vp.name} named angle in the example`,
+      await afterNewPage(`${vp.name} named angle in the example`, () => hasWasm ? page.click("#playground-reset") : setViewer(null), "http:"),
+      held, { inSight: false });
+    await viewer.locator("#btnCut").evaluate((el) => el.click());
+    await page.waitForFunction(() => document.getElementById("demo-view").contentWindow.location.hash.includes("cut="));
+    const link = await page.evaluate(() => document.getElementById("demo-view").contentWindow.location.href);
+    assert.match(link, /#view=front&cut=/, `${vp.name}: the link must keep the named angle`);
+    const linked = await context.newPage();
+    await linked.goto(link);
+    await linked.waitForFunction(() => document.getElementById("axesSvg").childElementCount > 0);
+    assert.equal(await linked.locator("#axesSvg").evaluate((el) => el.innerHTML), held.axes, `${vp.name}: the link must open at the same angle`);
+    await linked.close();
+    held = await moveCamera(`${vp.name} away from the named angle`);
+    assert.doesNotMatch(held.link, /view=front/, `${vp.name}: a turn must drop the named angle`);
 
     assert.deepEqual(errors, [], `${vp.name} camera errors: ${errors.join("; ")}`);
     await context.close();
