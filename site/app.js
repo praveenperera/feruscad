@@ -133,13 +133,18 @@ const PARTS = {
 
 /* ---- tabs, with the arrow keys as well */
 function select(tab) {
+  if (!tab) return;
   for (const other of tab.closest("[role=tablist]").querySelectorAll("[role=tab]")) {
     const on = other === tab;
     other.setAttribute("aria-selected", String(on));
     other.tabIndex = on ? 0 : -1;
     if (!other.dataset.demo) document.getElementById(other.getAttribute("aria-controls")).hidden = !on;
   }
-  if (tab.dataset.demo) show(tab);
+  if (tab.dataset.demo) {
+    show(tab);
+  } else {
+    document.dispatchEvent(new CustomEvent("feruscad:tab-change", { detail: { id: tab.id } }));
+  }
 }
 
 for (const list of document.querySelectorAll("[role=tablist]")) {
@@ -222,7 +227,7 @@ function colored(source) {
 function answered(text) {
   const out = document.createDocumentFragment();
   for (const line of text.trimEnd().split("\n")) {
-    const word = /^(holds|warns|ok)\b/.exec(line)?.[0] ?? "";
+    const word = /^(holds|warns|ok|refused|error)\b/.exec(line)?.[0] ?? "";
     out.append(span(word, word), line.slice(word.length) + "\n");
   }
   return out;
@@ -364,12 +369,21 @@ function setDownloads(slug, overrides = null, token = undefined) {
   return true;
 }
 
-async function fill(node, slug, file, paint, getToken, expectedToken) {
+async function fill(node, slug, file, paint, getToken, expectedToken, expectedSelectionToken) {
   const key = `${slug}/${file}`;
+  const notifySource = (text) => {
+    if (file === "model.fcad") {
+      document.dispatchEvent(new CustomEvent("feruscad:source-loaded", {
+        detail: { slug, token: expectedSelectionToken, source: text },
+      }));
+    }
+  };
   if (staticTextCache.has(key)) {
+    const text = staticTextCache.get(key);
     if (shown === slug && getToken() === expectedToken) {
-      node.replaceChildren(paint(staticTextCache.get(key)));
+      node.replaceChildren(paint(text));
       node.parentElement.scrollTo(0, 0);
+      notifySource(text);
     }
     return;
   }
@@ -379,7 +393,10 @@ async function fill(node, slug, file, paint, getToken, expectedToken) {
     if (!answer.ok) throw new Error(String(answer.status));
     const text = await answer.text();
     staticTextCache.set(key, text);
-    if (shown === slug && getToken() === expectedToken) node.replaceChildren(paint(text));
+    if (shown === slug && getToken() === expectedToken) {
+      node.replaceChildren(paint(text));
+      notifySource(text);
+    }
   } catch {
     if (shown !== slug || getToken() !== expectedToken) return;
     const link = document.createElement("a");
@@ -398,8 +415,9 @@ function restoreDefaults(slug, token = undefined) {
   setViewerHtml(slug, null, token);
   const mySourceToken = ++sourceToken;
   const myCheckToken = ++checkToken;
-  fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken);
-  fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken);
+  const effectiveToken = token ?? selectionToken;
+  fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken, effectiveToken);
+  fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken, effectiveToken);
   return true;
 }
 
@@ -499,8 +517,8 @@ function show(tab) {
   byId("demo-orientation").textContent = part.guide.orientation;
   byId("demo-constraints").textContent = part.guide.constraints;
   byId("demo-testing").textContent = part.guide.testing;
-  fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken);
-  fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken);
+  fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken, mySelectionToken);
+  fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken, mySelectionToken);
   document.dispatchEvent(new CustomEvent("feruscad:demo-change", { detail: { slug, part, token: mySelectionToken } }));
   if (first) return;
   const view = byId("demo-view");
@@ -517,6 +535,12 @@ window.FERUSCAD_SHOWCASE = {
   getParameters: (slug = shown) => (PARTS[slug]?.inputs || []).map((item) => ({ ...item })),
   getParamsSlot: () => byId("demo-params"),
   getCachedStaticText: (slug, file) => staticTextCache.get(`${slug}/${file}`),
+  selectTab: (tabId) => {
+    const tab = byId(tabId);
+    if (!tab || tab.getAttribute("role") !== "tab") return false;
+    select(tab);
+    return true;
+  },
   setDownloads: (slug, overrides = null, token = undefined) => setDownloads(slug, overrides, token),
   setDownloadsPending: (slug, pending, token = undefined) => setDownloadsPending(slug, pending, token),
   setViewerHtml: (slug, html = null, token = undefined) => setViewerHtml(slug, html, token),
@@ -542,14 +566,211 @@ window.FERUSCAD_SHOWCASE = {
 
 show(document.querySelector("[data-demo][aria-selected=true]"));
 
-/* ---- inside of the page the model gets the room of the list of parts, which its button brings back */
-for (const frame of document.querySelectorAll(".stage iframe")) {
-  const tidy = () => {
-    const view = frame.contentDocument;
-    if (view?.getElementById("legend")?.classList.contains("collapsed") === false) view.getElementById("btnLegend")?.click();
+/* ---- inside of the page the model gets the room of the list of parts, and the top-left pill switches models in place */
+const VIEWER_MODEL_GROUPS = [
+  { label: "Featured models", selector: ".parts-tabs [data-demo]" },
+  { label: "More examples", selector: ".more-pills [data-demo]" },
+];
+
+function viewerModelGroups() {
+  return VIEWER_MODEL_GROUPS.map((group) => ({
+    label: group.label,
+    items: [...document.querySelectorAll(group.selector)].map((tab) => ({
+      slug: tab.dataset.demo,
+      title: tab.textContent.trim(),
+    })),
+  })).filter((group) => group.items.length > 0);
+}
+
+function enhanceViewerFrame(frame) {
+  let doc;
+  try {
+    doc = frame.contentDocument;
+  } catch {
+    return;
+  }
+  if (!doc || !doc.body) return;
+
+  if (doc.getElementById("legend")?.classList.contains("collapsed") === false) {
+    doc.getElementById("btnLegend")?.click();
+  }
+
+  const titleCard = doc.querySelector(".hud.top-left .title-card");
+  const titleEl = doc.getElementById("title");
+  if (!titleCard || !titleEl) return;
+
+  if (!doc.getElementById("fcad-model-picker-style")) {
+    const style = doc.createElement("style");
+    style.id = "fcad-model-picker-style";
+    style.textContent = `
+      .title-card.has-picker {
+        padding: 4px 8px;
+        align-items: center;
+      }
+      .title-card.has-picker #title {
+        display: none;
+      }
+      .fcad-picker-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        min-width: 0;
+        max-width: 100%;
+      }
+      .fcad-model-select {
+        appearance: none;
+        -webkit-appearance: none;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text);
+        font: 600 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        letter-spacing: -0.01em;
+        padding: 2px 22px 2px 3px;
+        margin: 0;
+        max-width: 230px;
+        width: auto;
+        cursor: pointer;
+        text-overflow: ellipsis;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      .fcad-model-select:hover {
+        background: var(--surface-hover);
+      }
+      .fcad-model-select:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .fcad-model-select option,
+      .fcad-model-select optgroup {
+        background: var(--surface-solid);
+        color: var(--text);
+      }
+      .fcad-picker-chevron {
+        position: absolute;
+        right: 4px;
+        width: 12px;
+        height: 12px;
+        pointer-events: none;
+        color: var(--muted);
+        flex: none;
+      }
+      @media (max-width: 639px) {
+        .title-card.has-picker {
+          padding: 3px 6px;
+        }
+        .fcad-model-select {
+          font-size: 16px;
+          line-height: 1.2;
+          padding: 2px 18px 2px 2px;
+          max-width: 100%;
+        }
+        .seg {
+          flex-wrap: nowrap;
+          padding: 2px;
+        }
+        .seg button {
+          padding: 3px 7px;
+          font-size: 11.5px;
+        }
+        .top-right button {
+          padding: 3px 5px;
+          font-size: 11px;
+        }
+      }
+      @media (max-height: 380px) {
+        .hud.top-left {
+          left: 8px;
+          gap: 5px;
+        }
+        .hud.top-right {
+          right: 8px;
+        }
+        .title-card.has-picker {
+          padding: 2px 6px;
+        }
+      }
+    `;
+    doc.head.append(style);
+  }
+
+  let picker = doc.getElementById("fcad-model-select");
+  if (!picker) {
+    const wrap = doc.createElement("span");
+    wrap.className = "fcad-picker-wrap";
+
+    picker = doc.createElement("select");
+    picker.id = "fcad-model-select";
+    picker.className = "fcad-model-select";
+    picker.setAttribute("aria-label", "Choose model");
+
+    for (const group of viewerModelGroups()) {
+      const optgroup = doc.createElement("optgroup");
+      optgroup.label = group.label;
+      for (const item of group.items) {
+        const option = doc.createElement("option");
+        option.value = item.slug;
+        option.textContent = item.title;
+        optgroup.append(option);
+      }
+      picker.append(optgroup);
+    }
+
+    const chevron = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+    chevron.setAttribute("class", "fcad-picker-chevron");
+    chevron.setAttribute("viewBox", "0 0 12 12");
+    chevron.setAttribute("aria-hidden", "true");
+    const path = doc.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M2.5 4.25 6 7.75l3.5-3.5");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.6");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    chevron.append(path);
+
+    picker.addEventListener("change", () => {
+      const nextSlug = picker.value;
+      if (!nextSlug || nextSlug === shown) return;
+      const tab = document.querySelector(`[data-demo="${nextSlug}"]`);
+      if (!tab) return;
+      const prevScrollY = window.scrollY;
+      select(tab);
+      if (Math.abs(window.scrollY - prevScrollY) > 2) {
+        window.scrollTo({ top: prevScrollY, behavior: "instant" });
+      }
+    });
+
+    wrap.append(picker, chevron);
+    titleCard.insertBefore(wrap, titleEl);
+    titleCard.classList.add("has-picker");
+  }
+
+  if (shown && [...picker.options].some((opt) => opt.value === shown)) {
+    picker.value = shown;
+  }
+
+  const topLeft = doc.querySelector(".hud.top-left");
+  const topRight = doc.querySelector(".hud.top-right");
+  const syncTopBounds = () => {
+    if (!topLeft || !topRight) return;
+    const rightRect = topRight.getBoundingClientRect();
+    if (rightRect.width > 0) {
+      const pad = doc.documentElement.clientHeight <= 380 ? 14 : 20;
+      topLeft.style.right = `${Math.ceil(rightRect.width) + pad}px`;
+    }
   };
-  frame.addEventListener("load", tidy);
-  if (frame.contentDocument?.readyState === "complete") tidy();
+  syncTopBounds();
+  if (topRight && !topRight.dataset.fcadBoundsObserved && typeof frame.contentWindow?.ResizeObserver === "function") {
+    topRight.dataset.fcadBoundsObserved = "1";
+    new frame.contentWindow.ResizeObserver(syncTopBounds).observe(topRight);
+  }
+}
+
+for (const frame of document.querySelectorAll(".stage iframe")) {
+  frame.addEventListener("load", () => enhanceViewerFrame(frame));
+  if (frame.contentDocument?.readyState === "complete") enhanceViewerFrame(frame);
 }
 
 /* ---- a viewer must not catch somebody who only scrolls past */

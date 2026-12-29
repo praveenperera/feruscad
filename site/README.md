@@ -4,7 +4,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `demos/sliders.js`, `demos/model-client.js`, `demos/model-worker.js`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `demos/playground.js`, `demos/model-client.js`, `demos/model-worker.js`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
@@ -42,8 +42,7 @@ The model tabs fetch their source and check results over HTTP.
 
 Use **View in 3D** to open the gear assembly. Try **Explode**, **Cross-section** and the build plate.
 On a touch screen, tap the viewer to enable rotation. Scroll it out of view to restore page scrolling over the model.
-Switch between models with the arrow keys. For each model, compare **Source** and **Check results** with the files in its demo folder.
-Adjust the parameter sliders below the 3D view to rebuild geometry, printability checks, and matching `.3mf`/`.fcad` downloads locally in WebAssembly (loaded lazily on first slider edit; requires `site/build-showcase-wasm.sh` for local preview).
+Switch between models with the arrow keys or the top-left model dropdown inside the 3D view. On mobile, the 3D view stays pinned above the sliders while you customize a model and unsticks once you scroll past it. Use the **Customize**, **Code**, and **Checks** tabs beside the 3D view to drag parameter sliders, edit the `.fcad` program directly, and run it locally with **Run** or `Cmd/Ctrl+Enter` (rebuilds geometry, printability checks, synced sliders, and matching `.3mf`/`.fcad` downloads in WebAssembly, loaded lazily on first edit or run; requires `site/build-showcase-wasm.sh` for local preview). Selecting the adjustable phone stand also shows its live width-matched M6 hardware list and illustrated assembly steps. Use **Reset to example** to restore the default model.
 Download the model and run the export command below it from the download folder.
 
 ## Rebuild the demos and the docs

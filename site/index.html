@@ -17,7 +17,7 @@
 <link rel="preload" href="fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
-<script type="module" src="demos/sliders.js"></script>
+<script type="module" src="demos/playground.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -67,14 +67,14 @@
     </div>
     <div class="demo-picker" role="tablist" aria-label="Models">
       <div class="parts-tabs">
-        <button type="button" role="tab" id="d-phone-stand" data-demo="phone-stand" aria-controls="demo" aria-selected="true">
+        <button type="button" role="tab" id="d-drawer-organizer" data-demo="drawer-organizer" aria-controls="demo" aria-selected="true">
+          <img src="demos/drawer-organizer/render.webp" width="1600" height="1152" alt="">Drawer organizer</button>
+        <button type="button" role="tab" id="d-phone-stand" data-demo="phone-stand" aria-controls="demo" aria-selected="false" tabindex="-1">
           <img src="demos/phone-stand/render.webp" width="1600" height="1152" alt="">Adjustable phone stand</button>
         <button type="button" role="tab" id="d-sensor-enclosure" data-demo="sensor-enclosure" aria-controls="demo" aria-selected="false" tabindex="-1">
           <img src="demos/sensor-enclosure/render.webp" width="550" height="396" alt="">Snap enclosure</button>
         <button type="button" role="tab" id="d-planetary-gearbox" data-demo="planetary-gearbox" aria-controls="demo" aria-selected="false" tabindex="-1">
           <img src="demos/planetary-gearbox/render.webp" width="1600" height="1152" alt="">Planetary gearbox</button>
-        <button type="button" role="tab" id="d-drawer-organizer" data-demo="drawer-organizer" aria-controls="demo" aria-selected="false" tabindex="-1">
-          <img src="demos/drawer-organizer/render.webp" width="1600" height="1152" alt="">Drawer organizer</button>
       </div>
       <div class="more-demos" id="more-examples">
         <span class="more-label">More examples</span>
@@ -85,28 +85,144 @@
         </div>
       </div>
     </div>
-    <div id="demo" role="tabpanel" aria-labelledby="d-phone-stand">
-      <p id="demo-about">Tilt the backrest from 45° to 75°. Press Play to run the hinge motion or assembly order, or drag Explode and click Reassemble to return. Two front stops frame a charging slot at deck height (3–5 mm above the desk), so wired portrait charging needs a desk-edge overhang (or charge in landscape or wirelessly).</p>
+    <div id="demo" role="tabpanel" aria-labelledby="d-drawer-organizer">
+      <p id="demo-about">Size the tray to your drawer and choose up to twelve equal compartments with rounded inside corners.</p>
       <div class="bench">
         <div class="stage">
-          <iframe id="demo-view" src="demos/phone-stand/viewer.html" loading="lazy" title="Interactive 3D view of the adjustable phone stand"></iframe>
+          <iframe id="demo-view" src="demos/drawer-organizer/viewer.html" loading="lazy" title="Interactive 3D view of the drawer organizer"></iframe>
         </div>
-        <div class="source">
-          <div class="tabs" role="tablist" aria-label="Model files">
-            <button type="button" role="tab" id="source-tab" aria-controls="source" aria-selected="true">Source</button>
-            <button type="button" role="tab" id="check-tab" aria-controls="checks" aria-selected="false" tabindex="-1">Check results</button>
+        <div class="workbench" id="demo-workbench">
+          <div class="workbench-bar">
+            <div class="tabs" role="tablist" aria-label="Model workspace">
+              <button type="button" role="tab" id="customize-tab" aria-controls="customize-panel" aria-selected="true">Customize</button>
+              <button type="button" role="tab" id="code-tab" aria-controls="code-panel" aria-selected="false" tabindex="-1">Code</button>
+              <button type="button" role="tab" id="check-tab" aria-controls="checks" aria-selected="false" tabindex="-1">Checks</button>
+            </div>
+            <div class="workbench-actions">
+              <button type="button" id="playground-run" class="wb-btn wb-run">Run <kbd id="playground-run-key">Ctrl+↵</kbd></button>
+              <button type="button" id="playground-reset" class="wb-btn wb-reset" disabled>Reset to example</button>
+            </div>
           </div>
-          <pre id="source" role="tabpanel" aria-labelledby="source-tab" tabindex="0"><code id="demo-source"><a href="demos/phone-stand/model.fcad">model.fcad</a></code></pre>
-          <pre id="checks" role="tabpanel" aria-labelledby="check-tab" tabindex="0" hidden><code id="demo-command">feruscad check phone-stand.fcad</code>
-<code id="demo-check"><a href="demos/phone-stand/check.txt">check.txt</a></code></pre>
+          <div class="workbench-status">
+            <p id="playground-status" class="wb-status-text" role="status" aria-live="polite" data-state="idle">Adjust sliders or edit code and click Run to update.</p>
+            <span class="wb-runtime">Runs on this device</span>
+          </div>
+          <div id="playground-error" class="workbench-error" role="alert" hidden>
+            <span id="playground-error-text" class="wb-error-text"></span>
+            <button type="button" id="playground-error-jump" class="wb-error-jump" hidden></button>
+          </div>
+          <div id="customize-panel" class="wb-panel wb-customize" role="tabpanel" aria-labelledby="customize-tab">
+            <div id="demo-params" class="params-slot"></div>
+            <div id="phone-stand-inline" class="ps-inline" hidden>
+              <p class="ps-inline-text"><strong>Hardware (not printed):</strong> 1× <code data-ps-bolt>M6 × 90 mm</code> bolt, M6 locknut, 2 flat + 2× 0.5 mm friction washers. Angle sets preview pose only.</p>
+              <a href="#phone-stand-guide" class="ps-inline-link">Assembly steps ↓</a>
+            </div>
+          </div>
+          <div id="code-panel" class="wb-panel wb-code" role="tabpanel" aria-labelledby="code-tab" hidden>
+            <div class="editor-shell" id="playground-editor-shell">
+              <div class="editor-gutter" id="playground-gutter" aria-hidden="true"><span>1</span></div>
+              <div class="editor-stage" id="playground-editor-stage">
+                <div class="editor-line-highlight" id="playground-error-line" hidden aria-hidden="true"></div>
+                <pre class="editor-highlight" id="playground-highlight" aria-hidden="true"><code id="demo-source"><a href="demos/drawer-organizer/model.fcad">model.fcad</a></code><span class="editor-eol"> </span></pre>
+                <textarea id="demo-editor" class="editor-input" aria-label="FerusCAD .fcad source code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea>
+              </div>
+            </div>
+          </div>
+          <pre id="checks" class="wb-panel wb-checks" role="tabpanel" aria-labelledby="check-tab" tabindex="0" hidden><code id="demo-command">feruscad check drawer-organizer.fcad</code>
+<code id="demo-check"><a href="demos/drawer-organizer/check.txt">check.txt</a></code></pre>
         </div>
       </div>
-      <div id="demo-params" class="params-slot" hidden></div>
+      <section id="phone-stand-guide" class="ps-guide" aria-labelledby="ps-guide-heading" hidden>
+        <div class="ps-guide-head">
+          <div>
+            <h3 id="ps-guide-heading">Phone stand hardware &amp; assembly</h3>
+            <p class="ps-guide-sub">Two printed parts plus standard M6 hinge hardware (bought separately, not printed).</p>
+          </div>
+          <span class="badge ps-bolt-badge">Bolt for <span data-ps-width>76 mm</span> width: <strong data-ps-bolt>M6 × 90 mm</strong></span>
+        </div>
+        <div class="ps-guide-grid">
+          <div class="ps-hardware">
+            <h4>Required hardware (separate)</h4>
+            <ul class="ps-hw-list">
+              <li><strong>1× <span data-ps-bolt>M6 × 90 mm</span> bolt</strong> <span>Matched live to stand width (65–68 mm → 80 mm, 69–78 mm → 90 mm, 79–88 mm → 100 mm, 89–95 mm → 110 mm)</span></li>
+              <li><strong>1× M6 nylon-insert locknut</strong> <span>Holds clamping tension without backing off</span></li>
+              <li><strong>2× M6 outer flat washers</strong> <span>Sit against the outer base cheeks</span></li>
+              <li><strong>2× 0.5 mm friction washers</strong> <span>One on each side between the arm barrel and base ears, matching the 0.5 mm clearance gap</span></li>
+            </ul>
+          </div>
+          <figure class="ps-diagram">
+            <svg viewBox="0 0 440 165" role="img" aria-labelledby="ps-diagram-title ps-diagram-desc">
+              <title id="ps-diagram-title">Exploded phone stand hinge assembly diagram</title>
+              <desc id="ps-diagram-desc">Left to right along the hinge axis: M6 bolt, outer flat washer, left base ear, 0.5 mm friction washer, backrest arm barrel, 0.5 mm friction washer, right base ear, outer flat washer, and M6 nylon-insert locknut.</desc>
+              <line class="ps-axis" x1="16" y1="84" x2="424" y2="84"/>
+              <g class="ps-bolt">
+                <rect x="24" y="71" width="16" height="26" rx="2"/>
+                <rect x="40" y="79" width="38" height="10" rx="1"/>
+                <line x1="60" y1="79" x2="60" y2="89"/>
+                <line x1="65" y1="79" x2="65" y2="89"/>
+                <line x1="70" y1="79" x2="70" y2="89"/>
+                <line x1="74" y1="79" x2="74" y2="89"/>
+              </g>
+              <rect class="ps-flat-washer" x="88" y="68" width="6" height="32" rx="1"/>
+              <g class="ps-printed-base">
+                <rect x="108" y="64" width="26" height="50" rx="3"/>
+                <rect x="102" y="110" width="38" height="8" rx="2"/>
+                <rect class="ps-bore" x="108" y="78" width="26" height="12"/>
+              </g>
+              <rect class="ps-friction-washer" x="148" y="70" width="6" height="28" rx="1"/>
+              <g class="ps-printed-arm">
+                <path d="M184 68 L184 36 Q184 30 190 30 L250 30 Q256 30 256 36 L256 68 Z"/>
+                <rect class="ps-cutout" x="200" y="38" width="40" height="22" rx="4"/>
+                <rect x="172" y="68" width="96" height="32" rx="4"/>
+                <rect class="ps-bore" x="172" y="78" width="96" height="12"/>
+              </g>
+              <rect class="ps-friction-washer" x="286" y="70" width="6" height="28" rx="1"/>
+              <g class="ps-printed-base">
+                <rect x="306" y="64" width="26" height="50" rx="3"/>
+                <rect x="300" y="110" width="38" height="8" rx="2"/>
+                <rect class="ps-bore" x="306" y="78" width="26" height="12"/>
+              </g>
+              <rect class="ps-flat-washer" x="346" y="68" width="6" height="32" rx="1"/>
+              <g class="ps-locknut">
+                <rect x="366" y="71" width="18" height="26" rx="2"/>
+                <rect class="ps-nylon" x="384" y="73" width="6" height="22" rx="2"/>
+              </g>
+              <line class="ps-leader" x1="48" y1="36" x2="48" y2="69"/>
+              <line class="ps-leader" x1="121" y1="36" x2="121" y2="62"/>
+              <line class="ps-leader" x1="319" y1="36" x2="319" y2="62"/>
+              <line class="ps-leader" x1="378" y1="36" x2="378" y2="69"/>
+              <line class="ps-leader" x1="91" y1="102" x2="91" y2="136"/>
+              <line class="ps-leader" x1="349" y1="102" x2="349" y2="136"/>
+              <path class="ps-leader ps-leader-accent" d="M151 100 L151 136 L166 144 M289 100 L289 136 L274 144"/>
+              <text class="ps-lbl ps-lbl-strong" x="10" y="20" data-ps-bolt>M6 × 90 mm</text>
+              <text class="ps-lbl" x="10" y="32">bolt</text>
+              <text class="ps-lbl" x="121" y="31" text-anchor="middle">Base ear</text>
+              <text class="ps-lbl ps-lbl-strong" x="220" y="20" text-anchor="middle">Arm (45°–75°)</text>
+              <text class="ps-lbl" x="319" y="31" text-anchor="middle">Base ear</text>
+              <text class="ps-lbl ps-lbl-strong" x="430" y="31" text-anchor="end">M6 locknut</text>
+              <text class="ps-lbl" x="78" y="150" text-anchor="middle">Flat washer</text>
+              <text class="ps-lbl ps-lbl-accent" x="220" y="150" text-anchor="middle">2× 0.5 mm friction washers</text>
+              <text class="ps-lbl" x="362" y="150" text-anchor="middle">Flat washer</text>
+            </svg>
+            <figcaption class="ps-diagram-cap">Stack order: bolt → flat washer → base → 0.5 mm washer → arm → 0.5 mm washer → base → flat washer → locknut</figcaption>
+          </figure>
+          <div class="ps-steps">
+            <h4>Assembly steps</h4>
+            <ol class="ps-step-list">
+              <li>Print the <strong>base</strong> flat on the bed and the <strong>arm</strong> face-down, then clear any loose strands from the 6.6 mm through-hole.</li>
+              <li>Drop the <strong>arm</strong> between the base ears with one <strong>0.5 mm friction washer</strong> on each side.</li>
+              <li>Pass the <strong data-ps-bolt>M6 × 90 mm</strong> bolt and outer flat washers through <strong>base → washer → arm → washer → base</strong> and thread the locknut.</li>
+              <li>Set your desired tilt angle and snug the locknut gently.</li>
+            </ol>
+            <p class="ps-pose-note"><strong>Note:</strong> The <strong>Backrest angle</strong> slider (45°–75°) sets the preview pose only. Clamping tension holds the stand angle in real life, and holding torque has not been physically tested yet.</p>
+          </div>
+        </div>
+      </section>
       <div class="actions">
-        <a id="demo-3mf" class="button primary" href="demos/phone-stand/phone-stand.3mf" download="phone-stand.3mf"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg>Download .3mf</a>
-        <a id="demo-get" class="button" href="demos/phone-stand/model.fcad" download="phone-stand.fcad"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg>Download .fcad</a>
-        <a id="demo-views" href="demos/phone-stand/preview.png">View drawing</a>
-        <a id="demo-open" href="demos/phone-stand/viewer.html" target="_blank" rel="noopener">Full screen ↗</a>
+        <a id="demo-3mf" class="button primary" href="demos/drawer-organizer/drawer-organizer.3mf" download="drawer-organizer.3mf"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg>Download .3mf</a>
+        <a id="demo-get" class="button" href="demos/drawer-organizer/model.fcad" download="drawer-organizer.fcad"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1v12m-5-5 5 5 5-5M2 13v5h16v-5"/></svg>Download .fcad</a>
+        <a id="demo-views" href="demos/drawer-organizer/preview.png">View drawing</a>
+        <a id="demo-open" href="demos/drawer-organizer/viewer.html" target="_blank" rel="noopener">Full screen ↗</a>
       </div>
       <details id="demo-cad-menu" class="cad-menu" hidden>
         <summary><span>More CAD formats (<span id="demo-cad-count">0</span>)</span></summary>
@@ -115,14 +231,14 @@
           <ul id="demo-cad-list" class="cad-list"></ul>
         </div>
       </details>
-      <div class="cmd"><code id="demo-export">feruscad export phone-stand.fcad width=82mm</code><button class="copy" type="button">Copy</button></div>
+      <div class="cmd"><code id="demo-export">feruscad export drawer-organizer.fcad width=180mm cols=4</code><button class="copy" type="button">Copy</button></div>
       <div class="demo-cards">
         <section class="meta-card prompt-card" aria-labelledby="prompt-heading">
           <div class="card-head">
             <h3 id="prompt-heading">Prompt</h3>
             <span id="demo-prompt-badge" class="badge">Sample prompt</span>
           </div>
-          <blockquote id="demo-prompt">Make a 76 mm wide desk stand for my phone. Give it an adjustable backrest, a split front lip and space for a charging cable. Use an M6 bolt for the hinge.</blockquote>
+          <blockquote id="demo-prompt">Make a drawer tray 140 mm wide, 100 mm deep and 40 mm high with three columns and two rows. Round the corners and let me change the dimensions and wall thickness.</blockquote>
           <p class="meta-note">Sample prompt describing this model (not a recorded user prompt).</p>
         </section>
         <section class="meta-card print-card" aria-labelledby="print-guide-heading">
@@ -131,10 +247,10 @@
             <span id="demo-test-badge" class="badge status">Unprinted · Verified in CAD</span>
           </div>
           <dl class="guide-list">
-            <div><dt>Recommended filament</dt><dd id="demo-filament">PETG can flex slightly when you tighten the hinge; PLA works for lighter desk use with gentle clamping tension.</dd></div>
-            <div><dt>Print orientation</dt><dd id="demo-orientation">base: put the flat underside on the bed, with the stops up. arm: put the flat face that touches the phone on the bed (turned 180° around X).</dd></div>
-            <div><dt>Material constraints</dt><dd id="demo-constraints">Fit a 0.5 mm friction washer on each side of the arm and an M6 bolt with flat washers and locknut (hardware separate). The charging slot sits at deck height (3–5 mm above the desk), so wired portrait charging needs a desk-edge overhang (or charge in landscape or wirelessly). Check bolt-hole bridging, clear loose strands before assembly, and avoid overtightening the hinge; holding torque is not physically tested.</dd></div>
-            <div><dt>Physical testing</dt><dd id="demo-testing">Not physically printed or verified yet. Hinge clearance (0.3 mm min across 45°–75°) and drop-in assembly are verified in CAD; no printed photos yet.</dd></div>
+            <div><dt>Recommended filament</dt><dd id="demo-filament">PLA shrinks little as it cools, which helps the wide base stay flat; switch to PETG if the drawer gets warm.</dd></div>
+            <div><dt>Print orientation</dt><dd id="demo-orientation">tray: print with the floor flat on the bed and the compartments open at the top with zero overhangs.</dd></div>
+            <div><dt>Material constraints</dt><dd id="demo-constraints">Leave clearance around the tray and check your usable build volume. Keep the first layer clean and even to limit corner lift on wide trays.</dd></div>
+            <div><dt>Physical testing</dt><dd id="demo-testing">Not physically printed or verified yet. Printability and volume across parameter ranges are verified in CAD; no printed photos yet.</dd></div>
           </dl>
         </section>
       </div>
