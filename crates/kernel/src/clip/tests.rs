@@ -326,6 +326,15 @@ fn settled(joins: &[(Seam, Seam)]) -> Vec<(Side, Side)> {
 }
 
 #[test]
+fn a_join_without_the_other_side_of_its_edge_is_tangled() {
+    let joins = [(Seam::Side(Side::new(0)), Seam::edge(0, false))];
+    assert_eq!(
+        settle_joins(&joins),
+        Err(crate::ShapeErrorKind::Tangled.into())
+    );
+}
+
+#[test]
 fn a_cycle_reached_from_a_triangle_has_no_partner() {
     let side = Seam::Side(Side::new(0));
     let a = Seam::edge(0, false);

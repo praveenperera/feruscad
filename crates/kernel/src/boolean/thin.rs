@@ -75,9 +75,8 @@ impl Solid {
     /// Whether a Boolean of `p` and `q` made surfaces that cross, also where they do so along
     /// nothing but edges
     ///
-    /// This is `self_crossing` around the triangles marked in `changed`. The search that every
-    /// result goes through misses such places. They come from wide hairs, or stand beside another flaw,
-    /// so a clean result of a fine hair does not pay for this
+    /// This is `self_crossing` around the triangles marked in `changed`. When both inputs are
+    /// at rest, only new triangles can introduce a crossing, even with a fine hair
     pub(super) fn crosses_near(
         &self,
         changed: &Table<Triangle, bool>,

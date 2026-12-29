@@ -1,12 +1,13 @@
 use feruscad_trig::exp;
 
 use crate::affine::Affine;
+use crate::bounds::Bounds;
 use crate::error::ShapeErrorKind::Tangled;
 use crate::plane::Direction;
 use crate::primitive::{RoundOptions, cylinder};
 use crate::solid::Solid;
 use crate::test_support::{Beside, both_of, cube, flat_box, stood};
-use crate::tolerance::SPECK;
+use crate::tolerance::{JOIN, SPECK};
 use crate::vector::{ORIGIN, v3};
 
 fn passes(s: Solid) -> bool {
@@ -140,4 +141,34 @@ fn a_triangle_is_known_again_by_its_places() {
     let more = s.union(&cube(1.0, 10.0, 0.0, 0.0)).unwrap();
     let fresh = |a: &Solid, b: &Solid| a.fresh_since(b).iter().filter(|&&f| f).count();
     assert_eq!((fresh(&more, &s), fresh(&s, &more)), (12, 0));
+}
+
+#[test]
+fn a_ray_through_a_corner_still_checks_the_face_below() {
+    let block = cube(2., 0., 0., 0.);
+    let top = block.triangles().find(|&t| block.normal(t).z > 0.).unwrap();
+    let inverted = Solid::from_sides(
+        &block.points().map(|p| v3(-p.x, p.y, p.z)),
+        block.weaving(),
+        None,
+    );
+    for (base, wrong) in [(block, false), (inverted, true)] {
+        let p = base.lookout(top);
+        let above = stood(1., 1., 1., v3(p.x, p.y, 2.));
+        let pair = Solid::gathered(&[base, above]);
+        assert_eq!(
+            pair.unlayered_in(Bounds::point(p).grown(JOIN)),
+            Ok(wrong.then_some(p))
+        );
+    }
+}
+
+#[test]
+fn two_opposing_faces_cannot_cover_the_same_place() {
+    let block = cube(2., 0., 0., 0.);
+    let top = block.triangles().find(|&t| block.normal(t).z > 0.).unwrap();
+    let p = block.lookout(top);
+    let room = Bounds::point(p).grown(JOIN);
+    let pair = Solid::gathered(&[block, cube(2., 0., 0., 2.)]);
+    assert_eq!(pair.unlayered_in(room), Ok(Some(p)));
 }
