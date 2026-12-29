@@ -86,12 +86,22 @@ impl Planner {
         if let Some(color) = own.paint.main() {
             self.paint(root, color);
         }
-        let members = match self.objects.get(root).kind {
+        let members = self.members(first, root);
+        Planned { members, fixed }
+    }
+
+    /// Standalone Part features need their sources in the same App::Part.
+    pub(super) fn members(&self, first: usize, root: Id) -> Vec<Id> {
+        match self.objects.get(root).kind {
             // it holds its features itself
             Kind::Body { .. } => vec![root],
+            Kind::Mirror { source, .. }
+                if matches!(self.objects.get(source).kind, Kind::Body { .. }) =>
+            {
+                vec![source, root]
+            }
             _ => self.objects.from(first).collect(),
-        };
-        Planned { members, fixed }
+        }
     }
 
     /// FreeCAD shows a body in the color of its last feature

@@ -1,7 +1,5 @@
 //! Write authored constraints and dimensions before considering fixed geometry.
-//! Default mode can translate standalone Part features. Public strict export
-//! rejects all free shapes and shape operations in the shared extrusion-only
-//! preflight, before this adapter runs. Here strict also rejects any fixed step.
+//! Strict mode rejects any step that would need a fixed solid.
 
 mod sketch;
 mod solid;
@@ -120,30 +118,19 @@ fn variables(objects: &mut Objects, built: &Rebuilt) -> Result<(), OutputError> 
         return Ok(());
     }
     // Existing pad-only documents expose a VarSet to FreeCAD scripts.
-    let sheet = model
-        .parts()
-        .iter()
-        .flat_map(|part| part.bodies())
-        .any(|body| {
-            matches!(
-                body.first.work,
-                FirstWork::Shape(_) | FirstWork::Mechanical(_)
-            ) || body.then.iter().any(|s| {
-                matches!(
-                    s.work,
-                    Work::Pattern(_)
-                        | Work::Move(PlannedTransform::ShapeOp(_))
-                        | Work::Boolean {
-                            tool: Operand::Shape(_) | Operand::Mechanical(_),
-                            ..
-                        }
-                )
-            }) || body.members().iter().filter_map(|m| m.sketch).any(|s| {
-                std::iter::once(s.outline())
-                    .chain(s.holes())
-                    .any(|l| matches!(l, PlannedLoop::Profile2d(_)))
-            })
-        });
+    let sheet = model.printer().is_some()
+        || model
+            .parts()
+            .iter()
+            .flat_map(|part| part.bodies())
+            .any(|body| {
+                body.uses_freecad_spreadsheet()
+                    || body.members().iter().filter_map(|m| m.sketch).any(|s| {
+                        std::iter::once(s.outline())
+                            .chain(s.holes())
+                            .any(|l| matches!(l, PlannedLoop::Profile2d(_)))
+                    })
+            });
     if sheet {
         let mut cells = Vec::new();
         for (key, f) in parameters.formulas() {
@@ -553,6 +540,9 @@ fn move_bindings(by: &PlannedTransform) -> Result<Bindings, Reason> {
     Ok(bindings)
 }
 
+pub(crate) const WAVE_LOSS: &str =
+    "Wave 2E body has no editable FreeCAD construction and requires a checked fixed solid";
+
 struct Body {
     mirror: Option<solid::Mirror>,
     base: Option<brep::Surface>,
@@ -896,6 +886,28 @@ fn write_archive(
             continue;
         }
         let mut planned_bodies = Vec::with_capacity(plan.body_count());
+        if plan.wave2e_body().is_some() {
+            let body = part.single_body().ok_or_else(|| {
+                OutputError::History(format!("{}: expected one rebuilt Wave 2E body", plan.name))
+            })?;
+            let surface = checked(&body.solid).ok_or_else(|| {
+                OutputError::History(format!(
+                    "{}: final solid failed boundary representation readback",
+                    plan.name
+                ))
+            })?;
+            planned_bodies.push((
+                &plan.name,
+                Body {
+                    base: Some(surface),
+                    mirror: None,
+                    editable: Vec::new(),
+                    report: Report {
+                        losses: vec![WAVE_LOSS.into(); body.steps.len()],
+                    },
+                },
+            ));
+        }
         for (body_plan, body_rebuilt) in plan.bodies().zip(part.bodies()) {
             let planned = Body::plan(
                 &body_plan.extrusion_plan(model.parameters(), body_rebuilt),
@@ -909,9 +921,10 @@ fn write_archive(
         for place in places {
             let mut body_ids = Vec::with_capacity(planned_bodies.len());
             for (body_name, body) in &planned_bodies {
+                let first = planner.objects.len();
                 let id = body.emit(&mut planner.objects)?;
                 planner.objects.name(id, body_name.to_string());
-                body_ids.push(id);
+                body_ids.extend(planner.members(first, id));
             }
             planner.group(place.name.to_string(), place.place, body_ids);
         }

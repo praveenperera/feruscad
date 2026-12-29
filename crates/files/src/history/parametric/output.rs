@@ -271,6 +271,12 @@ enum ConstructionScope {
     Definition,
 }
 
+impl PlannedBody {
+    pub(crate) fn uses_freecad_spreadsheet(&self) -> bool {
+        self.non_extrusion().is_some() || self.has_pattern() || self.has_mechanical()
+    }
+}
+
 impl Rebuilt {
     /// Writes editable history for a checked assembly with one occurrence and body per part
     ///
@@ -332,52 +338,13 @@ impl Rebuilt {
         Ok((file, told.all))
     }
 
-    fn require_classic_bodies(&self) -> Result<(), OutputError> {
-        if let Some(part) = self
-            .model()
-            .parts()
-            .iter()
-            .find(|part| part.wave2e_body().is_some())
-        {
-            return Err(OutputError::History(format!(
-                "{}: extrusion-only FreeCAD writer cannot represent a Wave 2E body",
-                part.name
-            )));
-        }
-        Ok(())
-    }
-
     fn require_editable(&self, scope: ConstructionScope) -> Result<(), OutputError> {
-        self.require_classic_bodies()?;
         let model = self.model();
-        if model
-            .parts()
-            .iter()
-            .flat_map(|part| part.bodies())
-            .any(PlannedBody::has_mechanical)
-        {
-            return Err(OutputError::History(
-                "mechanical features would become fixed solids".into(),
-            ));
-        }
-        if model
-            .parts()
-            .iter()
-            .flat_map(|part| part.bodies())
-            .any(PlannedBody::has_pattern)
-        {
-            return Err(OutputError::History(
-                "pattern dependencies cannot be bound in FreeCAD".into(),
-            ));
-        }
-        if let Some(step) = model
-            .parts()
-            .iter()
-            .flat_map(|part| part.bodies())
-            .find_map(PlannedBody::non_extrusion)
-        {
+        if let Some(part) = model.parts().iter().find(|p| p.wave2e_body().is_some()) {
             return Err(OutputError::History(format!(
-                "{step}: extrusion-only writers cannot emit editable solid shapes or shape operations"
+                "{}: {}",
+                part.name,
+                authored::WAVE_LOSS
             )));
         }
         if !model.mates().is_empty() {
@@ -566,11 +533,34 @@ impl Rebuilt {
     }
 
     fn freecad_file(&self, told: &mut Told, mode: HistoryMode) -> Result<Vec<u8>, OutputError> {
-        // The legacy adapter walks only classic bodies. Never emit an empty group.
-        self.require_classic_bodies()?;
         let (bytes, reports) = authored::write(self, mode)?;
         for ((plan, part), report) in self.model().parts().iter().zip(self.parts()).zip(reports) {
-            if let Some(body_reports) = report {
+            if let Some(wave) = plan.wave2e_body() {
+                // Kernel recipes don't yet have individual body or feature IDs.
+                let name = &plan.name;
+                let (outcome, why) = if report.is_some() {
+                    (Outcome::Fixed, authored::WAVE_LOSS)
+                } else {
+                    (Outcome::Missing, "no occurrence puts it anywhere")
+                };
+                told.say(
+                    IntentKind::Geometry,
+                    Some(ItemId::Model),
+                    Origin::Authored,
+                    outcome,
+                    &format!("{name}: {why}"),
+                );
+                for step in std::iter::once(&wave.name).chain(wave.then.iter().map(|(key, _)| key))
+                {
+                    told.say(
+                        IntentKind::Features,
+                        Some(ItemId::Model),
+                        Origin::Authored,
+                        outcome,
+                        &format!("{name} / {step}: {why}"),
+                    );
+                }
+            } else if let Some(body_reports) = report {
                 for ((body_plan, body), body_report) in
                     plan.bodies().zip(part.bodies()).zip(body_reports)
                 {
