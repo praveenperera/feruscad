@@ -6,8 +6,6 @@ export const LARGEST_PART = units(256);
 export const DRAWER_GAP = units(0.5);
 /** Between two trays that lie side by side */
 export const TRAY_GAP = units(0.5);
-/** Between two parts that print on the same plate */
-export const PLATE_GAP = units(5);
 export const GRID_PITCH = units(42);
 export const GRID_GAP = units(0.5);
 export const GRID_HEIGHT_STEP = units(7);
@@ -16,7 +14,6 @@ const LARGEST_CORNER = units(3);
 const SMALLEST_SPARE = units(10);
 const SMALLEST_TRAY = units(40);
 const MOST_SPARES = 40;
-const MOST_PLATES = 36;
 
 const isInside = (a, b) =>
   a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.d <= b.y + b.d;
@@ -227,7 +224,7 @@ function sharesAlong(total, most, needs) {
   const room = total - (count - 1) * TRAY_GAP;
   const evenly = (length, among) => {
     const each = Math.floor(length / among);
-    return Array.from({ length: among }, (_, i) => (i === among - 1 ? length - each * (among - 1) : each));
+    return Array.from({ length: among }, (_, i) => each + (i < length % among ? 1 : 0));
   };
   const even = evenly(room, count);
   const long = needs.filter((need) => need > even[0] && need <= most);
@@ -367,24 +364,6 @@ function layOutBins(config, objects, options) {
     };
   });
   return { parts, left: packed.left, grid: { ...origin, across: cells.w, back: cells.d }, split: null };
-}
-
-/* ---- plates of the chosen printer */
-
-/** Without a place of their own, parts share plates of `LARGEST_PART`, which a smaller bed does not hold */
-function onPlates(parts, bed) {
-  if (parts.length < 2 || (bed.w >= LARGEST_PART && bed.d >= LARGEST_PART)) return parts;
-  const pieces = parts.map((part) => {
-    const size = part.isTurned ? { w: part.depth, d: part.width } : { w: part.width, d: part.depth };
-    return { ...asPiece(null, 1, [{ w: size.w + PLATE_GAP, d: size.d + PLATE_GAP, waste: 0 }]), part };
-  });
-  const plates = parts.map(() => ({ w: bed.w + PLATE_GAP, d: bed.d + PLATE_GAP }));
-  const spots = new Map(pack(plates, pieces, ORDERS[0], SCORES[0]).placed.map((spot) => [spot.piece.part, {
-    number: spot.at + 1,
-    left: spot.x - Math.floor(bed.w / 2),
-    front: spot.y - Math.floor(bed.d / 2),
-  }]));
-  return parts.map((part) => ({ ...part, plate: spots.get(part) }));
 }
 
 /* ---- what does not fit, in words */
@@ -536,9 +515,20 @@ function splitNote(config, layout) {
 
 export const partTitle = (name) => name.replace("-", " ").replace(/^./, (first) => first.toUpperCase());
 
+/** The .3mf comes from a build that knows only a bed of `LARGEST_PART` */
+function arrangeNote({ bed, mode }) {
+  if (bed.width >= LARGEST_PART && bed.depth >= LARGEST_PART) return null;
+  const side = mm(LARGEST_PART);
+  return {
+    code: "arrange",
+    message: `The .3mf is laid out for a ${side} × ${side} mm bed. Arrange the ${mode === "grid" ? "bins" : "trays"} again in your slicer for the ${mm(bed.width)} × ${text(bed.depth)} bed.`,
+  };
+}
+
 function emptyNote(parts) {
   const empty = parts.filter((part) => part.pockets.every((pocket) => !pocket.object)).map((part) => partTitle(part.name));
   if (empty.length === 0) return null;
+  if (empty.length > 4) return { code: "empty-tray", message: `${empty.length} of ${parts.length} trays have only spare compartments.` };
   const names = new Intl.ListFormat("en").format(empty);
   return { code: "empty-tray", message: `${names} ${empty.length === 1 ? "has" : "have"} only spare compartments.` };
 }
@@ -604,16 +594,6 @@ function overflowProblem(config, left, { isAlone }) {
   return { code: "overflow", objects: [...counts.keys()].map((object) => object.id), message: start + short + advice };
 }
 
-function platesProblem(parts, bed) {
-  const plates = Math.max(0, ...parts.map((part) => part.plate?.number ?? 0));
-  if (plates <= MOST_PLATES) return null;
-  return {
-    code: "too-many-plates",
-    objects: [],
-    message: `The ${parts.length} trays take ${plates} plates on ${printableInWords(bed)}, ${plates - MOST_PLATES} more than the limit of ${MOST_PLATES}. Use a larger printer or a smaller drawer.`,
-  };
-}
-
 /** Square objects clear the rounded corners, and the narrowest compartment keeps a flat side */
 function cornerFor(clearance, parts) {
   const sides = parts.flatMap((part) => part.pockets.flatMap((pocket) => [pocket.width, pocket.depth]));
@@ -646,16 +626,14 @@ export function planLayout(config) {
   const layout = placeable.length > 0 ? layOut(config, placeable, {}) : { parts: [], left: [], grid: null, split: null };
   if (layout.left.length > 0) problems.push(overflowProblem({ ...config, objects: placeable }, layout.left, { isAlone: problems.length === 0 }));
 
-  const parts = onPlates(layout.parts, bedFor(config));
-  const crowded = platesProblem(parts, config.bed);
-  if (crowded) problems.push(crowded);
-
   const height = trayHeight(config, notes);
   if (config.mode === "grid") notes.unshift(GRID_NOTE);
   const split = splitNote(config, layout);
   if (split) notes.unshift(split);
   const empty = emptyNote(layout.parts);
   if (empty) notes.push(empty);
+  const arrange = arrangeNote(config);
+  if (arrange) notes.push(arrange);
   const plan = {
     mode: config.mode,
     drawer: config.drawer,
@@ -664,7 +642,7 @@ export function planLayout(config) {
     wall: config.wall,
     corner: cornerFor(config.clearance, layout.parts),
     bed: config.bed,
-    parts,
+    parts: layout.parts,
     grid: layout.grid,
   };
   return problems.length === 0 ? { fits: true, plan, notes } : { fits: false, plan, notes, problems };

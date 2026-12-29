@@ -25,6 +25,8 @@ function inWords({ kind, part, detail }, plan) {
   }
   if (kind === "bed") return `${name} reaches past the 256 × 256 × 256 mm limit for one part.`;
   if (kind === "bodies") return `${name} comes apart into separate pieces. Use thicker walls or a thicker floor.`;
+  const plates = /uses (\d+) plates.* up to (\d+)/.exec(detail);
+  if (plates) return `This takes ${plates[1]} print plates, and one file holds up to ${plates[2]}. Use a larger printer or a smaller drawer.`;
   if (kind === "overlap") return `${name} share material.`;
   return `${name ? `${name}: ` : ""}${detail}`;
 }

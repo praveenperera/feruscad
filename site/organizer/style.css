@@ -13,7 +13,7 @@
   min-height: 38px; padding: .35rem .78rem; border: 1px solid var(--line); border-radius: 999px;
   background: var(--sheet); font-size: .88rem; font-weight: 580; white-space: nowrap;
 }
-.org-preset-list button:hover { border-color: var(--mark); }
+@media (hover: hover) { .org-preset-list button:hover { border-color: var(--mark); } }
 .org-preset-list button[aria-pressed=true] { border-color: var(--orange); box-shadow: inset 0 0 0 1px var(--orange); }
 
 .org-bench { display: grid; grid-template-columns: minmax(0, 35rem) minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 1.1rem 1.25rem; align-items: start; }

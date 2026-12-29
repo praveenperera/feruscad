@@ -12,7 +12,7 @@ import { loadModelWasm } from "../demos/model-worker.js";
 import { readChecks } from "../organizer/checks.js";
 import { BEDS, LIMITS, MAX_OBJECTS, PRESETS, cleanName, parseConfig, units } from "../organizer/config.js";
 import { fcadSource } from "../organizer/fcad.js";
-import { GRID_HEIGHT_STEP, GRID_PITCH, LARGEST_PART, PLATE_GAP, planLayout } from "../organizer/layout.js";
+import { GRID_HEIGHT_STEP, GRID_PITCH, LARGEST_PART, planLayout } from "../organizer/layout.js";
 
 const SITE_DIR = resolve("site");
 const ENGINE = join(SITE_DIR, "demos", "feruscad_model.wasm.gz");
@@ -77,16 +77,6 @@ function assertSoundPlan({ config, layout }, label) {
     }
   }
   assert.ok(plan.height <= Math.min(drawer.height, bed.height, LARGEST_PART), `${label}: the trays are too high`);
-  if (plan.parts.length > 1 && Math.min(bed.width, bed.depth) < LARGEST_PART) {
-    const boxes = plan.parts.map((part) => ({
-      ...part.plate, width: part.isTurned ? part.depth : part.width, depth: part.isTurned ? part.width : part.depth,
-    }));
-    for (const [at, box] of boxes.entries()) {
-      assert.ok(box.left >= -bed.width / 2 && box.left + box.width <= bed.width / 2
-        && box.front >= -bed.depth / 2 && box.front + box.depth <= bed.depth / 2, `${label}: ${plan.parts[at].name} hangs over its plate`);
-      for (const other of boxes.slice(at + 1)) assert.ok(box.number !== other.number || apart(box, other, PLATE_GAP), `${label}: parts meet on a plate`);
-    }
-  }
   if (layout.fits) {
     for (const own of config.objects) assert.equal(counts.get(own.id), own.quantity, `${label}: compartments of ${own.name}`);
   }
@@ -225,10 +215,14 @@ passed("42 mm grid, 41.5 mm bins and 7 mm height steps");
   assertSoundPlan(strips, "two long strips");
   assert.ok(strips.layout.fits, "two trays may both be longer than an even share");
   assert.deepEqual(strips.layout.plan.parts.map((part) => part.width), [units(245.2), units(245.2), units(207.6)]);
-  const crowded = layOut({
-    drawer: [1200, 1200, 50], bed: { id: "custom", width: 100, depth: 100, height: 100 }, objects: [object("Pen", 80, 15, 10)],
-  }).layout;
-  assert.match(crowded.problems[0].message, /^The 144 trays take 144 plates on the 100 × 100 mm bed .* 108 more than the limit of 36\./);
+  const odd = layOut({ drawer: [541.99, 100, 50], bed: "a1-mini", objects: [object("Clip", 40, 40, 10)] });
+  assertSoundPlan(odd, "an uneven share");
+  assert.deepEqual(odd.layout.plan.parts.map((part) => part.width), [units(180), units(180), units(179.99)]);
+  assert.equal(odd.layout.notes.at(-1).message, "The .3mf is laid out for a 256 × 256 mm bed. Arrange the trays again in your slicer for the 180 × 180 mm bed.");
+  for (const bed of ["x1c", "large-300"]) {
+    const { notes } = layOut({ drawer: [541.99, 100, 50], bed, objects: [object("Clip", 40, 40, 10)] }).layout;
+    assert.ok(notes.every((own) => own.code !== "arrange"), `${bed} holds the plates as they are`);
+  }
   const large = layOut({ drawer: [290, 200, 60], bed: "large-300", objects: [object("Card", 90, 60, 30)] }).layout;
   assert.equal(large.plan.parts.length, 2, "no tray is larger than what the checks accept");
   assert.match(large.notes[0].message, /larger than the 256 mm limit for one tray/);
@@ -270,41 +264,16 @@ function randomFrom(seed) {
 
 const engine = hasEngine ? await loadModelWasm(gunzipSync(readFileSync(ENGINE))) : null;
 
-function filesOf(threemf, ...names) {
+function modelOf(threemf) {
   const folder = mkdtempSync(join(tmpdir(), "organizer-"));
   try {
     const file = join(folder, "model.3mf");
     writeFileSync(file, threemf);
     execFileSync("unzip", ["-tq", file]);
-    return names.map((name) => execFileSync("unzip", ["-p", file, name], { encoding: "utf8", maxBuffer: 1 << 28 }));
+    return execFileSync("unzip", ["-p", file, "3D/3dmodel.model"], { encoding: "utf8", maxBuffer: 1 << 28 });
   } finally {
     rmSync(folder, { recursive: true });
   }
-}
-
-const modelOf = (threemf) => filesOf(threemf, "3D/3dmodel.model")[0];
-
-/** The size in mm of what lies on each plate of a .3mf */
-function plateSizes(threemf) {
-  const [model, settings] = filesOf(threemf, "3D/3dmodel.model", "Metadata/model_settings.config");
-  const meshes = new Map([...model.matchAll(/<object id="(\d+)"[\s\S]*?<\/object>/g)].map(([text, id]) =>
-    [id, [...text.matchAll(/<vertex x="([^"]+)" y="([^"]+)"/g)].map((found) => [Number(found[1]), Number(found[2])])]));
-  const boxes = new Map([...model.matchAll(/<item objectid="(\d+)"[^>]*?transform="([^"]+)"/g)].map(([, id, matrix]) => {
-    const m = matrix.split(" ").map(Number);
-    assert.equal(m.length, 12);
-    const xs = meshes.get(id).map(([x, y]) => x * m[0] + y * m[3] + m[9]);
-    const ys = meshes.get(id).map(([x, y]) => x * m[1] + y * m[4] + m[10]);
-    const ends = (all) => all.reduce(([low, high], value) => [Math.min(low, value), Math.max(high, value)], [Infinity, -Infinity]);
-    return [id, [ends(xs), ends(ys)]];
-  }));
-  assert.ok(boxes.size > 0);
-  const plates = new Map([...settings.matchAll(/<plate>([\s\S]*?)<\/plate>/g)].map(([, plate]) => {
-    const ids = [...plate.matchAll(/key="object_id" value="(\d+)"/g)].map((found) => found[1]);
-    const span = (axis) => Math.max(...ids.map((id) => boxes.get(id)[axis][1])) - Math.min(...ids.map((id) => boxes.get(id)[axis][0]));
-    return [/key="plater_id" value="(\d+)"/.exec(plate)[1], { width: span(0), depth: span(1), count: ids.length }];
-  }));
-  assert.equal([...plates.values()].reduce((sum, plate) => sum + plate.count, 0), boxes.size, "every part lies on a plate");
-  return plates;
 }
 
 function assertCleanBuild(plan, label) {
@@ -323,10 +292,7 @@ function assertCleanBuild(plan, label) {
   const checks = readChecks(summary, plan);
   assert.deepEqual([checks.problems, checks.warnings], [[], []], label);
   assert.match(checks.facts[0], /fits the .* print area/, label);
-  for (const [number, size] of plateSizes(Buffer.from(threemfBytes))) {
-    assert.ok(size.width <= plan.bed.width / 100 + 0.01 && size.depth <= plan.bed.depth / 100 + 0.01,
-      `${label}: plate ${number} spans ${size.width} × ${size.depth} mm on the ${plan.bed.label}`);
-  }
+  assert.ok(threemfBytes.length > 1000, label);
   return source;
 }
 
@@ -388,17 +354,12 @@ if (engine) {
     bed: "mk4s",
     objects: [object('Ruler — */ "24 cm" 🎉 {x} élan', 30, 238, 10, 1, false)],
   }).layout;
-  assert.match(assertCleanBuild(turned.plan, "turned trays"), /on_bed: 90deg, plate: 2, on_plate: /);
-  const blocks = layOut({
-    drawer: [252, 126, 40], mode: "grid", bed: "a1-mini", objects: [object("Red block", 104, 104, 10), object("Blue block", 104, 104, 10)],
-  }).layout;
-  assert.match(assertCleanBuild(blocks.plan, "two bins on a small bed"), /plate: 2, on_plate: \(-90mm, -90mm\)/);
-  const many = layOut({
-    drawer: [600, 400, 60], mode: "grid", bed: "a1-mini",
-    objects: Array.from({ length: 12 }, (_, i) => object(`Thing ${i + 1}`, 30 + i * 4, 30, 20, 3)),
-  }).layout;
-  assertCleanBuild(many.plan, "many bins on a small bed");
-  assert.ok(Math.max(...many.plan.parts.map((part) => part.plate.number)) < many.plan.parts.length, "small bins share a plate");
+  assert.match(assertCleanBuild(turned.plan, "turned trays"), /on_bed: 90deg/);
+  const { plan: crowd, notes } = layOut({ drawer: [1200, 1200, 60], bed: "a1-mini", objects: [object("Pen", 90, 60, 20)] }).layout;
+  assert.ok(notes.some((own) => own.message === "48 of 49 trays have only spare compartments."));
+  const refused = engine.finish(engine.preview({ name: "drawer-organizer" }, fcadSource(crowd)).build);
+  assert.equal(refused.ok, false);
+  assert.deepEqual(readChecks(refused.summary, crowd).problems, ["This takes 49 print plates, and one file holds up to 36. Use a larger printer or a smaller drawer."]);
   const { wall, floor, clearance } = LIMITS;
   const ends = (end) => ({ wall: wall[end], floor: floor[end], clearance: clearance[end] });
   assertCleanBuild(layOut({ tray: ends("min"), objects: [object("Pin", 1, 1, 1, 5), object("Tile", 40, 30, 2, 4)] }).layout.plan, "thinnest");

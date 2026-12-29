@@ -120,8 +120,8 @@ the downloads do not.
 - **42 mm grid** makes one flat-bottomed bin for each group of equal objects. A bin is 42 mm per unit less 0.5 mm, in 7 mm height
   steps. It has no Gridfinity base profile, magnet holes or stacking lip, and the page has to say so.
 - No tray is larger than 256 mm, also for a larger printer, because the checks use a 256 mm print volume.
-- For a bed smaller than 256 mm, `layout.js` packs the trays onto plates of that size, 5 mm apart and at most 36 plates. The `.fcad`
-  carries them as `plate` and `spot`. On larger beds the trays go where there is room.
+- The module lays the `.3mf` out for a 256 mm bed, whichever printer is chosen. For a smaller bed the page says to arrange the
+  trays again in the slicer. Each tray fits the chosen bed by itself.
 - The downloads are for the plan on screen and only work after its checks pass. The `.fcad` checks each tray against the
   chosen printer with `fits_in`.
 

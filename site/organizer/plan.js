@@ -123,7 +123,9 @@ export function drawPlan(host, plan, room) {
   const hasTags = !grid && parts.length > 1;
   const tagOf = (part) => {
     const own = box(part);
-    return { x: own.x, y: own.y, w: widthOf(partTitle(part.name), LABEL_FONT) + 8, h: 15 };
+    const title = partTitle(part.name);
+    const text = widthOf(title, LABEL_FONT) + 8 <= own.w ? title : part.name.split("-")[1];
+    return { text, x: own.x, y: own.y, w: widthOf(text, LABEL_FONT) + 8, h: 15 };
   };
   for (const part of parts) {
     const own = box(part);
@@ -148,7 +150,7 @@ export function drawPlan(host, plan, room) {
       const tag = tagOf(part);
       root.append(svg("g", { class: "plan-tag" },
         svg("rect", { x: tag.x, y: tag.y, width: tag.w, height: tag.h, rx: 3 }),
-        svg("text", { x: tag.x + tag.w / 2, y: tag.y + 8 }, partTitle(part.name))));
+        svg("text", { x: tag.x + tag.w / 2, y: tag.y + 8 }, tag.text)));
     }
   }
   root.append(rules(area, drawer));
