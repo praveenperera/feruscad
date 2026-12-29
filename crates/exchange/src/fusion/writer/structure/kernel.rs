@@ -171,8 +171,11 @@ impl Stream {
         Ok(Self { head, entities })
     }
 
-    /// Writes the stream
+    /// Writes the stream, unless Fusion would call the file corrupt
     pub fn write(&self) -> Result<Vec<u8>> {
+        for entity in &self.entities {
+            check_entity(entity)?;
+        }
         let Head {
             width,
             version,
@@ -230,10 +233,75 @@ impl Stream {
     /// Normalizes ASM 231+ records emitted by `cadmpeg-codec-f3d` to match native Autodesk Fusion
     /// `.smb`/`.smbh` streams so `SMIRestore::execute_restore` loads them without corruption errors
     pub fn normalize_for_fusion(&mut self) {
+        self.join_history_end();
         for entity in &mut self.entities {
             normalize_entity(entity);
         }
     }
+
+    // the mark that ends a history is the start of the record after it. Fusion reads an end byte
+    // between them as an empty record and calls the file corrupt
+    fn join_history_end(&mut self) {
+        let is_alone = |e: &Entity| history_section_prefix_len(e) == e.len() && !e.is_empty();
+        if let Some(at) = self.entities.iter().position(is_alone)
+            && at + 1 < self.entities.len()
+        {
+            let next = self.entities.remove(at + 1);
+            self.entities[at].extend(next);
+        }
+    }
+}
+
+fn check_entity(entity: &[Token]) -> Result<()> {
+    let start = history_section_prefix_len(entity);
+    ensure!(
+        start == 0 || entity.len() > start,
+        "the end of the history is its own record"
+    );
+    // a spline is a nested construction in all Fusion files, and never a bare list of poles
+    let bare = match &entity[start..] {
+        [Token::Base(sub), Token::Name(kind), rest @ ..] => match (sub.as_str(), kind.as_str()) {
+            ("intcurve", "curve") => Some(("curve", rest)),
+            ("spline", "surface") => Some(("surface", rest)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((kind, rest)) = bare {
+        ensure!(
+            rest.contains(&Token::Open),
+            "Fusion cannot open the stored form of a free-form {kind}, use STEP for this part"
+        );
+    }
+    Ok(())
+}
+
+/// The construction that Fusion stores around the poles of an edge that no feature made
+fn exact_curve(poles: impl IntoIterator<Item = Token>) -> Entity {
+    let name = |text: &str| Token::Name(text.to_owned());
+    let mut curve = vec![
+        Token::Open,
+        name("exact_int_cur"),
+        Token::Int(23100),
+        Token::Choice(0),
+    ];
+    curve.extend(poles);
+    // the fit tolerance of an exact curve, then no surfaces and no curves on them
+    curve.push(Token::Real(0.0));
+    curve.extend(["null_surface", "null_surface", "nullbs", "nullbs"].map(name));
+    curve.extend([const { Token::Is(false) }; 2]);
+    curve.extend([const { Token::Int(0) }; 4]);
+    // the descending range means that none was recorded
+    curve.extend([
+        Token::Is(true),
+        Token::Real(1.0),
+        Token::Is(true),
+        Token::Real(0.0),
+    ]);
+    curve.extend([const { Token::Choice(0) }; 2]);
+    curve.push(Token::Close);
+    curve.extend([const { Token::Is(false) }; 2]);
+    curve
 }
 
 fn normalize_entity(entity: &mut Entity) {
@@ -287,6 +355,19 @@ fn normalize_entity(entity: &mut Entity) {
             Token::Real(_),
         ] if sub == "ellipse" && kind == "curve" => {
             entity.extend([Token::Is(false), Token::Is(false)]);
+        }
+        [
+            Token::Base(sub),
+            Token::Name(kind),
+            Token::Ref(_),
+            Token::Int(_),
+            Token::Ref(_),
+            Token::Is(_),
+            Token::Name(form),
+            ..,
+        ] if sub == "intcurve" && kind == "curve" && ["nubs", "nurbs"].contains(&form.as_str()) => {
+            let poles = entity.split_off(start + 6);
+            entity.extend(exact_curve(poles));
         }
         _ => {}
     }
@@ -513,5 +594,37 @@ mod tests {
         assert_eq!(stream.entities[4][9..], [const { Token::Is(false) }; 2]);
         assert_eq!(stream.entities[5].len(), 18);
         assert_eq!(stream.entities[5][14..], [const { Token::Is(false) }; 4]);
+    }
+
+    #[test]
+    fn writer_refuses_records_that_fusion_calls_corrupt() {
+        let mark = ["End", "of", "ASM", "History"].map(|part| Token::Base(part.into()));
+        let mut lone_mark = mark.to_vec();
+        lone_mark.push(Token::Name("Section".into()));
+        let bare_surface = vec![
+            Token::Base("spline".into()),
+            Token::Name("surface".into()),
+            Token::Ref(-1),
+            Token::Int(-1),
+            Token::Ref(-1),
+            Token::Is(false),
+            Token::Name("nubs".into()),
+        ];
+        for (entity, reason) in [(lone_mark, "its own record"), (bare_surface, "use STEP")] {
+            let stream = Stream {
+                head: Head {
+                    width: Width::Eight,
+                    version: 23100,
+                    count: 0,
+                    first_owned: 2,
+                    flags: 3,
+                    texts: [String::new(), String::new(), String::new()],
+                    scales: [10.0, 1e-6, 1e-10],
+                },
+                entities: vec![entity],
+            };
+            let error = stream.write().unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 }

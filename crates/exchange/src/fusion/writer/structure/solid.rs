@@ -1091,16 +1091,14 @@ pub fn history(head: &Head, states: &[Vec<Solid>]) -> Result<Stream> {
         entities.push(entity);
     }
     let mut section = ending(["End", "of", "ASM", "History"], "Section");
-    if old.is_empty() {
-        entities.push(std::mem::take(&mut section));
-    }
     for entity in old {
-        // the first of them follows the mark without an end between them
+        // what comes first follows the mark without an end between them
         let mut whole = std::mem::take(&mut section);
         whole.extend(moved(&entity, number)?);
         entities.push(whole);
     }
-    entities.push(ending(["End", "of", "ASM"], "data"));
+    section.extend(ending(["End", "of", "ASM"], "data"));
+    entities.push(section);
     let head = Head {
         flags: head.flags | 1,
         ..checked(head, &entities)?

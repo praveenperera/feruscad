@@ -700,7 +700,8 @@ mod tests {
         PlannedBody, PlannedDirection, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint,
         PlannedRule, PlannedSketch, StepOrigin,
     };
-    use feruscad_kernel::{PlaneName, v2};
+    use feruscad_kernel::{Direction, PlaneName, RoundOptions, cylinder, v2, v3};
+    use structure::kernel::{Entity, Stream, Token, name};
 
     fn key(name: &str) -> Key {
         name.parse().unwrap()
@@ -756,6 +757,81 @@ mod tests {
             vec![],
         )
         .unwrap()
+    }
+
+    fn body_records(out: &FusionExport, ending: &str) -> Vec<Entity> {
+        let package = Package::read(&out.bytes).unwrap();
+        let [path] = package.find("Breps.BlobParts", ending)[..] else {
+            panic!("expected one {ending} stream");
+        };
+        Stream::read(package.get(path).unwrap()).unwrap().entities
+    }
+
+    fn assert_history_end_is_joined(out: &FusionExport) {
+        let records = body_records(out, ".smbh");
+        assert_eq!(
+            name(records.last().unwrap()),
+            "End-of-ASM-History-Section-End-of-ASM-data"
+        );
+    }
+
+    // Fusion 2707.1.38 opened a planetary sprocket whose edges and history end had this form, and refused it without them
+    #[test]
+    fn fixed_solid_keeps_the_record_forms_that_fusion_opens() {
+        let options = RoundOptions::default();
+        let across = RoundOptions {
+            at: v3(-20., 0., 15.),
+            axis: Direction::X,
+            ..options
+        };
+        let bore = cylinder(4., 40., across).unwrap();
+        let pipe = cylinder(10., 30., options).unwrap().cut(&bore).unwrap();
+        let out = write_fusion_fixed("pipe", &pipe, Placement::STILL).unwrap();
+        assert_history_end_is_joined(&out);
+        for ending in [".smb", ".smbh"] {
+            let curves: Vec<_> = body_records(&out, ending)
+                .into_iter()
+                .filter(|record| name(record) == "intcurve-curve")
+                .collect();
+            assert!(!curves.is_empty(), "the crossing bore has free-form edges");
+            for curve in curves {
+                assert_eq!(
+                    curve[6..8],
+                    [Token::Open, Token::Name("exact_int_cur".into())]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_extrusion_joins_the_end_of_its_history() {
+        let part = PlannedPart::single(
+            key("slab"),
+            FirstFeature {
+                name: key("pad"),
+                work: FirstWork::Pad {
+                    on: PlannedPlane::xy(),
+                    sketch: rect_sketch(),
+                    height: Formula::mm(6.),
+                    origin: StepOrigin::Authored,
+                },
+            },
+            vec![],
+        );
+        let rebuilt = ParametricModel::new(
+            key("slab_model"),
+            ModelParts {
+                parameters: Parameters::default(),
+                parts: vec![part],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .rebuild()
+        .unwrap();
+        let out = write_fusion(&rebuilt, &key("slab"), HistoryMode::Strict).unwrap();
+        assert_eq!(out.editability, EditableHistory);
+        assert_history_end_is_joined(&out);
     }
 
     #[test]

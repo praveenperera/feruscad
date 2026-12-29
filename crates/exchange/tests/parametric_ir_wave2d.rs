@@ -2,6 +2,8 @@
 //! independent readers before and after changing a driving dimension.
 #[path = "shared/parametric.rs"]
 mod common;
+#[path = "shared/free_form.rs"]
+mod free_form;
 use common::*;
 use feruscad_exchange::{
     ParametricEditability as Editability, ParametricExportError, ParametricTarget as Writer,
@@ -9,6 +11,7 @@ use feruscad_exchange::{
 };
 use feruscad_files::parametric::*;
 use feruscad_kernel::FaceName;
+use free_form::export_fixed;
 
 fn height() -> Formula {
     Formula::of(&key("thickness"))
@@ -27,8 +30,7 @@ fn exercise(first: FirstWork, later: Option<Work>, losses: &[&str]) {
         }
         previous = Some((solid.volume(), solid.bounds()));
         for &(writer, format) in WRITERS {
-            let export = |mode| export_parametric(&built, &key("part"), writer, mode);
-            let strict = export(HistoryMode::Strict);
+            let strict = export_parametric(&built, &key("part"), writer, HistoryMode::Strict);
             let fixed = writer == Writer::Step || !losses.is_empty();
             if fixed {
                 let Err(ParametricExportError::StrictHistoryRefused {
@@ -52,8 +54,9 @@ fn exercise(first: FirstWork, later: Option<Work>, losses: &[&str]) {
                 assert_eq!(file.editability, Editability::EditableHistory);
                 readback(&file, format, solid);
             }
-            let file = export(HistoryMode::AllowFixed)
-                .unwrap_or_else(|e| panic!("{writer:?} {losses:?}: {e}"));
+            let Some(file) = export_fixed(&built, (writer, format)) else {
+                continue;
+            };
             if fixed {
                 assert_ne!(file.editability, Editability::EditableHistory);
                 for reason in losses {
@@ -405,15 +408,16 @@ fn multiple_losses_survive_the_first_refusal() {
         });
     let built = model(input).rebuild().unwrap();
     for &(writer, format) in WRITERS {
-        let export = |mode| export_parametric(&built, &key("part"), writer, mode);
         let Err(ParametricExportError::StrictHistoryRefused { reasons, .. }) =
-            export(HistoryMode::Strict)
+            export_parametric(&built, &key("part"), writer, HistoryMode::Strict)
         else {
             panic!("expected refusal from {writer:?}");
         };
-        let file = export(HistoryMode::AllowFixed).unwrap();
-        assert_eq!(file.editability, Editability::CheckedFixedSolid);
-        for transfers in [&reasons, &file.transfers] {
+        let file = export_fixed(&built, (writer, format));
+        for transfers in [Some(&reasons), file.as_ref().map(|f| &f.transfers)]
+            .into_iter()
+            .flatten()
+        {
             for (item, reason) in [
                 ("stock", "ellipse"),
                 ("tool", "resize"),
@@ -427,6 +431,8 @@ fn multiple_losses_survive_the_first_refusal() {
                 );
             }
         }
+        let Some(file) = file else { continue };
+        assert_eq!(file.editability, Editability::CheckedFixedSolid);
         readback(
             &file,
             format,
