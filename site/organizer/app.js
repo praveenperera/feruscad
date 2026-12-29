@@ -220,6 +220,7 @@ function drawBuild() {
     progressTimer = setTimeout(() => {
       setProgress(true);
       byId("build-status").textContent = "Updating…";
+      drawChecks();
     }, PROGRESS_DELAY_MS);
   }
   byId("retry").hidden = build.kind !== "failed";
@@ -397,7 +398,8 @@ function drawPlanView() {
 
 function drawChecks() {
   const host = byId("checks");
-  const isOwn = build.kind === "ready" || build.kind === "building";
+  // a quick update leaves the last checks in place until the new ones replace them
+  const isOwn = build.kind === "ready" || (build.kind === "building" && byId("results").dataset.busy !== "true");
   const found = build.kind === "failed"
     ? { problems: build.messages, warnings: [], facts: [], parts: [] }
     : isOwn && checked ? readChecks(checked.summary, checked.plan) : null;

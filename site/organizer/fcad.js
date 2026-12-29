@@ -41,8 +41,9 @@ function partLines(part, hasTurns) {
   const { left, front, width, depth } = part;
   const own = part.name.replace("-", "_");
   const turn = hasTurns ? `, on_bed: ${part.isTurned ? "90deg" : "0deg"}` : "";
+  const place = part.plate ? `, plate: ${part.plate.number}, on_plate: (${len(part.plate.left)}, ${len(part.plate.front)})` : "";
   return [
-    `    let ${own} = tray("${part.name}", left: ${len(left)}, front: ${len(front)}, width: ${len(width)}, depth: ${len(depth)}${turn}, pockets: [`,
+    `    let ${own} = tray("${part.name}", left: ${len(left)}, front: ${len(front)}, width: ${len(width)}, depth: ${len(depth)}${turn}${place}, pockets: [`,
     ...pocketLines(part),
     "    ])?",
   ];
@@ -61,8 +62,7 @@ export function fcadSource(plan) {
   const about = mode === "grid"
     ? `Drawer organizer bins on a ${mm(GRID_PITCH)} mm grid, ${mm(GRID_PITCH - GRID_GAP)} mm wide per unit`
     : "Drawer organizer with compartments sized to its objects";
-  const span = (from, side) =>
-    Math.max(...parts.map((part) => part[from] + part[side])) - Math.min(...parts.map((part) => part[from]));
+  const hasPlates = parts.some((part) => part.plate);
   const turned = hasTurns ? ". A turned tray lies a quarter turn on the bed" : "";
   return `//! ${about}
 
@@ -82,7 +82,7 @@ ${parts.map((part) => requirement(part, bed)).join("\n")}
     design(parts: [${names}], requirements: on_the_bed)
 }
 
-fn tray(name: Text, left: Length, front: Length, width: Length, depth: Length, ${hasTurns ? "on_bed: Angle, " : ""}pockets: List<Pocket>) -> Result<Part> {
+fn tray(name: Text, left: Length, front: Length, width: Length, depth: Length, ${hasTurns ? "on_bed: Angle, " : ""}${hasPlates ? "plate: Int, on_plate: Point2, " : ""}pockets: List<Pocket>) -> Result<Part> {
     // the outer corners leave a wall of ${mm(wall)} mm around the inner ones
     let blank = rounded_rectangle(width, height: depth, radius: corner + ${len(wall)}, at: (left + width / 2, front + depth / 2))?.extrude(height)?
     let base = plane(at: (0mm, 0mm, floor), facing: Z)?
@@ -90,14 +90,15 @@ fn tray(name: Text, left: Length, front: Length, width: Length, depth: Length, $
         let middle = (left + pocket.left + pocket.width / 2, front + pocket.front + pocket.depth / 2)
         rounded_rectangle(width: pocket.width, height: pocket.depth, radius: corner, at: middle)?.extrude(height, on: base)?
     }
-    part(name, blank.cut_all(rooms)?${hasTurns ? ", print: turn(on_bed, around: Z)" : ""})
+${hasPlates ? `    // on_plate is where the front left corner of the tray prints, from the middle of the bed
+${hasTurns ? "    let corner_on_bed = if on_bed == 90deg { (-front - depth, left) } else { (left, front) }\n" : ""}` : ""}    part(name, blank.cut_all(rooms)?${hasTurns ? ", print: turn(on_bed, around: Z)" : ""}${hasPlates ? `, plate: plate, spot: (on_plate.x - ${hasTurns ? "corner_on_bed.x" : "left"}, on_plate.y - ${hasTurns ? "corner_on_bed.y" : "front"})` : ""})
 }
 
 test "fits the drawer" {
     holds
-    size x of design at most ${len(span("left", "width") + units(0.01))}
-    size y of design at most ${len(span("front", "depth") + units(0.01))}
-    size z of design at most ${len(plan.height + units(0.01))}
+    size x of design at most ${len(drawer.width)}
+    size y of design at most ${len(drawer.depth)}
+    size z of design at most ${len(drawer.height)}
 }
 `;
 }

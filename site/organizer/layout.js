@@ -6,6 +6,8 @@ export const LARGEST_PART = units(256);
 export const DRAWER_GAP = units(0.5);
 /** Between two trays that lie side by side */
 export const TRAY_GAP = units(0.5);
+/** Between two parts that print on the same plate */
+export const PLATE_GAP = units(5);
 export const GRID_PITCH = units(42);
 export const GRID_GAP = units(0.5);
 export const GRID_HEIGHT_STEP = units(7);
@@ -14,6 +16,7 @@ const LARGEST_CORNER = units(3);
 const SMALLEST_SPARE = units(10);
 const SMALLEST_TRAY = units(40);
 const MOST_SPARES = 40;
+const MOST_PLATES = 36;
 
 const isInside = (a, b) =>
   a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.d <= b.y + b.d;
@@ -214,7 +217,10 @@ function countAlong(total, most) {
   return Math.ceil((total + TRAY_GAP) / (most + TRAY_GAP));
 }
 
-/** The ways to share a side among the fewest trays: evenly, as full as the bed allows, or by the longest object */
+/**
+ * The ways to share a side among the fewest trays: evenly, one tray as full as the bed allows,
+ * or the first trays as long as the longest objects. `needs` has the length for each object, the longest first
+ */
 function sharesAlong(total, most, needs) {
   const count = countAlong(total, most);
   if (count === 1) return [[total]];
@@ -224,13 +230,20 @@ function sharesAlong(total, most, needs) {
     return Array.from({ length: among }, (_, i) => (i === among - 1 ? length - each * (among - 1) : each));
   };
   const even = evenly(room, count);
-  const ways = [even];
-  for (const first of [...needs, most]) {
-    const rest = evenly(room - first, count - 1);
-    const isUseful = first > even[0] && first <= most && rest.every((side) => side >= SMALLEST_TRAY && side <= most);
-    if (isUseful && !ways.some((way) => way[0] === first)) ways.push([first, ...rest]);
+  const long = needs.filter((need) => need > even[0] && need <= most);
+  const leads = [
+    ...long.slice(0, count - 1).map((_, i) => long.slice(0, i + 1)),
+    ...[...new Set(long)].slice(1, 3).map((need) => [need]),
+    [most],
+  ];
+  const ways = new Map([[String(even), even]]);
+  for (const lead of leads) {
+    const rest = evenly(room - lead.reduce((sum, side) => sum + side, 0), count - lead.length);
+    if (rest.some((side) => side < SMALLEST_TRAY || side > most)) continue;
+    const way = [...lead, ...rest];
+    ways.set(String(way), way);
   }
-  return ways;
+  return [...ways.values()];
 }
 
 function trayGrids(outer, bed, needs) {
@@ -298,8 +311,9 @@ function bedFor(config) {
 function layOutTrays(config, objects, options) {
   const { drawer, wall, clearance } = config;
   const outer = { w: drawer.width - 2 * DRAWER_GAP, d: drawer.depth - 2 * DRAWER_GAP };
-  const longest = objects.map((object) => Math.max(object.length, object.width) + clearance + 2 * wall);
-  const needs = [...new Set(longest)].sort((a, b) => b - a).slice(0, 2);
+  const needs = objects
+    .flatMap((object) => Array(object.quantity).fill(Math.max(object.length, object.width) + clearance + 2 * wall))
+    .sort((a, b) => b - a);
   const sets = trayGrids(outer, bedFor(config), needs).map((grid) => {
     const trays = traysOf(grid, DRAWER_GAP);
     return { grid, trays, rooms: trays.map((tray) => ({ w: tray.width - wall, d: tray.depth - wall })) };
@@ -353,6 +367,24 @@ function layOutBins(config, objects, options) {
     };
   });
   return { parts, left: packed.left, grid: { ...origin, across: cells.w, back: cells.d }, split: null };
+}
+
+/* ---- plates of the chosen printer */
+
+/** Without a place of their own, parts share plates of `LARGEST_PART`, which a smaller bed does not hold */
+function onPlates(parts, bed) {
+  if (parts.length < 2 || (bed.w >= LARGEST_PART && bed.d >= LARGEST_PART)) return parts;
+  const pieces = parts.map((part) => {
+    const size = part.isTurned ? { w: part.depth, d: part.width } : { w: part.width, d: part.depth };
+    return { ...asPiece(null, 1, [{ w: size.w + PLATE_GAP, d: size.d + PLATE_GAP, waste: 0 }]), part };
+  });
+  const plates = parts.map(() => ({ w: bed.w + PLATE_GAP, d: bed.d + PLATE_GAP }));
+  const spots = new Map(pack(plates, pieces, ORDERS[0], SCORES[0]).placed.map((spot) => [spot.piece.part, {
+    number: spot.at + 1,
+    left: spot.x - Math.floor(bed.w / 2),
+    front: spot.y - Math.floor(bed.d / 2),
+  }]));
+  return parts.map((part) => ({ ...part, plate: spots.get(part) }));
 }
 
 /* ---- what does not fit, in words */
@@ -448,11 +480,11 @@ function heightProblems(config) {
   else if (height.value > tallest) {
     over(tallest, tallest < bed.height ? `the ${text(tallest)} limit for one tray` : `the ${text(tallest)} print height (${bed.label})`);
   }
-  if (height.value <= floor + units(1)) {
+  if (height.value < floor + units(1)) {
     problems.push({
       code: "tray-too-low",
       objects: [],
-      message: `The tray height is ${text(height.value)}. It needs at least ${text(floor + units(1))} above and including the ${text(floor)} floor.`,
+      message: `The tray height is ${text(height.value)}. With the ${text(floor)} floor it needs at least ${text(floor + units(1))}.`,
     });
   }
   return problems;
@@ -520,23 +552,27 @@ const countOf = (pieces) => {
 const layOut = (config, objects, options) =>
   (config.mode === "grid" ? layOutBins : layOutTrays)(config, objects, options);
 
-/** The least that one side of the drawer has to grow, to the millimeter, by trying it. Null if nothing in reach helps */
+/** How much one side of the drawer has to grow, found by trying it. Null if nothing in reach helps */
 function extraNeeded(config, side) {
-  const step = units(1);
-  const fitsWith = (steps) =>
-    layOut({ ...config, drawer: { ...config.drawer, [side]: config.drawer[side] + steps * step } }, config.objects, { isQuick: true }).left.length === 0;
-  let high = 8;
+  const needed = neededArea(config);
+  const fitsWith = (extra) => {
+    const drawer = { ...config.drawer, [side]: config.drawer[side] + extra };
+    return needed <= drawer.width * drawer.depth
+      && layOut({ ...config, drawer }, config.objects, { isQuick: true }).left.length === 0;
+  };
+  let low = 0;
+  let high = units(8);
   while (!fitsWith(high)) {
+    low = high;
     high *= 2;
-    if (config.drawer[side] + high * step > units(LIMITS.drawerSide.max)) return null;
+    if (config.drawer[side] + high > units(LIMITS.drawerSide.max)) return null;
   }
-  let low = high === 8 ? 0 : high / 2;
   while (high - low > 1) {
     const middle = Math.floor((low + high) / 2);
     if (fitsWith(middle)) high = middle;
     else low = middle;
   }
-  return high * step;
+  return high;
 }
 
 function neededArea({ objects, clearance, wall }) {
@@ -566,6 +602,16 @@ function overflowProblem(config, left, { isAlone }) {
     ? ` A drawer with ${ways.join(" or ")} would ${isAlone ? "hold everything" : "have room for them"}.`
     : " Remove some objects or use a larger drawer.";
   return { code: "overflow", objects: [...counts.keys()].map((object) => object.id), message: start + short + advice };
+}
+
+function platesProblem(parts, bed) {
+  const plates = Math.max(0, ...parts.map((part) => part.plate?.number ?? 0));
+  if (plates <= MOST_PLATES) return null;
+  return {
+    code: "too-many-plates",
+    objects: [],
+    message: `The ${parts.length} trays take ${plates} plates on ${printableInWords(bed)}, ${plates - MOST_PLATES} more than the limit of ${MOST_PLATES}. Use a larger printer or a smaller drawer.`,
+  };
 }
 
 /** Square objects clear the rounded corners, and the narrowest compartment keeps a flat side */
@@ -600,6 +646,10 @@ export function planLayout(config) {
   const layout = placeable.length > 0 ? layOut(config, placeable, {}) : { parts: [], left: [], grid: null, split: null };
   if (layout.left.length > 0) problems.push(overflowProblem({ ...config, objects: placeable }, layout.left, { isAlone: problems.length === 0 }));
 
+  const parts = onPlates(layout.parts, bedFor(config));
+  const crowded = platesProblem(parts, config.bed);
+  if (crowded) problems.push(crowded);
+
   const height = trayHeight(config, notes);
   if (config.mode === "grid") notes.unshift(GRID_NOTE);
   const split = splitNote(config, layout);
@@ -614,7 +664,7 @@ export function planLayout(config) {
     wall: config.wall,
     corner: cornerFor(config.clearance, layout.parts),
     bed: config.bed,
-    parts: layout.parts,
+    parts,
     grid: layout.grid,
   };
   return problems.length === 0 ? { fits: true, plan, notes } : { fits: false, plan, notes, problems };
