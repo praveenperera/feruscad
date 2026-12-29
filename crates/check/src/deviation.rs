@@ -27,7 +27,7 @@ pub struct Deviation {
 pub struct TooFine {
     /// The spacing that was asked for, in mm
     pub spacing: f64,
-    /// How many places it takes
+    /// How many places it takes, or infinity for an invalid spacing
     pub places: f64,
 }
 
@@ -36,6 +36,8 @@ pub const MOST_PLACES: f64 = 2e9;
 
 impl Mesh {
     /// The distance from places of this surface, at most `spacing` mm apart and with all corners, to another one
+    ///
+    /// The spacing must be positive and finite
     pub fn deviation(&self, other: &Self, spacing: f64) -> Result<Deviation, TooFine> {
         self.deviation_from(&Tree::new(other), spacing)
     }
@@ -48,6 +50,12 @@ impl Mesh {
     }
 
     pub(crate) fn deviation_from(&self, tree: &Tree, spacing: f64) -> Result<Deviation, TooFine> {
+        if !(spacing > 0.0 && spacing.is_finite()) {
+            return Err(TooFine {
+                spacing,
+                places: f64::INFINITY,
+            });
+        }
         let places: f64 = self
             .triangles()
             .iter()

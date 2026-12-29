@@ -110,6 +110,16 @@ fn a_part_far_away_does_not_invent_a_fold() {
 }
 
 #[test]
+fn deviation_requires_finite_positive_spacing() {
+    let a = mesh(&wedge(0.0, 6.0));
+    for spacing in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let error = a.deviation(&a, spacing).unwrap_err();
+        assert_eq!(error.spacing.to_bits(), spacing.to_bits());
+        assert_eq!(error.places, f64::INFINITY);
+    }
+}
+
+#[test]
 fn deviation_finds_a_shift_and_a_missing_part() {
     let a = mesh(&wedge(0.0, 6.0));
     let same = a.deviation(&a, 0.5).unwrap();

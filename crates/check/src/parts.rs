@@ -111,7 +111,8 @@ struct MayOverlap {
 ///
 /// An error means that a file cannot be read at all, and nothing is known then
 pub fn check_parts(folder: &Path, limits: &Limits) -> Result<PartsReport, ReadError> {
-    let list = PartList::read(folder, limits)?;
+    let mut left = *limits;
+    let list = PartList::read(folder, &mut left)?;
     let mut out = PartsReport {
         notes: Vec::new(),
         faults: Vec::new(),
@@ -128,7 +129,6 @@ pub fn check_parts(folder: &Path, limits: &Limits) -> Result<PartsReport, ReadEr
 
     let mut names: FxHashSet<&str> = FxHashSet::default();
     let mut placed = Vec::new();
-    let mut left = *limits;
     for part in &list.parts {
         if !names.insert(&part.id) {
             out.faults.push(format!("{} is listed twice", part.id));
@@ -138,8 +138,9 @@ pub fn check_parts(folder: &Path, limits: &Limits) -> Result<PartsReport, ReadEr
     if !out.is_sound() {
         return Ok(out);
     }
-    // the plates show the same parts again, so they have as much for themselves
-    out.plates(folder, &list, &placed, *limits)?;
+    // plates repeat the same triangles, but their files still cost bytes
+    left.triangles = limits.triangles;
+    out.plates(folder, &list, &placed, left)?;
     let overlaps = out.overlaps(&list, &placed);
     out.assembly(&placed, &overlaps);
     Ok(out)

@@ -25,6 +25,9 @@ const MOST_SPOTS: usize = 3_000_000;
 /// How far one line may turn a part, in degrees. All of the way is looked at, so its length costs time
 const MOST_DEGREES: f64 = 360_000.0;
 
+/// Maximum distance of one slide in mm, the reach of a model
+const MOST_SLIDE: f64 = 1_000_000.0;
+
 /// All bad lines at once, so that they can be put right in one go
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadFacts {
@@ -233,7 +236,11 @@ impl Words<'_> {
                     .collect();
             } else if !slid && self.skip("slide") {
                 slid = true;
+                let at = self.place();
                 let by = self.placed("x of the way")?.three(self, "a way")?;
+                if mirrored(&by, AS_WRITTEN).len() > MOST_SLIDE {
+                    return Err(self.bad_at(at, format!("a part slides at most {MOST_SLIDE} mm")));
+                }
                 let slides: Vec<Point> = signs(flags(&by))
                     .into_iter()
                     .map(|s| mirrored(&by, s))

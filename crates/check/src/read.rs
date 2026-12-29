@@ -24,7 +24,9 @@ use crate::mesh::Mesh;
 /// How much of a file is read, so that no file can fill the memory or keep the program busy for ever
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// The most bytes of a file, and of all that a 3MF file unpacks to
+    /// Maximum total bytes read, including lists, certificates and repeated files
+    ///
+    /// This also limits how much a 3MF file can unpack to
     pub bytes: u64,
     /// The most triangles of all meshes, each counted as often as the file places it
     ///
@@ -45,6 +47,13 @@ impl Limits {
         depth: 40,
         nesting: 256,
     };
+
+    /// Charge the bytes actually read, even when a file changed size during the read
+    pub(crate) fn read(&mut self, path: &Path) -> Result<Vec<u8>, ReadError> {
+        let data = bytes(path, self)?;
+        self.bytes = self.bytes.saturating_sub(data.len() as u64);
+        Ok(data)
+    }
 }
 
 /// Why nothing can be said about a file
@@ -172,7 +181,7 @@ pub(crate) fn placements(data: &[u8], limits: &Limits) -> Result<Vec<Placement>,
 }
 
 /// All bytes of a file that is no larger than the limit
-pub(crate) fn bytes(path: &Path, limits: &Limits) -> Result<Vec<u8>, ReadError> {
+fn bytes(path: &Path, limits: &Limits) -> Result<Vec<u8>, ReadError> {
     let io = |source| ReadError::Io {
         path: path.to_owned(),
         source,

@@ -812,6 +812,24 @@ fn garbled_projects_do_no_harm() {
 }
 
 #[test]
+fn files_in_a_folder_share_one_byte_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = file(&wedge(0.0, 6.0));
+    for name in ["a.stl", "b.stl"] {
+        std::fs::write(folder.path().join(name), &data).unwrap();
+    }
+    let mut limits = Limits {
+        bytes: 2 * data.len() as u64,
+        ..Limits::USUAL
+    };
+    assert_eq!(read_parts(folder.path(), &limits).unwrap().len(), 2);
+    limits.bytes -= 1;
+    assert!(matches!(read_parts(folder.path(), &limits),
+        Err(ReadError::TooLarge { path, limit })
+            if path.ends_with("b.stl") && limit == data.len() as u64 - 1));
+}
+
+#[test]
 fn parts_come_with_their_names_from_a_folder_and_from_a_file() {
     let folder = tempfile::tempdir().expect("there is room for a folder");
     let at = |name: &str| folder.path().join(name);

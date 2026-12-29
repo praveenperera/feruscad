@@ -30,6 +30,30 @@ impl Conditions<'_> {
             step(2 * at.len())?;
             let first = rows.len();
             rows.extend(rule.errors(at).map(|_| vec![0.0; 2 * at.len()]));
+            // exact coefficients keep linear rules independent of the scale of the guesses
+            match *rule {
+                Condition::At(pin, _) => {
+                    rows[first][2 * pin] = 1.0;
+                    rows[first + 1][2 * pin + 1] = 1.0;
+                    continue;
+                }
+                Condition::Horizontal([a, b]) | Condition::Vertical([a, b]) => {
+                    let axis = usize::from(matches!(rule, Condition::Horizontal(_)));
+                    rows[first][2 * a + axis] -= 1.0;
+                    rows[first][2 * b + axis] += 1.0;
+                    continue;
+                }
+                Condition::Midpoint(center, [a, b]) => {
+                    for axis in 0..2 {
+                        let row = &mut rows[first + axis];
+                        row[2 * a + axis] += 1.0;
+                        row[2 * b + axis] += 1.0;
+                        row[2 * center + axis] -= 2.0;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             for p in rule.rows() {
                 for (axis, way) in [v2(NUDGE, 0.0), v2(0.0, NUDGE)].into_iter().enumerate() {
                     moved[p] = at[p] + way;
@@ -52,28 +76,48 @@ impl Conditions<'_> {
 pub(super) fn moved_until_met(rules: &Conditions<'_>, guesses: &[V2]) -> Result<Vec<V2>, Limit> {
     let mut at = guesses.to_vec();
     let mut errors = rules.errors(&at);
+    // a square linear sketch can be solved directly, unless dependent rules leave it singular
+    let direct = errors.len() == 2 * at.len()
+        && rules.0.iter().all(|r| {
+            matches!(
+                r,
+                Condition::At(..)
+                    | Condition::Horizontal(_)
+                    | Condition::Vertical(_)
+                    | Condition::Midpoint(..)
+            )
+        });
     let mut damping = 1e-3;
-    for _ in 0..200 {
+    for iteration in 0..200 {
         if square_sum(&errors) <= MET * MET * 1e-4 {
             break;
         }
-        let slopes = rules.slopes(&at)?;
-        let by = solved(normal_equations(&slopes, &errors, 2 * at.len(), damping)?)?;
-        let tried: Vec<V2> = at
-            .iter()
-            .zip(by.as_chunks().0)
-            .map(|(&p, &[x, y])| p + v2(x, y))
-            .collect();
-        let next = rules.errors(&tried);
-        if square_sum(&next) < square_sum(&errors) {
-            at = tried;
-            errors = next;
-            damping = (damping / 10.0).max(1e-14);
-        } else {
-            damping *= 10.0;
-            if damping > 1e12 {
-                break;
+        let mut slopes = rules.slopes(&at)?;
+        let system = if direct && iteration == 0 {
+            for (row, error) in slopes.iter_mut().zip(&errors) {
+                row.push(-error);
             }
+            slopes
+        } else {
+            normal_equations(&slopes, &errors, 2 * at.len(), damping)?
+        };
+        if let Some(by) = solved(system)? {
+            let tried: Vec<V2> = at
+                .iter()
+                .zip(by.as_chunks().0)
+                .map(|(&p, &[x, y])| p + v2(x, y))
+                .collect();
+            let next = rules.errors(&tried);
+            if square_sum(&next) < square_sum(&errors) {
+                at = tried;
+                errors = next;
+                damping = (damping / 10.0).max(1e-14);
+                continue;
+            }
+        }
+        damping *= 10.0;
+        if damping > 1e12 {
+            break;
         }
     }
     Ok(at)
@@ -113,12 +157,29 @@ fn take_from(row: &mut [f64], factor: f64, other: &[f64], from: usize) {
     }
 }
 
-/// Solves a positive definite system
-fn solved(mut m: Matrix) -> Result<Vec<f64>, Limit> {
+/// First row with the largest magnitude in the remaining column
+fn pivot_row(m: &Matrix, first: usize, column: usize) -> usize {
+    (first + 1..m.len()).fold(first, |best, i| {
+        if m[i][column].abs() > m[best][column].abs() {
+            i
+        } else {
+            best
+        }
+    })
+}
+
+/// A finite step, or none when rounding has erased the damping
+fn solved(mut m: Matrix) -> Result<Option<Vec<f64>>, Limit> {
     let n = m.len();
     for i in 0..n {
+        step(n - i)?;
+        let best = pivot_row(&m, i, i);
+        m.swap(i, best);
         let (above, below) = m.split_at_mut(i + 1);
         let pivot = &above[i];
+        if pivot[i] == 0.0 || !pivot[i].is_finite() {
+            return Ok(None);
+        }
         for row in below {
             let factor = row[i] / pivot[i];
             if factor == 0.0 {
@@ -132,28 +193,33 @@ fn solved(mut m: Matrix) -> Result<Vec<f64>, Limit> {
     for i in (0..n).rev() {
         let sum = (i + 1..n).fold(m[i][n], |sum, j| sum - m[i][j] * found[j]);
         found[i] = sum / m[i][i];
+        if !found[i].is_finite() {
+            return Ok(None);
+        }
     }
-    Ok(found)
+    Ok(Some(found))
 }
 
 /// The number of independent rows
 pub(super) fn rank(mut m: Matrix) -> Result<usize, Limit> {
+    // a change of angle per mm can be tiny on long legs, even for an independent rule
+    for row in &mut m {
+        step(row.len())?;
+        let scale = row.iter().map(|x| x.abs()).fold(0.0, f64::max);
+        if scale > 0.0 {
+            for x in row {
+                *x /= scale;
+            }
+        }
+    }
     let mut found = 0;
     for column in 0..m.first().map_or(0, Vec::len) {
         if found == m.len() {
             break;
         }
         step(m.len())?;
-        let size = |row: &Vec<f64>| row[column].abs();
-        // the first of the largest
-        let best = (found + 1..m.len()).fold(found, |best, i| {
-            if size(&m[i]) > size(&m[best]) {
-                i
-            } else {
-                best
-            }
-        });
-        if size(&m[best]) < 1e-6 {
+        let best = pivot_row(&m, found, column);
+        if m[best][column].abs() < 1e-6 {
             continue;
         }
         m.swap(found, best);
@@ -167,4 +233,24 @@ pub(super) fn rank(mut m: Matrix) -> Result<usize, Limit> {
         found += 1;
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tiny_leading_entry_needs_a_row_swap() {
+        let system = vec![vec![1e-30, 1.0, 2.0], vec![1.0, 1.0, 5.0]];
+        assert_eq!(solved(system).unwrap(), Some(vec![3.0, 2.0]));
+    }
+
+    #[test]
+    fn a_singular_step_can_be_retried_with_more_damping() {
+        let system =
+            |damping| normal_equations(&vec![vec![1e6, 1e6]], &[-2e6], 2, damping).unwrap();
+        assert_eq!(solved(system(1e-14)).unwrap(), None);
+        let by = solved(system(1.0)).unwrap().unwrap();
+        assert!((by[0] + by[1] - 2.0).abs() < 1e-9);
+    }
 }

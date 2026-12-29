@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 
 use crate::point::Point;
-use crate::read::{Limits, PartList, PartsError, ReadError, bytes, digest, listed_bytes};
+use crate::read::{Limits, PartList, PartsError, ReadError, digest, listed_bytes};
 use crate::text::plain;
 use format::{
     Ball, Certified, Closer, Entry, NoContact, OnTriangle, RawCertificate, RawKind, RawPart,
@@ -226,8 +226,9 @@ pub fn check_certificate(
     certificate: &Path,
     limits: &Limits,
 ) -> Result<CertificateReport, CertificateError> {
-    let certificate = Certificate::parse(&bytes(certificate, limits)?)?;
-    let list = PartList::read(folder, limits)?;
+    let mut left = *limits;
+    let certificate = Certificate::parse(&left.read(certificate)?)?;
+    let list = PartList::read(folder, &mut left)?;
     if !list.is_known() {
         return Err(ReadError::from(PartsError::Format).into());
     }
@@ -241,21 +242,23 @@ pub fn check_certificate(
             .ok_or_else(|| ReadError::from(PartsError::NoBodies(part.id.clone())))?;
         let mut bodies = Vec::new();
         for body in files.all() {
-            let data = listed_bytes(folder, &body.mesh, limits)?;
+            let data = listed_bytes(folder, &body.mesh, &mut left)?;
             if digest(&data) != body.sha256 {
                 return Err(ReadError::from(PartsError::Changed(body.mesh.clone())).into());
             }
             bodies.push((body.id.clone(), data));
         }
         let transform = part.assembly_transform.as_slice().try_into();
-        parts.push(PartFiles {
+        let files = PartFiles {
             id: part.id.clone(),
             assembly_transform: transform
                 .map_err(|_| CertificateError::Transform(part.id.clone()))?,
             bodies,
-        });
+        };
+        // check the triangle limit and release the file bytes before reading the next part
+        parts.push(Placed::new(&files, &mut left)?);
     }
-    certificate.judge(&parts, limits)
+    Ok(certificate.judge_placed(&parts, limits))
 }
 
 /// A certificate as its file has it. Nothing in it is proven yet
@@ -283,22 +286,26 @@ impl Certificate {
         let mut left = *limits;
         let placed = parts.iter().map(|part| Placed::new(part, &mut left));
         let parts: Vec<Placed> = placed.collect::<Result<_, _>>()?;
-        let mut faults = self.differences(&parts);
+        Ok(self.judge_placed(&parts, limits))
+    }
+
+    fn judge_placed(&self, parts: &[Placed], limits: &Limits) -> CertificateReport {
+        let mut faults = self.differences(parts);
         if !faults.is_empty() {
             // claims about other files say nothing about these
-            return Ok(CertificateReport {
+            return CertificateReport {
                 claims: Vec::new(),
                 faults,
-            });
+            };
         }
         let claims: Vec<JudgedClaim> = self
             .0
             .claims
             .par_iter()
-            .map(|c| c.judge(&parts, limits.triangles))
+            .map(|c| c.judge(parts, limits.triangles))
             .collect();
-        faults.extend(without_claim(&parts, &self.0.claims));
-        Ok(CertificateReport { claims, faults })
+        faults.extend(without_claim(parts, &self.0.claims));
+        CertificateReport { claims, faults }
     }
 
     /// What tells the parts of the certificate from those that are there

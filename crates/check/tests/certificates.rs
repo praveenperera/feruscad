@@ -5,7 +5,8 @@ use std::path::Path;
 use std::process::Command;
 
 use feruscad_check::{
-    CertificateError, CertificateReport, ClaimVerdict, Flaw, Limits, check_certificate,
+    CertificateError, CertificateReport, ClaimVerdict, Flaw, Limits, ReadError, StlError,
+    check_certificate,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -367,6 +368,35 @@ fn every_cell_needs_its_plane() {
         case.with(&format!("{steps}/0/split_first"), json!(cut))
             .assert_wrong("is not inside of its cell");
     }
+}
+
+#[test]
+fn certificate_list_and_meshes_share_one_byte_limit() {
+    let case = beside();
+    let total = case.list.to_string().len()
+        + case.certificate.to_string().len()
+        + case.meshes.iter().map(Vec::len).sum::<usize>();
+    let mut limits = Limits {
+        bytes: total as u64,
+        ..Limits::USUAL
+    };
+    assert!(case.check_with(&limits).unwrap().is_certified());
+    limits.bytes -= 1;
+    assert!(matches!(case.check_with(&limits),
+        Err(CertificateError::Read(ReadError::TooLarge { path, limit }))
+            if path.ends_with("b.stl") && limit == case.meshes[1].len() as u64 - 1));
+}
+
+#[test]
+fn the_triangle_limit_stops_a_certificate_before_the_next_part_is_read() {
+    let mut case = beside();
+    case.list["parts"][1]["mesh"] = json!("absent.stl");
+    let limits = Limits {
+        triangles: 11,
+        ..Limits::USUAL
+    };
+    assert!(matches!(case.check_with(&limits),
+        Err(CertificateError::Read(ReadError::Stl { name, why: StlError::TooMany(11) })) if name == "a"));
 }
 
 /// Out of the corner and not into it

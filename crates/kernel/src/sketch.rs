@@ -43,7 +43,7 @@ pub enum SketchRule {
     /// The points are this far apart
     #[expect(missing_docs, reason = "the two points and the way between them")]
     Distance { a: Pin, b: Pin, length: f64 },
-    /// `pin` lies on the endless line through `a` and `b`
+    /// `pin` lies on the endless line through distinct points `a` and `b`
     #[expect(missing_docs, reason = "the line above has them")]
     OnLine { pin: Pin, a: Pin, b: Pin },
     /// `a` is as far from `b` as `c` is from `d`
@@ -178,7 +178,8 @@ impl Sketch {
             .iter()
             .map(|r| r.checked(&self.pins))
             .collect::<Result<Vec<_>, _>>()?;
-        let conditions = Conditions(&rules);
+        let equations = Condition::equations(&rules);
+        let conditions = Conditions(&equations);
         let errors = conditions.errors(guesses);
         if !errors.iter().map(|e| e * e).sum::<f64>().is_finite() {
             return Err(SketchError::OutOfReach);
@@ -236,6 +237,7 @@ enum Condition {
     At(usize, V2),
     Horizontal([usize; 2]),
     Vertical([usize; 2]),
+    Midpoint(usize, [usize; 2]),
     Distance([usize; 2], f64),
     OnLine(usize, [usize; 2]),
     EqualLength([usize; 4]),
@@ -274,12 +276,34 @@ impl SketchRule {
 }
 
 impl Condition {
+    /// Reduce SDK and saved sketch rules to regular equations, keeping the originals for diagnostics
+    fn equations(mut rules: &[Self]) -> Vec<Self> {
+        let mut equations = Vec::with_capacity(rules.len());
+        while let Some((&rule, rest)) = rules.split_first() {
+            rules = rest;
+            match rule {
+                Self::Distance(ends, 0.0) => {
+                    equations.extend([Self::Horizontal(ends), Self::Vertical(ends)]);
+                }
+                Self::EqualLength(legs @ [center, a, other, b])
+                    if center == other
+                        && matches!(rest.first(), Some(Self::Angle(pair, 180.0)) if *pair == legs) =>
+                {
+                    equations.push(Self::Midpoint(center, [a, b]));
+                    rules = &rest[1..];
+                }
+                _ => equations.push(rule),
+            }
+        }
+        equations
+    }
+
     /// The points that can change whether it is met
     fn rows(&self) -> impl Iterator<Item = usize> {
         let (first, rest): (Option<usize>, &[usize]) = match self {
             Self::At(pin, _) => (Some(*pin), &[]),
             Self::Horizontal(ends) | Self::Vertical(ends) | Self::Distance(ends, _) => (None, ends),
-            Self::OnLine(pin, ends) => (Some(*pin), ends),
+            Self::OnLine(pin, ends) | Self::Midpoint(pin, ends) => (Some(*pin), ends),
             Self::EqualLength(all) | Self::Angle(all, _) => (None, all),
         };
         first.into_iter().chain(rest.iter().copied())
@@ -292,11 +316,15 @@ impl Condition {
             Self::At(pin, place) => (at[pin].x - place.x, Some(at[pin].y - place.y)),
             Self::Horizontal([a, b]) => (way(a, b).y, None),
             Self::Vertical([a, b]) => (way(a, b).x, None),
+            Self::Midpoint(center, [a, b]) => {
+                let delta = way(center, a) + way(center, b);
+                (delta.x, Some(delta.y))
+            }
             Self::Distance([a, b], length) => (way(a, b).len() - length, None),
             Self::OnLine(pin, [a, b]) => {
                 let along = way(a, b);
                 let long = along.len();
-                // both ends in one place have no line, and every point counts as on it
+                // other rules may separate the ends before the final check
                 let left = if long > 0.0 {
                     along.cross(at[pin] - at[a]) / long
                 } else {
@@ -322,8 +350,13 @@ impl Condition {
         std::iter::once(first).chain(second)
     }
 
-    /// How far the places are from meeting this rule, refusing collapsed angle legs
+    /// How far the places are from meeting this rule, refusing collapsed directions
     fn off(&self, at: &[V2]) -> f64 {
+        if let Self::OnLine(_, [a, b]) = *self
+            && (at[b] - at[a]).len() < SPECK
+        {
+            return SPECK;
+        }
         if let Self::Angle([a, b, c, d], _) = *self
             && ((at[b] - at[a]).len() < SPECK || (at[d] - at[c]).len() < SPECK)
         {

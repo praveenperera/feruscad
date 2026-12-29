@@ -22,6 +22,12 @@ const MOST_FOR_A_NUMBER: u64 = 3_000_000;
 /// How closely it is told where a part is stopped, in mm of movement
 const SHARP: f64 = 0.0005;
 
+/// A closer sample exists only while the interval contains another representable share
+fn contact_sample(free: f64, hit: f64, long: f64) -> Option<f64> {
+    let middle = (free + hit) / 2.0;
+    ((hit - free) * long > SHARP && free < middle && middle < hit).then_some(middle)
+}
+
 /// Parts that are closer than this touch, in mm. Nobody asks how much closer they come
 const TOUCH: f64 = 0.001;
 
@@ -625,8 +631,7 @@ impl Model {
                     Meeting::Overlap(p) => {
                         let (mut free, mut hit, mut at) = (before, share, p);
                         let long = a.way() + b.way();
-                        while (hit - free) * long > SHARP {
-                            let middle = (free + hit) / 2.0;
+                        while let Some(middle) = contact_sample(free, hit, long) {
                             match couple.meeting(middle, 1e-3) {
                                 Meeting::Overlap(q) => (hit, at) = (middle, q),
                                 Meeting::Unsure(_) => {
@@ -717,6 +722,16 @@ mod tests {
     use crate::point::axis;
     use crate::test_support::brick;
     use crate::test_support::dents::{Deep, wrong};
+
+    #[test]
+    fn contact_search_stops_between_adjacent_shares() {
+        let free = 0.5_f64;
+        let hit = free.next_up();
+        let long = 1e14;
+        assert_eq!(contact_sample(free, hit.next_up(), long), Some(hit));
+        assert_eq!(contact_sample(free, hit, long), None);
+        assert_eq!(contact_sample(hit, hit.next_up(), long), None);
+    }
 
     /// The answer to a line when only so many pairs of faces may be compared
     fn asked(model: &Model, line: &str, most: u64) -> Finding {
