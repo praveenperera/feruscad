@@ -32,9 +32,14 @@ principal planes, Boolean tools, plain axis-aligned drills and punches
 without draft. For pockets and bosses, use a named face whose sketch origin
 and axes match the model face frame. Select edges by name for fillets and
 even chamfers. Use `SolvedSketch::polygon` or `SolvedSketch::with_holes` to
-keep the pins and rules. A name for a subset of faces can require a partial
-capture. The model replaces dashes in names with underscores and assigns
-keys to unnamed features.
+keep the pins and rules. The model replaces dashes in names with underscores
+and assigns keys to unnamed features.
+
+Through drills follow changes to the stock dimensions. Capture fails if it
+cannot determine a safe entry plane after edits, for example when drilling
+sideways through an extrusion of a constrained sketch. A separate alias for
+selected faces produces a partial capture. If a later feature needs the
+omitted alias, capture reports an unsupported reference.
 
 Use `parameters().formulas()` to find the dimensions, `affected_by()` to
 inspect their dependencies and `with_parameter()` to change a formula.

@@ -515,3 +515,203 @@ fn explicit_names_map_consistently_and_aliases_report_losses() {
         Err(ParametricError::KeyCollision(_))
     ));
 }
+
+#[track_caller]
+fn replay_dimension(build: impl Fn(f64) -> Solid, label: &str, from: f64, to: f64) {
+    let original = build(from);
+    let model = capture(&original);
+    equivalent(&original, &model);
+    let mut drivers = model
+        .parameters()
+        .formulas()
+        .iter()
+        .filter(|(key, value)| key.as_str().ends_with(label) && *value == Formula::mm(from));
+    let (key, _) = drivers.next().unwrap();
+    assert!(drivers.next().is_none(), "ambiguous dimension {label}");
+    let edited = model.with_parameter(key, Formula::mm(to)).unwrap();
+    let expected = build(to);
+    assert!((expected.volume().in_mm3() - original.volume().in_mm3()).abs() > 0.1);
+    equivalent(&expected, &edited);
+}
+
+fn bored(stock: &Solid, at: Point3, direction: Direction) -> Solid {
+    stock
+        .drill(Drill::through(at, direction, mm(2.)))
+        .unwrap()
+        .with_new_faces_named("bore", stock)
+        .unwrap()
+}
+
+#[test]
+fn through_drills_follow_boss_and_boolean_stock_edits() {
+    replay_dimension(
+        |height| {
+            let stock = plate();
+            let top = stock
+                .named_faces(&FaceName::feature("plate").end())
+                .unwrap();
+            let pad = Loop::circle(mm(6.)).unwrap().drawing();
+            let raised = stock
+                .boss(top, &pad, mm(height))
+                .unwrap()
+                .with_new_faces_named("boss", &stock)
+                .unwrap();
+            bored(&raised, Point3::ORIGIN, -Direction::Z)
+        },
+        "_height",
+        4.,
+        10.,
+    );
+    replay_dimension(
+        |height| {
+            let stock = Solid::block(mm(30.), mm(20.), mm(height), Point3::ORIGIN)
+                .unwrap()
+                .named("plate")
+                .unwrap();
+            let notch = Solid::block(mm(6.), mm(6.), mm(30.), at(14., 9., 0.))
+                .unwrap()
+                .named("notch")
+                .unwrap();
+            bored(&stock.cut(&notch).unwrap(), Point3::ORIGIN, -Direction::Z)
+        },
+        "_height",
+        10.,
+        20.,
+    );
+    replay_dimension(
+        |height| {
+            let post = Solid::cylinder(mm(6.), mm(height), Point3::ORIGIN)
+                .unwrap()
+                .named("post")
+                .unwrap();
+            bored(&plate().join(&post).unwrap(), Point3::ORIGIN, -Direction::Z)
+        },
+        "_height",
+        9.,
+        15.,
+    );
+}
+
+#[test]
+fn sideways_drills_follow_profile_dimensions_or_report_the_missing_bound() {
+    replay_dimension(
+        |width| {
+            let block = Loop::rectangle(mm(width), mm(10.))
+                .unwrap()
+                .extrude(mm(10.))
+                .unwrap()
+                .named("block")
+                .unwrap();
+            bored(&block, at(0., 0., 5.), -Direction::X)
+        },
+        "_width",
+        10.,
+        20.,
+    );
+    let solved = constrained(20., false);
+    let drill = solved
+        .drill(Drill::through(at(0., 6., 2.), -Direction::X, mm(1.)))
+        .unwrap();
+    refused(&drill, "entry plane");
+}
+
+#[test]
+fn dropped_aliases_never_name_whole_features_or_break_later_rebuilds() {
+    let bare = Solid::block(mm(20.), mm(20.), mm(10.), Point3::ORIGIN).unwrap();
+    let top = bare.find_faces(&faces().facing(Direction::Z)).unwrap();
+    let plate = plate();
+    let named = plate
+        .named_faces(&FaceName::feature("plate").end())
+        .unwrap();
+    let pad = Loop::circle(mm(2.)).unwrap().drawing();
+    for (stock, alias, kept) in [
+        (
+            bare.with_faces_named("cap", &top).unwrap(),
+            FaceName::feature("cap"),
+            "step_1",
+        ),
+        (
+            plate.with_faces_named("cap", &named).unwrap(),
+            FaceName::feature("cap"),
+            "plate",
+        ),
+        (
+            plate.named("outer").unwrap(),
+            FaceName::feature("outer").end(),
+            "plate",
+        ),
+    ] {
+        let partial = stock
+            .to_parametric(&name())
+            .unwrap()
+            .into_complete()
+            .unwrap_err();
+        assert_eq!(partial.omissions().len(), 1);
+        assert!(partial.omissions()[0].why.contains(alias.feature_name()));
+        let model = partial.into_partial_model();
+        assert_eq!(
+            model.parts()[0].single_body().unwrap().first.name.as_str(),
+            kept
+        );
+        let rebuilt = model.rebuild().unwrap();
+        let solid = &rebuilt.parts()[0].single_body().unwrap().solid;
+        assert_eq!(
+            solid
+                .face_names()
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<&str>>(),
+            [kept]
+        );
+        let chosen = stock.named_faces(&alias).unwrap();
+        let raised = stock.boss(chosen, &pad, mm(2.)).unwrap();
+        refused(&raised, "omitted face alias");
+    }
+}
+
+#[test]
+fn centered_curved_and_drilled_faces_keep_sketches_after_edits() {
+    let plate = bored(&plate(), Point3::ORIGIN, -Direction::Z);
+    let cylinder = Solid::cylinder(mm(10.), mm(10.), Point3::ORIGIN)
+        .unwrap()
+        .named("cyl")
+        .unwrap();
+    let disc = Loop::circle(mm(10.))
+        .unwrap()
+        .extrude(mm(5.))
+        .unwrap()
+        .named("disc")
+        .unwrap();
+    let drawing = Loop::circle(mm(1.5))
+        .unwrap()
+        .drawing()
+        .moved(xy(5., 0.))
+        .unwrap();
+    for (stock, owner) in [(cylinder, "cyl"), (disc, "disc"), (plate, "plate")] {
+        let top = stock.named_faces(&FaceName::feature(owner).end()).unwrap();
+        replay_dimension(
+            |height| {
+                stock
+                    .boss(&top, &drawing, mm(height))
+                    .unwrap()
+                    .with_new_faces_named("boss", &stock)
+                    .unwrap()
+            },
+            "_height",
+            1.,
+            3.,
+        );
+        replay_dimension(
+            |depth| {
+                stock
+                    .pocket(&top, &drawing, mm(depth))
+                    .unwrap()
+                    .with_new_faces_named("pocket", &stock)
+                    .unwrap()
+            },
+            "_depth",
+            1.,
+            3.,
+        );
+    }
+}

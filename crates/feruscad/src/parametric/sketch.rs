@@ -227,6 +227,27 @@ impl Profile {
     }
 }
 
+impl LoopRecipe {
+    pub(super) fn extent(&self, axis: V2, sizes: &mut Dimensions) -> Option<Formula> {
+        let owner = &*self.outline;
+        let distance = match owner {
+            Outline::Rectangle(width, height) => {
+                if axis.x != 0. {
+                    sizes.size(owner, "width", width.in_mm()) / 2.
+                } else {
+                    sizes.size(owner, "height", height.in_mm()) / 2.
+                }
+            }
+            Outline::Circle(radius) => sizes.size(owner, "radius", radius.in_mm()),
+            Outline::Polygon(points) => {
+                Formula::mm(points.iter().map(|p| p.dot(axis)).reduce(f64::max)?)
+            }
+            Outline::Solved(..) | Outline::Unsupported => return None,
+        };
+        Some(Formula::mm(self.shift.dot(axis)) + distance)
+    }
+}
+
 impl DrawingRecipe {
     pub(super) fn sketch(&self, sizes: &mut Dimensions) -> Result<PlannedSketch> {
         let mut profile = Profile::default();
