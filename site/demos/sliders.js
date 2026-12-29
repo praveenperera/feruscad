@@ -43,14 +43,22 @@ function isAtDefault(value, param) {
 
 function idleMessage(part) {
   return part?.slowRebuild
-    ? "Drag a slider and release to rebuild locally (~15–20 s)."
-    : "Adjust any slider to rebuild locally in WebAssembly.";
+    ? "Drag a slider and release to update the model (takes about 15–20 s)."
+    : "Change the dimensions to update the model.";
 }
 
 function rebuildingMessage(part) {
   return part?.slowRebuild
-    ? "Rebuilding planetary gearbox locally (~15–20 s)…"
-    : "Rebuilding locally in WebAssembly…";
+    ? "Updating planetary gearbox (takes about 15–20 s)…"
+    : "Updating model…";
+}
+
+function friendlyErrorMessage(error) {
+  const raw = error instanceof Error ? error.message : String(error || "");
+  if (!raw || /wasm|webassembly|worker|protocol|buffer|binding|runtimeerror|unreachable/i.test(raw)) {
+    return "Could not update the model. Try again or click Reset.";
+  }
+  return raw;
 }
 
 async function loadBaseSource(slug, api) {
@@ -62,7 +70,7 @@ async function loadBaseSource(slug, api) {
   if (sourceCache.has(slug)) return sourceCache.get(slug);
   const response = await fetch(`demos/${slug}/model.fcad`);
   if (!response.ok) {
-    throw new Error(`Could not load demos/${slug}/model.fcad (${response.status}).`);
+    throw new Error("Could not load this model. Check your connection and try again.");
   }
   const text = await response.text();
   sourceCache.set(slug, text);
@@ -153,7 +161,7 @@ function mountSliders(api) {
       if (state.applied.checkText != null) {
         api.setCheckText(state.slug, state.applied.checkText, state.token);
       }
-      setStatus(state, "ready", state.applied.readyText || "Updated locally");
+      setStatus(state, "ready", state.applied.readyText || "Model updated");
     }
   }
 
@@ -203,7 +211,6 @@ function mountSliders(api) {
     markDownloadsPending(state);
     setStatus(state, "rebuilding", rebuildingMessage(state.part));
 
-    const startedAt = performance.now();
     try {
       const source = await loadBaseSource(state.slug, api);
       if (!isStillActive(state, mySeq)) return;
@@ -223,7 +230,7 @@ function mountSliders(api) {
         const errors = Array.isArray(result?.summary?.errors)
           ? result.summary.errors.filter(Boolean)
           : [];
-        const reason = errors[0] || "Rebuild refused for these parameters.";
+        const reason = errors[0] || "These dimensions cannot be built. Try different values or click Reset.";
         markDownloadsPending(state);
         if (result?.summary?.check_text) {
           api.setCheckText(state.slug, result.summary.check_text, state.token);
@@ -232,7 +239,6 @@ function mountSliders(api) {
         return;
       }
 
-      const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
       const threemfUrl = URL.createObjectURL(new Blob([result.threemfBytes], { type: "model/3mf" }));
       const fcadUrl = URL.createObjectURL(new Blob([result.patchedSource], { type: "text/plain;charset=utf-8" }));
 
@@ -262,7 +268,7 @@ function mountSliders(api) {
       const suffix = warningCount > 0
         ? ` · ${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`
         : "";
-      const readyText = `Updated locally (${elapsedMs} ms)${suffix}`;
+      const readyText = `Model updated${suffix}`;
       state.applied = {
         key,
         readyText,
@@ -276,10 +282,7 @@ function mountSliders(api) {
       if (!isStillActive(state, mySeq)) return;
       state.inFlightKey = "";
       markDownloadsPending(state);
-      const message = error instanceof Error && error.message
-        ? error.message
-        : "Local WebAssembly rebuild failed.";
-      setStatus(state, "error", message);
+      setStatus(state, "error", friendlyErrorMessage(error));
     }
   }
 
@@ -312,7 +315,7 @@ function mountSliders(api) {
     heading.textContent = "Parameters";
     const runtime = document.createElement("span");
     runtime.className = "params-runtime";
-    runtime.textContent = "Runs locally in WebAssembly";
+    runtime.textContent = "Runs on your device";
     titleRow.append(heading, runtime);
 
     const meta = document.createElement("div");
@@ -427,7 +430,7 @@ function mountSliders(api) {
         markDownloadsPending(state);
 
         if (state.part?.slowRebuild) {
-          setStatus(state, "pending", "Release slider to rebuild planetary gearbox locally (~15–20 s).");
+          setStatus(state, "pending", "Release the slider to update the planetary gearbox (takes about 15–20 s).");
           return;
         }
         setStatus(state, "rebuilding", rebuildingMessage(state.part));

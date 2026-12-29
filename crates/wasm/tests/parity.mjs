@@ -238,8 +238,9 @@ async function suite(pathname, extended) {
   }
   console.log("After close", JSON.stringify(sizes));
   assert.equal(new Set(sizes.slice(-10)).size, 1);
-  const { handle } = call({ op: "open", name: "motor.step", limits: { triangles: 1 } }, input);
-  assert.equal(call({ op: "plan", handle, ...job }).report.code, "limit_exceeded");
+  const tight = call({ op: "open", name: "motor.step", limits: { triangles: 1 } }, input);
+  assert.equal(tight.report.code, "limit_exceeded");
+  assert.equal(tight.open_limit, "browser_triangles");
   const assembly = call({ op: "open", name: "many.step" }, Buffer.from(placed(400, 10, 5)));
   assert.equal(assembly.inventory.occurrences.known, 401);
   const over = { ...job, handle: assembly.handle };

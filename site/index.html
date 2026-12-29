@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FerusCAD · Parametric CAD for 3D printing</title>
-<meta name="description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, STEP, or CAD files (FreeCAD, Inventor, SOLIDWORKS, Fusion 360; editable where supported, otherwise fixed solid or refusal; offline checks only). Convert CAD files locally in your browser.">
+<meta name="description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, STEP, and CAD files for FreeCAD, Inventor, SOLIDWORKS, and Fusion 360. Convert CAD files on your device.">
 <link rel="canonical" href="https://feruscad.com/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://feruscad.com/">
 <meta property="og:title" content="FerusCAD · Parametric CAD for 3D printing">
-<meta property="og:description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, STEP, or CAD files (editable where supported, otherwise fixed solid or refusal; offline checks only). Convert CAD files locally in your browser.">
+<meta property="og:description" content="Write parametric parts in code, check printability and clearances, and export 3MF, STL, STEP, and CAD files. Convert CAD files on your device.">
 <meta property="og:image" content="https://feruscad.com/demos/spur-gears/render.webp">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -39,7 +39,7 @@
     <div class="wrap">
       <div class="pitch">
         <h1>Parametric CAD<br>for 3D printing<span>.</span></h1>
-        <p>Write parts in code, by hand or with a coding agent. FerusCAD checks overhangs, thin walls, and clearances before exporting 3MF, STL, STEP, or CAD files for FreeCAD, Inventor, SOLIDWORKS, and Fusion 360 (0.3.0+; editable where supported, otherwise a fixed solid or refusal; native desktop app opening not yet verified).</p>
+        <p>Write parts in code, by hand or with a coding agent. FerusCAD checks overhangs, thin walls, and clearances before exporting 3MF, STL, STEP, and CAD files for FreeCAD, Inventor, SOLIDWORKS, and Fusion 360. CAD files keep editable history where supported, export as fixed solids otherwise, and have not been test-opened in those desktop apps yet.</p>
         <div class="actions">
           <a class="button primary" href="/convert/">Try the converter <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h15m-6-6 6 6-6 6"/></svg></a>
           <a class="button" href="#install"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="m2 4 6 6-6 6m8 0h8"/></svg>Install FerusCAD</a>
@@ -111,7 +111,7 @@
       <details id="demo-cad-menu" class="cad-menu" hidden>
         <summary><span>More CAD formats (<span id="demo-cad-count">0</span>)</span></summary>
         <div class="cad-menu-body">
-          <p id="demo-cad-note" class="cad-note">Verified offline readback; native desktop CAD app opening not yet verified. CAD files below contain fixed solids—use the .fcad source to change dimensions.</p>
+          <p id="demo-cad-note" class="cad-note">These files have not been test-opened in desktop CAD apps yet. They contain fixed solids—change dimensions with the sliders above or in the .fcad file.</p>
           <ul id="demo-cad-list" class="cad-list"></ul>
         </div>
       </details>
@@ -123,7 +123,7 @@
             <span id="demo-prompt-badge" class="badge">Sample prompt</span>
           </div>
           <blockquote id="demo-prompt">Make a 76 mm wide desk stand for my phone. Give it an adjustable backrest, a split front lip and space for a charging cable. Use an M6 bolt for the hinge.</blockquote>
-          <p class="meta-note">Curated sample prompt describing this showcase model — not a verbatim user log.</p>
+          <p class="meta-note">Sample prompt describing this model (not a recorded user prompt).</p>
         </section>
         <section class="meta-card print-card" aria-labelledby="print-guide-heading">
           <div class="card-head">
@@ -145,7 +145,7 @@
     <div class="bar wrap">
       <div>
         <h2>Convert CAD files in your browser</h2>
-        <p>Convert Fusion 360, Inventor, SOLIDWORKS, STEP, Parasolid, IGES, FreeCAD, 3MF, GLB, STL, OBJ, DXF, and SVG locally in WebAssembly. Zero uploads.</p>
+        <p>Convert Fusion 360, Inventor, SOLIDWORKS, STEP, Parasolid, IGES, FreeCAD, 3MF, GLB, STL, OBJ, DXF, and SVG right in your browser. Your files stay on this device.</p>
       </div>
       <a class="button primary" href="/convert/">Open converter →</a>
     </div>
@@ -155,7 +155,7 @@
     <div class="install">
       <div class="installer">
         <h3>Command line</h3>
-        <p>For macOS, Linux, and Windows. CAD conversion and CAD export flags (<code>--ipt</code>, <code>--sldprt</code>, <code>--f3d</code>, <code>--cad-part</code>, <code>--cad-history</code>) require 0.3.0+ (use the Source tab until 0.3.0 publishes). <a href="https://github.com/praveenperera/feruscad/blob/master/docs/install.md">Installation guide ↗</a></p>
+        <p>For macOS, Linux, and Windows. CAD conversion and CAD export require version 0.3.0 or newer (install from the Source tab until 0.3.0 is released). <a href="https://github.com/praveenperera/feruscad/blob/master/docs/install.md">Installation guide ↗</a></p>
         <div class="tabs" role="tablist" aria-label="Installation method">
           <button type="button" role="tab" id="t-npm" aria-controls="p-npm" aria-selected="true">npm</button>
           <button type="button" role="tab" id="t-curl" aria-controls="p-curl" aria-selected="false" tabindex="-1">Bash</button>

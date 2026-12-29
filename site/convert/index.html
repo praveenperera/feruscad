@@ -32,7 +32,7 @@
   <p class="notice">This converter is experimental. <a href="https://github.com/praveenperera/feruscad/issues/new" target="_blank" rel="noopener">Report an issue on GitHub</a>.</p>
   <input type="file" id="file" accept=".step,.stp,.x_t,.x_b,.iges,.igs,.fcstd,.f3d,.f3z,.ipt,.sldprt,.iam,.sldasm,.3mf,.glb,.stl,.obj,.dxf,.svg" hidden>
   <p id="status" role="status">Loading converter…</p>
-  <noscript>This tool needs JavaScript and WebAssembly.</noscript>
+  <noscript>Turn on JavaScript in your browser to convert files here.</noscript>
   <section id="start">
     <div id="drop" class="stage">
       <div>
@@ -88,7 +88,7 @@
           <label>Convert to<select id="target"></select></label>
           <label id="looks" hidden>SVG style<select id="look"><option value="cut">Cut</option><option value="picture">Picture</option></select></label>
         </div>
-        <label id="repairs" hidden><input id="repair" type="checkbox"> Accept listed STEP repairs</label>
+        <label id="repairs" hidden><input id="repair" type="checkbox"> Accept listed geometry repairs</label>
       </fieldset>
       <button type="button" class="primary" id="convert" disabled>Convert</button>
     </section>
@@ -116,7 +116,7 @@
     <h3>Run in a terminal</h3>
     <div class="cmd"><code id="command"></code><button type="button" class="copy" id="copy">Copy</button></div>
   </section>
-  <p class="privacy">Your files and previews stay in this browser.</p>
+  <p class="privacy">Your files stay on this device.</p>
 </main>
 <footer class="wrap">
   <a class="brand" href="../"><img src="../icon.svg" width="28" height="28" alt="">FerusCAD</a>

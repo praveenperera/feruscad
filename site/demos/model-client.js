@@ -75,7 +75,7 @@ export function createModelClient(options = {}) {
       pump();
     };
     instance.onerror = (event) => {
-      const message = event?.message || "Showcase modeler worker failed.";
+      const message = event?.message || "Could not update the model. Try again or click Reset.";
       resetWorker(new Error(message));
     };
     worker = instance;
@@ -95,7 +95,7 @@ export function createModelClient(options = {}) {
       if (timeoutMs > 0) {
         next.timer = setTimeout(() => {
           if (active === next) {
-            resetWorker(new Error(`Showcase modeler timed out after ${timeoutMs} ms.`));
+            resetWorker(new Error("This model took too long to update. Try different values or click Reset."));
           }
         }, timeoutMs);
       }

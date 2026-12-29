@@ -77,6 +77,34 @@ const MIME = {
 const FEATURED_SLUGS = ["phone-stand", "sensor-enclosure", "planetary-gearbox", "drawer-organizer"];
 const MORE_SLUGS = ["wall-bracket", "barrel-hinge", "spur-gears"];
 
+// rendered public copy must stay user-focused and free of implementation/internal jargon
+const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli)\b/i;
+
+async function assertCleanPublicCopy(page, label) {
+  const prose = await page.evaluate(() => {
+    const chunks = [];
+    for (const sel of ['meta[name="description"]', 'meta[property="og:description"]']) {
+      const content = document.querySelector(sel)?.getAttribute("content");
+      if (content) chunks.push(content);
+    }
+    const noscript = document.querySelector("noscript")?.textContent;
+    if (noscript) chunks.push(noscript);
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const el = node.parentElement;
+      if (!el) continue;
+      if (el.closest("script, style, noscript, pre, code, .cmd, .cad-meta")) continue;
+      if (el.closest("[hidden]")) continue;
+      const text = node.textContent.trim();
+      if (text) chunks.push(text);
+    }
+    return chunks.join("\n");
+  });
+  const match = FORBIDDEN_PUBLIC_COPY.exec(prose);
+  assert.equal(match, null, `${label}: forbidden implementation jargon "${match?.[0]}" in rendered public copy`);
+}
+
 const DEMOS = [
   { slug: "phone-stand", moving: true, multiPart: true },
   { slug: "sensor-enclosure", moving: false, multiPart: true },
@@ -169,6 +197,24 @@ try {
       window.Worker = class TestModelWorker extends RealWorker {
         postMessage(message, transfer) {
           if (
+            window.__injectInternalErrorOnce &&
+            message?.op === "rebuild" &&
+            message?.request?.overrides?.width === "87mm"
+          ) {
+            window.__injectInternalErrorOnce = false;
+            queueMicrotask(() => {
+              this.onmessage?.({
+                data: {
+                  protocol: message.protocol,
+                  id: message.id,
+                  op: message.op,
+                  error: "Failed to load showcase modeler WASM (500).",
+                },
+              });
+            });
+            return;
+          }
+          if (
             window.__injectRefusalOnce &&
             message?.op === "rebuild" &&
             message?.request?.overrides?.width === "89mm"
@@ -224,6 +270,7 @@ try {
     });
 
     await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+    await assertCleanPublicCopy(page, `${vp.name}: initial homepage`);
     assert.equal(await page.getAttribute("#demo-view", "loading"), "lazy");
     assert.ok(await page.isVisible("#demo-params"), "stage 2 must render live parameter sliders");
     assert.deepEqual(wasmRequests, [], `${vp.name}: initial load must not fetch WASM`);
@@ -557,6 +604,9 @@ try {
         }
       }
 
+      // check rendered public copy on this demo tab (including CAD note & print guide)
+      await assertCleanPublicCopy(page, `${vp.name}: demo ${demo.slug}`);
+
       // check zero horizontal overflow on current viewport
       const overflow = await page.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
@@ -614,6 +664,7 @@ try {
     assert.equal(gearboxPending.clickBlocked, true, `${vp.name}: clicking disabled download must be prevented`);
     assert.equal(gearboxPending.cadHidden, true, `${vp.name}: default #demo-cad-menu must hide while slider diverges`);
     assert.equal(gearboxPending.cadListCount, 0);
+    await assertCleanPublicCopy(page, `${vp.name}: planetary-gearbox pending drag`);
     assert.deepEqual(wasmRequests, [], `${vp.name}: planetary-gearbox input must not spawn WASM before release`);
 
     // dragging planetary-gearbox back to default (8mm) restores downloads & CAD menu cleanly without clicking Reset
@@ -692,6 +743,7 @@ try {
       assert.equal(trayPending.disabledFcad, "true");
       assert.equal(trayPending.cadHidden, true, "#demo-cad-menu must hide immediately while custom rebuild is pending");
       assert.equal(trayPending.cadListCount, 0);
+      await assertCleanPublicCopy(page, `${vp.name}: drawer-organizer rebuilding`);
 
       await page.waitForFunction(
         () => document.getElementById("demo-params-status")?.dataset.state === "ready",
@@ -701,7 +753,8 @@ try {
 
       assert.equal(wasmRequests.length, 1, `${vp.name}: WASM should be fetched lazily exactly once`);
       assert.equal(workerRequests.length, 1, `${vp.name}: worker should be spawned lazily exactly once`);
-      assert.match(await page.locator("#demo-params-status").textContent(), /Updated locally \(\d+ ms\)/);
+      assert.match(await page.locator("#demo-params-status").textContent(), /^Model updated/);
+      await assertCleanPublicCopy(page, `${vp.name}: drawer-organizer ready`);
       assert.equal(await page.locator("#demo-params-reset").isDisabled(), false);
 
       const trayAfter = await page.evaluate(() => ({
@@ -1018,6 +1071,22 @@ try {
       assert.ok(refusedState.checkText.includes("refused: simulated refusal at width=89mm"));
       assert.equal(refusedState.disabled3mf, "true", "downloads must stay disabled after refused rebuild");
       assert.equal(refusedState.disabledFcad, "true");
+      await assertCleanPublicCopy(page, `${vp.name}: phone-stand refused state`);
+
+      // internal worker/WASM errors must be rewritten to plain user copy before rendering
+      await page.evaluate(() => {
+        window.__injectInternalErrorOnce = true;
+      });
+      await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+        el.value = "87";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await page.waitForFunction(
+        () => document.getElementById("demo-params-status")?.dataset.state === "error" &&
+          document.getElementById("demo-params-status")?.textContent.includes("Could not update the model"),
+      );
+      await assertCleanPublicCopy(page, `${vp.name}: phone-stand scrubbed internal error`);
 
       // return slider to applied 92mm and confirm status, downloads, source, export command, AND 92mm check output all restore cleanly
       await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {

@@ -35,7 +35,7 @@ function unrecognizedArchive(bytes, report) {
 }
 
 async function handle({ protocol: version, file, ...request }) {
-  if (version !== protocol) throw new Error("Reload the converter to update the worker.");
+  if (version !== protocol) throw new Error("Reload the page to refresh the converter.");
   if (request.op === "init") {
     engine = withLazyFormats(await download("./feruscad_wasm.wasm.gz"));
     limits = engine.call(request);

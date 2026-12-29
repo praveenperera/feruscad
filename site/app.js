@@ -418,7 +418,7 @@ const EDITABILITY_LABELS = {
   editable_history: "Editable history",
   numeric_features: "Numeric features",
   numeric_and_fixed: "Numeric + fixed solid",
-  checked_intermediate_solid: "Checked intermediate solid",
+  checked_intermediate_solid: "Intermediate solid",
   fixed_solid: "Fixed solid",
   mesh: "Mesh",
   source: "Source",
@@ -465,8 +465,8 @@ async function loadCadDownloads(slug, expectedSelectionToken, expectedCadToken) 
     count.textContent = String(items.length);
     const hasPartOnly = items.some((entry) => entry.scope === "part") && items.some((entry) => entry.scope === "assembly");
     note.textContent = hasPartOnly
-      ? "Verified offline readback; native desktop CAD app opening not yet verified. Multi-part models include full assemblies where supported and individual parts where a format accepts one solid. CAD files contain fixed solids—use the .fcad source to change dimensions."
-      : "Verified offline readback; native desktop CAD app opening not yet verified. CAD files below contain fixed solids—use the .fcad source to change dimensions.";
+      ? "These files have not been test-opened in desktop CAD apps yet. Multi-part models include full assemblies where supported and separate part files where a format holds one solid. They contain fixed solids—change dimensions with the sliders above or in the .fcad file."
+      : "These files have not been test-opened in desktop CAD apps yet. They contain fixed solids—change dimensions with the sliders above or in the .fcad file.";
     menu.hidden = false;
   } catch {
     if (isCurrentCad()) clearCadDownloads();

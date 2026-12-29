@@ -66,6 +66,29 @@ try {
     return start;
   }
   const status = value => page.waitForFunction(s => document.querySelector("#status").textContent.includes(s), value);
+const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli)\b/i;
+async function assertCleanPublicCopy(label) {
+  const prose = await page.evaluate(() => {
+    const chunks = [];
+    const metaDesc = document.querySelector('meta[name="description"]')?.getAttribute("content");
+    if (metaDesc) chunks.push(metaDesc);
+    const noscript = document.querySelector("noscript")?.textContent;
+    if (noscript) chunks.push(noscript);
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const el = node.parentElement;
+      if (!el) continue;
+      if (el.closest("script, style, noscript, pre, code, .cmd")) continue;
+      if (el.closest("[hidden]")) continue;
+      const text = node.textContent.trim();
+      if (text) chunks.push(text);
+    }
+    return chunks.join("\n");
+  });
+  const match = FORBIDDEN_PUBLIC_COPY.exec(prose);
+  assert.equal(match, null, `${label}: forbidden implementation jargon "${match?.[0]}" in rendered public copy`);
+}
   const upload = (name, bytes) => page.setInputFiles("#file", { name, mimeType: "application/octet-stream", buffer: Buffer.from(bytes) });
   async function drop(name, data, size) {
     const prevented = await page.evaluate(({ name, data, size }) => {
@@ -100,10 +123,13 @@ try {
 
   await page.goto(origin + "/convert/");
   await page.waitForSelector("#choose:enabled");
+  await assertCleanPublicCopy("convert initial ready");
   await page.click("#sample");
   await ready();
+  await assertCleanPublicCopy("convert sample planned");
   await page.click("#convert");
   await page.waitForSelector("#download");
+  await assertCleanPublicCopy("convert sample written");
   await upload("motor.step", motor);
   await ready();
   assert.deepEqual(modules(), [coreRequest]);
@@ -167,7 +193,7 @@ try {
     if (target === "ipt") assert.equal(await page.innerText("#target option:checked"), "Inventor IPT");
     await page.click("#convert");
     await page.waitForSelector("#view canvas");
-    await status("verified by reading the output back");
+    await status("Converted and checked");
     await page.waitForFunction(red => {
       const surface = document.querySelector("#view canvas");
       const pixels = surface.getContext("2d").getImageData(0, 0, surface.width, surface.height).data;
@@ -275,8 +301,9 @@ try {
   await status("Use the local command");
   assert.equal(await page.innerText("#command"), "feruscad convert limit.step --to glb -o limit.glb");
   await drop("over.step", null, 64 * 1024 * 1024 + 1);
-  await status("64 MiB local CLI limit");
+  await status("64 MiB command-line limit");
   assert.match(await page.innerText("#status"), /25 MiB/);
+  await assertCleanPublicCopy("convert over-64MiB refusal");
   assert.ok(await page.isHidden("#terminal"));
 
   // dense mesh under 25 MiB exceeding browser 500,000-triangle limit keeps local CLI command
@@ -369,7 +396,7 @@ try {
   assert.ok(flippedRepairFace, "expected FACE_OUTER_BOUND in plate STEP");
   async function openRepairableStep() {
     await upload("repairable.step", repairableStep);
-    await status("Accept listed STEP repairs");
+    await status("Accept listed geometry repairs");
     assert.ok(await page.isVisible("#repairs"));
     await page.check("#repair");
     await ready();
@@ -413,11 +440,13 @@ try {
   await page.waitForSelector("#choose:enabled");
   await upload("plate.IPT", plate.ipt);
   await status("Could not load Inventor and Fusion 360 support");
+  await assertCleanPublicCopy("convert lazy-load failure");
   assert.match(await page.innerText("#status"), /local command below/);
   assert.ok(await page.isVisible("#terminal"));
   assert.equal(await page.innerText("#command"), "feruscad convert plate.IPT --to glb -o plate.glb");
   await upload("plate", plate.ipt);
   await status("Could not load Inventor and Fusion 360 support");
+  await assertCleanPublicCopy("convert lazy-load failure");
   assert.match(await page.innerText("#status"), /local command below/);
   assert.ok(await page.isVisible("#terminal"));
   assert.equal(await page.innerText("#command"), "feruscad convert plate --to glb -o plate.glb");
@@ -442,6 +471,7 @@ try {
   await ready();
   await page.click("#convert");
   await status("ran out of memory");
+  await assertCleanPublicCopy("convert crash recovery");
   assert.ok(await page.isVisible("#status.alert"));
   assert.ok(await page.isVisible("#terminal"));
   assert.equal(await page.innerText("#command"), "feruscad convert motor.step --to stl -o motor.stl --select body-2");

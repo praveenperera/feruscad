@@ -106,7 +106,7 @@ function restart(reason, replacement) {
           replacement = null;
         } else if (reason === "crash") {
           const advice = command ? "Try the local command below for large files." : "Try a smaller file.";
-          state("recovered", "The browser converter stopped unexpectedly or ran out of memory. " + advice);
+          state("recovered", "Conversion stopped or ran out of memory. " + advice);
         } else {
           state("idle", reason === "cancel" ? "Cancelled. Choose another file."
             : "Ready. Drop a file or choose one below.");
@@ -151,7 +151,7 @@ function opened(data) {
   const { inventory, handle } = data;
   if (data.open_limit === "shared_input") {
     current.command = null;
-    return state("refused", "This file exceeds both the 25 MiB browser limit and the 64 MiB local CLI limit. Export a smaller file first.");
+    return state("refused", "This file is larger than the 25 MiB browser limit and the 64 MiB command-line limit. Export a smaller file first.");
   }
   const pair = sourcePair(current.file, inventory?.format ?? data.report?.source?.format);
   const format = pair?.source;
@@ -198,7 +198,8 @@ function opened(data) {
   const source = ["f3d", "f3z"].includes(format) ? "Fusion 360 " + format.toUpperCase() : format.toUpperCase();
   text("scale", `${source} · ${units}`);
   byId("inventory").hidden = false;
-  byId("repairs").hidden = format !== "step" || !transfers.some(t => t.outcome === "fixed");
+  const repairableFormats = new Set(["step", "xt", "xb", "sldprt", "sldasm"]);
+  byId("repairs").hidden = !repairableFormats.has(format) || !transfers.some(t => t.outcome === "fixed");
   text("items-heading", solid ? "Parts" : "Layers");
   const counts = byId("counts");
   counts.replaceChildren();
@@ -315,13 +316,13 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
       one_solid_required: "For Inventor IPT, select one solid and only one placement.",
       limit_exceeded: "The browser limit is 500,000 triangles." + limitAdvice,
       unit_required: "Choose a drawing unit to set the file scale.",
-      repair_required: 'Review the STEP repairs in the conversion plan, then check "Accept listed STEP repairs" above the Convert button to continue.',
+      repair_required: 'Review the geometry repairs in the conversion plan, then check "Accept listed geometry repairs" above the Convert button to continue.',
     };
     text("summary", "No output was written.");
     return state("refused", reasons[report.code] || message);
   }
   if (!written) return state("planned", "Plan ready. Review what changes below, then convert.");
-  state("written", "Converted and verified by reading the output back.");
+  state("written", "Converted and checked. Ready to download.");
   const download = byId("download");
   download.href = localUrl(artifact, "application/octet-stream");
   download.download = current.output;

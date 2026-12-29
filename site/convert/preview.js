@@ -12,7 +12,7 @@ function mesh(bytes, format) {
     }
     return { points };
   }
-  if (format !== "glb") throw new Error("Missing 3D preview buffer.");
+  if (format !== "glb") throw new Error("3D preview is not available for this file.");
 
   // the exchange writer flattens groups, sharing indexed meshes across rigid placements
   const end = 20 + view.getUint32(12, true);

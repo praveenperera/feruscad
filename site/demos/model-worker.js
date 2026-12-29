@@ -6,7 +6,7 @@ let enginePromise = null;
 
 export async function loadModelWasm(bytes) {
   function unused() {
-    throw new Error("Unexpected JavaScript binding in the showcase modeler.");
+    throw new Error("Could not start the model builder. Reload the page and try again.");
   }
   const module = bytes instanceof WebAssembly.Module ? bytes : await WebAssembly.compile(bytes);
   // zip transitively links getrandom/wasm-bindgen stubs that are never invoked at runtime
@@ -49,7 +49,7 @@ export async function loadModelWasm(bytes) {
     const srcBytes = encoder.encode(source);
     const ptr = model_reserve_v1(srcBytes.byteLength) >>> 0;
     if (ptr === 0 && srcBytes.byteLength > 0) {
-      throw new Error("Model source exceeds browser WASM buffer limit.");
+      throw new Error("This model is too large to update in the browser.");
     }
     new Uint8Array(memory.buffer, ptr, srcBytes.byteLength).set(srcBytes);
     model_inspect_v1(srcBytes.byteLength);
@@ -64,7 +64,7 @@ export async function loadModelWasm(bytes) {
     const total = reqBytes.byteLength + srcBytes.byteLength;
     const ptr = model_reserve_v1(total) >>> 0;
     if (ptr === 0 && total > 0) {
-      throw new Error("Rebuild payload exceeds browser WASM buffer limit.");
+      throw new Error("This model is too large to update in the browser.");
     }
     const view = new Uint8Array(memory.buffer, ptr, total);
     view.set(reqBytes, 0);
@@ -91,7 +91,7 @@ export async function loadModelWasm(bytes) {
 async function fetchModelEngine(wasmUrl) {
   const response = await fetch(wasmUrl, { mode: "same-origin", redirect: "error" });
   if (!response.ok) {
-    throw new Error(`Failed to load showcase modeler WASM (${response.status}).`);
+    throw new Error("Could not start the model builder. Check your connection and try again.");
   }
   const decompressed = response.body.pipeThrough(new DecompressionStream("gzip"));
   return loadModelWasm(await new Response(decompressed).arrayBuffer());
@@ -113,7 +113,7 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
     const op = data?.op;
     try {
       if (data?.protocol !== protocol) {
-        throw new Error("Showcase modeler worker protocol mismatch.");
+        throw new Error("Reload the page to refresh the model builder.");
       }
       const engine = await ensureEngine(data.wasmUrl);
       if (op === "inspect") {
@@ -127,7 +127,7 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
         self.postMessage({ protocol, id, op, result }, transfers);
         return;
       }
-      throw new Error(`Unknown model worker operation: ${String(op)}`);
+      throw new Error("Could not update the model. Reload the page and try again.");
     } catch (error) {
       self.postMessage({
         protocol,
