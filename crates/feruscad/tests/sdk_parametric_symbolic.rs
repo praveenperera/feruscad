@@ -614,7 +614,6 @@ fn whatever_the_model_cannot_hold_is_named() {
     let requirement = |name: &str| ItemId::Requirement(model.requirement_id(&key(name)).unwrap());
     use IntentKind::{Features, Mates, Requirements};
     let wanted = [
-        (body("turned"), Requirements, "no option `print`"),
         (body("turned"), Requirements, "no option `plate`"),
         (body("turned"), Requirements, "no filament"),
         (body("stop"), Requirements, "nobody prints it"),
@@ -661,6 +660,12 @@ fn whatever_the_model_cannot_hold_is_named() {
     assert_eq!(status(rebuilt.model(), "plain_fits_in_x"), Status::Measured);
     let names: Vec<&str> = model.parts().iter().map(|own| own.name.as_str()).collect();
     assert_eq!(names, ["turned", "stop", "plain"]);
+    let print = |part: &str| rebuilt.part(&key(part)).unwrap().print;
+    let down = print("turned")
+        .unwrap()
+        .direction(feruscad_kernel::Direction::Y);
+    assert_eq!(down, feruscad_kernel::Direction::Z);
+    assert_eq!([print("stop"), print("plain")], [None, None]);
     let placed = rebuilt.solid(&key("plain")).unwrap().unwrap();
     assert!((placed.bounds().low.y + 0.5).abs() < 1e-9);
 }
@@ -1387,9 +1392,14 @@ fn no_limit_passes_on_a_part_without_what_shapes_its_print() {
     // options that leave the shape alone keep the limits
     let turned = plain
         .with_print(Move::turn(degrees(90.0), Direction::X))
+        .unwrap()
+        .with_plate(1)
         .unwrap();
     let (lost, model) = losses(&design(vec![turned.clone()], vec![], limits(&turned)));
-    assert_eq!(lost.len(), 1);
+    let [plate] = &lost[..] else {
+        panic!("{lost:#?}")
+    };
+    assert!(plate.why.contains("no option `plate`"), "{}", plate.why);
     let rebuilt = model.rebuild().unwrap();
     for name in names {
         assert_eq!(status(rebuilt.model(), name), Status::Measured);

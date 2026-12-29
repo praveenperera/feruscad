@@ -2,19 +2,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use feruscad_files::parametric::{
-    Boolean, CardinalAxis, Depth, EdgeName, FirstFeature, FirstWork, Formula, Key, Operand,
-    PlannedBody, PlannedDirection, PlannedFeature, PlannedPlane, StepOrigin, Support, Work,
+    Boolean, Depth, EdgeName, FirstFeature, FirstWork, Formula, Key, Operand, PlannedBody,
+    PlannedDirection, PlannedFeature, PlannedPlane, PlannedTransform, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, FacePart, Plane, PlaneName, V3, v2};
 use feruscad_units::Length;
 
 use super::expr::{Dim, DimPoint2, DimPoint3};
+use super::rigid;
 use super::sketch::{Center, Dimensions, Profile, exact};
 use super::{
     EdgeOrigin, FaceOrigin, FaceWork, FinishRecipe, NameScope, ParametricError as Error,
     SolidRecipe as Recipe,
 };
-use crate::{DrillHead, Point2, Point3};
+use crate::{DrillHead, OperationKind, Point2, Point3};
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -178,6 +179,15 @@ impl Plan<'_> {
                     }
                     pending.extend(tools.iter().map(|t| (&**t, depth + 1)));
                 }
+                Recipe::Unsupported {
+                    kind: OperationKind::Move,
+                    triangles,
+                } => {
+                    return Err(Error::unsupported(format!(
+                        "a move that mirrors or stretches has no editable construction \
+                         ({triangles} triangles)"
+                    )));
+                }
                 Recipe::Unsupported { kind, triangles } => {
                     return Err(Error::unsupported(format!(
                         "{} has no editable construction ({triangles} triangles)",
@@ -230,7 +240,7 @@ impl Plan<'_> {
             match current {
                 Recipe::Named { base, name, scope } => {
                     let feature = match scope {
-                        NameScope::Whole => stock(base) || matches!(&**base, Recipe::Imported(_)),
+                        NameScope::Whole => base.is_moved_stock(),
                         NameScope::New(before) => {
                             base.base().is_some_and(|own| Arc::ptr_eq(own, before))
                         }
@@ -242,15 +252,9 @@ impl Plan<'_> {
                         chain.push((current, None));
                     }
                 }
+                own if own.is_move_step() => chain.push((own, None)),
                 Recipe::Shift { by, .. } => shifts.0.push(by),
-                _ => {
-                    if !stock(current) && !shifts.0.is_empty() {
-                        return Err(Error::unsupported(
-                            "move of a compound or imported solid needs a placement",
-                        ));
-                    }
-                    chain.push((current, label.take()));
-                }
+                _ => chain.push((current, label.take())),
             }
             let Some(base) = current.base() else { break };
             current = base;
@@ -387,11 +391,18 @@ impl Plan<'_> {
                 }
                 let (on, plane) = datum(drill.axis.0.reversed())?;
                 let mut profile = Profile::default();
+                // nothing tells where the stock begins once it moved, so the model drills as the builder
+                // did, along the whole axis or from the mouth
+                let is_moved = base.has_move_steps();
                 let outer = profile.circle(
                     Shifts::default().center(&drill.at, plane, sizes),
                     sizes.size(recipe, "radius", &drill.radius),
                 );
                 let (offset, depth) = match &drill.depth {
+                    depth if is_moved => (
+                        exact(&drill.at.along(plane.normal())),
+                        Depth::Drill(depth.as_ref().map(|deep| sizes.size(recipe, "depth", deep))),
+                    ),
                     None => (
                         stock_entry(base, plane.normal(), sizes).ok_or_else(|| {
                             Error::unsupported("drill has no entry plane that follows stock edits")
@@ -499,8 +510,29 @@ impl Plan<'_> {
                     },
                 }
             }
+            Recipe::Shift { by, .. } => Work::Move(PlannedTransform::Translate(
+                [("move_x", &by.x), ("move_y", &by.y), ("move_z", &by.z)]
+                    .map(|(label, size)| shifted_by(by, label, size, sizes)),
+            )),
+            Recipe::Turn { angle, around, .. } => {
+                let angle = sizes.size(recipe, "angle", angle);
+                Work::Move(rigid::turn(angle, *around).ok_or_else(unclear_turn)?)
+            }
+            Recipe::Placed { by, .. } => Work::Move(rigid::fixed(*by).ok_or_else(unclear_turn)?),
             _ => return Err(Error::unsupported("expected a feature on stock")),
         })
+    }
+}
+
+fn unclear_turn() -> Error {
+    Error::unsupported("no turns around the world axes give this move closely enough")
+}
+
+fn shifted_by(by: &DimPoint3, label: &str, size: &Dim<Length>, sizes: &mut Dimensions) -> Formula {
+    if *size == Length::ZERO.into() {
+        Formula::mm(0.)
+    } else {
+        sizes.size(by, label, size)
     }
 }
 
@@ -704,7 +736,9 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
                 work: FaceWork::Pocket(_),
                 ..
             } => {}
-            Recipe::Unsupported { .. } => return None,
+            Recipe::Turn { .. } | Recipe::Placed { .. } | Recipe::Unsupported { .. } => {
+                return None;
+            }
         }
         base = base.base()?;
     };
@@ -715,16 +749,6 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
         };
     }
     Some(entry)
-}
-
-fn stock(mut recipe: &Recipe) -> bool {
-    while let Recipe::Shift { base, .. } = recipe {
-        recipe = base;
-    }
-    matches!(
-        recipe,
-        Recipe::Block { .. } | Recipe::Cylinder { .. } | Recipe::Extrude { .. }
-    )
 }
 
 fn datum(normal: Direction) -> Result<(PlaneName, Plane)> {
@@ -739,10 +763,7 @@ fn datum(normal: Direction) -> Result<(PlaneName, Plane)> {
 }
 
 fn cardinal(direction: Direction) -> Result<PlannedDirection> {
-    use CardinalAxis::*;
-    [PosX, NegX, PosY, NegY, PosZ, NegZ]
-        .into_iter()
-        .find(|axis| axis.direction() == direction)
+    rigid::cardinal(direction)
         .map(PlannedDirection::Cardinal)
         .ok_or_else(|| Error::unsupported("sketch axes differ from the principal plane"))
 }

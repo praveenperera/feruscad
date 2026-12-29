@@ -65,7 +65,9 @@ let capture = design.with_parameters(&scope)?.to_parametric()?;
 bodies, their places, the mates between them, and the limits on size and volume
 into one model. Ranges and guards become requirements. `into_complete()` refuses a
 design with anything else, and `omissions()` lists it: fits, motions, weights,
-filaments, options for printing and split parts. A part is left out as a whole
+filaments, split parts and options for printing except the turn from
+`with_print()`. After `with_bed()` that turn follows from a face, so the model
+names it as missing instead of keeping a number. A part is left out as a whole
 when one of its bodies has a step that the model cannot hold. Limits on a part
 with seams or a first-layer relief stay open, because it prints in another shape.
 Limits on the volume of a reference part with several bodies stay open too, because
@@ -97,6 +99,22 @@ stays at its solved place as a number, and `omissions()` says why for each mate.
 That happens with a seat from `Seat::face`, `edge`, `plane`, `axis` or `point`,
 a seat on a part of several bodies, a `RigidGroup` in the assembly, a part that
 goes along with a group or another part, and parts that earlier mates had placed.
+
+Any solid can move, also an imported one or one with holes and joins:
+
+```rust
+let lift = scope.declare("lift", mm(2.0), mm(0.0)..=mm(10.0))?;
+let lean = scope.declare("lean", degrees(15.0), degrees(0.0)..=degrees(45.0))?;
+let raised = bracket.turned_dim(&lean, Direction::X)?.moved_dim((mm(0.0), mm(0.0), &lift))?;
+```
+
+`moved_dim` and `turned_dim` take formulas, and a literal length or angle in them
+gets its own parameter. So does each length of a shift with `moved`. A `Move` with
+a turn in it stays as fixed numbers. A solid that a `Move` mirrors or stretches has
+no model. A hole drilled after a move stays where the program drills it, while the
+moved solid follows its parameters. A sketch on a face of a moved solid needs moves
+that keep the middle of the face and the way that it looks: a lift out of the face,
+a turn around its middle, or a `Move` of fixed numbers. Others are refused.
 
 A blind hole needs a mouth with the same formula as the surface of the stock.
 Put a pocket or boss on a face before cuts, posts and holes beside its middle.

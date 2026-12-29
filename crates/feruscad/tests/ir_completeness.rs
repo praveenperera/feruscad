@@ -22,7 +22,7 @@ fn status(kind: OperationKind) -> SdkStatus {
     let (rank, reason) = match kind {
         Import => return SdkStatus::GenuineFixedInput,
         Block | Cylinder | Extrude | Join | Cut | Common | Drill | Pocket | Boss | Punch
-        | Fillet | Chamfer => return SdkStatus::ReplayableInSharedIr,
+        | Fillet | Chamfer | Move => return SdkStatus::ReplayableInSharedIr,
         Kernel | Cone | Sphere | Torus | Polyhedron | PointHull | VoxelRepair => {
             (2, "source stock lacks a shared parametric definition")
         }
@@ -32,7 +32,7 @@ fn status(kind: OperationKind) -> SdkStatus {
             2,
             "operands and named bodies need shared construction references",
         ),
-        Move | Mirror | Resize | Stretch | MoveFaces | PushFaces | MoveFeature => {
+        Mirror | Resize | Stretch | MoveFaces | PushFaces | MoveFeature => {
             (3, "frame or displacement lacks a live reference")
         }
         Row | Grid | Circle => (4, "copies need a shared seed and spacing"),
@@ -77,7 +77,7 @@ fn every_registered_operation_has_a_shared_ir_disposition() {
             }
         }
     }
-    assert_eq!((seen.len(), replayable, gaps), (102, 12, 89));
+    assert_eq!((seen.len(), replayable, gaps), (102, 13, 88));
 }
 
 fn expect_construction(solid: &Solid, kind: OperationKind, class: ConstructionClass) {
@@ -152,7 +152,7 @@ fn shared_replay_keeps_the_sdk_construction_classes() {
     };
     assert_eq!(record.parents()[0].definition, post.definition_id());
     assert!(!record.reason.is_empty());
-    assert_ne!(status(record.operation), SdkStatus::ReplayableInSharedIr);
+    assert_eq!(status(record.operation), SdkStatus::ReplayableInSharedIr);
     let common = post.common(&moved).unwrap();
     expect_construction(&common, OperationKind::Common, ConstructionClass::Opaque);
     let inputs: Vec<_> = common

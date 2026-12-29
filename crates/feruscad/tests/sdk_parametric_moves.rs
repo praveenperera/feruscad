@@ -1,0 +1,974 @@
+//! Moves of finished solids and turns for the bed as models: an edit has to give what the program gives
+//! when it builds everything anew with the same sizes
+
+use feruscad::{
+    Angle, Assembly, Axis, Body, Design, Dim, DimPoint3, Direction, Drill, Exceptions, FaceName,
+    FaultCode, Formula, Key, Length, Loop, Mate, Move, Name, ParamScope, ParametricCapture,
+    ParametricError, ParametricModel, Part, Plane, Point3, Printer, Requirement, Result,
+    ScopeError, Seat, Solid, Status, Subject, Verdict, Volume, degrees, mm,
+};
+use feruscad_files::parametric::{Depth, PlannedTransform, RebuiltPart, Work};
+use feruscad_kernel as kernel;
+
+const ZERO: Length = Length::ZERO;
+
+fn key(name: &str) -> Key {
+    name.parse().unwrap()
+}
+
+fn at(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(mm(x), mm(y), mm(z))
+}
+
+fn face(feature: &str) -> FaceName {
+    FaceName::feature(feature)
+}
+
+fn sample() -> Name {
+    Name::new("sample").unwrap()
+}
+
+fn complete(capture: ParametricCapture) -> ParametricModel {
+    match capture {
+        ParametricCapture::Complete(model) => model,
+        ParametricCapture::Partial(partial) => panic!("lost {:#?}", partial.omissions()),
+    }
+}
+
+fn capture(solid: &Solid, scope: &ParamScope) -> ParametricModel {
+    complete(solid.to_parametric_in(&sample(), scope).unwrap())
+}
+
+/// The model with other numbers for its parameters, each in the unit that it has
+fn edited(model: &ParametricModel, sizes: &[(&str, f64)]) -> ParametricModel {
+    sizes.iter().fold(model.clone(), |model, &(name, size)| {
+        let mut amount = model.parameters().value(&key(name)).unwrap();
+        amount.value = size;
+        model
+            .with_parameter(&key(name), Formula::fixed(amount))
+            .unwrap()
+    })
+}
+
+fn only(model: &ParametricModel) -> RebuiltPart {
+    let rebuilt = model.rebuild().unwrap();
+    let [part] = rebuilt.parts() else {
+        panic!("expected one part")
+    };
+    part.clone()
+}
+
+/// The two solids fill the same room, and each of these faces lies on the same surface in both
+#[track_caller]
+fn same(own: &kernel::Solid, fresh: &Solid, faces: &[FaceName]) {
+    let fresh = fresh.kernel();
+    let (bounds, wanted) = (own.bounds(), fresh.bounds());
+    assert!(
+        bounds.low.distance_to(wanted.low) < 1e-6 && bounds.high.distance_to(wanted.high) < 1e-6,
+        "{bounds:?} instead of {wanted:?}"
+    );
+    let volume = fresh.volume();
+    assert!(
+        (own.volume() - volume).abs() < 1e-6 * volume,
+        "{} instead of {volume}",
+        own.volume()
+    );
+    assert!(own.centroid().distance_to(fresh.centroid()) < 1e-6);
+    let excess = |left: &kernel::Solid, right: &kernel::Solid| match left.cut(right) {
+        Ok(rest) => rest.volume(),
+        Err(error) => {
+            assert_eq!(error.kind, kernel::ShapeErrorKind::Nothing);
+            0.0
+        }
+    };
+    let apart = excess(own, fresh) + excess(fresh, own);
+    assert!(apart < 1e-5 * volume, "{apart} mm3 apart");
+    for name in faces {
+        let [own, wanted] = [own, fresh].map(|solid| solid.named_surface(name).unwrap());
+        assert!(own.is_flush_with(wanted), "{name}: {own:?}, {wanted:?}");
+    }
+}
+
+/// An edit of the model gives what a fresh build gives, for all of these sizes
+///
+/// The first sizes are those that the model is captured with
+#[track_caller]
+fn follows<const N: usize>(
+    make: impl Fn([f64; N]) -> (Solid, ParamScope),
+    names: [&str; N],
+    cases: &[[f64; N]],
+    faces: &[FaceName],
+) -> ParametricModel {
+    let (solid, scope) = make(cases[0]);
+    let model = capture(&solid, &scope);
+    for sizes in cases {
+        let wanted: Vec<_> = names.into_iter().zip(*sizes).collect();
+        let own = edited(&model, &wanted);
+        let fresh = make(*sizes).0;
+        let rebuilt = own.rebuild().unwrap();
+        assert!(
+            rebuilt
+                .model()
+                .requirements()
+                .all(|(_, status)| *status == Status::Measured),
+            "{sizes:?}"
+        );
+        let body = rebuilt.parts()[0].single_body().unwrap();
+        same(&body.solid, &fresh, faces);
+    }
+    model
+}
+
+#[track_caller]
+fn refused(solid: &Solid, scope: &ParamScope, reason: &str) {
+    match solid.to_parametric_in(&sample(), scope) {
+        Err(ParametricError::Unrepresentable {
+            reason: own,
+            transfers,
+        }) => {
+            assert!(own.contains(reason), "{own}");
+            assert_eq!(transfers.len(), 1);
+        }
+        Err(other) => panic!("expected a refusal about {reason}, not {other}"),
+        Ok(_) => panic!("expected a refusal about {reason}, not a model"),
+    }
+}
+
+fn length(scope: &mut ParamScope, name: &str, value: f64) -> Dim<Length> {
+    let range = mm(-100.0)..=mm(100.0);
+    scope.declare(name, mm(value), range).unwrap().into()
+}
+
+fn angle(scope: &mut ParamScope, name: &str, value: f64) -> Dim<Angle> {
+    let range = degrees(-360.0)..=degrees(360.0);
+    scope.declare(name, degrees(value), range).unwrap().into()
+}
+
+fn plate(width: impl Into<Dim<Length>>, height: impl Into<Dim<Length>>) -> Solid {
+    Solid::block_dim(width, mm(20.0), height, (ZERO, ZERO, ZERO))
+        .unwrap()
+        .named("plate")
+        .unwrap()
+}
+
+/// A plate that has no symmetry left after a hole, a round edge, a chamfer and a post
+fn lopsided(width: &Dim<Length>) -> Solid {
+    let blank = plate(width, mm(6.0));
+    let side = |n| face("plate").side(n, 4);
+    let bored = blank
+        .drill(Drill::through(at(5.0, 3.0, 3.0), -Direction::Z, mm(2.0)))
+        .unwrap()
+        .with_new_faces_named("bore", &blank)
+        .unwrap();
+    let edge = bored.named_edges(&side(0), &side(1)).unwrap();
+    let rounded = bored
+        .fillet(&edge, mm(3.0))
+        .unwrap()
+        .with_new_faces_named("round", &bored)
+        .unwrap();
+    let edge = rounded.named_edges(&face("plate").end(), &side(3)).unwrap();
+    let beveled = rounded
+        .chamfer(&edge, mm(1.0))
+        .unwrap()
+        .with_new_faces_named("bevel", &rounded)
+        .unwrap();
+    let post = Solid::cylinder(mm(2.5), mm(9.0), at(-6.0, -4.0, 0.0)).unwrap();
+    beveled.join(&post.named("post").unwrap()).unwrap()
+}
+
+fn lopsided_faces() -> Vec<FaceName> {
+    vec![
+        face("plate").start(),
+        face("plate").side(0, 4),
+        face("plate").side(2, 4),
+        face("bore"),
+        face("round"),
+        face("bevel"),
+        face("post").end(),
+    ]
+}
+
+#[test]
+fn a_finished_solid_follows_its_lengths_and_angles() {
+    let make = |[width, x, z, lean, spin]: [f64; 5]| {
+        let mut scope = ParamScope::new();
+        let width = length(&mut scope, "width", width);
+        let (x, z) = (length(&mut scope, "x", x), length(&mut scope, "z", z));
+        let lean = angle(&mut scope, "lean", lean);
+        let spin = angle(&mut scope, "spin", spin);
+        let solid = lopsided(&width)
+            .turned_dim(&lean, Direction::X)
+            .unwrap()
+            .moved_dim((&x, mm(2.0), &z + &width / 4.0))
+            .unwrap()
+            .turned_dim(&spin * 2.0, -Direction::Y)
+            .unwrap();
+        (solid, scope)
+    };
+    let model = follows(
+        make,
+        ["width", "x", "z", "lean", "spin"],
+        &[
+            [30.0, 4.0, 1.0, 20.0, 15.0],
+            [44.0, 4.0, 1.0, 20.0, 15.0],
+            [30.0, -9.0, 25.0, 20.0, 15.0],
+            [30.0, 4.0, 1.0, -90.0, 15.0],
+            [26.0, 0.0, 0.0, 0.0, 0.0],
+            [40.0, 7.5, -3.0, 180.0, -77.5],
+        ],
+        &lopsided_faces(),
+    );
+    let body = model.parts()[0].single_body().unwrap();
+    let moves = body
+        .then
+        .iter()
+        .filter(|own| matches!(own.work, Work::Move(_)));
+    assert_eq!(moves.count(), 3);
+    let affected = model.affected_by(&key("spin")).unwrap().features;
+    let last = &body.then.last().unwrap().name;
+    assert_eq!(affected.len(), 1);
+    assert_eq!(&affected.first().unwrap().2, last);
+}
+
+#[test]
+fn a_literal_shift_has_a_parameter_for_each_length() {
+    let bored = lopsided(&mm(30.0).into());
+    let model = capture(
+        &bored.moved(at(3.0, 0.0, -7.0)).unwrap(),
+        &ParamScope::new(),
+    );
+    let find = |tail: &str| {
+        let mut all = model.parameters().formulas().iter();
+        all.find(|(name, _)| name.as_str().ends_with(tail))
+            .map(|(name, _)| name.to_string())
+    };
+    assert_eq!(find("_move_y"), None);
+    let (x, z) = (find("_move_x").unwrap(), find("_move_z").unwrap());
+    let own = only(&edited(&model, &[(&x, -11.0), (&z, 2.5)]));
+    let fresh = bored.moved(at(-11.0, 0.0, 2.5)).unwrap();
+    let solid = &own.single_body().unwrap().solid;
+    same(solid, &fresh, &lopsided_faces());
+}
+
+#[test]
+fn a_turn_goes_around_any_line() {
+    let axes = [
+        Axis::from(-Direction::Z),
+        Axis {
+            through: at(7.0, -3.0, 11.0),
+            direction: Direction::Y,
+        },
+        Axis {
+            through: at(-20.0, 5.0, 2.0),
+            direction: Direction::toward(at(1.0, -2.0, 0.5)).unwrap(),
+        },
+    ];
+    for around in axes {
+        let make = |[turn]: [f64; 1]| {
+            let mut scope = ParamScope::new();
+            let turn = angle(&mut scope, "turn", turn);
+            let solid = lopsided(&mm(30.0).into());
+            (solid.turned_dim(turn, around).unwrap(), scope)
+        };
+        let cases = [33.0, 0.0, 90.0, -145.0, 360.0].map(|own| [own]);
+        follows(make, ["turn"], &cases, &lopsided_faces());
+
+        let solid = lopsided(&mm(30.0).into());
+        let named = solid.turned_dim(degrees(33.0), around).unwrap();
+        let plain = solid.moved(Move::turn(degrees(33.0), around)).unwrap();
+        assert_eq!(named.mesh_points(), plain.mesh_points());
+    }
+}
+
+trait MeshPoints {
+    fn mesh_points(&self) -> Vec<kernel::V3>;
+}
+
+impl MeshPoints for Solid {
+    fn mesh_points(&self) -> Vec<kernel::V3> {
+        self.kernel().points().as_slice().to_vec()
+    }
+}
+
+fn composed() -> Vec<Move> {
+    let diagonal = Axis {
+        through: at(3.0, 4.0, -5.0),
+        direction: Direction::toward(at(1.0, 1.0, 1.0)).unwrap(),
+    };
+    let quarter = Move::turn(degrees(90.0), Direction::Y);
+    vec![
+        Move::NONE,
+        Move::turn(degrees(360.0), Direction::X),
+        Move::turn(degrees(90.0), Direction::X),
+        Move::turn(degrees(-37.0), Direction::Z),
+        Move::shift(at(5.0, 0.0, -2.0)).then(Move::turn(degrees(120.0), Direction::Y)),
+        Move::turn(degrees(120.0), diagonal),
+        Move::turn(degrees(12.5), diagonal).then(at(100.0, -60.0, 0.25)),
+        Move::turn(degrees(25.0), Direction::X)
+            .then(quarter)
+            .then(Move::turn(degrees(-160.0), Direction::Z))
+            .then(at(1.0, 2.0, 3.0)),
+        Move::turn(degrees(10.0), Direction::X).then(Move::turn(degrees(89.9999999), Direction::Y)),
+    ]
+}
+
+#[test]
+fn moves_of_numbers_stay_where_they_are_while_sizes_change() {
+    for by in composed() {
+        let make = |[width]: [f64; 1]| {
+            let mut scope = ParamScope::new();
+            let width = length(&mut scope, "width", width);
+            (lopsided(&width).moved(by).unwrap(), scope)
+        };
+        follows(make, ["width"], &[[30.0], [47.0]], &lopsided_faces());
+        // stock alone needs no other step to turn
+        let make = |[width]: [f64; 1]| {
+            let mut scope = ParamScope::new();
+            let width = length(&mut scope, "width", width);
+            let raised = plate(&width, mm(6.0)).moved(at(0.0, 0.0, 3.0)).unwrap();
+            (raised.moved(by).unwrap(), scope)
+        };
+        let faces = [face("plate").start(), face("plate").side(1, 4)];
+        follows(make, ["width"], &[[30.0], [47.0]], &faces);
+    }
+}
+
+#[test]
+fn a_name_given_after_a_turn_is_that_of_the_stock() {
+    let make = |[turn, width]: [f64; 2]| {
+        let mut scope = ParamScope::new();
+        let turn = angle(&mut scope, "turn", turn);
+        let width = length(&mut scope, "width", width);
+        let stock = Solid::block_dim(&width, mm(8.0), mm(5.0), (ZERO, ZERO, ZERO)).unwrap();
+        let turned = stock.turned_dim(&turn, Direction::X).unwrap();
+        let named = turned.moved((ZERO, mm(3.0), ZERO)).unwrap();
+        let named = named.named("late").unwrap();
+        let side = |n| face("late").side(n, 4);
+        let edge = named.named_edges(&side(1), &side(2)).unwrap();
+        (named.fillet(&edge, mm(1.0)).unwrap(), scope)
+    };
+    let faces = [face("late").start(), face("late").side(1, 4)];
+    let cases = [[30.0, 12.0], [75.0, 12.0], [-10.0, 20.0]];
+    let model = follows(make, ["turn", "width"], &cases, &faces);
+    let body = model.parts()[0].single_body().unwrap();
+    assert_eq!(body.first.name.as_str(), "late");
+}
+
+#[test]
+fn moved_solids_join_cut_and_share_like_fresh_ones() {
+    type Operation = fn(&Solid, &Solid) -> Result<Solid>;
+    let operations: [Operation; 3] = [Solid::join, Solid::cut, Solid::common];
+    for operation in operations {
+        let make = |[turn, x, radius]: [f64; 3]| {
+            let mut scope = ParamScope::new();
+            let turn = angle(&mut scope, "turn", turn);
+            let x = length(&mut scope, "x", x);
+            let radius = length(&mut scope, "radius", radius);
+            let base = lopsided(&mm(30.0).into())
+                .moved_dim((&x, ZERO, ZERO))
+                .unwrap();
+            let rod = Solid::cylinder_dim(&radius, mm(30.0), (ZERO, ZERO, mm(-15.0))).unwrap();
+            let collar = Solid::cylinder_dim(&radius + mm(2.0), mm(4.0), (ZERO, ZERO, ZERO));
+            // a tool that turns as stock, and one that turns as several solids
+            let stock = rod.named("rod").unwrap();
+            let stock = stock.turned_dim(&turn, Direction::X).unwrap();
+            let several = rod.join(&collar.unwrap()).unwrap();
+            let several = several
+                .turned_dim(-&turn, Direction::Y)
+                .unwrap()
+                .moved_dim((&x - mm(2.0), mm(1.0), ZERO))
+                .unwrap();
+            let once = operation(&base, &stock).unwrap();
+            (operation(&once, &several).unwrap(), scope)
+        };
+        follows(
+            make,
+            ["turn", "x", "radius"],
+            &[
+                [20.0, 1.0, 3.0],
+                [35.0, 1.0, 3.0],
+                [20.0, -2.0, 3.0],
+                [-15.0, 2.5, 3.6],
+            ],
+            &[face("rod").side(0, 1)],
+        );
+    }
+}
+
+#[test]
+fn imported_stock_moves_and_takes_work_afterwards() {
+    let stock = plate(mm(30.0), mm(6.0));
+    let make = |[x, turn]: [f64; 2]| {
+        let mut scope = ParamScope::new();
+        let x = length(&mut scope, "x", x);
+        let turn = angle(&mut scope, "turn", turn);
+        let bought = Solid::imported(stock.kernel().clone())
+            .turned_dim(&turn, Direction::X)
+            .unwrap()
+            .moved_dim((&x, ZERO, ZERO))
+            .unwrap();
+        let hole = Drill::through(Point3::ORIGIN, -Direction::Z, mm(2.0));
+        let bored = bought.drill(hole).unwrap();
+        (bored.with_new_faces_named("bore", &bought).unwrap(), scope)
+    };
+    let cases = [[4.0, 10.0], [-9.0, 10.0], [0.0, 45.0]];
+    follows(
+        make,
+        ["x", "turn"],
+        &cases,
+        &[face("plate").end(), face("bore")],
+    );
+}
+
+#[test]
+fn holes_after_a_move_go_where_the_program_drills_them() {
+    // the join has its own height, so where the stock begins says nothing about the hole
+    let build = |[lift, turn, depth, through]: [f64; 4]| {
+        let mut scope = ParamScope::new();
+        let lift = length(&mut scope, "lift", lift);
+        let turn = angle(&mut scope, "turn", turn);
+        let depth = length(&mut scope, "depth", depth);
+        let through = length(&mut scope, "through", through);
+        let moved = lopsided(&mm(30.0).into())
+            .turned_dim(&turn, Direction::Y)
+            .unwrap()
+            .moved_dim((ZERO, ZERO, &lift))
+            .unwrap();
+        let mouth: DimPoint3 = (mm(-6.0), mm(-4.0), &lift + mm(9.0)).into();
+        let blind = Drill::blind_dim(mouth, -Direction::Z, mm(1.0), &depth);
+        let once = match moved.drill_dim(blind) {
+            Ok(once) => once,
+            Err(fault) => return (Err(fault), scope),
+        };
+        let once = once.with_new_faces_named("blind", &moved).unwrap();
+        let hole = Drill::through_dim((&through, ZERO, ZERO), Direction::Y, mm(1.2));
+        let twice = once.drill_dim(hole).unwrap();
+        (twice.with_new_faces_named("cross", &once), scope)
+    };
+    let make = |sizes| {
+        let (solid, scope) = build(sizes);
+        (solid.unwrap(), scope)
+    };
+    let model = follows(
+        make,
+        ["lift", "turn", "depth", "through"],
+        &[
+            [0.5, 0.0, 5.0, 8.0],
+            [1.5, 0.0, 5.0, 8.0],
+            [0.5, -8.0, 7.0, 4.0],
+            [-1.0, -5.0, 4.0, 9.5],
+        ],
+        &[face("cross")],
+    );
+    let body = model.parts()[0].single_body().unwrap();
+    let drilled = body.then.iter().filter(|own| {
+        matches!(
+            own.work,
+            Work::Pocket {
+                depth: Depth::Drill(_),
+                ..
+            }
+        )
+    });
+    assert_eq!(drilled.count(), 2);
+
+    // the turn lifts the top above the mouth, which neither of the two drills
+    let (fresh, _) = build([0.5, 8.0, 5.0, 8.0]);
+    assert_eq!(fresh.unwrap_err().code, FaultCode::Blocked);
+    let error = edited(&model, &[("turn", 8.0)]).rebuild().unwrap_err();
+    assert!(error.to_string().contains("blind"), "{error}");
+}
+
+#[test]
+fn punches_and_named_edges_follow_a_turned_solid() {
+    let make = |[turn, lift, size]: [f64; 3]| {
+        let mut scope = ParamScope::new();
+        let turn = angle(&mut scope, "turn", turn);
+        let lift = length(&mut scope, "lift", lift);
+        let size = length(&mut scope, "size", size);
+        let moved = lopsided(&mm(30.0).into())
+            .turned_dim(&turn, Direction::Z)
+            .unwrap()
+            .moved_dim((ZERO, ZERO, &lift))
+            .unwrap();
+        let side = |n| face("plate").side(n, 4);
+        let edge = moved.named_edges(&side(2), &side(3)).unwrap();
+        let dressed = moved.chamfer_dim(&edge, &size).unwrap();
+        let slot = Loop::rectangle(mm(3.0), mm(5.0)).unwrap().drawing();
+        let above = Plane::level(mm(40.0)).unwrap();
+        let made = dressed
+            .punch(&slot, above, &feruscad::PunchOptions::default())
+            .unwrap();
+        (made, scope)
+    };
+    let cases = [[15.0, 2.0, 1.0], [100.0, 2.0, 2.0], [-60.0, -8.0, 0.5]];
+    let faces = [face("plate").side(2, 4), face("post").end()];
+    follows(make, ["turn", "lift", "size"], &cases, &faces);
+}
+
+/// A boss of a shape without symmetry on the top of a plate, after some moves
+fn topped(stock: &Solid, moves: impl Fn(&Solid) -> Solid) -> Solid {
+    let moved = moves(stock);
+    let top = moved.named_faces(&face("plate").end()).unwrap();
+    let corners = [(-3.0, -2.0), (4.0, -1.0), (1.0, 3.0)].map(|(x, y)| (mm(x), mm(y)).into());
+    let pad = Loop::polygon(&corners).unwrap().drawing();
+    moved
+        .boss(&top, &pad, mm(2.0))
+        .unwrap()
+        .with_new_faces_named("boss", &moved)
+        .unwrap()
+}
+
+#[test]
+fn a_sketch_stays_on_a_face_that_keeps_its_middle_and_its_way() {
+    let make = |[width, height, lift, spin]: [f64; 4]| {
+        let mut scope = ParamScope::new();
+        let width = length(&mut scope, "width", width);
+        let height = length(&mut scope, "height", height);
+        let lift = length(&mut scope, "lift", lift);
+        let spin = angle(&mut scope, "spin", spin);
+        let solid = topped(&plate(&width, &height), |own| {
+            own.turned_dim(&spin, Direction::Z)
+                .unwrap()
+                .moved_dim((ZERO, ZERO, &lift))
+                .unwrap()
+        });
+        (solid, scope)
+    };
+    follows(
+        make,
+        ["width", "height", "lift", "spin"],
+        &[
+            [30.0, 6.0, 2.0, 10.0],
+            [50.0, 6.0, 2.0, 10.0],
+            [30.0, 11.0, -20.0, 10.0],
+            [30.0, 6.0, 2.0, -100.0],
+        ],
+        &[face("plate").end(), face("boss")][..1],
+    );
+
+    // the face looks to the front or leans, and no edit turns it
+    for by in [90.0, 30.0] {
+        let make = |[width, height]: [f64; 2]| {
+            let mut scope = ParamScope::new();
+            let width = length(&mut scope, "width", width);
+            let height = length(&mut scope, "height", height);
+            let solid = topped(&plate(&width, &height), |own| {
+                own.moved(Move::turn(degrees(by), Direction::X)).unwrap()
+            });
+            (solid, scope)
+        };
+        let cases = [[30.0, 6.0], [45.0, 6.0], [30.0, 13.0]];
+        follows(make, ["width", "height"], &cases, &[face("plate").end()]);
+    }
+}
+
+#[test]
+fn a_fixed_shape_carries_its_face_along() {
+    let make = |[lift, spin]: [f64; 2]| {
+        let mut scope = ParamScope::new();
+        let lift = length(&mut scope, "lift", lift);
+        let spin = angle(&mut scope, "spin", spin);
+        let blank = plate(mm(30.0), mm(6.0));
+        // each hole is beside the middle, and both together leave it there
+        let bored = [-9.0, 9.0].into_iter().fold(blank, |own, x| {
+            let hole = Drill::through(at(x, 0.0, 3.0), -Direction::Z, mm(2.0));
+            own.drill(hole).unwrap()
+        });
+        let solid = topped(&bored, |own| {
+            own.moved_dim((ZERO, ZERO, &lift))
+                .unwrap()
+                .turned_dim(&spin, Direction::Z)
+                .unwrap()
+        });
+        (solid, scope)
+    };
+    let cases = [[4.0, 5.0], [-12.0, 5.0], [4.0, 130.0]];
+    follows(make, ["lift", "spin"], &cases, &[face("plate").end()]);
+}
+
+#[test]
+fn a_sketch_on_a_face_that_an_edit_takes_elsewhere_is_refused() {
+    const WHY: &str = "could move the middle of the face";
+    let blank = plate(mm(30.0), mm(6.0));
+    let bored = blank
+        .drill(Drill::through(Point3::ORIGIN, -Direction::Z, mm(2.0)))
+        .unwrap();
+
+    // now the middle is at the origin of the sketch, and an edit would take it away
+    let mut scope = ParamScope::new();
+    let x = length(&mut scope, "x", 0.0);
+    let beside = |own: &Solid| own.moved_dim((&x, ZERO, ZERO)).unwrap();
+    refused(&topped(&bored, beside), &scope, WHY);
+
+    let mut scope = ParamScope::new();
+    let lean = angle(&mut scope, "lean", 90.0);
+    let leans = |own: &Solid| own.turned_dim(&lean, Direction::X).unwrap();
+    refused(&topped(&bored, leans), &scope, WHY);
+    let off = Axis {
+        through: at(1.0, 0.0, 0.0),
+        direction: Direction::Z,
+    };
+    let mut scope = ParamScope::new();
+    let spin = angle(&mut scope, "spin", 0.0);
+    let swings = |own: &Solid| own.turned_dim(&spin, off).unwrap();
+    refused(&topped(&bored, swings), &scope, WHY);
+
+    // literals have parameters too
+    let none = ParamScope::new();
+    let there_and_back = |own: &Solid| {
+        let there = own.moved(at(5.0, 0.0, 0.0)).unwrap();
+        there.moved(at(-5.0, 0.0, 0.0)).unwrap()
+    };
+    refused(&topped(&bored, there_and_back), &none, WHY);
+    let level = |own: &Solid| own.turned_dim(degrees(90.0), Direction::X).unwrap();
+    refused(&topped(&bored, level), &none, WHY);
+    let fixed = |own: &Solid| own.moved(Move::turn(degrees(90.0), Direction::X)).unwrap();
+    capture(&topped(&bored, fixed), &none);
+}
+
+#[test]
+fn a_tool_that_an_edit_turns_beside_the_middle_leaves_no_sketch() {
+    let bar = |x: f64| {
+        let bar = Solid::block(mm(4.0), mm(2.0), mm(20.0), at(x, 0.0, 0.0)).unwrap();
+        bar.turned_dim(degrees(90.0), Direction::Z).unwrap()
+    };
+    let whole = |own: &Solid| own.clone();
+    let blank = plate(mm(30.0), mm(6.0));
+    let pair = blank.cut_all(&[bar(6.0), bar(-6.0)]).unwrap();
+    let none = ParamScope::new();
+    refused(
+        &topped(&pair, whole),
+        &none,
+        "could move the middle of the face",
+    );
+
+    let middle = blank.cut(&bar(0.0)).unwrap();
+    let solid = topped(&middle, whole);
+    let model = capture(&solid, &none);
+    let turn = model.parameters().formulas().iter();
+    let turn = turn.map(|(name, _)| name.as_str());
+    let turn = turn.into_iter().find(|name| name.ends_with("_angle"));
+    let own = only(&edited(&model, &[(turn.unwrap(), 35.0)]));
+    let bar = Solid::block(mm(4.0), mm(2.0), mm(20.0), Point3::ORIGIN).unwrap();
+    let bar = bar.moved(Move::turn(degrees(35.0), Direction::Z)).unwrap();
+    let fresh = topped(&blank.cut(&bar).unwrap(), whole);
+    same(
+        &own.single_body().unwrap().solid,
+        &fresh,
+        &[face("plate").end()],
+    );
+}
+
+fn design(parts: Vec<Part>) -> Design {
+    Design::new(&Printer::unmeasured(), parts, vec![], vec![]).unwrap()
+}
+
+#[test]
+fn bodies_of_a_part_move_on_their_own() {
+    let make = |[x, turn]: [f64; 2]| {
+        let mut scope = ParamScope::new();
+        let x = length(&mut scope, "x", x);
+        let turn = angle(&mut scope, "turn", turn);
+        let base = lopsided(&mm(30.0).into());
+        let left = base.moved_dim((&x - mm(60.0), ZERO, ZERO)).unwrap();
+        let right = base
+            .turned_dim(&turn, Direction::Z)
+            .unwrap()
+            .moved(at(40.0, 0.0, 0.0))
+            .unwrap();
+        let bodies = [("left", left), ("right", right)]
+            .map(|(name, solid)| Body::new(name, &solid, None).unwrap());
+        let part = Part::of_bodies("pair", bodies.into()).unwrap();
+        let part = part.with_pieces(2).unwrap();
+        (design(vec![part]).with_parameters(&scope).unwrap(), scope)
+    };
+    let nominal = [2.0, 25.0];
+    let partial = make(nominal).0.to_parametric().unwrap();
+    let partial = partial.into_complete().unwrap_err();
+    let [pieces] = partial.omissions() else {
+        panic!("{:#?}", partial.omissions())
+    };
+    assert!(pieces.why.contains("`pieces`"), "{}", pieces.why);
+    let model = partial.into_partial_model();
+    for sizes in [nominal, [-12.0, 25.0], [2.0, 200.0]] {
+        let own = only(&edited(&model, &[("x", sizes[0]), ("turn", sizes[1])]));
+        let fresh = make(sizes).0.parts()[0].bodies();
+        assert_eq!(own.body_count(), 2);
+        for (own, body) in own.bodies().zip(&fresh) {
+            assert_eq!(own.name.as_str(), body.name().as_str());
+            same(&own.solid, body.solid(), &lopsided_faces());
+        }
+    }
+}
+
+#[test]
+fn mates_find_the_faces_of_moved_parts() {
+    let make = |[x, turn, gap]: [f64; 3]| {
+        let mut scope = ParamScope::new();
+        let x = length(&mut scope, "x", x);
+        let turn = angle(&mut scope, "turn", turn);
+        let gap = length(&mut scope, "gap", gap);
+        let solid = lopsided(&mm(30.0).into());
+        let base = solid.moved_dim((&x, ZERO, &x / 2.0)).unwrap();
+        let lid = solid.turned_dim(&turn, Direction::X).unwrap();
+        let [base, lid] =
+            [("base", base), ("lid", lid)].map(|(name, own)| Part::new(name, &own).unwrap());
+        let seat = |part: &Part, own: FaceName| Seat::named_face(part, &own).unwrap();
+        let mates = [
+            Mate::distance_dim(
+                &seat(&base, face("post").end()),
+                &seat(&lid, face("plate").start()),
+                &gap,
+            )
+            .unwrap(),
+            Mate::concentric(&seat(&base, face("bore")), &seat(&lid, face("bore"))).unwrap(),
+        ];
+        let group = Assembly::group("box").unwrap();
+        let group = group.with(Assembly::of(&base).unwrap()).unwrap();
+        let group = group.with(Assembly::of(&lid).unwrap()).unwrap();
+        let mated = group.mated(&["base"], &mates).unwrap();
+        design(mated.assembly().parts().unwrap())
+            .with_assembly(&mated)
+            .unwrap()
+            .with_parameters(&scope)
+            .unwrap()
+    };
+    let nominal = [3.0, 10.0, 1.0];
+    let model = complete(make(nominal).to_parametric().unwrap());
+    for sizes in [
+        nominal,
+        [-8.0, 10.0, 1.0],
+        [3.0, 40.0, 1.0],
+        [6.0, -30.0, 4.0],
+    ] {
+        let wanted = [("x", sizes[0]), ("turn", sizes[1]), ("gap", sizes[2])];
+        let rebuilt = edited(&model, &wanted).rebuild().unwrap();
+        for part in make(sizes).parts() {
+            let own = rebuilt.solid(&key(part.name().as_str())).unwrap().unwrap();
+            let place = part.to_assembly_frame().into_raw();
+            let fresh = part.bodies()[0].solid().moved(place).unwrap();
+            same(&own, &fresh, &lopsided_faces());
+        }
+    }
+}
+
+#[test]
+fn moves_that_change_the_shape_are_refused() {
+    let solid = lopsided(&mm(30.0).into());
+    let none = ParamScope::new();
+    let wall = Plane::facing(Point3::ORIGIN, Direction::X).unwrap();
+    for by in [
+        Move::mirror(wall),
+        Move::stretch(1.0, 1.0, 1.5, Point3::ORIGIN),
+        Move::stretch(2.0, 2.0, 2.0, Point3::ORIGIN),
+        Move::turn(degrees(20.0), Direction::X).then(Move::mirror(wall)),
+    ] {
+        let made = solid.moved(by).unwrap();
+        refused(&made, &none, "a move that mirrors or stretches");
+        let later = made.moved(at(1.0, 0.0, 0.0)).unwrap();
+        refused(&later, &none, "a move that mirrors or stretches");
+        let part = Part::new("sample", &solid).unwrap();
+        assert_eq!(part.with_print(by).unwrap_err().code, FaultCode::BadOptions);
+    }
+    // two mirrors are a turn
+    let ground = Move::mirror(Plane::ground());
+    let turned = solid.moved(Move::mirror(wall).then(ground)).unwrap();
+    let model = capture(&turned, &none);
+    let own = only(&model);
+    let own = &own.single_body().unwrap().solid;
+    same(own, &turned, &lopsided_faces());
+}
+
+#[test]
+fn a_move_keeps_the_scope_and_the_range_of_its_parameters() {
+    let mut scope = ParamScope::new();
+    let range = degrees(0.0)..=degrees(45.0);
+    let lean = scope.declare("lean", degrees(10.0), range).unwrap();
+    let solid = lopsided(&mm(30.0).into());
+    let turned = solid.turned_dim(&lean, Direction::X).unwrap();
+    let error = turned.to_parametric(&sample()).unwrap_err();
+    assert!(matches!(
+        error,
+        ParametricError::Scope(ScopeError::Unattached)
+    ));
+    let mut other = ParamScope::new();
+    let foreign = angle(&mut other, "lean", 10.0);
+    let error = turned.to_parametric_in(&sample(), &other).unwrap_err();
+    assert!(matches!(error, ParametricError::Scope(ScopeError::Foreign)));
+    let mixed = lean.dim() + foreign;
+    let fault = solid.turned_dim(mixed, Direction::X).unwrap_err();
+    assert_eq!(fault.code, FaultCode::BadOptions);
+
+    let model = capture(&turned, &scope);
+    let far = edited(&model, &[("lean", 50.0)]).rebuild().unwrap();
+    let status = far.model().status(&key("lean_max")).unwrap();
+    assert!(matches!(status, Status::Failed { .. }), "{status:?}");
+    let length = model.with_parameter(&key("lean"), Formula::mm(5.0));
+    assert!(length.is_err());
+    let away = capture(&solid.moved(at(1.0, 0.0, 0.0)).unwrap(), &ParamScope::new());
+    let name = away.parameters().formulas().iter();
+    let name = name.map(|(name, _)| name.as_str());
+    let name = name.into_iter().find(|name| name.ends_with("_move_x"));
+    assert!(edited(&away, &[(name.unwrap(), 1e12)]).rebuild().is_err());
+}
+
+#[test]
+fn limits_on_a_moved_part_get_the_verdicts_of_a_fresh_design() {
+    let make = |[width, turn, lift]: [f64; 3]| {
+        let mut scope = ParamScope::new();
+        let width = length(&mut scope, "width", width);
+        let turn = angle(&mut scope, "turn", turn);
+        let lift = length(&mut scope, "lift", lift);
+        let solid = lopsided(&width)
+            .turned_dim(&turn, Direction::Z)
+            .unwrap()
+            .moved_dim((ZERO, ZERO, &lift))
+            .unwrap();
+        let part = Part::new("sample", &solid).unwrap();
+        let part = part.with_print(Move::turn(degrees(90.0), Direction::X));
+        let part = part.unwrap();
+        let limits = vec![
+            Requirement::fits_in(&part, (mm(35.0), mm(25.0), mm(12.0))).unwrap(),
+            Requirement::volume_at_most(&part, Volume::mm3(4000.0)).unwrap(),
+        ];
+        Design::new(&Printer::unmeasured(), vec![part], vec![], limits)
+            .unwrap()
+            .with_parameters(&scope)
+            .unwrap()
+    };
+    let nominal = [30.0, 0.0, 2.0];
+    let model = complete(make(nominal).to_parametric().unwrap());
+    let mut seen = Vec::new();
+    for [width, turn, lift] in [
+        nominal,
+        [30.0, 0.0, -40.0],
+        [30.0, 45.0, 2.0],
+        [30.0, 90.0, 2.0],
+        [34.0, 0.0, 2.0],
+        [50.0, 0.0, 2.0],
+    ] {
+        let sizes = [("width", width), ("turn", turn), ("lift", lift)];
+        let rebuilt = edited(&model, &sizes).rebuild().unwrap();
+        let holds = |name: &str| *rebuilt.model().status(&key(name)).unwrap() == Status::Measured;
+        let fits = ["x", "y", "z"].map(|way| holds(&format!("sample_fits_in_{way}")));
+        let own = [fits == [true; 3], holds("sample_volume_at_most")];
+
+        let report = match make([width, turn, lift]).verify(&Exceptions::none()) {
+            Ok(verified) => verified.report().clone(),
+            Err(refused) => refused.report,
+        };
+        let fresh = [Subject::Size, Subject::VolumeAtMost].map(|subject| {
+            let mut answers = report.answers.iter().filter(|own| own.subject == subject);
+            let answer = answers.next().unwrap();
+            assert!(answers.next().is_none());
+            matches!(answer.verdict, Verdict::Holds(_))
+        });
+        assert_eq!(own, fresh, "{sizes:?}");
+        seen.push(own);
+    }
+    assert_eq!(
+        seen[..4],
+        [[true, true], [true, true], [false, true], [false, true]]
+    );
+    assert_eq!(seen[4..], [[true, false], [false, false]]);
+}
+
+#[test]
+fn a_turn_for_the_bed_goes_with_its_part() {
+    for by in composed() {
+        let make = |width: f64| {
+            let mut scope = ParamScope::new();
+            let width = length(&mut scope, "width", width);
+            let part = Part::new("sample", &lopsided(&width)).unwrap();
+            let part = part.with_print(by).unwrap();
+            design(vec![part]).with_parameters(&scope).unwrap()
+        };
+        let model = complete(make(30.0).to_parametric().unwrap());
+        assert_eq!(model.parts()[0].print.is_none(), by == Move::NONE);
+        for width in [30.0, 41.0] {
+            let own = only(&edited(&model, &[("width", width)]));
+            let solid = &own.single_body().unwrap().solid;
+            let fresh = make(width).parts()[0].bodies()[0].solid().clone();
+            same(solid, &fresh, &lopsided_faces());
+            let print = own.print.unwrap_or(kernel::Placement::STILL).map();
+            same(
+                &solid.moved(print).unwrap(),
+                &fresh.moved(by).unwrap(),
+                &lopsided_faces(),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_part_that_only_turns_for_the_bed_is_complete_and_other_options_are_named() {
+    let solid = lopsided(&mm(30.0).into());
+    let plain = Part::new("sample", &solid).unwrap();
+    let flat = Move::turn(degrees(90.0), Direction::X);
+    let turned = plain.with_print(flat).unwrap();
+    let model = complete(design(vec![turned.clone()]).to_parametric().unwrap());
+    assert_eq!(
+        model.parts()[0].print,
+        Some(PlannedTransform::RotateAxis {
+            axis: feruscad_files::parametric::CardinalAxis::PosX,
+            angle: Formula::degrees(90.0),
+        })
+    );
+
+    let lost = |part: &Part| {
+        let capture = design(vec![part.clone()]).to_parametric().unwrap();
+        let partial = capture.into_complete().unwrap_err();
+        let why: Vec<String> = partial
+            .omissions()
+            .iter()
+            .map(|own| own.why.clone())
+            .collect();
+        (why, partial.into_partial_model().parts()[0].print.clone())
+    };
+    // the face says how the part lies, and its turn is only what follows from that now
+    let (why, print) = lost(&plain.with_bed(&face("plate").side(2, 4)).unwrap());
+    assert!(
+        why.iter().any(|own| own.contains("no option `bed`")),
+        "{why:?}"
+    );
+    assert_eq!(print, None);
+    let (why, print) = lost(&turned.with_brim(feruscad::Brim::Off).unwrap());
+    assert_eq!(why, ["part sample: the model has no option `brim`"]);
+    assert!(print.is_some());
+
+    let seam = feruscad::Seam::new(
+        Plane::facing(Point3::ORIGIN, Direction::X).unwrap(),
+        feruscad::Joint::Flat,
+    );
+    let split = Part::split("sample", &solid, vec![seam.unwrap()]).unwrap();
+    let split = split.with_print(flat).unwrap();
+    let (why, print) = lost(&split.with_prints(vec![flat]).unwrap());
+    assert_eq!(why.len(), 2, "{why:?}");
+    assert!(why[0].contains("without the seams"), "{why:?}");
+    assert!(why[1].contains("does not turn its pieces"), "{why:?}");
+    assert!(print.is_some());
+}
+
+#[test]
+fn a_long_chain_of_moves_drops_on_a_small_stack() {
+    let mut moved = lopsided(&mm(30.0).into());
+    let start = moved.centroid();
+    for step in 0..2_000 {
+        moved = match step % 4 {
+            0 => moved.moved(at(1.0, 0.0, 0.0)),
+            1 => moved.turned_dim(degrees(90.0), Direction::Z),
+            2 => moved.moved(Move::turn(degrees(-90.0), Direction::Z)),
+            _ => moved.moved_dim((mm(-1.0), ZERO, ZERO)),
+        }
+        .unwrap();
+    }
+    assert!(moved.centroid().distance_to(start) < mm(1e-6));
+    refused(&moved, &ParamScope::new(), "exceeds 1000 steps");
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || drop(moved))
+        .unwrap()
+        .join()
+        .unwrap();
+}

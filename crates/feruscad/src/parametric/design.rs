@@ -4,21 +4,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
     Check, Formula, IntentKind, ItemId, Key, Limit, Measurement, ModelParts, Occurrence, Origin,
-    Outcome, ParametricModel, PlannedMate, PlannedPart, PlannedRequirement, Purpose, Transfer,
+    Outcome, ParametricModel, PlannedMate, PlannedPart, PlannedRequirement, PlannedTransform,
+    Purpose, Transfer,
 };
 use feruscad_kernel::Placement;
 
 use super::expr::{CheckName, ParamScope, Scope};
 use super::lower::{self, Lowered};
-use super::mates;
 use super::sketch::Dimensions;
 use super::{ParametricCapture, ParametricError as Error, SolidRecipe};
+use super::{mates, rigid};
 use crate::assembly::{Mating, PlacedBy};
 use crate::group::RigidGroup;
 use crate::input::Input;
 use crate::part::{Make, Stock};
 use crate::require::{PartRule, Rule};
-use crate::{Body, Design, Name, Part, PartFit, Requirement, Solid};
+use crate::{Body, Design, Move, Name, Part, PartFit, Requirement, Solid};
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -65,7 +66,8 @@ impl Design {
     /// [reference part](Part::as_reference) of several bodies, which can share room. The model never says
     /// that a design is verified
     ///
-    /// Anything else, such as fits, motions, filaments and options for printing, is not in the model.
+    /// The turn of [`Part::with_print`] goes with its part. Anything else, such as fits, motions,
+    /// filaments and other options for printing, is not in the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
     /// capture is only partial then. The [`Printer`](crate::Printer) stays with the design
     ///
@@ -325,7 +327,8 @@ impl Draft {
                 self.lose(about(own), IntentKind::Features, why.as_str());
             }
         }
-        for why in lost_making(part) {
+        let print = print_turn(part);
+        for why in lost_making(part, print.is_some()) {
             let of = match &lowered[..] {
                 [only] => about(only),
                 _ => About::Occurrence(name.clone()),
@@ -339,8 +342,9 @@ impl Draft {
             }
         }
         let (planned, faces) = lowered.into_iter().map(|own| (own.body, own.faces)).unzip();
-        self.parts
-            .push(PlannedPart::new_bodies(name.clone(), planned)?);
+        let mut planned = PlannedPart::new_bodies(name.clone(), planned)?;
+        planned.print = print;
+        self.parts.push(planned);
         self.faces.insert(name.clone(), faces);
         if let Some(unlike) = Unlike::of(part) {
             self.unlike.insert(name.clone(), unlike);
@@ -540,8 +544,22 @@ impl Unlike {
     }
 }
 
-/// What a part has beside its bodies and its place
-fn lost_making(part: &Part) -> Vec<String> {
+/// The turn for the bed that somebody chose, if the model can hold it
+///
+/// One that lays a named face on the bed follows from the face, so its numbers are not what was asked
+fn print_turn(part: &Part) -> Option<PlannedTransform> {
+    let Stock::Printed(own) = part.stock() else {
+        return None;
+    };
+    let options = &own.options;
+    if options.bed.is_some() || options.print == Move::NONE {
+        return None;
+    }
+    rigid::fixed(Placement::new(options.print.0).ok()?)
+}
+
+/// What a part has beside its bodies, its place and a turn for the bed that the model has
+fn lost_making(part: &Part, has_print: bool) -> Vec<String> {
     let mut lost = Vec::new();
     match part.stock() {
         Stock::Printed(own) => {
@@ -552,6 +570,7 @@ fn lost_making(part: &Part) -> Vec<String> {
                 }
             }
             let options = own.options.chosen_for_printing();
+            let options = options.filter(|&name| !(has_print && name == "print"));
             lost.extend(options.map(|name| format!("the model has no option `{name}`")));
         }
         Stock::Reference(own) => {

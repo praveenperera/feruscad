@@ -25,7 +25,7 @@ fn key(name: &str) -> Key {
 fn captured() -> ParametricModel {
     let design = starter(USUAL).parametric(&Printer::unmeasured()).unwrap();
     let ParametricCapture::Partial(partial) = design.to_parametric().unwrap() else {
-        panic!("a design with a fit and a print turn is never complete");
+        panic!("a design with a fit is never complete");
     };
     partial.into_partial_model()
 }
@@ -101,7 +101,7 @@ fn every_length_edits_like_a_fresh_build() {
 }
 
 #[test]
-fn the_fit_and_the_turn_for_the_bed_are_named_as_missing() {
+fn the_lid_keeps_its_turn_for_the_bed_and_the_fit_is_named_as_missing() {
     let design = starter(USUAL).parametric(&Printer::unmeasured()).unwrap();
     let partial = design.to_parametric().unwrap().into_complete().unwrap_err();
     let lost: Vec<(IntentKind, &str)> = partial
@@ -111,28 +111,24 @@ fn the_fit_and_the_turn_for_the_bed_are_named_as_missing() {
         .collect();
     assert_eq!(
         lost,
-        [
-            (
-                IntentKind::Requirements,
-                "part lid: the model has no option `print`"
-            ),
-            (
-                IntentKind::Requirements,
-                "clearance between base and lid: the model cannot check how parts fit"
-            ),
-        ]
+        [(
+            IntentKind::Requirements,
+            "clearance between base and lid: the model cannot check how parts fit"
+        )]
     );
     let of: Vec<ItemId> = partial.omissions().iter().map(|own| own.of).collect();
     let model = partial.into_partial_model();
     let fit = key("base_lid_clearance");
     assert_eq!(
         of,
-        [
-            ItemId::Body(model.body_id(&key("lid"), &key("lid")).unwrap()),
-            ItemId::Requirement(model.requirement_id(&fit).unwrap()),
-        ]
+        [ItemId::Requirement(model.requirement_id(&fit).unwrap())]
     );
     let rebuilt = model.rebuild().unwrap();
+    let print = |part: &str| rebuilt.part(&key(part)).unwrap().print;
+    assert_eq!(print("base"), None);
+    let [x, y, z, origin] = print("lid").unwrap().map().columns();
+    assert_eq!([x.x, y.y, z.z], [1.0, -1.0, -1.0]);
+    assert_eq!([origin.x, origin.y, origin.z], [0.0; 3]);
     assert_eq!(rebuilt.model().status(&fit).unwrap(), &Status::Unchecked);
     let asked = model.requirements().find(|(own, _)| own.name == fit);
     assert!(matches!(asked.unwrap().0.check, Check::Outside));

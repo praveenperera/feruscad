@@ -9,14 +9,14 @@ use feruscad_kernel::{
     self as kernel, Affine, BoxPosition, Id, Placement, PlacementError, RingOptions, RoundOptions,
     ShapeError,
 };
-use feruscad_units::{Area, Density, Length, Mass, Volume};
+use feruscad_units::{Angle, Area, Density, Length, Mass, Volume};
 
 use crate::bounds::Bounds3;
 use crate::construction::{BlockRecord, ConstructionNode};
 use crate::digest::{Digested, Digester};
 use crate::fault::{InStep, Result};
 use crate::measure::MaterialDensity;
-use crate::place::Move;
+use crate::place::{Axis, Move};
 use crate::point::Point3;
 
 pub use crate::operation::Solid;
@@ -380,13 +380,40 @@ impl Solid {
             return self.shifted(by, Point3::from(by.origin).into());
         }
         let made = self.0.moved(by).step("move")?;
-        Ok(self.after(by, made))
+        let moved = self.after(by, made);
+        Ok(match Placement::new(by) {
+            Ok(by) => moved.with_recipe(SolidRecipe::Placed {
+                base: self.recipe().clone(),
+                by,
+            }),
+            Err(_) => moved,
+        })
     }
 
     /// Moves it by lengths that can be formulas
     pub fn moved_dim(&self, by: impl Into<DimPoint3>) -> Result<Self> {
         let by = by.into();
         self.shifted(Affine::shift(by.value().into()), by)
+    }
+
+    /// Turns it counterclockwise around an axis, seen from its tip, by an angle that can be a formula.
+    /// A direction stands for the axis through the origin
+    ///
+    /// [`Move::turn`] gives the same turn as numbers, which no edit of a model changes
+    pub fn turned_dim(
+        &self,
+        angle: impl Into<Dim<Angle>>,
+        around: impl Into<Axis>,
+    ) -> Result<Self> {
+        let (angle, around) = (angle.into(), around.into());
+        angle.tag().unmixed().step("turn")?;
+        let by = Move::turn(angle.value(), around).0;
+        let made = self.0.moved(by).step("turn")?;
+        Ok(self.after(by, made).with_recipe(SolidRecipe::Turn {
+            base: self.recipe().clone(),
+            angle,
+            around: around.into(),
+        }))
     }
 
     fn shifted(&self, by: Affine, along: DimPoint3) -> Result<Self> {

@@ -6,7 +6,7 @@ use feruscad_files::{
     parametric::{Boolean, EdgeName},
 };
 use feruscad_kernel::{self as kernel, FaceName, V2, V3, v2};
-use feruscad_units::Length;
+use feruscad_units::{Angle, Length};
 
 use super::expr::{Dim, DimPoint2, DimPoint3, ScopeTag};
 use crate::{
@@ -218,6 +218,8 @@ impl Drop for RecipeNode {
                     Some(base)
                 }
                 SolidRecipe::Shift { base, .. }
+                | SolidRecipe::Turn { base, .. }
+                | SolidRecipe::Placed { base, .. }
                 | SolidRecipe::Drill { base, .. }
                 | SolidRecipe::OnFace { base, .. }
                 | SolidRecipe::Punch { base, .. }
@@ -253,6 +255,16 @@ pub(crate) enum SolidRecipe {
     Shift {
         base: Arc<Self>,
         by: DimPoint3,
+    },
+    Turn {
+        base: Arc<Self>,
+        angle: Dim<Angle>,
+        around: kernel::Axis,
+    },
+    /// Turned and moved by numbers
+    Placed {
+        base: Arc<Self>,
+        by: kernel::Placement,
     },
     Boolean {
         base: Arc<Self>,
@@ -313,6 +325,8 @@ impl SolidRecipe {
     pub fn base(&self) -> Option<&Arc<Self>> {
         match self {
             Self::Shift { base, .. }
+            | Self::Turn { base, .. }
+            | Self::Placed { base, .. }
             | Self::Boolean { base, .. }
             | Self::Drill { base, .. }
             | Self::OnFace { base, .. }
@@ -333,28 +347,123 @@ impl SolidRecipe {
             .fold(ScopeTag::Literal, ScopeTag::with)
     }
 
+    /// The stock below all moves, or the last step that is no move
+    fn unmoved(&self) -> &Self {
+        let mut own = self;
+        while let Self::Shift { base, .. } | Self::Turn { base, .. } | Self::Placed { base, .. } =
+            own
+        {
+            own = base;
+        }
+        own
+    }
+
+    /// Whether it is stock of its own that nothing but moves changed
+    pub fn is_moved_stock(&self) -> bool {
+        matches!(
+            self.unmoved(),
+            Self::Block { .. } | Self::Cylinder { .. } | Self::Extrude { .. } | Self::Imported(_)
+        )
+    }
+
+    /// Whether the model moves the solid here, and not only the sketch that its stock starts from
+    pub fn is_move_step(&self) -> bool {
+        match self {
+            Self::Shift { base, .. } => {
+                let mut own = base;
+                while let Self::Shift { base, .. } | Self::Named { base, .. } = &**own {
+                    own = base;
+                }
+                !matches!(
+                    **own,
+                    Self::Block { .. } | Self::Cylinder { .. } | Self::Extrude { .. }
+                )
+            }
+            Self::Turn { .. } | Self::Placed { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether any solid in the construction moves after it has a shape
+    pub fn has_move_steps(&self) -> bool {
+        self.steps(Self::is_move_step).any(|own| own)
+    }
+
+    /// Whether an edit of the model can change how the solid moves here
+    ///
+    /// Each length of a move and each angle of a turn has a parameter, also those without a scope. A
+    /// literal shift of stock counts as one of its sizes, like the literals of the stock itself
+    fn is_editable_move(&self) -> bool {
+        match self {
+            Self::Shift { by, .. } => {
+                by.tag() != ScopeTag::Literal
+                    || (self.is_move_step() && *by != Point3::ORIGIN.into())
+            }
+            Self::Turn { .. } => true,
+            _ => false,
+        }
+    }
+
     /// Whether an edit of a parameter could move the middle of a flat face that looks along `normal`
     ///
     /// Only steps that each look the same after half a turn around that direction keep it there for
     /// every size. A step of fixed sizes counts too, as an edit elsewhere can bring it to the face or
-    /// take it away. So does one that another step balances for now
+    /// take it away. So does one that another step balances for now. A fixed shape that only moves as
+    /// a whole carries its face along, so only its moves count
     pub fn wanders_across(&self, normal: kernel::Direction) -> bool {
-        self.tag() != ScopeTag::Literal
-            && !self.is_fixed_across(normal)
-            && (!is_principal(normal) || self.steps(|step| step.is_uneven(normal)).any(|own| own))
+        let is_uneven = |(step, normal): (&Self, _)| step.is_uneven(normal);
+        let is_edited = |own: &Self| {
+            own.tag() != ScopeTag::Literal || own.steps(Self::is_editable_move).any(|own| own)
+        };
+        if !is_edited(self) || self.is_fixed_across(normal) {
+            return false;
+        }
+        let shape = self.unmoved();
+        if is_edited(shape) {
+            return self.steps_across(normal).any(is_uneven);
+        }
+        self.steps_across(normal)
+            .take_while(|&(step, _)| !std::ptr::eq(step, shape))
+            .any(is_uneven)
     }
 
     /// Whether it is nothing but a prism whose parameters only move or stretch it along `normal`
     fn is_fixed_across(&self, normal: kernel::Direction) -> bool {
-        self.steps(|step| match step {
-            Self::Named { .. } => true,
-            Self::Shift { base: _, by } => by.tag() == ScopeTag::Literal || !beside(by, normal),
+        self.steps_across(normal).all(|(step, normal)| match step {
+            Self::Named { .. } | Self::Placed { .. } => true,
+            Self::Shift { base: _, by } => !step.is_editable_move() || !beside(by, normal),
             Self::Extrude { drawing, plane, .. } => {
                 drawing.tag() == ScopeTag::Literal && is_level(plane.normal(), normal)
             }
             _ => false,
         })
-        .all(|own| own)
+    }
+
+    /// Each step with the way that `normal` had when the step was done, before later moves turned it
+    fn steps_across(
+        &self,
+        normal: kernel::Direction,
+    ) -> impl Iterator<Item = (&Self, kernel::Direction)> {
+        let mut pending = vec![(self, settled(normal))];
+        let mut seen = BTreeSet::new();
+        std::iter::from_fn(move || {
+            loop {
+                let (step, normal) = pending.pop()?;
+                let V3 { x, y, z } = normal.vector();
+                if !seen.insert((std::ptr::from_ref(step), [x, y, z].map(f64::to_bits))) {
+                    continue;
+                }
+                let before = match step {
+                    Self::Placed { by, .. } => settled(by.inverse().direction(normal)),
+                    _ => normal,
+                };
+                pending.extend(step.base().map(|base| (&**base, before)));
+                if let Self::Boolean { tools, .. } = step {
+                    pending.extend(tools.iter().map(|tool| (&**tool, normal)));
+                }
+                return Some((step, normal));
+            }
+        })
     }
 
     /// What there is to tell of each step, once, however often a tool is used again
@@ -391,6 +500,11 @@ impl SolidRecipe {
                 height,
             } => drawing.tag().with(height.tag()),
             Self::Shift { base: _, by } => by.tag(),
+            Self::Turn {
+                base: _,
+                angle,
+                around: _,
+            } => angle.tag(),
             Self::Drill { base: _, drill } => drill.tag(),
             Self::OnFace {
                 base: _,
@@ -413,6 +527,7 @@ impl SolidRecipe {
                 finish,
             } => finish.size().tag(),
             Self::Imported(_)
+            | Self::Placed { .. }
             | Self::Boolean { .. }
             | Self::Named { .. }
             | Self::Unsupported { .. } => ScopeTag::Literal,
@@ -436,7 +551,12 @@ impl SolidRecipe {
             }
             // it begins in the middle of a face, which stays there if all steps before are even
             Self::OnFace { drawing, plane, .. } => is_drawn_unevenly(drawing, plane),
-            Self::Shift { base: _, by } => beside(by, normal),
+            Self::Shift { base: _, by } => *by != Point3::ORIGIN.into() && beside(by, normal),
+            // around the direction itself every angle keeps the middle and the way of the face
+            Self::Turn { around, .. } => {
+                !is_level(around.direction, normal) || is_off(around.through, normal)
+            }
+            Self::Placed { base: _, by } => is_off(by.map().origin, normal),
             Self::Finish { edges, .. } => !lie_evenly(edges, normal),
             // nothing tells how it is made
             Self::Imported(_) | Self::Unsupported { .. } => true,
@@ -445,8 +565,29 @@ impl SolidRecipe {
     }
 }
 
+/// How far the ends of two directions that are the same can be apart after some turns
+const TURNED: f64 = 1e-12;
+
 fn is_level(way: kernel::Direction, normal: kernel::Direction) -> bool {
-    way == normal || way.reversed() == normal
+    [way, way.reversed()]
+        .into_iter()
+        .any(|own| own.vector().distance_to(normal.vector()) <= TURNED)
+}
+
+/// The same direction without the rounding of turns that led it to a world axis
+fn settled(normal: kernel::Direction) -> kernel::Direction {
+    use kernel::Direction as Way;
+    [Way::X, Way::Y, Way::Z]
+        .into_iter()
+        .flat_map(|axis| [axis, axis.reversed()])
+        .find(|axis| axis.vector().distance_to(normal.vector()) <= TURNED)
+        .unwrap_or(normal)
+}
+
+/// Whether a fixed place is not on the line along a direction through the origin
+fn is_off(at: V3, normal: kernel::Direction) -> bool {
+    let normal = normal.vector();
+    (at - normal * at.dot(normal)).len() > TURNED * at.len()
 }
 
 fn is_principal(normal: kernel::Direction) -> bool {

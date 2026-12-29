@@ -84,6 +84,12 @@ fn fixture(kind: OperationKind, size: f64) -> Solid {
         ),
         Fillet => stock.fillet(&front, r),
         Chamfer => stock.chamfer(&front, r),
+        Move => {
+            let bore = feruscad::Drill::through(Point3::ORIGIN, -Direction::Z, mm(3.));
+            let bored = stock.drill(bore).unwrap();
+            let bored = bored.with_new_faces_named("detail", &stock).unwrap();
+            return bored.moved(Point3::new(r, mm(0.), mm(0.))).unwrap();
+        }
         _ => panic!("missing replay fixture for {kind:?}"),
     }
     .unwrap();
@@ -107,10 +113,12 @@ pub fn edit_and_replay(kind: OperationKind) {
     };
     let edited = model.with_parameter(parameter, Formula::mm(2.)).unwrap();
     let expected = fixture(kind, 2.);
-    assert!(
-        (expected.volume().in_mm3() - solid.volume().in_mm3()).abs() > 0.1,
-        "{kind:?}"
-    );
+    let grown = (expected.volume().in_mm3() - solid.volume().in_mm3()).abs();
+    let moved = expected.centroid().distance_to(solid.centroid());
+    match kind {
+        OperationKind::Move => assert!(grown < 1e-6 && (moved.in_mm() - 1.).abs() < 1e-6),
+        _ => assert!(grown > 0.1, "{kind:?}"),
+    }
     equivalent(&expected, &edited);
     let body = part.single_body().unwrap();
     let id = model.body_id(&part.name, &body.name).unwrap();

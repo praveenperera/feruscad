@@ -5,6 +5,7 @@ mod linear;
 mod lower;
 mod mates;
 mod recipe;
+mod rigid;
 mod sketch;
 
 pub use capture::{ParametricCapture, ParametricError, PartialParametricCapture};
