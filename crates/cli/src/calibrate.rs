@@ -13,6 +13,7 @@ pub const FILE: &str = "calibration.fcad";
 /// Writes its files, after the same checks as for any export
 pub fn calibrate(args: &CalibrateArgs) -> Answer {
     let export = ExportArgs {
+        set: Vec::new(),
         model: ModelArgs {
             sizes: args.sizes.clone(),
             printer: args.printer.clone(),

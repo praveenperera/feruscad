@@ -549,6 +549,9 @@ pub struct CheckArgs {
 
 #[derive(ClapArgs)]
 pub struct ExportArgs {
+    /// Override a model input, such as --set width=80mm. Repeat for more inputs
+    #[arg(long, value_name = "NAME=VALUE", value_parser = size)]
+    pub set: Vec<(String, String)>,
     #[command(flatten)]
     pub model: ModelArgs,
     #[command(flatten)]

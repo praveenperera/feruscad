@@ -10,13 +10,15 @@ use feruscad_exchange::{
     write_solidworks_fixed,
 };
 use feruscad_files::parametric::{
-    self, Formula, HistoryMode, IntentKind, Key, ModelError, Rebuilt,
+    self, Formula, HistoryMode, IntentKind, Key, ModelError, ParametricModel, Rebuilt,
 };
 use feruscad_files::{
     FcstdModel, RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step,
 };
 use feruscad_kernel::{Placement, Solid};
-use feruscad_lang::parametric::{Capture, Error, lower, lower_part, part_key};
+use feruscad_lang::parametric::{
+    Capture, Error, lower_part_with_context, lower_with_context, part_key,
+};
 use feruscad_lang::source::Source;
 
 use crate::args::{CadArgs, CadHistoryMode};
@@ -371,6 +373,35 @@ fn history_loss(name: &str, reason: &'static str, detail: String) -> Vec<Transfe
     }]
 }
 
+fn apply_input(
+    model: &ParametricModel,
+    name: &str,
+    value: &InputValue,
+) -> Result<ParametricModel, String> {
+    let key = name.parse::<Key>().map_err(|e| e.to_string())?;
+    let parameters = model.parameters();
+    // value() also recognizes choices, which are absent from formulas().
+    if parameters.value(&key).is_err() {
+        return Err(format!("no CAD parameter for {key} in the captured scope"));
+    }
+    match value {
+        InputValue::Quantity(q) => model.with_parameter(&key, Formula::value(*q)),
+        InputValue::Count(n) => {
+            // Shared IR stores bounded integers as dimensionless formulas with i32 bounds.
+            let count = i32::try_from(*n)
+                .map_err(|_| format!("{key}={n} exceeds the CAD integer range"))?;
+            model.with_parameter(&key, Formula::number(f64::from(count)))
+        }
+        InputValue::Choice(label) => model.with_choice(&key, label),
+        InputValue::Switch(on) if parameters.selected(&key).is_some() => {
+            model.with_choice(&key, if *on { "true" } else { "false" })
+        }
+        InputValue::Switch(on) => model.with_parameter(&key, Formula::number(f64::from(*on))),
+        _ => return Err(format!("unsupported CAD input type for {key}")),
+    }
+    .map_err(|e| e.to_string())
+}
+
 fn capture(
     source: &Source,
     design: &Design,
@@ -390,16 +421,19 @@ fn capture(
         }
     }
     let model_key = part_key(design.name().as_str()).map_err(|e| failed(e.to_string()))?;
+    let no_assets: feruscad_lang::ReadFile<'_> = &|_| Err(std::io::ErrorKind::NotFound.into());
     let captured = match selected {
-        Some(name) => lower_part(
+        Some(name) => lower_part_with_context(
             source,
             model_key,
             part_key(name).map_err(|e| failed(e.to_string()))?,
+            design.printer(),
+            no_assets,
         ),
-        None => lower(source, model_key),
+        None => lower_with_context(source, model_key, design.printer(), no_assets),
     };
-    let (mut model, notes) = match captured {
-        Ok(Capture::Complete(model)) => (model, Vec::new()),
+    let (mut model, mut notes, usable) = match captured {
+        Ok(Capture::Complete(model)) => (model, Vec::new(), true),
         Ok(Capture::Partial(partial)) => {
             // only a selected definition is independent of its assembly relationships
             let only_non_shape = partial.omissions().iter().all(|t| match t.what {
@@ -408,10 +442,7 @@ fn capture(
                 _ => false,
             });
             let notes: Vec<_> = partial.omissions().iter().map(omission).collect();
-            if !only_non_shape {
-                return Err(notes);
-            }
-            (partial.into_partial_model(), notes)
+            (partial.into_partial_model(), notes, only_non_shape)
         }
         Err(Error::Model(error, notes)) => {
             let summary = if matches!(error, ModelError::Empty) && !notes.is_empty() {
@@ -435,20 +466,19 @@ fn capture(
     };
     // the verified build has already resolved precedence and converted units
     for input in design.inputs().iter().filter(|input| !input.is_default()) {
-        let Some((key, _)) = model
-            .parameters()
-            .formulas()
-            .iter()
-            .find(|(key, _)| key.as_str() == input.name())
-        else {
-            continue;
-        };
-        let InputValue::Quantity(value) = input.value() else {
-            return Err(failed(format!("no numeric CAD parameter for {key}")));
-        };
-        model = model
-            .with_parameter(key, Formula::value(*value))
-            .map_err(|e| failed(e.to_string()))?;
+        match apply_input(&model, input.name(), input.value()) {
+            Ok(updated) => model = updated,
+            Err(why) => {
+                notes.extend(failed(format!(
+                    "cannot apply --set {}: {why}",
+                    input.name()
+                )));
+                return Err(notes);
+            }
+        }
+    }
+    if !usable {
+        return Err(notes);
     }
     let rebuilt = model.rebuild().map_err(|e| failed(e.to_string()))?;
     Ok((rebuilt, notes))
@@ -777,6 +807,68 @@ mod tests {
     use feruscad_lang::source::Source;
 
     use super::{CadRequest, FreeCadFile, rebuild};
+
+    #[test]
+    fn represented_choices_and_switches_use_their_parameter_types() {
+        use feruscad::InputValue;
+        use feruscad_files::parametric::{Formula, Key, ModelParts, Parameters, ParametricModel};
+
+        let key = |name: &str| name.parse::<Key>().unwrap();
+        let source = Source::new(
+            "block.fcad",
+            r#"//! Block
+fn build() -> Result<Design> {
+    design(parts: [part("piece", rectangle(width: 20mm, height: 10mm)?.extrude(5mm)?)?])
+}"#,
+        );
+        let block = feruscad_lang::parametric::lower(&source, key("block"))
+            .unwrap()
+            .into_complete()
+            .unwrap();
+        let parameters = Parameters::new(vec![(key("enabled"), Formula::number(0.))])
+            .unwrap()
+            .with_choice(key("fit"), vec!["Loose".into(), "Snug".into()], "Loose")
+            .unwrap()
+            .with_choice(key("lid"), vec!["true".into(), "false".into()], "true")
+            .unwrap();
+        let model = ParametricModel::new(
+            key("block"),
+            ModelParts {
+                parameters,
+                parts: block.parts().to_vec(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let model = super::apply_input(&model, "fit", &InputValue::Choice("Snug".into())).unwrap();
+        let model = super::apply_input(&model, "lid", &InputValue::Switch(false)).unwrap();
+        let model = super::apply_input(&model, "enabled", &InputValue::Switch(true)).unwrap();
+        let parameters = model.parameters();
+        assert_eq!(parameters.selected(&key("fit")), Some("Snug"));
+        assert_eq!(parameters.selected(&key("lid")), Some("false"));
+        assert_eq!(parameters.value(&key("enabled")).unwrap().value, 1.);
+        assert!(super::apply_input(&model, "enabled", &InputValue::Count(i64::MAX)).is_err());
+    }
+
+    #[test]
+    fn whole_and_selected_capture_use_the_design_printer() {
+        let source = Source::new(
+            "pin.fcad",
+            r#"//! Calibrated pin
+fn build() -> Result<Design> {
+    let pin = circle(radius: printer.hole(8mm) / 2)?.extrude(5mm)?
+    design(parts: [part("pin", pin)?])
+}"#,
+        );
+        let printer = Printer::unmeasured().with_hole_allowance(mm(0.4)).unwrap();
+        let pin = Solid::cylinder(mm(4.2), mm(5.), (mm(0.), mm(0.), mm(0.))).unwrap();
+        let part = Part::new("pin", &pin).unwrap();
+        let design = Design::new(&printer, vec![part], vec![], vec![]).unwrap();
+        for selected in [None, Some("pin")] {
+            let (rebuilt, _) = super::capture(&source, &design, selected).unwrap();
+            assert_eq!(rebuilt.model().printer().unwrap().hole_compensation, 0.4);
+        }
+    }
 
     #[test]
     fn freecad_checks_even_the_last_body_before_exporting_an_assembly() {

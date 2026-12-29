@@ -121,7 +121,10 @@ fn answer(command: Command) -> Answer {
         Command::Check(job) => model::check(&job),
         Command::CheckToolpath(job) => toolpath::run(&job),
         Command::Test(job) => model_tests::test(&job),
-        Command::Export(job) => model::export(&job),
+        Command::Export(mut job) => {
+            job.model.sizes.append(&mut job.set);
+            model::export(&job)
+        }
         Command::Look(job) => picture::look(&job),
         Command::List(job) => list::list(&job),
         Command::Slice(job) => job.slicer.run(job.model.json, || {

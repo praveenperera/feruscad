@@ -63,6 +63,17 @@ fn solid(folder: &Folder, path: &str) -> Solid {
     solids.pop().unwrap()
 }
 
+fn freecad_xml(folder: &Folder) -> String {
+    let mut xml = String::new();
+    ZipArchive::new(Cursor::new(fs::read(folder.0.join("part.FCStd")).unwrap()))
+        .unwrap()
+        .by_name("Document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
 #[test]
 fn editable_exports_share_the_resolved_dimensions_and_history() {
     let folder = Folder::new("parametric-width", &[("model.fcad", MODEL)]);
@@ -72,6 +83,7 @@ fn editable_exports_share_the_resolved_dimensions_and_history() {
             &[
                 CAD,
                 &[
+                    "--set",
                     &format!("width={width}mm"),
                     "--cad-history",
                     mode,
@@ -105,13 +117,7 @@ fn editable_exports_share_the_resolved_dimensions_and_history() {
                 "{file}"
             );
         }
-        let mut xml = String::new();
-        ZipArchive::new(Cursor::new(fs::read(folder.0.join("part.FCStd")).unwrap()))
-            .unwrap()
-            .by_name("Document.xml")
-            .unwrap()
-            .read_to_string(&mut xml)
-            .unwrap();
+        let xml = freecad_xml(&folder);
         assert_has(&xml, &["Parameters.p_width", &format!("EndX=\"{width}\"")]);
         for path in ["part.f3d", "part.ipt", "part.sldprt", "part.step"] {
             let body = solid(&folder, path);
@@ -124,6 +130,93 @@ fn editable_exports_share_the_resolved_dimensions_and_history() {
                 "{path}"
             );
         }
+    }
+}
+
+#[test]
+fn count_and_length_overrides_drive_every_cad_width() {
+    let model = r#"//! Plate with adjustable bays
+/// Base width
+input width: Length = 60mm in 40mm..=100mm
+/// Number of bays
+input bays: Int = 2 in 1..=4
+fn build() -> Result<Design> {
+    let span = width + 5mm * bays
+    let stock = rectangle(width: span, height: 30mm, at: (span / 2, 15mm))?.extrude(8mm)?
+    design(parts: [part("plate", stock)?])
+}"#;
+    let folder = Folder::new("parametric-count", &[("model.fcad", model)]);
+    let report = export(
+        &folder,
+        &[
+            CAD,
+            &[
+                "--set",
+                "bays=4",
+                "--set",
+                "width=70mm",
+                "--cad-history",
+                "strict",
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        report["parts"][0]["bodies"][0]["high_mm"][0].as_f64(),
+        Some(90.)
+    );
+    let out = &report["export"];
+    for file in out["cad"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain([&out["fcstd_history"]])
+    {
+        assert_eq!(file["editability"], "editable_history", "{file}");
+    }
+    let xml = freecad_xml(&folder);
+    assert_has(&xml, &[".p_bays", "Parameters.p_span", "EndX=\"90\""]);
+    for path in ["part.f3d", "part.ipt", "part.sldprt"] {
+        assert!(
+            (solid(&folder, path).bounds().size().x - 90.).abs() < 1e-4,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn missing_choice_and_switch_parameters_report_the_override() {
+    for (name, declaration, value) in [
+        ("fit", "Fit = .Sliding", "Loose"),
+        ("lid", "Bool = false", "true"),
+    ] {
+        let model = MODEL
+            .replace(
+                "fn build()",
+                &format!("/// Optional setting\ninput {name}: {declaration}\nfn build()"),
+            )
+            .replace(
+                "    let stock",
+                &format!("    let _setting = {name}\n    let stock"),
+            );
+        let folder = Folder::new(name, &[("model.fcad", &model)]);
+        let args = ["--set", &format!("{name}={value}"), "--fcstd", "part.FCStd"];
+        let (code, text) = folder.told(
+            &[
+                &["export", "model.fcad", "--json", "--cad-history", "strict"][..],
+                &args,
+            ]
+            .concat(),
+        );
+        assert_eq!(code, 1, "{text}");
+        let reason = format!("no CAD parameter for {name}");
+        assert_has(&text, &["cad_history_refused", &reason]);
+        assert!(!folder.0.join("part.FCStd").exists());
+        let report = export(&folder, &args);
+        assert_has(
+            &report["export"]["fcstd_history"]["transfers"].to_string(),
+            &[&reason],
+        );
     }
 }
 
