@@ -30,9 +30,12 @@ The raw `.wasm` files are for local checks. When dependencies change, check both
 against the exact names in `convert/wasm-loader.js`. The loader rejects unknown imports.
 To check [conversion](../docs/convert.md) against the CLI, build it with `cargo build -p feruscad-cli`,
 then run `node crates/wasm/tests/parity.mjs` with Node 22.7 or newer and `zip` installed.
+Run `node crates/wasm/tests/abi.mjs` to check the core converter directly. If the JSON length
+given to `dispatch_v1` exceeds the size set by `reserve_v1`, `read_v1(0)` returns a JSON error.
+The same instance can accept the next request.
 For the browser checks, run `node crates/wasm/tests/browser.mjs` with `playwright-core` and Chromium installed.
 Set `CHROMIUM` to the browser executable if it is outside the Playwright cache.
-Both tests generate F3D and F3Z samples locally. Set `FUSION_CORPUS_DIR` to the cadmpeg
+The parity and browser tests generate F3D and F3Z samples locally. Set `FUSION_CORPUS_DIR` to the cadmpeg
 `corpus/f3d` directory to also check the CC0 files `box_edited.f3d` and `F30a.f3z` against their recorded hashes.
 
 ## Preview the site

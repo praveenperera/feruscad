@@ -11,7 +11,7 @@ pub use history::{SolidworksDimension, SolidworksFeature, SolidworksHistory};
 
 use crate::{
     ExchangeError, Format, Input, Inventory, Item, Model, Outcome, Refusal, Transfer,
-    placed::ExactAssembly,
+    placed::ExactAssembly, select::Colors,
 };
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::{MOST_BYTES, ParasolidReadError};
@@ -120,11 +120,16 @@ pub fn solidworks_members_within(
 #[derive(Debug)]
 pub(crate) struct Body {
     solid: Arc<Solid>,
+    colors: Colors,
     #[cfg(feature = "inventor")]
     trims: std::sync::OnceLock<crate::ExactBody>,
 }
 
 impl crate::placed::BoundarySource for Body {
+    fn colors(&self) -> Colors {
+        self.colors
+    }
+
     fn solid(&self) -> &Arc<Solid> {
         &self.solid
     }
@@ -169,7 +174,7 @@ impl Body {
 
 struct Definition {
     shape: Painted,
-    solid: Arc<Solid>,
+    body: Body,
     places: Vec<Placement>,
 }
 
@@ -212,24 +217,17 @@ impl<'a> Import<'a> {
             );
         }
         ensure!(!model.bodies.is_empty(), "no closed solid");
-        for (property, reason, count) in [
-            (
-                "color",
-                "parasolid_color_lost",
-                model.report.missing_colors.len(),
-            ),
-            (
-                "name",
-                "parasolid_name_lost",
-                model.report.missing_names.len(),
-            ),
-        ] {
-            if count != 0 {
-                self.inv.transfers.push(
-                    Transfer::imported(label, property, Outcome::Missing, reason)
-                        .detail(format!("{count} unavailable records")),
-                );
-            }
+        let mut lost: HashSet<_> = model.report.missing_colors.into_iter().collect();
+        let color_loss = |item: &str, count| {
+            Transfer::imported(item, "color", Outcome::Missing, "parasolid_color_lost")
+                .detail(format!("{count} unavailable records"))
+        };
+        let names = model.report.missing_names.len();
+        if names != 0 {
+            self.inv.transfers.push(
+                Transfer::imported(label, "name", Outcome::Missing, "parasolid_name_lost")
+                    .detail(format!("{names} unavailable records")),
+            );
         }
         let mut index = HashMap::new();
         for (n, body) in model.bodies.into_iter().enumerate() {
@@ -239,6 +237,19 @@ impl<'a> Import<'a> {
             let shape = body.painted()?;
             index.insert(body.id, i);
             let id = format!("body{}", i + 1);
+            let before = lost.len();
+            lost.remove(&body.id);
+            for (face, _) in &body.faces {
+                lost.remove(face);
+            }
+            let colors = if before == lost.len() {
+                Colors::Exact
+            } else {
+                self.inv
+                    .transfers
+                    .push(color_loss(&id, before - lost.len()));
+                Colors::Incomplete
+            };
             self.inv
                 .transfers
                 .extend(Transfer::boundary_repairs(&id, body.repair));
@@ -250,9 +261,17 @@ impl<'a> Import<'a> {
             });
             self.definitions.push(Definition {
                 shape,
-                solid: Arc::new(body.solid),
+                body: Body {
+                    solid: Arc::new(body.solid),
+                    colors,
+                    #[cfg(feature = "inventor")]
+                    trims: Default::default(),
+                },
                 places: vec![],
             });
+        }
+        if !lost.is_empty() {
+            self.inv.transfers.push(color_loss(label, lost.len()));
         }
         let instances = model
             .occurrences
@@ -503,16 +522,7 @@ impl<'a> Import<'a> {
         let mut model = ExactAssembly::new()?;
         for (item, def) in self.inv.items.iter().zip(self.definitions.drain(..)) {
             check_budget()?;
-            model = model.with_definition(
-                &item.id,
-                Body {
-                    solid: def.solid,
-                    #[cfg(feature = "inventor")]
-                    trims: Default::default(),
-                },
-                def.shape,
-                def.places,
-            )?;
+            model = model.with_definition(&item.id, def.body, def.shape, def.places)?;
         }
         Ok(model)
     }

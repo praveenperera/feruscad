@@ -23,8 +23,7 @@ pub struct StepModel {
     pub bodies: Vec<StepBody>,
     /// Points and lines that a designer drew beside the bodies. No solid is missing with them
     pub references: Vec<StepReference>,
-    /// Millimeters in one unit of the file, as its first body with a unit says. All shapes are in
-    /// millimeters already
+    /// Millimeters per source unit when all bodies have the same known length unit
     pub unit: Option<f64>,
 }
 
@@ -129,6 +128,8 @@ pub struct StepCopy {
 /// One body of a STEP file
 #[derive(Clone, Debug)]
 pub struct StepBody {
+    /// Millimeters per source unit for this body. Decoded geometry already uses millimeters
+    pub unit: Option<f64>,
     /// The name of the part in the file, with a number behind it where several bodies would have the
     /// same
     pub name: String,

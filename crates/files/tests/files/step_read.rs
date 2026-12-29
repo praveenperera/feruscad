@@ -837,6 +837,9 @@ fn a_list_without_a_unit_only_matters_to_its_own_bodies() {
     s.part("Odd", &[odd], bare);
     let all = s.read();
     assert_eq!((all.bodies.len(), &*all.bodies[0].name), (2, "Good"));
+    assert_eq!(all.unit, None);
+    assert_eq!(all.bodies[0].unit, Some(1.));
+    assert_eq!(all.bodies[1].unit, None);
     assert_eq!(
         fault_of(&all, "Odd"),
         StepFault::Damaged(on_line(BadUnit, 7 + odd.0))

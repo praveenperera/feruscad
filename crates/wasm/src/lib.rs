@@ -410,6 +410,7 @@ fn preview(output: Target, bytes: &[u8]) -> Result<Option<(Target, Vec<u8>)>, Ex
 #[allow(unsafe_code)]
 mod abi {
     use super::{Reply, Worker};
+    use serde_json::json;
     use std::cell::RefCell;
     use std::mem;
 
@@ -438,8 +439,12 @@ mod abi {
     extern "C" fn dispatch_v1(json_size: usize) {
         STATE.with_borrow_mut(|state| {
             let bytes = mem::take(&mut state.request);
-            let (request, input) = bytes.split_at(json_size);
-            state.reply = state.worker.dispatch(request, input);
+            state.reply = match bytes.split_at_checked(json_size) {
+                Some((request, input)) => state.worker.dispatch(request, input),
+                None => {
+                    Reply::data(json!({"error": "JSON length exceeds the reserved request buffer"}))
+                }
+            };
         });
     }
 

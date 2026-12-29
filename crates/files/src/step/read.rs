@@ -65,7 +65,6 @@ pub fn read_step(data: &[u8], tolerance: Tolerance) -> Result<StepModel, ImportE
     if leaves.is_empty() {
         return Err(Empty.into());
     }
-    let unit = leaves.iter().find_map(|l| l.units).map(|u| u.scale);
     let colors = book.colors();
     let mut models: HashMap<_, Vec<usize>> = HashMap::new();
     let mut bodies = Vec::with_capacity(leaves.len());
@@ -102,6 +101,9 @@ pub fn read_step(data: &[u8], tolerance: Tolerance) -> Result<StepModel, ImportE
             bodies[i].shape = Err(StepFault::Nested);
         }
     }
+    let unit = bodies[0]
+        .unit
+        .filter(|&scale| bodies.iter().all(|b| b.unit == Some(scale)));
     Ok(StepModel {
         bodies,
         references,
@@ -146,6 +148,7 @@ impl Pending {
                 None => solid_of(drawn.body, tolerance, drawn.paint),
             });
         StepBody {
+            unit: leaf.units.map(|u| u.scale),
             name: leaf.name,
             definition: leaf.definition,
             copies: leaf.copies,

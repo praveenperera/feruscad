@@ -45,6 +45,12 @@ Reports use `feruscad.exchange` version 1. A plan has no output; a written repor
 
 Converting exact solids to meshes tessellates curved faces into triangles. Mesh export requires closed solids and does no Boolean union or hole filling. Nested groups flatten to placed parts, and shared 3MF meshes share one name across copies.
 
+For GLB and 3MF, the 1 km coordinate limit applies to each placed copy. A distant local origin can move with the placement. GLB output applies non-rigid scales to the vertices. Readback checks the bounds of each copy against its original placement.
+
+For STEP files with mixed length units, the report lists `mixed_source_units` and gives the scale for each body. The decoded geometry uses mm. The source field `millimeters_per_unit` is null when there is no common scale.
+
+For SOLIDWORKS files, the report identifies the body that lost a face color when the file gives its owner. Other bodies can still retain all their colors.
+
 ## Privacy and browser limits
 
 The page loads HTML, scripts, styles, fonts, and WebAssembly modules only from the same origin (`default-src 'self'; connect-src 'self'`). The core WebAssembly module loads first; the extended module loads on demand only when you open a Fusion or Inventor file or export to Inventor IPT. All conversion runs inside a local Web Worker. No file contents, filenames, previews, or analytics leave your browser, and the converter never fetches external references.

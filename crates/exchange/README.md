@@ -19,6 +19,8 @@ Portable, offline inspection and conversion of CAD solids, meshes, and 2D drawin
 3. Validate a `Selection` (`Selection::Whole` or `Selection::Subset(ids)`) with `session.select(...)` and build a checked `Plan` with `session.plan(selected, target, policy)`.
 4. Execute the plan with `plan.execute(&mut out, progress)` to write the artifact and inspect the `Report` and `Transfer` log.
 
+For STEP, `Inventory::millimeters_per_unit` is set only when every body has the same known scale. For mixed units, read the per-body `units` transfers. SOLIDWORKS color losses also name the affected body when its source record identifies the owner.
+
 All verification is offline (no native Fusion 360, Inventor, or SOLIDWORKS binaries are invoked). See [docs/convert.md](https://github.com/praveenperera/feruscad/blob/master/docs/convert.md) for format details and limits.
 
 ## License

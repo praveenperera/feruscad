@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use feruscad_files::MOST_TRIANGLES;
+use feruscad_files::{MOST_TRIANGLES, MeshAxes};
 use feruscad_kernel::{Painted, Placement};
 use serde::Serialize;
 
@@ -36,7 +36,7 @@ pub(crate) enum Geometry<'a> {
     Drawing(Vec<&'a crate::drawing::SourceLayer>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Colors {
     Exact,
     Approximated,
@@ -103,6 +103,7 @@ impl<'a> SolidPart<'a> {
                 .map(|(_, p)| Occurrence {
                     name: self.item.name.as_str(),
                     at: p.map(),
+                    axes: MeshAxes::Rigid,
                 })
                 .collect(),
         }
@@ -249,6 +250,7 @@ impl Session {
                                 Occurrence {
                                     name: p.name.as_str(),
                                     at: p.at,
+                                    axes: p.axes,
                                 }
                             })
                             .collect(),
@@ -326,7 +328,7 @@ impl<B: crate::placed::BoundarySource> crate::placed::ExactAssembly<B> {
         positions: Vec<usize>,
         repaired: bool,
     ) -> Result<SolidPart<'a>, Refusal> {
-        let (_body, shape, nodes) =
+        let (body, shape, nodes) =
             self.definition(&item.id)
                 .ok_or_else(|| Refusal::UnavailableItem {
                     id: item.id.clone(),
@@ -339,10 +341,10 @@ impl<B: crate::placed::BoundarySource> crate::placed::ExactAssembly<B> {
             item,
             shape,
             repaired,
-            colors: Colors::Exact,
+            colors: body.colors(),
             places,
             #[cfg(feature = "inventor")]
-            boundary: _body.boundary_source(),
+            boundary: body.boundary_source(),
         })
     }
 }

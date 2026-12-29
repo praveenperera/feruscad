@@ -1732,3 +1732,62 @@ fn unsupported_partition_schema_names_the_schema() {
         "{err}"
     );
 }
+
+#[test]
+fn a_lost_face_color_only_affects_its_own_solidworks_body() {
+    use feruscad_files::write_parasolid_xt;
+
+    let red = plate().painted().with_color("#ff0000".parse().unwrap());
+    let blue = plate().painted().with_color("#0000ff".parse().unwrap());
+    let group = ParasolidAssembly::Group {
+        name: ParasolidName::new("plates").unwrap(),
+        children: vec![
+            (
+                Placement::STILL,
+                ParasolidAssembly::part("red", &red).unwrap(),
+            ),
+            (
+                Placement::shift(v3(24., 0., 0.)).unwrap(),
+                ParasolidAssembly::part("blue", &blue).unwrap(),
+            ),
+        ],
+    };
+    let text = write_parasolid_xt(&group, ParasolidSchema::V13006)
+        .unwrap()
+        .data;
+    let raw = text[text.find("T51 : TRANSMIT").unwrap()..].replace('\n', "");
+    // only the first face has an invalid RGB value
+    let (before, after) = raw.split_once("83 3 ").unwrap();
+    let (value, rest) = after.split_once(" 1 0 0 ").unwrap();
+    let input = format!("{before}83 3 {value} 1 0 -0.1 {rest}");
+    let session = open(&compound(&[(PARTITION, input.as_bytes())]));
+    let inv = session.inspect();
+    assert_eq!(inv.items.len(), 2);
+    let id = |name| &inv.items.iter().find(|i| i.name == name).unwrap().id;
+    let losses: Vec<_> = inv
+        .transfers
+        .iter()
+        .filter(|t| t.reason == "parasolid_color_lost")
+        .map(|t| &t.item)
+        .collect();
+    assert_eq!(losses, [id("red")]);
+    for target in [Target::Step, Target::Glb] {
+        let plan = session
+            .plan(
+                session.select(Selection::Whole).unwrap(),
+                target,
+                Policy::Standard,
+            )
+            .unwrap();
+        let done = plan.execute(&mut Vec::new(), |_| {}).unwrap();
+        let report = serde_json::to_value(done.report()).unwrap();
+        let preserved: Vec<_> = report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["property"] == "color" && t["outcome"] == "preserved")
+            .map(|t| t["item"].as_str().unwrap())
+            .collect();
+        assert_eq!(preserved, [id("blue").as_str()]);
+    }
+}

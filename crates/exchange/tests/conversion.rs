@@ -1548,3 +1548,75 @@ fn obliquely_rotated_round_parts_write_valid_ipt_ellipses() {
         }
     }
 }
+
+#[test]
+fn mixed_step_units_follow_each_body_in_both_orders() {
+    use feruscad_files::{RoundFaces, StepChild, StepGroup, StepPart, StepSchema, write_step};
+    use feruscad_kernel::{BoxPosition, ORIGIN, Placement, block};
+
+    let boxes = [1., 2.].map(|width| {
+        block(v3(width, 2., 3.), BoxPosition::Corner(ORIGIN))
+            .unwrap()
+            .painted()
+    });
+    let group = StepGroup {
+        children: boxes
+            .iter()
+            .enumerate()
+            .map(|(i, shape)| {
+                StepChild::Part(StepPart {
+                    name: format!("box{i}").parse().unwrap(),
+                    shape,
+                    places: vec![Placement::STILL],
+                })
+            })
+            .collect(),
+        ..StepGroup::default()
+    };
+    let step = write_step(&group, RoundFaces::Exact, StepSchema::Ap242)
+        .unwrap()
+        .into_text();
+    let step = step.replacen(
+        "DATA;",
+        "DATA;
+#90001=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);
+#90002=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#5);
+#90003=(CONVERSION_BASED_UNIT('INCH',#90002)LENGTH_UNIT()NAMED_UNIT(#90001));",
+        1,
+    );
+    for inch in [0, 1] {
+        let mut input = step.clone();
+        let marker = "GLOBAL_UNIT_ASSIGNED_CONTEXT((";
+        let start = input.match_indices(marker).nth(inch).unwrap().0 + marker.len();
+        assert!(input[start..].starts_with("#5,"));
+        input.replace_range(start..start + 2, "#90003");
+        let session = open(input.as_bytes());
+        let inv = session.inspect();
+        assert_eq!(inv.unit, Some("mm"));
+        assert_eq!(inv.millimeters_per_unit, None);
+        let (bytes, report) = convert(&session, Selection::Whole, Target::Glb);
+        let transfers = report["transfers"].as_array().unwrap();
+        assert!(
+            transfers
+                .iter()
+                .any(|t| t["item"] == "document" && t["reason"] == "mixed_source_units")
+        );
+        let parts = read_glb(&bytes, FileUnit::Meter).unwrap().parts;
+        assert_eq!(parts.len(), 2);
+        for (i, part) in parts.iter().enumerate() {
+            let id = format!("body-{}", i + 1);
+            let (scale, reason, detail) = if i == inch {
+                (25.4, "physical_scale_to_mm", "25.4 mm per inch")
+            } else {
+                (1., "source_mm", "Source coordinates use mm")
+            };
+            assert!(
+                transfers.iter().any(|t| t["item"] == id
+                    && t["reason"] == reason
+                    && t["consequence"] == detail)
+            );
+            let expected = boxes[i].solid().bounds().size() * scale;
+            assert!((part.mesh.mesh().bounds().unwrap().size() - expected).len() < 1e-5);
+        }
+    }
+}

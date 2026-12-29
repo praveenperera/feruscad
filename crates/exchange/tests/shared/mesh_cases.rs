@@ -337,6 +337,19 @@ fn touching_stl_rejects_an_inward_shell_outside_both_boxes() {
     assert!(s.select(Selection::Whole).is_err());
 }
 
+fn positions<'a>(glb: &'a mut [u8], scene: &Value) -> &'a mut [u8] {
+    let accessor = &scene["accessors"][scene["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
+        .as_u64()
+        .unwrap() as usize];
+    let view = &scene["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+    let start = 28
+        + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize
+        + view["byteOffset"].as_u64().unwrap() as usize
+        + accessor["byteOffset"].as_u64().unwrap() as usize;
+    let len = accessor["count"].as_u64().unwrap() as usize * 12;
+    &mut glb[start..start + len]
+}
+
 #[test]
 fn millimeter_vertices_under_a_glb_root_scale_keep_their_size() {
     let cube = block(v3(1200., 1200., 1200.), BoxPosition::Corner(ORIGIN))
@@ -348,16 +361,7 @@ fn millimeter_vertices_under_a_glb_root_scale_keep_their_size() {
         Target::Glb,
     );
     let mut scene = glb_json(&glb);
-    let accessor = &scene["accessors"][scene["meshes"][0]["primitives"][0]["attributes"]["POSITION"]
-        .as_u64()
-        .unwrap() as usize];
-    let view = &scene["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
-    let start = 28
-        + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize
-        + view["byteOffset"].as_u64().unwrap() as usize
-        + accessor["byteOffset"].as_u64().unwrap() as usize;
-    let len = accessor["count"].as_u64().unwrap() as usize * 12;
-    for word in glb[start..start + len].as_chunks_mut::<4>().0 {
+    for word in positions(&mut glb, &scene).as_chunks_mut::<4>().0 {
         *word = (f32::from_le_bytes(*word) * 1000.).to_le_bytes();
     }
     scene["nodes"][0]["scale"] = json!([0.001, 0.001, 0.001]);
@@ -756,5 +760,99 @@ fn a_single_stl_item_reports_its_facts_once_for_five_hundred_bodies() {
         let mut unique = std::collections::HashSet::new();
         assert!(facts.iter().all(|t| unique.insert(t.to_string())));
         assert_eq!(output_meshes(&bytes, target).len(), 500);
+    }
+}
+
+fn check_rebased_copies(input: &[u8], target: Target) {
+    let direct = output_meshes(input, target);
+    let session = open(input);
+    assert_eq!(session.inspect().definitions.known, 1);
+    let (bytes, _) = convert(&session, Selection::Whole, Target::Threemf);
+    let scene = read_threemf_scene(&bytes).unwrap();
+    assert_eq!(scene.instances.len(), 2);
+    assert_eq!(scene.instances[0].definition, scene.instances[1].definition);
+    let converted = output_meshes(&bytes, Target::Threemf);
+    assert_eq!((direct.len(), converted.len()), (2, 2));
+    for (i, (source, copy)) in direct.iter().zip(&converted).enumerate() {
+        let bounds = source.mesh().bounds().unwrap();
+        assert_eq!(bounds.low, v3(i as f64 * 2000., 0., 0.));
+        assert_eq!(bounds.size(), v3(1000., 1000., 1000.));
+        assert_eq!(copy.mesh().bounds().unwrap(), bounds);
+    }
+}
+
+fn two_cubes() -> Vec<u8> {
+    let cube = block(v3(1000., 1000., 1000.), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .painted();
+    convert(
+        &step_model(&cube, &[Affine::IDENTITY, Affine::shift(v3(2000., 0., 0.))]),
+        Selection::Whole,
+        Target::Glb,
+    )
+    .0
+}
+
+#[test]
+fn glb_uses_placed_bounds_for_a_distant_shared_mesh() {
+    let mut glb = two_cubes();
+    let mut scene = glb_json(&glb);
+    for point in positions(&mut glb, &scene).as_chunks_mut::<12>().0 {
+        let x = f32::from_le_bytes(point[..4].try_into().unwrap());
+        point[..4].copy_from_slice(&(x + 1100.).to_le_bytes());
+    }
+    scene["accessors"][0]["min"][0] = json!(1100.);
+    scene["accessors"][0]["max"][0] = json!(1101.);
+    scene["nodes"][1]["translation"] = json!([-1100., 0., 0.]);
+    scene["nodes"][2]["translation"] = json!([-1098., 0., 0.]);
+    check_rebased_copies(&with_scene(&glb, &scene), Target::Glb);
+    scene["nodes"][2]["translation"] = json!([0., 0., 0.]);
+    assert!(feruscad_files::read_glb_instances(&with_scene(&glb, &scene)).is_err());
+}
+
+#[test]
+fn three_mf_uses_placed_bounds_for_a_distant_shared_mesh() {
+    use std::io::{Cursor, Write};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let file = |second| {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("3D/3dmodel.model", SimpleFileOptions::default())
+            .unwrap();
+        write!(zip, r#"<model unit="meter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+          <resources><object id="1" type="model"><mesh><vertices>
+          <vertex x="1100" y="0" z="0"/><vertex x="1101" y="0" z="0"/>
+          <vertex x="1100" y="1" z="0"/><vertex x="1100" y="0" z="1"/>
+          </vertices><triangles>
+          <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>
+          <triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/>
+          </triangles></mesh></object></resources><build>
+          <item objectid="1" transform="1 0 0 0 1 0 0 0 1 -1100 0 0"/>
+          <item objectid="1" transform="1 0 0 0 1 0 0 0 1 {second} 0 0"/>
+          </build></model>"#).unwrap();
+        zip.finish().unwrap().into_inner()
+    };
+    check_rebased_copies(&file(-1098), Target::Threemf);
+    assert!(read_threemf_scene(&file(0)).is_err());
+}
+
+#[test]
+fn glb_keeps_an_explicit_scale_on_the_second_copy() {
+    let glb = two_cubes();
+    let mut scene = glb_json(&glb);
+    scene["nodes"][2]["scale"] = json!([1.0000015, 1., 1.]);
+    let input = with_scene(&glb, &scene);
+    let (bytes, report) = convert(&open(&input), Selection::Whole, Target::Glb);
+    assert!(!reported(&report, "mesh-1", "rotation", "approximated"));
+    assert!(reported(&report, "mesh-1", "instances", "translated"));
+    let source = output_meshes(&input, Target::Glb);
+    let written = output_meshes(&bytes, Target::Glb);
+    assert_eq!((source.len(), written.len()), (2, 2));
+    for (i, (original, copy)) in source.iter().zip(&written).enumerate() {
+        let bounds = original.mesh().bounds().unwrap();
+        assert!((bounds.size().x - [1000., 1000.0015][i]).abs() < 1e-9);
+        let actual = copy.mesh().bounds().unwrap();
+        assert!((actual.low - bounds.low).len() < 0.0002);
+        assert!((actual.high - bounds.high).len() < 0.0002);
     }
 }

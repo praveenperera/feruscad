@@ -76,6 +76,10 @@ fn check_edges(trim: &TrimmedBody) -> Result<()> {
 pub(super) type ExactAssembly = crate::placed::ExactAssembly<ExactBody>;
 
 impl crate::placed::BoundarySource for ExactBody {
+    fn colors(&self) -> crate::select::Colors {
+        crate::select::Colors::Exact
+    }
+
     fn solid(&self) -> &Arc<Solid> {
         &self.solid
     }

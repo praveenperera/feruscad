@@ -10,7 +10,7 @@ use crate::colored::{ColoredMesh, ColoredTriangles};
 use crate::error::{ImportError, ImportErrorKind};
 use crate::mesh::MOST_TRIANGLES;
 use crate::unit::check_place;
-use crate::{MeshAppearance, MeshInstance};
+use crate::{MeshAppearance, MeshAxes, MeshInstance};
 
 use super::model::{MOST_PLACED, Model, Object, Paint, Reference, Shape, Surface};
 use super::names::{Label, Names, Role};
@@ -41,6 +41,7 @@ enum Output {
 
 struct Definition {
     basis: Basis,
+    local: Affine,
     mesh: ColoredMesh,
     appearance: MeshAppearance,
 }
@@ -272,12 +273,19 @@ impl<'a> Build<'a> {
                         let basis = Basis::new(next, at.place);
                         let k = basis.scale;
                         let map = Affine::scale(k, k, k, ORIGIN);
-                        let local = placed(model, surface, map, at.place)?;
-                        entry.insert(local.map(|(mesh, _)| Definition {
-                            basis,
-                            mesh,
-                            appearance: model.appearance(surface),
-                        }))
+                        let (triangles, _) = placed(model, surface, map, at.place)?;
+                        let definition = if triangles.is_empty() {
+                            None
+                        } else {
+                            let (mesh, local) = triangles.finish_local()?;
+                            Some(Definition {
+                                basis,
+                                local,
+                                mesh,
+                                appearance: model.appearance(surface),
+                            })
+                        };
+                        entry.insert(definition)
                     }
                     Entry::Occupied(entry) => {
                         // include corners of collapsed triangles, even for an empty definition
@@ -289,6 +297,7 @@ impl<'a> Build<'a> {
                 };
                 let Some(Definition {
                     basis,
+                    local,
                     mesh,
                     appearance,
                 }) = cached
@@ -296,20 +305,32 @@ impl<'a> Build<'a> {
                     self.skipped += 1;
                     return Ok(());
                 };
+                let place = local.then(basis.residual(at.place));
+                if *local != Affine::IDENTITY
+                    && mesh
+                        .mesh()
+                        .points()
+                        .iter()
+                        .any(|&p| !place.point(p).is_in_reach())
+                {
+                    return Err(ShapeError::from(OutOfReach).into());
+                }
                 parts.push(MeshInstance {
                     definition: basis.definition,
                     name: name.into(),
                     appearance: *appearance,
                     collapsed: surface.triangles.len() - mesh.mesh().triangles().len(),
                     mesh: mesh.clone(),
-                    place: basis.residual(at.place),
+                    place,
+                    axes: MeshAxes::Matrix,
                 });
             }
             Output::Placed(parts) => {
-                let Some((mesh, paint)) = placed(model, surface, at.place, at.place)? else {
+                let (triangles, paint) = placed(model, surface, at.place, at.place)?;
+                if triangles.is_empty() {
                     self.skipped += 1;
                     return Ok(());
-                };
+                }
                 let material = paint.map(|p| p.name.as_str()).filter(|n| !n.is_empty());
                 parts.push(ThreeMfPart {
                     name: name.into(),
@@ -317,7 +338,7 @@ impl<'a> Build<'a> {
                     color: paint.map(|p| p.color),
                     material: material.map(str::to_owned),
                     slot,
-                    mesh,
+                    mesh: triangles.finish()?,
                 });
             }
         }
@@ -344,7 +365,7 @@ fn placed<'a>(
     surface: &Surface,
     at: Affine,
     world: Affine,
-) -> Result<Option<(ColoredMesh, Option<&'a Paint>)>, ImportError> {
+) -> Result<(ColoredTriangles, Option<&'a Paint>), ImportError> {
     let paints: Vec<_> = surface.paints.iter().map(|&p| model.paint(p)).collect();
     let mut areas = vec![0.0; paints.len()];
     let is_mirrored = at.mirrors();
@@ -367,11 +388,7 @@ fn placed<'a>(
             areas[row] += (b - a).cross(c - a).len();
         }
     }
-    match out.finish() {
-        Ok(mesh) => Ok(Some((mesh, largest(&paints, &areas)))),
-        Err(e) if e.kind == ImportErrorKind::Empty => Ok(None),
-        Err(e) => Err(e),
-    }
+    Ok((out, largest(&paints, &areas)))
 }
 
 /// The color of the largest area, with the name that most of it has
