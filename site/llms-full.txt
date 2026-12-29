@@ -14,7 +14,7 @@ Change the model below: this page is enough for most parts. Look up the rest onl
 
 ## From nothing to a file
 
-Install `feruscad` with a prebuilt installer from [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md) (Linux, macOS, or Windows). Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release such as `0.2.0` is installed or before `0.3.0` is live, [build from source](https://github.com/praveenperera/feruscad/blob/master/docs/install.md#build-from-source). Save the model below as `sensorbox.fcad` in any folder and run:
+Install `feruscad` with a prebuilt installer from [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md) (Linux, macOS, or Windows). Commands added in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release is installed, [build from source](https://github.com/praveenperera/feruscad/blob/master/docs/install.md#build-from-source). Save the model below as `sensorbox.fcad` in any folder and run:
 
 ```sh
 feruscad check sensorbox.fcad                    # builds and checks it without writing files
@@ -1184,7 +1184,7 @@ fn build() -> Result<Design> {
 
 # Guide for coding assistants
 
-FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md) for prebuilt releases. Commands introduced in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release such as `0.2.0` is installed or before `0.3.0` is published, build from source per [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md#build-from-source).
+FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](https://github.com/praveenperera/feruscad/blob/master/docs/install.md) for prebuilt releases. Commands introduced in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release is installed, [build from source](https://github.com/praveenperera/feruscad/blob/master/docs/install.md#build-from-source).
 
 1. **Read [quick.md](https://github.com/praveenperera/feruscad/blob/master/docs/quick.md) once.** It has a complete model, common traps, and the calls most parts use.
 2. **Look up calls and docs from the CLI instead of guessing:**

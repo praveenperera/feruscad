@@ -1,6 +1,6 @@
 # Guide for coding assistants
 
-FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](install.md) for prebuilt releases. Commands introduced in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release such as `0.2.0` is installed or before `0.3.0` is published, build from source per [install.md](install.md#build-from-source).
+FerusCAD builds verified 3D-printable parts and CAD files from `.fcad` text files. If `feruscad` is not installed, see [install.md](install.md) for prebuilt releases. Commands introduced in `0.3.0` (`convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d`) require `feruscad --version` >= `0.3.0`; if an older release is installed, [build from source](install.md#build-from-source).
 
 1. **Read [quick.md](quick.md) once.** It has a complete model, common traps, and the calls most parts use.
 2. **Look up calls and docs from the CLI instead of guessing:**

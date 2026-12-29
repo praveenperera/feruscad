@@ -144,7 +144,7 @@ for (const { slug } of DEMOS) {
   assert.match(hingeCheck, /^holds body-gap:hinge:/m, "barrel-hinge check.txt must verify body-gap:hinge");
 }
 
-const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli|physical\s+testing|unprinted|verified\s+in\s+cad|no\s+printed\s+photos|not\s+(?:yet\s+)?physically\s+printed|not\s+a\s+recorded\s+user\s+prompt|reconstructed|press\s+play|drag\s+explode|click\s+reassemble|turn\s+on\s+cross-section|test-opened|will\s+print\s+successfully|guaranteed\s+to\s+print|checked\s+in\s+[\d.]+\s*ms|drag\s+a\s+slider|adjust\s+sliders\s+or\s+edit\s+code)\b|~?\d+[–-]\d+\s*s\b|\(\d+\s*ms\)/i;
+const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli|physical\s+testing|unprinted|verified\s+in\s+cad|no\s+printed\s+photos|not\s+(?:yet\s+)?physically\s+printed|not\s+a\s+recorded\s+user\s+prompt|reconstructed|press\s+play|drag\s+explode|click\s+reassemble|turn\s+on\s+cross-section|test-opened|will\s+print\s+successfully|guaranteed\s+to\s+print|checked\s+in\s+[\d.]+\s*ms|drag\s+a\s+slider|adjust\s+sliders\s+or\s+edit\s+code|until\s+[\d.]+\s+is\s+(?:released|live|published)|source\s+tab\s+until|before\s+[\d.]+\s+is\s+(?:released|live|published))\b|~?\d+[–-]\d+\s*s\b|\(\d+\s*ms\)/i;
 
 function assertPublicPlaygroundCopy(text, label) {
   const match = FORBIDDEN_PUBLIC_COPY.exec(text || "");

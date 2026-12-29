@@ -14,7 +14,7 @@ cargo install --locked feruscad-cli                                             
 irm https://github.com/praveenperera/feruscad/releases/latest/download/install.ps1 | iex        # Windows PowerShell
 ```
 
-**Install unreleased `master` from git (required if `feruscad --version` < `0.3.0`, such as `0.2.0`, for `convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, `--f3d` — see [docs/install.md#build-from-source](https://github.com/praveenperera/feruscad/blob/master/docs/install.md#build-from-source)):**
+**Install from source** (required if `feruscad --version` is older than `0.3.0` for `convert`, `inspect`, `formats`, `check-toolpath`, `--cad-part`, `--cad-history`, `--ipt`, `--sldprt`, and `--f3d`; see [docs/install.md#build-from-source](https://github.com/praveenperera/feruscad/blob/master/docs/install.md#build-from-source)):
 
 ```sh
 cargo install --locked --git https://github.com/praveenperera/feruscad feruscad-cli
