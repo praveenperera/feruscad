@@ -147,6 +147,15 @@ impl Told<'_> {
                 &format!("print orientation of {} is not stored", part.name),
             );
         }
+        for part in model.parts().iter().filter(|p| p.print_settings.is_some()) {
+            self.say(
+                IntentKind::Requirements,
+                Some(ItemId::Model),
+                Origin::Authored,
+                Outcome::Unsupported,
+                &format!("print settings of {} are not stored", part.name),
+            );
+        }
         for own in model.mates() {
             let of = model.mate_id(&own.name).map(ItemId::Mate);
             let why = "the parts are at the places that it gave, and nothing holds them there";
@@ -316,6 +325,16 @@ impl Rebuilt {
 
     fn require_editable(&self, scope: ConstructionScope) -> Result<(), OutputError> {
         let model = self.model();
+        if model
+            .parts()
+            .iter()
+            .flat_map(|part| part.bodies())
+            .any(PlannedBody::has_mechanical)
+        {
+            return Err(OutputError::History(
+                "mechanical features would become fixed solids".into(),
+            ));
+        }
         if !model.mates().is_empty() {
             return Err(OutputError::History(
                 "mates would become fixed placements".into(),

@@ -173,6 +173,8 @@ impl From<StepOrigin> for Origin {
 /// The first step of a body
 #[derive(Clone, Debug, PartialEq)]
 pub enum FirstWork {
+    /// An authored mechanical solid.
+    Mechanical(super::PlannedMechanical),
     /// A sketch on a datum plane, pushed along its normal
     Pad {
         /// Where it lies
@@ -214,6 +216,8 @@ impl Boolean {
 /// A free solid in part coordinates, independent of the receiving faces
 #[derive(Clone, Debug, PartialEq)]
 pub enum Operand {
+    /// A mechanical solid used as a tool.
+    Mechanical(super::PlannedMechanical),
     /// A single finite extrusion
     Prism {
         /// Datum plane
@@ -311,6 +315,8 @@ pub struct PlannedPart {
     pub name: Key,
     /// Optional orientation for manufacturing, independent of assembly placement
     pub print: Option<PlannedTransform>,
+    /// Authored manufacturing hints.
+    pub print_settings: Option<super::PlannedPrintSettings>,
     first_body: PlannedBody,
     extra_bodies: Vec<PlannedBody>,
 }
@@ -320,6 +326,7 @@ impl PlannedPart {
     pub fn single(name: Key, first: FirstFeature, then: Vec<PlannedFeature>) -> Self {
         Self {
             print: None,
+            print_settings: None,
             first_body: PlannedBody {
                 name: name.clone(),
                 first,
@@ -335,6 +342,7 @@ impl PlannedPart {
         Self {
             name,
             print: None,
+            print_settings: None,
             first_body: body,
             extra_bodies: Vec::new(),
         }
@@ -358,6 +366,7 @@ impl PlannedPart {
         Ok(Self {
             name,
             print: None,
+            print_settings: None,
             first_body,
             extra_bodies,
         })
@@ -417,6 +426,11 @@ impl PlannedPart {
             .iter_mut()
             .flat_map(PlannedTransform::formulas_mut)
             .chain(
+                self.print_settings
+                    .iter_mut()
+                    .flat_map(super::PlannedPrintSettings::formulas_mut),
+            )
+            .chain(
                 std::iter::once(&mut self.first_body)
                     .chain(&mut self.extra_bodies)
                     .flat_map(PlannedBody::formulas_mut),
@@ -424,7 +438,7 @@ impl PlannedPart {
             .collect()
     }
 
-    /// Direct parameter references in the bodies and their common print transform.
+    /// Direct parameter references in the bodies and their printing instructions.
     pub fn parameters(&self) -> BTreeSet<Key> {
         let mut keys = BTreeSet::new();
         for body in self.bodies() {
@@ -432,6 +446,9 @@ impl PlannedPart {
         }
         if let Some(print) = &self.print {
             keys.extend(driving(print.sizes(), None));
+        }
+        if let Some(settings) = &self.print_settings {
+            keys.extend(settings.formulas().flat_map(Formula::parameters));
         }
         keys
     }
@@ -447,6 +464,7 @@ impl FirstFeature {
     pub fn origin(&self) -> Origin {
         match self.work {
             FirstWork::Imported(_) => Origin::Imported,
+            FirstWork::Mechanical(_) => Origin::Authored,
             FirstWork::Pad { origin, .. } => origin.into(),
         }
     }
@@ -454,7 +472,7 @@ impl FirstFeature {
     pub(crate) fn sketch(&self) -> Option<&PlannedSketch> {
         match &self.work {
             FirstWork::Pad { sketch, .. } => Some(sketch),
-            FirstWork::Imported(_) => None,
+            FirstWork::Imported(_) | FirstWork::Mechanical(_) => None,
         }
     }
 
@@ -465,6 +483,7 @@ impl FirstFeature {
                 all.push(Sized::length("height", height));
                 all
             }
+            FirstWork::Mechanical(m) => m.sizes(),
             FirstWork::Imported(_) => Vec::new(),
         }
     }
@@ -483,6 +502,10 @@ impl PlannedFeature {
 
     fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match &mut self.work {
+            Work::Boolean {
+                tool: Operand::Mechanical(m),
+                ..
+            } => m.formulas_mut(),
             Work::Boolean {
                 tool: Operand::Construction(body),
                 ..
@@ -521,7 +544,7 @@ impl PlannedFeature {
     pub(crate) fn sketch(&self) -> Option<&PlannedSketch> {
         match &self.work {
             Work::Boolean {
-                tool: Operand::Construction(_),
+                tool: Operand::Construction(_) | Operand::Mechanical(_),
                 ..
             } => None,
             Work::Boolean {
@@ -541,6 +564,10 @@ impl PlannedFeature {
                 tool: Operand::Construction(_),
                 ..
             } => Vec::new(),
+            Work::Boolean {
+                tool: Operand::Mechanical(m),
+                ..
+            } => m.sizes(),
             Work::Boolean {
                 tool: Operand::Prism { on, height, .. },
                 ..
@@ -728,6 +755,7 @@ impl PlannedBody {
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         let mut all = match &mut self.first.work {
+            FirstWork::Mechanical(m) => m.formulas_mut(),
             FirstWork::Pad {
                 on, sketch, height, ..
             } => {
@@ -835,7 +863,7 @@ impl PlannedBody {
                 let names = solid.face_names();
                 names.iter().map(ToString::to_string).collect()
             }
-            FirstWork::Pad { .. } => Vec::new(),
+            FirstWork::Pad { .. } | FirstWork::Mechanical(_) => Vec::new(),
         }
     }
 }

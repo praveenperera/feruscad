@@ -141,6 +141,7 @@ pub struct GraphFeature {
 #[serde(rename_all = "snake_case")]
 #[expect(missing_docs, reason = "the names say it")]
 pub enum FeatureKind {
+    Mechanical,
     Block,
     Cylinder,
     Cone,

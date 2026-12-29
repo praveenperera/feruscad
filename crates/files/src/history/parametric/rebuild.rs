@@ -46,6 +46,14 @@ const ROUNDED: f64 = 1e-12;
 /// Why a model cannot be built with its sizes of now. Nothing of it is there then
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum RebuildError {
+    /// The kernel rejected a mechanical construction.
+    #[error("{of}: {why}")]
+    Mechanical {
+        /// The step.
+        of: String,
+        /// Kernel diagnostic.
+        why: String,
+    },
     /// A size without a value
     #[error("{of}: {why}")]
     Formula {
@@ -327,7 +335,7 @@ fn is_round(face: &Face) -> bool {
 }
 
 /// The step that is being built
-struct Step<'a> {
+pub(super) struct Step<'a> {
     part: &'a str,
     name: &'a Key,
 }
@@ -339,7 +347,7 @@ impl fmt::Display for Step<'_> {
 }
 
 impl Step<'_> {
-    fn shape(&self) -> impl Fn(ShapeError) -> RebuildError {
+    pub(super) fn shape(&self) -> impl Fn(ShapeError) -> RebuildError {
         let of = self.to_string();
         move |why| RebuildError::Shape {
             of: of.clone(),
@@ -347,7 +355,7 @@ impl Step<'_> {
         }
     }
 
-    fn frame(&self, error: FrameError) -> RebuildError {
+    pub(super) fn frame(&self, error: FrameError) -> RebuildError {
         let of = self.to_string();
         match error {
             FrameError::Formula(why) => RebuildError::Formula { of, why },
@@ -667,6 +675,24 @@ struct Growing {
 }
 
 impl Growing {
+    fn mechanical(
+        step: &Step<'_>,
+        m: &super::PlannedMechanical,
+        p: &Parameters,
+    ) -> Result<Self, RebuildError> {
+        let solid = Arc::new(
+            m.solid(step, p)?
+                .named(step.name.as_str())
+                .map_err(step.lost())?,
+        );
+        Ok(Self {
+            history: History::fixed(Arc::clone(&solid), FixedReason::Step("mechanical feature")),
+            solid,
+            sketches: Vec::new(),
+            tools: BTreeMap::new(),
+        })
+    }
+
     fn stage(&self) -> Stage {
         Stage {
             solid: Arc::clone(&self.solid),
@@ -702,6 +728,10 @@ impl Growing {
             }
             Work::Boolean { op, tool } => {
                 let (solid, history) = match tool {
+                    Operand::Mechanical(m) => {
+                        let tool = Self::mechanical(step, m, parameters)?;
+                        (tool.solid, tool.history)
+                    }
                     Operand::Prism { on, sketch, height } => {
                         let prism = first_pad(step, on, sketch, height, parameters)?;
                         self.sketches.extend(prism.sketches);
@@ -809,6 +839,7 @@ impl PlannedBody {
             name: &self.first.name,
         };
         let mut growing = match &self.first.work {
+            FirstWork::Mechanical(m) => Growing::mechanical(&step, m, parameters)?,
             FirstWork::Pad {
                 on, sketch, height, ..
             } => first_pad(&step, on, sketch, height, parameters)?,

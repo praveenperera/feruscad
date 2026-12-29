@@ -1,0 +1,228 @@
+//! Mechanical project text, editable after reopening, including Boolean tools.
+#[path = "project/zipped.rs"]
+mod zipped;
+
+use feruscad_files::parametric::*;
+use feruscad_kernel as k;
+use feruscad_project::{
+    ModelReadError, OpenError, Project, ProjectParts, Sources, open_project_bytes,
+    save_project_bytes,
+};
+use zipped::{relist, swap, unzipped, zipped};
+
+fn key(name: &str) -> Key {
+    name.parse().unwrap()
+}
+
+fn project() -> Project {
+    use PlannedMechanical::*;
+    let on = PlannedPlane::xy;
+    let mm = Formula::mm;
+    let num = Formula::number;
+    let length = || Formula::parameter(key("length"));
+    let teeth = || Formula::parameter(key("teeth"));
+    let angle = || Formula::degrees(20.);
+    let cutter = ThreadCutter {
+        on: on(),
+        diameter: mm(8.),
+        pitch: mm(1.5),
+        length: length(),
+        clearance: mm(0.2),
+        left_hand: true,
+    };
+    let features = [
+        (
+            "rod",
+            ThreadedRod {
+                on: PlannedPlane::xy_offset(mm(-2.)),
+                diameter: mm(8.),
+                pitch: mm(1.5),
+                length: length(),
+                clearance: mm(0.2),
+                left_hand: true,
+            },
+        ),
+        ("tool", cutter.clone()),
+        (
+            "pinion",
+            ExternalGear {
+                on: on(),
+                module: mm(2.),
+                teeth: teeth(),
+                thickness: mm(4.),
+                pressure_angle: angle(),
+                clearance: num(0.25),
+            },
+        ),
+        (
+            "ring",
+            InternalGear {
+                on: on(),
+                module: mm(2.),
+                teeth: teeth(),
+                thickness: mm(4.),
+                rim: mm(5.),
+                pressure_angle: angle(),
+                clearance: num(0.25),
+            },
+        ),
+        (
+            "coil",
+            Spring {
+                on: on(),
+                wire_diameter: mm(2.),
+                coil_diameter: mm(20.),
+                turns: num(2.),
+                pitch: length(),
+            },
+        ),
+    ];
+    let bodies = features
+        .into_iter()
+        .map(|(name, m)| PlannedBody {
+            name: key(name),
+            first: FirstFeature {
+                name: key(name),
+                work: FirstWork::Mechanical(m),
+            },
+            then: if name == "pinion" {
+                vec![PlannedFeature {
+                    name: key("bore"),
+                    origin: StepOrigin::Authored,
+                    work: Work::Boolean {
+                        op: Boolean::Cut,
+                        tool: Operand::Mechanical(cutter.clone()),
+                    },
+                }]
+            } else {
+                vec![]
+            },
+        })
+        .collect();
+    let mut part = PlannedPart::new_bodies(key("set"), bodies).unwrap();
+    part.print_settings = Some(PlannedPrintSettings {
+        supports: Some(PlannedSupports::Off),
+        pieces: Some(Formula::parameter(key("copies"))),
+        brim: Some(length() / num(2.)),
+        first_layer_relief: Some(mm(0.15)),
+    });
+    let model = ParametricModel::new(
+        key("design"),
+        ModelParts {
+            parameters: Parameters::new(vec![
+                (key("length"), mm(6.)),
+                (key("teeth"), num(12.)),
+                (key("copies"), num(2.)),
+            ])
+            .unwrap(),
+            parts: vec![part],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let sources = Sources::new(
+        "main.fcad".parse().unwrap(),
+        [("main.fcad".parse().unwrap(), vec![])],
+    )
+    .unwrap();
+    Project::new(ProjectParts {
+        model,
+        sources,
+        imports: Default::default(),
+        metadata: Default::default(),
+    })
+    .unwrap()
+}
+
+#[test]
+fn reopen_edit_and_rebuild_every_body() {
+    let original = project();
+    let bytes = save_project_bytes(&original).unwrap().bytes;
+    let back = open_project_bytes(&bytes).unwrap();
+    assert!(back.report.is_clean());
+    assert_eq!(back.project.model().parts(), original.model().parts());
+    assert_eq!(save_project_bytes(&back.project).unwrap().bytes, bytes);
+    let nominal = back.project.model().rebuild().unwrap();
+    let edited = back
+        .project
+        .model()
+        .with_parameter(&key("length"), Formula::mm(8.))
+        .unwrap()
+        .with_parameter(&key("teeth"), Formula::number(18.))
+        .unwrap()
+        .with_parameter(&key("copies"), Formula::number(3.))
+        .unwrap();
+    let rebuilt = edited.rebuild().unwrap();
+    for (built, teeth, length) in [(&nominal, 12, 6.), (&rebuilt, 18, 8.)] {
+        let gear = k::external_gear(k::GearSpec::new(teeth, 2.), 4., Default::default()).unwrap();
+        let tool = k::thread_cutter(
+            k::ThreadSize {
+                diameter: 8.,
+                pitch: 1.5,
+                length,
+                clearance: 0.2,
+            },
+            &k::ThreadOptions {
+                hand: k::Hand::Left,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let expected = gear.solid.cut(&tool).unwrap();
+        let pinion = &built.parts()[0].body(&key("pinion")).unwrap().solid;
+        assert!((expected.volume() - pinion.volume()).abs() < 1e-6);
+        assert!(expected.centroid().distance_to(pinion.centroid()) < 1e-7);
+        assert_eq!(expected.bounds(), pinion.bounds());
+    }
+    let settings = edited.parts()[0].print_settings.as_ref().unwrap();
+    assert_eq!(
+        edited
+            .parameters()
+            .value_of(settings.pieces.as_ref().unwrap())
+            .unwrap()
+            .value,
+        3.
+    );
+    assert_eq!(
+        edited
+            .parameters()
+            .value_of(settings.brim.as_ref().unwrap())
+            .unwrap()
+            .value,
+        4.
+    );
+    for body in rebuilt.parts()[0].bodies() {
+        let old = nominal.parts()[0].body(&body.name).unwrap();
+        assert!(
+            (body.solid.volume() - old.solid.volume()).abs() > 1e-4,
+            "{}",
+            body.name
+        );
+    }
+}
+
+#[test]
+fn altered_values_fail_even_with_a_new_digest() {
+    let bytes = save_project_bytes(&project()).unwrap().bytes;
+    for (before, after) in [
+        ("12.0", "12.5"),
+        ("12.0", "3.0"),
+        ("6.0", "0.0"),
+        ("0.15", "-0.1"),
+    ] {
+        let mut files = unzipped(&bytes);
+        swap(
+            &mut files,
+            "model.json",
+            &format!("\"amount\": {before}"),
+            &format!("\"amount\": {after}"),
+        );
+        relist(&mut files, "model.json");
+        assert!(matches!(
+            open_project_bytes(&zipped(&files)),
+            Err(OpenError::Model(ModelReadError::Model(
+                ModelError::InvalidSize { .. }
+            )))
+        ));
+    }
+}

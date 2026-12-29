@@ -76,7 +76,7 @@ fn project(
 fn first_solid(model: &ParametricModel) -> &Solid {
     match &model.parts()[0].single_body().unwrap().first.work {
         FirstWork::Imported(solid) => solid,
-        FirstWork::Pad { .. } => panic!("a sketch"),
+        FirstWork::Pad { .. } | FirstWork::Mechanical(_) => panic!("expected imported stock"),
     }
 }
 

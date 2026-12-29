@@ -251,9 +251,10 @@ enum Replay {
 
 fn check_authored_operand(tool: &Operand) {
     match tool {
-        Operand::Prism { .. } => {}
+        Operand::Prism { .. } | Operand::Mechanical(_) => {}
         Operand::Construction(inner) => {
             match &inner.first.work {
+                FirstWork::Mechanical(_) => {}
                 FirstWork::Pad { origin, .. } => assert_eq!(*origin, StepOrigin::Authored),
                 FirstWork::Imported(_) => {
                     panic!("{}: frozen operand in authored Boolean", inner.name)
@@ -285,6 +286,7 @@ fn replay(model: &ParametricModel, expected: &[Part]) -> Replay {
             definition.bodies().zip(replay.bodies()).zip(part.bodies())
         {
             match &body_def.first.work {
+                FirstWork::Mechanical(_) => editable = true,
                 FirstWork::Pad { origin, .. } => {
                     assert_eq!(*origin, StepOrigin::Authored);
                     editable = true;

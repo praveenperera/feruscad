@@ -307,6 +307,7 @@ fn chain(
     let kind = match first.work {
         FirstWork::Pad { .. } => FeatureKind::Pad,
         FirstWork::Imported(_) => FeatureKind::Imported,
+        FirstWork::Mechanical(_) => FeatureKind::Mechanical,
     };
     let own = state(first.name.as_str());
     let mut features = vec![GraphFeature {

@@ -13,6 +13,7 @@ mod formula;
 mod frame;
 mod intent;
 mod key;
+mod mechanical;
 mod output;
 mod rebuild;
 mod sketch;
@@ -39,6 +40,7 @@ pub use intent::{
     Check, Checker, Limit, Measurement, PlannedInsertStep, PlannedRequirement, Purpose, Status,
 };
 pub use key::{Key, KeyError};
+pub use mechanical::{PlannedMechanical, PlannedPrintSettings, PlannedSupports};
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
 pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltBody, RebuiltPart, SketchState};
 pub(crate) use sketch::Sized;
@@ -49,6 +51,16 @@ pub use sketch::{
 /// Why something is no parametric model
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum ModelError {
+    /// A mechanical size or printing instruction outside its domain.
+    #[error("{label} of {of} has invalid value {value}")]
+    InvalidSize {
+        /// Part or step.
+        of: String,
+        /// Field name.
+        label: &'static str,
+        /// Evaluated value.
+        value: f64,
+    },
     /// Two parts, bodies, steps, occurrences, mates or requirements have one name
     #[error("the name {name} is there twice")]
     Twice {
@@ -273,6 +285,7 @@ impl ModelParts {
 
     fn check_part(&self, part: &PlannedPart) -> Result<(), ModelError> {
         unique(part.body_names())?;
+        part.check_print(&self.parameters)?;
         if let Some(print) = &part.print {
             self.check_sizes(part.name.as_str(), print.sizes())?;
         }
@@ -288,6 +301,7 @@ impl ModelParts {
     }
 
     fn check_body(&self, owner: &str, body: &PlannedBody) -> Result<(), ModelError> {
+        body.check_mechanical(&self.parameters)?;
         let members = body.members();
         let names = || members.iter().map(|m| m.name);
         unique(names())?;

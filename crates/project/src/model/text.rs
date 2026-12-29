@@ -1,5 +1,8 @@
 //! A parametric model in JSON, and the way back to one that is checked
 
+mod mechanical;
+use mechanical::{MechanicalText, PrintText};
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -60,6 +63,8 @@ struct PartText {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     print: Option<TransformText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    print_settings: Option<PrintText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     first: Option<FirstText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     then: Option<Vec<StepText>>,
@@ -111,6 +116,7 @@ enum PlaneText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum FirstWorkText {
+    Mechanical(MechanicalText),
     Pad {
         on: PlaneText,
         sketch: SketchText,
@@ -191,6 +197,7 @@ enum WorkText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum OperandText {
+    Mechanical(MechanicalText),
     Prism {
         on: PlaneText,
         sketch: SketchText,
@@ -601,7 +608,7 @@ impl ModelText {
         self.parts.iter().flat_map(|own| {
             let single = own.first.iter().filter_map(move |first| match &first.work {
                 FirstWorkText::Imported(solid) => Some(((&own.name.0, &own.name.0), solid)),
-                FirstWorkText::Pad { .. } => None,
+                FirstWorkText::Pad { .. } | FirstWorkText::Mechanical(_) => None,
             });
             let multi =
                 own.bodies
@@ -611,7 +618,7 @@ impl ModelText {
                         FirstWorkText::Imported(solid) => {
                             Some(((&own.name.0, &body.name.0), solid))
                         }
-                        FirstWorkText::Pad { .. } => None,
+                        FirstWorkText::Pad { .. } | FirstWorkText::Mechanical(_) => None,
                     });
             single.chain(multi)
         })
@@ -700,6 +707,7 @@ impl BodyText {
                 height: FormulaText::of(height)?,
                 origin: (*origin).into(),
             },
+            FirstWork::Mechanical(m) => FirstWorkText::Mechanical(MechanicalText::of(m)?),
             FirstWork::Imported(_) => {
                 let part = owner.unwrap_or(&own.name);
                 let solid = solids.remove(&(part.clone(), own.name.clone()));
@@ -740,6 +748,7 @@ impl BodyText {
                     origin: origin.into(),
                 }
             }
+            FirstWorkText::Mechanical(m) => FirstWork::Mechanical(m.mechanical()?),
             FirstWorkText::Imported(_) => {
                 let part = owner.unwrap_or(&name);
                 let solid = solids.get(&(part.clone(), name.clone())).cloned();
@@ -764,6 +773,7 @@ impl PartText {
         solids: &mut BTreeMap<(Key, Key), SolidText>,
         remaining: usize,
     ) -> Written<Self> {
+        let print_settings = own.print_settings.as_ref().map(PrintText::of).transpose()?;
         let print = own.print.as_ref().map(TransformText::of).transpose()?;
         if let Some(body) = own.single_body()
             && body.name == own.name
@@ -771,6 +781,7 @@ impl PartText {
             let body = BodyText::of(body, Some(&own.name), solids, remaining)?;
             Ok(Self {
                 print,
+                print_settings,
                 name: body.name,
                 first: Some(body.first),
                 then: Some(body.then),
@@ -780,6 +791,7 @@ impl PartText {
             Ok(Self {
                 name: (&own.name).into(),
                 print,
+                print_settings,
                 first: None,
                 then: None,
                 bodies: Some(each(own.bodies(), |body| {
@@ -816,6 +828,7 @@ impl PartText {
                 ));
             }
         };
+        part.print_settings = self.print_settings.map(PrintText::settings).transpose()?;
         part.print = self.print.map(TransformText::motion).transpose()?;
         Ok(part)
     }
@@ -833,6 +846,7 @@ impl StepText {
                         sketch: SketchText::of(sketch)?,
                         height: FormulaText::of(height)?,
                     },
+                    Operand::Mechanical(m) => OperandText::Mechanical(MechanicalText::of(m)?),
                     Operand::Construction(body) => {
                         let next = remaining.checked_sub(1).ok_or(NotPortable::ToolNesting)?;
                         let nested = BodyText::of(body, None, &mut BTreeMap::new(), next)?;
@@ -978,6 +992,7 @@ impl OperandText {
                     height: height.formula()?,
                 }
             }
+            Self::Mechanical(m) => Operand::Mechanical(m.mechanical()?),
             Self::Construction(raw) => {
                 let next = remaining
                     .checked_sub(1)

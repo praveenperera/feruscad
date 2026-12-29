@@ -409,7 +409,7 @@ impl Project {
             let body = own.bodies().find(|body| body.name == *body_name)?;
             match &body.first.work {
                 FirstWork::Imported(solid) => Some(solid.clone()),
-                FirstWork::Pad { .. } => None,
+                FirstWork::Pad { .. } | FirstWork::Mechanical(_) => None,
             }
         };
         let known = self.model.body_imports().iter();
