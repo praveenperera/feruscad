@@ -294,6 +294,8 @@ async function checkMetadata({ origin, context, page, goto, assertPublicCopy, as
       };
     });
     assert.deepEqual(info.canonicals, [canonicalOrigin + path]);
+    assert.ok(info.links.includes("https://github.com/praveenperera/feruscad/issues/new?template=bug_report.yml"),
+      `${path}: missing preselected bug report link`);
     assert.equal(info.h1.length, 1);
     assert.equal(info.inline, 0, `${path}: inline script or style`);
     assert.equal(info.csp, "default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; worker-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';");

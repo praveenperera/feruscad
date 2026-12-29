@@ -1,0 +1,83 @@
+name: Bug report
+description: Report a bug in FerusCAD, the web converter, or opening exported CAD files.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues on this repository are public. Before posting, remove private file paths, usernames, account IDs, secrets, and designs you do not want published. Do not attach full diagnostic ZIP bundles; paste only the relevant log lines.
+
+        If you do not have logs or a shareable file, leave those fields blank and still file the report.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened and how to reproduce
+      description: Steps to reproduce, what you expected, what happened instead, and any exact error message or code.
+      placeholder: |
+        Steps:
+        1. ...
+        2. ...
+
+        Expected: ...
+        Actual: ...
+        Exact error: ...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and FerusCAD version (or website and browser)
+      description: Run `feruscad --version` for the CLI, or name the page and browser for feruscad.com.
+      placeholder: "e.g. macOS 15.3, feruscad 0.3.0 — or Windows 11, Chrome 134 on feruscad.com/convert"
+    validations:
+      required: true
+
+  - type: input
+    id: cad_app
+    attributes:
+      label: CAD application and version (if applicable)
+      description: Name the CAD application that created or failed to open the file.
+      placeholder: "e.g. Autodesk Fusion 2707.1.38, FreeCAD 1.0, SOLIDWORKS 2024, Inventor 2025"
+    validations:
+      required: false
+
+  - type: input
+    id: formats
+    attributes:
+      label: Source and target format (if applicable)
+      placeholder: "e.g. .fcad -> .f3d, .f3d -> .step, .sldprt -> .stl"
+    validations:
+      required: false
+
+  - type: markdown
+    attributes:
+      value: |
+        ### Optional diagnostic logs
+
+        A few sanitized lines around the failure time help pinpoint the cause:
+
+        - **Autodesk Fusion:** Open the latest `AppLogFile*.log` and copy the lines around the failure time (for example `SMIRestore` or `ASM error` lines).
+          - **macOS:** `~/Library/Application Support/Autodesk/Autodesk Fusion 360/<account-id>/logs/AppLogFile*.log`
+          - **Windows:** `%LOCALAPPDATA%\Autodesk\Autodesk Fusion 360\<account-id>\logs\AppLogFile*.log`
+          - Or in Fusion: **Help (?) -> Support and Diagnostics -> Diagnostic Log Files -> Open File Location**, then open the `logs` folder (do not upload the full diagnostic ZIP).
+        - **Web converter (`feruscad.com/convert`):** Click **Download report.json** in the Conversion plan panel and paste the relevant error or transfer entries.
+        - **FerusCAD CLI:** Re-run with `--json` (for `export`, `convert`, `inspect`, or `check`) or copy the command and its terminal output.
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized log excerpt, error code, or report.json (optional)
+      description: Include the approximate time of the failure and redact private paths, usernames, and account IDs.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: example
+    attributes:
+      label: Minimal shareable example (optional)
+      description: Paste a small `.fcad` snippet or attach a minimal non-private file that reproduces the issue. Do not upload private or proprietary designs.
+    validations:
+      required: false

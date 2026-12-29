@@ -67,7 +67,10 @@ for (const { path, html } of sitePages) {
 for (const { path, html } of sitePages) {
   const scripts = [...html.matchAll(/<script [^>]*src="([^"]+)"/g)].map((match) => match[1]);
   assert.match(scripts.at(-1), /^(?:\.\.\/)*nav\.js$/, `${path}: nav.js has to load last, so it does not delay the page`);
-  if (path.startsWith("/convert/")) assert.equal(html.match(/Runs on your device/g)?.length, 1, `${path}: privacy note`);
+  if (path.startsWith("/convert/")) {
+    assert.equal(html.match(/Runs on your device/g)?.length, 1, `${path}: privacy note`);
+    assert.match(html, /href="https:\/\/github\.com\/praveenperera\/feruscad\/issues\/new\?template=bug_report\.yml"/, `${path}: preselected bug report link`);
+  }
 }
 assert.match(readFileSync(join(SITE_DIR, "sitemap.xml"), "utf8"), /<loc>https:\/\/feruscad\.com\/tools\/<\/loc>/);
 passed(`the same menu on ${sitePages.length} pages`);

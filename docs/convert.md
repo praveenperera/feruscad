@@ -157,6 +157,18 @@ The reader scans plain and compressed `__ZLB` streams (`Config-N`, feature index
 
 `solidworks_history` lists feature names, displayed dimensions, and equation text (subject to the total byte limit). No feature replay, mates, materials, or annotations transfer. Supported saved partition schemas are `SCH_1300000_13006` and embedded `*_32001_13006`; newer schemas (such as 36001 and 37102) are refused. Offline checks used generated parts, a CC0 blind-cut part, and synthetic assemblies without running native SOLIDWORKS.
 
+## Report a bug
+
+If a conversion or native CAD open fails, file a public report with the [bug report form](https://github.com/praveenperera/feruscad/issues/new?template=bug_report.yml). Include steps to reproduce, the exact error, your OS and FerusCAD version (or browser), the CAD app and version, and the source and target formats.
+
+Diagnostic logs are optional, but a short redacted excerpt around the failure time speeds up fixes:
+
+- **Web converter:** click **Download report.json** in the Conversion plan panel and paste the relevant error or transfer entries.
+- **CLI:** paste the command and its stderr/stdout output, or re-run with `--json`.
+- **Autodesk Fusion:** open the latest `AppLogFile*.log` (macOS: `~/Library/Application Support/Autodesk/Autodesk Fusion 360/<account-id>/logs/`; Windows: `%LOCALAPPDATA%\Autodesk\Autodesk Fusion 360\<account-id>\logs\`; or **Help (?) → Support and Diagnostics → Diagnostic Log Files → Open File Location**) and paste only the lines around the failure time (such as `SMIRestore` or `ASM error` entries). Do not upload the full diagnostic ZIP bundle.
+
+Issues are public: redact private paths, usernames, account IDs, secrets, and designs you do not want published.
+
 ## Run the converter locally
 
 To serve a local copy of the web converter, install the WebAssembly target (`rustup target add wasm32-unknown-unknown`) and run `site/build-convert.sh` from the repository root, then serve `site/` over HTTP. Generated `.wasm` modules are excluded from Git. See [site/README.md](../site/README.md).

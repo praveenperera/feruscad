@@ -189,6 +189,7 @@ You can import STL, OBJ, 3MF, GLB, DXF, SVG, and STEP files in `.fcad` models. C
 | judge a finished file | [crates/check/README.md](crates/check/README.md) |
 | compare files from two engines | [crates/compare/README.md](crates/compare/README.md) |
 | change the engine or publish a release | [DESIGN.md](DESIGN.md), which describes each crate and the release process |
+| report a bug or a conversion / CAD open failure | [GitHub bug report form](https://github.com/praveenperera/feruscad/issues/new?template=bug_report.yml) (diagnostic logs optional; redact private paths and designs) |
 | see what came from the Blood engine | [PORTED.md](PORTED.md) and the pages it links to |
 
 ## Repository layout
