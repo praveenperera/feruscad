@@ -37,8 +37,8 @@ impl ExactBody {
         ensure!(trim.off(tol)? < 0.01, "trim gap at least 0.01 mm");
         let solid = Arc::new(trim.to_solid(tol)?);
         ensure!(
-            solid.closed_surfaces().len() == 1,
-            "expected one connected shell, found separate solid surfaces"
+            solid.shell_count() == 1 || solid.bodies()?.len() == 1,
+            "expected one solid, found separate bodies"
         );
         Ok(Self { solid, trim, tips })
     }

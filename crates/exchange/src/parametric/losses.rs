@@ -56,6 +56,30 @@ fn wave_construction(part: &PlannedPart, losses: &mut Vec<Transfer>) {
         "step_drive"
     } else if shape.as_planetary_gears().is_some() {
         "planetary_gears"
+    } else if shape.as_polyhedron().is_some() {
+        "polyhedron"
+    } else if shape.as_point_hull().is_some() {
+        "point_hull"
+    } else if shape.as_relief().is_some() {
+        "relief"
+    } else if let Some((left, right, ..)) = shape.as_voxel_join() {
+        first.tool(left);
+        first.tool(right);
+        "voxel_join"
+    } else if let Some((base, tool, ..)) = shape.as_voxel_cut() {
+        first.tool(base);
+        first.tool(tool);
+        "voxel_cut"
+    } else if let Some((left, right, ..)) = shape.as_voxel_common() {
+        first.tool(left);
+        first.tool(right);
+        "voxel_common"
+    } else if let Some((base, ..)) = shape.as_lattice() {
+        first.tool(base);
+        "lattice"
+    } else if let Some((base, ..)) = shape.as_infill() {
+        first.tool(base);
+        "infill"
     } else {
         "unknown_kernel_shape"
     };
@@ -87,6 +111,24 @@ fn wave_construction(part: &PlannedPart, losses: &mut Vec<Transfer>) {
             "engraved"
         } else if op.as_pierced().is_some() {
             "pierced"
+        } else if op.as_any_shell().is_some() {
+            "any_shell"
+        } else if op.as_any_hollow().is_some() {
+            "any_hollow"
+        } else if op.as_any_shell_around().is_some() {
+            "any_shell_around"
+        } else if op.as_any_offset().is_some() {
+            "any_offset"
+        } else if op.as_voxel_offset().is_some() {
+            "voxel_offset"
+        } else if op.as_voxel_shell().is_some() {
+            "voxel_shell"
+        } else if op.as_simplify().is_some() {
+            "simplify"
+        } else if op.as_fewer_triangles().is_some() {
+            "fewer_triangles"
+        } else if op.as_relief_cut().is_some() {
+            "relief_cut"
         } else {
             "unknown_kernel_operation"
         };

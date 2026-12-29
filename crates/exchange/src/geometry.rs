@@ -183,16 +183,20 @@ pub(super) fn build(
         regions.next().is_none() && region.unstated.is_none(),
         "multiple or incomplete regions"
     );
-    let mut shells = region.stated_shells();
-    let owner = shells.next().ok_or_eyre("Missing shell")?;
-    ensure!(shells.next().is_none(), "multiple shells per body");
-    let shell = index
-        .shells(owner.as_str(), StandardIndex)
-        .ok_or_eyre("Missing shell")?;
-    ensure!(
-        region.id == shell.region && shell.unstated.is_none() && shell.members.is_empty(),
-        "incomplete shell or unsupported shell members"
-    );
+    // A hollow solid has an outer shell and one or more cavity shells.
+    // Keep their orientations together in the same trimmed body.
+    let mut shells = HashMap::new();
+    for owner in region.stated_shells() {
+        let shell = index
+            .shells(owner.as_str(), StandardIndex)
+            .ok_or_eyre("Missing shell")?;
+        ensure!(
+            region.id == shell.region && shell.unstated.is_none() && shell.members.is_empty(),
+            "incomplete shell or unsupported shell members"
+        );
+        ensure!(shells.insert(owner, false).is_none(), "duplicate shell");
+    }
+    ensure!(!shells.is_empty(), "Missing shell");
     let mut tips = HashMap::new();
     let vertex = |id: &VertexId| -> Result<V3> {
         let v = index
@@ -203,7 +207,11 @@ pub(super) fn build(
             .ok_or_eyre("Missing point")?;
         Ok(point(p.position()))
     };
-    for face in g.faces.iter().filter(|face| face.shell == *owner) {
+    for face in &g.faces {
+        let Some(seen) = shells.get_mut(&face.shell) else {
+            continue;
+        };
+        *seen = true;
         let carrier = index
             .surfaces(face.surface.as_str(), StandardIndex)
             .ok_or_eyre("Missing surface")?;
@@ -319,7 +327,7 @@ pub(super) fn build(
             is_open_side: false,
         });
     }
-    ensure!(!b.faces.is_empty(), "No shell faces");
+    ensure!(shells.values().all(|seen| *seen), "No shell faces");
     crate::ExactBody::with_point_loops(b, tips, tolerance)
 }
 

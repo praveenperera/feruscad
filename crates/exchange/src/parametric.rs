@@ -319,7 +319,54 @@ pub(crate) fn wave_boundary(
         });
         return std::sync::Arc::new(found);
     }
+    if let Some(body) = part.wave2e_body()
+        && (body.first.as_voxel_join().is_some()
+            || body.first.as_voxel_cut().is_some()
+            || body.first.as_voxel_common().is_some()
+            || body.first.as_lattice().is_some()
+            || body.first.as_infill().is_some()
+            || body.then.iter().any(|(_, op)| {
+                op.as_voxel_offset().is_some()
+                    || op.as_voxel_shell().is_some()
+                    || op.as_any_shell().is_some()
+                    || op.as_any_hollow().is_some()
+                    || op.as_any_shell_around().is_some()
+                    || op.as_any_offset().is_some()
+            }))
+        && let Some(faceted) = sampled_boundary(source)
+    {
+        transfers.push(Transfer {
+            origin: Origin::Generated,
+            outcome: Outcome::Translated,
+            ..omitted(&body.name, "geometry", "sampled_boundary")
+                .detail("Planar faces preserve the rebuilt sampling mesh")
+        });
+        return std::sync::Arc::new(faceted);
+    }
     source.clone()
+}
+
+// Give sampled triangles planar supports without changing the mesh. Never
+// replace a recorded curve or spline, or accept an unresolved sliver.
+fn sampled_boundary(source: &feruscad_kernel::Solid) -> Option<feruscad_kernel::Solid> {
+    use feruscad_kernel::Surface;
+    let topology = source.topology().ok()?;
+    let faces = topology.faces();
+    if faces.iter().all(|face| face.is_exact())
+        || faces.iter().any(|face| {
+            face.spline().is_some()
+                || (face.is_exact() && !matches!(face.surface(), Surface::Flat { .. }))
+        })
+    {
+        return None;
+    }
+    let faceted = source.with_faces_by_angle(0.0).ok()?;
+    let recorded = faceted.topology().ok()?;
+    let planar = recorded
+        .faces()
+        .iter()
+        .all(|face| face.is_exact() && matches!(face.surface(), Surface::Flat { .. }));
+    planar.then_some(faceted)
 }
 
 pub(crate) fn fixed_intent(

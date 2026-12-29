@@ -612,6 +612,64 @@ fn move_bindings(by: &PlannedTransform) -> Result<Bindings, Reason> {
 pub(crate) const WAVE_LOSS: &str =
     "Wave 2E body has no editable FreeCAD construction and requires a checked fixed solid";
 
+// The public transfer summary uses WAVE_LOSS for the entire recipe.
+// Keep the individual operations visible in the saved document too.
+fn wave_report(plan: &crate::parametric::PlannedPart, objects: &mut Objects) -> Option<Report> {
+    let wave = plan.wave2e_body()?;
+    let shape = &wave.first;
+    let mut describe = |key: &Key, kind: Option<&str>| {
+        let Some(kind) = kind else {
+            return WAVE_LOSS.to_owned();
+        };
+        let message = format!(
+            "{} / {key} ({kind}) requires a checked fixed solid in FreeCAD.",
+            plan.name
+        );
+        if !objects.comment.is_empty() {
+            objects.comment.push(' ');
+        }
+        objects.comment.push_str(&message);
+        message
+    };
+    let first = [
+        shape.as_stock().is_some().then_some("stock"),
+        shape.as_polyhedron().is_some().then_some("polyhedron"),
+        shape.as_point_hull().is_some().then_some("point_hull"),
+        shape.as_relief().is_some().then_some("relief"),
+        shape.as_voxel_join().is_some().then_some("voxel_join"),
+        shape.as_voxel_cut().is_some().then_some("voxel_cut"),
+        shape.as_voxel_common().is_some().then_some("voxel_common"),
+        shape.as_lattice().is_some().then_some("lattice"),
+        shape.as_infill().is_some().then_some("infill"),
+    ]
+    .into_iter()
+    .flatten()
+    .next();
+    let mut losses = vec![describe(&wave.name, first)];
+    for (key, op) in &wave.then {
+        let kind = [
+            op.as_any_shell().is_some().then_some("any_shell"),
+            op.as_any_hollow().is_some().then_some("any_hollow"),
+            op.as_any_shell_around()
+                .is_some()
+                .then_some("any_shell_around"),
+            op.as_any_offset().is_some().then_some("any_offset"),
+            op.as_voxel_offset().is_some().then_some("voxel_offset"),
+            op.as_voxel_shell().is_some().then_some("voxel_shell"),
+            op.as_simplify().is_some().then_some("simplify"),
+            op.as_fewer_triangles()
+                .is_some()
+                .then_some("fewer_triangles"),
+            op.as_relief_cut().is_some().then_some("relief_cut"),
+        ]
+        .into_iter()
+        .flatten()
+        .next();
+        losses.push(describe(key, kind));
+    }
+    Some(Report { losses })
+}
+
 struct Body {
     mirror: Option<solid::Mirror>,
     base: Option<brep::Surface>,
@@ -962,7 +1020,7 @@ fn write_archive(
             continue;
         }
         let mut planned_bodies = Vec::with_capacity(plan.body_count());
-        if plan.wave2e_body().is_some() {
+        if let Some(report) = wave_report(plan, &mut planner.objects) {
             let body = part.single_body().ok_or_else(|| {
                 OutputError::History(format!("{}: expected one rebuilt Wave 2E body", plan.name))
             })?;
@@ -978,9 +1036,7 @@ fn write_archive(
                     base: Some(surface),
                     mirror: None,
                     editable: Vec::new(),
-                    report: Report {
-                        losses: vec![WAVE_LOSS.into(); body.steps.len()],
-                    },
+                    report,
                 },
             ));
         }
