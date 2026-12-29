@@ -162,9 +162,20 @@ impl Case {
                         .flat_map(|c| &c.sizes)
                         .any(|s| s.name == "radius_x" && s.value == value)
                 );
+            } else if self.name == "bevel" {
+                let written = built
+                    .write_with_history(&key("native"), HistoryMode::Strict)
+                    .unwrap_or_else(|e| panic!("{}: {e}", self.name));
+                assert!(!written.bytes.is_empty());
+                assert!(written.transfers.iter().all(|t| !t.outcome.is_loss()));
             } else {
                 assert!(
-                    matches!(built.write_with_history(&key("native"),HistoryMode::Strict),Err(OutputError::History(why)) if why.contains("extrusion-only"))
+                    matches!(
+                        built.write_with_history(&key("native"), HistoryMode::Strict),
+                        Err(OutputError::History(_))
+                    ),
+                    "{}",
+                    self.name
                 );
             }
             match self.name {

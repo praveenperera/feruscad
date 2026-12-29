@@ -394,7 +394,7 @@ fn invalid_paths_and_missing_points_are_refused_inside_operations() {
 }
 
 #[test]
-fn computed_geometry_exports_without_claiming_editable_history() {
+fn computed_geometry_exports_strict_when_native_and_fixed_when_computed() {
     let plan = model(path(), vec![])
         .with_output(PlannedOutput {
             name: key("cad"),
@@ -416,11 +416,11 @@ fn computed_geometry_exports_without_claiming_editable_history() {
         .unwrap();
     assert_eq!(sketch.elements.len(), 4);
     assert!(sketch.constraints.iter().any(|c| c.kind == "profile2d"));
-    assert!(matches!(
-        built.write_with_history(&key("cad"), HistoryMode::Strict),
-        Err(OutputError::History(_))
-    ));
-    assert!(!built.write(&key("cad")).unwrap().bytes.is_empty());
+    let strict_path = built
+        .write_with_history(&key("cad"), HistoryMode::Strict)
+        .unwrap();
+    assert!(!strict_path.bytes.is_empty());
+    assert!(strict_path.transfers.iter().all(|t| !t.outcome.is_loss()));
     assert!(!built.write(&key("step")).unwrap().bytes.is_empty());
     let body = built.part(&key("plate")).unwrap().single_body().unwrap();
     assert!(
@@ -428,4 +428,24 @@ fn computed_geometry_exports_without_claiming_editable_history() {
             .unwrap()
             .is_empty()
     );
+
+    let offset_plan = model(
+        Profile2d::Offset {
+            base: Box::new(path()),
+            distance: var("offset"),
+            join: PlannedCornerJoin::Round,
+        },
+        vec![],
+    )
+    .with_output(PlannedOutput {
+        name: key("cad"),
+        format: OutputFormat::FreeCad,
+    })
+    .unwrap();
+    let offset_built = offset_plan.rebuild().unwrap();
+    assert!(matches!(
+        offset_built.write_with_history(&key("cad"), HistoryMode::Strict),
+        Err(OutputError::History(_))
+    ));
+    assert!(!offset_built.write(&key("cad")).unwrap().bytes.is_empty());
 }

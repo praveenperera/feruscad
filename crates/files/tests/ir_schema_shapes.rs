@@ -99,14 +99,30 @@ fn malformed_shapes_fail_at_definition() {
 }
 
 #[test]
-fn strict_history_refuses_each_shape_and_step_keeps_geometry() {
+fn strict_history_matches_native_freecad_support_and_step_keeps_geometry() {
     for case in cases() {
         let built = case.initial().rebuild().unwrap();
-        assert!(
-            matches!(built.write_with_history(&key("native"), HistoryMode::Strict),Err(OutputError::History(why)) if why.contains("extrusion-only")),
-            "{}",
-            case.name
-        );
+        let strict = built.write_with_history(&key("native"), HistoryMode::Strict);
+        match case.name {
+            "cone" | "sphere" | "torus" | "revolve" | "loft" | "mirror" => {
+                let written = strict.unwrap_or_else(|e| panic!("{}: {e}", case.name));
+                assert!(!written.bytes.is_empty(), "{}", case.name);
+                assert!(
+                    written.transfers.iter().all(|t| !t.outcome.is_loss()),
+                    "{}: {:?}",
+                    case.name,
+                    written.transfers
+                );
+            }
+            _ => {
+                assert!(
+                    matches!(strict, Err(OutputError::History(_))),
+                    "{}: expected strict history refusal, got {:?}",
+                    case.name,
+                    strict.map(|w| w.bytes.len())
+                );
+            }
+        }
         assert!(
             !built
                 .write(&key("step"))
