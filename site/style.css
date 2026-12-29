@@ -668,8 +668,14 @@ pre code { font: inherit; }
   background-size: 22px 22px; background-position: center;
 }
 .home-tool-art img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; }
-.home-tool-body { display: flex; flex-direction: column; justify-content: center; gap: .3rem; padding: 1rem 1.15rem; min-width: 0; }
-.home-tool-kind { font: 600 .72rem/1.2 var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--soft); }
+.home-tool-body { display: flex; flex-direction: column; justify-content: center; gap: .35rem; padding: 1rem 1.15rem; min-width: 0; }
+.tool-title { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .6rem; }
+.tool-badge {
+  display: inline-flex; align-items: center; padding: .24rem .52rem; border-radius: 999px;
+  font: 600 .7rem/1 var(--mono); letter-spacing: .04em; text-transform: uppercase; white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--mark) 38%, var(--line));
+  background: color-mix(in srgb, var(--mark) 8%, var(--ground)); color: var(--mark);
+}
 .home-tool-body h3 { font-size: 1.18rem; }
 .home-tool-body h3 a { text-decoration: none; }
 .home-tool-body h3 a::after { content: ""; position: absolute; inset: 0; }

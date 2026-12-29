@@ -296,6 +296,8 @@ async function checkGallery(viewport, colorScheme) {
   const cards = page.locator(".tool-card");
   assert.deepEqual(await cards.locator("h3").allTextContents(), TOOLS.map(({ name }) => name));
   assert.deepEqual(await cards.locator("a").evaluateAll((links) => links.map((link) => link.getAttribute("href"))), TOOLS.map(({ path }) => path));
+  assert.deepEqual(await page.locator(".tool-badge").allTextContents(), ["Experimental"], `${label}: only CAD converter shows Experimental badge`);
+  assert.equal(await cards.filter({ has: page.locator('a[href="/convert/"]') }).locator(".tool-badge").isVisible(), true, `${label}: CAD converter Experimental badge visible`);
   const routeLinks = await page.locator(".tool-routes a").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
   assert.deepEqual(routeLinks, CONVERSION_ROUTES, `${label}: all 13 conversion pages discoverable from /tools/`);
 
@@ -352,6 +354,9 @@ async function checkHomepageTools(viewport, colorScheme) {
     await section.locator(".home-tool-card h3 a").evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
     TOOLS.map(({ path }) => path),
   );
+  assert.equal(await section.locator(".home-tool-kind").count(), 0, `${label}: no repeated kind labels`);
+  assert.deepEqual(await section.locator(".tool-badge").allTextContents(), ["Experimental"], `${label}: only CAD converter shows Experimental badge`);
+  assert.equal(await section.locator('.home-tool-card:has(a[href="/convert/"]) .tool-badge').isVisible(), true, `${label}: homepage CAD converter Experimental badge visible`);
   assert.equal(await section.locator('.bar a[href="/tools/"]').isVisible(), true, `${label}: Browse all tools link`);
   assert.deepEqual(await page.locator("footer nav a").allTextContents(), ["GitHub", "Tools", "Documentation", "AI agents", "License"]);
   assert.equal(await page.locator('footer nav a[href="/tools/"]').isVisible(), true, `${label}: footer Tools link`);
