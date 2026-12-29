@@ -4,7 +4,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `tools/drill-guide/`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |

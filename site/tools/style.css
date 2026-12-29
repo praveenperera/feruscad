@@ -15,7 +15,7 @@
   background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
   background-size: 28px 28px; background-position: center;
 }
-.tool-art img { display: block; width: 100%; height: auto; padding: 1.1rem 1.1rem 0; }
+.tool-art img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; padding: 1.1rem 1.1rem 0; }
 .tool-art p {
   display: flex; align-items: center; gap: .7rem; padding: .3rem 1.4rem 1rem;
   font: .8rem var(--mono); letter-spacing: .02em; color: var(--soft);

@@ -15,6 +15,7 @@ if (SCREENSHOT_DIR) mkdirSync(SCREENSHOT_DIR, { recursive: true });
 const TOOLS = [
   { path: "/convert/", name: "CAD converter", h1: "Convert CAD files" },
   { path: "/tools/organizer/", name: "Drawer organizer", h1: "Custom drawer organizer." },
+  { path: "/tools/drill-guide/", name: "Cabinet pull drill guide", h1: "Cabinet pull drill guide." },
 ];
 const GALLERY = { path: "/tools/", name: "All tools", h1: "Tools for CAD and 3D\u00a0printing." };
 const MENU = [...TOOLS, GALLERY];
@@ -35,7 +36,7 @@ const sitePages = readdirSync(SITE_DIR, { recursive: true })
   .map((file) => ({ path: `/${dirname(file)}/`.replace("/./", "/"), html: readFileSync(join(SITE_DIR, file), "utf8") }))
   .filter(({ html }) => html.includes('<header class="top wrap">'));
 const pathsWithMenu = sitePages.map(({ path }) => path);
-for (const path of ["/", "/agents/", "/tools/organizer/", "/convert/", "/convert/step-to-stl/", "/tools/"]) assert.ok(pathsWithMenu.includes(path), path);
+for (const path of ["/", "/agents/", "/tools/organizer/", "/tools/drill-guide/", "/convert/", "/convert/step-to-stl/", "/tools/"]) assert.ok(pathsWithMenu.includes(path), path);
 
 const menuOf = (html) => /<details class="tools-menu">[^]*?<\/details>/.exec(html)?.[0];
 const sharedMenu = menuOf(sitePages.find(({ path }) => path === "/agents/").html);
