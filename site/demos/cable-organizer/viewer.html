@@ -1221,7 +1221,7 @@ select {
     state.yaw = camera.yaw;
     state.pitch = camera.pitch;
     state.dist = camera.dist;
-    state.target = camera.target;
+    state.target = camera.target.slice();
     state.moved = true;
     state.dirty = true;
   }
@@ -1665,9 +1665,10 @@ select {
     changed();
   });
 
-  // The state behind the # of the address, so that a link shows what somebody saw
+  // The state behind the # of the address, so that a link shows what somebody saw. Names are in order of the alphabet, so that
+  // a model with the same parts in another order writes the same link
   function namesWhere(is) {
-    return gpuParts.filter(is).map(function (p) { return p.name; });
+    return gpuParts.filter(is).map(function (p) { return p.name; }).sort();
   }
 
   function hashNow() {
@@ -1860,6 +1861,7 @@ select {
   }
 
   function panBy(dx, dy) {
+    if (dx === 0 && dy === 0) return;
     touched();
     var cam = cameraBasis();
     var h = canvas.clientHeight || 600;
@@ -1884,8 +1886,10 @@ select {
   }
 
   function zoomBy(factor) {
+    var dist = clampZoom(state.dist * factor);
+    if (factor === 1 || dist === state.dist) return;
     touched();
-    state.dist = clampZoom(state.dist * factor);
+    state.dist = dist;
     state.moved = true;
     state.dirty = true;
   }

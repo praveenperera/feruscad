@@ -3214,12 +3214,17 @@ fn build() -> Result<Design> {
         observer.disconnect();
       }).observe(document, { childList: true, subtree: true });
     });
-    // refuses the checks of one build on request, after its preview has shown
+    // refuses the checks of one build on request, after its preview has shown, or holds them until `startChecks`
     await page.addInitScript(() => {
       if (window !== window.top) return;
       const RealWorker = window.Worker;
       window.Worker = class RefusingWorker extends RealWorker {
         postMessage(message) {
+          if (message.op === "finish" && window.holdChecks) {
+            window.holdChecks = false;
+            window.startChecks = () => super.postMessage(message);
+            return;
+          }
           if (message.op !== "finish" || !window.refuseChecks) return super.postMessage(message);
           window.refuseChecks = false;
           const summary = { check_text: "refused: walls too thin\n", errors: ["walls too thin"] };
@@ -3344,6 +3349,20 @@ fn build() -> Result<Design> {
       await page.waitForFunction(() => JSON.parse(document.getElementById("demo-view").contentWindow.fcadViewer.view()).camera);
       await drawn();
     };
+    // a sideways scroll and a right click by a still hand, neither of which moves the camera
+    const touchWithoutMoving = async (label) => {
+      const before = await readView();
+      await viewer.locator("#canvas").evaluate((canvas) => {
+        const at = { clientX: 90, clientY: 90, button: 2, bubbles: true, cancelable: true };
+        canvas.dispatchEvent(new WheelEvent("wheel", { ...at, deltaX: 120, deltaY: 0 }));
+        for (const type of ["mousedown", "mousemove", "mouseup"]) canvas.dispatchEvent(new MouseEvent(type, at));
+      });
+      assert.deepEqual(await readView(), before, `${label}: input that moves nothing must not change the view`);
+    };
+    const clickPart = (name, button = null) => viewer.locator(".part-row").evaluateAll((rows, [part, text]) => {
+      const row = rows.find((own) => own.textContent.includes(part));
+      (text ? [...row.querySelectorAll("button")].find((own) => own.textContent === text) : row).click();
+    }, [name, button]);
     const assertKept = (label, got, want, { inSight = true } = {}) => {
       assert.deepEqual(got.camera, want.camera, `${label}: zoom, pan and orbit must stay`);
       assert.equal(got.link, want.link, `${label}: the rest of the view must stay`);
@@ -3507,11 +3526,14 @@ fn build() -> Result<Design> {
 
     // a model without the chosen plate shows another one, and the choice comes back with the plate
     const onePlate = staticHtml;
-    const twoPlates = staticHtml.replace(/var DATA = (.*);/, (_, text) => {
+    const withData = (change) => staticHtml.replace(/var DATA = (.*);/, (_, text) => {
       const data = JSON.parse(text);
+      change(data);
+      return `var DATA = ${JSON.stringify(data)};`;
+    });
+    const twoPlates = withData((data) => {
       data.plates.push({ ...data.plates[0], number: 2 });
       data.parts[1].plate = 2;
-      return `var DATA = ${JSON.stringify(data)};`;
     });
     const show = (label, html, isUnchecked = false) => afterNewPage(`${vp.name} ${label}`, () => page.evaluate(([own, pending]) => {
       const api = window.FERUSCAD_SHOWCASE;
@@ -3553,29 +3575,95 @@ fn build() -> Result<Design> {
     held = await moveCamera(`${vp.name} checked without the plate`);
     assert.equal(held.link, "#view=plate-1&up=y");
     assertKept(`${vp.name} moved on another plate`, await show("moved on another plate", twoPlates), held);
+    // input that moves nothing is no choice of another view
+    held = await choosePlate2();
+    await show("checked without the plate, untouched", onePlate);
+    await touchWithoutMoving(`${vp.name} checked without the plate, untouched`);
+    assertKept(`${vp.name} the plate after a sideways scroll`, await show("the plate after a sideways scroll", twoPlates), held);
+    // a preview without the hidden part is another view, so what somebody does there ends with it
+    await show("a part to hide", onePlate);
+    await viewer.locator("#btnPlate").evaluate((el) => el.click());
+    await clickPart("tray");
+    held = await moveCamera(`${vp.name} hidden part`);
+    assert.equal(held.link, "#view=plate-1&up=y&hide=tray");
+    await show("preview with a new name", withData((data) => { data.parts[0].name = "saucer"; }), true);
+    await moveCamera(`${vp.name} preview with a new name`);
+    assertKept(`${vp.name} refused with a new name`, await show("refused with a new name", onePlate), held);
+    // the same parts in another order are the same view, so what somebody does there stays
+    await clickPart("tray", "Ghost");
+    await clickPart("pot", "Ghost");
+    await show("preview in another order", withData((data) => {
+      data.parts.reverse();
+      data.tracks = [];
+    }), true);
+    held = await moveCamera(`${vp.name} preview in another order`);
+    assert.equal(held.link, "#view=plate-1&up=y&ghost=pot,tray");
+    assertKept(`${vp.name} refused in another order`, await show("refused in another order", onePlate), held);
+    await clickPart("tray", "Ghost");
+    await clickPart("pot", "Ghost");
 
     if (hasWasm) {
       await page.click("#code-tab");
       const example = await page.locator("#demo-editor").inputValue();
-      const run = async (label, placed, state) => {
-        const source = example.replace(/part\("(tray|pot)", /g, (own) => `${own}plate: ${placed.shift()}, spot: (0mm, 0mm), `);
-        assert.equal(placed.length, 0, "the example must have the tray and the pot");
-        return afterNewPage(`${vp.name} ${label}`, async () => {
-          await page.locator("#demo-editor").evaluate((el, text) => {
-            el.value = text;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-          }, source);
-          await page.click("#playground-run");
-          await page.waitForFunction((want) => document.getElementById("playground-status").dataset.state === want, state);
-        }, "blob:");
+      const placedOn = (...plates) => {
+        const source = example.replace(/part\("(tray|pot)", /g, (own) => `${own}plate: ${plates.shift()}, spot: (0mm, 0mm), `);
+        assert.equal(plates.length, 0, "the example must have the tray and the pot");
+        return source;
       };
-      await run("plates in the code", [1, 2], "ready");
+      const type = async (source) => {
+        await page.locator("#demo-editor").evaluate((el, text) => {
+          el.value = text;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }, source);
+        await page.click("#playground-run");
+      };
+      const statusIs = (state) =>
+        page.waitForFunction((want) => document.getElementById("playground-status").dataset.state === want, state);
+      const run = (label, source, state) => afterNewPage(`${vp.name} ${label}`, async () => {
+        await type(source);
+        await statusIs(state);
+      }, "blob:");
+      // moves the camera of a preview whose parts overlap, before its checks find that out
+      const refuseAfterMove = async (label, source) => {
+        await afterNewPage(`${vp.name} ${label}, preview`, async () => {
+          await page.evaluate(() => { window.holdChecks = true; });
+          await type(source);
+        }, "blob:", { isUnchecked: true });
+        const moved = await moveCamera(`${vp.name} ${label}, preview`);
+        const refused = await afterNewPage(`${vp.name} ${label}`, async () => {
+          await page.evaluate(() => window.startChecks());
+          await statusIs("error");
+        }, "http:");
+        return { moved, refused };
+      };
+      await run("plates in the code", placedOn(1, 2), "ready");
       await viewer.locator("#btnUp").evaluate((el) => el.closest("body").querySelector("#btnPlate").click());
       held = await choosePlate2();
-      const overlapped = await run("overlap on plate 1", [1, 1], "error");
+      const overlapped = await run("overlap on plate 1", placedOn(1, 1), "error");
       assert.match(await page.locator("#demo-check").textContent(), /tray|pot/);
       assertKept(`${vp.name} overlap on plate 1`, overlapped, held, { inSight: false });
       assert.equal(await shownPlate(), "Plate 2");
+
+      await afterNewPage(`${vp.name} example with one plate`, () => page.click("#playground-reset"), "http:");
+      assert.equal(await shownPlate(), "only plate");
+      await touchWithoutMoving(`${vp.name} example with one plate`);
+      assertKept(`${vp.name} plates in the code again`,
+        await run("plates in the code again", placedOn(1, 2), "ready"), held, { inSight: false });
+
+      await afterNewPage(`${vp.name} example to hide a part of`, () => page.click("#playground-reset"), "http:");
+      await viewer.locator("#btnReset").evaluate((el) => el.click());
+      await clickPart("tray");
+      held = await moveCamera(`${vp.name} hidden tray`);
+      const renamed = placedOn(1, 1).replace('part("tray"', 'part("saucer"');
+      const { refused: afterRename } = await refuseAfterMove("overlap with a new name", renamed);
+      assertKept(`${vp.name} overlap with a new name`, afterRename, held, { inSight: false });
+
+      await clickPart("tray", "Ghost");
+      await clickPart("pot", "Ghost");
+      const reversed = placedOn(1, 1).replace("parts: [tray, pot]", "parts: [pot, tray]");
+      const { moved, refused: afterReorder } = await refuseAfterMove("overlap in another order", reversed);
+      assert.match(moved.link, /ghost=pot,tray$/);
+      assertKept(`${vp.name} overlap in another order`, afterReorder, moved, { inSight: false });
       await page.click("#customize-tab");
     }
 
