@@ -185,39 +185,64 @@ fn build() -> Result<Design> {
 }
 
 #[test]
-fn missing_choice_and_switch_parameters_report_the_override() {
-    for (name, declaration, value) in [
-        ("fit", "Fit = .Sliding", "Loose"),
-        ("lid", "Bool = false", "true"),
-    ] {
-        let model = MODEL
-            .replace(
-                "fn build()",
-                &format!("/// Optional setting\ninput {name}: {declaration}\nfn build()"),
-            )
-            .replace(
-                "    let stock",
-                &format!("    let _setting = {name}\n    let stock"),
-            );
-        let folder = Folder::new(name, &[("model.fcad", &model)]);
-        let args = ["--set", &format!("{name}={value}"), "--fcstd", "part.FCStd"];
-        let (code, text) = folder.told(
-            &[
-                &["export", "model.fcad", "--json", "--cad-history", "strict"][..],
-                &args,
-            ]
-            .concat(),
-        );
-        assert_eq!(code, 1, "{text}");
-        let reason = format!("no CAD parameter for {name}");
-        assert_has(&text, &["cad_history_refused", &reason]);
-        assert!(!folder.0.join("part.FCStd").exists());
-        let report = export(&folder, &args);
-        assert_has(
-            &report["export"]["fcstd_history"]["transfers"].to_string(),
-            &[&reason],
+fn choice_override_drives_cad_and_missing_switch_reports_override() {
+    let choice_model = MODEL
+        .replace(
+            "fn build()",
+            "/// Fit class\ninput fit: Fit = .Sliding\nfn build()",
+        )
+        .replace(
+            "    let stock = rectangle(width, height: 30mm, at: (width / 2, 15mm))?.extrude(8mm)?",
+            "    let extra = match fit {\n        .Press => 0mm,\n        .Snug => 5mm,\n        .Sliding => 10mm,\n        .Loose => 20mm,\n    }\n    let span = width + extra\n    let stock = rectangle(width: span, height: 30mm, at: (span / 2, 15mm))?.extrude(8mm)?",
+        )
+        .replace("at: (width / 2, 15mm, 8mm)", "at: (span / 2, 15mm, 8mm)");
+    let choice_folder = Folder::new("choice-override", &[("model.fcad", &choice_model)]);
+    let choice_args = [&["--cad-history", "strict", "--set", "fit=Loose"][..], CAD].concat();
+    let choice_report = export(&choice_folder, &choice_args);
+    assert_eq!(
+        choice_report["parts"][0]["bodies"][0]["high_mm"][0].as_f64(),
+        Some(80.)
+    );
+    let out = &choice_report["export"];
+    for file in out["cad"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain([&out["fcstd_history"]])
+    {
+        assert_eq!(file["editability"], "editable_history", "{file}");
+    }
+    for path in ["part.f3d", "part.ipt", "part.sldprt"] {
+        assert!(
+            (solid(&choice_folder, path).bounds().size().x - 80.).abs() < 1e-4,
+            "{path}"
         );
     }
+
+    let model = MODEL
+        .replace(
+            "fn build()",
+            "/// Optional setting\ninput lid: Bool = false\nfn build()",
+        )
+        .replace("    let stock", "    let _setting = lid\n    let stock");
+    let folder = Folder::new("lid", &[("model.fcad", &model)]);
+    let args = ["--set", "lid=true", "--fcstd", "part.FCStd"];
+    let (code, text) = folder.told(
+        &[
+            &["export", "model.fcad", "--json", "--cad-history", "strict"][..],
+            &args,
+        ]
+        .concat(),
+    );
+    assert_eq!(code, 1, "{text}");
+    let reason = "no CAD parameter for lid";
+    assert_has(&text, &["cad_history_refused", reason]);
+    assert!(!folder.0.join("part.FCStd").exists());
+    let report = export(&folder, &args);
+    assert_has(
+        &report["export"]["fcstd_history"]["transfers"].to_string(),
+        &[reason],
+    );
 }
 
 #[test]

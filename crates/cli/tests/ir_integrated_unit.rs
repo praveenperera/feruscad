@@ -754,6 +754,7 @@ fn wave_2c_corpus() {
     for (path, input, value) in [
         ("examples/funnel.fcad", "width", 90.),
         ("examples/screw.fcad", "diameter", 10.),
+        ("examples/starter.fcad", "width", 72.),
         ("models/ladder/crank-slider.fcad", "throw", 12.),
         ("models/ladder/flanged-hub.fcad", "screws", 4.),
         ("models/ladder/lidded-box.fcad", "height", 50.),
@@ -769,7 +770,6 @@ fn wave_2c_corpus() {
 
 #[cfg_attr(test, test)]
 fn partial_corpus() {
-    replay_fcad("examples/starter.fcad", &[("width", 72.)], &["base"]);
     replay_fcad(
         "site/demos/phone-stand/model.fcad",
         &[("width", 84.)],
