@@ -147,6 +147,14 @@ pub enum FeatureKind {
     Cone,
     Ball,
     Ring,
+    Loft,
+    Pipe,
+    Hull,
+    Mirror,
+    Resize,
+    Shell,
+    Hollow,
+    Offset,
     /// A sketch pushed along its normal
     Prism,
     /// A sketch turned around an axis

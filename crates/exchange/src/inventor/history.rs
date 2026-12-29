@@ -515,6 +515,9 @@ impl Plan<'_> {
             topology.named_face(face)?;
         }
         match &step.work {
+            Work::Move(feruscad_files::parametric::PlannedTransform::ShapeOp(_)) => {
+                bail!("shape operations are unsupported")
+            }
             Work::Move(_) => bail!("rigid motion is unsupported"),
             Work::Pattern(_) => bail!("pattern history is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),

@@ -53,9 +53,11 @@ impl CardinalAxis {
     }
 }
 
-/// A rigid motion in part coordinates
+/// A change to a body in part coordinates. Only rigid motions can be composed or used for printing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlannedTransform {
+    /// A single solid operation, only valid as a standalone body step.
+    ShapeOp(Box<super::PlannedShapeOp>),
     /// Shift by three signed lengths
     Translate([Formula; 3]),
     /// Turn around a world axis through the origin
@@ -78,6 +80,7 @@ impl PlannedTransform {
                 Sized::length("z", z),
             ],
             Self::RotateAxis { angle, .. } => vec![Sized::angle("angle", angle)],
+            Self::ShapeOp(op) => op.sizes(),
             Self::Compose(parts) => parts.iter().flat_map(Self::sizes).collect(),
         }
     }
@@ -85,11 +88,17 @@ impl PlannedTransform {
         match self {
             Self::Translate([x, y, z]) => vec![x, y, z],
             Self::RotateAxis { angle, .. } => vec![angle],
+            Self::ShapeOp(op) => op.formulas_mut(),
             Self::Compose(parts) => parts.iter_mut().flat_map(Self::formulas_mut).collect(),
         }
     }
     pub(crate) fn resolve(&self, p: &Parameters) -> Result<Placement, FrameError> {
         let map = match self {
+            Self::ShapeOp(_) => {
+                return Err(FrameError::Shape(
+                    feruscad_kernel::ShapeErrorKind::BadSize.into(),
+                ));
+            }
             Self::Translate([x, y, z]) => Affine::shift(v3(
                 p.as_kind(x, Dimension::LENGTH)?,
                 p.as_kind(y, Dimension::LENGTH)?,

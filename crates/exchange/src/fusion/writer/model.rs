@@ -126,6 +126,9 @@ pub(super) fn preflight(
     let mut later: Vec<Cut> = Vec::new();
     let check = |index, step: &PlannedFeature| -> Result<Option<Cut>> {
         let (on, sketch, depth) = match &step.work {
+            Work::Move(feruscad_files::parametric::PlannedTransform::ShapeOp(_)) => {
+                bail!("shape operations are unsupported")
+            }
             Work::Move(_) => bail!("rigid motion is unsupported"),
             Work::Pattern(_) => bail!("pattern history is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
@@ -576,6 +579,9 @@ impl<'a> Translation<'a> {
         index: usize,
     ) -> Result<()> {
         match &step.work {
+            Work::Move(feruscad_files::parametric::PlannedTransform::ShapeOp(_)) => {
+                bail!("shape operations are unsupported")
+            }
             Work::Move(_) => bail!("rigid motion is unsupported"),
             Work::Pattern(_) => bail!("pattern history is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),

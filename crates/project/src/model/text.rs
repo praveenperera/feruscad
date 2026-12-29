@@ -1,8 +1,9 @@
 //! A parametric model in JSON, and the way back to one that is checked
 
 mod mechanical;
+mod shapes;
 use mechanical::{MechanicalText, PrintText};
-
+use shapes::{ShapeOpText, ShapeText};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -120,6 +121,7 @@ enum PlaneText {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum FirstWorkText {
     Mechanical(MechanicalText),
+    Shape(ShapeText),
     Pad {
         on: PlaneText,
         sketch: SketchText,
@@ -148,6 +150,9 @@ enum TransformText {
 impl TransformText {
     fn of(motion: &PlannedTransform) -> Written<Self> {
         Ok(match motion {
+            PlannedTransform::ShapeOp(_) => {
+                return Err(NotPortable::Text("expected a rigid motion".into()));
+            }
             PlannedTransform::Translate(by) => {
                 Self::Translate(triple(by.each_ref(), FormulaText::of)?)
             }
@@ -177,6 +182,7 @@ enum WorkText {
         layout: Box<LayoutText>,
         op: PatternOpText,
     },
+    ShapeOp(ShapeOpText),
     Move(TransformText),
     Join(OperandText),
     Cut(OperandText),
@@ -324,6 +330,7 @@ impl LayoutText {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum OperandText {
     Mechanical(MechanicalText),
+    Shape(ShapeText),
     Prism {
         on: PlaneText,
         sketch: SketchText,
@@ -738,7 +745,9 @@ impl ModelText {
         self.parts.iter().flat_map(|own| {
             let single = own.first.iter().filter_map(move |first| match &first.work {
                 FirstWorkText::Imported(solid) => Some(((&own.name.0, &own.name.0), solid)),
-                FirstWorkText::Pad { .. } | FirstWorkText::Mechanical(_) => None,
+                FirstWorkText::Pad { .. }
+                | FirstWorkText::Mechanical(_)
+                | FirstWorkText::Shape(_) => None,
             });
             let multi =
                 own.bodies
@@ -748,7 +757,9 @@ impl ModelText {
                         FirstWorkText::Imported(solid) => {
                             Some(((&own.name.0, &body.name.0), solid))
                         }
-                        FirstWorkText::Pad { .. } | FirstWorkText::Mechanical(_) => None,
+                        FirstWorkText::Pad { .. }
+                        | FirstWorkText::Mechanical(_)
+                        | FirstWorkText::Shape(_) => None,
                     });
             single.chain(multi)
         })
@@ -848,6 +859,7 @@ impl BodyText {
                 origin: (*origin).into(),
             },
             FirstWork::Mechanical(m) => FirstWorkText::Mechanical(MechanicalText::of(m)?),
+            FirstWork::Shape(shape) => FirstWorkText::Shape(ShapeText::of(shape, remaining)?),
             FirstWork::Imported(_) => {
                 let part = owner.unwrap_or(&own.name);
                 let solid = solids.remove(&(part.clone(), own.name.clone()));
@@ -889,6 +901,7 @@ impl BodyText {
                 }
             }
             FirstWorkText::Mechanical(m) => FirstWork::Mechanical(m.mechanical()?),
+            FirstWorkText::Shape(shape) => FirstWork::Shape(shape.shape(remaining)?),
             FirstWorkText::Imported(_) => {
                 let part = owner.unwrap_or(&name);
                 let solid = solids.get(&(part.clone(), name.clone())).cloned();
@@ -986,6 +999,7 @@ impl StepText {
                     PatternOp::Body => PatternOpText::Body,
                 },
             },
+            Work::Move(PlannedTransform::ShapeOp(op)) => WorkText::ShapeOp(ShapeOpText::of(op)?),
             Work::Move(by) => WorkText::Move(TransformText::of(by)?),
             Work::Boolean { op, tool } => {
                 let tool = OperandText::of(tool, remaining)?;
@@ -1035,6 +1049,7 @@ impl StepText {
                     PatternOpText::Body => PatternOp::Body,
                 },
             }),
+            WorkText::ShapeOp(op) => Work::ShapeOp(op.operation()?),
             WorkText::Move(by) => Work::Move(by.motion()?),
             WorkText::Join(tool) => tool.boolean(Boolean::Join, remaining)?,
             WorkText::Cut(tool) => tool.boolean(Boolean::Cut, remaining)?,
@@ -1126,12 +1141,13 @@ impl DepthText {
 impl OperandText {
     fn of(tool: &Operand, remaining: usize) -> Written<Self> {
         Ok(match tool {
+            Operand::Mechanical(m) => OperandText::Mechanical(MechanicalText::of(m)?),
+            Operand::Shape(shape) => Self::Shape(ShapeText::of(shape, remaining)?),
             Operand::Prism { on, sketch, height } => OperandText::Prism {
                 on: PlaneText::of(on)?,
                 sketch: SketchText::of(sketch)?,
                 height: FormulaText::of(height)?,
             },
-            Operand::Mechanical(m) => OperandText::Mechanical(MechanicalText::of(m)?),
             Operand::Construction(body) => {
                 let next = remaining.checked_sub(1).ok_or(NotPortable::ToolNesting)?;
                 let nested = BodyText::of(body, None, &mut BTreeMap::new(), next)?;
@@ -1141,6 +1157,7 @@ impl OperandText {
             }
         })
     }
+
     fn boolean(self, op: Boolean, remaining: usize) -> Read<Work> {
         Ok(Work::Boolean {
             op,
@@ -1150,6 +1167,7 @@ impl OperandText {
 
     fn operand(self, remaining: usize) -> Read<Operand> {
         let tool = match self {
+            Self::Shape(shape) => Operand::Shape(shape.shape(remaining)?),
             Self::Prism { on, sketch, height } => {
                 let (sketch, legacy_offset) = sketch.sketch()?;
                 Operand::Prism {

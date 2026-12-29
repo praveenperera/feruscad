@@ -158,7 +158,7 @@ fn imported(parts: &[PlannedPart]) -> impl Iterator<Item = ((&Key, &Key), &Arc<S
     parts.iter().flat_map(|own| {
         own.bodies().filter_map(move |body| match &body.first.work {
             FirstWork::Imported(solid) => Some(((&own.name, &body.name), solid)),
-            FirstWork::Pad { .. } | FirstWork::Mechanical(_) => None,
+            FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => None,
         })
     })
 }

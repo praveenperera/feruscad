@@ -264,6 +264,7 @@ pub(super) fn lower(
                     features.insert(name.clone(), kind.owner());
                     Ok(1)
                 }
+                Work::Move(feruscad_files::parametric::PlannedTransform::ShapeOp(_)) => bail!("shape operations are unsupported"),
                 Work::Move(_) => bail!("rigid motion is unsupported"),
             Work::Pattern(_) => bail!("pattern history is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),

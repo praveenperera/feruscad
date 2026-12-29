@@ -305,6 +305,7 @@ fn chain(
     };
     let first = &plan.first;
     let kind = match first.work {
+        FirstWork::Shape(ref shape) => shape.kind(),
         FirstWork::Pad { .. } => FeatureKind::Pad,
         FirstWork::Imported(_) => FeatureKind::Imported,
         FirstWork::Mechanical(_) => FeatureKind::Mechanical,
@@ -374,6 +375,7 @@ fn chain(
                 Work::Pad { .. } => FeatureKind::Pad,
                 Work::Pocket { .. } => FeatureKind::Pocket,
                 Work::Round { .. } => FeatureKind::Fillet,
+                Work::Move(crate::parametric::PlannedTransform::ShapeOp(ref op)) => op.kind(),
                 Work::Move(_) => FeatureKind::Move,
                 Work::Chamfer { .. } => FeatureKind::Chamfer,
             },

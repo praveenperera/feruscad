@@ -107,6 +107,14 @@ pub enum RebuildError {
         /// What is wrong
         why: ShapeError,
     },
+    /// A sweep, hull or wall that the kernel could not make.
+    #[error("{of}: {why}")]
+    Operation {
+        /// Owning step.
+        of: String,
+        /// The kernel diagnostic.
+        why: String,
+    },
     /// A drill that cannot enter or cut the stock.
     #[error("{of}: {why}")]
     Drill {
@@ -340,7 +348,7 @@ fn is_round(face: &Face) -> bool {
 /// The step that is being built
 pub(super) struct Step<'a> {
     part: &'a str,
-    name: &'a Key,
+    pub(super) name: &'a Key,
 }
 
 impl fmt::Display for Step<'_> {
@@ -366,7 +374,7 @@ impl Step<'_> {
         }
     }
 
-    fn lost(&self) -> impl Fn(FaceNameError) -> RebuildError {
+    pub(super) fn lost(&self) -> impl Fn(FaceNameError) -> RebuildError {
         let of = self.to_string();
         move |why| RebuildError::LostFace {
             of: of.clone(),
@@ -397,7 +405,7 @@ impl Step<'_> {
         }
     }
 
-    fn solved(
+    pub(super) fn solved(
         &self,
         parameters: &Parameters,
         sketch: &PlannedSketch,
@@ -670,11 +678,11 @@ fn plane_of_face(through: V3, outward: Direction) -> Result<Plane, ShapeError> {
 }
 
 /// A body while its steps go on
-struct Growing {
-    solid: Arc<Solid>,
-    history: History,
-    sketches: Vec<SketchState>,
-    tools: BTreeMap<Key, RebuiltBody>,
+pub(super) struct Growing {
+    pub(super) solid: Arc<Solid>,
+    pub(super) history: History,
+    pub(super) sketches: Vec<SketchState>,
+    pub(super) tools: BTreeMap<Key, RebuiltBody>,
 }
 
 impl Growing {
@@ -705,6 +713,11 @@ impl Growing {
         Ok(match tool {
             Operand::Mechanical(m) => {
                 let tool = Self::mechanical(step, m, parameters)?;
+                (tool.solid, tool.history)
+            }
+            Operand::Shape(shape) => {
+                let tool = shape.build(step, parameters)?;
+                self.sketches.extend(tool.sketches);
                 (tool.solid, tool.history)
             }
             Operand::Prism { on, sketch, height } => {
@@ -746,6 +759,7 @@ impl Growing {
         let before = Arc::clone(&self.solid);
         match work {
             Work::Pattern(plan) => plan.apply(self, step, parameters)?,
+            Work::Move(super::PlannedTransform::ShapeOp(op)) => op.apply(step, parameters, self)?,
             Work::Move(by) => {
                 let map = by.resolve(parameters).map_err(|e| step.frame(e))?.map();
                 let moved = Arc::new(before.moved(map).map_err(step.shape())?);
@@ -845,7 +859,11 @@ impl Growing {
 }
 
 impl PlannedBody {
-    fn built(&self, owner: &str, parameters: &Parameters) -> Result<RebuiltBody, RebuildError> {
+    pub(super) fn built(
+        &self,
+        owner: &str,
+        parameters: &Parameters,
+    ) -> Result<RebuiltBody, RebuildError> {
         let step = Step {
             part: owner,
             name: &self.first.name,
@@ -855,6 +873,7 @@ impl PlannedBody {
             FirstWork::Pad {
                 on, sketch, height, ..
             } => first_pad(&step, on, sketch, height, parameters)?,
+            FirstWork::Shape(shape) => shape.build(&step, parameters)?,
             FirstWork::Imported(solid) => {
                 let named = solid.named(step.name.as_str()).map_err(step.lost())?;
                 let solid = Arc::new(named);
@@ -919,7 +938,7 @@ impl PlannedPart {
     }
 }
 
-fn first_pad(
+pub(super) fn first_pad(
     step: &Step<'_>,
     on: &PlannedPlane,
     sketch: &PlannedSketch,

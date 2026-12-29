@@ -16,6 +16,7 @@ mod key;
 mod mechanical;
 mod output;
 mod rebuild;
+mod shapes;
 mod sketch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +45,7 @@ pub use mechanical::{PlannedMechanical, PlannedPrintSettings, PlannedSupports};
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
 pub use rebuild::pattern::{MAX_PATTERN_INSTANCES, PatternLayout, PatternOp, PlannedPattern};
 pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltBody, RebuiltPart, SketchState};
+pub use shapes::{PlannedPath3D, PlannedSection, PlannedShape, PlannedShapeOp};
 pub(crate) use sketch::Sized;
 pub use sketch::{
     NoDrawing, PlannedLoop, PlannedPoint, PlannedRule, PlannedSketch, SketchPlanError,
@@ -91,6 +93,14 @@ pub enum ModelError {
         of: String,
         /// What is wrong with it
         why: FormulaError,
+    },
+    /// A solid feature has invalid dimensions or inputs.
+    #[error("{feature}: {why}")]
+    InvalidShape {
+        /// Owning step.
+        feature: Key,
+        /// Failed precondition.
+        why: &'static str,
     },
     /// Drills require a circular profile without inner loops.
     #[error("{0} needs one circle for its drill")]
@@ -288,6 +298,7 @@ impl ModelParts {
         unique(part.body_names())?;
         part.check_print(&self.parameters)?;
         if let Some(print) = &part.print {
+            print.check_rigid(&part.name)?;
             self.check_sizes(part.name.as_str(), print.sizes())?;
         }
         for body in part.bodies() {
@@ -351,7 +362,7 @@ impl ModelParts {
             let sketched = own.sketch().map(PlannedSketch::sizes);
             self.check_sizes(&of(&own.name), sketched.unwrap_or_default())?;
         }
-        Ok(())
+        self.check_shapes(body)
     }
 
     fn check_sizes(&self, of: &str, sizes: Vec<sketch::Sized<'_>>) -> Result<(), ModelError> {

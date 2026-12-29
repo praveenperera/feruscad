@@ -345,6 +345,16 @@ impl Rebuilt {
                 "pattern dependencies cannot be bound in FreeCAD".into(),
             ));
         }
+        if let Some(step) = model
+            .parts()
+            .iter()
+            .flat_map(|part| part.bodies())
+            .find_map(PlannedBody::non_extrusion)
+        {
+            return Err(OutputError::History(format!(
+                "{step}: extrusion-only writers cannot emit editable solid shapes or shape operations"
+            )));
+        }
         if !model.mates().is_empty() {
             return Err(OutputError::History(
                 "mates would become fixed placements".into(),

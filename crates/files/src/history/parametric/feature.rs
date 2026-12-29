@@ -7,6 +7,7 @@ use std::sync::Arc;
 use feruscad_kernel::{FaceName, Solid};
 
 use super::frame::{PlannedPlane, PlannedTransform};
+use super::shapes::PlannedShape;
 use super::sketch::Sized;
 use super::{Formula, Key, Parameters, PlannedPattern, PlannedSketch};
 use crate::history::Origin;
@@ -175,6 +176,8 @@ impl From<StepOrigin> for Origin {
 pub enum FirstWork {
     /// An authored mechanical solid.
     Mechanical(super::PlannedMechanical),
+    /// Construct a free solid.
+    Shape(PlannedShape),
     /// A sketch on a datum plane, pushed along its normal
     Pad {
         /// Where it lies
@@ -218,6 +221,8 @@ impl Boolean {
 pub enum Operand {
     /// A mechanical solid used as a tool.
     Mechanical(super::PlannedMechanical),
+    /// Construct a free solid.
+    Shape(PlannedShape),
     /// A single finite extrusion
     Prism {
         /// Datum plane
@@ -236,7 +241,7 @@ pub enum Operand {
 pub enum Work {
     /// Repeat a tool or the preceding body.
     Pattern(PlannedPattern),
-    /// Move the solid made by the preceding steps
+    /// Transform or modify the preceding solid
     Move(PlannedTransform),
     /// Apply an independently built tool
     Boolean {
@@ -465,6 +470,7 @@ impl FirstFeature {
     /// Where the knowledge about it comes from
     pub fn origin(&self) -> Origin {
         match self.work {
+            FirstWork::Shape(_) => Origin::Authored,
             FirstWork::Imported(_) => Origin::Imported,
             FirstWork::Mechanical(_) => Origin::Authored,
             FirstWork::Pad { origin, .. } => origin.into(),
@@ -474,6 +480,7 @@ impl FirstFeature {
     pub(crate) fn sketch(&self) -> Option<&PlannedSketch> {
         match &self.work {
             FirstWork::Pad { sketch, .. } => Some(sketch),
+            FirstWork::Shape(shape) => shape.sketch(),
             FirstWork::Imported(_) | FirstWork::Mechanical(_) => None,
         }
     }
@@ -486,6 +493,7 @@ impl FirstFeature {
                 all
             }
             FirstWork::Mechanical(m) => m.sizes(),
+            FirstWork::Shape(shape) => shape.sizes(),
             FirstWork::Imported(_) => Vec::new(),
         }
     }
@@ -513,6 +521,10 @@ impl PlannedFeature {
                 tool: Operand::Mechanical(m),
                 ..
             } => m.formulas_mut(),
+            Work::Boolean {
+                tool: Operand::Shape(shape),
+                ..
+            } => shape.formulas_mut(),
             Work::Boolean {
                 tool: Operand::Construction(body),
                 ..
@@ -551,6 +563,10 @@ impl PlannedFeature {
     pub(crate) fn sketch(&self) -> Option<&PlannedSketch> {
         match &self.work {
             Work::Boolean {
+                tool: Operand::Shape(shape),
+                ..
+            } => shape.sketch(),
+            Work::Boolean {
                 tool: Operand::Construction(_) | Operand::Mechanical(_),
                 ..
             } => None,
@@ -571,6 +587,10 @@ impl PlannedFeature {
     /// The sizes of the step itself (including datum plane formulas), without those of its sketch
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         match &self.work {
+            Work::Boolean {
+                tool: Operand::Shape(shape),
+                ..
+            } => shape.sizes(),
             Work::Boolean {
                 tool: Operand::Construction(_),
                 ..
@@ -615,6 +635,7 @@ impl PlannedFeature {
     /// The faces of earlier features that it needs
     pub fn faces(&self) -> Vec<&FaceName> {
         match &self.work {
+            Work::Move(PlannedTransform::ShapeOp(op)) => op.faces(),
             Work::Pattern(_) | Work::Move(_) | Work::Boolean { .. } => Vec::new(),
             Work::Pad { on, .. } | Work::Pocket { on, .. } => match on {
                 Support::Plane(_) => Vec::new(),
@@ -775,6 +796,7 @@ impl PlannedBody {
                 all.extend(with_sketch(sketch, Some(height)));
                 all
             }
+            FirstWork::Shape(shape) => shape.formulas_mut(),
             FirstWork::Imported(_) => Vec::new(),
         };
         all.extend(self.then.iter_mut().flat_map(PlannedFeature::formulas_mut));
@@ -795,13 +817,9 @@ impl PlannedBody {
     /// Sketch equations, with the name and provenance of the step that supplied them.
     /// A rule read off an inferred step is never an authored dimension.
     pub fn constraints(&self) -> impl Iterator<Item = (&Key, Origin, &super::PlannedRule)> {
-        self.members().into_iter().flat_map(|member| {
-            member
-                .sketch
-                .into_iter()
-                .flat_map(PlannedSketch::rules)
-                .map(move |rule| (member.name, member.origin, rule))
-        })
+        let mut rules = Vec::new();
+        self.collect_constraints(&mut rules);
+        rules.into_iter()
     }
 
     fn collect_parameters(&self, keys: &mut BTreeSet<Key>) {
@@ -814,7 +832,7 @@ impl PlannedBody {
         }
     }
 
-    /// Face names from stock that a driven rigid motion can relocate.
+    /// Face names from stock that a driven operation can relocate.
     pub(super) fn moved_faces(&self, parameters: &BTreeSet<Key>) -> BTreeSet<String> {
         let last = self.then.iter().rposition(|step| {
             matches!(&step.work, Work::Move(by) if !driving(by.sizes(), None).is_disjoint(parameters))
@@ -875,7 +893,7 @@ impl PlannedBody {
                 let names = solid.face_names();
                 names.iter().map(ToString::to_string).collect()
             }
-            FirstWork::Pad { .. } | FirstWork::Mechanical(_) => Vec::new(),
+            FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => Vec::new(),
         }
     }
 }
