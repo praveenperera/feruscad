@@ -152,7 +152,7 @@ External file contents are held at the declared defaults when checking ranges.
 - **Rounds need room.** `fillet` and `chamfer` refuse a size that does not fit. Choose all edges that meet at a corner in one step, since a
   second round across the first one is often refused
 - **`shell` refuses some shapes.** `any_shell` tries it too, and then builds the wall on a grid. Its `.way` says how far off that is
-- **Joint geometry is modeled explicitly.** There is no built-in call for a hinge, a clip, or a ball joint, so you model them as in [recipes.md](recipes.md). `motion` (`keeps_clear`, `stays_clear`, `stays_down`), `slide`, `turn`, `mesh`, and `mechanism` check geometric clearance along declared travel and assembly paths, but do not model friction, holding torque, or snap-clip deflection
+- **Joint geometry is modeled explicitly.** There is no built-in call for a hinge, a clip, or a ball joint, so you model them as in [recipes.md](recipes.md). `motion` (`keeps_clear`, `stays_down`), `slide`, `turn`, `mesh`, and `mechanism` check geometric clearance along declared travel and assembly paths, but do not model friction, holding torque, or snap-clip deflection
 - **The program stops a model** that builds for more than 120 seconds, makes a solid of more than 4 million triangles or needs more than
   4 GB of memory. The error says which limit it was
 - **A design has at most 36 plates**, since OrcaSlicer opens no more in one file
