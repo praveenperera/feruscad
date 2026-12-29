@@ -125,7 +125,7 @@ figcaption a:hover { border-color: currentColor; }
 }
 .more-pills { display: flex; flex-wrap: wrap; gap: .45rem; }
 .more-pills button {
-  padding: .4rem .8rem; min-height: 2.25rem; border: 1px solid var(--line); border-radius: 999px;
+  padding: .4rem .8rem; min-height: 44px; border: 1px solid var(--line); border-radius: 999px;
   font-size: .9rem; font-weight: 560; background: var(--ground);
 }
 .more-pills button:hover { border-color: var(--mark); }
@@ -385,6 +385,17 @@ pre code { font: inherit; }
 .param-field[data-changed="true"] .param-value {
   border-color: var(--orange); color: var(--mark);
 }
+.param-choices {
+  display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; border-radius: 9px;
+  background: var(--ground); border: 1px solid var(--line);
+}
+.param-choices button {
+  flex: 1 1 44px; min-width: 0; min-height: 44px; border-radius: 6px;
+  font-size: .88rem; font-weight: 600; overflow-wrap: anywhere;
+}
+.param-choices button:hover { color: var(--mark); background: var(--sheet); }
+.param-choices button[aria-pressed=true] { color: var(--on-mark); background: var(--mark); }
+.param-choices button:focus-visible { outline-offset: 1px; }
 .param-range {
   width: 100%; margin: .15rem 0; accent-color: var(--orange);
   cursor: pointer; background: transparent;
@@ -566,7 +577,8 @@ footer nav { flex-wrap: wrap; font-size: .93rem; }
   .parts-tabs button { font-size: .92rem; padding: .65rem .25rem; }
   .parts-tabs img { height: clamp(5.2rem, 22vw, 8rem); }
   .more-demos { padding: .6rem .75rem; }
-  .more-pills button { min-height: 44px; padding: .5rem .85rem; font-size: .88rem; }
+  .more-pills { display: grid; width: 100%; grid-template-columns: 1.2fr 1fr; }
+  .more-pills button { padding: .4rem .25rem; font-size: .88rem; }
   .cad-list { grid-template-columns: minmax(0, 1fr); }
   .bench > .stage {
     height: clamp(185px, 32vh, 250px);
@@ -576,17 +588,26 @@ footer nav { flex-wrap: wrap; font-size: .93rem; }
   }
   .stage .shield { inset: 48px 0 0 0; }
   .shield span { bottom: 44px; padding: .28rem .65rem; font-size: .78rem; opacity: .82; }
-  .workbench-bar { padding: 0 .75rem; gap: .2rem .5rem; }
+  /* keep the controls still when a short status appears beside the tabs */
+  .bench > .workbench { flex-flow: row wrap; }
+  .workbench-bar { display: contents; }
+  .workbench-bar .tabs { margin-inline: .75rem .4rem; }
   .workbench-bar .tabs button { min-height: 44px; padding-block: .65rem; font-size: .9rem; }
-  .workbench-actions { width: 100%; justify-content: space-between; padding-bottom: .55rem; }
+  .workbench-actions {
+    order: 1; width: 100%; padding: .6rem .75rem .55rem; border-bottom: 1px solid var(--line);
+  }
   .wb-btn { min-height: 44px; padding: .45rem .85rem; flex: 1; }
   .wb-run kbd, .wb-runtime { display: none; }
-  .workbench-status { padding: .48rem .75rem; }
+  .workbench-status {
+    margin-left: auto; padding: .4rem .75rem .4rem 0; border: 0; background: transparent;
+  }
+  .wb-panel, .workbench-error { order: 2; flex-basis: 100%; }
   .workbench-error { padding: .55rem .75rem; }
   .wb-error-jump { min-height: 44px; padding: .4rem .75rem; }
   .wb-customize { padding: .8rem .85rem .9rem; }
   .params-grid,
-  .params-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); gap: .55rem; }
+  .params-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); gap: .9rem; }
+  .param-bounds { margin-top: -.35rem; }
   .param-field { gap: .05rem; scroll-margin-top: 260px; }
   .param-range { min-height: 44px; margin: 0; }
   .ps-guide { padding: .9rem .95rem; }

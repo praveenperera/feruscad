@@ -44,6 +44,7 @@ function isAlignedToStep(value, min, step) {
 }
 
 function normalizeValue(raw, param) {
+  if (param.kind === "choice") return param.choices.includes(raw) ? raw : param.defaultValue;
   const num = Number(raw);
   if (!Number.isFinite(num)) return param.defaultValue;
   const clamped = Math.min(param.max, Math.max(param.min, num));
@@ -59,6 +60,9 @@ function formatNumber(value, param) {
 }
 
 function formatDisplay(value, param) {
+  if (param.kind === "choice") {
+    return Object.hasOwn(param.choiceLabels ?? {}, value) ? param.choiceLabels[value] : value;
+  }
   const num = formatNumber(value, param);
   if (param.unit === "deg") return `${num}°`;
   if (param.unit) return `${num} ${param.unit}`;
@@ -66,10 +70,12 @@ function formatDisplay(value, param) {
 }
 
 function formatOverride(value, param) {
+  if (param.kind === "choice") return value;
   return `${formatNumber(value, param)}${param.unit || ""}`;
 }
 
 function isAtDefault(value, param) {
+  if (param.kind === "choice") return value === param.defaultValue;
   return Math.abs(value - param.defaultValue) < 1e-9;
 }
 
@@ -108,7 +114,21 @@ function paramsFromInspect(inspectedInputs, curatedParams) {
   const curatedByName = new Map((curatedParams || []).map((p) => [p.name, p]));
   const out = [];
   for (const item of inspectedInputs) {
-    if (!item || !["length", "angle", "int", "number"].includes(item.kind)) continue;
+    if (!item) continue;
+    const curated = curatedByName.get(item.name);
+    if (item.kind === "choice") {
+      const { name, choices, default_value: defaultValue } = item;
+      if (!Array.isArray(choices) || !choices.every((v) => typeof v === "string") || !choices.includes(defaultValue)) continue;
+      const known = curated?.kind === "choice" ? curated : null;
+      out.push({
+        kind: "choice", name, choices, defaultValue,
+        label: known?.label || humanizeName(name),
+        doc: item.doc,
+        choiceLabels: known?.choiceLabels,
+      });
+      continue;
+    }
+    if (!["length", "angle", "int", "number"].includes(item.kind)) continue;
     const defaultValue = Number(item.default_value);
     const min = item.min == null ? NaN : Number(item.min);
     const max = item.max == null ? NaN : Number(item.max);
@@ -116,7 +136,6 @@ function paramsFromInspect(inspectedInputs, curatedParams) {
       continue;
     }
     const unit = typeof item.unit === "string" ? item.unit : "";
-    const curated = curatedByName.get(item.name);
     const sameShape = curated && curated.kind === item.kind && (curated.unit || "") === unit;
     const curatedAligned = sameShape && curated.step != null && isAlignedToStep(defaultValue, min, curated.step);
     const step = curatedAligned
@@ -140,6 +159,17 @@ function paramsFromInspect(inspectedInputs, curatedParams) {
   return out;
 }
 
+// .fcad literals need a dot, but the same choice in an export command has none
+function choiceSource(source, params, useDefaults = false) {
+  const choices = params.filter((p) => p.kind === "choice");
+  if (!choices.length) return source;
+  return source.replace(/^(input[ \t]+(\w+)[ \t]*:[ \t]*\w+[ \t]*=[ \t]*)\.?(\w+);?(?=[ \t]*(?:\/\/.*)?$)/gm,
+    (line, prefix, name, value) => {
+      const param = choices.find((p) => p.name === name && p.choices.includes(value));
+      return param ? `${prefix}.${useDefaults ? param.defaultValue : value}` : line;
+    });
+}
+
 function parseDiagnostic(errors, checkText) {
   const list = Array.isArray(errors) ? errors.filter(Boolean) : [];
   const raw = list[0] || (typeof checkText === "string" ? checkText : "");
@@ -147,7 +177,7 @@ function parseDiagnostic(errors, checkText) {
     .split("\n")
     .map((line) => line.trim())
     .find((line) => line.length > 0) || "Rebuild refused for this model.";
-  const rawSummary = firstLine.replace(/^error:\s*/i, "");
+  const rawSummary = firstLine.replace(/^error(?:\[\w+\])?:\s*/i, "");
   const summary = friendlyErrorMessage(rawSummary);
   const combined = list.length ? list.join("\n") : raw;
   const match = /-->\s+[^:\n]+:(\d+):(\d+)/.exec(combined) || /:(\d+):(\d+)/.exec(combined);
@@ -380,7 +410,7 @@ function mountPlayground(api) {
   }
 
   function updateResetButton(state) {
-    const anySliderChanged = state.params.some((param) => {
+    const anyControlChanged = state.params.some((param) => {
       const value = state.values.get(param.name);
       return value !== undefined && !isAtDefault(value, param);
     });
@@ -391,7 +421,7 @@ function mountPlayground(api) {
       state.sliderBaseSource !== null &&
       state.sliderBaseSource !== state.originalSource;
     resetButton.disabled = !(
-      anySliderChanged ||
+      anyControlChanged ||
       codeDiffersFromOriginal ||
       baseDiffersFromOriginal ||
       state.applied !== null ||
@@ -422,16 +452,14 @@ function mountPlayground(api) {
     }
   }
 
-  function syncSliderControls(state) {
+  function syncControls(state) {
     for (const param of state.params) {
       const value = state.values.get(param.name);
       if (value === undefined) continue;
       const changed = !isAtDefault(value, param);
       const ui = state.controls.get(param.name);
       if (!ui) continue;
-      const numText = formatNumber(value, param);
-      if (ui.input.value !== numText) ui.input.value = numText;
-      ui.output.textContent = formatDisplay(value, param);
+      ui.setValue(value);
       ui.field.dataset.changed = String(changed);
     }
     syncPhoneStandHardware(state);
@@ -460,19 +488,19 @@ function mountPlayground(api) {
     if (state.applied) {
       state.inspectedWidth = state.applied.inspectedWidth ?? null;
       if (state.applied.params !== state.params) {
-        renderSliders(state, state.applied.params);
+        renderParams(state, state.applied.params);
       }
       for (const param of state.params) {
         const appliedVal = state.applied.values?.get(param.name);
         state.values.set(param.name, appliedVal !== undefined ? appliedVal : param.defaultValue);
       }
-      syncSliderControls(state);
+      syncControls(state);
       setEditorSource(state, state.applied.source);
       api.setExportCommand(state.slug, state.applied.exportCmd, state.token);
       if (state.applied.checkText != null) {
         api.setCheckText(state.slug, state.applied.checkText, state.token);
       }
-      setStatus(state, "ready", state.applied.readyText || "Updated");
+      setStatus(state, "ready", "Updated");
     }
     updateResetButton(state);
   }
@@ -485,28 +513,20 @@ function mountPlayground(api) {
     state.sliderBaseSource = state.originalSource;
     state.inspectedWidth = null;
     clearErrorBanner(state);
-    renderSliders(state, state.originalParams);
+    if (state.params !== state.originalParams) renderParams(state, state.originalParams);
     for (const param of state.params) {
       state.values.set(param.name, param.defaultValue);
     }
-    syncSliderControls(state);
+    syncControls(state);
     setEditorSource(state, state.originalSource ?? "", { updateHighlight: false });
     api.restoreDefaults(state.slug, state.token);
     setStatus(state, "idle", idleMessage());
     updateResetButton(state);
   }
 
-  function isAnchoredToOriginal(state) {
-    return (
-      !state.codeDirty &&
-      state.originalSource !== null &&
-      (state.sliderBaseSource === null || state.sliderBaseSource === state.originalSource)
-    );
-  }
-
-  function handleSliderReturnToCurrent(state, key) {
+  function handleReturnToCurrent(state, key) {
     if (state.codeDirty) return false;
-    if (!key && isAnchoredToOriginal(state)) {
+    if (!key && state.sliderBaseSource === state.originalSource) {
       if (
         state.applied !== null ||
         state.inFlightKey !== "" ||
@@ -542,9 +562,10 @@ function mountPlayground(api) {
     setStatus(state, "rebuilding", rebuildingMessage());
 
     try {
+      const buildSource = shouldInspect ? choiceSource(source, state.params) : source;
       const result = await client.rebuild({
         name: state.slug,
-        source,
+        source: buildSource,
         overrides,
         include3mf: true,
         includeViewer: true,
@@ -564,7 +585,8 @@ function mountPlayground(api) {
         const diagnostic = parseDiagnostic(errors, checkText);
         markDownloadsPending(state);
         if (checkText) {
-          api.setCheckText(state.slug, checkText, state.token);
+          const publicText = friendlyErrorMessage(checkText);
+          api.setCheckText(state.slug, publicText === checkText.trim() ? checkText : `error: ${publicText}`, state.token);
         }
         showErrorBanner(state, diagnostic);
         if (diagnostic.line != null && document.getElementById("code-tab")?.getAttribute("aria-selected") === "true") {
@@ -576,21 +598,24 @@ function mountPlayground(api) {
         return;
       }
 
-      const finalSource = result.patchedSource || source;
+      const finalSource = result.patchedSource || buildSource;
+      if (finalSource === state.originalSource && (state.codeDirty || state.sliderBaseSource !== state.originalSource)) {
+        restoreToDefaults(state);
+        return;
+      }
       let nextParams = state.params;
       let nextInspectedWidth = state.inspectedWidth;
       if (shouldInspect) {
         const inspected = await client.inspect(finalSource);
         if (!isStillActive(state, mySeq)) return;
-        if (inspected?.ok) {
-          nextParams = paramsFromInspect(inspected.inputs, state.originalParams);
-          const widthInput = Array.isArray(inspected.inputs)
-            ? inspected.inputs.find((item) => item?.name === "width")
-            : null;
-          nextInspectedWidth = widthInput && Number.isFinite(Number(widthInput.default_value))
-            ? Number(widthInput.default_value)
-            : null;
-        }
+        if (!inspected?.ok) throw new Error("Could not read the inputs in this model.");
+        nextParams = paramsFromInspect(inspected.inputs, state.originalParams);
+        const widthInput = Array.isArray(inspected.inputs)
+          ? inspected.inputs.find((item) => item?.name === "width")
+          : null;
+        nextInspectedWidth = widthInput && Number.isFinite(Number(widthInput.default_value))
+          ? Number(widthInput.default_value)
+          : null;
       }
 
       const threemfUrl = URL.createObjectURL(new Blob([result.threemfBytes], { type: "model/3mf" }));
@@ -607,7 +632,24 @@ function mountPlayground(api) {
       state.codeDirty = false;
       api.setViewerHtml(state.slug, result.viewerHtml, state.token);
 
-      const overrideEntries = Object.entries(overrides);
+      if (shouldInspect) {
+        state.inspectedWidth = nextInspectedWidth;
+        // keep the static example as the base when Code changed only choice literals
+        const onlyChoices = finalSource !== state.originalSource &&
+          choiceSource(finalSource, state.originalParams, true) === state.originalSource;
+        state.sliderBaseSource = onlyChoices ? state.originalSource : finalSource;
+        if (onlyChoices) {
+          const values = new Map(nextParams.map((p) => [p.name, p.defaultValue]));
+          renderParams(state, state.originalParams, values);
+        } else {
+          renderParams(state, nextParams);
+        }
+      } else {
+        syncControls(state);
+      }
+
+      const currentOverrides = collectOverrides(state);
+      const overrideEntries = Object.entries(currentOverrides);
       const exportCmd = overrideEntries.length > 0
         ? `feruscad export ${state.slug}.fcad ${overrideEntries.map(([k, v]) => `${k}=${v}`).join(" ")}`
         : `feruscad export ${state.slug}.fcad`;
@@ -621,34 +663,18 @@ function mountPlayground(api) {
         api.setCheckText(state.slug, checkText, state.token);
       }
 
-      if (shouldInspect) {
-        state.sliderBaseSource = finalSource;
-        state.inspectedWidth = nextInspectedWidth;
-        renderSliders(state, nextParams);
-      } else {
-        syncSliderControls(state);
-      }
-
-      const appliedValues = new Map(state.values);
-      const warningCount = Array.isArray(result.summary?.warnings) ? result.summary.warnings.length : 0;
-      const suffix = warningCount > 0
-        ? ` · ${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`
-        : "";
-      const readyText = `Updated${suffix}`;
-
       state.applied = {
         source: finalSource,
         sliderBaseSource: state.sliderBaseSource,
-        sliderKey: shouldInspect ? "" : sliderKey,
-        values: appliedValues,
+        sliderKey: overrideKey(currentOverrides),
+        values: new Map(state.values),
         params: state.params,
         inspectedWidth: state.inspectedWidth,
-        readyText,
         exportCmd,
         checkText,
       };
       clearErrorBanner(state);
-      setStatus(state, "ready", readyText);
+      setStatus(state, "ready", "Updated");
       updateResetButton(state);
     } catch (error) {
       if (error instanceof SupersededError || error?.superseded) return;
@@ -676,11 +702,11 @@ function mountPlayground(api) {
     updateResetButton(state);
   }
 
-  async function runSliderRebuild(state) {
+  async function runControlRebuild(state) {
     clearDebounce(state);
     const overrides = collectOverrides(state);
     const key = overrideKey(overrides);
-    if (handleSliderReturnToCurrent(state, key)) return;
+    if (handleReturnToCurrent(state, key)) return;
     if (!state.codeDirty && key === state.inFlightKey && state.inFlightSource === state.sliderBaseSource) {
       return;
     }
@@ -688,6 +714,8 @@ function mountPlayground(api) {
     const wasCodeDirty = state.codeDirty;
     let source = wasCodeDirty ? state.editorSource : state.sliderBaseSource;
     if (source == null) {
+      markDownloadsPending(state);
+      setStatus(state, "rebuilding", rebuildingMessage());
       const loadSeq = ++state.requestSeq;
       try {
         source = await loadBaseSource(state.slug, api);
@@ -721,6 +749,8 @@ function mountPlayground(api) {
     clearDebounce(state);
     let source = state.editorSource;
     if (!source && state.originalSource == null) {
+      markDownloadsPending(state);
+      setStatus(state, "rebuilding", rebuildingMessage());
       const loadSeq = ++state.requestSeq;
       try {
         source = await loadBaseSource(state.slug, api);
@@ -764,20 +794,15 @@ function mountPlayground(api) {
     });
   }
 
-  function renderSliders(state, params) {
-    state.params = params.map((item) => ({ ...item }));
+  function renderParams(state, params, values = new Map()) {
+    state.params = params;
     state.values = new Map();
     state.controls = new Map();
 
     if (!state.params.length) {
       const empty = document.createElement("p");
       empty.className = "params-empty";
-      empty.innerHTML = "";
-      empty.append(
-        "This design has no adjustable sliders yet. Add a ranged input such as ",
-        Object.assign(document.createElement("code"), { textContent: "input width: Length = 80mm in 40mm..=140mm" }),
-        " in the Code tab, then click Run.",
-      );
+      empty.textContent = "This design has no adjustable inputs.";
       slot.replaceChildren(empty);
       slot.hidden = false;
       syncPhoneStandHardware(state);
@@ -790,14 +815,48 @@ function mountPlayground(api) {
     grid.dataset.count = String(state.params.length);
 
     for (const param of state.params) {
-      const initial = normalizeValue(param.defaultValue, param);
+      const initial = normalizeValue(values.get(param.name) ?? param.defaultValue, param);
       state.values.set(param.name, initial);
 
       const inputId = `param-${state.slug}-${param.name}`;
       const field = document.createElement("div");
       field.className = "param-field";
       field.dataset.param = param.name;
-      field.dataset.changed = "false";
+      field.dataset.changed = String(!isAtDefault(initial, param));
+      grid.append(field);
+
+      if (param.kind === "choice") {
+        const label = document.createElement("span");
+        label.className = "param-name";
+        label.id = inputId;
+        label.textContent = param.label;
+        const group = document.createElement("div");
+        group.className = "param-choices";
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-labelledby", label.id);
+        for (const value of param.choices) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.value = value;
+          button.textContent = formatDisplay(value, param);
+          button.addEventListener("click", () => {
+            if (active !== state || state.values.get(param.name) === value) return;
+            state.values.set(param.name, value);
+            syncControls(state);
+            void runControlRebuild(state);
+          });
+          group.append(button);
+        }
+        const setValue = (value) => {
+          for (const button of group.children) {
+            button.setAttribute("aria-pressed", String(button.value === value));
+          }
+        };
+        setValue(initial);
+        state.controls.set(param.name, { field, setValue });
+        field.append(label, group);
+        continue;
+      }
 
       const row = document.createElement("div");
       row.className = "param-row";
@@ -847,9 +906,9 @@ function mountPlayground(api) {
       input.addEventListener("input", () => {
         if (active !== state) return;
         state.values.set(param.name, normalizeValue(input.value, param));
-        syncSliderControls(state);
+        syncControls(state);
         const key = overrideKey(collectOverrides(state));
-        if (handleSliderReturnToCurrent(state, key)) return;
+        if (handleReturnToCurrent(state, key)) return;
         if (!state.codeDirty && key === state.inFlightKey && state.inFlightSource === state.sliderBaseSource) {
           return;
         }
@@ -865,25 +924,24 @@ function mountPlayground(api) {
         setStatus(state, "rebuilding", rebuildingMessage());
         state.debounceTimer = setTimeout(() => {
           state.debounceTimer = null;
-          if (active === state) void runSliderRebuild(state);
+          if (active === state) void runControlRebuild(state);
         }, FAST_DEBOUNCE_MS);
       });
 
       input.addEventListener("change", () => {
         if (active !== state) return;
         state.values.set(param.name, normalizeValue(input.value, param));
-        syncSliderControls(state);
-        const key = overrideKey(collectOverrides(state));
-        if (handleSliderReturnToCurrent(state, key)) return;
-        if (!state.codeDirty && key === state.inFlightKey && state.inFlightSource === state.sliderBaseSource) {
-          return;
-        }
-        void runSliderRebuild(state);
+        syncControls(state);
+        void runControlRebuild(state);
       });
 
-      state.controls.set(param.name, { field, input, output });
+      const setValue = (value) => {
+        const numText = formatNumber(value, param);
+        if (input.value !== numText) input.value = numText;
+        output.textContent = formatDisplay(value, param);
+      };
+      state.controls.set(param.name, { field, setValue });
       field.append(row, input, bounds);
-      grid.append(field);
     }
 
     slot.replaceChildren(grid);
@@ -1028,7 +1086,7 @@ function mountPlayground(api) {
 
     active = state;
     clearErrorBanner(state);
-    renderSliders(state, originalParams);
+    renderParams(state, originalParams);
     syncPhoneStandHardware(state);
     if (cachedSource !== null) {
       setEditorSource(state, cachedSource, { updateHighlight: false });

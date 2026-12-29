@@ -70,6 +70,58 @@ const PARTS = {
       { name: "wall", label: "Wall thickness", doc: "Floor, sides and dividers", kind: "length", defaultValue: 2.4, min: 2, max: 4, step: 0.2, unit: "mm" },
     ],
   },
+  "cable-organizer": {
+    about: "Keep charging and desk cables separated in rounded snap-in channels sized to your cable diameter.",
+    parameter: "count=5",
+    promptLabel: "Sample prompt",
+    prompt: "Make a flat-bottomed desk cable organizer for five 5.5 mm charging cables with rounded channels, narrowed top retention jaws, chamfered lead-in slots, and controls for cable size, count, clip depth, and base thickness.",
+    guide: {
+      filament: "PETG is recommended over PLA so the retention jaws can flex slightly as cables snap in without cracking.",
+      orientation: "Print flat on the base with the cable slots facing up.",
+      constraints: "Match the cable diameter to your cord jacket so the narrowed jaws hold firmly without pinching. Mount on a clean, flat surface with double-sided tape.",
+    },
+    inputs: [
+      { name: "cable_dia", label: "Cable diameter", kind: "length", defaultValue: 5.5, min: 4, max: 10, step: 0.5, unit: "mm" },
+      { name: "count", label: "Cable slots", kind: "int", defaultValue: 5, min: 3, max: 8, step: 1, unit: "" },
+      { name: "depth", label: "Clip depth", kind: "length", defaultValue: 22, min: 18, max: 30, step: 1, unit: "mm" },
+      { name: "base", label: "Base thickness", kind: "length", defaultValue: 4, min: 3, max: 6, step: 0.5, unit: "mm" },
+    ],
+  },
+  "battery-tray": {
+    about: "Pick AAA, AA, C, or 18650 cells and choose the grid size for a compact upright battery organizer.",
+    parameter: "battery=AA",
+    promptLabel: "Sample prompt",
+    prompt: "Make an upright organizer tray for AA batteries in a 4 by 2 grid with rounded corners and beveled pocket openings. Let me switch between AAA, AA, C, and 18650 cells and adjust the columns, rows, and wall thickness.",
+    guide: {
+      filament: "PLA prints cleanly for rigid indoor drawer storage. Use PETG if the tray will sit in a warm garage or vehicle.",
+      orientation: "Print flat on the base with the battery cells open at the top.",
+      constraints: "Pocket clearance is sized for standard cell sleeves; thick rewraps or oversized cells may need a looser print profile. Store lithium cells with intact insulation.",
+    },
+    inputs: [
+      { name: "battery", label: "Battery size", kind: "choice", defaultValue: "AA", choices: ["AAA", "AA", "C", "Li18650"], choiceLabels: { Li18650: "18650" } },
+      { name: "cols", label: "Columns", kind: "int", defaultValue: 4, min: 2, max: 6, step: 1, unit: "" },
+      { name: "rows", label: "Rows", kind: "int", defaultValue: 2, min: 1, max: 4, step: 1, unit: "" },
+      { name: "wall", label: "Wall and floor thickness", kind: "length", defaultValue: 2.4, min: 2, max: 4, step: 0.2, unit: "mm" },
+    ],
+  },
+  "plant-pot": {
+    about: "A two-part planter pot with a ring of drainage holes and a matching raised saucer tray.",
+    parameter: "diameter=95mm",
+    promptLabel: "Sample prompt",
+    prompt: "Design a 95 mm diameter, 85 mm tall plant pot with a center and outer ring of drainage holes, plus a matching drainage saucer with raised internal ribs so water drains freely. Let me adjust the pot diameter, height, drainage hole size, and wall thickness.",
+    guide: {
+      filament: "PETG is recommended for water resistance and continuous contact with damp soil.",
+      orientation: "Pot: Print upright flat on its bottom with the rim at the top. Tray: Print upright flat on its bottom with the raised ribs facing up.",
+      assembly: "Set the pot onto the four raised ribs inside the drainage tray so the centering stops hold it in place.",
+      constraints: "Use 3 to 4 wall loops and a solid, sealed bottom layer in your slicer for watertight walls.",
+    },
+    inputs: [
+      { name: "diameter", label: "Pot diameter", kind: "length", defaultValue: 95, min: 70, max: 130, step: 5, unit: "mm" },
+      { name: "height", label: "Pot height", kind: "length", defaultValue: 85, min: 60, max: 120, step: 5, unit: "mm" },
+      { name: "drainage", label: "Drainage hole", kind: "length", defaultValue: 10, min: 6, max: 14, step: 1, unit: "mm" },
+      { name: "wall", label: "Wall thickness", kind: "length", defaultValue: 3, min: 2.4, max: 4.4, step: 0.2, unit: "mm" },
+    ],
+  },
   "wall-bracket": {
     about: "Countersunk M4 holes stay 10 mm from the edges as you change the bracket width.",
     parameter: "width=60mm",
@@ -230,7 +282,7 @@ function fmtCheckNumber(raw) {
 function cleanCheckLine(line) {
   return line
     .replace(/\s*\[evidence:[^\]]*\]/gi, "")
-    .replace(/^(?:refused|fails|error|warns|warning):\s*/i, "")
+    .replace(/^(?:refused|fails|error(?:\[\w+\])?|warns|warning):\s*/i, "")
     .replace(/^(?:refused|fails|warns)\s+/i, "")
     .trim();
 }
@@ -509,7 +561,7 @@ function renderCheckSummary(text) {
 }
 
 function applyCheckText(text, { collapseDetails = false } = {}) {
-  byId("demo-check").replaceChildren(answered(text));
+  byId("demo-check").replaceChildren(answered(text.replace(/^ok, checked in .*$/gm, "ok")));
   renderCheckSummary(text);
   if (collapseDetails) {
     const details = byId("demo-check-details");
@@ -560,14 +612,21 @@ function clearCadDownloads() {
 }
 
 function setDownloadLinksDisabled(disabled) {
-  for (const id of ["demo-3mf", "demo-get"]) {
+  const links = [
+    ["demo-3mf", activeBlobUrls.threemf || `demos/${shown}/${shown}.3mf`],
+    ["demo-get", activeBlobUrls.fcad || `demos/${shown}/model.fcad`],
+  ];
+  for (const [id, href] of links) {
     const link = byId(id);
     if (!link) continue;
     if (disabled) {
+      // a disabled link must not offer a stale file in its context menu
+      link.removeAttribute("href");
       link.setAttribute("aria-disabled", "true");
       link.tabIndex = -1;
       link.dataset.pending = "true";
     } else {
+      link.href = href;
       link.removeAttribute("aria-disabled");
       link.removeAttribute("tabindex");
       delete link.dataset.pending;
@@ -624,7 +683,6 @@ function setViewerHtml(slug, html = null, token = undefined) {
 
 function setDownloads(slug, overrides = null, token = undefined) {
   if (!isCurrent(slug, token)) return false;
-  const folder = `demos/${slug}`;
   const link3mf = byId("demo-3mf");
   const linkFcad = byId("demo-get");
   if (overrides != null) {
@@ -636,18 +694,13 @@ function setDownloads(slug, overrides = null, token = undefined) {
     clearCadDownloads();
     swapBlobUrl("threemf", overrides.threemfUrl);
     swapBlobUrl("fcad", overrides.fcadUrl);
-    link3mf.href = overrides.threemfUrl;
-    linkFcad.href = overrides.fcadUrl;
-    setDownloadLinksDisabled(false);
   } else {
     swapBlobUrl("threemf", null);
     swapBlobUrl("fcad", null);
-    link3mf.href = `${folder}/${slug}.3mf`;
-    linkFcad.href = `${folder}/model.fcad`;
-    setDownloadLinksDisabled(false);
     const nextCadToken = ++cadToken;
     loadCadDownloads(slug, token, nextCadToken);
   }
+  setDownloadLinksDisabled(false);
   link3mf.download = `${slug}.3mf`;
   linkFcad.download = `${slug}.fcad`;
   return true;
@@ -783,9 +836,10 @@ async function loadCadDownloads(slug, expectedSelectionToken, expectedCadToken) 
     list.replaceChildren(fragment);
     count.textContent = String(items.length);
     const hasPartOnly = items.some((entry) => entry.scope === "part") && items.some((entry) => entry.scope === "assembly");
+    const editNote = "Use Customize or edit the .fcad file to change dimensions.";
     note.textContent = hasPartOnly
-      ? "These files have not been test-opened in desktop CAD apps yet. Multi-part models include full assemblies where supported and separate part files where a format holds one solid. They contain fixed solids—change dimensions with the sliders above or in the .fcad file."
-      : "These files have not been test-opened in desktop CAD apps yet. They contain fixed solids—change dimensions with the sliders above or in the .fcad file.";
+      ? `Some formats include the full assembly. Others have a separate file for each part. ${editNote}`
+      : editNote;
     menu.hidden = false;
   } catch {
     if (isCurrentCad()) clearCadDownloads();
@@ -815,6 +869,9 @@ function show(tab) {
   byId("demo-prompt").textContent = part.prompt;
   byId("demo-filament").textContent = part.guide.filament;
   byId("demo-orientation").textContent = part.guide.orientation;
+  const assembly = byId("demo-assembly");
+  assembly.textContent = part.guide.assembly || "";
+  assembly.parentElement.hidden = !part.guide.assembly;
   byId("demo-constraints").textContent = part.guide.constraints;
   fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken, mySelectionToken);
   fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken, mySelectionToken);
@@ -858,7 +915,7 @@ window.FERUSCAD_SHOWCASE = {
   setCheckText: (slug, text, token = undefined) => {
     if (!isCurrent(slug, token)) return false;
     checkToken += 1;
-    applyCheckText(text);
+    applyCheckText(text, { collapseDetails: true });
     return true;
   },
 };
@@ -977,6 +1034,16 @@ function enhanceViewerFrame(frame) {
           padding: 3px 5px;
           font-size: 11px;
         }
+      }
+      @media (min-width: 320px) and (max-width: 420px) and (max-height: 380px) {
+        .hud.top-left {
+          flex-direction: column;
+          align-items: flex-start;
+          right: 8px !important;
+        }
+        .hud.top-right { top: 40px; }
+        .controls .play input[type="range"] { flex-basis: 76px; }
+        .controls .play select { max-width: 94px; }
       }
       @media (max-height: 380px) {
         .hud.top-left {
