@@ -416,7 +416,14 @@ impl Solid {
             solid: Transform::FewerTriangles
                 .on(self, [])
                 .with(&(how.within, Angle::degrees(how.options.sharp)))
-                .named(made.solid, "a step of the kernel"),
+                .named(made.solid, "a step of the kernel")
+                .wave_edit(
+                    self,
+                    crate::parametric::Edit::FewerTriangles(
+                        how.within,
+                        Angle::degrees(how.options.sharp),
+                    ),
+                ),
             removed: made.removed,
             farthest: Length::mm(made.farthest),
         })
@@ -428,6 +435,7 @@ impl Solid {
             Transform::Simplify
                 .on(self, [])
                 .named(s, "a step of the kernel")
+                .wave_edit(self, crate::parametric::Edit::Simplify)
         })
     }
 }

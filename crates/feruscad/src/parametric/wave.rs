@@ -1,11 +1,23 @@
 //! Single-body kernel sources and ordered surface edits.
 use super::*;
+use crate::field::{Resolution, Sampling};
+use crate::implicit::ConstantLattice;
+use crate::machining::ReliefGrid;
 use crate::parametric::{DrawingRecipe, EdgeFilter, Outline, ScopeTag};
 use crate::{Angle, DimPlane, Direction as Way, Solid};
 use feruscad_files::parametric::{PlannedEdgeFilter, PlannedPart as P, PlannedSketch};
 
 #[derive(Debug)]
 pub(crate) enum Wave {
+    Polyhedron(Vec<V3>, Vec<Vec<usize>>),
+    PointHull(Vec<V3>),
+    Relief(ReliefGrid),
+    Voxel(Boolean, Sampling),
+    Lattice {
+        spec: Option<ConstantLattice>,
+        shell: Option<Length>,
+        sampling: Sampling,
+    },
     RoundedPipe(Vec<DimPoint3>, Dim<Length>, Arc<DrawingRecipe>),
     ExtrudeTo(Plane, Arc<DrawingRecipe>, Dim<Length>),
     Minkowski,
@@ -26,6 +38,15 @@ pub(crate) enum Wave {
 
 #[derive(Debug)]
 pub(crate) enum Edit {
+    AnyShell(FaceOrigin, Length, Option<Length>),
+    AnyShellAround(FaceOrigin, Length, Option<Length>),
+    AnyHollow(Length, Option<Length>),
+    AnyOffset(Length, Option<Length>),
+    VoxelOffset(Length, Sampling),
+    VoxelShell(Length, Sampling),
+    Simplify,
+    FewerTriangles(Length, Angle),
+    ReliefCut(DimPlane, ReliefGrid),
     Split(DimPlane, bool),
     FilletEach(Vec<(EdgeOrigin, Length)>),
     Varying(EdgeOrigin, Vec<crate::RadiusAt>),
@@ -75,7 +96,12 @@ impl Wave {
             Self::Frame(points, _, r) => {
                 ScopeTag::all(points.iter().map(DimPoint3::tag)).with(r.tag())
             }
-            Self::Minkowski => ScopeTag::Literal,
+            Self::Polyhedron(..)
+            | Self::PointHull(_)
+            | Self::Relief(_)
+            | Self::Voxel(..)
+            | Self::Lattice { .. }
+            | Self::Minkowski => ScopeTag::Literal,
         }
     }
 }
@@ -93,7 +119,9 @@ impl Edit {
             Self::FilletEach(rounds) => ScopeTag::all(rounds.iter().map(|(e, _)| tag(e))),
             Self::Varying(e, _) | Self::Uneven(e, ..) => tag(e),
             Self::Letters(d, ..) => d.tag(),
-            Self::Split(p, _) => p.height.as_ref().map_or(ScopeTag::Literal, Dim::tag),
+            Self::Split(p, _) | Self::ReliefCut(p, _) => {
+                p.height.as_ref().map_or(ScopeTag::Literal, Dim::tag)
+            }
             _ => ScopeTag::Literal,
         }
     }
@@ -167,9 +195,69 @@ impl Plan<'_> {
 
         let coordinates = |p: &DimPoint3| [&p.x, &p.y, &p.z].map(exact);
         let point = |p: V3| [p.x, p.y, p.z].map(Formula::mm);
+        let mm = |l: Length| Formula::mm(l.in_mm());
+        let count = |n: usize| Formula::number(n as f64);
+        let sampling = |s: &Sampling| {
+            let padding = s.2.map(count);
+            match s.1 {
+                Resolution::Cell(size) => P::sampling_cell(mm(size), padding),
+                Resolution::Across(cells) => P::sampling_across(count(cells), padding),
+            }
+        };
+        let heights = |grid: &ReliefGrid| {
+            grid.rows
+                .iter()
+                .map(|row| row.iter().copied().map(Formula::mm).collect())
+                .collect()
+        };
         let first = if let Recipe::Wave { source, tools } = root {
             let sizes = &mut *self.sizes;
             match &**source {
+                Wave::Polyhedron(points, faces) => {
+                    P::polyhedron(points.iter().copied().map(point).collect(), faces.clone())
+                }
+                Wave::PointHull(points) => {
+                    P::point_hull(points.iter().copied().map(point).collect())
+                }
+                Wave::Relief(grid) => {
+                    let o = grid.options;
+                    P::relief(
+                        heights(grid),
+                        o.width.map(Formula::mm),
+                        o.depth.map(Formula::mm),
+                        Formula::number(o.scale_z),
+                        Formula::mm(o.base),
+                    )
+                }
+                Wave::Voxel(op, s) => {
+                    let left = self.operand(&tools[0], &name)?;
+                    let right = self.operand(&tools[1], &name)?;
+                    match op {
+                        Boolean::Join => P::voxel_join(left, right, sampling(s)),
+                        Boolean::Cut => P::voxel_cut(left, right, sampling(s)),
+                        Boolean::Common => P::voxel_common(left, right, sampling(s)),
+                    }
+                }
+                Wave::Lattice {
+                    spec,
+                    shell,
+                    sampling: s,
+                } => {
+                    let lattice = spec.ok_or_else(|| {
+                        Error::unsupported(
+                            "lattice and infill require a lattice with constant period and wall",
+                        )
+                    })?;
+                    let period = sizes.size(root, "period", &Dim::fixed(lattice.period));
+                    let wall = sizes.size(root, "lattice_wall", &Dim::fixed(lattice.wall));
+                    let base = self.operand(&tools[0], &name)?;
+                    if let Some(shell) = shell {
+                        let shell = self.sizes.size(root, "shell_wall", &Dim::fixed(*shell));
+                        P::infill(base, lattice.surface, period, wall, shell, sampling(s))
+                    } else {
+                        P::lattice(base, lattice.surface, period, wall, sampling(s))
+                    }
+                }
                 Wave::RoundedPipe(points, bend, d) => P::rounded_pipe(
                     points.iter().map(coordinates).collect(),
                     sizes.size(root, "bend", bend),
@@ -235,6 +323,35 @@ impl Plan<'_> {
                 )),
             };
             let op = match edit {
+                Edit::AnyShell(f, t, c) => P::any_shell(vec![face(f)?], mm(*t), c.map(mm)),
+                Edit::AnyShellAround(f, t, c) => {
+                    P::any_shell_around(vec![face(f)?], mm(*t), c.map(mm))
+                }
+                Edit::AnyHollow(t, c) => P::any_hollow(mm(*t), c.map(mm)),
+                Edit::AnyOffset(d, c) => P::any_offset(mm(*d), c.map(mm)),
+                Edit::VoxelOffset(d, s) => P::voxel_offset(mm(*d), sampling(s)),
+                Edit::VoxelShell(w, s) => P::voxel_shell(mm(*w), sampling(s)),
+                Edit::Simplify => P::simplify(),
+                Edit::FewerTriangles(within, sharp) => {
+                    P::fewer_triangles(mm(*within), Formula::degrees(sharp.in_degrees()))
+                }
+                Edit::ReliefCut(p, grid) => {
+                    let on = shapes::section_plane(
+                        &p.plane.0,
+                        p.height.as_ref(),
+                        [Formula::mm(0.), Formula::mm(0.)],
+                        sizes,
+                    );
+                    let o = grid.options;
+                    P::relief_cut(
+                        Support::Plane(on),
+                        heights(grid),
+                        o.width.map(Formula::mm),
+                        o.depth.map(Formula::mm),
+                        Formula::number(o.scale_z),
+                        Formula::mm(o.base),
+                    )
+                }
                 Edit::Split(p, positive) => {
                     let on = shapes::section_plane(
                         &p.plane.0,

@@ -17,7 +17,18 @@ use crate::solid::Solid;
 /// has triangles until [`Implicit::to_solid`] or [`Solid::infilled`] puts it on a grid. Each is
 /// centered on the origin unless it says otherwise
 #[derive(Clone, Debug)]
-pub struct Implicit(pub(crate) kernel::Implicit, Digest);
+pub struct Implicit(
+    pub(crate) kernel::Implicit,
+    Digest,
+    pub(crate) Option<ConstantLattice>,
+);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ConstantLattice {
+    pub surface: LatticeSurface,
+    pub period: Length,
+    pub wall: Length,
+}
 
 impl Digested for Implicit {
     fn digest_into(&self, d: &mut Digester) {
@@ -161,7 +172,7 @@ impl Implicit {
         d.text("feruscad implicit 1");
         d.text(step);
         d.all(args);
-        Self(shape, d.end())
+        Self(shape, d.end(), None)
     }
 
     /// A ball
@@ -258,11 +269,19 @@ impl Implicit {
             LatticeSurface::SchwarzP => 1,
             LatticeSurface::Diamond => 2,
         };
-        made(
+        let mut lattice = made(
             kernel::Implicit::lattice(surface, &pitch, &thickness),
             step,
             &[&kind, &period, &wall],
-        )
+        )?;
+        if let (Grade::Level(period), Grade::Level(wall)) = (period.0, wall.0) {
+            lattice.2 = Some(ConstantLattice {
+                surface,
+                period,
+                wall,
+            });
+        }
+        Ok(lattice)
     }
 
     /// Round bars along x, y and z that cross at every multiple of `period`, without end

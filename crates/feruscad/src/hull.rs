@@ -5,7 +5,7 @@ use feruscad_units::Length;
 
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::{Source, Transform};
-use crate::parametric::SolidRecipe;
+use crate::parametric::{SolidRecipe, Wave};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -35,7 +35,11 @@ impl Solid {
         let points: Vec<V3> = points.iter().map(|&p| p.into()).collect();
         kernel::Solid::hull_of_points(&points)
             .around("hull of points")
-            .map(|s| Source::PointHull.named(s, "hull"))
+            .map(|s| {
+                Source::PointHull
+                    .named(s, "hull")
+                    .wave(Wave::PointHull(points), &[])
+            })
     }
 
     /// Whether it has no dents
@@ -53,7 +57,7 @@ impl Solid {
             Transform::Minkowski
                 .on(self, [tool])
                 .named(s, "hull")
-                .wave(crate::parametric::Wave::Minkowski, &[self, tool])
+                .wave(Wave::Minkowski, &[self, tool])
         })
     }
 
@@ -62,16 +66,20 @@ impl Solid {
     /// Every face lists its corners by their number in `points`, counterclockwise seen from outside,
     /// or all faces the other way. Faces may have dents
     pub fn polyhedron(points: &[Point3], faces: &[Vec<usize>]) -> Result<Self> {
-        let points: Table<PointId, V3> = points.iter().map(|&p| p.into()).collect();
+        let vertices: Table<PointId, V3> = points.iter().map(|&p| p.into()).collect();
         // any number past the last point is as wrong as the first one, which always fits
-        let known = |&corner: &usize| PointId::new(corner.min(points.len()));
-        let faces: Vec<Vec<PointId>> = faces
+        let known = |&corner: &usize| PointId::new(corner.min(vertices.len()));
+        let polygons: Vec<Vec<PointId>> = faces
             .iter()
             .map(|face| face.iter().map(known).collect())
             .collect();
-        kernel::Solid::polyhedron(&points, &faces, FLAT_ENOUGH_MM)
+        kernel::Solid::polyhedron(&vertices, &polygons, FLAT_ENOUGH_MM)
             .step("polyhedron")
-            .map(|s| Source::Polyhedron.named(s, "hull"))
+            .map(|s| {
+                Source::Polyhedron
+                    .named(s, "hull")
+                    .wave(Wave::Polyhedron(vertices.into_vec(), faces.to_vec()), &[])
+            })
     }
 }
 

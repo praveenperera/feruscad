@@ -340,6 +340,10 @@ fn advanced_kernel(kind: OperationKind, size: f64) -> Option<feruscad_kernel::So
 }
 
 pub fn edit_and_replay(kind: OperationKind) {
+    if WAVE_H.contains(&kind) {
+        wave_h_replay(kind, Clone::clone);
+        return;
+    }
     if WAVE.contains(&kind) {
         wave_replay(kind, |m| m);
         return;
@@ -639,4 +643,151 @@ pub fn wave_replay(kind: OperationKind, reopen: impl FnOnce(ParametricModel) -> 
         "{kind:?}"
     );
     check(&edited, &expected);
+}
+
+pub const WAVE_H: &[OperationKind] = {
+    use OperationKind::*;
+    &[
+        Polyhedron,
+        PointHull,
+        Relief,
+        ReliefCut,
+        VoxelJoin,
+        VoxelCut,
+        VoxelCommon,
+        VoxelOffset,
+        VoxelShell,
+        Lattice,
+        Infill,
+        AnyShell,
+        AnyHollow,
+        AnyShellAround,
+        AnyOffset,
+        Simplify,
+        FewerTriangles,
+    ]
+};
+
+fn wave_h_fixture(kind: OperationKind, width: feruscad::Dim<feruscad::Length>) -> Solid {
+    use OperationKind::*;
+    use feruscad::{Fewer, Implicit as Field, LatticeSurface, Sampling};
+    let points = [
+        Point3::ORIGIN,
+        at(6., 0., 0.),
+        at(0., 6., 0.),
+        at(0., 0., 5.),
+    ];
+    let heights = [vec![mm(0.), mm(1.)], vec![mm(0.5), mm(0.)]];
+    let stock = || {
+        Solid::block_dim(&width, mm(6.), mm(6.), Point3::ORIGIN)
+            .unwrap()
+            .named("stock")
+            .unwrap()
+    };
+    let tool = || Solid::block_dim(mm(5.), mm(4.), &width / 2., at(2., 0., 0.)).unwrap();
+    let grid = Sampling::across(12).unwrap().padded(3).unwrap();
+    let cells = Sampling::cell(mm(0.5)).unwrap().padded(2).unwrap();
+    let lattice = || Field::lattice(LatticeSurface::Gyroid, mm(8.), mm(1.2)).unwrap();
+    let top = |s: &Solid| s.named_faces(&FaceName::feature("stock").end()).unwrap();
+    match kind {
+        Polyhedron => Solid::polyhedron(
+            &points,
+            &[vec![0, 2, 1], vec![0, 1, 3], vec![1, 2, 3], vec![2, 0, 3]],
+        ),
+        PointHull => Solid::hull_of_points(&points),
+        Relief => Solid::relief(&heights, mm(3.), mm(4.), mm(1.)),
+        ReliefCut => stock().relief_cut(
+            Plane::level_dim(&width / 2. - mm(0.5)).unwrap(),
+            &heights,
+            mm(2.),
+            mm(2.),
+            mm(1.),
+        ),
+        VoxelJoin => stock().voxel_join(&tool(), grid),
+        VoxelCut => stock().voxel_cut(&tool(), cells),
+        VoxelCommon => stock().voxel_common(&tool(), grid),
+        VoxelOffset => stock().voxel_offset(mm(0.75), grid),
+        VoxelShell => stock().voxel_shell(mm(1.3), cells),
+        Lattice => stock().latticed(&lattice(), cells),
+        Infill => stock().infilled(&lattice(), mm(1.25), cells),
+        AnyShell | AnyShellAround => {
+            let s = stock();
+            let open = top(&s);
+            return if kind == AnyShell {
+                s.any_shell(open, mm(1.), Some(mm(0.25)))
+            } else {
+                s.any_shell_around(open, mm(1.), None)
+            }
+            .unwrap()
+            .solid;
+        }
+        AnyHollow => return stock().any_hollow(mm(1.), None).unwrap().solid,
+        AnyOffset => return stock().any_offset(mm(-0.5), Some(mm(0.2))).unwrap().solid,
+        Simplify => stock().simplified(),
+        FewerTriangles => {
+            return Solid::sphere_dim(&width / 3., Point3::ORIGIN)
+                .unwrap()
+                .with_fewer_triangles(Fewer::within(mm(0.1)).keep_edges(degrees(45.)))
+                .unwrap()
+                .solid;
+        }
+        _ => unreachable!(),
+    }
+    .unwrap()
+}
+
+pub fn wave_h_parity(model: &ParametricModel, expected: &Solid) {
+    let built = model.rebuild().unwrap();
+    let actual = &built.parts()[0].single_body().unwrap().solid;
+    assert!((actual.volume() - expected.volume().in_mm3()).abs() < 1e-5);
+    assert!(
+        actual
+            .bounds()
+            .low
+            .distance_to(expected.bounds().low().into())
+            < 1e-6
+    );
+    assert!(
+        actual
+            .bounds()
+            .high
+            .distance_to(expected.bounds().high().into())
+            < 1e-6
+    );
+    assert!(actual.centroid().distance_to(expected.centroid().into()) < 1e-6);
+}
+
+pub fn wave_h_replay(kind: OperationKind, reopen: impl Fn(&ParametricModel) -> ParametricModel) {
+    use OperationKind::*;
+    let mut scope = feruscad::ParamScope::new();
+    let width = scope.declare("width", mm(6.), mm(5.)..=mm(8.)).unwrap();
+    let solid = wave_h_fixture(kind, (&width).into());
+    assert_eq!(solid.construction().operation(), Some(kind));
+    // Fixed point and height arrays stay literal. Drive the section through them.
+    let section = |solid: Solid, width: feruscad::Dim<feruscad::Length>| {
+        if matches!(kind, Polyhedron | PointHull | Relief) {
+            solid
+                .halved_dim(Plane::level_dim(width / 10.).unwrap())
+                .unwrap()
+                .front
+                .unwrap()
+        } else {
+            solid
+        }
+    };
+    if matches!(kind, Polyhedron | PointHull | Relief) {
+        wave_h_parity(&reopen(&capture(&solid)), &solid);
+    }
+    let solid = section(solid, (&width).into());
+    let model = solid
+        .to_parametric_in(&Name::new("sample").unwrap(), &scope)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let model = reopen(&model);
+    wave_h_parity(&model, &solid);
+    let edited = model.with_parameter(width.key(), Formula::mm(7.)).unwrap();
+    let fresh = section(wave_h_fixture(kind, mm(7.).into()), mm(7.).into());
+    assert_ne!(solid.volume(), fresh.volume(), "{kind:?}");
+    wave_h_parity(&reopen(&edited), &fresh);
 }

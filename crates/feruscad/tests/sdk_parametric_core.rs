@@ -984,12 +984,12 @@ fn joining_one_solid_keeps_its_stock_recipe() {
 
 #[test]
 fn unsupported_steps_report_the_original_triangle_count() {
-    let sphere = Solid::sphere(mm(5.), Point3::ORIGIN)
+    let sphere = feruscad::Implicit::sphere(mm(5.))
         .unwrap()
-        .simplified()
+        .to_solid(feruscad::Sampling::across(12).unwrap())
         .unwrap();
     let hint = format!(
-        "simplify has no editable construction ({} triangles)",
+        "implicit solid has no editable construction ({} triangles)",
         sphere.kernel().triangle_count()
     );
     refused(&sphere.moved(at(1., 0., 0.)).unwrap(), &hint);

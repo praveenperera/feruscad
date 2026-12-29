@@ -17,7 +17,7 @@ use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::feature::Feature;
 use crate::operation::{Source, Transform};
 use crate::parametric::{
-    AdvancedOp, Dim, DimPoint3, FaceWork, ScopeTag, ShapeOpRecipe, SolidRecipe,
+    AdvancedOp, Dim, DimPoint3, Edit, FaceWork, ScopeTag, ShapeOpRecipe, SolidRecipe, Wave,
 };
 use crate::place::{Axis, Direction, Plane};
 use crate::point::Point3;
@@ -498,6 +498,47 @@ impl Solid {
         depth: Length,
         base: Length,
     ) -> Result<Self> {
+        let grid = ReliefGrid::new(heights, width, depth, base);
+        Ok(Source::Relief
+            .make(grid.build()?)
+            .wave(Wave::Relief(grid), &[]))
+    }
+
+    /// Cut a [relief](Self::relief) positioned on a datum plane.
+    pub fn relief_cut(
+        &self,
+        on: impl Into<crate::DimPlane>,
+        heights: &[Vec<Length>],
+        width: Length,
+        depth: Length,
+        base: Length,
+    ) -> Result<Self> {
+        let on = on.into();
+        let grid = ReliefGrid::new(heights, width, depth, base);
+        let tool = grid
+            .build()?
+            .moved(kernel::Affine::onto(on.plane.0))
+            .step("relief cut")?;
+        let made = self.0.cut(&tool).step("relief cut")?;
+        let taken = Source::Relief.make(tool);
+        Ok(self
+            .less(
+                made,
+                vec![taken.history().clone()],
+                Transform::ReliefCut.on(self, [&taken]),
+            )
+            .wave_edit(self, Edit::ReliefCut(on, grid)))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ReliefGrid {
+    pub rows: Vec<Vec<f64>>,
+    pub options: kernel::ReliefOptions,
+}
+
+impl ReliefGrid {
+    fn new(heights: &[Vec<Length>], width: Length, depth: Length, base: Length) -> Self {
         let rows: Vec<Vec<f64>> = heights
             .iter()
             .map(|row| row.iter().map(|z| z.in_mm()).collect())
@@ -508,9 +549,10 @@ impl Solid {
             scale_z: 1.0,
             base: base.in_mm(),
         };
-        let made = kernel::relief(&rows, options);
-        made.map(|s| Source::Relief.make(s))
-            .map_err(|e| Fault::of_machining("relief", e))
+        Self { rows, options }
+    }
+    fn build(&self) -> Result<kernel::Solid> {
+        kernel::relief(&self.rows, self.options).map_err(|e| Fault::of_machining("relief", e))
     }
 }
 

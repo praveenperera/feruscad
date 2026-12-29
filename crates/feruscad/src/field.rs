@@ -3,6 +3,7 @@
 //! Whatever such a step makes is rounded by its cells. The solid knows by how much, and a check that
 //! needs it more exact gives no answer
 
+use feruscad_files::parametric::Boolean;
 use feruscad_kernel::{
     self as kernel, CellLimit, FieldError, FieldErrorKind, Mesh, ThinParts, ThinSpot, V3,
 };
@@ -13,7 +14,7 @@ use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::implicit::{Implicit, endless};
 use crate::operation::{Source, Transform};
-use crate::parametric::{Dim, SolidRecipe};
+use crate::parametric::{Dim, Edit, SolidRecipe, Wave};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -22,10 +23,14 @@ use crate::solid::Solid;
 /// Walls, bars and gaps need two cells, and sharp edges are rounded by up to 0.9 of one. Half the
 /// cell takes 8 times the memory
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sampling(pub(crate) kernel::Sampling, Resolution);
+pub struct Sampling(
+    pub(crate) kernel::Sampling,
+    pub(crate) Resolution,
+    pub(crate) Option<usize>,
+);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Resolution {
+pub(crate) enum Resolution {
     Cell(Length),
     Across(usize),
 }
@@ -38,6 +43,10 @@ impl Default for Sampling {
 
 impl Digested for Sampling {
     fn digest_into(&self, d: &mut Digester) {
+        if let Some(padding) = self.2 {
+            d.text("padding");
+            d.count(padding);
+        }
         match self.1 {
             Resolution::Cell(size) => {
                 d.text("cell");
@@ -53,20 +62,29 @@ impl Digested for Sampling {
 
 impl Sampling {
     /// 48 cells along the longest side
-    pub const STANDARD: Self = Self(kernel::Sampling::STANDARD, Resolution::Across(48));
+    pub const STANDARD: Self = Self(kernel::Sampling::STANDARD, Resolution::Across(48), None);
+
+    /// Leave this many cells outside the shape on each side of the grid.
+    pub fn padded(self, cells: usize) -> Result<Self> {
+        Ok(Self(
+            self.0.padded(cells).on_grid("sampling")?,
+            self.1,
+            Some(cells),
+        ))
+    }
 
     /// Cells of one size
     pub fn cell(size: Length) -> Result<Self> {
         let made = kernel::Sampling::cell(size.in_mm());
         made.on_grid("sampling")
-            .map(|s| Self(s, Resolution::Cell(size)))
+            .map(|s| Self(s, Resolution::Cell(size), None))
     }
 
     /// This many cells along the longest side of the shape
     pub fn across(cells: usize) -> Result<Self> {
         kernel::Sampling::across(cells)
             .on_grid("sampling")
-            .map(|s| Self(s, Resolution::Across(cells)))
+            .map(|s| Self(s, Resolution::Across(cells), None))
     }
 }
 
@@ -118,6 +136,7 @@ impl Solid {
                 .with(&sampling)
                 .with(&distance)
                 .finish(s)
+                .wave_edit(self, Edit::VoxelOffset(distance, sampling))
         })
     }
 
@@ -130,6 +149,7 @@ impl Solid {
                 .with(&sampling)
                 .with(&wall)
                 .finish(s)
+                .wave_edit(self, Edit::VoxelShell(wall, sampling))
         })
     }
 
@@ -141,6 +161,7 @@ impl Solid {
                 .on(self, [other])
                 .with(&sampling)
                 .finish(s)
+                .wave(Wave::Voxel(Boolean::Join, sampling), &[self, other])
         })
     }
 
@@ -152,6 +173,7 @@ impl Solid {
                 .on(self, [tool])
                 .with(&sampling)
                 .finish(s)
+                .wave(Wave::Voxel(Boolean::Cut, sampling), &[self, tool])
         })
     }
 
@@ -163,6 +185,7 @@ impl Solid {
                 .on(self, [other])
                 .with(&sampling)
                 .finish(s)
+                .wave(Wave::Voxel(Boolean::Common, sampling), &[self, other])
         })
     }
 
@@ -176,6 +199,14 @@ impl Solid {
                 .with(&sampling)
                 .with(&wall)
                 .finish(s)
+                .wave(
+                    Wave::Lattice {
+                        spec: lattice.2,
+                        shell: Some(wall),
+                        sampling,
+                    },
+                    &[self],
+                )
         })
     }
 
@@ -188,6 +219,14 @@ impl Solid {
                 .with(lattice)
                 .with(&sampling)
                 .finish(s)
+                .wave(
+                    Wave::Lattice {
+                        spec: lattice.2,
+                        shell: None,
+                        sampling,
+                    },
+                    &[self],
+                )
         })
     }
 

@@ -10,7 +10,7 @@ use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::field::InGridStep;
 use crate::operation::{Dependencies, Transform};
-use crate::parametric::{AdvancedOp, Dim, FaceOrigin, ShapeOpRecipe};
+use crate::parametric::{AdvancedOp, Dim, Edit, FaceOrigin, ShapeOpRecipe};
 use crate::place::Plane;
 use crate::solid::Solid;
 
@@ -298,14 +298,26 @@ impl Solid {
         let (wall, grid) = (thickness.in_mm(), cell.map(Length::in_mm));
         let open = open.into();
         let made = self.0.any_shell(&open.0, wall, Tolerance::STANDARD, grid);
-        made.on_any_way(self, Transform::AnyShell, Some(&open), (thickness, cell))
+        made.on_any_way(
+            self,
+            Transform::AnyShell,
+            Some(&open),
+            (thickness, cell),
+            Edit::AnyShell(open.1.clone(), thickness, cell),
+        )
     }
 
     /// Hollows any part out and leaves the space inside closed, like [`any_shell`](Self::any_shell)
     pub fn any_hollow(&self, thickness: Length, cell: Option<Length>) -> Result<Walled> {
         let (wall, grid) = (thickness.in_mm(), cell.map(Length::in_mm));
         let made = self.0.any_hollow(wall, Tolerance::STANDARD, grid);
-        made.on_any_way(self, Transform::AnyHollow, None, (thickness, cell))
+        made.on_any_way(
+            self,
+            Transform::AnyHollow,
+            None,
+            (thickness, cell),
+            Edit::AnyHollow(thickness, cell),
+        )
     }
 
     /// Puts a wall around any part and takes the part away, like [`any_shell`](Self::any_shell)
@@ -327,6 +339,7 @@ impl Solid {
             Transform::AnyShellAround,
             Some(&open),
             (thickness, cell),
+            Edit::AnyShellAround(open.1.clone(), thickness, cell),
         )
     }
 
@@ -336,7 +349,13 @@ impl Solid {
     pub fn any_offset(&self, distance: Length, cell: Option<Length>) -> Result<Walled> {
         let (by, grid) = (distance.in_mm(), cell.map(Length::in_mm));
         let made = self.0.any_offset(by, Tolerance::STANDARD, grid);
-        made.on_any_way(self, Transform::AnyOffset, None, (distance, cell))
+        made.on_any_way(
+            self,
+            Transform::AnyOffset,
+            None,
+            (distance, cell),
+            Edit::AnyOffset(distance, cell),
+        )
     }
 }
 
@@ -384,6 +403,7 @@ trait OnAnyWay {
         op: Transform,
         selected: Option<&Faces>,
         parameters: impl Digested,
+        edit: Edit,
     ) -> Result<Walled>;
 }
 
@@ -394,6 +414,7 @@ impl OnAnyWay for std::result::Result<kernel::Walled, WallError> {
         op: Transform,
         selected: Option<&Faces>,
         parameters: impl Digested,
+        edit: Edit,
     ) -> Result<Walled> {
         let step = op.kind().name();
         let made = match self {
@@ -412,7 +433,8 @@ impl OnAnyWay for std::result::Result<kernel::Walled, WallError> {
         Ok(Walled {
             solid: wall_inputs(parent, op, selected)
                 .with(&parameters)
-                .named(made.solid, "shell"),
+                .named(made.solid, "shell")
+                .wave_edit(parent, edit),
             way,
         })
     }
