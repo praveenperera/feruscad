@@ -5,7 +5,7 @@
 
 use feruscad_files::StepSchema;
 use feruscad_files::parametric::{
-    IntentKind, Limit, Measurement, Origin, Outcome, Purpose, StepOrigin,
+    CardinalAxis, IntentKind, Limit, Measurement, Origin, Outcome, Purpose, StepOrigin,
 };
 use feruscad_kernel::PlaneName;
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,8 @@ words! {
     MeasurementWord for Measurement { SizeX, SizeY, SizeZ, Volume }
     /// A plane through the origin
     PlaneWord for PlaneName { Xy, Yz, Zx, Xz, Yx, Zy }
+    /// A signed world axis
+    AxisWord for CardinalAxis { PosX, NegX, PosY, NegY, PosZ, NegZ }
     /// The words of a STEP file
     SchemaWord for StepSchema { Ap214, Ap242 }
 }

@@ -4,10 +4,10 @@ use super::{Lower, Node, Owner, Scope, key};
 use crate::source::Span;
 use feruscad_files::parametric::{
     Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, IntentKind, Key, Limit, Measurement,
-    Occurrence, OccurrenceFace, Operand, Parameters, PlannedFeature, PlannedMate, PlannedMateRule,
-    PlannedPart, StepOrigin, Support, Work,
+    Occurrence, OccurrenceFace, Operand, Parameters, PlannedBody, PlannedFeature, PlannedMate,
+    PlannedMateRule, PlannedPart, StepOrigin, Support, Work,
 };
-use feruscad_kernel::{FaceName, Placement, PlaneName};
+use feruscad_kernel::{FaceName, Placement};
 
 // authored labels have priority over generated keys, even on later steps
 struct FeatureNames {
@@ -136,23 +136,24 @@ impl Node {
         Some(labels.into_iter())
     }
 
-    fn body(&self, name: Key) -> Option<PlannedPart> {
+    fn body(&self, name: Key) -> Option<PlannedBody> {
         self.chain(name, &mut FeatureNames::new(self)?)
     }
 
-    fn chain(&self, name: Key, names: &mut FeatureNames) -> Option<PlannedPart> {
+    fn chain(&self, name: Key, names: &mut FeatureNames) -> Option<PlannedBody> {
         let mut steps: Vec<_> = self.steps().collect();
         let (first, base) = names.identify(steps.pop()?, key("base"))?;
-        let (sketch, height) = base.pad()?;
-        let mut top = sketch.offset().is_none().then(|| height.clone());
+        let (on, sketch, height) = base.pad()?;
+        // only an unoffset XY base pad has a simple scalar top Z for downward drills
+        let mut top = on.is_canonical_xy().then(|| height.clone());
         let origin = StepOrigin::Authored;
         let work = FirstWork::Pad {
-            on: PlaneName::Xy,
+            on,
             sketch,
             height,
             origin,
         };
-        let mut part = PlannedPart {
+        let mut body = PlannedBody {
             name,
             first: FirstFeature { name: first, work },
             then: vec![],
@@ -160,14 +161,17 @@ impl Node {
         for (i, step) in steps.into_iter().rev().enumerate() {
             let (name, tool) = names.identify(step.tool()?, key(&format!("step_{}", i + 1)))?;
             let work = match step.call() {
-                "drill" => Work::Pocket {
-                    on: Support::Plane(PlaneName::Xy),
-                    sketch: step.drill(top.as_ref()?)?,
-                    depth: match step.arg(4) {
-                        Some(d) => Depth::Blind(d.length()?),
-                        None => Depth::Through,
-                    },
-                },
+                "drill" => {
+                    let (on, sketch) = step.drill(top.as_ref()?)?;
+                    Work::Pocket {
+                        on: Support::Plane(on),
+                        sketch,
+                        depth: match step.arg(4) {
+                            Some(d) => Depth::Blind(d.length()?),
+                            None => Depth::Through,
+                        },
+                    }
+                }
                 "cut" | "join" | "common" => {
                     let op = match step.call() {
                         "cut" => Boolean::Cut,
@@ -177,12 +181,8 @@ impl Node {
                     if op != Boolean::Cut {
                         top = None;
                     }
-                    let tool = if let Some((sketch, height)) = tool.pad() {
-                        Operand::Prism {
-                            on: PlaneName::Xy,
-                            sketch,
-                            height,
-                        }
+                    let tool = if let Some((on, sketch, height)) = tool.pad() {
+                        Operand::Prism { on, sketch, height }
                     } else {
                         Operand::Construction(Box::new(tool.chain(name.clone(), names)?))
                     };
@@ -193,10 +193,10 @@ impl Node {
                     if choice.call() != "named_edges" || choice.arg(0)?.span != step.arg(0)?.span {
                         return None;
                     }
-                    let body = step.arg(0)?;
+                    let stock = step.arg(0)?;
                     let edges = vec![EdgeName([
-                        choice.arg(1)?.face(body)?,
-                        choice.arg(2)?.face(body)?,
+                        choice.arg(1)?.face(stock)?,
+                        choice.arg(2)?.face(stock)?,
                     ])];
                     let size = step.arg(2)?.length()?;
                     if step.call() == "fillet" {
@@ -210,9 +210,9 @@ impl Node {
                 }
                 _ => return None,
             };
-            part.then.push(PlannedFeature { name, work, origin });
+            body.then.push(PlannedFeature { name, work, origin });
         }
-        Some(part)
+        Some(body)
     }
 }
 
@@ -315,8 +315,9 @@ impl Lower<'_> {
             if assembly.call() == "mated" {
                 if let Some(list) = assembly.arg(2) {
                     for item in list.items()? {
-                        let (raw, key) =
-                            item.part_raw_and_key().or_else(|| item.text_part_key())?;
+                        let (raw, key) = item
+                            .any_part_raw_and_key()
+                            .or_else(|| item.text_part_key())?;
                         held.push((key, raw, item.span));
                     }
                 }
@@ -330,6 +331,9 @@ impl Lower<'_> {
             parts = assembly.arg(1)?;
         }
         let mut raw_parts: BTreeMap<Key, &str> = BTreeMap::new();
+        // `place` (slot 4 in part_call!) moves the assembly occurrence;
+        // other optional part settings (filament, supports, print, ...) do not
+        const PART_PLACE_ARG: usize = 4;
         for item in parts.items()? {
             let mut owner = Owner::Global;
             if let Some((raw, name)) = item.part_raw_and_key() {
@@ -351,10 +355,8 @@ impl Lower<'_> {
                 }
                 let body = item.argument(1)?;
                 self.reach(body.written);
-                if let Some(part) = body.value.body(name) {
-                    // `place` (slot 4 in part_call!) moves the assembly occurrence;
-                    // other optional part settings (filament, supports, print, ...) do not
-                    const PART_PLACE_ARG: usize = 4;
+                if let Some(planned_body) = body.value.body(name.clone()) {
+                    let part = PlannedPart::from_body(name, planned_body);
                     let has_place = item.arg(PART_PLACE_ARG).is_some();
                     let has_other_option = item.extra_except(2, PART_PLACE_ARG);
                     if has_place {
@@ -388,7 +390,53 @@ impl Lower<'_> {
                 self.omitted(owner.clone(), IntentKind::Features, item.span);
                 self.omitted(owner, IntentKind::Sketches, body.value.span);
                 continue;
-            } else if matches!(item.call(), "reference" | "part_of_bodies" | "split")
+            } else if let Some((raw, name)) = item.part_of_bodies_raw_and_key() {
+                owner = Owner::Part(name.clone());
+                if let Some(prev) = raw_parts.insert(name.clone(), raw) {
+                    self.loss_why(
+                        Owner::Global,
+                        IntentKind::Features,
+                        format!(
+                            "line {}: part name {raw:?} collides with {prev:?} as key {name}",
+                            self.source.place(item.span.start).line,
+                        ),
+                    );
+                    self.loss(IntentKind::Sketches, item.span);
+                    continue;
+                }
+                if !self.scope.includes(&owner) {
+                    continue;
+                }
+                let bodies_arg = item.argument(1)?;
+                self.reach(bodies_arg.written);
+                if let Some(part) =
+                    self.lower_multi_body_part(name, item, &bodies_arg.value, &owner)
+                {
+                    let has_place = item.arg(PART_PLACE_ARG).is_some();
+                    let has_other_option = item.extra_except(2, PART_PLACE_ARG);
+                    if has_place {
+                        self.omitted(owner.clone(), IntentKind::Places, item.span);
+                    }
+                    if has_other_option {
+                        self.omitted(owner, IntentKind::Requirements, item.span);
+                    }
+                    if !has_place {
+                        captured.insert(item.span, part.name.clone());
+                    }
+                    let is_held = held
+                        .iter()
+                        .any(|(key, held_raw, _)| *key == part.name && *held_raw == raw);
+                    self.parts.occurrences.push(Occurrence {
+                        name: part.name.clone(),
+                        part: part.name.clone(),
+                        place: Placement::STILL,
+                        is_held,
+                    });
+                    self.parts.parts.push(part);
+                    continue;
+                }
+                continue;
+            } else if matches!(item.call(), "reference" | "split")
                 && let Some((_, name)) = item.arg(0).and_then(Node::text_part_key)
             {
                 owner = Owner::Part(name);
@@ -428,5 +476,82 @@ impl Lower<'_> {
             }
         }
         Some(())
+    }
+
+    fn lower_multi_body_part(
+        &mut self,
+        part_name: Key,
+        part_node: &Node,
+        bodies_node: &Node,
+        owner: &Owner,
+    ) -> Option<PlannedPart> {
+        let Some(items) = bodies_node.items() else {
+            self.omitted(owner.clone(), IntentKind::Features, part_node.span);
+            self.omitted(owner.clone(), IntentKind::Sketches, bodies_node.span);
+            return None;
+        };
+        if items.is_empty() {
+            self.omitted(owner.clone(), IntentKind::Features, part_node.span);
+            self.omitted(owner.clone(), IntentKind::Sketches, bodies_node.span);
+            return None;
+        }
+        // reach every body solid first so part-scoped capture keeps all inputs even on failure
+        for entry in items {
+            if entry.call() == "body"
+                && let Some(solid) = entry.argument(1)
+            {
+                self.reach(solid.written);
+            }
+        }
+        let mut raw_bodies: BTreeMap<Key, &str> = BTreeMap::new();
+        let mut planned_bodies = Vec::with_capacity(items.len());
+        let mut extra_requirements = Vec::new();
+        for entry in items {
+            if entry.call() != "body" {
+                self.omitted(owner.clone(), IntentKind::Features, part_node.span);
+                self.omitted(owner.clone(), IntentKind::Sketches, entry.span);
+                return None;
+            }
+            let Some((raw_body, body_key)) = entry.arg(0).and_then(Node::text_part_key) else {
+                self.omitted(owner.clone(), IntentKind::Features, part_node.span);
+                self.omitted(owner.clone(), IntentKind::Sketches, entry.span);
+                return None;
+            };
+            if let Some(prev) = raw_bodies.insert(body_key.clone(), raw_body) {
+                self.loss_why(
+                    owner.clone(),
+                    IntentKind::Features,
+                    format!(
+                        "line {}: body name {raw_body:?} collides with {prev:?} as key {body_key}",
+                        self.source.place(entry.span.start).line,
+                    ),
+                );
+                self.omitted(owner.clone(), IntentKind::Sketches, entry.span);
+                return None;
+            }
+            let Some(solid) = entry.argument(1) else {
+                self.omitted(owner.clone(), IntentKind::Features, part_node.span);
+                self.omitted(owner.clone(), IntentKind::Sketches, entry.span);
+                return None;
+            };
+            let Some(planned_body) = solid.value.body(body_key) else {
+                self.omitted(owner.clone(), IntentKind::Features, part_node.span);
+                self.omitted(owner.clone(), IntentKind::Sketches, solid.value.span);
+                return None;
+            };
+            if entry.arg(2).is_some() {
+                extra_requirements.push(entry.span);
+            }
+            planned_bodies.push(planned_body);
+        }
+        let Ok(part) = PlannedPart::new_bodies(part_name, planned_bodies) else {
+            self.omitted(owner.clone(), IntentKind::Features, part_node.span);
+            self.omitted(owner.clone(), IntentKind::Sketches, bodies_node.span);
+            return None;
+        };
+        for span in extra_requirements {
+            self.omitted(owner.clone(), IntentKind::Requirements, span);
+        }
+        Some(part)
     }
 }

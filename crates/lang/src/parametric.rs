@@ -14,9 +14,9 @@ use crate::diagnostic::Diagnostic;
 use crate::source::{Source, Span};
 use crate::syntax::{Block, Series};
 use feruscad_files::parametric::{
-    Check, Formula, FormulaError, IntentKind, ItemId, Key, KeyError, Limit, Measurement,
-    ModelError, ModelParts, Origin, Outcome, Parameters, ParametricModel, PlannedRequirement,
-    Purpose, Transfer,
+    CardinalAxis, Check, Formula, FormulaError, IntentKind, ItemId, Key, KeyError, Limit,
+    Measurement, ModelError, ModelParts, Origin, Outcome, Parameters, ParametricModel,
+    PlannedDirection, PlannedRequirement, Purpose, Transfer,
 };
 
 /// Errors from the language checker or the IR validator. When no body can be
@@ -245,8 +245,7 @@ enum Kind {
     Text(String),
     Items(Vec<Value>),
     Call(&'static str, Vec<Option<Resolved>>),
-    Up,
-    Down,
+    Direction(PlannedDirection),
     Unknown,
 }
 
@@ -340,12 +339,53 @@ impl Node {
             .map_or(Kind::Unknown, Kind::Whole);
         }
         match (self.scalar(), op, other.scalar()) {
-            (Some(a), Binary::Add, Some(b)) => Kind::Scalar(a + b),
-            (Some(a), Binary::Subtract, Some(b)) => Kind::Scalar(a - b),
-            (Some(a), Binary::Multiply, Some(b)) => Kind::Scalar(a * b),
-            (Some(a), Binary::Divide, Some(b)) => Kind::Scalar(a / b),
-            _ => Kind::Unknown,
+            (Some(a), Binary::Add, Some(b)) => return Kind::Scalar(a + b),
+            (Some(a), Binary::Subtract, Some(b)) => return Kind::Scalar(a - b),
+            (Some(a), Binary::Multiply, Some(b)) => return Kind::Scalar(a * b),
+            (Some(a), Binary::Divide, Some(b)) => return Kind::Scalar(a / b),
+            _ => {}
         }
+        let wrap = |coords: [Formula; 3]| {
+            Kind::Items(
+                coords
+                    .into_iter()
+                    .map(|f| {
+                        Rc::new(Node {
+                            span: self.span,
+                            kind: Kind::Scalar(f),
+                        })
+                    })
+                    .collect(),
+            )
+        };
+        if matches!(op, Binary::Add | Binary::Subtract)
+            && let (Some(a), Some(b)) = (self.coords::<3>(), other.coords::<3>())
+        {
+            let combined = if op == Binary::Add {
+                [
+                    a[0].clone() + b[0].clone(),
+                    a[1].clone() + b[1].clone(),
+                    a[2].clone() + b[2].clone(),
+                ]
+            } else {
+                [
+                    a[0].clone() - b[0].clone(),
+                    a[1].clone() - b[1].clone(),
+                    a[2].clone() - b[2].clone(),
+                ]
+            };
+            return wrap(combined);
+        }
+        if op == Binary::Multiply {
+            let scaled = self
+                .direction()
+                .zip(other.length())
+                .or_else(|| other.direction().zip(self.length()));
+            if let Some((PlannedDirection::Cardinal(axis), len)) = scaled {
+                return wrap(axis_step(axis, len));
+            }
+        }
+        Kind::Unknown
     }
     fn length(&self) -> Option<Formula> {
         let f = self.scalar()?;
@@ -356,12 +396,36 @@ impl Node {
         })
     }
     fn coords<const N: usize>(&self) -> Option<[Formula; N]> {
+        if N == 3
+            && self.call() == "step"
+            && let Some(PlannedDirection::Cardinal(axis)) = self.arg(0).and_then(Node::direction)
+            && let Some(len) = self.arg(1).and_then(Node::length)
+        {
+            let step = axis_step(axis, len);
+            return step.into_iter().collect::<Vec<_>>().try_into().ok();
+        }
         self.items()?
             .iter()
             .map(|v| v.length())
             .collect::<Option<Vec<_>>>()?
             .try_into()
             .ok()
+    }
+    fn direction(&self) -> Option<PlannedDirection> {
+        match &self.kind {
+            Kind::Direction(dir) => Some(dir.clone()),
+            Kind::Call("reversed", _) => Some(self.arg(0)?.direction()?.reversed()),
+            Kind::Call("direction", _) => {
+                Some(PlannedDirection::Vector(self.arg(0)?.coords::<3>()?))
+            }
+            _ => None,
+        }
+    }
+    fn is_down(&self) -> bool {
+        matches!(
+            self.direction(),
+            Some(PlannedDirection::Cardinal(CardinalAxis::NegZ))
+        )
     }
     fn key(&self) -> Option<Key> {
         match &self.kind {
@@ -379,8 +443,28 @@ impl Node {
         (self.call() == "part").then_some(())?;
         self.arg(0)?.text_part_key()
     }
+    fn part_of_bodies_raw_and_key(&self) -> Option<(&str, Key)> {
+        (self.call() == "part_of_bodies").then_some(())?;
+        self.arg(0)?.text_part_key()
+    }
+    fn any_part_raw_and_key(&self) -> Option<(&str, Key)> {
+        self.part_raw_and_key()
+            .or_else(|| self.part_of_bodies_raw_and_key())
+    }
     fn part_name(&self) -> Option<Key> {
         self.part_raw_and_key().map(|(_, key)| key)
+    }
+}
+
+fn axis_step(axis: CardinalAxis, len: Formula) -> [Formula; 3] {
+    let zero = Formula::mm(0.);
+    match axis {
+        CardinalAxis::PosX => [len, zero.clone(), zero],
+        CardinalAxis::NegX => [-len, zero.clone(), zero],
+        CardinalAxis::PosY => [zero.clone(), len, zero],
+        CardinalAxis::NegY => [zero.clone(), -len, zero],
+        CardinalAxis::PosZ => [zero.clone(), zero, len],
+        CardinalAxis::NegZ => [zero.clone(), zero, -len],
     }
 }
 
@@ -608,8 +692,12 @@ impl Lower<'_> {
                     return definition.value.clone();
                 }
                 match n.text.as_ref() {
-                    "Z" => Kind::Up,
+                    "X" => Kind::Direction(PlannedDirection::Cardinal(CardinalAxis::PosX)),
+                    "Y" => Kind::Direction(PlannedDirection::Cardinal(CardinalAxis::PosY)),
+                    "Z" => Kind::Direction(PlannedDirection::Cardinal(CardinalAxis::PosZ)),
                     "GROUND" => Kind::Call("GROUND", vec![]),
+                    "FRONT" => Kind::Call("FRONT", vec![]),
+                    "SIDE" => Kind::Call("SIDE", vec![]),
                     _ => Kind::Unknown,
                 }
             }
@@ -628,11 +716,13 @@ impl Lower<'_> {
             }
             ExprKind::Unary(Unary::Minus, x) => {
                 let x = self.expr(x);
-                match x.kind {
-                    Kind::Up => Kind::Down,
-                    Kind::Down => Kind::Up,
-                    Kind::Whole(n) => n.checked_neg().map_or(Kind::Unknown, Kind::Whole),
-                    _ => x.scalar().map_or(Kind::Unknown, |x| Kind::Scalar(-x)),
+                if let Some(dir) = x.direction() {
+                    Kind::Direction(dir.reversed())
+                } else {
+                    match x.kind {
+                        Kind::Whole(n) => n.checked_neg().map_or(Kind::Unknown, Kind::Whole),
+                        _ => x.scalar().map_or(Kind::Unknown, |x| Kind::Scalar(-x)),
+                    }
                 }
             }
             ExprKind::Binary {

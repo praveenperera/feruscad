@@ -64,9 +64,15 @@ It is for programs that read or write CAD files. For a part of your own, a [`.fc
 
 - A `ParametricModel` has named parameters with equations such as `width / 2`. Lengths, angles and plain numbers have units, and an equation that
   adds millimeters to degrees is refused. So is a circle of equations
+- Each part (`PlannedPart`) owns one or more named bodies (`PlannedBody`) in preserved order, each with its own independent feature chain.
+  Multi-body parts from `part_of_bodies` and `body` keep their separate bodies through edits, rebuilds, STEP groups and FreeCAD `App::Part`
+  containers instead of merging them into one solid. Exporters that only support single-body history explicitly refuse multi-body parts
+- Sketches and extrusions lie on a typed datum plane (`PlannedPlane`): either a canonical plane (`GROUND`/XY, `FRONT`/XZ, `SIDE`/YZ) with an
+  optional normal offset, or a `Facing` plane with parametric origin, normal and optional sketch X axis. Exporters limited to XY datum
+  sketches explicitly refuse non-XY planes in strict mode instead of placing the extrusion on XY
 - Steps name the faces that they work on, never their numbers. With `with_parameter` and `rebuild`, a hole in the middle of a plate stays there,
   a fillet stays on its edge, and a pin that a mate holds in the hole goes along
-- Each parameter, sketch, step, part, occurrence, mate, requirement and output has an id beside its name. It stays through edits and new names,
+- Each parameter, body, sketch, step, occurrence, mate, requirement and output has an id beside its name. It stays through edits and new names,
   and a new thing never gets an old id. STEP files get the ids of the parts and occurrences
 - **Any edit takes back all answers.** A requirement that held is `invalidated` then, with the change that did it. `rebuild` measures again what it can
 - **A claim is no check.** What somebody found out outside, such as in a load test, is `claimed` with their name. The requirement stays open, and nothing in

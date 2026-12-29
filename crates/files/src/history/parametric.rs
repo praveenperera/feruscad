@@ -9,6 +9,7 @@
 mod assembly;
 mod feature;
 mod formula;
+mod frame;
 mod intent;
 mod key;
 mod output;
@@ -28,14 +29,15 @@ pub use super::origin::{IntentKind, Origin, Outcome, Transfer};
 
 pub use assembly::{Occurrence, OccurrenceFace, PlannedMate, PlannedMateRule};
 pub use feature::{
-    Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedFeature,
-    PlannedPart, StepOrigin, Support, Work,
+    Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedBody,
+    PlannedFeature, PlannedPart, StepOrigin, Support, Work,
 };
 pub use formula::{Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
+pub use frame::{CardinalAxis, FacingPlane, PlannedDirection, PlannedPlane};
 pub use intent::{Check, Checker, Limit, Measurement, PlannedRequirement, Purpose, Status};
 pub use key::{Key, KeyError};
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
-pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltPart, SketchState};
+pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltBody, RebuiltPart, SketchState};
 pub(crate) use sketch::Sized;
 pub use sketch::{
     NoDrawing, PlannedLoop, PlannedPoint, PlannedRule, PlannedSketch, SketchPlanError,
@@ -44,13 +46,13 @@ pub use sketch::{
 /// Why something is no parametric model
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum ModelError {
-    /// Two parts, steps, occurrences, mates or requirements have one name
+    /// Two parts, bodies, steps, occurrences, mates or requirements have one name
     #[error("the name {name} is there twice")]
     Twice {
         /// The name
         name: Key,
     },
-    /// Something is about a part, a step, an occurrence or a requirement that is not there
+    /// Something is about a part, a body, a step, an occurrence or a requirement that is not there
     #[error("{by}: there is no {name}")]
     Missing {
         /// What needs it
@@ -80,6 +82,17 @@ pub enum ModelError {
     /// The model has no part
     #[error("the model has no part")]
     Empty,
+    /// A part has no bodies
+    #[error("part {0} has no bodies")]
+    EmptyBodies(Key),
+    /// An operation requiring a single-body part was given a multi-body part
+    #[error("{by}: part {part} has multiple bodies")]
+    MultiBodyReference {
+        /// What referenced the part
+        by: Key,
+        /// The multi-body part
+        part: Key,
+    },
     /// Nobody outside can judge a requirement that a rebuild measures
     #[error("{name}: a rebuild measures this requirement, so nobody can answer it from outside")]
     Measured {
@@ -129,11 +142,12 @@ pub struct ParametricModel {
 #[derive(Clone, Debug, Default)]
 struct Ids {
     params: Numbered<Key, ParamId>,
-    bodies: Numbered<Key, BodyId>,
-    /// By part and name
-    features: Numbered<(Key, Key), FeatureId>,
-    /// By part and the step that has it
-    sketches: Numbered<(Key, Key), SketchId>,
+    /// By `(part, body)`
+    bodies: Numbered<(Key, Key), BodyId>,
+    /// By `(part, body, step)`
+    features: Numbered<(Key, Key, Key), FeatureId>,
+    /// By `(part, body, step)` for steps that have a sketch
+    sketches: Numbered<(Key, Key, Key), SketchId>,
     occurrences: Numbered<Key, OccurrenceId>,
     mates: Numbered<Key, MateId>,
     requirements: Numbered<Key, RequirementId>,
@@ -145,8 +159,8 @@ struct Ids {
 pub struct Affected {
     /// The parameter itself and those that follow from it
     pub parameters: BTreeSet<Key>,
-    /// Steps by part and name, which get another size or work on a face of such a step
-    pub features: BTreeSet<(Key, Key)>,
+    /// Steps by `(part, body, step)` which get another size or work on a face of such a step
+    pub features: BTreeSet<(Key, Key, Key)>,
     /// Mates with another gap or angle, or on a face that may move
     pub mates: BTreeSet<Key>,
     /// Requirements with another limit, or about a face that may move
@@ -197,14 +211,15 @@ impl ModelParts {
         }
         for mate in &self.mates {
             for side in [&mate.stays, &mate.moves] {
-                let part = &self.occurrence(&side.of, &mate.name)?.part;
-                has_face(self.part(part, &mate.name)?, &side.face, &mate.name)?;
+                let part_name = &self.occurrence(&side.of, &mate.name)?.part;
+                let part = self.part(part_name, &mate.name)?;
+                has_face(part, &side.face, &mate.name)?;
             }
             self.check_sizes(&mate.name.to_string(), mate.sizes())?;
         }
         for own in &self.requirements {
-            if let Some((part, faces)) = own.check.geometry() {
-                let part = self.part(part, &own.name)?;
+            if let Some((part_name, faces)) = own.check.geometry() {
+                let part = self.part(part_name, &own.name)?;
                 for face in faces {
                     has_face(part, face, &own.name)?;
                 }
@@ -222,17 +237,30 @@ impl ModelParts {
     }
 
     fn check_part(&self, part: &PlannedPart) -> Result<(), ModelError> {
-        let members = part.members();
+        unique(part.body_names())?;
+        for body in part.bodies() {
+            let owner = if part.is_multi_body() {
+                format!("{} of {}", body.name, part.name)
+            } else {
+                part.name.to_string()
+            };
+            self.check_body(&owner, body)?;
+        }
+        Ok(())
+    }
+
+    fn check_body(&self, owner: &str, body: &PlannedBody) -> Result<(), ModelError> {
+        let members = body.members();
         let names = || members.iter().map(|m| m.name);
         unique(names())?;
         // imported names cannot be taken a second time
-        let brought: BTreeSet<String> = part.imported_names().into_iter().collect();
+        let brought: BTreeSet<String> = body.imported_names().into_iter().collect();
         if let Some(name) = names().find(|own| brought.contains(own.as_str())) {
             return Err(ModelError::Twice { name: name.clone() });
         }
         let mut known = brought;
-        known.insert(part.first.name.to_string());
-        for own in &part.then {
+        known.insert(body.first.name.to_string());
+        for own in &body.then {
             for face in own.faces() {
                 if !known.contains(face.feature_name()) {
                     return Err(ModelError::NotYet {
@@ -245,17 +273,17 @@ impl ModelParts {
                 if matches!(tool.first.work, FirstWork::Imported(_)) {
                     return Err(ModelError::ImportedTool(own.name.clone()));
                 }
-                self.check_part(tool)?;
+                self.check_body(tool.name.as_str(), tool)?;
                 known.extend(tool.face_owners());
             }
             known.insert(own.name.to_string());
         }
-        let first = &part.first;
-        let of = |name: &Key| format!("{} of {}", name, part.name);
+        let first = &body.first;
+        let of = |name: &Key| format!("{name} of {owner}");
         self.check_sizes(&of(&first.name), first.sizes())?;
         let sketched = first.sketch().map(PlannedSketch::sizes);
         self.check_sizes(&of(&first.name), sketched.unwrap_or_default())?;
-        for own in &part.then {
+        for own in &body.then {
             self.check_sizes(&of(&own.name), own.sizes())?;
             let sketched = own.sketch().map(PlannedSketch::sizes);
             self.check_sizes(&of(&own.name), sketched.unwrap_or_default())?;
@@ -285,15 +313,19 @@ impl ModelParts {
 impl Ids {
     /// The ids after a change. What was there before keeps its own
     fn with(&self, own: &ModelParts) -> Self {
-        let members = own
-            .parts
-            .iter()
-            .flat_map(|part| {
-                part.members()
-                    .into_iter()
-                    .map(|m| ((part.name.clone(), m.name.clone()), m.sketch.is_some()))
-            })
-            .collect::<Vec<_>>();
+        let mut body_keys = Vec::new();
+        let mut members = Vec::new();
+        for part in &own.parts {
+            for body in part.bodies() {
+                body_keys.push((part.name.clone(), body.name.clone()));
+                for m in body.members() {
+                    members.push((
+                        (part.name.clone(), body.name.clone(), m.name.clone()),
+                        m.sketch.is_some(),
+                    ));
+                }
+            }
+        }
         let steps = members.iter().map(|(id, _)| id.clone());
         let sketched = members
             .iter()
@@ -302,9 +334,7 @@ impl Ids {
         let named = own.parameters.formulas().iter();
         Self {
             params: self.params.with(named.map(|own| own.0.clone())),
-            bodies: self
-                .bodies
-                .with(own.parts.iter().map(|own| own.name.clone())),
+            bodies: self.bodies.with(body_keys),
             features: self.features.with(steps),
             sketches: self.sketches.with(sketched),
             occurrences: self
@@ -342,7 +372,13 @@ fn formula_error(of: &str, why: FormulaError) -> ModelError {
 }
 
 fn has_face(part: &PlannedPart, face: &FaceName, by: &Key) -> Result<(), ModelError> {
-    if part.face_owners().contains(face.feature_name()) {
+    let Some(body) = part.single_body() else {
+        return Err(ModelError::MultiBodyReference {
+            by: by.clone(),
+            part: part.name.clone(),
+        });
+    };
+    if body.face_owners().contains(face.feature_name()) {
         Ok(())
     } else {
         Err(ModelError::Missing {
@@ -381,6 +417,11 @@ impl ParametricModel {
         &self.own.parts
     }
 
+    /// A part by name
+    pub fn part(&self, name: &Key) -> Option<&PlannedPart> {
+        self.own.parts.iter().find(|own| own.name == *name)
+    }
+
     /// The parts at their places
     pub fn occurrences(&self) -> &[Occurrence] {
         &self.own.occurrences
@@ -401,19 +442,23 @@ impl ParametricModel {
         self.ids.params.get(name)
     }
 
-    /// The id of a part
-    pub fn body_id(&self, part: &Key) -> Option<BodyId> {
-        self.ids.bodies.get(part)
+    /// The id of a named body within a part
+    pub fn body_id(&self, part: &Key, body: &Key) -> Option<BodyId> {
+        self.ids.bodies.get(&(part.clone(), body.clone()))
     }
 
-    /// The id of a step of a part
-    pub fn feature_id(&self, part: &Key, step: &Key) -> Option<FeatureId> {
-        self.ids.features.get(&(part.clone(), step.clone()))
+    /// The id of a step of a named body within a part
+    pub fn feature_id(&self, part: &Key, body: &Key, step: &Key) -> Option<FeatureId> {
+        self.ids
+            .features
+            .get(&(part.clone(), body.clone(), step.clone()))
     }
 
-    /// The id of the sketch that a step of a part has
-    pub fn sketch_id(&self, part: &Key, step: &Key) -> Option<SketchId> {
-        self.ids.sketches.get(&(part.clone(), step.clone()))
+    /// The id of the sketch that a step of a named body within a part has
+    pub fn sketch_id(&self, part: &Key, body: &Key, step: &Key) -> Option<SketchId> {
+        self.ids
+            .sketches
+            .get(&(part.clone(), body.clone(), step.clone()))
     }
 
     /// The id of an occurrence
@@ -440,15 +485,34 @@ impl ParametricModel {
     /// not there any more
     pub fn name_of(&self, item: ItemId) -> Option<String> {
         let ids = &self.ids;
-        let stepped =
-            |own: Option<&(Key, Key)>| own.map(|(part, step)| format!("{step} of {part}"));
+        let is_single_same = |part: &Key, body: &Key| {
+            part == body && self.part(part).is_some_and(|p| !p.is_multi_body())
+        };
+        let stepped = |own: Option<&(Key, Key, Key)>| {
+            own.map(|(part, body, step)| {
+                if is_single_same(part, body) {
+                    format!("{step} of {part}")
+                } else {
+                    format!("{step} of {body} in {part}")
+                }
+            })
+        };
+        let body_named = |own: Option<&(Key, Key)>| {
+            own.map(|(part, body)| {
+                if is_single_same(part, body) {
+                    part.to_string()
+                } else {
+                    format!("{body} of {part}")
+                }
+            })
+        };
         let named = |own: Option<&Key>| own.map(Key::to_string);
         match item {
             ItemId::Model => Some(self.name.to_string()),
             ItemId::Param(own) => named(ids.params.name_of(own)),
             ItemId::Sketch(own) => stepped(ids.sketches.name_of(own)),
             ItemId::Feature(own) => stepped(ids.features.name_of(own)),
-            ItemId::Body(own) => named(ids.bodies.name_of(own)),
+            ItemId::Body(own) => body_named(ids.bodies.name_of(own)),
             ItemId::Occurrence(own) => named(ids.occurrences.name_of(own)),
             ItemId::Mate(own) => named(ids.mates.name_of(own)),
             ItemId::Requirement(own) => named(ids.requirements.name_of(own)),
@@ -557,31 +621,90 @@ impl ParametricModel {
         known.changed(own, &format!("{from} renamed to {to}"))
     }
 
-    /// The model with one more step at the end of a part
+    /// The model with one more step at the end of a single-body part
     pub fn with_feature(&self, part: &Key, feature: PlannedFeature) -> Result<Self, ModelError> {
-        self.own.part(part, &feature.name)?;
-        let change = format!("{} added to {part}", feature.name);
+        let existing = self.own.part(part, &feature.name)?;
+        let Some(body) = existing.single_body() else {
+            return Err(ModelError::MultiBodyReference {
+                by: feature.name,
+                part: part.clone(),
+            });
+        };
+        self.with_body_feature(part, &body.name.clone(), feature)
+    }
+
+    /// The model with one more step at the end of one named body within a part
+    pub fn with_body_feature(
+        &self,
+        part: &Key,
+        body: &Key,
+        feature: PlannedFeature,
+    ) -> Result<Self, ModelError> {
+        let existing = self.own.part(part, &feature.name)?;
+        if existing.body(body).is_none() {
+            return Err(ModelError::Missing {
+                by: feature.name.to_string(),
+                name: format!("body {body} of {part}"),
+            });
+        }
+        let change = if existing.is_multi_body() {
+            format!("{} added to {body} of {part}", feature.name)
+        } else {
+            format!("{} added to {part}", feature.name)
+        };
         let mut own = self.own.clone();
         for known in own.parts.iter_mut().filter(|own| own.name == *part) {
-            known.then.push(feature.clone());
+            for target in known.bodies_mut().filter(|own| own.name == *body) {
+                target.then.push(feature.clone());
+            }
         }
         self.changed(own, &change)
     }
 
-    /// The model without a later step of a part. Fails when something still needs a face of it
+    /// The model without a later step of a single-body part. Fails when something still needs a face of it
     pub fn without_feature(&self, part: &Key, feature: &Key) -> Result<Self, ModelError> {
-        let known = self.own.part(part, feature)?;
-        if !known.then.iter().any(|own| own.name == *feature) {
+        let existing = self.own.part(part, feature)?;
+        let Some(body) = existing.single_body() else {
+            return Err(ModelError::MultiBodyReference {
+                by: feature.clone(),
+                part: part.clone(),
+            });
+        };
+        self.without_body_feature(part, &body.name.clone(), feature)
+    }
+
+    /// The model without a later step of a named body within a part
+    pub fn without_body_feature(
+        &self,
+        part: &Key,
+        body: &Key,
+        feature: &Key,
+    ) -> Result<Self, ModelError> {
+        let existing = self.own.part(part, feature)?;
+        let Some(target) = existing.body(body) else {
+            return Err(ModelError::Missing {
+                by: feature.to_string(),
+                name: format!("body {body} of {part}"),
+            });
+        };
+        if !target.then.iter().any(|own| own.name == *feature) {
             return Err(ModelError::Missing {
                 by: part.to_string(),
                 name: format!("later step {feature}"),
             });
         }
+        let change = if existing.is_multi_body() {
+            format!("{feature} removed from {body} of {part}")
+        } else {
+            format!("{feature} removed from {part}")
+        };
         let mut own = self.own.clone();
         for known in own.parts.iter_mut().filter(|own| own.name == *part) {
-            known.then.retain(|own| own.name != *feature);
+            for target in known.bodies_mut().filter(|own| own.name == *body) {
+                target.then.retain(|own| own.name != *feature);
+            }
         }
-        self.changed(own, &format!("{feature} removed from {part}"))
+        self.changed(own, &change)
     }
 
     /// The model with the word of somebody outside on a requirement that no rebuild can measure
@@ -639,10 +762,12 @@ impl ParametricModel {
     /// What did not get into this model as it was: all that an imported solid never had, the
     /// verdicts that a change took away, and the [notes](Self::with_note)
     pub fn transfers(&self) -> Vec<Transfer> {
-        let imported = self.own.parts.iter().filter_map(|part| {
-            let is_imported = part.first.origin() == Origin::Imported;
-            let id = self.feature_id(&part.name, &part.first.name)?;
-            is_imported.then_some(ItemId::Feature(id))
+        let imported = self.own.parts.iter().flat_map(|part| {
+            part.bodies().filter_map(|body| {
+                let is_imported = body.first.origin() == Origin::Imported;
+                let id = self.feature_id(&part.name, &body.name, &body.first.name)?;
+                is_imported.then_some(ItemId::Feature(id))
+            })
         });
         let imported = imported.flat_map(|of| {
             [
@@ -683,22 +808,28 @@ impl ParametricModel {
         let parameters = own.parameters.driven_by(parameter);
         let mut found = Affected::default();
         for part in &own.parts {
-            for (name, driving, faces) in part.driven() {
-                let is_moved = |face: &&FaceName| {
-                    found.features.iter().any(|(owner, own)| {
-                        *owner == part.name && own.as_str() == face.feature_name()
-                    })
-                };
-                if !driving.is_disjoint(&parameters) || faces.iter().any(is_moved) {
-                    found.features.insert((part.name.clone(), name.clone()));
+            for body in part.bodies() {
+                for (name, driving, faces) in body.driven() {
+                    let is_moved = |face: &&FaceName| {
+                        found.features.iter().any(|(owner, owner_body, own)| {
+                            *owner == part.name
+                                && *owner_body == body.name
+                                && own.as_str() == face.feature_name()
+                        })
+                    };
+                    if !driving.is_disjoint(&parameters) || faces.iter().any(is_moved) {
+                        found
+                            .features
+                            .insert((part.name.clone(), body.name.clone(), name.clone()));
+                    }
                 }
             }
         }
         let is_moved = |part: &Key, face: &FaceName| {
-            let features = &found.features;
-            features
+            found
+                .features
                 .iter()
-                .any(|(owner, own)| owner == part && own.as_str() == face.feature_name())
+                .any(|(owner, _, own)| owner == part && own.as_str() == face.feature_name())
         };
         let is_driven = |formulas: Vec<&Formula>| {
             let mut all = formulas.into_iter();
@@ -719,7 +850,7 @@ impl ParametricModel {
             is_driven(own.check.formulas())
                 || own.check.geometry().is_some_and(|(part, faces)| {
                     if faces.is_empty() {
-                        found.features.iter().any(|(owner, _)| owner == part)
+                        found.features.iter().any(|(owner, _, _)| owner == part)
                     } else {
                         faces.iter().any(|face| is_moved(part, face))
                     }

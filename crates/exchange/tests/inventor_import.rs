@@ -13,7 +13,8 @@ use feruscad_files::{
     RoundFaces, StepChild, StepGroup, StepPart, StepSchema,
     parametric::{
         FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts, Parameters,
-        ParametricModel, PlannedLoop, PlannedPart, PlannedPoint, PlannedRule, PlannedSketch,
+        ParametricModel, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule,
+        PlannedSketch,
     },
     read_stl, write_step,
 };
@@ -92,19 +93,19 @@ fn editable() -> Vec<u8> {
         vec![],
     )
     .unwrap();
-    let part = PlannedPart {
-        name: key("plate"),
-        first: FirstFeature {
+    let part = PlannedPart::single(
+        key("plate"),
+        FirstFeature {
             name: key("base"),
             work: FirstWork::Pad {
-                on: PlaneName::Xy,
+                on: PlannedPlane::canonical(PlaneName::Xy),
                 sketch,
                 height: Formula::parameter(key("height")),
                 origin: Default::default(),
             },
         },
-        then: vec![],
-    };
+        vec![],
+    );
     let model = ParametricModel::new(
         key("model"),
         ModelParts {

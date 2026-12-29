@@ -755,7 +755,7 @@ impl<'a> State<'a> {
     pub fn new(
         source: &Solid,
         body: &'a crate::ExactBody,
-        part: &feruscad_files::parametric::PlannedPart,
+        part: &feruscad_files::parametric::PlannedBody,
     ) -> Result<Self> {
         let original = source.topology()?;
         let decoded = body.solid.topology()?;

@@ -143,7 +143,6 @@ impl<'a> Sizes<'a> {
         plan: &PlannedSketch,
         state: &SketchState,
     ) -> Result<(Sketch, Region)> {
-        ensure!(plan.offset().is_none(), "offset sketch plane");
         let plane = state.plane;
         ensure!(
             plane.x().vector().x == 1.

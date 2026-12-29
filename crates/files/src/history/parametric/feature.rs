@@ -4,8 +4,9 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use feruscad_kernel::{FaceName, PlaneName, Solid};
+use feruscad_kernel::{FaceName, Solid};
 
+use super::frame::PlannedPlane;
 use super::sketch::Sized;
 use super::{Formula, Key, Parameters, PlannedSketch};
 use crate::history::Origin;
@@ -13,8 +14,8 @@ use crate::history::Origin;
 /// What a sketch lies on
 #[derive(Clone, Debug, PartialEq)]
 pub enum Support {
-    /// A plane through the origin
-    Plane(PlaneName),
+    /// A parametric datum plane
+    Plane(PlannedPlane),
     /// A flat face of an earlier feature, wherever that goes
     ///
     /// The sketch counts from the place of the face that is closest to the origin of the part. Its
@@ -59,13 +60,13 @@ impl From<StepOrigin> for Origin {
     }
 }
 
-/// The first step of a part
+/// The first step of a body
 #[derive(Clone, Debug, PartialEq)]
 pub enum FirstWork {
-    /// A sketch on a plane through the origin, pushed along the normal of it
+    /// A sketch on a datum plane, pushed along its normal
     Pad {
         /// Where it lies
-        on: PlaneName,
+        on: PlannedPlane,
         /// What it pushes
         sketch: PlannedSketch,
         /// How far
@@ -106,17 +107,17 @@ pub enum Operand {
     /// A single finite extrusion
     Prism {
         /// Datum plane
-        on: PlaneName,
-        /// Profile and signed offset from the datum
+        on: PlannedPlane,
+        /// Profile on the datum plane
         sketch: PlannedSketch,
         /// Travel along the normal
         height: Formula,
     },
-    /// A separate feature chain evaluated before the Boolean
-    Construction(Box<PlannedPart>),
+    /// A separate single-body feature chain evaluated before the Boolean
+    Construction(Box<PlannedBody>),
 }
 
-/// A later step of a part
+/// A later step of a body
 #[derive(Clone, Debug, PartialEq)]
 pub enum Work {
     /// Apply an independently built tool
@@ -160,7 +161,7 @@ pub enum Work {
     },
 }
 
-/// The first step of a part with its name
+/// The first step of a body with its name
 #[derive(Clone, Debug, PartialEq)]
 pub struct FirstFeature {
     /// The name that later steps use
@@ -169,7 +170,7 @@ pub struct FirstFeature {
     pub work: FirstWork,
 }
 
-/// A later step of a part with its name
+/// A later step of a body with its name
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedFeature {
     /// The name that later steps use. Its faces have it too, such as `hole` side 0 of 1
@@ -180,15 +181,129 @@ pub struct PlannedFeature {
     pub origin: StepOrigin,
 }
 
-/// The steps of a part in their order
+/// One solid's construction chain in order (also used for nested Boolean tools)
 #[derive(Clone, Debug, PartialEq)]
-pub struct PlannedPart {
-    /// The name of the part
+pub struct PlannedBody {
+    /// The name of the body within its part
     pub name: Key,
     /// What it starts from
     pub first: FirstFeature,
     /// What happens to it after that
     pub then: Vec<PlannedFeature>,
+}
+
+/// A part definition containing one or more uniquely named bodies in preserved order
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedPart {
+    /// The name of the part
+    pub name: Key,
+    first_body: PlannedBody,
+    extra_bodies: Vec<PlannedBody>,
+}
+
+impl PlannedPart {
+    /// A single-body part whose sole body shares the part's name
+    pub fn single(name: Key, first: FirstFeature, then: Vec<PlannedFeature>) -> Self {
+        Self {
+            first_body: PlannedBody {
+                name: name.clone(),
+                first,
+                then,
+            },
+            name,
+            extra_bodies: Vec::new(),
+        }
+    }
+
+    /// A part containing one named body whose name may differ from the part's name
+    pub fn from_body(name: Key, body: PlannedBody) -> Self {
+        Self {
+            name,
+            first_body: body,
+            extra_bodies: Vec::new(),
+        }
+    }
+
+    /// A part composed of one or more independently constructed named bodies in preserved order
+    pub fn of_bodies(
+        name: Key,
+        first_body: PlannedBody,
+        extra_bodies: Vec<PlannedBody>,
+    ) -> Result<Self, super::ModelError> {
+        let mut seen = BTreeSet::new();
+        seen.insert(&first_body.name);
+        for body in &extra_bodies {
+            if !seen.insert(&body.name) {
+                return Err(super::ModelError::Twice {
+                    name: body.name.clone(),
+                });
+            }
+        }
+        Ok(Self {
+            name,
+            first_body,
+            extra_bodies,
+        })
+    }
+
+    /// A part built from a non-empty list of uniquely named bodies in preserved order
+    pub fn new_bodies(name: Key, bodies: Vec<PlannedBody>) -> Result<Self, super::ModelError> {
+        let mut iter = bodies.into_iter();
+        let Some(first_body) = iter.next() else {
+            return Err(super::ModelError::EmptyBodies(name));
+        };
+        Self::of_bodies(name, first_body, iter.collect())
+    }
+
+    /// All bodies in their authored order
+    pub fn bodies(&self) -> impl Iterator<Item = &PlannedBody> {
+        std::iter::once(&self.first_body).chain(&self.extra_bodies)
+    }
+
+    /// Number of bodies in the part (always at least 1)
+    pub fn body_count(&self) -> usize {
+        1 + self.extra_bodies.len()
+    }
+
+    /// Whether this part contains more than one named body
+    pub fn is_multi_body(&self) -> bool {
+        !self.extra_bodies.is_empty()
+    }
+
+    /// The sole body when this part has exactly one body, or None for multi-body parts
+    pub fn single_body(&self) -> Option<&PlannedBody> {
+        self.extra_bodies.is_empty().then_some(&self.first_body)
+    }
+
+    /// Mutable reference to the sole body when this part has exactly one body
+    pub fn single_body_mut(&mut self) -> Option<&mut PlannedBody> {
+        self.extra_bodies.is_empty().then_some(&mut self.first_body)
+    }
+
+    /// The named body, if present
+    pub fn body(&self, name: &Key) -> Option<&PlannedBody> {
+        self.bodies().find(|own| own.name == *name)
+    }
+
+    /// Body names in their authored order
+    pub fn body_names(&self) -> impl Iterator<Item = &Key> {
+        self.bodies().map(|own| &own.name)
+    }
+
+    pub(super) fn bodies_mut(&mut self) -> impl Iterator<Item = &mut PlannedBody> {
+        std::iter::once(&mut self.first_body).chain(&mut self.extra_bodies)
+    }
+
+    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        self.bodies_mut()
+            .flat_map(PlannedBody::formulas_mut)
+            .collect()
+    }
+
+    /// Sketch equations across all bodies, with the name and provenance of each step
+    pub fn constraints(&self) -> impl Iterator<Item = (&Key, Origin, &super::PlannedRule)> {
+        self.bodies().flat_map(PlannedBody::constraints)
+    }
 }
 
 impl FirstFeature {
@@ -209,19 +324,23 @@ impl FirstFeature {
 
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         match &self.work {
-            FirstWork::Pad { height, .. } => vec![Sized::length("height", height)],
+            FirstWork::Pad { on, height, .. } => {
+                let mut all = on.sizes();
+                all.push(Sized::length("height", height));
+                all
+            }
             FirstWork::Imported(_) => Vec::new(),
         }
     }
 }
 
 impl PlannedFeature {
-    pub(crate) fn construction(&self) -> Option<&PlannedPart> {
+    pub(crate) fn construction(&self) -> Option<&PlannedBody> {
         match &self.work {
             Work::Boolean {
-                tool: Operand::Construction(part),
+                tool: Operand::Construction(body),
                 ..
-            } => Some(part),
+            } => Some(body),
             _ => None,
         }
     }
@@ -229,21 +348,39 @@ impl PlannedFeature {
     fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match &mut self.work {
             Work::Boolean {
-                tool: Operand::Construction(part),
+                tool: Operand::Construction(body),
                 ..
-            } => part.formulas_mut(),
+            } => body.formulas_mut(),
             Work::Boolean {
-                tool: Operand::Prism { sketch, height, .. },
+                tool: Operand::Prism { on, sketch, height },
                 ..
+            } => {
+                let mut all = on.formulas_mut();
+                all.extend(with_sketch(sketch, Some(height)));
+                all
             }
-            | Work::Pad { sketch, height, .. } => with_sketch(sketch, Some(height)),
-            Work::Pocket { sketch, depth, .. } => with_sketch(
-                sketch,
-                match depth {
-                    Depth::Blind(own) | Depth::AlongNormal(own) => Some(own),
-                    Depth::Through => None,
-                },
-            ),
+            Work::Pad { on, sketch, height } => {
+                let mut all = match on {
+                    Support::Plane(plane) => plane.formulas_mut(),
+                    Support::Face(_) => Vec::new(),
+                };
+                all.extend(with_sketch(sketch, Some(height)));
+                all
+            }
+            Work::Pocket { on, sketch, depth } => {
+                let mut all = match on {
+                    Support::Plane(plane) => plane.formulas_mut(),
+                    Support::Face(_) => Vec::new(),
+                };
+                all.extend(with_sketch(
+                    sketch,
+                    match depth {
+                        Depth::Blind(own) | Depth::AlongNormal(own) => Some(own),
+                        Depth::Through => None,
+                    },
+                ));
+                all
+            }
             Work::Round { radius: own, .. } | Work::Chamfer { size: own, .. } => vec![own],
         }
     }
@@ -264,7 +401,7 @@ impl PlannedFeature {
         }
     }
 
-    /// The sizes of the step itself, without those of its sketch
+    /// The sizes of the step itself (including datum plane formulas), without those of its sketch
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         match &self.work {
             Work::Boolean {
@@ -272,18 +409,31 @@ impl PlannedFeature {
                 ..
             } => Vec::new(),
             Work::Boolean {
-                tool: Operand::Prism { height, .. },
+                tool: Operand::Prism { on, height, .. },
                 ..
+            } => {
+                let mut all = on.sizes();
+                all.push(Sized::length("height", height));
+                all
             }
-            | Work::Pad { height, .. } => vec![Sized::length("height", height)],
-            Work::Pocket {
-                depth: Depth::Blind(depth) | Depth::AlongNormal(depth),
-                ..
-            } => vec![Sized::length("depth", depth)],
-            Work::Pocket {
-                depth: Depth::Through,
-                ..
-            } => Vec::new(),
+            Work::Pad { on, height, .. } => {
+                let mut all = match on {
+                    Support::Plane(plane) => plane.sizes(),
+                    Support::Face(_) => Vec::new(),
+                };
+                all.push(Sized::length("height", height));
+                all
+            }
+            Work::Pocket { on, depth, .. } => {
+                let mut all = match on {
+                    Support::Plane(plane) => plane.sizes(),
+                    Support::Face(_) => Vec::new(),
+                };
+                if let Depth::Blind(depth) | Depth::AlongNormal(depth) = depth {
+                    all.push(Sized::length("depth", depth));
+                }
+                all
+            }
             Work::Round { radius, .. } => vec![Sized::length("radius", radius)],
             Work::Chamfer { size, .. } => vec![Sized::length("size", size)],
         }
@@ -319,12 +469,12 @@ fn with_sketch<'a>(
     all
 }
 
-/// A construction step and the stage of the part that consumes it
+/// A construction step and the stage of the body that consumes it
 #[derive(Clone, Copy, Debug)]
 pub struct Member<'a> {
-    /// Stage in the receiving part, shared by all steps of a compound tool
+    /// Stage in the receiving body, shared by all steps of a compound tool
     pub stage: usize,
-    /// Name within the part
+    /// Name within the body
     pub name: &'a Key,
     /// Source of the step
     pub origin: Origin,
@@ -332,18 +482,18 @@ pub struct Member<'a> {
     pub sketch: Option<&'a PlannedSketch>,
 }
 
-impl PlannedPart {
+impl PlannedBody {
     /// Express finite, single-prism cuts and joins as datum extrusions for CAD writers
     ///
     /// Keep intersections and compound tools explicit. Resolve zero offsets against
     /// the current equations only on the writer's copy, so edits can break aliases
     pub(crate) fn extrusion_plan(&self, parameters: &Parameters) -> Cow<'_, Self> {
         let mut plan = Cow::Borrowed(self);
-        if let FirstWork::Pad { sketch, .. } = &self.first.work
-            && sketch.has_zero_offset(parameters)
-            && let FirstWork::Pad { sketch, .. } = &mut plan.to_mut().first.work
+        if let FirstWork::Pad { on, .. } = &self.first.work
+            && on.has_zero_offset(parameters)
+            && let FirstWork::Pad { on, .. } = &mut plan.to_mut().first.work
         {
-            sketch.clear_offset();
+            on.clear_offset();
         }
         for (i, step) in self.then.iter().enumerate() {
             if let Work::Boolean {
@@ -351,7 +501,11 @@ impl PlannedPart {
                 tool: Operand::Prism { on, sketch, height },
             } = &step.work
             {
-                let on = Support::Plane(*on);
+                let mut plane = on.clone();
+                if plane.has_zero_offset(parameters) {
+                    plane.clear_offset();
+                }
+                let on = Support::Plane(plane);
                 plan.to_mut().then[i].work = match op {
                     Boolean::Join => Work::Pad {
                         on,
@@ -366,12 +520,25 @@ impl PlannedPart {
                     Boolean::Common => continue,
                 };
             }
-            if let Some(sketch) = step.sketch()
-                && sketch.has_zero_offset(parameters)
-                && let Work::Pad { sketch, .. } | Work::Pocket { sketch, .. } =
-                    &mut plan.to_mut().then[i].work
+            if let Work::Pad {
+                on: Support::Plane(plane),
+                ..
+            }
+            | Work::Pocket {
+                on: Support::Plane(plane),
+                ..
+            } = &step.work
+                && plane.has_zero_offset(parameters)
+                && let Work::Pad {
+                    on: Support::Plane(plane),
+                    ..
+                }
+                | Work::Pocket {
+                    on: Support::Plane(plane),
+                    ..
+                } = &mut plan.to_mut().then[i].work
             {
-                sketch.clear_offset();
+                plane.clear_offset();
             }
         }
         plan
@@ -407,7 +574,13 @@ impl PlannedPart {
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         let mut all = match &mut self.first.work {
-            FirstWork::Pad { sketch, height, .. } => with_sketch(sketch, Some(height)),
+            FirstWork::Pad {
+                on, sketch, height, ..
+            } => {
+                let mut all = on.formulas_mut();
+                all.extend(with_sketch(sketch, Some(height)));
+                all
+            }
             FirstWork::Imported(_) => Vec::new(),
         };
         all.extend(self.then.iter_mut().flat_map(PlannedFeature::formulas_mut));
@@ -458,7 +631,7 @@ impl PlannedPart {
         all
     }
 
-    /// The names that faces of the finished part can have
+    /// The names that faces of the finished body can have
     pub(super) fn face_owners(&self) -> BTreeSet<String> {
         let mut all: BTreeSet<String> = self
             .members()

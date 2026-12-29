@@ -13,8 +13,8 @@ use super::{
 };
 use crate::history::parametric::{
     Boolean, Check, Checker, Depth, FirstWork, Formula, Key, OccurrenceFace, Parameters,
-    ParametricModel, PlannedLoop, PlannedPart, PlannedSketch, Rebuilt, RebuiltPart, Sized,
-    SketchState, Status, Work, WrittenOutput,
+    ParametricModel, PlannedBody, PlannedLoop, PlannedPart, PlannedSketch, Rebuilt, RebuiltBody,
+    RebuiltPart, Sized, SketchState, Status, Work, WrittenOutput,
 };
 use crate::history::{Origin, Transfer};
 
@@ -41,12 +41,10 @@ pub(super) fn graph(
             needs: needs.iter().map(ToString::to_string).collect(),
         }
     });
-    let parts = model
-        .parts()
-        .iter()
-        .zip(built.parts())
-        .map(|(plan, own)| part(model, plan, own))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut parts = Vec::new();
+    for (plan, own) in model.parts().iter().zip(built.parts()) {
+        part(model, plan, own, &mut parts)?;
+    }
     let mut held: BTreeMap<&str, bool> = BTreeMap::new();
     for own in model.occurrences() {
         held.insert(own.name.as_str(), own.is_held);
@@ -183,30 +181,51 @@ fn part(
     model: &ParametricModel,
     plan: &PlannedPart,
     built: &RebuiltPart,
-) -> Result<GraphPart, InspectError> {
-    let features = chain(model, &plan.name, plan, built);
-    let (faces, edges) = described(&built.solid, |topology, face| {
-        let names = topology.names_of(face)?;
-        Ok(names.iter().map(GraphFaceName::from).collect())
-    })?;
-    Ok(GraphPart {
-        id: model.body_id(&plan.name).map(|own| own.to_string()),
-        name: plan.name.to_string(),
-        features,
-        faces,
-        edges,
-    })
+    out: &mut Vec<GraphPart>,
+) -> Result<(), InspectError> {
+    let multi = plan.is_multi_body();
+    for (body_plan, body_built) in plan.bodies().zip(built.bodies()) {
+        let features = chain(model, &plan.name, &body_plan.name, body_plan, body_built);
+        let (faces, edges) = described(&body_built.solid, |topology, face| {
+            let names = topology.names_of(face)?;
+            Ok(names.iter().map(GraphFaceName::from).collect())
+        })?;
+        let name = if multi {
+            format!("{}/{}", plan.name, body_plan.name)
+        } else {
+            plan.name.to_string()
+        };
+        out.push(GraphPart {
+            id: model
+                .body_id(&plan.name, &body_plan.name)
+                .map(|own| own.to_string()),
+            name,
+            features,
+            faces,
+            edges,
+        });
+    }
+    Ok(())
 }
 
 fn chain(
     model: &ParametricModel,
     owner: &Key,
-    plan: &PlannedPart,
-    built: &RebuiltPart,
+    body: &Key,
+    plan: &PlannedBody,
+    built: &RebuiltBody,
 ) -> Vec<GraphFeature> {
     let known = model.parameters();
-    let feature_id = |step: &Key| model.feature_id(owner, step).map(|own| own.to_string());
-    let sketch_id = |step: &Key| model.sketch_id(owner, step).map(|own| own.to_string());
+    let feature_id = |step: &Key| {
+        model
+            .feature_id(owner, body, step)
+            .map(|own| own.to_string())
+    };
+    let sketch_id = |step: &Key| {
+        model
+            .sketch_id(owner, body, step)
+            .map(|own| own.to_string())
+    };
     let state = |name: &str| {
         let mut all = built.sketches.iter();
         all.find(|own| own.feature.as_str() == name)
@@ -240,7 +259,7 @@ fn chain(
             .collect();
         if let Some(tool) = own.construction() {
             let operand = built.tool(&own.name).expect("rebuilt operand");
-            features.extend(chain(model, owner, tool, operand));
+            features.extend(chain(model, owner, body, tool, operand));
             needs.push(features.last().expect("tool seed").name.clone());
         }
         for face in own.faces() {

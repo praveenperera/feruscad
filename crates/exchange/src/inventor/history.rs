@@ -15,8 +15,8 @@ use eyre::{Result, WrapErr, bail, ensure, eyre};
 use feruscad_files::{
     RoundFaces, StepChild, StepGroup, StepPart, StepSchema,
     parametric::{
-        self, Depth, EdgeName, FirstWork, HistoryMode, Key, PlannedFeature, PlannedPart,
-        PlannedSketch, Rebuilt, RebuiltPart, Support, Work,
+        self, Depth, EdgeName, FirstWork, HistoryMode, Key, PlannedBody, PlannedFeature,
+        PlannedPlane, PlannedSketch, Rebuilt, RebuiltBody, Support, Work,
     },
     write_step,
 };
@@ -125,25 +125,37 @@ impl Stage {
     }
 }
 
-fn stock_ceiling(model: &parametric::ParametricModel, part: &PlannedPart) -> Option<f64> {
+fn require_unoffset_xy(plane: &PlannedPlane) -> Result<()> {
+    let PlannedPlane::Canonical {
+        plane: PlaneName::Xy,
+        offset,
+    } = plane
+    else {
+        bail!("only XY datum planes have a supported sketch frame");
+    };
+    ensure!(offset.is_none(), "offset sketch plane");
+    Ok(())
+}
+
+fn stock_ceiling(model: &parametric::ParametricModel, part: &PlannedBody) -> Option<f64> {
     let FirstWork::Pad {
-        on: PlaneName::Xy,
+        on:
+            PlannedPlane::Canonical {
+                plane: PlaneName::Xy,
+                offset: None,
+            },
         height,
-        sketch,
         ..
     } = &part.first.work
     else {
         return None;
     };
-    if sketch.offset().is_some() {
-        return None;
-    }
     model.required_ceiling(height)
 }
 
 struct Plan<'a> {
-    part: &'a PlannedPart,
-    rebuilt: &'a RebuiltPart,
+    part: &'a PlannedBody,
+    rebuilt: &'a RebuiltBody,
     graph: Graph,
     sizes: Sizes<'a>,
     ceiling: Option<f64>,
@@ -353,10 +365,7 @@ impl Plan<'_> {
         else {
             bail!("imported body has no construction steps")
         };
-        ensure!(
-            *on == PlaneName::Xy,
-            "only XY pads have a supported sketch frame"
-        );
+        require_unoffset_xy(on)?;
         let (drawing, region) = self.draw(&first.name, sketch)?;
         let h = self
             .sizes
@@ -550,6 +559,9 @@ impl Plan<'_> {
                 Ok(why)
             }
             Work::Pad { on, sketch, height } => {
+                if let Support::Plane(plane) = on {
+                    require_unoffset_xy(plane)?;
+                }
                 let (mut drawing, region) = self.draw(name, sketch)?;
                 if let Support::Face(face) = on {
                     self.require_fixed(face, PlaneUse::Sketch)?;
@@ -560,6 +572,9 @@ impl Plan<'_> {
                 Ok("joined_extrusion")
             }
             Work::Pocket { on, sketch, depth } => {
+                if let Support::Plane(plane) = on {
+                    require_unoffset_xy(plane)?;
+                }
                 let state = self
                     .rebuilt
                     .sketches
@@ -665,6 +680,34 @@ pub fn export_inventor(
     key: &Key,
     mode: HistoryMode,
 ) -> Result<InventorExport, InventorExportError> {
+    let planned = rebuilt
+        .model()
+        .part(key)
+        .ok_or_else(|| InventorExportError::UnknownPart(key.clone()))?;
+    if planned.is_multi_body() {
+        let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
+        let detail = format!(
+            "part {key} has {} named bodies ({}); Inventor export only supports single-body parts and will not merge bodies",
+            names.len(),
+            names.join(", ")
+        );
+        if mode == HistoryMode::Strict {
+            return Err(InventorExportError::StrictHistoryRefused {
+                part: key.clone(),
+                reasons: vec![
+                    note(
+                        key,
+                        "bodies",
+                        Origin::Authored,
+                        Outcome::Unsupported,
+                        "multiple_bodies",
+                    )
+                    .detail(detail),
+                ],
+            });
+        }
+        return Err(InventorExportError::Solid(detail));
+    }
     let (part, built) = rebuilt
         .extrusions(key)
         .ok_or_else(|| InventorExportError::UnknownPart(key.clone()))?;
@@ -868,7 +911,9 @@ pub fn export_inventor(
                 }
             };
             for property in ["feature", "sketch"] {
-                if property == "sketch" && rebuilt.model().sketch_id(key, name).is_none() {
+                if property == "sketch"
+                    && rebuilt.model().sketch_id(key, &part.name, name).is_none()
+                {
                     continue;
                 }
                 transfers.push(
@@ -890,8 +935,11 @@ pub fn export_inventor(
                     .model()
                     .affected_by(name)
                     .map_err(|e| failure(e.into()))?;
-                for (owner, feature) in affected.features {
-                    if owner == *key && frozen().any(|m| *m.name == feature) {
+                for (owner, owner_body, feature) in affected.features {
+                    if owner == *key
+                        && owner_body == part.name
+                        && frozen().any(|m| *m.name == feature)
+                    {
                         used = true;
                         transfers.push(
                             note(
@@ -963,5 +1011,152 @@ pub fn export_inventor(
             solid: saved.solid,
             lengths_mm,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feruscad_files::parametric::{
+        CardinalAxis, FirstFeature, Formula, ModelParts, Parameters, ParametricModel, PlannedBody,
+        PlannedDirection, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule,
+        PlannedSketch, StepOrigin,
+    };
+    use feruscad_kernel::{PlaneName, v2};
+
+    fn key(name: &str) -> Key {
+        name.parse().unwrap()
+    }
+
+    fn rect_sketch() -> PlannedSketch {
+        PlannedSketch::new(
+            [
+                ("a", 0., 0.),
+                ("b", 20., 0.),
+                ("c", 20., 12.),
+                ("d", 0., 12.),
+            ]
+            .map(|(n, x, y)| PlannedPoint {
+                name: key(n),
+                near: v2(x, y),
+            })
+            .to_vec(),
+            [
+                ("a", 0., 0.),
+                ("b", 20., 0.),
+                ("c", 20., 12.),
+                ("d", 0., 12.),
+            ]
+            .map(|(n, x, y)| PlannedRule::Coordinates {
+                point: key(n),
+                x: Formula::mm(x),
+                y: Formula::mm(y),
+            })
+            .to_vec(),
+            PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).to_vec()),
+            vec![],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn refuses_multi_body_part_without_merging() {
+        let pair = PlannedPart::of_bodies(
+            key("pair"),
+            PlannedBody {
+                name: key("left"),
+                first: FirstFeature {
+                    name: key("stock"),
+                    work: FirstWork::Pad {
+                        on: PlannedPlane::xy(),
+                        sketch: rect_sketch(),
+                        height: Formula::mm(6.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                then: vec![],
+            },
+            vec![PlannedBody {
+                name: key("right"),
+                first: FirstFeature {
+                    name: key("post"),
+                    work: FirstWork::Pad {
+                        on: PlannedPlane::xy(),
+                        sketch: rect_sketch(),
+                        height: Formula::mm(10.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                then: vec![],
+            }],
+        )
+        .unwrap();
+        let rebuilt = ParametricModel::new(
+            key("multi"),
+            ModelParts {
+                parameters: Parameters::default(),
+                parts: vec![pair],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .rebuild()
+        .unwrap();
+
+        let strict = export_inventor(&rebuilt, &key("pair"), HistoryMode::Strict);
+        assert!(matches!(
+            strict,
+            Err(InventorExportError::StrictHistoryRefused { ref reasons, .. })
+                if reasons.iter().any(|t| t.property == "bodies" && t.reason == "multiple_bodies")
+        ));
+        let fixed = export_inventor(&rebuilt, &key("pair"), HistoryMode::AllowFixed);
+        assert!(
+            matches!(fixed, Err(InventorExportError::Solid(msg)) if msg.contains("left, right"))
+        );
+    }
+
+    #[test]
+    fn strict_mode_refuses_non_xy_datum_planes() {
+        for plane in [
+            PlannedPlane::canonical(PlaneName::Xz),
+            PlannedPlane::canonical(PlaneName::Yz),
+            PlannedPlane::facing(
+                [Formula::mm(0.), Formula::mm(5.), Formula::mm(0.)],
+                PlannedDirection::Cardinal(CardinalAxis::PosY),
+            ),
+        ] {
+            let part = PlannedPart::single(
+                key("wall"),
+                FirstFeature {
+                    name: key("pad"),
+                    work: FirstWork::Pad {
+                        on: plane.clone(),
+                        sketch: rect_sketch(),
+                        height: Formula::mm(6.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                vec![],
+            );
+            let rebuilt = ParametricModel::new(
+                key("planes"),
+                ModelParts {
+                    parameters: Parameters::default(),
+                    parts: vec![part],
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .rebuild()
+            .unwrap();
+            let strict = export_inventor(&rebuilt, &key("wall"), HistoryMode::Strict);
+            assert!(
+                matches!(
+                    strict,
+                    Err(InventorExportError::StrictHistoryRefused { .. })
+                ),
+                "expected strict refusal for {plane:?}, got {strict:?}"
+            );
+        }
     }
 }

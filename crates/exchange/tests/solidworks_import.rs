@@ -11,8 +11,8 @@ use feruscad_files::{
     FileUnit, ParasolidAssembly, ParasolidName, ParasolidSchema,
     parametric::{
         FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts, Parameters,
-        ParametricModel, PlannedLoop, PlannedPart, PlannedPoint, PlannedRule, PlannedSketch,
-        StepOrigin,
+        ParametricModel, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint, PlannedRule,
+        PlannedSketch, StepOrigin,
     },
     read_parasolid, read_stl, write_parasolid_xb,
 };
@@ -113,19 +113,19 @@ fn editable() -> Vec<u8> {
         key("design"),
         ModelParts {
             parameters: Parameters::new(vec![(key("height"), Formula::mm(10.))]).unwrap(),
-            parts: vec![PlannedPart {
-                name: key("plate"),
-                first: FirstFeature {
+            parts: vec![PlannedPart::single(
+                key("plate"),
+                FirstFeature {
                     name: key("base"),
                     work: FirstWork::Pad {
-                        on: PlaneName::Xy,
+                        on: PlannedPlane::canonical(PlaneName::Xy),
                         sketch,
                         height: Formula::of(&key("height")),
                         origin: StepOrigin::Authored,
                     },
                 },
-                then: vec![],
-            }],
+                vec![],
+            )],
             ..Default::default()
         },
     )

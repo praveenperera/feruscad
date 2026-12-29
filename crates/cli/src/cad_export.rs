@@ -436,8 +436,20 @@ fn rebuild(
     let part = rebuilt
         .part(&key)
         .ok_or_else(|| failed(format!("no rebuilt part named {name}")))?;
-    let actual = &part.solid;
-    if !part.matches_solid(verified) {
+    let Some(body) = part.single_body() else {
+        let names: Vec<_> = part.body_names().map(Key::as_str).collect();
+        return Err(history_loss(
+            name,
+            "multiple_bodies",
+            format!(
+                "editable history needs one body, found {} ({})",
+                names.len(),
+                names.join(", ")
+            ),
+        ));
+    };
+    let actual = &body.solid;
+    if !body.matches_solid(verified) {
         let (a, b) = (actual.bounds(), verified.bounds());
         let (v, expected) = (actual.volume(), verified.volume());
         return Err(history_loss(

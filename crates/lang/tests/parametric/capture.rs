@@ -3,7 +3,7 @@ use feruscad::{Design, Exceptions, Printer, Volume};
 use feruscad_files::graph::{FeatureGraph, FeatureKind};
 use feruscad_files::parametric::{
     Boolean, EdgeName, FirstWork, Formula, IntentKind, Key, ModelError, Operand, Origin, Outcome,
-    ParametricModel, PlannedFeature, PlannedRule, Status, StepOrigin, Support, Work,
+    ParametricModel, PlannedFeature, PlannedPlane, PlannedRule, Status, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{FaceName, PlaneName};
 use feruscad_lang::parametric::{Capture, Error, lower, lower_part};
@@ -65,19 +65,20 @@ fn changes_reach_the_tool_edge_mate_and_guards() {
     };
     assert!(m.transfers().is_empty(), "{:?}", m.transfers());
     let p = &m.parts()[0];
-    assert_eq!(p.first.origin(), Origin::Authored);
+    let body = p.single_body().unwrap();
+    assert_eq!(body.first.origin(), Origin::Authored);
     assert!(
         p.constraints()
             .all(|(_, origin, _)| origin == Origin::Authored)
     );
     let mut inferred = p.clone();
-    inferred.then[0].origin = StepOrigin::Inferred;
+    inferred.single_body_mut().unwrap().then[0].origin = StepOrigin::Inferred;
     assert!(
         inferred
             .constraints()
             .any(|(name, origin, _)| name.as_str() == "drill" && origin == Origin::Inferred)
     );
-    let FirstWork::Pad { sketch, .. } = &p.first.work else {
+    let FirstWork::Pad { sketch, .. } = &body.first.work else {
         panic!()
     };
     assert!(
@@ -88,22 +89,23 @@ fn changes_reach_the_tool_edge_mate_and_guards() {
     );
     let Work::Boolean {
         op: Boolean::Cut,
-        tool: Operand::Prism { sketch, .. },
-    } = &p.then[0].work
+        tool: Operand::Prism { on, .. },
+    } = &body.then[0].work
     else {
         panic!("the cylinder should be a finite free tool")
     };
     assert_eq!(
-        m.parameters()
-            .value_of(sketch.offset().unwrap())
-            .unwrap()
-            .value,
+        m.parameters().value_of(on.offset().unwrap()).unwrap().value,
         -1.
     );
-    assert!(matches!(p.then[1].work, Work::Round { .. }));
+    assert!(matches!(body.then[1].work, Work::Round { .. }));
     let affected = m.affected_by(&k("thick")).unwrap();
     assert!(affected.parameters.contains("radius"));
-    assert!(affected.features.contains(&(k("plate"), k("drill"))));
+    assert!(
+        affected
+            .features
+            .contains(&(k("plate"), k("plate"), k("drill")))
+    );
     assert!(affected.mates.contains("mate_1"));
     assert_eq!(affected.requirements.len(), 4);
     let initial = m.rebuild().unwrap();
@@ -124,7 +126,7 @@ fn changes_reach_the_tool_edge_mate_and_guards() {
         18.
     );
     for (built, height) in [(&initial, 5.), (&now, 3.)] {
-        let base = built.part(&k("plate")).unwrap();
+        let base = built.part(&k("plate")).unwrap().single_body().unwrap();
         assert!((base.solid.bounds().high.z - height).abs() < 1e-6);
         let lid = built.solid(&k("lid")).unwrap().unwrap();
         assert!((lid.bounds().low.z - height * 1.1).abs() < 1e-5);
@@ -201,7 +203,7 @@ fn build() -> Result<Design> {
         .unwrap()
         .rebuild()
         .unwrap();
-    let p = &built.parts()[0];
+    let p = built.parts()[0].single_body().unwrap();
     assert!((p.solid.bounds().high.y - 12.).abs() < 1e-5);
     assert!((p.sketches[0].places[4].1.x - 6.).abs() < 1e-5);
 }
@@ -270,7 +272,13 @@ fn rebuilt_volume_matches_the_interpreter_at_two_sizes() {
             .find(|p| p.name().as_str() == "plate")
             .unwrap();
         let expected = plate.volume().in_mm3();
-        let actual = built.part(&k("plate")).unwrap().solid.volume();
+        let actual = built
+            .part(&k("plate"))
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .solid
+            .volume();
         assert!((expected - actual).abs() < 1e-5, "{expected} vs {actual}");
     }
 }
@@ -434,7 +442,7 @@ fn matching_volume(program: &str) -> f64 {
     let design = interpreted(program);
     let expected = design.parts()[0].volume().in_mm3();
     let built = model(program).rebuild().unwrap();
-    let actual = built.parts()[0].solid.volume();
+    let actual = built.parts()[0].single_body().unwrap().solid.volume();
     assert!(
         (actual - expected).abs() < 1e-8,
         "{actual} vs {expected}\n{program}"
@@ -461,7 +469,7 @@ fn build() -> Result<Design> {{
             let bodies = design.parts()[0].bodies();
             let expected = bodies[0].solid().kernel();
             let built = model(&program).rebuild().unwrap();
-            let actual = &built.parts()[0].solid;
+            let actual = &built.parts()[0].single_body().unwrap().solid;
             let side = FaceName::feature("pocket").side(wall, 4);
             assert_eq!(
                 actual.named_surface(&side).unwrap(),
@@ -500,7 +508,11 @@ fn build() -> Result<Design> {
 }"#;
     matching_volume(program);
     assert_eq!(
-        model(program).rebuild().unwrap().parts()[0].sketches[0].freedom,
+        model(program).rebuild().unwrap().parts()[0]
+            .single_body()
+            .unwrap()
+            .sketches[0]
+            .freedom,
         1
     );
 }
@@ -591,7 +603,7 @@ fn build() -> Result<Design> {{
         );
         matching_volume(&program);
         let m = model(&program);
-        let part = &m.parts()[0];
+        let part = m.parts()[0].single_body().unwrap();
         assert_eq!(part.then.len(), 2);
         assert_eq!(part.then[0].name, k(first));
         assert_ne!(part.first.name, part.then[0].name);
@@ -745,7 +757,16 @@ fn build() -> Result<Design> {{
         );
         refused(&program);
         let rebuilt = model(&program).rebuild().unwrap();
-        assert!(rebuilt.parts()[0].solid.bounds().size().x > 7.3);
+        assert!(
+            rebuilt.parts()[0]
+                .single_body()
+                .unwrap()
+                .solid
+                .bounds()
+                .size()
+                .x
+                > 7.3
+        );
         assert_eq!(rebuilt.model().open_requirements().count(), 1);
     }
 }
@@ -772,7 +793,16 @@ fn build() -> Result<Design> {
         .unwrap()
         .rebuild()
         .unwrap();
-    assert_eq!(changed.parts()[0].solid.bounds().size().x, 9.);
+    assert_eq!(
+        changed.parts()[0]
+            .single_body()
+            .unwrap()
+            .solid
+            .bounds()
+            .size()
+            .x,
+        9.
+    );
     assert_eq!(changed.model().open_requirements().count(), 1);
 }
 
@@ -793,22 +823,27 @@ fn build() -> Result<Design> {
         .unwrap()
         .into_complete()
         .unwrap();
-    let FirstWork::Pad { sketch, .. } = &plan.parts()[0].first.work else {
+    let FirstWork::Pad { on, .. } = &plan.parts()[0].single_body().unwrap().first.work else {
         panic!()
     };
-    let offset = sketch.offset().unwrap();
+    let offset = on.offset().unwrap();
     assert_eq!(offset.parameters(), [k("base")].into());
-    assert!(
-        plan.affected_by(&k("z0"))
-            .unwrap()
-            .features
-            .contains(&(k("pin"), k("base")))
-    );
+    assert!(plan.affected_by(&k("z0")).unwrap().features.contains(&(
+        k("pin"),
+        k("pin"),
+        k("base")
+    )));
     let mut current = plan;
     for z in [0., 2., 0.] {
         current = current.with_parameter(&k("z0"), Formula::mm(z)).unwrap();
         let built = current.rebuild().unwrap();
-        let bounds = built.part(&k("pin")).unwrap().solid.bounds();
+        let bounds = built
+            .part(&k("pin"))
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .solid
+            .bounds();
         assert_eq!((bounds.low.z, bounds.high.z), (z, z + 6.));
     }
 }
@@ -826,7 +861,18 @@ fn selected_definition_excludes_track_and_shadowed_equations() {
     assert!(pin.parameters().formulas().is_empty());
     assert_eq!(pin.parts().len(), 1);
     let rebuilt = pin.rebuild().unwrap();
-    assert_eq!(rebuilt.part(&k("pin")).unwrap().solid.bounds().high.z, 16.);
+    assert_eq!(
+        rebuilt
+            .part(&k("pin"))
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .solid
+            .bounds()
+            .high
+            .z,
+        16.
+    );
 
     let source = Source::new(
         "siblings.fcad",
@@ -851,7 +897,18 @@ fn build() -> Result<Design> {
         .unwrap()
         .rebuild()
         .unwrap();
-    assert_eq!(built.part(&k("pin")).unwrap().solid.bounds().size().x, 9.);
+    assert_eq!(
+        built
+            .part(&k("pin"))
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .solid
+            .bounds()
+            .size()
+            .x,
+        9.
+    );
 }
 
 #[test]
@@ -1036,15 +1093,15 @@ fn free_tools_follow_the_box_and_lid_dimensions() {
     let program = include_str!("box-lid.fcad");
     let mut current = model(program);
     let gap = current.affected_by(&k("gap")).unwrap();
-    assert_eq!(gap.features, [(k("lid"), k("step_1"))].into());
+    assert_eq!(gap.features, [(k("lid"), k("lid"), k("step_1"))].into());
     for (width, volume) in [(60., 13632.), (70., 15352.), (60., 13632.)] {
         let expected = edited_volumes(program, width);
         current = current
             .with_parameter(&k("width"), Formula::mm(width))
             .unwrap();
         let built = current.rebuild().unwrap();
-        let base = built.part(&k("base")).unwrap();
-        let lid = built.part(&k("lid")).unwrap();
+        let base = built.part(&k("base")).unwrap().single_body().unwrap();
+        let lid = built.part(&k("lid")).unwrap().single_body().unwrap();
         let graph = FeatureGraph::of_model(&built, &[]).unwrap();
         assert_eq!(
             graph.feature("base", "base").unwrap().kind,
@@ -1092,12 +1149,12 @@ fn intersection_replays_the_tool_chain_before_consuming_it() {
     let pin = k("pin");
     let operation = k("step_1");
     let mut current = initial.model().clone();
-    let id = current.feature_id(&pin, &k("blank")).unwrap();
-    let stock = current.feature_id(&pin, &k("base")).unwrap();
+    let id = current.feature_id(&pin, &pin, &k("blank")).unwrap();
+    let stock = current.feature_id(&pin, &pin, &k("base")).unwrap();
     let Work::Boolean {
         op: Boolean::Common,
         tool: Operand::Construction(plan),
-    } = &current.parts()[0].then[0].work
+    } = &current.parts()[0].single_body().unwrap().then[0].work
     else {
         panic!("missing tool chain")
     };
@@ -1113,7 +1170,7 @@ fn intersection_replays_the_tool_chain_before_consuming_it() {
                 .requirements()
                 .all(|(_, status)| matches!(status, Status::Invalidated { .. }))
         );
-        assert_eq!(current.feature_id(&pin, &k("blank")), Some(id));
+        assert_eq!(current.feature_id(&pin, &pin, &k("blank")), Some(id));
         let built = current.rebuild().unwrap();
         let graph = FeatureGraph::of_model(&built, &[]).unwrap();
         assert_eq!(
@@ -1130,7 +1187,7 @@ fn intersection_replays_the_tool_chain_before_consuming_it() {
             graph.feature("pin", "blank").unwrap().id,
             Some(id.to_string())
         );
-        let result = built.part(&pin).unwrap();
+        let result = built.part(&pin).unwrap().single_body().unwrap();
         let operand = result.tool(&operation).unwrap();
         for chain in [result, operand] {
             assert_eq!(chain.stage_count(), 2);
@@ -1149,7 +1206,18 @@ fn intersection_replays_the_tool_chain_before_consuming_it() {
         .unwrap()
         .rebuild()
         .unwrap();
-    assert!((edited.part(&pin).unwrap().solid.volume() - 720.).abs() < 1e-5);
+    assert!(
+        (edited
+            .part(&pin)
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .solid
+            .volume()
+            - 720.)
+            .abs()
+            < 1e-5
+    );
     let blank = FaceName::feature("blank");
     let dependent = current
         .with_feature(
@@ -1168,12 +1236,18 @@ fn intersection_replays_the_tool_chain_before_consuming_it() {
         Err(ModelError::NotYet { feature, face }) if feature == k("edge") && face.feature_name() == "blank"));
 
     let plain = current.without_feature(&pin, &operation).unwrap();
-    assert_eq!(plain.feature_id(&pin, &k("base")), Some(stock));
+    assert_eq!(plain.feature_id(&pin, &pin, &k("base")), Some(stock));
     for key in [k("blank"), k("core"), operation] {
-        assert_eq!(plain.feature_id(&pin, &key), None);
-        assert_eq!(plain.sketch_id(&pin, &key), None);
+        assert_eq!(plain.feature_id(&pin, &pin, &key), None);
+        assert_eq!(plain.sketch_id(&pin, &pin, &key), None);
     }
-    assert_eq!(plain.rebuild().unwrap().parts()[0].stage_count(), 1);
+    assert_eq!(
+        plain.rebuild().unwrap().parts()[0]
+            .single_body()
+            .unwrap()
+            .stage_count(),
+        1
+    );
 }
 
 #[test]
@@ -1196,14 +1270,14 @@ fn a_live_zero_stays_in_the_tool_when_it_cannot_reach_the_cap() {
         let built = plan.rebuild().unwrap();
         let (extrusions, base) = built.extrusions(&k("base")).unwrap();
         let Work::Pocket {
-            sketch,
+            on: Support::Plane(plane),
             depth: feruscad_files::parametric::Depth::AlongNormal(height),
             ..
         } = &extrusions.then[0].work
         else {
             panic!("this tool has finite travel from a moving datum");
         };
-        assert!(sketch.offset().unwrap().parameters().contains(&k("shift")));
+        assert!(plane.offset().unwrap().parameters().contains(&k("shift")));
         assert_eq!(height.parameters(), [k("height")].into());
         assert_eq!(base.sketches[1].plane.origin().z, shift);
         let expected = 60000. - 56. * 36. * (25. - shift.abs());
@@ -1230,7 +1304,7 @@ fn build() -> Result<Design> {
             .unwrap()
             .rebuild()
             .unwrap();
-        let pin = built.part(&k("pin")).unwrap();
+        let pin = built.part(&k("pin")).unwrap().single_body().unwrap();
         let tool = pin.tool(&k("step_1")).unwrap();
         assert_eq!(tool.stage_count(), 2);
         assert!(tool.stage_solid(0).unwrap().volume() > tool.solid.volume());
@@ -1254,8 +1328,10 @@ fn build() -> Result<Design> {
         ("join", Boolean::Join),
     ] {
         let design = model(&source.replace("common", method));
-        assert!(matches!(&design.parts()[0].then[0].work,
-            Work::Boolean { op, tool: Operand::Prism { .. } } if *op == operation));
+        assert!(
+            matches!(&design.parts()[0].single_body().unwrap().then[0].work,
+            Work::Boolean { op, tool: Operand::Prism { .. } } if *op == operation)
+        );
         for thick in [6_f64, 10., 6.] {
             let stock = 24. * 20. * thick;
             let tool = 12. * 14. * 6.;
@@ -1270,7 +1346,7 @@ fn build() -> Result<Design> {
                 .unwrap()
                 .rebuild()
                 .unwrap();
-            let part = built.part(&k("result")).unwrap();
+            let part = built.part(&k("result")).unwrap().single_body().unwrap();
             assert_eq!(part.stage_count(), 2);
             assert!((part.stage_solid(0).unwrap().volume() - stock).abs() < 1e-5);
             assert!((part.solid.volume() - expected).abs() < 1e-5);
@@ -1289,7 +1365,7 @@ fn a_height_drill_only_uses_a_unique_cap_in_the_writer_copy() {
             program
         };
         let built = model(&program).rebuild().unwrap();
-        let part = &built.model().parts()[0];
+        let part = built.model().parts()[0].single_body().unwrap();
         let graph = FeatureGraph::of_model(&built, &[]).unwrap();
         assert_eq!(
             graph.feature("plate", "step_2").unwrap().kind,
@@ -1297,20 +1373,28 @@ fn a_height_drill_only_uses_a_unique_cap_in_the_writer_copy() {
         );
         assert!(graph.to_json().unwrap().contains(r#""kind": "pocket""#));
         let datum = |work: &Work| {
-            matches!(work, Work::Pocket { on: Support::Plane(PlaneName::Xy), sketch, .. }
-            if sketch.offset() == Some(&Formula::of(&k("thick"))))
+            matches!(
+                work,
+                Work::Pocket {
+                    on: Support::Plane(PlannedPlane::Canonical {
+                        plane: PlaneName::Xy,
+                        offset: Some(offset),
+                    }),
+                    ..
+                } if offset.as_ref() == &Formula::of(&k("thick"))
+            )
         };
         let (writer, replay) = built.extrusions(&k("plate")).unwrap();
         assert!(datum(&part.then[1].work));
         if width == 16 {
             assert!(
-                matches!(&writer.then[1].work, Work::Pocket { on: Support::Face(face), sketch, .. }
-                if *face == FaceName::feature("base").end() && sketch.offset().is_none())
+                matches!(&writer.then[1].work, Work::Pocket { on: Support::Face(face), .. }
+                if *face == FaceName::feature("base").end())
             );
         } else {
             assert!(datum(&writer.then[1].work));
         }
-        assert!(replay.matches_solid(&built.parts()[0].solid));
+        assert!(replay.matches_solid(&built.parts()[0].single_body().unwrap().solid));
     }
 }
 
@@ -1342,6 +1426,315 @@ fn build() -> Result<Design> {
             .omissions()
             .iter()
             .any(|note| note.what == IntentKind::Features && note.why.contains("shared"))
+    );
+    let kept = partial.into_partial_model();
+    assert_eq!(kept.parts().len(), 1);
+    assert_eq!(kept.parts()[0].name, k("plain"));
+}
+
+fn interpreted_with(program: &str, sizes: &[(&str, f64)]) -> Design {
+    let source = Source::new("edited.fcad", program);
+    let owned: Vec<(String, String)> = sizes
+        .iter()
+        .map(|(name, mm)| ((*name).to_owned(), format!("{mm}mm")))
+        .collect();
+    let outcome = run(&Job {
+        source: &source,
+        sizes: &owned,
+        printer: Printer::unmeasured(),
+        limits: Default::default(),
+        read: &|_| unreachable!(),
+    });
+    outcome
+        .design
+        .unwrap_or_else(|| panic!("{:?}", outcome.checked.problems))
+}
+
+fn assert_solid_matches(
+    actual: &feruscad_kernel::Solid,
+    expected: &feruscad_kernel::Solid,
+    label: &str,
+) {
+    let ab = actual.bounds();
+    let eb = expected.bounds();
+    assert!(
+        (ab.low - eb.low).len() < 1e-5,
+        "{label}: low {:?} vs {:?}",
+        ab.low,
+        eb.low
+    );
+    assert!(
+        (ab.high - eb.high).len() < 1e-5,
+        "{label}: high {:?} vs {:?}",
+        ab.high,
+        eb.high
+    );
+    assert!(
+        (actual.volume() - expected.volume()).abs() < 1e-4,
+        "{label}: volume {} vs {}",
+        actual.volume(),
+        expected.volume()
+    );
+    let ac = actual.centroid();
+    let ec = expected.centroid();
+    assert!((ac - ec).len() < 1e-4, "{label}: centroid {ac:?} vs {ec:?}");
+}
+
+#[test]
+fn multi_body_part_edits_replay_and_matches_interpreter() {
+    let program = r#"//! Two-body holder
+/// Base width
+input w: Length = 24mm in 16mm..=40mm
+/// Pin height
+input pin_h: Length = 12mm in 6mm..=24mm
+fn build() -> Result<Design> {
+    let plate = rectangle(width: w, height: 14mm)?.extrude(5mm)?.named("plate")?
+    let hole = cylinder(radius: 2mm, height: 8mm, at: (0mm, 0mm, -1mm))?.named("bore")?
+    let base = plate.cut(hole)?
+    let pin = circle(radius: 3mm, at: (w / 2 + 8mm, 0mm))?.extrude(pin_h)?.named("pin")?
+    let holder = part_of_bodies("holder", [body("base", base)?, body("pin", pin)?])?
+    let sibling = part("sibling", rectangle(width: 10mm, height: 10mm)?.extrude(3mm)?)?
+    design(
+        parts: [holder, sibling],
+        requirements: [
+            holder.fits_in((60mm, 20mm, 30mm))?,
+            holder.volume_at_most(3000mm3)?
+        ]
+    )
+}"#;
+    let m = model(program);
+    let holder = m.part(&k("holder")).unwrap();
+    assert!(holder.is_multi_body());
+    assert_eq!(
+        holder.body_names().map(Key::as_str).collect::<Vec<_>>(),
+        ["base", "pin"]
+    );
+    // `pin_h` only drives the `pin` body, while `w` drives both
+    assert_eq!(
+        m.affected_by(&k("pin_h")).unwrap().features,
+        [(k("holder"), k("pin"), k("pin"))].into()
+    );
+    let w_affected = m.affected_by(&k("w")).unwrap();
+    assert!(
+        w_affected
+            .features
+            .contains(&(k("holder"), k("base"), k("plate")))
+    );
+    assert!(
+        w_affected
+            .features
+            .contains(&(k("holder"), k("pin"), k("pin")))
+    );
+
+    for (w, pin_h, expected_open) in [(24., 12., 0), (36., 20., 1)] {
+        let edited = m
+            .with_parameter(&k("w"), Formula::mm(w))
+            .and_then(|own| own.with_parameter(&k("pin_h"), Formula::mm(pin_h)))
+            .unwrap();
+        let built = edited.rebuild().unwrap();
+        let expected_design = interpreted_with(program, &[("w", w), ("pin_h", pin_h)]);
+        let expected_part = expected_design
+            .parts()
+            .iter()
+            .find(|p| p.name().as_str() == "holder")
+            .unwrap();
+        let rebuilt = built.part(&k("holder")).unwrap();
+        assert_eq!(rebuilt.body_count(), expected_part.bodies().len());
+        for (got_body, exp_body) in rebuilt.bodies().zip(expected_part.bodies()) {
+            assert_eq!(got_body.name.as_str(), exp_body.name().as_str());
+            assert_solid_matches(
+                &got_body.solid,
+                exp_body.solid().kernel(),
+                &format!("holder/{} at ({w},{pin_h})", got_body.name),
+            );
+        }
+        assert_eq!(built.model().open_requirements().count(), expected_open);
+    }
+
+    // `lower_part` on a multi-body part scopes strictly to its bodies
+    let scoped = lower_part(
+        &Source::new("holder.fcad", program),
+        k("holder"),
+        k("holder"),
+    )
+    .unwrap()
+    .into_complete()
+    .unwrap();
+    assert_eq!(scoped.parts().len(), 1);
+    assert_eq!(scoped.parts()[0].name, k("holder"));
+    assert_eq!(scoped.parts()[0].body_count(), 2);
+
+    // If any body fails to lower, the entire multi-body part is omitted (never partially kept)
+    let partial_program = r#"//! One unsupported body
+fn build() -> Result<Design> {
+    let a = rectangle(width: 10mm, height: 10mm)?.extrude(4mm)?
+    let b = sphere(radius: 3mm, center: (20mm, 0mm, 0mm))?
+    let pair = part_of_bodies("pair", [body("box", a)?, body("ball", b)?])?
+    let plain = part("plain", a)?
+    design(parts: [pair, plain])
+}"#;
+    let partial = capture(partial_program).into_complete().unwrap_err();
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .any(|t| t.what == IntentKind::Features && t.why.contains("pair"))
+    );
+    let kept = partial.into_partial_model();
+    assert_eq!(kept.parts().len(), 1);
+    assert_eq!(kept.parts()[0].name, k("plain"));
+
+    // Duplicate body names in `part_of_bodies` are rejected
+    let duplicate_bodies = r#"//! Duplicate bodies
+fn build() -> Result<Design> {
+    let a = rectangle(width: 10mm, height: 10mm)?.extrude(4mm)?
+    let pair = part_of_bodies("pair", [body("same", a)?, body("same", a)?])?
+    design(parts: [pair])
+}"#;
+    let dup_err = lower(&Source::new("dup.fcad", duplicate_bodies), k("dup")).unwrap_err();
+    assert!(
+        matches!(
+            dup_err,
+            Error::Model(ModelError::Empty, ref notes)
+                if notes.iter().any(|t| t.why.contains("collides"))
+        ),
+        "{dup_err:?}"
+    );
+}
+
+#[test]
+fn datum_plane_extrusions_match_interpreter_across_planes_and_edits() {
+    let program = r#"//! Non-XY datum planes
+/// Sketch width
+input w: Length = 20mm in 10mm..=40mm
+/// Extrusion height
+input h: Length = 8mm in 4mm..=20mm
+/// Plane offset
+input off: Length = 6mm in 0mm..=15mm
+fn build() -> Result<Design> {
+    let p_front = rectangle(width: w, height: 10mm)?.extrude(h, on: FRONT)?
+    let p_side = rectangle(width: w, height: 10mm)?.extrude(h, on: SIDE)?
+    let p_front_off = rectangle(width: w, height: 10mm)?.extrude(h, on: FRONT.moved((0mm, -off, 0mm))?)?
+    let p_side_off = rectangle(width: w, height: 10mm)?.extrude(h, on: SIDE.moved((off, 0mm, 0mm))?)?
+    let p_pos_y = rectangle(width: w, height: 10mm)?.extrude(h, on: plane(at: (0mm, off, 0mm), facing: Y)?)?
+    let p_neg_x = rectangle(width: w, height: 10mm)?.extrude(h, on: plane(at: (-off, 0mm, 0mm), facing: -X)?)?
+    let p_neg_z = rectangle(width: w, height: 10mm)?.extrude(h, on: plane(at: (0mm, 0mm, -off), facing: -Z)?)?
+    let tilt = direction((1mm, 0mm, 1mm))?
+    let p_tilted = rectangle(width: w, height: 10mm)?.extrude(h, on: plane(at: (off, 2mm, 3mm), facing: tilt)?)?
+    let p_with_x = rectangle(width: w, height: 10mm)?.extrude(
+        h,
+        on: plane(at: (0mm, off, 0mm), facing: Y)?.with_x(direction((1mm, 0mm, 0mm))?)?
+    )?
+    design(parts: [
+        part("front", p_front)?,
+        part("side", p_side)?,
+        part("front-off", p_front_off)?,
+        part("side-off", p_side_off)?,
+        part("pos-y", p_pos_y)?,
+        part("neg-x", p_neg_x)?,
+        part("neg-z", p_neg_z)?,
+        part("tilted", p_tilted)?,
+        part("with-x", p_with_x)?
+    ])
+}"#;
+    let m = model(program);
+    assert!(m.transfers().is_empty(), "{:?}", m.transfers());
+    // Verify canonical fast path is used for FRONT/SIDE and Facing is preserved for +Y/-X/-Z/tilted
+    assert!(matches!(
+        m.part(&k("front"))
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .first
+            .work,
+        FirstWork::Pad {
+            on: PlannedPlane::Canonical {
+                plane: PlaneName::Xz,
+                offset: None
+            },
+            ..
+        }
+    ));
+    assert!(matches!(
+        m.part(&k("side"))
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .first
+            .work,
+        FirstWork::Pad {
+            on: PlannedPlane::Canonical {
+                plane: PlaneName::Yz,
+                offset: None
+            },
+            ..
+        }
+    ));
+    assert!(matches!(
+        m.part(&k("front_off"))
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .first
+            .work,
+        FirstWork::Pad {
+            on: PlannedPlane::Canonical {
+                plane: PlaneName::Xz,
+                offset: Some(_)
+            },
+            ..
+        }
+    ));
+    for non_canonical in ["pos_y", "neg_x", "neg_z", "tilted", "with_x"] {
+        assert!(
+            matches!(
+                m.part(&k(non_canonical))
+                    .unwrap()
+                    .single_body()
+                    .unwrap()
+                    .first
+                    .work,
+                FirstWork::Pad {
+                    on: PlannedPlane::Facing(_),
+                    ..
+                }
+            ),
+            "{non_canonical} should preserve PlannedPlane::Facing"
+        );
+    }
+
+    for (w, h, off) in [(20., 8., 6.), (32., 14., 11.)] {
+        let edited = m
+            .with_parameter(&k("w"), Formula::mm(w))
+            .and_then(|own| own.with_parameter(&k("h"), Formula::mm(h)))
+            .and_then(|own| own.with_parameter(&k("off"), Formula::mm(off)))
+            .unwrap();
+        let built = edited.rebuild().unwrap();
+        let expected_design = interpreted_with(program, &[("w", w), ("h", h), ("off", off)]);
+        for exp_part in expected_design.parts() {
+            let name = exp_part.name().as_str();
+            let part_key = k(&name.replace('-', "_"));
+            let got = &built.part(&part_key).unwrap().single_body().unwrap().solid;
+            let bodies = exp_part.bodies();
+            let exp = bodies[0].solid().kernel();
+            assert_solid_matches(got, exp, &format!("{name} at ({w},{h},{off})"));
+        }
+    }
+
+    // Negative control: a -Z drill whose Z equals a FRONT pad's height must not bind to stale XY `top`
+    let non_xy_drill = r#"//! Drill after FRONT pad
+fn build() -> Result<Design> {
+    let wall = rectangle(width: 20mm, height: 12mm)?.extrude(6mm, on: FRONT)?
+    let drilled = wall.drill(at: (0mm, -3mm, 6mm), way: -Z, radius: 2mm, depth: 3mm)?
+    let plain = rectangle(width: 10mm, height: 10mm)?.extrude(4mm)?
+    design(parts: [part("wall", drilled)?, part("plain", plain)?])
+}"#;
+    let partial = capture(non_xy_drill).into_complete().unwrap_err();
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .any(|t| t.what == IntentKind::Features && t.why.contains("wall"))
     );
     let kept = partial.into_partial_model();
     assert_eq!(kept.parts().len(), 1);

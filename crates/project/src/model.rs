@@ -134,9 +134,12 @@ pub(crate) struct PortableModel {
 }
 
 fn imported(parts: &[PlannedPart]) -> impl Iterator<Item = (&Key, &Arc<Solid>)> {
-    parts.iter().filter_map(|own| match &own.first.work {
-        FirstWork::Imported(solid) => Some((&own.name, solid)),
-        FirstWork::Pad { .. } => None,
+    parts.iter().filter_map(|own| {
+        let body = own.single_body()?;
+        match &body.first.work {
+            FirstWork::Imported(solid) => Some((&own.name, solid)),
+            FirstWork::Pad { .. } => None,
+        }
     })
 }
 
@@ -224,10 +227,12 @@ impl PortableModel {
         for (part, _) in imported(self.model.parts()) {
             let Some(own) = self.imports.get(part) else {
                 let mesh = self.model.parts().iter().find(|own| own.name == *part);
-                let is_lost = mesh.is_some_and(|own| match &own.first.work {
-                    FirstWork::Imported(solid) => solid::plain(solid).is_err(),
-                    FirstWork::Pad { .. } => false,
-                });
+                let is_lost = mesh
+                    .and_then(PlannedPart::single_body)
+                    .is_some_and(|own| match &own.first.work {
+                        FirstWork::Imported(solid) => solid::plain(solid).is_err(),
+                        FirstWork::Pad { .. } => false,
+                    });
                 if is_lost {
                     return NotPortable::Solid { part: part.clone() };
                 }
@@ -455,16 +460,20 @@ pub fn with_portable_solids(
     let mut parts = model.parts().to_vec();
     let mut lost = Vec::new();
     for own in &mut parts {
-        let FirstWork::Imported(solid) = &mut own.first.work else {
+        let part_name = own.name.clone();
+        let Some(body) = own.single_body_mut() else {
+            continue;
+        };
+        let FirstWork::Imported(solid) = &mut body.first.work else {
             continue;
         };
         let part = || NotPortable::Solid {
-            part: own.name.clone(),
+            part: part_name.clone(),
         };
         let plain = Arc::new(solid::plain(solid).map_err(|_| part())?);
         if plain != *solid {
             *solid = plain;
-            lost.push((own.name.clone(), own.first.name.clone()));
+            lost.push((part_name, body.name.clone(), body.first.name.clone()));
         }
     }
     if lost.is_empty() {
@@ -477,8 +486,8 @@ pub fn with_portable_solids(
     let back = |why| NotPortable::NotBack(ModelReadError::Model(why).into());
     let made = ParametricModel::new(model.name().clone(), own).map_err(back)?;
     let (mut made, _) = noted(made, notes_of(model));
-    for (part, step) in &lost {
-        if let Some(id) = made.feature_id(part, step) {
+    for (part, body, step) in &lost {
+        if let Some(id) = made.feature_id(part, body, step) {
             let note = Transfer {
                 what: IntentKind::Geometry,
                 of: ItemId::Feature(id),

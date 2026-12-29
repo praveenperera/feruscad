@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use feruscad_files::graph::FeatureGraph;
 use feruscad_files::parametric::{
-    Check, Checker, Depth, EdgeName, FirstFeature, FirstWork, Formula, FormulaError, IntentKind,
-    ItemId, Key, Limit, ModelError, ModelParts, Occurrence, OccurrenceFace, Origin, Outcome,
-    OutputFormat, Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedMate,
-    PlannedMateRule, PlannedOutput, PlannedPart, PlannedPoint, PlannedRequirement, PlannedRule,
-    PlannedSketch, Purpose, RebuildError, Rebuilt, Status, StepOrigin, Support, Transfer, Work,
-    WrittenOutput,
+    CardinalAxis, Check, Checker, Depth, EdgeName, FirstFeature, FirstWork, Formula, FormulaError,
+    HistoryMode, IntentKind, ItemId, Key, Limit, ModelError, ModelParts, Occurrence,
+    OccurrenceFace, Origin, Outcome, OutputFormat, Parameters, ParametricModel, PlannedBody,
+    PlannedDirection, PlannedFeature, PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput,
+    PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch,
+    Purpose, RebuildError, Rebuilt, Status, StepOrigin, Support, Transfer, Work, WrittenOutput,
 };
 use feruscad_files::{StepModel, StepSchema, read_step};
 use feruscad_kernel::{FaceName, PlaneName, Solid, Surface, Tolerance, V3, v2, v3};
@@ -102,7 +102,7 @@ fn pad(name: &str, sketch: PlannedSketch, height: Formula) -> FirstFeature {
     FirstFeature {
         name: key(name),
         work: FirstWork::Pad {
-            on: PlaneName::Xy,
+            on: PlannedPlane::canonical(PlaneName::Xy),
             sketch,
             height,
             origin: StepOrigin::Authored,
@@ -150,10 +150,10 @@ fn bracket() -> ParametricModel {
 fn bracket_parts() -> ModelParts {
     let base = face("base");
     let corner = EdgeName([base.side(1, 4), base.side(2, 4)]);
-    let plate = PlannedPart {
-        name: key("plate"),
-        first: pad("base", rectangle(of("width"), of("depth")), of("thick")),
-        then: vec![
+    let plate = PlannedPart::single(
+        key("plate"),
+        pad("base", rectangle(of("width"), of("depth")), of("thick")),
+        vec![
             hole(
                 "hole",
                 base.end(),
@@ -169,14 +169,14 @@ fn bracket_parts() -> ModelParts {
                 },
             ),
         ],
-    };
+    );
     let zero = || Formula::mm(0.0);
     let slim = (of("bore") - of("play")) / 2.0;
-    let pin = PlannedPart {
-        name: key("pin"),
-        first: pad("rod", circle(zero(), zero(), slim), of("thick") * 2.0),
-        then: Vec::new(),
-    };
+    let pin = PlannedPart::single(
+        key("pin"),
+        pad("rod", circle(zero(), zero(), slim), of("thick") * 2.0),
+        Vec::new(),
+    );
     let there = |name: &str, part: &str, is_held| Occurrence {
         name: key(name),
         part: key(part),
@@ -275,7 +275,7 @@ fn outcome(all: &[Transfer], what: IntentKind, of: ItemId) -> (Origin, Outcome) 
 #[track_caller]
 fn assert_built(built: &Rebuilt, [width, thick]: [f64; 2]) {
     let depth = width * 2.0 / 3.0;
-    let plate = built.part(&key("plate")).unwrap();
+    let plate = built.part(&key("plate")).unwrap().single_body().unwrap();
     let size = plate.solid.bounds().size();
     for (found, wanted) in [(size.x, width), (size.y, depth), (size.z, thick)] {
         assert_near(found, wanted, 1e-9);
@@ -526,15 +526,15 @@ fn ids_stay_through_edits_and_new_names_and_no_id_comes_twice() {
     ));
 
     let (plate, soft) = (key("plate"), key("soft"));
-    let round = model.parts()[0].then[1].clone();
-    let first = model.feature_id(&plate, &soft).unwrap();
+    let round = model.parts()[0].single_body().unwrap().then[1].clone();
+    let first = model.feature_id(&plate, &plate, &soft).unwrap();
     let without = model.without_feature(&plate, &soft).unwrap();
-    assert_eq!(without.feature_id(&plate, &soft), None);
+    assert_eq!(without.feature_id(&plate, &plate, &soft), None);
     let again = without.with_feature(&plate, round).unwrap();
-    assert!(again.feature_id(&plate, &soft).unwrap() > first);
+    assert!(again.feature_id(&plate, &plate, &soft).unwrap() > first);
     assert_eq!(
-        again.feature_id(&plate, &key("hole")),
-        model.feature_id(&plate, &key("hole"))
+        again.feature_id(&plate, &plate, &key("hole")),
+        model.feature_id(&plate, &plate, &key("hole"))
     );
 }
 
@@ -551,15 +551,25 @@ fn a_graph_says_what_drives_what_and_what_a_file_leaves_out() {
         names(&affected.requirements),
         ["lets_the_pin_in", "strong_wall"]
     );
-    assert!(!affected.features.contains(&(key("plate"), key("base"))));
+    assert!(
+        !affected
+            .features
+            .contains(&(key("plate"), key("plate"), key("base")))
+    );
 
     let built = model.rebuild().unwrap();
     let files = ["cad", "freecad"].map(|name| built.write(&key(name)).unwrap());
     let of_step = &files[0].transfers;
     let now = built.model();
-    let hole = |own: &ParametricModel| own.feature_id(&key("plate"), &key("hole")).unwrap();
-    let sketch = ItemId::Sketch(now.sketch_id(&key("plate"), &key("hole")).unwrap());
-    let plate = ItemId::Body(now.body_id(&key("plate")).unwrap());
+    let hole = |own: &ParametricModel| {
+        own.feature_id(&key("plate"), &key("plate"), &key("hole"))
+            .unwrap()
+    };
+    let sketch = ItemId::Sketch(
+        now.sketch_id(&key("plate"), &key("plate"), &key("hole"))
+            .unwrap(),
+    );
+    let plate = ItemId::Body(now.body_id(&key("plate"), &key("plate")).unwrap());
     let wall = ItemId::Param(now.param_id(&key("wall")).unwrap());
     let load = ItemId::Requirement(now.requirement_id(&key("holds_the_load")).unwrap());
     let fits = ItemId::Requirement(now.requirement_id(&key("lets_the_pin_in")).unwrap());
@@ -634,18 +644,14 @@ fn an_imported_base_stays_imported_and_new_steps_follow_their_sizes() {
     let pocket = later(
         "hole",
         Work::Pocket {
-            on: Support::Plane(PlaneName::Yx),
+            on: Support::Plane(PlannedPlane::canonical(PlaneName::Yx)),
             sketch: circle(Formula::mm(15.0), of("x"), Formula::mm(2.5)),
             depth: Depth::Through,
         },
     );
     let own = ModelParts {
         parameters: Parameters::new(vec![(key("x"), Formula::mm(25.0))]).unwrap(),
-        parts: vec![PlannedPart {
-            name: plate_name.clone(),
-            first,
-            then: vec![pocket],
-        }],
+        parts: vec![PlannedPart::single(plate_name.clone(), first, vec![pocket])],
         outputs: vec![
             PlannedOutput {
                 name: key("cad"),
@@ -659,8 +665,16 @@ fn an_imported_base_stays_imported_and_new_steps_follow_their_sizes() {
         ..ModelParts::default()
     };
     let model = ParametricModel::new(key("changed"), own).unwrap();
-    let base = ItemId::Feature(model.feature_id(&plate_name, &key("bought")).unwrap());
-    let hole = ItemId::Feature(model.feature_id(&plate_name, &key("hole")).unwrap());
+    let base = ItemId::Feature(
+        model
+            .feature_id(&plate_name, &plate_name, &key("bought"))
+            .unwrap(),
+    );
+    let hole = ItemId::Feature(
+        model
+            .feature_id(&plate_name, &plate_name, &key("hole"))
+            .unwrap(),
+    );
     let known = model.transfers();
     for (what, wanted) in [
         (IntentKind::Features, Outcome::Fixed),
@@ -675,7 +689,12 @@ fn an_imported_base_stays_imported_and_new_steps_follow_their_sizes() {
 
     let moved = model.with_parameter(&key("x"), Formula::mm(32.0)).unwrap();
     let built = moved.rebuild().unwrap();
-    let solid = &built.part(&plate_name).unwrap().solid;
+    let solid = &built
+        .part(&plate_name)
+        .unwrap()
+        .single_body()
+        .unwrap()
+        .solid;
     let (at, _) = bore_of(solid, &face("hole").side(0, 1));
     assert_near(at.x, 32.0, 1e-9);
     let taken = drilled.volume() - solid.volume();
@@ -688,7 +707,7 @@ fn an_imported_base_stays_imported_and_new_steps_follow_their_sizes() {
     let told = |of| outcome(&free.transfers, IntentKind::Features, of);
     assert_eq!(told(base), (Origin::Imported, Outcome::Fixed));
     assert_eq!(told(hole), (Origin::Authored, Outcome::Translated));
-    let body = ItemId::Body(moved.body_id(&plate_name).unwrap());
+    let body = ItemId::Body(moved.body_id(&plate_name, &plate_name).unwrap());
     assert_eq!(
         outcome(&free.transfers, IntentKind::Geometry, body),
         (Origin::Imported, Outcome::Approximated)
@@ -760,4 +779,389 @@ fn zero_coordinates_require_an_identity_under_the_current_equations() {
         assert_eq!(params.value_of(&formula).unwrap().value, 0.);
         assert!(!params.is_zero(&formula), "{formula}");
     }
+}
+
+#[test]
+fn multi_body_part_keeps_independent_bodies_ids_edits_and_outputs() {
+    assert!(matches!(
+        PlannedPart::new_bodies(key("empty"), vec![]),
+        Err(ModelError::EmptyBodies(part)) if part == key("empty")
+    ));
+    let dup = PlannedPart::of_bodies(
+        key("dup"),
+        PlannedBody {
+            name: key("same"),
+            first: pad(
+                "a",
+                rectangle(Formula::mm(10.), Formula::mm(10.)),
+                Formula::mm(2.),
+            ),
+            then: vec![],
+        },
+        vec![PlannedBody {
+            name: key("same"),
+            first: pad(
+                "b",
+                rectangle(Formula::mm(5.), Formula::mm(5.)),
+                Formula::mm(2.),
+            ),
+            then: vec![],
+        }],
+    );
+    assert!(matches!(dup, Err(ModelError::Twice { name }) if name == key("same")));
+
+    let left_base = face("base");
+    let left_body = PlannedBody {
+        name: key("left"),
+        first: pad(
+            "base",
+            rectangle(of("width"), Formula::mm(20.)),
+            Formula::mm(6.),
+        ),
+        then: vec![hole(
+            "bore",
+            left_base.end(),
+            of("width") / 2.,
+            Formula::mm(10.),
+            of("bore") / 2.,
+        )],
+    };
+    let right_body = PlannedBody {
+        name: key("right"),
+        first: pad(
+            "post",
+            circle(Formula::mm(50.), Formula::mm(10.), Formula::mm(4.)),
+            of("pin_h"),
+        ),
+        then: vec![],
+    };
+    let pair = PlannedPart::of_bodies(key("pair"), left_body, vec![right_body]).unwrap();
+    assert!(pair.is_multi_body());
+    assert_eq!(pair.body_count(), 2);
+    assert_eq!(
+        pair.body_names().map(Key::as_str).collect::<Vec<_>>(),
+        ["left", "right"]
+    );
+
+    let params = Parameters::new(vec![
+        (key("width"), Formula::mm(30.)),
+        (key("bore"), Formula::mm(6.)),
+        (key("pin_h"), Formula::mm(12.)),
+    ])
+    .unwrap();
+    let model = ParametricModel::new(
+        key("assembly"),
+        ModelParts {
+            parameters: params.clone(),
+            parts: vec![pair.clone()],
+            occurrences: vec![Occurrence {
+                name: key("placed"),
+                part: key("pair"),
+                place: feruscad_kernel::Placement::shift(v3(5., 0., 0.)).unwrap(),
+                is_held: true,
+            }],
+            outputs: vec![
+                PlannedOutput {
+                    name: key("cad"),
+                    format: OutputFormat::Step(StepSchema::Ap242),
+                },
+                PlannedOutput {
+                    name: key("freecad"),
+                    format: OutputFormat::FreeCad,
+                },
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // each body gets its own stable BodyId and per-body FeatureId namespace
+    let left_id = model.body_id(&key("pair"), &key("left")).unwrap();
+    let right_id = model.body_id(&key("pair"), &key("right")).unwrap();
+    assert_ne!(left_id, right_id);
+    assert_eq!(
+        model.affected_by(&key("width")).unwrap().features,
+        [
+            (key("pair"), key("left"), key("base")),
+            (key("pair"), key("left"), key("bore")),
+        ]
+        .into()
+    );
+    assert_eq!(
+        model.affected_by(&key("pin_h")).unwrap().features,
+        [(key("pair"), key("right"), key("post"))].into()
+    );
+
+    // mates and single-body checks explicitly reject multi-body parts
+    let bad_check = ParametricModel::new(
+        key("bad"),
+        ModelParts {
+            parameters: params.clone(),
+            parts: vec![pair.clone()],
+            requirements: vec![PlannedRequirement {
+                name: key("hole_size"),
+                purpose: Purpose::Functional,
+                reason: "check bore".into(),
+                check: Check::Diameter {
+                    part: key("pair"),
+                    face: face("bore").side(0, 1),
+                    limit: Limit::AtLeast,
+                    size: Formula::mm(5.),
+                },
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(bad_check, Err(ModelError::MultiBodyReference { part, .. }) if part == key("pair"))
+    );
+
+    // editing one parameter updates only its body and keeps order, placement, STEP, and FreeCAD intact
+    for (width, pin_h) in [(30., 12.), (40., 18.)] {
+        let edited = model
+            .with_parameter(&key("width"), Formula::mm(width))
+            .and_then(|m| m.with_parameter(&key("pin_h"), Formula::mm(pin_h)))
+            .unwrap();
+        let built = edited.rebuild().unwrap();
+        let rebuilt_part = built.part(&key("pair")).unwrap();
+        assert!(rebuilt_part.is_multi_body());
+        assert_eq!(rebuilt_part.body_count(), 2);
+        assert!(rebuilt_part.single_body().is_none());
+        // single-body APIs never merge multi-body parts
+        assert!(built.solid(&key("placed")).is_none());
+        assert!(built.extrusions(&key("pair")).is_none());
+
+        let placed = built.solids(&key("placed")).unwrap().unwrap();
+        assert_eq!(placed.len(), 2);
+        assert_eq!(*placed[0].0, key("left"));
+        assert_eq!(*placed[1].0, key("right"));
+
+        let left = rebuilt_part.body(&key("left")).unwrap();
+        let right = rebuilt_part.body(&key("right")).unwrap();
+        let expected_left = plate(width, 20., 6.)
+            .cut(&rod(3., 8., v3(width / 2., 10., -1.)))
+            .unwrap();
+        let expected_right = rod(4., pin_h, v3(50., 10., 0.));
+        assert_near(left.solid.bounds().size().x, width, 1e-6);
+        assert_near(left.solid.volume(), expected_left.volume(), 1e-4);
+        assert_near(
+            left.solid.centroid().distance_to(expected_left.centroid()),
+            0.,
+            1e-4,
+        );
+        assert_near(right.solid.bounds().size().z, pin_h, 1e-6);
+        assert_near(right.solid.volume(), expected_right.volume(), 1e-4);
+        assert_near(
+            right
+                .solid
+                .centroid()
+                .distance_to(expected_right.centroid()),
+            0.,
+            1e-4,
+        );
+        // placement shifts both bodies by +5 in X without merging them
+        assert_near(placed[0].1.bounds().low.x, 5., 1e-6);
+        assert_near(placed[1].1.bounds().low.x, 51., 1e-6);
+
+        let step = built.write(&key("cad")).unwrap();
+        let back = read(&step);
+        let names: Vec<&str> = back.bodies.iter().map(|b| &*b.name).collect();
+        assert_eq!(names, ["left", "right"]);
+
+        let fc = built.write(&key("freecad")).unwrap();
+        assert!(fc.bytes.starts_with(b"PK"));
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&fc.bytes)).unwrap();
+        let mut doc = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("Document.xml").unwrap(), &mut doc)
+            .unwrap();
+        assert_eq!(doc.matches(r#"type="PartDesign::Body""#).count(), 2);
+    }
+
+    // per-body feature edit preserves the other body's feature IDs
+    let post_id = model
+        .feature_id(&key("pair"), &key("right"), &key("post"))
+        .unwrap();
+    let without_bore = model
+        .without_body_feature(&key("pair"), &key("left"), &key("bore"))
+        .unwrap();
+    assert_eq!(
+        without_bore.feature_id(&key("pair"), &key("left"), &key("bore")),
+        None
+    );
+    assert_eq!(
+        without_bore.feature_id(&key("pair"), &key("right"), &key("post")),
+        Some(post_id)
+    );
+    let corner = EdgeName([left_base.side(1, 4), left_base.side(2, 4)]);
+    let with_round = without_bore
+        .with_body_feature(
+            &key("pair"),
+            &key("left"),
+            later(
+                "round",
+                Work::Round {
+                    edges: vec![corner],
+                    radius: Formula::mm(2.),
+                },
+            ),
+        )
+        .unwrap();
+    assert!(
+        with_round
+            .feature_id(&key("pair"), &key("left"), &key("round"))
+            .is_some()
+    );
+    assert!(with_round.rebuild().is_ok());
+}
+
+#[test]
+fn datum_plane_extrusions_rebuild_and_edit_across_orientations() {
+    let params = Parameters::new(vec![
+        (key("w"), Formula::mm(20.)),
+        (key("h"), Formula::mm(10.)),
+        (key("t"), Formula::mm(6.)),
+        (key("off"), Formula::mm(5.)),
+        (key("oy"), Formula::mm(8.)),
+    ])
+    .unwrap();
+    let front_part = PlannedPart::single(
+        key("front"),
+        FirstFeature {
+            name: key("pad"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::canonical_offset(PlaneName::Xz, of("off")),
+                sketch: rectangle(of("w"), of("h")),
+                height: of("t"),
+                origin: StepOrigin::Authored,
+            },
+        },
+        vec![],
+    );
+    let side_part = PlannedPart::single(
+        key("side"),
+        FirstFeature {
+            name: key("pad"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::canonical_offset(PlaneName::Yz, of("off")),
+                sketch: rectangle(of("w"), of("h")),
+                height: of("t"),
+                origin: StepOrigin::Authored,
+            },
+        },
+        vec![],
+    );
+    let facing_part = PlannedPart::single(
+        key("facing"),
+        FirstFeature {
+            name: key("pad"),
+            work: FirstWork::Pad {
+                on: PlannedPlane::facing(
+                    [Formula::mm(0.), of("oy"), Formula::mm(0.)],
+                    PlannedDirection::Cardinal(CardinalAxis::PosY),
+                )
+                .with_x(PlannedDirection::Cardinal(CardinalAxis::PosX)),
+                sketch: rectangle(of("w"), of("h")),
+                height: of("t"),
+                origin: StepOrigin::Authored,
+            },
+        },
+        vec![],
+    );
+    let model = ParametricModel::new(
+        key("planes"),
+        ModelParts {
+            parameters: params,
+            parts: vec![front_part, side_part, facing_part],
+            outputs: vec![PlannedOutput {
+                name: key("freecad"),
+                format: OutputFormat::FreeCad,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    for (t, off, oy) in [(6., 5., 8.), (11., 9., 14.)] {
+        let edited = model
+            .with_parameter(&key("t"), Formula::mm(t))
+            .and_then(|m| m.with_parameter(&key("off"), Formula::mm(off)))
+            .and_then(|m| m.with_parameter(&key("oy"), Formula::mm(oy)))
+            .unwrap();
+        let built = edited.rebuild().unwrap();
+
+        // XZ (FRONT) normal is -Y, so offset +off goes to y = -off and extrude +t goes to y = -off - t
+        let front = built.part(&key("front")).unwrap().single_body().unwrap();
+        let fb = front.solid.bounds();
+        assert_near(fb.low.x, 0., 1e-6);
+        assert_near(fb.high.x, 20., 1e-6);
+        assert_near(fb.low.y, -off - t, 1e-6);
+        assert_near(fb.high.y, -off, 1e-6);
+        assert_near(fb.low.z, 0., 1e-6);
+        assert_near(fb.high.z, 10., 1e-6);
+
+        // YZ (SIDE) normal is +X, sketch X -> +Y, sketch Y -> +Z
+        let side = built.part(&key("side")).unwrap().single_body().unwrap();
+        let sb = side.solid.bounds();
+        assert_near(sb.low.x, off, 1e-6);
+        assert_near(sb.high.x, off + t, 1e-6);
+        assert_near(sb.low.y, 0., 1e-6);
+        assert_near(sb.high.y, 20., 1e-6);
+        assert_near(sb.low.z, 0., 1e-6);
+        assert_near(sb.high.z, 10., 1e-6);
+
+        // Facing +Y with x = +X has sketch Y = normal x x = -Z
+        let facing = built.part(&key("facing")).unwrap().single_body().unwrap();
+        let pb = facing.solid.bounds();
+        assert_near(pb.low.x, 0., 1e-6);
+        assert_near(pb.high.x, 20., 1e-6);
+        assert_near(pb.low.y, oy, 1e-6);
+        assert_near(pb.high.y, oy + t, 1e-6);
+        assert_near(pb.low.z, -10., 1e-6);
+        assert_near(pb.high.z, 0., 1e-6);
+
+        let fc = built.write(&key("freecad")).unwrap();
+        assert!(fc.bytes.starts_with(b"PK"));
+    }
+
+    // Parametric plane normal cannot bind to FreeCAD's constant rotation quaternion and fails cleanly
+    let tilted = ParametricModel::new(
+        key("tilted"),
+        ModelParts {
+            parameters: Parameters::new(vec![(key("nx"), Formula::mm(1.))]).unwrap(),
+            parts: vec![PlannedPart::single(
+                key("wedge"),
+                FirstFeature {
+                    name: key("pad"),
+                    work: FirstWork::Pad {
+                        on: PlannedPlane::facing(
+                            [Formula::mm(0.), Formula::mm(0.), Formula::mm(0.)],
+                            PlannedDirection::Vector([of("nx"), Formula::mm(0.), Formula::mm(1.)]),
+                        ),
+                        sketch: rectangle(Formula::mm(10.), Formula::mm(10.)),
+                        height: Formula::mm(4.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                vec![],
+            )],
+            outputs: vec![PlannedOutput {
+                name: key("freecad"),
+                format: OutputFormat::FreeCad,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let built_tilted = tilted.rebuild().unwrap();
+    assert!(
+        built_tilted
+            .write_with_history(&key("freecad"), HistoryMode::Strict)
+            .is_err()
+    );
+    let fixed_fc = built_tilted.write(&key("freecad")).unwrap();
+    assert!(fixed_fc.transfers.iter().any(|t| {
+        t.what == IntentKind::Features
+            && t.outcome == Outcome::Fixed
+            && t.why.contains("parametric datum plane orientation")
+    }));
 }

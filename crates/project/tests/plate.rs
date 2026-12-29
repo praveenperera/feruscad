@@ -5,11 +5,11 @@ use std::io::{Cursor, Read};
 use feruscad::Printer;
 use feruscad_files::parametric::{
     Depth, EdgeName, Formula, HistoryMode, IntentKind, ItemId, Key, Origin, Outcome, OutputError,
-    OutputFormat, ParametricModel, PlannedFeature, PlannedLoop, PlannedOutput, PlannedPoint,
-    PlannedRule, PlannedSketch, Rebuilt, Status, StepOrigin, Support, Transfer, Work,
+    OutputFormat, ParametricModel, PlannedFeature, PlannedLoop, PlannedOutput, PlannedPlane,
+    PlannedPoint, PlannedRule, PlannedSketch, Rebuilt, Status, StepOrigin, Support, Transfer, Work,
 };
 use feruscad_files::{FcstdCache, read_fcstd};
-use feruscad_kernel::{FaceName, PlaneName, v2, v3};
+use feruscad_kernel::{FaceName, v2, v3};
 use feruscad_lang::{
     Job, capture,
     parametric::{Error, lower},
@@ -76,7 +76,7 @@ fn sdk_volume(width: u32, thick: u32) -> f64 {
 }
 
 fn geometry(built: &Rebuilt, width: u32, thick: u32) {
-    let part = built.part(&key("plate")).unwrap();
+    let part = built.part(&key("plate")).unwrap().single_body().unwrap();
     let (w, t) = (f64::from(width), f64::from(thick));
     let s = &part.solid;
     let x = w / 2.;
@@ -221,7 +221,7 @@ fn authored_edits_rebuild_reopen_and_export() {
     let edited = edit(thicker, "corner", 4.);
     let failed = reopen(&edited).rechecked().unwrap();
     let after = failed.model().rebuild().unwrap();
-    assert!(after.parts()[0].solid.volume() < built.parts()[0].solid.volume());
+    assert!(after.parts()[0].volume() < built.parts()[0].volume());
     assert_eq!(
         after
             .model()
@@ -274,7 +274,7 @@ fn unsupported_edge_refuses_strict_and_checks_the_fixed_solid() {
         })
         .collect();
     assert_eq!(solids.len(), 1);
-    assert!((solids[0].volume() - made.parts()[0].solid.volume()).abs() < 1e-5);
+    assert!((solids[0].volume() - made.parts()[0].volume()).abs() < 1e-5);
 
     // a plane needs no references to edges of the fixed prefix
     let center = key("center");
@@ -294,8 +294,7 @@ fn unsupported_edge_refuses_strict_and_checks_the_fixed_solid() {
         },
         vec![],
     )
-    .unwrap()
-    .with_offset(Formula::parameter(key("thick")));
+    .unwrap();
     let later = |on| PlannedFeature {
         name: key("later"),
         origin: StepOrigin::Inferred,
@@ -307,7 +306,12 @@ fn unsupported_edge_refuses_strict_and_checks_the_fixed_solid() {
     };
     let next = made
         .model()
-        .with_feature(&key("plate"), later(Support::Plane(PlaneName::Xy)))
+        .with_feature(
+            &key("plate"),
+            later(Support::Plane(PlannedPlane::xy_offset(Formula::parameter(
+                key("thick"),
+            )))),
+        )
         .unwrap()
         .rebuild()
         .unwrap();
@@ -353,7 +357,9 @@ fn compound_tool_round_trips_with_independent_stages() {
         .unwrap()
         .into_complete()
         .unwrap();
-    let blank = model.feature_id(&key("pin"), &key("blank")).unwrap();
+    let blank = model
+        .feature_id(&key("pin"), &key("pin"), &key("blank"))
+        .unwrap();
     let model = model
         .with_note(Transfer {
             of: ItemId::Feature(blank),
@@ -374,7 +380,7 @@ fn compound_tool_round_trips_with_independent_stages() {
     let saved = reopen(&project);
     let blank = saved
         .model()
-        .feature_id(&key("pin"), &key("blank"))
+        .feature_id(&key("pin"), &key("pin"), &key("blank"))
         .unwrap();
     assert!(
         saved
@@ -389,7 +395,7 @@ fn compound_tool_round_trips_with_independent_stages() {
         .unwrap()
         .rebuild()
         .unwrap();
-    let pin = wider.part(&key("pin")).unwrap();
+    let pin = wider.part(&key("pin")).unwrap().single_body().unwrap();
     assert_eq!(pin.stage_count(), 2);
     assert_eq!(pin.tool(&key("step_1")).unwrap().stage_count(), 2);
     assert!((pin.solid.volume() - 832.).abs() < 1e-5);

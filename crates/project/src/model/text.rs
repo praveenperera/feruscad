@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use feruscad_files::parametric::{
     Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Key, ModelParts, Occurrence,
-    OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PlannedFeature,
-    PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput, PlannedPart, PlannedPoint,
-    PlannedRequirement, PlannedRule, PlannedSketch, Support, Work,
+    OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PlannedBody,
+    PlannedDirection, PlannedFeature, PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput,
+    PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch,
+    Support, Work,
 };
 use feruscad_kernel::{Affine, FaceName, FacePart, Placement, Solid, v2, v3};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use serde_json::value::{RawValue, to_raw_value};
 use super::formula::FormulaText;
 use super::solid::SolidText;
 use super::words::{
-    LimitWord, MeasurementWord, PlaneWord, PurposeWord, SchemaWord, StepOriginWord,
+    AxisWord, LimitWord, MeasurementWord, PlaneWord, PurposeWord, SchemaWord, StepOriginWord,
 };
 use super::{MAX_TOOL_DEPTH, ModelReadError, NotPortable};
 use crate::json::{Name, Number};
@@ -46,10 +47,22 @@ struct ParameterText {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PartText {
+struct BodyText {
     name: Name,
     first: FirstText,
     then: Vec<StepText>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartText {
+    name: Name,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<FirstText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    then: Option<Vec<StepText>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bodies: Option<Vec<BodyText>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -61,9 +74,39 @@ struct FirstText {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum DirectionText {
+    Cardinal(AxisWord),
+    Vector([FormulaText; 3]),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum DetailedPlaneText {
+    Canonical {
+        plane: PlaneWord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<FormulaText>,
+    },
+    Facing {
+        origin: [FormulaText; 3],
+        normal: DirectionText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<DirectionText>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum PlaneText {
+    Legacy(PlaneWord),
+    Detailed(Box<DetailedPlaneText>),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum FirstWorkText {
     Pad {
-        on: PlaneWord,
+        on: PlaneText,
         sketch: SketchText,
         height: FormulaText,
         origin: StepOriginWord,
@@ -109,7 +152,7 @@ enum WorkText {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum OperandText {
     Prism {
-        on: PlaneWord,
+        on: PlaneText,
         sketch: SketchText,
         height: FormulaText,
     },
@@ -120,7 +163,7 @@ enum OperandText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SupportText {
-    Plane(PlaneWord),
+    Plane(PlaneText),
     Face(FaceText),
 }
 
@@ -324,6 +367,97 @@ fn pair<A, B, E>(all: [A; 2], with: impl Fn(A) -> Result<B, E>) -> Result<[B; 2]
     Ok([with(a)?, with(b)?])
 }
 
+fn triple<A, B, E>(all: [A; 3], with: impl Fn(A) -> Result<B, E>) -> Result<[B; 3], E> {
+    let [a, b, c] = all;
+    Ok([with(a)?, with(b)?, with(c)?])
+}
+
+impl DirectionText {
+    fn of(own: &PlannedDirection) -> Written<Self> {
+        Ok(match own {
+            PlannedDirection::Cardinal(axis) => Self::Cardinal((*axis).into()),
+            PlannedDirection::Vector(coords) => {
+                Self::Vector(triple(coords.each_ref(), FormulaText::of)?)
+            }
+        })
+    }
+
+    fn direction(self) -> Read<PlannedDirection> {
+        Ok(match self {
+            Self::Cardinal(axis) => PlannedDirection::Cardinal(axis.into()),
+            Self::Vector(coords) => PlannedDirection::Vector(triple(coords, |own| own.formula())?),
+        })
+    }
+}
+
+impl PlaneText {
+    fn of(own: &PlannedPlane) -> Written<Self> {
+        Ok(match own {
+            PlannedPlane::Canonical {
+                plane,
+                offset: None,
+            } => Self::Legacy((*plane).into()),
+            PlannedPlane::Canonical {
+                plane,
+                offset: Some(offset),
+            } => Self::Detailed(Box::new(DetailedPlaneText::Canonical {
+                plane: (*plane).into(),
+                offset: Some(FormulaText::of(offset)?),
+            })),
+            PlannedPlane::Facing(facing) => Self::Detailed(Box::new(DetailedPlaneText::Facing {
+                origin: triple(facing.origin.each_ref(), FormulaText::of)?,
+                normal: DirectionText::of(&facing.normal)?,
+                x: facing.x.as_ref().map(DirectionText::of).transpose()?,
+            })),
+        })
+    }
+
+    fn plane(self, legacy_offset: Option<FormulaText>) -> Read<PlannedPlane> {
+        match self {
+            Self::Legacy(plane) => Ok(PlannedPlane::Canonical {
+                plane: plane.into(),
+                offset: legacy_offset
+                    .as_ref()
+                    .map(FormulaText::formula)
+                    .transpose()?
+                    .map(Box::new),
+            }),
+            Self::Detailed(detailed) => match *detailed {
+                DetailedPlaneText::Canonical { plane, offset } => {
+                    let offset = match (offset, legacy_offset) {
+                        (Some(own), None) => Some(own.formula()?),
+                        (None, Some(own)) => Some(own.formula()?),
+                        (None, None) => None,
+                        (Some(_), Some(_)) => {
+                            return Err(ModelReadError::Text(
+                                "duplicate sketch and plane offsets".into(),
+                            ));
+                        }
+                    };
+                    Ok(PlannedPlane::Canonical {
+                        plane: plane.into(),
+                        offset: offset.map(Box::new),
+                    })
+                }
+                DetailedPlaneText::Facing { origin, normal, x } => {
+                    if legacy_offset.is_some() {
+                        return Err(ModelReadError::Text(
+                            "facing plane cannot also carry a legacy sketch offset".into(),
+                        ));
+                    }
+                    Ok(PlannedPlane::Facing(Box::new(
+                        feruscad_files::parametric::FacingPlane {
+                            origin: triple(origin, |own| own.formula())?,
+                            normal: normal.direction()?,
+                            x: x.map(DirectionText::direction).transpose()?,
+                        },
+                    )))
+                }
+            },
+        }
+    }
+}
+
 impl ModelText {
     /// `solids` has the text of each part that starts from an imported solid
     pub(super) fn of(
@@ -350,9 +484,12 @@ impl ModelText {
 
     /// The solids that the model starts from, by the part that has them
     pub(super) fn solids(&self) -> impl Iterator<Item = (&Key, &SolidText)> {
-        self.parts.iter().filter_map(|own| match &own.first.work {
-            FirstWorkText::Imported(solid) => Some((&own.name.0, solid)),
-            FirstWorkText::Pad { .. } => None,
+        self.parts.iter().filter_map(|own| match &own.first {
+            Some(first) => match &first.work {
+                FirstWorkText::Imported(solid) => Some((&own.name.0, solid)),
+                FirstWorkText::Pad { .. } => None,
+            },
+            None => None,
         })
     }
 
@@ -420,9 +557,10 @@ fn check_rows(all: &[(Key, feruscad_files::parametric::Formula)]) -> Read<()> {
     }
 }
 
-impl PartText {
+impl BodyText {
     fn of(
-        own: &PlannedPart,
+        own: &PlannedBody,
+        solid_key: Option<&Key>,
         solids: &mut BTreeMap<Key, SolidText>,
         remaining: usize,
     ) -> Written<Self> {
@@ -433,16 +571,17 @@ impl PartText {
                 height,
                 origin,
             } => FirstWorkText::Pad {
-                on: (*on).into(),
+                on: PlaneText::of(on)?,
                 sketch: SketchText::of(sketch)?,
                 height: FormulaText::of(height)?,
                 origin: (*origin).into(),
             },
             FirstWork::Imported(_) => {
-                let solid = solids.remove(&own.name);
-                FirstWorkText::Imported(solid.ok_or_else(|| NotPortable::Solid {
-                    part: own.name.clone(),
-                })?)
+                let key = solid_key.unwrap_or(&own.name);
+                let solid = solids.remove(key);
+                FirstWorkText::Imported(
+                    solid.ok_or_else(|| NotPortable::Solid { part: key.clone() })?,
+                )
             }
         };
         Ok(Self {
@@ -455,7 +594,12 @@ impl PartText {
         })
     }
 
-    fn part(self, solids: &BTreeMap<Key, Arc<Solid>>, remaining: usize) -> Read<PlannedPart> {
+    fn body(
+        self,
+        solid_key: Option<&Key>,
+        solids: &BTreeMap<Key, Arc<Solid>>,
+        remaining: usize,
+    ) -> Read<PlannedBody> {
         let name = self.name.0;
         let work = match self.first.work {
             FirstWorkText::Pad {
@@ -463,19 +607,23 @@ impl PartText {
                 sketch,
                 height,
                 origin,
-            } => FirstWork::Pad {
-                on: on.into(),
-                sketch: sketch.sketch()?,
-                height: height.formula()?,
-                origin: origin.into(),
-            },
+            } => {
+                let (sketch, legacy_offset) = sketch.sketch()?;
+                FirstWork::Pad {
+                    on: on.plane(legacy_offset)?,
+                    sketch,
+                    height: height.formula()?,
+                    origin: origin.into(),
+                }
+            }
             FirstWorkText::Imported(_) => {
-                let solid = solids.get(&name).cloned();
-                let missing = || ModelReadError::NoSolid { part: name.clone() };
+                let key = solid_key.unwrap_or(&name);
+                let solid = solids.get(key).cloned();
+                let missing = || ModelReadError::NoSolid { part: key.clone() };
                 FirstWork::Imported(solid.ok_or_else(missing)?)
             }
         };
-        Ok(PlannedPart {
+        Ok(PlannedBody {
             name,
             first: FirstFeature {
                 name: self.first.name.0,
@@ -486,6 +634,58 @@ impl PartText {
     }
 }
 
+impl PartText {
+    fn of(
+        own: &PlannedPart,
+        solids: &mut BTreeMap<Key, SolidText>,
+        remaining: usize,
+    ) -> Written<Self> {
+        if let Some(body) = own.single_body()
+            && body.name == own.name
+        {
+            let body = BodyText::of(body, Some(&own.name), solids, remaining)?;
+            Ok(Self {
+                name: body.name,
+                first: Some(body.first),
+                then: Some(body.then),
+                bodies: None,
+            })
+        } else {
+            Ok(Self {
+                name: (&own.name).into(),
+                first: None,
+                then: None,
+                bodies: Some(each(own.bodies(), |body| {
+                    BodyText::of(body, None, &mut BTreeMap::new(), remaining)
+                })?),
+            })
+        }
+    }
+
+    fn part(self, solids: &BTreeMap<Key, Arc<Solid>>, remaining: usize) -> Read<PlannedPart> {
+        match (self.first, self.then, self.bodies) {
+            (Some(first), Some(then), None) => {
+                let name = self.name.0.clone();
+                let body = BodyText {
+                    name: self.name,
+                    first,
+                    then,
+                }
+                .body(Some(&name), solids, remaining)?;
+                Ok(PlannedPart::from_body(name, body))
+            }
+            (None, None, Some(bodies)) => {
+                let name = self.name.0;
+                let bodies = each(bodies, |body| body.body(None, &BTreeMap::new(), remaining))?;
+                Ok(PlannedPart::new_bodies(name, bodies)?)
+            }
+            _ => Err(ModelReadError::Text(
+                "part must specify either first/then or bodies".into(),
+            )),
+        }
+    }
+}
+
 impl StepText {
     fn of(own: &PlannedFeature, remaining: usize) -> Written<Self> {
         let edges = |all: &[EdgeName]| each(all, |own| pair(own.0.each_ref(), FaceText::of));
@@ -493,13 +693,13 @@ impl StepText {
             Work::Boolean { op, tool } => {
                 let tool = match tool {
                     Operand::Prism { on, sketch, height } => OperandText::Prism {
-                        on: (*on).into(),
+                        on: PlaneText::of(on)?,
                         sketch: SketchText::of(sketch)?,
                         height: FormulaText::of(height)?,
                     },
-                    Operand::Construction(part) => {
+                    Operand::Construction(body) => {
                         let next = remaining.checked_sub(1).ok_or(NotPortable::ToolNesting)?;
-                        let nested = PartText::of(part, &mut BTreeMap::new(), next)?;
+                        let nested = BodyText::of(body, None, &mut BTreeMap::new(), next)?;
                         OperandText::Construction(
                             to_raw_value(&nested).map_err(|e| NotPortable::Text(e.to_string()))?,
                         )
@@ -550,20 +750,26 @@ impl StepText {
             WorkText::Join(tool) => tool.boolean(Boolean::Join, remaining)?,
             WorkText::Cut(tool) => tool.boolean(Boolean::Cut, remaining)?,
             WorkText::Common(tool) => tool.boolean(Boolean::Common, remaining)?,
-            WorkText::Pad { on, sketch, height } => Work::Pad {
-                on: on.support(),
-                sketch: sketch.sketch()?,
-                height: height.formula()?,
-            },
-            WorkText::Pocket { on, sketch, depth } => Work::Pocket {
-                on: on.support(),
-                sketch: sketch.sketch()?,
-                depth: match depth {
-                    DepthText::Blind(own) => Depth::Blind(own.formula()?),
-                    DepthText::AlongNormal(own) => Depth::AlongNormal(own.formula()?),
-                    DepthText::Through => Depth::Through,
-                },
-            },
+            WorkText::Pad { on, sketch, height } => {
+                let (sketch, legacy_offset) = sketch.sketch()?;
+                Work::Pad {
+                    on: on.support(legacy_offset)?,
+                    sketch,
+                    height: height.formula()?,
+                }
+            }
+            WorkText::Pocket { on, sketch, depth } => {
+                let (sketch, legacy_offset) = sketch.sketch()?;
+                Work::Pocket {
+                    on: on.support(legacy_offset)?,
+                    sketch,
+                    depth: match depth {
+                        DepthText::Blind(own) => Depth::Blind(own.formula()?),
+                        DepthText::AlongNormal(own) => Depth::AlongNormal(own.formula()?),
+                        DepthText::Through => Depth::Through,
+                    },
+                }
+            }
             WorkText::Round { edges: all, radius } => Work::Round {
                 edges: edges(all),
                 radius: radius.formula()?,
@@ -584,19 +790,22 @@ impl StepText {
 impl OperandText {
     fn boolean(self, op: Boolean, remaining: usize) -> Read<Work> {
         let tool = match self {
-            Self::Prism { on, sketch, height } => Operand::Prism {
-                on: on.into(),
-                sketch: sketch.sketch()?,
-                height: height.formula()?,
-            },
+            Self::Prism { on, sketch, height } => {
+                let (sketch, legacy_offset) = sketch.sketch()?;
+                Operand::Prism {
+                    on: on.plane(legacy_offset)?,
+                    sketch,
+                    height: height.formula()?,
+                }
+            }
             Self::Construction(raw) => {
                 let next = remaining
                     .checked_sub(1)
                     .ok_or(ModelReadError::ToolNesting)?;
-                let part: PartText = serde_json::from_str(raw.get())
+                let body: BodyText = serde_json::from_str(raw.get())
                     .map_err(|e| ModelReadError::Text(e.to_string()))?;
                 drop(raw);
-                Operand::Construction(Box::new(part.part(&BTreeMap::new(), next)?))
+                Operand::Construction(Box::new(body.body(None, &BTreeMap::new(), next)?))
             }
         };
         Ok(Work::Boolean { op, tool })
@@ -606,15 +815,22 @@ impl OperandText {
 impl SupportText {
     fn of(own: &Support) -> Written<Self> {
         Ok(match own {
-            Support::Plane(own) => Self::Plane((*own).into()),
+            Support::Plane(own) => Self::Plane(PlaneText::of(own)?),
             Support::Face(own) => Self::Face(FaceText::of(own)?),
         })
     }
 
-    fn support(self) -> Support {
+    fn support(self, legacy_offset: Option<FormulaText>) -> Read<Support> {
         match self {
-            Self::Plane(own) => Support::Plane(own.into()),
-            Self::Face(own) => Support::Face(own.face()),
+            Self::Plane(own) => Ok(Support::Plane(own.plane(legacy_offset)?)),
+            Self::Face(own) => {
+                if legacy_offset.is_some() {
+                    return Err(ModelReadError::Text(
+                        "face support cannot carry a sketch offset".into(),
+                    ));
+                }
+                Ok(Support::Face(own.face()))
+            }
         }
     }
 }
@@ -650,7 +866,7 @@ impl SketchText {
             near: [Number(own.near.x), Number(own.near.y)],
         };
         Ok(Self {
-            offset: own.offset().map(FormulaText::of).transpose()?,
+            offset: None,
             points: own.points().iter().map(point).collect(),
             rules: each(own.rules(), RuleText::of)?,
             outline: LoopText::of(own.outline())?,
@@ -658,7 +874,7 @@ impl SketchText {
         })
     }
 
-    fn sketch(self) -> Read<PlannedSketch> {
+    fn sketch(self) -> Read<(PlannedSketch, Option<FormulaText>)> {
         let point = |own: PointText| PlannedPoint {
             name: own.name.0,
             near: v2(own.near[0].0, own.near[1].0),
@@ -669,10 +885,7 @@ impl SketchText {
             self.outline.outline()?,
             each(self.holes, LoopText::outline)?,
         )?;
-        Ok(match self.offset {
-            Some(offset) => sketch.with_offset(offset.formula()?),
-            None => sketch,
-        })
+        Ok((sketch, self.offset))
     }
 }
 

@@ -64,7 +64,6 @@ pub struct PlannedPoint {
 /// Every rule and every outline is about points that are there
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedSketch {
-    offset: Option<Formula>,
     points: Vec<PlannedPoint>,
     rules: Vec<PlannedRule>,
     outline: PlannedLoop,
@@ -335,31 +334,11 @@ impl PlannedSketch {
             return Err(SketchPlanError::TooFewPoints);
         }
         Ok(Self {
-            offset: None,
             points,
             rules,
             outline,
             holes,
         })
-    }
-
-    /// Move the sketch by this signed length along the support normal.
-    pub fn with_offset(mut self, offset: Formula) -> Self {
-        self.offset = Some(offset);
-        self
-    }
-
-    /// The distance from the support, if specified.
-    pub fn offset(&self) -> Option<&Formula> {
-        self.offset.as_ref()
-    }
-
-    pub(super) fn has_zero_offset(&self, parameters: &Parameters) -> bool {
-        self.offset.as_ref().is_some_and(|f| parameters.is_zero(f))
-    }
-
-    pub(super) fn clear_offset(&mut self) {
-        self.offset = None;
     }
 
     /// Its points
@@ -385,11 +364,7 @@ impl PlannedSketch {
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         let loops = [&self.outline].into_iter().chain(&self.holes);
         let rules = self.rules.iter().flat_map(PlannedRule::sizes);
-        let offset = self.offset.iter().map(|f| Sized::length("offset", f));
-        rules
-            .chain(loops.flat_map(PlannedLoop::sizes))
-            .chain(offset)
-            .collect()
+        rules.chain(loops.flat_map(PlannedLoop::sizes)).collect()
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
@@ -399,7 +374,7 @@ impl PlannedSketch {
             PlannedLoop::Circle { radius, .. } => Some(radius),
         });
         let rules = self.rules.iter_mut().flat_map(PlannedRule::formulas_mut);
-        rules.chain(radii).chain(&mut self.offset).collect()
+        rules.chain(radii).collect()
     }
 
     // each outline has its own solver history unless points or constraints link it to another

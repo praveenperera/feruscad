@@ -334,14 +334,14 @@ fn many_face_names_on_a_portable_mesh_open_in_linear_time() {
     let model = ParametricModel::new(
         crate::bracket::key("many"),
         ModelParts {
-            parts: vec![PlannedPart {
-                name: crate::bracket::key("p"),
-                first: FirstFeature {
+            parts: vec![PlannedPart::single(
+                crate::bracket::key("p"),
+                FirstFeature {
                     name: crate::bracket::key("stock"),
                     work: FirstWork::Imported(Arc::new(named)),
                 },
-                then: vec![],
-            }],
+                vec![],
+            )],
             ..ModelParts::default()
         },
     )
@@ -364,7 +364,12 @@ fn many_face_names_on_a_portable_mesh_open_in_linear_time() {
         elapsed.as_secs_f64() < 2.0,
         "opening 8,000 face names took {elapsed:?}"
     );
-    let FirstWork::Imported(reopened) = &back.project.model().parts()[0].first.work else {
+    let FirstWork::Imported(reopened) = &back.project.model().parts()[0]
+        .single_body()
+        .unwrap()
+        .first
+        .work
+    else {
         panic!("expected imported solid");
     };
     assert_eq!(reopened.face_names().len(), 8_000);
@@ -375,19 +380,19 @@ fn nested_tools_stop_at_the_project_limit_on_save_and_open() {
     use crate::bracket::{SOURCE, bracket, key, sources};
     use crate::zipped::relist;
     use feruscad_files::parametric::{
-        Boolean, Operand, PlannedFeature, PlannedPart, StepOrigin, Work,
+        Boolean, Operand, PlannedBody, PlannedFeature, StepOrigin, Work,
     };
     use feruscad_project::{ModelReadError, NotPortable, Project, ProjectError, ProjectParts};
 
     let nested = |levels| {
         let original = bracket();
-        let stock = &original.parts()[0].first;
+        let stock = &original.parts()[0].single_body().unwrap().first;
         let mut steps = vec![];
         for i in 0..levels {
             let mut first = stock.clone();
             first.name = key(&format!("stock_{i}"));
             let name = key(&format!("tool_{i}"));
-            let part = PlannedPart {
+            let body = PlannedBody {
                 name: name.clone(),
                 first,
                 then: steps,
@@ -397,7 +402,7 @@ fn nested_tools_stop_at_the_project_limit_on_save_and_open() {
                 origin: StepOrigin::Authored,
                 work: Work::Boolean {
                     op: Boolean::Common,
-                    tool: Operand::Construction(Box::new(part)),
+                    tool: Operand::Construction(Box::new(body)),
                 },
             }];
         }

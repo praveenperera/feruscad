@@ -9,8 +9,8 @@ mod inventor {
     use feruscad_files::parametric::{
         Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
         ModelParts, Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart,
-        PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Rebuilt, Status,
-        Support, Work,
+        PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose,
+        Rebuilt, Status, Support, Work,
     };
     use feruscad_kernel::{FaceName, PlaneName, Surface, v2, v3};
     use std::f64::consts::PI;
@@ -83,12 +83,12 @@ mod inventor {
             (key("fillet"), Formula::mm(3.)),
         ])
         .unwrap();
-        let part = PlannedPart {
-            name: key("plate"),
-            first: FirstFeature {
+        let part = PlannedPart::single(
+            key("plate"),
+            FirstFeature {
                 name: key("stock"),
                 work: FirstWork::Pad {
-                    on: PlaneName::Xy,
+                    on: PlannedPlane::canonical(PlaneName::Xy),
                     sketch: rectangle(
                         Formula::mm(0.),
                         Formula::mm(0.),
@@ -99,7 +99,7 @@ mod inventor {
                     origin: Default::default(),
                 },
             },
-            then: vec![
+            vec![
                 feature(
                     "corner",
                     Work::Round {
@@ -113,7 +113,7 @@ mod inventor {
                     pocket(hole(Formula::mm(12.), 2.), Depth::Blind(Formula::mm(4.))),
                 ),
             ],
-        };
+        );
         ModelParts {
             parameters,
             parts: vec![part],
@@ -335,7 +335,7 @@ mod inventor {
     fn chamfer_and_rectangular_pocket() {
         let mut parts = plate();
         let stock = FaceName::feature("stock");
-        parts.parts[0].then = vec![
+        parts.parts[0].single_body_mut().unwrap().then = vec![
             feature(
                 "bevel",
                 Work::Chamfer {
@@ -346,7 +346,7 @@ mod inventor {
             feature(
                 "recess",
                 Work::Pocket {
-                    on: Support::Plane(PlaneName::Xy),
+                    on: Support::Plane(PlannedPlane::canonical(PlaneName::Xy)),
                     sketch: rectangle(
                         Formula::mm(4.),
                         Formula::mm(5.),
@@ -376,7 +376,7 @@ mod inventor {
     #[test]
     fn fixed_base_and_unique_later_cut() {
         let mut parts = plate();
-        let part = &mut parts.parts[0];
+        let part = parts.parts[0].single_body_mut().unwrap();
         part.first.work = FirstWork::Imported(
             feruscad_kernel::block(
                 v3(60., 40., 10.),
@@ -401,7 +401,7 @@ mod inventor {
                 .any(|t| t.item == "stock" && t.outcome == Outcome::Invalidated)
         );
         near(fixed.solid.volume(), 24000.);
-        parts.parts[0].then.push(through);
+        parts.parts[0].single_body_mut().unwrap().then.push(through);
         let rebuilt = model(parts).rebuild().unwrap();
         let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::AllowFixed).unwrap();
         assert_eq!(
@@ -422,12 +422,13 @@ mod inventor {
     #[test]
     fn no_faceting_a_sphere() {
         let mut parts = plate();
-        parts.parts[0].first.work = FirstWork::Imported(
+        let body = parts.parts[0].single_body_mut().unwrap();
+        body.first.work = FirstWork::Imported(
             feruscad_kernel::sphere(8., Default::default())
                 .unwrap()
                 .into(),
         );
-        parts.parts[0].then.clear();
+        body.then.clear();
         let rebuilt = model(parts).rebuild().unwrap();
         assert!(matches!(
             export_inventor(&rebuilt, &key("plate"), HistoryMode::AllowFixed),
@@ -438,7 +439,7 @@ mod inventor {
     #[test]
     fn joined_boss_tracks_the_stock_top() {
         let mut parts = plate();
-        parts.parts[0].then = vec![feature(
+        parts.parts[0].single_body_mut().unwrap().then = vec![feature(
             "boss",
             Work::Pad {
                 on: Support::Face(FaceName::feature("stock").end()),
@@ -466,7 +467,7 @@ mod inventor {
     #[test]
     fn unsupported_expression_cannot_become_a_constant() {
         let mut parts = plate();
-        parts.parts[0].then.truncate(1);
+        parts.parts[0].single_body_mut().unwrap().then.truncate(1);
         let rebuilt = model(parts)
             .with_parameter(&key("fillet"), Formula::mm(-3.).abs())
             .unwrap()
@@ -514,13 +515,14 @@ mod inventor {
 
     fn hole_grid(n: u32) {
         let mut parts = plate();
-        parts.parts[0].first.work = FirstWork::Pad {
-            on: PlaneName::Xy,
+        let body = parts.parts[0].single_body_mut().unwrap();
+        body.first.work = FirstWork::Pad {
+            on: PlannedPlane::canonical(PlaneName::Xy),
             sketch: box_sketch(0., 0., 100., 100.),
             height: Formula::mm(10.),
             origin: Default::default(),
         };
-        parts.parts[0].then = (0..n)
+        body.then = (0..n)
             .map(|i| {
                 let x = Formula::mm(4. + 4. * f64::from(i % 20));
                 let y = Formula::mm(4. + 4. * f64::from(i / 20));
@@ -575,7 +577,7 @@ mod inventor {
     fn late_top_round() {
         let mut parts = plate();
         let stock = FaceName::feature("stock");
-        let steps = &mut parts.parts[0].then;
+        let steps = &mut parts.parts[0].single_body_mut().unwrap().then;
         steps.clear();
         for i in 0..24 {
             steps.push(feature(
@@ -616,19 +618,19 @@ mod inventor {
     fn stock(width: f64, parameters: Vec<(Key, Formula)>, then: Vec<PlannedFeature>) -> ModelParts {
         ModelParts {
             parameters: Parameters::new(parameters).unwrap(),
-            parts: vec![PlannedPart {
-                name: key("plate"),
-                first: FirstFeature {
+            parts: vec![PlannedPart::single(
+                key("plate"),
+                FirstFeature {
                     name: key("stock"),
                     work: FirstWork::Pad {
-                        on: PlaneName::Xy,
+                        on: PlannedPlane::canonical(PlaneName::Xy),
                         sketch: box_sketch(0., 0., width, 40.),
                         height: Formula::mm(10.),
                         origin: Default::default(),
                     },
                 },
                 then,
-            }],
+            )],
             ..Default::default()
         }
     }
@@ -636,7 +638,7 @@ mod inventor {
     #[test]
     fn through_slot_cannot_cut_above_its_support_after_a_rib_edit() {
         let rib = Work::Pad {
-            on: Support::Plane(PlaneName::Xy),
+            on: Support::Plane(PlannedPlane::canonical(PlaneName::Xy)),
             sketch: box_sketch(50., 5., 30., 30.),
             height: size("rib_h"),
         };
@@ -696,7 +698,10 @@ mod inventor {
             .unwrap()
             .rebuild()
             .unwrap();
-        near(raised.parts()[0].solid.volume(), 32700.);
+        near(
+            raised.parts()[0].single_body().unwrap().solid.volume(),
+            32700.,
+        );
         assert!(matches!(
             export_inventor(&raised, &key("plate"), HistoryMode::Strict),
             Err(InventorExportError::StrictHistoryRefused { .. })
@@ -711,7 +716,7 @@ mod inventor {
                 steps.push(feature(
                     "cut",
                     Work::Pocket {
-                        on: Support::Plane(PlaneName::Xy),
+                        on: Support::Plane(PlannedPlane::canonical(PlaneName::Xy)),
                         sketch: box_sketch(5., 5., 6., 6.),
                         depth: Depth::AlongNormal(size("stock_height") / Formula::number(2.)),
                     },
@@ -744,7 +749,7 @@ mod inventor {
     fn unit_names_avoid_other_source_names_when_escaped() {
         let params = ["min", "yd", "T", "H", "S", "min_2"].map(|name| (key(name), Formula::mm(1.)));
         let cut = Work::Pocket {
-            on: Support::Plane(PlaneName::Xy),
+            on: Support::Plane(PlannedPlane::canonical(PlaneName::Xy)),
             sketch: box_sketch(5., 5., 6., 6.),
             depth: Depth::AlongNormal(size("min") + size("yd") + size("T") + size("H") + size("S")),
         };
@@ -765,7 +770,7 @@ mod inventor {
     fn through_slot_freezes_editable_pad_when_fixed_base_rises_above_its_sketch() {
         // authored case: blind pocket fixes stock + 14 mm rib; boss starts at z=10
         let rib = Work::Pad {
-            on: Support::Plane(PlaneName::Xy),
+            on: Support::Plane(PlannedPlane::canonical(PlaneName::Xy)),
             sketch: box_sketch(42., 5., 14., 30.),
             height: Formula::mm(14.),
         };
@@ -827,17 +832,17 @@ mod inventor {
             key("imported_rib"),
             ModelParts {
                 parameters: Parameters::new(vec![(key("rib_h"), Formula::mm(15.))]).unwrap(),
-                parts: vec![PlannedPart {
-                    name: key("plate"),
-                    first: FirstFeature {
+                parts: vec![PlannedPart::single(
+                    key("plate"),
+                    FirstFeature {
                         name: key("base"),
                         work: FirstWork::Imported(imported_block.into()),
                     },
-                    then: vec![
+                    vec![
                         feature(
                             "rib",
                             Work::Pad {
-                                on: Support::Plane(PlaneName::Xy),
+                                on: Support::Plane(PlannedPlane::canonical(PlaneName::Xy)),
                                 sketch: box_sketch(40., 5., 15., 30.),
                                 height: size("rib_h"),
                             },
@@ -851,7 +856,7 @@ mod inventor {
                             },
                         ),
                     ],
-                }],
+                )],
                 ..Default::default()
             },
         )
@@ -1008,7 +1013,7 @@ mod inventor {
 
     fn underside(sketch: PlannedSketch, depth: f64) -> Work {
         Work::Pocket {
-            on: Support::Plane(PlaneName::Xy),
+            on: Support::Plane(PlannedPlane::canonical(PlaneName::Xy)),
             sketch,
             depth: Depth::AlongNormal(Formula::mm(depth)),
         }
@@ -1018,7 +1023,7 @@ mod inventor {
     fn size_edits_never_fill_the_bore() {
         for (name, widths) in [("boss", [50., 76.]), ("blind", [60., 28.])] {
             let mut parts = plate();
-            let steps = &mut parts.parts[0].then;
+            let steps = &mut parts.parts[0].single_body_mut().unwrap().then;
             steps.remove(0);
             if name == "boss" {
                 steps[1] = feature(name, boss(box_sketch(32., 15., 12., 10.)));
@@ -1029,7 +1034,7 @@ mod inventor {
                     .with_parameter(&key("width"), Formula::mm(width))
                     .unwrap();
                 let rebuilt = design.rebuild().unwrap();
-                let reference = rebuilt.parts()[0].solid.volume();
+                let reference = rebuilt.parts()[0].single_body().unwrap().solid.volume();
                 if width == 28. {
                     assert!((reference - 10905.071).abs() < 0.01, "{reference}");
                     refuses_moving_plane(&rebuilt, name);
@@ -1074,7 +1079,7 @@ mod inventor {
                     box_sketch(x, 10., 8., 9.)
                 }
             };
-            parts.parts[0].then = [("h1", 12.), ("h2", 40.)]
+            parts.parts[0].single_body_mut().unwrap().then = [("h1", 12.), ("h2", 40.)]
                 .map(|(name, x)| feature(name, underside(profile(x), 4.)))
                 .into();
             let rebuilt = model(parts.clone()).rebuild().unwrap();
@@ -1083,7 +1088,7 @@ mod inventor {
             faces(&out, "h1", "verified_face_tags", count);
             faces(&out, "h2", "verified_face_tags", count);
             sample(label, &out);
-            for step in &mut parts.parts[0].then {
+            for step in &mut parts.parts[0].single_body_mut().unwrap().then {
                 let Work::Pocket { on, depth, .. } = &mut step.work else {
                     unreachable!()
                 };
@@ -1100,7 +1105,7 @@ mod inventor {
     #[test]
     fn adjacent_bosses_keep_separate_tags() {
         let mut parts = plate();
-        parts.parts[0].then = [("left", 12.), ("right", 40.)]
+        parts.parts[0].single_body_mut().unwrap().then = [("left", 12.), ("right", 40.)]
             .map(|(name, x)| feature(name, boss(box_sketch(x, 10., 8., 9.))))
             .into();
         let out = on_fixed_stock(&model(parts).rebuild().unwrap(), "left");
@@ -1115,15 +1120,18 @@ mod inventor {
     fn imported_pocket_keeps_its_base_faces() {
         let mut parts = plate();
         let pocket = |x| underside(box_sketch(x, 10., 8., 9.), 3.);
-        parts.parts[0].then = vec![feature("old", pocket(12.))];
+        parts.parts[0].single_body_mut().unwrap().then = vec![feature("old", pocket(12.))];
         let imported = model(parts.clone()).rebuild().unwrap().parts()[0]
+            .single_body()
+            .unwrap()
             .solid
             .clone();
-        parts.parts[0].first = FirstFeature {
+        let body = parts.parts[0].single_body_mut().unwrap();
+        body.first = FirstFeature {
             name: key("imported"),
             work: FirstWork::Imported(imported),
         };
-        parts.parts[0].then = vec![feature("new", pocket(40.))];
+        body.then = vec![feature("new", pocket(40.))];
         let rebuilt = model(parts).rebuild().unwrap();
         let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::AllowFixed).unwrap();
         assert_eq!(
@@ -1165,7 +1173,8 @@ mod inventor {
                     },
                 ),
             ] {
-                parts.parts[0].then = vec![feature("pocket", cut.clone()), feature(kind, work)];
+                parts.parts[0].single_body_mut().unwrap().then =
+                    vec![feature("pocket", cut.clone()), feature(kind, work)];
                 let rebuilt = model(parts.clone()).rebuild().unwrap();
                 let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
                 assert_eq!(out.editability, InventorEditability::EditableHistory);
@@ -1178,11 +1187,14 @@ mod inventor {
     #[test]
     fn only_live_equations_are_translated() {
         let mut parts = plate();
-        parts.parts[0].then = vec![feature("cut", underside(hole(size("half"), 2.), 4.))];
+        parts.parts[0].single_body_mut().unwrap().then =
+            vec![feature("cut", underside(hole(size("half"), 2.), 4.))];
         let mut lid = parts.parts[0].clone();
         lid.name = key("lid");
-        lid.then.clear();
-        let FirstWork::Pad { height, .. } = &mut lid.first.work else {
+        let lid_body = lid.single_body_mut().unwrap();
+        lid_body.name = key("lid");
+        lid_body.then.clear();
+        let FirstWork::Pad { height, .. } = &mut lid_body.first.work else {
             unreachable!()
         };
         *height = size("lid_area") / size("width");
@@ -1217,8 +1229,9 @@ mod inventor {
     #[test]
     fn reports_free_height() {
         let mut parts = plate();
-        parts.parts[0].then.clear();
-        let FirstWork::Pad { sketch, .. } = &mut parts.parts[0].first.work else {
+        let body = parts.parts[0].single_body_mut().unwrap();
+        body.then.clear();
+        let FirstWork::Pad { sketch, .. } = &mut body.first.work else {
             unreachable!()
         };
         *sketch = PlannedSketch::new(
@@ -1266,7 +1279,10 @@ mod inventor {
         )
         .unwrap();
         let rebuilt = model(parts).rebuild().unwrap();
-        assert_eq!(rebuilt.parts()[0].sketches[0].freedom, 1);
+        assert_eq!(
+            rebuilt.parts()[0].single_body().unwrap().sketches[0].freedom,
+            1
+        );
         let out = export_inventor(&rebuilt, &key("plate"), HistoryMode::Strict).unwrap();
         assert!(out.transfers.iter().any(|t| t.item == "stock"
             && t.reason == "under_constrained"

@@ -103,7 +103,7 @@ impl<'a> Split<'a> {
 /// Writes a recipe as a file
 pub fn write(
     recipe: &Recipe,
-    built: &feruscad_files::parametric::RebuiltPart,
+    built: &feruscad_files::parametric::RebuiltBody,
     start: usize,
 ) -> Result<Written> {
     let shapes = states(recipe, Tolerance::STANDARD)?;
