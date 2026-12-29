@@ -60,6 +60,7 @@ impl InsertStep {
     /// fastener supplies the tool envelope. The screw must match the placed installation.
     /// For a modeled screw in a standard thread hole, use [Self::threaded]
     pub fn driven(part: &Part, install: FastenerInstall, distance: Length) -> Result<Self> {
+        install.check_no_exclusions()?;
         let axis = axis(&install)?;
         let mut step = Self::new(part, -axis.direction, distance)?;
         step.tool = Some(Box::new(Tool {
@@ -129,7 +130,8 @@ impl Tool {
     pub(super) fn check_stack(&self, there: &[Placed<'_>]) -> Result<()> {
         if let Some(name) = self
             .install
-            .names()
+            .stack()
+            .iter()
             .find(|name| !there.iter().any(|p| p.name == *name))
         {
             return Err(bad(

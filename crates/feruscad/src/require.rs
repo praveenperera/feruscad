@@ -712,6 +712,11 @@ impl PartFit {
         matches!(self.rule, FitRule::Press { .. } | FitRule::PressBy { .. })
     }
 
+    /// Whether one sits in a seat of its own size
+    pub(crate) fn is_seat(&self) -> bool {
+        matches!(self.rule, FitRule::Seats)
+    }
+
     /// What the answer to it is about
     pub(crate) fn subject(&self) -> Subject {
         match self.rule {

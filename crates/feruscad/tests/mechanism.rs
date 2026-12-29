@@ -891,3 +891,146 @@ fn a_driven_mark_beyond_reach_has_no_alignment_evidence() {
     assert!(found[0].text.contains("beyond reach"));
     assert!(found[0].measured.is_none());
 }
+
+#[test]
+fn play_at_allows_seated_round_shaft_and_grazing_guided_path_but_rejects_deep_overlap() {
+    let bore = Solid::cylinder(mm(5.), mm(12.), Point3::ORIGIN).unwrap();
+    let housing = Part::new(
+        "housing",
+        &Solid::cylinder(mm(10.), mm(12.), Point3::ORIGIN)
+            .unwrap()
+            .cut(&bore)
+            .unwrap(),
+    )
+    .unwrap();
+    let shaft = Part::reference(
+        "shaft",
+        &Solid::cylinder(mm(5.), mm(20.), Point3::ORIGIN).unwrap(),
+    )
+    .unwrap();
+    let seat = PartFit::seats(&shaft, &housing).unwrap();
+    let spin = Motion::new(degrees(0.), degrees(90.))
+        .unwrap()
+        .with_part(&housing, &[])
+        .unwrap()
+        .with_part(
+            &shaft,
+            &[Follow::Turn {
+                around: Direction::Z.into(),
+                ratio: 1.0,
+            }],
+        )
+        .unwrap()
+        .with_touching("shaft", "housing", mm(0.02))
+        .unwrap();
+    let slide = PartPlay::along(&shaft, Direction::Z, Reach::Free).unwrap();
+    let seated = Design::new(
+        &Printer::unmeasured(),
+        vec![housing, shaft],
+        vec![seat],
+        vec![
+            spin.keeps_clear(mm(0.)).unwrap(),
+            spin.play_at(degrees(37.), slide).unwrap(),
+        ],
+    )
+    .unwrap()
+    .verify(&Exceptions::none())
+    .unwrap_or_else(|e| panic!("{}", e.report));
+    let axial = seated
+        .report()
+        .answers
+        .iter()
+        .find(|a| a.subject == Subject::Play)
+        .unwrap();
+    assert_eq!(axial.verdict, Verdict::Holds(Basis::Bounded), "{axial}");
+
+    let slider = part("slider", [4., 4., 4.], point(0., 0., 2.));
+    let floor = part("floor", [20., 10., 2.], point(0., 0., -1.));
+    let guided = |dip: f64, allow: f64, reach: Reach<feruscad::Length>| {
+        let m = Motion::new(mm(0.), mm(10.))
+            .unwrap()
+            .with_path("slider", slider.bodies()[0].solid(), move |x| {
+                let drop = (x.in_mm() / 5.0).clamp(0.0, 1.0) * dip;
+                Move::shift(Direction::X * x - Direction::Z * mm(drop))
+            })
+            .unwrap()
+            .with_part(&floor, &[])
+            .unwrap()
+            .with_touching("slider", "floor", mm(allow))
+            .unwrap();
+        let play = PartPlay::along(&slider, Direction::Z, reach).unwrap();
+        answers(
+            design(
+                &[slider.clone(), floor.clone()],
+                vec![m.play_at(mm(5.), play).unwrap()],
+            ),
+            Subject::Play,
+        )
+    };
+    let grazing = guided(0.001, 0.02, Reach::Free);
+    assert_eq!(grazing.len(), 1);
+    assert_eq!(
+        grazing[0].verdict,
+        Verdict::Holds(Basis::Sampled),
+        "{}",
+        grazing[0]
+    );
+
+    // an overlap at or past play_of's 0.02 mm stop depth must not pass as a zero-travel lock
+    let sunk = guided(0.05, 0.05, Reach::Locked(mm(0.5)));
+    assert!(!sunk.is_empty());
+    assert!(
+        sunk.iter().all(|a| a.verdict == Verdict::NotClear),
+        "{sunk:?}"
+    );
+}
+
+#[test]
+fn driven_step_rejects_exclusions_and_records_tool_and_removal_assumptions() {
+    let (plate, bolt, install) = fastener();
+    let excluded = install.clone().without(&[&bolt]).unwrap();
+    assert_eq!(
+        InsertStep::driven(&bolt, excluded, mm(30.))
+            .unwrap_err()
+            .code,
+        FaultCode::BadOptions
+    );
+
+    let (step, fit) = InsertStep::threaded(&bolt, install, mm(30.)).unwrap();
+    let seq = AssemblyOrder::new(&[&plate], vec![step])
+        .unwrap()
+        .with_removal(&[&bolt])
+        .unwrap();
+    let verified = Design::new(
+        &Printer::unmeasured(),
+        vec![plate, bolt],
+        vec![fit],
+        vec![seq.into()],
+    )
+    .unwrap()
+    .verify(&Exceptions::none())
+    .unwrap_or_else(|e| panic!("{}", e.report));
+    let answer = verified
+        .report()
+        .answers
+        .iter()
+        .find(|a| a.subject == Subject::AssemblyOrder)
+        .unwrap();
+    assert_eq!(answer.verdict, Verdict::Holds(Basis::Bounded), "{answer}");
+    assert!(
+        answer
+            .assumptions
+            .iter()
+            .any(|a| a.contains("without hands, torque or helical follow")),
+        "{:?}",
+        answer.assumptions
+    );
+    assert!(
+        answer
+            .assumptions
+            .iter()
+            .any(|a| a.contains("leaves straight out along the reverse")),
+        "{:?}",
+        answer.assumptions
+    );
+}

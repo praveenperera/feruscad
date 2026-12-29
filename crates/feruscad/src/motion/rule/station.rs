@@ -297,7 +297,21 @@ impl Probe<'_> {
                     })
                     .cloned()
                     .collect();
-                play.check_start(&parts, &held)?;
+                let allow_touch = |[a, b]: [&Name; 2]| {
+                    let seat = fits.iter().any(|fit| {
+                        fit.is_seat() && (fit.parts() == [a, b] || fit.parts() == [b, a])
+                    });
+                    let mut deep: f64 = if seat { 0.02 } else { 0.0 };
+                    for ([first, second], may) in motion.touching() {
+                        let same = (first == a.as_str() && second == b.as_str())
+                            || (first == b.as_str() && second == a.as_str());
+                        if same && let MayTouch::UpTo(limit) = may {
+                            deep = deep.max(limit);
+                        }
+                    }
+                    deep
+                };
+                play.check_start(&parts, &held, allow_touch)?;
                 let mut answer = play.judge(&parts, &held, way);
                 answer.assumptions.clear();
                 answer.assumptions.push(

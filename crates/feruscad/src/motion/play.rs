@@ -383,23 +383,47 @@ impl PartPlay {
     }
 
     /// A part driven into an obstacle cannot use that overlap as a zero-travel stop
-    pub(super) fn check_start(&self, parts: &[Part], fits: &[PartFit]) -> Result<()> {
+    pub(super) fn check_start(
+        &self,
+        parts: &[Part],
+        held: &[PartFit],
+        allow_touch: impl Fn([&Name; 2]) -> f64,
+    ) -> Result<()> {
+        // matches kernel::play_of's DEEP = 0.02 mm sliding-skin contact threshold
+        const PLAY_DEEP: f64 = 0.02;
         for part in parts.iter().filter(|p| self.going.contains(p.name())) {
             let solid = part.placed_whole()?;
             for other in parts {
                 let name = other.name();
                 if self.going.contains(name)
                     || self.taken.contains(name)
-                    || is_pressed(fits, [part.name(), name])
+                    || is_pressed(held, [part.name(), name])
                 {
                     continue;
                 }
-                match solid.interference(&*other.placed_whole()?, 0.0) {
+                let obstacle = other.placed_whole()?;
+                let within_touch = |limit: f64| {
+                    let limit = limit.min(PLAY_DEEP);
+                    if limit <= 0.0 {
+                        return false;
+                    }
+                    match solid.intersect(&obstacle) {
+                        Err(e) if e.kind == kernel::ShapeErrorKind::Nothing => true,
+                        Ok(shared) => matches!(
+                            shared.ball_over(limit / 2.0, kernel::PressedCorners::Count),
+                            Ok(kernel::BallOver::Nowhere { .. })
+                        ),
+                        Err(_) => false,
+                    }
+                };
+                match solid.interference(&obstacle, 0.0) {
                     Ok(
                         kernel::Interference::Clear(_)
                         | kernel::Interference::Tight(_)
                         | kernel::Interference::Touching(_),
                     ) => {}
+                    Ok(kernel::Interference::Overlapping(_))
+                        if within_touch(allow_touch([part.name(), name])) => {}
                     _ => {
                         return Err(Fault::new(
                             FaultCode::Unclear,

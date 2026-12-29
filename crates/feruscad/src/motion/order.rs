@@ -299,6 +299,16 @@ impl AssemblyOrder {
         answer.assumptions.push(
             "each part goes straight from its start into its place, and those that are there stay where they are".into(),
         );
+        if self.steps.iter().any(|s| s.tool.is_some()) {
+            answer.assumptions.push(
+                "each driven tool reaches its seated head in one straight stroke and turns without hands, torque or helical follow".into(),
+            );
+        }
+        if self.removal.is_some() {
+            answer.assumptions.push(
+                "each removed part leaves straight out along the reverse of its approach".into(),
+            );
+        }
         let is_split = |p: &&Part| self.names().any(|n| n == p.name()) && !p.seams().is_empty();
         for part in parts.iter().filter(is_split) {
             answer.assumptions.push(format!(
