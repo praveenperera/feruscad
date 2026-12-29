@@ -5,10 +5,9 @@ use std::path::PathBuf;
 
 use feruscad::{Body, Design, Fault, FaultCode, InputValue, Part, Verified, WrittenFcstd};
 use feruscad_exchange::{
-    Exchange, FusionEditability, FusionExportError, Inputs, InventorEditability,
-    InventorExportError, Limits, Origin, Outcome, Policy, Selection, SolidworksEditability,
-    SolidworksExportError, Target, Transfer, export_inventor, write_fusion, write_fusion_fixed,
-    write_solidworks, write_solidworks_fixed,
+    Exchange, Inputs, Limits, Origin, Outcome, ParametricEditability, ParametricExportError,
+    ParametricTarget, Policy, Selection, Target, Transfer, export_parametric, write_fusion_fixed,
+    write_solidworks_fixed,
 };
 use feruscad_files::parametric::{
     self, Formula, HistoryMode, IntentKind, Key, ModelError, Rebuilt,
@@ -50,6 +49,14 @@ impl CadFormat {
             Self::Ipt => "Inventor",
             Self::Sldprt => "SOLIDWORKS",
             Self::F3d => "Fusion",
+        }
+    }
+
+    fn target(self) -> ParametricTarget {
+        match self {
+            Self::Ipt => ParametricTarget::Inventor,
+            Self::Sldprt => ParametricTarget::Solidworks,
+            Self::F3d => ParametricTarget::Fusion,
         }
     }
 
@@ -151,51 +158,40 @@ impl<'a> CadRequest<'a> {
             .iter()
             .any(|f| matches!(f, CadFormat::Ipt | CadFormat::Sldprt));
         let bodies_merged = bodies.len() > 1 && pieces_after.is_none_or(|n| n < bodies.len());
-        let construction = if bodies.len() > 1 {
-            let loss = multi_body_transfer(name, &bodies, bodies_merged);
-            if self.mode == HistoryMode::Strict {
+        let history = if bodies.len() > 1 {
+            Err(vec![multi_body_transfer(name, &bodies, bodies_merged)])
+        } else {
+            rebuild(self.source, design, name, &solid)
+        };
+        let construction = match history {
+            Ok((model, key, notes)) => Construction::History {
+                model: Box::new(model),
+                key,
+                mode: self.mode,
+                notes,
+            },
+            Err(losses) if self.mode == HistoryMode::Strict => {
                 let hint = if disconnected && any_single_solid_only {
                     "Export --step without --cad-history strict, or use --fcstd or --f3d with --cad-history allow-fixed (Inventor and SOLIDWORKS require one connected solid)."
-                } else {
+                } else if bodies.len() > 1 {
                     "Pass --cad-history allow-fixed (the default) to write a checked fixed solid, or export --step without --cad-history strict (or --fcstd with --cad-history allow-fixed) to keep separate bodies and colors."
+                } else {
+                    "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids."
                 };
                 return Err(ExportFailure::cad_history_refused(
                     refusal(
                         &format!("strict CAD history refused for part {name}"),
-                        &[loss],
+                        &losses,
                     ),
                     hint,
                 ));
             }
-            Construction::Fixed { losses: vec![loss] }
-        } else {
-            match rebuild(self.source, design, name, &solid) {
-                Ok((model, key, notes)) => Construction::History {
-                    model: Box::new(model),
-                    key,
-                    mode: self.mode,
-                    notes,
-                },
-                Err(losses) if self.mode == HistoryMode::Strict => {
-                    let hint = if disconnected && any_single_solid_only {
-                        "Export --step without --cad-history strict, or use --fcstd or --f3d with --cad-history allow-fixed (Inventor and SOLIDWORKS require one connected solid)."
-                    } else {
-                        "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids."
-                    };
-                    return Err(ExportFailure::cad_history_refused(
-                        refusal(
-                            &format!("strict CAD history refused for part {name}"),
-                            &losses,
-                        ),
-                        hint,
-                    ));
-                }
-                Err(losses) => Construction::Fixed { losses },
-            }
+            Err(losses) => Construction::Fixed { losses },
         };
         Ok(CadPart {
             name: name.into(),
             solid: Box::new(solid),
+            pieces: pieces_after,
             bodies_merged,
             construction,
         })
@@ -347,12 +343,7 @@ fn transfer(t: &parametric::Transfer, reason: &'static str) -> Transfer {
     Transfer {
         item: t.of.to_string(),
         property: t.what.as_str(),
-        origin: match t.origin {
-            parametric::Origin::Authored => Origin::Authored,
-            parametric::Origin::Generated => Origin::Generated,
-            parametric::Origin::Imported => Origin::Imported,
-            parametric::Origin::Inferred => Origin::Inferred,
-        },
+        origin: t.origin.into(),
         outcome: match t.outcome {
             parametric::Outcome::Unsupported => Outcome::Unsupported,
             parametric::Outcome::Missing => Outcome::Missing,
@@ -559,6 +550,7 @@ fn editable_freecad(
 pub struct CadPart {
     name: String,
     solid: Box<Solid>,
+    pieces: Option<usize>,
     bodies_merged: bool,
     construction: Construction,
 }
@@ -584,16 +576,19 @@ pub struct CadFile {
 }
 
 pub enum Editability {
-    EditableHistory,
-    CheckedIntermediateSolid,
+    Parametric(ParametricEditability),
+    // Legacy label for direct solid exports and disconnected geometry.
     FixedSolid,
 }
 
 impl Editability {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::EditableHistory => "editable_history",
-            Self::CheckedIntermediateSolid => "checked_intermediate_solid",
+            Self::Parametric(ParametricEditability::EditableHistory) => "editable_history",
+            Self::Parametric(ParametricEditability::CheckedIntermediateSolid) => {
+                "checked_intermediate_solid"
+            }
+            Self::Parametric(ParametricEditability::CheckedFixedSolid) => "checked_fixed_solid",
             Self::FixedSolid => "fixed_solid",
         }
     }
@@ -606,27 +601,24 @@ impl CadPart {
             CadFormat::Sldprt => "--sldprt",
             CadFormat::F3d => return Ok(()),
         };
-        if let Ok(pieces) = self.solid.bodies()
-            && pieces.len() != 1
+        if let Some(pieces) = self.pieces
+            && pieces != 1
         {
             return Err(fault(format!(
                 "{} part {}: needs one connected solid, found {}; omit {flag} for this part",
                 format.application(),
                 self.name,
-                pieces.len(),
+                pieces,
             )));
         }
         Ok(())
     }
 
     fn write_fixed(&self, format: CadFormat, losses: &[Transfer]) -> Result<CadFile, Fault> {
-        self.require_connected_solid(format)?;
         let part = &self.name;
         let error = |why: String| fault(format!("{} part {part}: {why}", format.application()));
         let (bytes, mut transfers) = match format {
-            CadFormat::Ipt => {
-                fixed_inventor(part, &self.solid).map_err(|e| error(e.to_string()))?
-            }
+            CadFormat::Ipt => fixed_inventor(self).map_err(|e| error(e.to_string()))?,
             CadFormat::Sldprt => {
                 let out = write_solidworks_fixed(part, &self.solid, Placement::STILL)
                     .map_err(|e| error(e.to_string()))?;
@@ -663,140 +655,87 @@ impl CadPart {
     pub fn write(&self, format: CadFormat) -> Result<CadFile, ExportFailure> {
         self.require_connected_solid(format)?;
         let part = &self.name;
-        let strict_refused = |why: String| {
-            ExportFailure::cad_history_refused(
-                format!("{} part {part}: {why}", format.application()),
-                "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids.",
-            )
-        };
-        let fallback = |why: String, notes: &[Transfer]| {
-            let mut losses = notes.to_vec();
-            losses.push(Transfer {
-                item: part.clone(),
-                property: "history",
-                origin: Origin::Generated,
-                outcome: Outcome::Unsupported,
-                reason: "history_writer_failed",
-                consequence: Some(why),
-                remedy: None,
-            });
-            self.write_fixed(format, &losses)
-                .map_err(ExportFailure::from)
-        };
-        let (bytes, editability, transfers) = match &self.construction {
+        let (model, key, mode, notes) = match &self.construction {
+            Construction::Fixed { losses } => return Ok(self.write_fixed(format, losses)?),
             Construction::History {
                 model,
                 key,
                 mode,
                 notes,
-            } => {
-                let mut extra = notes.clone();
-                if key.as_str() != part.as_str() {
-                    extra.push(Transfer {
-                        item: part.clone(),
-                        property: "name",
-                        origin: Origin::Authored,
-                        outcome: Outcome::Translated,
-                        reason: "part_name_translated",
-                        consequence: Some(format!("written as {key} inside the CAD file")),
-                        remedy: None,
-                    });
-                }
-                let result = match format {
-                    CadFormat::Ipt => match export_inventor(model, key, *mode) {
-                        Ok(out) => {
-                            let editability = match out.editability {
-                                InventorEditability::EditableHistory => {
-                                    Editability::EditableHistory
-                                }
-                                InventorEditability::CheckedIntermediateSolid => {
-                                    Editability::CheckedIntermediateSolid
-                                }
-                                InventorEditability::CheckedFixedSolid => Editability::FixedSolid,
-                            };
-                            Ok((out.bytes, editability, out.transfers))
-                        }
-                        Err(e) if *mode == HistoryMode::AllowFixed => {
-                            return fallback(e.to_string(), notes);
-                        }
-                        Err(e) => Err(match &e {
-                            InventorExportError::StrictHistoryRefused { reasons, .. } => {
-                                strict_refused(refusal(&e.to_string(), reasons))
-                            }
-                            _ => strict_refused(e.to_string()),
-                        }),
-                    },
-                    CadFormat::Sldprt => match write_solidworks(model, key, *mode) {
-                        Ok(out) => {
-                            let editability = match out.editability {
-                                SolidworksEditability::EditableHistory => {
-                                    Editability::EditableHistory
-                                }
-                                SolidworksEditability::CheckedIntermediateSolid => {
-                                    Editability::CheckedIntermediateSolid
-                                }
-                                SolidworksEditability::CheckedFixedSolid => Editability::FixedSolid,
-                            };
-                            Ok((out.bytes, editability, out.transfers))
-                        }
-                        Err(e) if *mode == HistoryMode::AllowFixed => {
-                            return fallback(e.to_string(), notes);
-                        }
-                        Err(e) => Err(match &e {
-                            SolidworksExportError::StrictHistoryRefused { reasons, .. } => {
-                                strict_refused(refusal(&e.to_string(), reasons))
-                            }
-                            _ => strict_refused(e.to_string()),
-                        }),
-                    },
-                    CadFormat::F3d => match write_fusion(model, key, *mode) {
-                        Ok(out) => {
-                            let editability = match out.editability {
-                                FusionEditability::EditableHistory => Editability::EditableHistory,
-                                FusionEditability::CheckedIntermediateSolid => {
-                                    Editability::CheckedIntermediateSolid
-                                }
-                                FusionEditability::CheckedFixedSolid => Editability::FixedSolid,
-                            };
-                            Ok((out.bytes, editability, out.transfers))
-                        }
-                        Err(e) if *mode == HistoryMode::AllowFixed => {
-                            return fallback(e.to_string(), notes);
-                        }
-                        Err(e) => Err(match &e {
-                            FusionExportError::StrictHistoryRefused { reasons, .. } => {
-                                strict_refused(refusal(&e.to_string(), reasons))
-                            }
-                            _ => strict_refused(e.to_string()),
-                        }),
-                    },
-                };
-                let (bytes, editability, mut transfers) = result?;
-                transfers.extend(extra);
-                (bytes, editability, transfers)
+            } => (model, key, *mode, notes),
+        };
+        let mut file = match export_parametric(model, key, format.target(), mode) {
+            Ok(file) => file,
+            Err(error) if mode == HistoryMode::AllowFixed => {
+                let mut losses = notes.clone();
+                losses.extend(history_loss(
+                    part,
+                    "history_writer_failed",
+                    error.to_string(),
+                ));
+                return Ok(self.write_fixed(format, &losses)?);
             }
-            Construction::Fixed { losses } => {
-                return self
-                    .write_fixed(format, losses)
-                    .map_err(ExportFailure::from);
+            Err(error) => {
+                let why = match &error {
+                    ParametricExportError::StrictHistoryRefused { reasons, .. } => {
+                        // Keep the CLI's original application names and refusal wording.
+                        let message = match format {
+                            CadFormat::Ipt => format!("strict Inventor history refused for {key}"),
+                            _ => format!(
+                                "{} cannot retain the complete history of {key}",
+                                format.application()
+                            ),
+                        };
+                        refusal(&message, reasons)
+                    }
+                    _ => error.to_string(),
+                };
+                return Err(ExportFailure::cad_history_refused(
+                    format!("{} part {part}: {why}", format.application()),
+                    "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids.",
+                ));
             }
         };
+        file.transfers.extend_from_slice(notes);
+        if key.as_str() != part {
+            file.transfers.push(Transfer {
+                item: part.clone(),
+                property: "name",
+                origin: Origin::Authored,
+                outcome: Outcome::Translated,
+                reason: "part_name_translated",
+                consequence: Some(format!("written as {key} inside the CAD file")),
+                remedy: None,
+            });
+        }
         Ok(CadFile {
             format,
             part: part.clone(),
-            bytes,
-            editability,
-            transfers,
+            bytes: file.bytes,
+            editability: match file.editability {
+                ParametricEditability::CheckedFixedSolid if self.pieces.is_some_and(|n| n > 1) => {
+                    Editability::FixedSolid
+                }
+                state => Editability::Parametric(state),
+            },
+            transfers: file.transfers,
         })
     }
 }
 
-fn fixed_inventor(
-    name: &str,
-    solid: &Solid,
-) -> Result<(Vec<u8>, Vec<Transfer>), Box<dyn std::error::Error>> {
-    // the exchange plan checks the finished IPT against the exact STEP body
-    let shape = solid.painted();
+// The IPT fallback needs a local AP242 definition. The public --step sidecar
+// instead preserves the verified assembly, its colors, placements and schema.
+fn inventor_step(part: &CadPart) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let name = part.name.as_str();
+    if let Construction::History { model, key, .. } = &part.construction
+        && key.as_str() == name
+        && let Ok(file) =
+            export_parametric(model, key, ParametricTarget::Step, HistoryMode::AllowFixed)
+    {
+        return Ok(file.bytes);
+    }
+    // Keep the original label and facet diagnostics for direct solid exports.
+    let shape = part.solid.painted();
     let group = StepGroup {
         name: "assembly".parse()?,
         children: vec![StepChild::Part(StepPart {
@@ -818,10 +757,12 @@ fn fixed_inventor(
         )
         .into());
     }
-    let session = Exchange::open(
-        Inputs::new("part.step", step.text().as_bytes()),
-        Limits::default(),
-    )?;
+    Ok(step.into_text().into_bytes())
+}
+
+fn fixed_inventor(part: &CadPart) -> Result<(Vec<u8>, Vec<Transfer>), Box<dyn std::error::Error>> {
+    let step = inventor_step(part)?;
+    let session = Exchange::open(Inputs::new("part.step", &step), Limits::default())?;
     let selected = session.select(Selection::Whole)?;
     let plan = session.plan(selected, Target::Ipt, Policy::Standard)?;
     let mut bytes = Vec::new();
