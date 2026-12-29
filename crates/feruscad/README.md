@@ -21,6 +21,26 @@ Use `Solid::construction().parents()` to inspect every input of a step.
 `Verified::bind_artifact(bytes)` adds the exact file identity. Only a new
 verification can approve an edited design.
 
+Use `Solid::to_parametric(&name)` to capture an editable part. Call
+`into_complete()` to require all authored steps and references. A partial
+capture lists its omissions. If the shape cannot be represented, the error
+reports the unsupported operation. Only `Solid::imported` starts with fixed
+stock.
+
+The model supports blocks, axis-aligned cylinders, positive extrusions on
+principal planes, Boolean tools, plain axis-aligned drills and punches
+without draft. For pockets and bosses, use a named face whose sketch origin
+and axes match the model face frame. Select edges by name for fillets and
+even chamfers. Use `SolvedSketch::polygon` or `SolvedSketch::with_holes` to
+keep the pins and rules. A name for a subset of faces can require a partial
+capture. The model replaces dashes in names with underscores and assigns
+keys to unnamed features.
+
+Use `parameters().formulas()` to find the dimensions, `affected_by()` to
+inspect their dependencies and `with_parameter()` to change a formula.
+Call `rebuild()` to make the edited geometry. Run `Design::verify` on the
+new design before you use it for printing.
+
 `slicer::OrcaSlicer` estimates print time and material for a verified design with
 three flattened presets. The machine's rectangular `printable_area` must start at
 (0, 0) and match the printer bed. Its four corners can be an array or a

@@ -69,9 +69,9 @@ impl Solid {
         let made = self.0.fillet(&edges.0, radius, Tolerance::STANDARD);
         let made = made.map_err(|e| Fault::of_edge(step, &e))?;
         if radius == 0.0 {
-            return Ok(self.renamed(made));
+            return Ok(self.clone());
         }
-        Ok(self.dressed(&edges.0, Finish::Round(radius), made))
+        Ok(self.dressed(edges, Finish::Round(radius), made))
     }
 
     /// Rounds edges with radii of their own, all at once
@@ -187,8 +187,8 @@ impl Solid {
         let step = "chamfer";
         let made = self.0.chamfer(&edges.0, size, faces.map(|f| &*f.0));
         let known = |made| match size {
-            kernel::ChamferSize::Even(0.0) => self.renamed(made),
-            kernel::ChamferSize::Even(size) => self.dressed(&edges.0, Finish::Chamfer(size), made),
+            kernel::ChamferSize::Even(0.0) => self.clone(),
+            kernel::ChamferSize::Even(size) => self.dressed(edges, Finish::Chamfer(size), made),
             size => Transform::UnevenChamfer
                 .on(self, [])
                 .edges(self, &edges.0)

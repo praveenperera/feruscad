@@ -188,11 +188,18 @@ impl Solid {
             plane: plane.0,
             height: -options.depth.unwrap_or_else(reach),
         };
-        Ok(self.less(
-            made,
-            vec![History::prism(prism)],
-            Transform::Punch.on(self, []).with(drawing).with(&arguments),
-        ))
+        Ok(self
+            .less(
+                made,
+                vec![History::prism(prism)],
+                Transform::Punch.on(self, []).with(drawing).with(&arguments),
+            )
+            .with_recipe(crate::parametric::SolidRecipe::Punch {
+                base: self.recipe().clone(),
+                drawing: drawing.1.clone(),
+                plane: plane.0,
+                depth: arguments.1.0,
+            }))
     }
 
     /// The solid through drawings on planes, with straight or smooth walls and an optional tip at

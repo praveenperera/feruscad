@@ -839,9 +839,10 @@ impl Solid {
             }
             rebuilt
         };
-        Ok(live
-            .rebind(self, &replay)?
-            .map(|node| self.drilled(made.0.clone(), node)))
+        Ok(live.rebind(self, &replay)?.map(|node| {
+            self.drilled(made.0.clone(), node)
+                .with_recipe(made.recipe().clone())
+        }))
     }
 
     /// The definition of this stock and its recorded construction

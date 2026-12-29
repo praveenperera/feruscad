@@ -8,6 +8,7 @@ use feruscad_kernel::{self as kernel, Id};
 
 use crate::construction::{BlockRecord, ConstructionNode, DrillRecord, OpaqueEdit};
 use crate::digest::{Digest, Digested, Digester};
+use crate::parametric::{NameScope, SolidRecipe};
 use crate::{DefinitionId, GeometryDescriptor, Origin};
 
 // keep stable digest tags independent of Rust spelling. Only transformers take stock
@@ -381,10 +382,19 @@ impl OperationResult {
             }
         };
         let history = node.lower(&output, stock.as_deref(), operands);
+        let recipe = match &node {
+            Node::Block(block) => SolidRecipe::Block(**block),
+            Node::Imported => SolidRecipe::Imported(output.clone()),
+            _ => SolidRecipe::Unsupported {
+                kind: node.operation().expect("an evaluated operation"),
+                output: output.clone(),
+            },
+        };
         Solid(
             output,
             BodyRecord {
                 history,
+                recipe: Arc::new(recipe),
                 node,
                 stock,
                 ids: Arc::default(),
@@ -483,6 +493,7 @@ impl ConstructionNode {
 // painting can split faces and add names. Only the painted shape owns the current face table
 #[derive(Clone, Debug)]
 pub(crate) struct BodyRecord {
+    recipe: Arc<SolidRecipe>,
     history: History,
     node: ConstructionNode,
     stock: Option<Arc<Solid>>,
@@ -553,7 +564,8 @@ impl Solid {
             .expect("a live drill run owns its stock")
     }
 
-    pub(crate) fn imported(solid: kernel::Solid) -> Self {
+    /// Start with a fixed solid from an external source.
+    pub fn imported(solid: kernel::Solid) -> Self {
         OperationResult::Imported.finish(Arc::new(solid))
     }
 
@@ -574,8 +586,21 @@ impl Solid {
         OperationResult::Direct(edit).finish(output)
     }
 
-    pub(crate) fn renamed(&self, solid: kernel::Solid) -> Self {
-        Self(Arc::new(solid), self.1.changed())
+    pub(crate) fn recipe(&self) -> &Arc<SolidRecipe> {
+        &self.1.recipe
+    }
+
+    pub(crate) fn with_recipe(mut self, recipe: impl Into<Arc<SolidRecipe>>) -> Self {
+        self.1.recipe = recipe.into();
+        self
+    }
+
+    pub(crate) fn renamed(&self, solid: kernel::Solid, name: &str, scope: NameScope) -> Self {
+        Self(Arc::new(solid), self.1.changed()).with_recipe(SolidRecipe::Named {
+            base: self.recipe().clone(),
+            name: name.into(),
+            scope,
+        })
     }
 }
 

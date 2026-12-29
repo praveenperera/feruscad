@@ -1,5 +1,8 @@
 //! Drawings that follow from rules, from flat faces and wires, and from a look at a whole part
 
+use std::sync::Arc;
+
+use crate::parametric::{Outline, SketchRecipe};
 use feruscad_kernel::{self as kernel, SketchError};
 use feruscad_units::{Angle, Length};
 
@@ -95,7 +98,7 @@ impl From<SketchRule> for kernel::SketchRule {
 /// # }
 /// ```
 #[derive(Clone, Debug, Default)]
-pub struct Sketch(kernel::Sketch);
+pub struct Sketch(kernel::Sketch, SketchRecipe);
 
 impl Sketch {
     /// An empty sketch
@@ -106,12 +109,16 @@ impl Sketch {
     /// Adds a point near the place where it is expected. With several solutions the one near these
     /// places is found
     pub fn pin(&mut self, near: impl Into<Point2>) -> Pin {
-        Pin(self.0.pin(near.into().into()))
+        let near = near.into();
+        let pin = Pin(self.0.pin(near.into()));
+        self.1.pins.push((pin, near));
+        pin
     }
 
     /// Adds a rule
     pub fn require(&mut self, rule: SketchRule) {
         self.0.require(rule.into());
+        self.1.rules.push(rule);
     }
 
     /// Moves the points until all rules hold
@@ -121,16 +128,35 @@ impl Sketch {
     pub fn solve(&self) -> Result<SolvedSketch> {
         self.0
             .solve()
-            .map(SolvedSketch)
+            .map(|solved| SolvedSketch(solved, Arc::new(self.1.clone())))
             .map_err(|e| Fault::of_sketch(&e))
     }
 }
 
 /// Places that meet all rules of a [`Sketch`]
 #[derive(Clone, Debug)]
-pub struct SolvedSketch(kernel::Solved);
+pub struct SolvedSketch(kernel::Solved, Arc<SketchRecipe>);
 
 impl SolvedSketch {
+    /// A closed outline that retains the original guesses and constraints.
+    pub fn polygon(&self, pins: &[Pin]) -> Result<Loop> {
+        let points = pins
+            .iter()
+            .map(|&p| self.place(p))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Loop::polygon(&points)?.authored(Outline::Solved(self.1.clone(), pins.to_vec())))
+    }
+
+    /// An outer polygon and its holes, all driven by the same sketch.
+    pub fn with_holes(&self, outer: &[Pin], holes: &[&[Pin]]) -> Result<Drawing> {
+        let outline = self.polygon(outer)?;
+        let holes = holes
+            .iter()
+            .map(|pins| self.polygon(pins))
+            .collect::<Result<Vec<_>>>()?;
+        outline.with_holes(&holes)
+    }
+
     /// Where a point ended up
     pub fn place(&self, pin: Pin) -> Result<Point2> {
         self.0

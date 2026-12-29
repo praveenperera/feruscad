@@ -131,7 +131,7 @@ impl Painted {
     pub fn faces_tagged(&self, tag: &str) -> Result<Faces> {
         let faces = self.0.faces_tagged(tag);
         faces
-            .map(|f| Faces(Arc::new(f)))
+            .map(|f| Faces(Arc::new(f), crate::parametric::FaceOrigin::Geometric))
             .map_err(|e| refused(&format!("tag {tag}"), e))
     }
 
@@ -139,7 +139,7 @@ impl Painted {
     pub fn faces_colored(&self, color: Color) -> Result<Faces> {
         let faces = self.0.faces_colored(color.into());
         faces
-            .map(|f| Faces(Arc::new(f)))
+            .map(|f| Faces(Arc::new(f), crate::parametric::FaceOrigin::Geometric))
             .map_err(|e| refused(&format!("color {color}"), e))
     }
 

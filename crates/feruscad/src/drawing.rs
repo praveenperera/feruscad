@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::operation::SourceShape;
+use crate::parametric::{DrawingRecipe, LoopRecipe, Outline, SolidRecipe};
 use feruscad_files::{Prism, Turned};
 use feruscad_kernel::{
     self as kernel, Affine2, CornerCut, CornerJoin, RectanglePosition, Tolerance, V2,
@@ -19,27 +20,40 @@ use crate::solid::Solid;
 use crate::wire::Wire;
 
 /// One closed outline that does not cross or touch itself
-#[derive(Clone, Debug, PartialEq)]
-pub struct Loop(pub(crate) Arc<kernel::Profile>);
+#[derive(Clone, Debug)]
+pub struct Loop(pub(crate) Arc<kernel::Profile>, pub(crate) LoopRecipe);
+
+impl PartialEq for Loop {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
 
 impl Loop {
     pub(crate) fn of_kernel(outline: kernel::Loop, step: &str) -> Result<Self> {
         kernel::Profile::new(outline)
             .step(step)
-            .map(|p| Self(Arc::new(p)))
+            .map(|p| Self(Arc::new(p), LoopRecipe::new(Outline::Unsupported)))
+    }
+
+    pub(crate) fn authored(mut self, outline: Outline) -> Self {
+        self.1 = LoopRecipe::new(outline);
+        self
     }
 
     /// Straight lines from corner to corner, in either direction
     pub fn polygon(corners: &[Point2]) -> Result<Self> {
         let corners: Vec<V2> = corners.iter().map(|&p| p.into()).collect();
-        Self::of_kernel(kernel::Loop::polygon(&corners).step("polygon")?, "polygon")
+        let outline = kernel::Loop::polygon(&corners).step("polygon")?;
+        Ok(Self::of_kernel(outline, "polygon")?.authored(Outline::Polygon(corners)))
     }
 
     /// A rectangle around the origin
     pub fn rectangle(width: Length, height: Length) -> Result<Self> {
         let made =
             kernel::Loop::rectangle(width.in_mm(), height.in_mm(), RectanglePosition::default());
-        Self::of_kernel(made.step("rectangle")?, "rectangle")
+        Ok(Self::of_kernel(made.step("rectangle")?, "rectangle")?
+            .authored(Outline::Rectangle(width, height)))
     }
 
     /// A rectangle around the origin with round corners
@@ -59,6 +73,7 @@ impl Loop {
             kernel::Loop::circle(radius.in_mm()).step("circle")?,
             "circle",
         )
+        .map(|outline| outline.authored(Outline::Circle(radius)))
     }
 
     /// An ellipse around the origin with its radii along x and y
@@ -108,14 +123,26 @@ impl Loop {
 
     /// The area inside as a drawing
     pub fn drawing(&self) -> Drawing {
-        Drawing(Arc::new((*self.0).clone().into()))
+        Drawing(
+            Arc::new((*self.0).clone().into()),
+            Arc::new(DrawingRecipe {
+                outer: self.1.clone(),
+                holes: Vec::new(),
+            }),
+        )
     }
 
     /// The area inside without some holes, which lie apart from each other and from the outline
     pub fn with_holes(&self, holes: &[Self]) -> Result<Drawing> {
-        let holes = holes.iter().map(|h| h.0.loops()[0].clone()).collect();
-        let p = kernel::Profile::with_holes(self.0.loops()[0].clone(), holes).step("holes")?;
-        Ok(Drawing(Arc::new(p.into())))
+        let outlines = holes.iter().map(|h| h.0.loops()[0].clone()).collect();
+        let p = kernel::Profile::with_holes(self.0.loops()[0].clone(), outlines).step("holes")?;
+        Ok(Drawing(
+            Arc::new(p.into()),
+            Arc::new(DrawingRecipe {
+                outer: self.1.clone(),
+                holes: holes.iter().map(|h| h.1.clone()).collect(),
+            }),
+        ))
     }
 
     /// Moves it in its plane
@@ -124,7 +151,7 @@ impl Loop {
         self.0
             .moved(Affine2::shift(by.x, by.y))
             .step("move")
-            .map(|p| Self(Arc::new(p)))
+            .map(|p| Self(Arc::new(p), self.1.moved(by)))
     }
 
     /// Turns it counterclockwise around the origin
@@ -132,7 +159,7 @@ impl Loop {
         self.0
             .moved(Affine2::turn(angle.in_degrees()))
             .step("turn")
-            .map(|p| Self(Arc::new(p)))
+            .map(|p| Self(Arc::new(p), LoopRecipe::new(Outline::Unsupported)))
     }
 
     /// The solid between the plane of the drawing and a height
@@ -148,8 +175,17 @@ impl From<Loop> for Drawing {
 }
 
 /// One or more areas with holes that do not touch each other. A drawing is never empty
-#[derive(Clone, Debug, PartialEq)]
-pub struct Drawing(pub(crate) Arc<kernel::Drawing>);
+#[derive(Clone, Debug)]
+pub struct Drawing(
+    pub(crate) Arc<kernel::Drawing>,
+    pub(crate) Arc<DrawingRecipe>,
+);
+
+impl PartialEq for Drawing {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
 
 impl Digested for Drawing {
     fn digest_into(&self, d: &mut Digester) {
@@ -199,7 +235,13 @@ impl Digested for kernel::V2 {
 
 impl From<kernel::Drawing> for Drawing {
     fn from(drawing: kernel::Drawing) -> Self {
-        Self(Arc::new(drawing))
+        Self(
+            Arc::new(drawing),
+            Arc::new(DrawingRecipe {
+                outer: LoopRecipe::new(Outline::Unsupported),
+                holes: Vec::new(),
+            }),
+        )
     }
 }
 
@@ -212,7 +254,7 @@ impl Drawing {
         made: std::result::Result<kernel::Drawing, kernel::ShapeError>,
         step: &str,
     ) -> Result<Self> {
-        made.step(step).map(|d| Self(Arc::new(d)))
+        made.step(step).map(Self::from)
     }
 
     /// The area of material
@@ -244,7 +286,8 @@ impl Drawing {
     /// Moves it in its plane
     pub fn moved(&self, by: impl Into<Point2>) -> Result<Self> {
         let by: V2 = by.into().into();
-        Self::made(self.0.moved(Affine2::shift(by.x, by.y)), "move")
+        let moved = self.0.moved(Affine2::shift(by.x, by.y)).step("move")?;
+        Ok(Self(Arc::new(moved), Arc::new(self.1.moved(by))))
     }
 
     /// Turns it counterclockwise around the origin
@@ -327,7 +370,10 @@ impl Drawing {
             ));
         }
         let outlines: Vec<kernel::Loop> = areas().map(|area| area.loops()[0].clone()).collect();
-        Self::made(self.0.with_holes(&outlines), "holes")
+        let drawing = self.0.with_holes(&outlines).step("holes")?;
+        let mut recipe = (*self.1).clone();
+        recipe.holes.extend(holes.iter().map(|h| h.1.outer.clone()));
+        Ok(Self(Arc::new(drawing), Arc::new(recipe)))
     }
 
     /// Everything that is in both
@@ -376,7 +422,13 @@ impl Drawing {
             plane: plane.0,
             height,
         };
-        Ok(Source::Extrude.described(made.step("extrude")?, SourceShape::Prism(prism)))
+        Ok(Source::Extrude
+            .described(made.step("extrude")?, SourceShape::Prism(prism))
+            .with_recipe(SolidRecipe::Extrude {
+                drawing: self.1.clone(),
+                plane: plane.0,
+                height: Length::mm(height),
+            }))
     }
 
     /// The solid that the drawing passes over when it turns around an axis in the plane, where it

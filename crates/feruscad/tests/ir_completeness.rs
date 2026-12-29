@@ -1,4 +1,7 @@
 //! Construction replay in the SDK and capture in the shared IR are separate claims
+#[path = "sdk_parametric_core/fixtures.rs"]
+mod fixtures;
+
 use std::collections::HashSet;
 
 use feruscad::{
@@ -18,12 +21,14 @@ fn status(kind: OperationKind) -> SdkStatus {
     use OperationKind::*;
     let (rank, reason) = match kind {
         Import => return SdkStatus::GenuineFixedInput,
-        Block => (2, "block sizes replay in the SDK only"),
-        Kernel | Cylinder | Cone | Sphere | Torus | Extrude | Polyhedron | PointHull
-        | VoxelRepair => (2, "source stock lacks a shared parametric definition"),
-        Join | Cut | Common | Pocket | Boss | Punch | ExtrudeTo | Hull | Minkowski | VoxelJoin
-        | VoxelCut | VoxelCommon | Part | Split | Lap | Pin | Joint | Snap | PocketTool | Latch
-        | BentJoint | JointJoin | JointCut | WithLatch => (
+        Block | Cylinder | Extrude | Join | Cut | Common | Drill | Pocket | Boss | Punch
+        | Fillet | Chamfer => return SdkStatus::ReplayableInSharedIr,
+        Kernel | Cone | Sphere | Torus | Polyhedron | PointHull | VoxelRepair => {
+            (2, "source stock lacks a shared parametric definition")
+        }
+        ExtrudeTo | Hull | Minkowski | VoxelJoin | VoxelCut | VoxelCommon | Part | Split | Lap
+        | Pin | Joint | Snap | PocketTool | Latch | BentJoint | JointJoin | JointCut
+        | WithLatch => (
             2,
             "operands and named bodies need shared construction references",
         ),
@@ -41,9 +46,8 @@ fn status(kind: OperationKind) -> SdkStatus {
         | VoxelOffset | VoxelShell | Infill | Lattice | Blend => {
             (10, "sections, guides or walls need typed replay")
         }
-        Drill => (11, "SDK drill records lack shared parameter bindings"),
-        Simplify | FewerTriangles | Fillet | FilletEach | VaryingFillet | Chamfer
-        | UnevenChamfer | RemoveFaces | ResizeFeature | ChangeEdge => (
+        Simplify | FewerTriangles | FilletEach | VaryingFillet | UnevenChamfer | RemoveFaces
+        | ResizeFeature | ChangeEdge => (
             11,
             "face and edge selections need replay across topology changes",
         ),
@@ -55,6 +59,7 @@ fn status(kind: OperationKind) -> SdkStatus {
 fn every_registered_operation_has_a_shared_ir_disposition() {
     let mut seen = HashSet::new();
     let mut gaps = 0;
+    let mut replayable = 0;
     for &kind in OperationKind::ALL {
         assert!(seen.insert(kind), "duplicate {kind:?}");
         match status(kind) {
@@ -67,14 +72,15 @@ fn every_registered_operation_has_a_shared_ir_disposition() {
                 gaps += 1;
             }
             SdkStatus::ReplayableInSharedIr => {
-                panic!("supply an edit and replay fixture for {kind:?}")
+                fixtures::edit_and_replay(kind);
+                replayable += 1;
             }
         }
     }
-    assert_eq!((seen.len(), gaps), (102, 101));
+    assert_eq!((seen.len(), replayable, gaps), (102, 12, 89));
 }
 
-fn expect_gap(solid: &Solid, kind: OperationKind, class: ConstructionClass, rank: u8) {
+fn expect_construction(solid: &Solid, kind: OperationKind, class: ConstructionClass) {
     let design = Design::new(
         &Printer::unmeasured(),
         vec![Part::new("sample", solid).unwrap()],
@@ -90,14 +96,15 @@ fn expect_gap(solid: &Solid, kind: OperationKind, class: ConstructionClass, rank
     assert_eq!(*definition, solid.definition_id());
     assert_eq!(node.operation(), Some(kind));
     assert_eq!(node.class(), class);
-    assert!(
-        matches!(status(kind), SdkStatus::TrackedSdkGap { rank: r, .. } if r == rank),
-        "promote {kind:?} to a shared IR edit and replay test"
-    );
+    if status(kind) == SdkStatus::ReplayableInSharedIr {
+        let model = fixtures::capture(solid);
+        let rebuilt = model.rebuild().unwrap();
+        assert!((rebuilt.parts()[0].volume() - solid.volume().in_mm3()).abs() < 1e-2);
+    }
 }
 
 #[test]
-fn sdk_drill_replay_still_ends_in_numeric_history() {
+fn drilled_plate_keeps_numeric_history_and_editable_dimensions() {
     let plate = |height| Solid::block(mm(60.), mm(40.), mm(height), Point3::ORIGIN).unwrap();
     let drill = |height| {
         plate(height)
@@ -114,19 +121,13 @@ fn sdk_drill_replay_still_ends_in_numeric_history() {
     assert_eq!(edited.bounds(), rebuilt.bounds());
     assert!((edited.volume().in_mm3() - rebuilt.volume().in_mm3()).abs() < 1e-5);
     assert_ne!(original.definition_id(), edited.definition_id());
-    expect_gap(
+    expect_construction(
         &plate(10.),
         OperationKind::Block,
         ConstructionClass::Replayable,
-        2,
     );
     for solid in [&original, &edited] {
-        expect_gap(
-            solid,
-            OperationKind::Drill,
-            ConstructionClass::Replayable,
-            11,
-        );
+        expect_construction(solid, OperationKind::Drill, ConstructionClass::Replayable);
         assert!(matches!(
             solid.construction().parent(),
             Some(ConstructionNode::Block(_))
@@ -137,16 +138,15 @@ fn sdk_drill_replay_still_ends_in_numeric_history() {
 }
 
 #[test]
-fn opaque_and_source_required_operations_cannot_pass_as_stock() {
+fn shared_replay_keeps_the_sdk_construction_classes() {
     let post = Solid::cylinder(mm(4.), mm(10.), Point3::ORIGIN).unwrap();
-    expect_gap(
+    expect_construction(
         &post,
         OperationKind::Cylinder,
         ConstructionClass::SourceRequired,
-        2,
     );
     let moved = post.moved(Point3::new(mm(2.), mm(0.), mm(0.))).unwrap();
-    expect_gap(&moved, OperationKind::Move, ConstructionClass::Opaque, 3);
+    expect_construction(&moved, OperationKind::Move, ConstructionClass::Opaque);
     let ConstructionNode::Operation(record) = moved.construction() else {
         panic!("lost parent")
     };
@@ -154,7 +154,7 @@ fn opaque_and_source_required_operations_cannot_pass_as_stock() {
     assert!(!record.reason.is_empty());
     assert_ne!(status(record.operation), SdkStatus::ReplayableInSharedIr);
     let common = post.common(&moved).unwrap();
-    expect_gap(&common, OperationKind::Common, ConstructionClass::Opaque, 2);
+    expect_construction(&common, OperationKind::Common, ConstructionClass::Opaque);
     let inputs: Vec<_> = common
         .construction()
         .parents()

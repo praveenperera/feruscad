@@ -15,6 +15,7 @@ use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
 use crate::feature::Feature;
 use crate::operation::{Source, Transform};
+use crate::parametric::{FaceWork, SolidRecipe};
 use crate::place::{Axis, Direction, Plane};
 use crate::point::Point3;
 use crate::solid::{Solid, cone};
@@ -138,7 +139,18 @@ impl Solid {
         let drilled = self.0.drill_traced(&hole.options());
         let (made, tool) = drilled.map_err(|e| Fault::of_machining("drill", e))?;
         let record = DrillRecord::new(self, hole, tool, &made, id);
-        Ok(self.drilled(Arc::new(made), Arc::new(record)))
+        let approach = if record.clear_approach {
+            0.
+        } else {
+            record.tool.rods[0].from
+        };
+        Ok(self
+            .drilled(Arc::new(made), Arc::new(record))
+            .with_recipe(SolidRecipe::Drill {
+                base: self.recipe().clone(),
+                drill: hole,
+                approach,
+            }))
     }
 
     /// The plane of a drawing on a flat face, with its origin in the middle of the face
@@ -163,16 +175,24 @@ impl Solid {
             Tolerance::STANDARD,
         );
         let made = cut.map_err(|e| Fault::of_machining("pocket", e))?;
-        let prism = self.on_face(&face.0, drawing, -depth)?;
-        Ok(self.less(
-            made,
-            vec![prism],
-            Transform::Pocket
-                .on(self, [])
-                .with(drawing)
-                .faces(self, &face)
-                .with(&depth),
-        ))
+        let (prism, plane) = self.on_face(&face.0, drawing, -depth)?;
+        Ok(self
+            .less(
+                made,
+                vec![prism],
+                Transform::Pocket
+                    .on(self, [])
+                    .with(drawing)
+                    .faces(self, &face)
+                    .with(&depth),
+            )
+            .with_recipe(SolidRecipe::OnFace {
+                base: self.recipe().clone(),
+                face: face.1,
+                plane,
+                drawing: drawing.1.clone(),
+                work: FaceWork::Pocket(depth),
+            }))
     }
 
     /// Raises a drawing from a flat face, so high. [`sketch_plane`](Self::sketch_plane) tells where
@@ -186,16 +206,24 @@ impl Solid {
             Tolerance::STANDARD,
         );
         let made = raised.map_err(|e| Fault::of_machining("boss", e))?;
-        let prism = self.on_face(&face.0, drawing, height)?;
-        Ok(self.plus(
-            made,
-            prism,
-            Transform::Boss
-                .on(self, [])
-                .with(drawing)
-                .faces(self, &face)
-                .with(&height),
-        ))
+        let (prism, plane) = self.on_face(&face.0, drawing, height)?;
+        Ok(self
+            .plus(
+                made,
+                prism,
+                Transform::Boss
+                    .on(self, [])
+                    .with(drawing)
+                    .faces(self, &face)
+                    .with(&height),
+            )
+            .with_recipe(SolidRecipe::OnFace {
+                base: self.recipe().clone(),
+                face: face.1,
+                plane,
+                drawing: drawing.1.clone(),
+                work: FaceWork::Boss(height),
+            }))
     }
 
     /// A drawing on a flat face as the start of a prism
@@ -204,13 +232,19 @@ impl Solid {
         face: &kernel::ChosenFaces,
         drawing: &Drawing,
         height: Length,
-    ) -> Result<History> {
-        let plane = self.0.sketch_plane(Some(face));
-        Ok(History::prism(Prism {
-            drawing: Arc::clone(&drawing.0),
-            plane: plane.map_err(|e| Fault::of_machining("sketch plane", e))?,
-            height: height.in_mm(),
-        }))
+    ) -> Result<(History, kernel::Plane)> {
+        let plane = self
+            .0
+            .sketch_plane(Some(face))
+            .map_err(|e| Fault::of_machining("sketch plane", e))?;
+        Ok((
+            History::prism(Prism {
+                drawing: Arc::clone(&drawing.0),
+                plane,
+                height: height.in_mm(),
+            }),
+            plane,
+        ))
     }
 
     /// A block whose top runs through heights on a grid, such as a landscape

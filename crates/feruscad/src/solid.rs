@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use crate::parametric::SolidRecipe;
+use feruscad_files::parametric::Boolean;
 use feruscad_files::{Finish, History, Primitive, PrimitiveKind, Similarity};
 use feruscad_kernel::{
     self as kernel, Affine, BoxPosition, Id, Placement, PlacementError, RingOptions, RoundOptions,
@@ -110,7 +112,7 @@ impl Solid {
     /// It with work on some of its edges, which is `made`
     pub(crate) fn dressed(
         &self,
-        edges: &kernel::ChosenEdges,
+        edges: &crate::Edges,
         finish: Finish,
         made: kernel::Solid,
     ) -> Self {
@@ -119,17 +121,22 @@ impl Solid {
             Finish::Chamfer(w) => (Transform::Chamfer, w),
         };
         op.on(self, [])
-            .edges(self, edges)
+            .edges(self, &edges.0)
             .with(&Length::mm(size))
             .describe(
                 made,
                 OperationShape::Finish {
                     base: self.history().clone(),
                     before: self.0.clone(),
-                    edges: edges.clone(),
+                    edges: (*edges.0).clone(),
                     finish,
                 },
             )
+            .with_recipe(SolidRecipe::Finish {
+                base: self.recipe().clone(),
+                edges: edges.1.clone(),
+                finish,
+            })
     }
 
     fn primitive(
@@ -180,7 +187,15 @@ impl Solid {
         let (radius, height) = (radius.in_mm(), height.in_mm());
         let kind = PrimitiveKind::Cylinder { radius, height };
         let made = kernel::cylinder(radius, height, options);
-        Self::primitive(made, Source::Cylinder, kind, Placement::shift(options.at))
+        Ok(
+            Self::primitive(made, Source::Cylinder, kind, Placement::shift(options.at))?
+                .with_recipe(SolidRecipe::Cylinder {
+                    radius: Length::mm(radius),
+                    height: Length::mm(height),
+                    at: options.at,
+                    axis: options.axis,
+                }),
+        )
     }
 
     /// A cylinder from one point to another, such as a rod or a hole at any angle
@@ -201,7 +216,16 @@ impl Solid {
         let made = kernel::cylinder(radius, height, options);
         let kind = PrimitiveKind::Cylinder { radius, height };
         let foot = kernel::Plane::facing(at, axis).step("cylinder")?;
-        Self::primitive(made, Source::Cylinder, kind, Ok(Placement::onto(foot)))
+        Ok(
+            Self::primitive(made, Source::Cylinder, kind, Ok(Placement::onto(foot)))?.with_recipe(
+                SolidRecipe::Cylinder {
+                    radius: Length::mm(radius),
+                    height: Length::mm(height),
+                    at: options.at,
+                    axis: options.axis,
+                },
+            ),
+        )
     }
 
     /// An upright cone that stands on a point. One of the radii may be zero. Its facets
@@ -255,21 +279,33 @@ impl Solid {
     /// Everything in either solid
     pub fn join(&self, other: &Self) -> Result<Self> {
         let made = self.0.union(&other.0).step("join")?;
-        Ok(self.plus(
-            made,
-            other.history().clone(),
-            Transform::Join.on(self, [other]),
-        ))
+        Ok(self
+            .plus(
+                made,
+                other.history().clone(),
+                Transform::Join.on(self, [other]),
+            )
+            .with_recipe(SolidRecipe::boolean(
+                self,
+                Boolean::Join,
+                std::slice::from_ref(other),
+            )))
     }
 
     /// What is left of it without the other
     pub fn cut(&self, other: &Self) -> Result<Self> {
         let made = self.0.cut(&other.0).step("cut")?;
-        Ok(self.less(
-            made,
-            vec![other.history().clone()],
-            Transform::Cut.on(self, [other]),
-        ))
+        Ok(self
+            .less(
+                made,
+                vec![other.history().clone()],
+                Transform::Cut.on(self, [other]),
+            )
+            .with_recipe(SolidRecipe::boolean(
+                self,
+                Boolean::Cut,
+                std::slice::from_ref(other),
+            )))
     }
 
     /// Everything in any of the solids, in one step. At least one is needed
@@ -278,7 +314,12 @@ impl Solid {
         let all = histories(solids);
         Ok(Transform::Join
             .on(&solids[0], &solids[1..])
-            .describe(made, OperationShape::Join(all)))
+            .describe(made, OperationShape::Join(all))
+            .with_recipe(SolidRecipe::boolean(
+                &solids[0],
+                Boolean::Join,
+                &solids[1..],
+            )))
     }
 
     /// What is left of it without any of the tools, in one step
@@ -286,13 +327,19 @@ impl Solid {
     /// For many small tools in a large part, this is much faster than one cut after the other
     pub fn cut_all(&self, tools: &[Self]) -> Result<Self> {
         let made = self.0.cut_all(&inner(tools)).step("cut")?;
-        Ok(self.less(made, histories(tools), Transform::Cut.on(self, tools)))
+        Ok(self
+            .less(made, histories(tools), Transform::Cut.on(self, tools))
+            .with_recipe(SolidRecipe::boolean(self, Boolean::Cut, tools)))
     }
 
     /// Everything that is in both
     pub fn common(&self, other: &Self) -> Result<Self> {
         let made = self.0.intersect(&other.0).step("common part")?;
-        Ok(self.shared(made, other))
+        Ok(self.shared(made, other).with_recipe(SolidRecipe::boolean(
+            self,
+            Boolean::Common,
+            std::slice::from_ref(other),
+        )))
     }
 
     /// Moves, turns, mirrors or stretches it. Three lengths move it without a turn
@@ -300,17 +347,22 @@ impl Solid {
         let by = by.into().0;
         let made = self.0.moved(by).step("move")?;
 
-        if let ConstructionNode::Block(block) = self.construction()
-            && by == Affine::shift(by.origin)
-        {
+        if by != Affine::shift(by.origin) {
+            return Ok(self.after(by, made));
+        }
+        let result = if let ConstructionNode::Block(block) = self.construction() {
             let shifted = BlockRecord {
                 center: block.center + Point3::from(by.origin),
                 size: block.size,
             };
-            let output = Arc::new(made);
-            return Ok(Self::block_result(output, shifted));
-        }
-        Ok(self.after(by, made))
+            Self::block_result(Arc::new(made), shifted)
+        } else {
+            self.after(by, made)
+        };
+        Ok(result.with_recipe(SolidRecipe::Shift {
+            base: self.recipe().clone(),
+            by: by.origin,
+        }))
     }
 
     /// The volume of material

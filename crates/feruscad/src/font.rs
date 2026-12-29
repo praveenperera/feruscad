@@ -107,7 +107,7 @@ impl Font {
             ..kernel::TextOptions::default()
         };
         let made = self.0.draw(text, &options).map_err(refused)?;
-        Ok(Drawing(Arc::new(made)))
+        Ok(Drawing::from(made))
     }
 
     /// The room that a text takes on a straight line, without drawing it

@@ -127,7 +127,7 @@ impl Unrolled {
     /// outline
     pub fn fitted(&self, drawing: &Drawing) -> Result<Drawing> {
         let fitted = self.face.fitted(&drawing.0).step("fit to a face")?;
-        Ok(Drawing(Arc::new(fitted)))
+        Ok(Drawing::from(fitted))
     }
 }
 

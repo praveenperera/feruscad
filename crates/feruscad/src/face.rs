@@ -7,6 +7,8 @@ use feruscad_kernel::{self as kernel, EdgeKind};
 use feruscad_units::{Angle, Area, Length};
 
 use crate::bounds::Bounds3;
+use crate::fault::{InStep, Result};
+use crate::parametric::{EdgeOrigin, FaceOrigin};
 use crate::place::{Axis, Direction, Plane};
 use crate::point::Point3;
 
@@ -186,11 +188,11 @@ pub enum EdgeShape {
 ///
 /// It belongs to the solid that it was found on, and every other one refuses it
 #[derive(Clone, Debug)]
-pub struct Edge(Arc<kernel::Edge>);
+pub struct Edge(Arc<kernel::Edge>, Arc<kernel::Solid>);
 
 impl Edge {
-    pub(crate) fn of_kernel(e: &kernel::Edge) -> Self {
-        Self(Arc::new(e.clone()))
+    pub(crate) fn of_kernel(e: &kernel::Edge, solid: &Arc<kernel::Solid>) -> Self {
+        Self(Arc::new(e.clone()), solid.clone())
     }
 
     pub(crate) fn kernel(&self) -> &kernel::Edge {
@@ -293,16 +295,49 @@ impl fmt::Display for Corner {
 }
 
 /// Faces that a step works on. Never empty
-#[derive(Clone, Debug, PartialEq)]
-pub struct Faces(pub(crate) Arc<kernel::ChosenFaces>);
+#[derive(Clone, Debug)]
+pub struct Faces(pub(crate) Arc<kernel::ChosenFaces>, pub(crate) FaceOrigin);
+
+impl PartialEq for Faces {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
 
 /// Edges that a step works on, such as those to round. Never empty
-#[derive(Clone, Debug, PartialEq)]
-pub struct Edges(pub(crate) Arc<kernel::ChosenEdges>);
+#[derive(Clone, Debug)]
+pub struct Edges(
+    pub(crate) Arc<kernel::ChosenEdges>,
+    pub(crate) EdgeOrigin,
+    pub(crate) Arc<kernel::Solid>,
+);
+
+impl PartialEq for Edges {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Edges {
+    /// Combine selections from the same solid. Both must use names to keep named references.
+    pub fn and(&self, other: &Self) -> Result<Self> {
+        let step = "combine edges";
+        let mut sides = self.0.sides_on(&self.2).step(step)?.to_vec();
+        sides.extend_from_slice(other.0.sides_on(&self.2).step(step)?);
+        let selected = self.2.choose_edges(&sides).step(step)?;
+        let origin = match (&self.1, &other.1) {
+            (EdgeOrigin::Named(a), EdgeOrigin::Named(b)) => {
+                EdgeOrigin::Named(a.iter().chain(b).cloned().collect())
+            }
+            _ => EdgeOrigin::Geometric,
+        };
+        Ok(Self(Arc::new(selected), origin, self.2.clone()))
+    }
+}
 
 impl From<&Face> for Faces {
     fn from(f: &Face) -> Self {
-        Self(Arc::new(f.0.chosen()))
+        Self(Arc::new(f.0.chosen()), FaceOrigin::Geometric)
     }
 }
 
@@ -314,6 +349,6 @@ impl From<&Faces> for Faces {
 
 impl From<&Edge> for Edges {
     fn from(e: &Edge) -> Self {
-        Self(Arc::new(e.0.chosen()))
+        Self(Arc::new(e.0.chosen()), EdgeOrigin::Geometric, e.1.clone())
     }
 }

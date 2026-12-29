@@ -448,7 +448,10 @@ impl Feature {
     /// Its faces for a step that works on them: the walls with a flat floor or top, but not the
     /// rounds beside them, which are features of their own
     pub fn faces(&self) -> Faces {
-        Faces(Arc::new(self.0.faces()))
+        Faces(
+            Arc::new(self.0.faces()),
+            crate::parametric::FaceOrigin::Geometric,
+        )
     }
 
     /// The whole hole or shaft that it is a step of. Chamfers and posts have none, and rounds and

@@ -14,9 +14,11 @@ use crate::face::{Corner, Edge, Edges, Face, Faces, Surface};
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::feature::{Feature, FeatureFinder, ShaftFlat};
 use crate::finder::{CornerFinder, EdgeFinder, FaceFinder, Order};
+use crate::parametric::{EdgeOrigin, FaceOrigin, NameScope};
 use crate::place::{Direction, Plane};
 use crate::point::Point3;
 use crate::solid::Solid;
+use feruscad_files::parametric::EdgeName;
 
 /// How many candidates a fault shows when more than one fits
 const SHOWN: usize = 3;
@@ -26,7 +28,7 @@ const SHOWN: usize = 3;
 /// Triangles that lie on one surface and touch are one face. An edge is where two faces meet, and a
 /// corner is where edges end
 #[derive(Clone, Debug)]
-pub struct Topology<'s>(kernel::Topology<'s>);
+pub struct Topology<'s>(kernel::Topology<'s>, &'s Arc<kernel::Solid>);
 
 /// What a solid consists of, in numbers
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -199,7 +201,11 @@ impl Topology<'_> {
 
     /// All edges
     pub fn edges(&self) -> Vec<Edge> {
-        self.0.edges().iter().map(Edge::of_kernel).collect()
+        self.0
+            .edges()
+            .iter()
+            .map(|e| Edge::of_kernel(e, self.1))
+            .collect()
     }
 
     /// All corners
@@ -223,7 +229,7 @@ impl Topology<'_> {
         Ok(found
             .as_slice()
             .iter()
-            .map(|e| Edge::of_kernel(e))
+            .map(|e| Edge::of_kernel(e, self.1))
             .collect())
     }
 
@@ -250,7 +256,7 @@ impl Topology<'_> {
         let step = "find edge";
         let found = self.0.find_edges(&finder.0).asked(step)?;
         let near = || self.0.near_miss_edge(&finder.0).asked(step);
-        only(step, &finder.to_string(), found.as_slice(), near).map(Edge::of_kernel)
+        only(step, &finder.to_string(), found.as_slice(), near).map(|e| Edge::of_kernel(e, self.1))
     }
 
     /// The only corner that fits. The fault names the nearest one when none does
@@ -278,7 +284,7 @@ impl Topology<'_> {
     pub fn first_edge(&self, finder: &EdgeFinder, order: Order) -> Result<Edge> {
         let step = "first edge";
         match self.0.first_edge(&finder.0, order.kernel()) {
-            Ok(e) => Ok(Edge::of_kernel(e)),
+            Ok(e) => Ok(Edge::of_kernel(e, self.1)),
             Err(e) if e.kind == InspectErrorKind::NotFound => {
                 let near = self.0.near_miss_edge(&finder.0).asked(step)?;
                 Err(nothing_fits(step, finder.to_string(), near))
@@ -351,7 +357,7 @@ impl Topology<'_> {
         Ok(found
             .as_slice()
             .iter()
-            .map(|e| Edge::of_kernel(e))
+            .map(|e| Edge::of_kernel(e, self.1))
             .collect())
     }
 
@@ -386,7 +392,7 @@ impl Topology<'_> {
         let profile = profile
             .moved(turned.seen_from(plane))
             .step("drawing of a face")?;
-        Ok((Drawing(Arc::new(profile.into())), turned))
+        Ok((Drawing::from(kernel::Drawing::from(profile)), turned))
     }
 
     /// The place on a face that is nearest to a point
@@ -549,7 +555,10 @@ impl Fault {
 impl Solid {
     /// Its faces, edges and corners, for more than one question
     pub fn topology(&self) -> Result<Topology<'_>> {
-        self.0.topology().asked("topology").map(Topology)
+        self.0
+            .topology()
+            .asked("topology")
+            .map(|t| Topology(t, &self.0))
     }
 
     /// Counts what it consists of
@@ -588,7 +597,9 @@ impl Solid {
             return Err(nothing_fits(step, finder.to_string(), near));
         }
         let picked = t.0.pick_faces(found.as_slice().iter().copied());
-        picked.asked(step).map(|f| Faces(Arc::new(f)))
+        picked
+            .asked(step)
+            .map(|f| Faces(Arc::new(f), FaceOrigin::Geometric))
     }
 
     /// The edges that fit a description, at least one, for a step that works on them
@@ -601,7 +612,9 @@ impl Solid {
             return Err(nothing_fits(step, finder.to_string(), near));
         }
         let picked = t.0.pick_edges(found.as_slice().iter().copied());
-        picked.asked(step).map(|e| Edges(Arc::new(e)))
+        picked
+            .asked(step)
+            .map(|e| Edges(Arc::new(e), EdgeOrigin::Geometric, self.0.clone()))
     }
 
     /// Its holes, bosses, slots, pockets, rounded edges and the like
@@ -637,21 +650,21 @@ impl Solid {
     /// parts: [`FaceName::start`], [`FaceName::end`] and [`FaceName::side`]
     pub fn named(&self, name: &str) -> Result<Self> {
         let made = self.0.named(name);
-        made.map(|s| self.renamed(s))
+        made.map(|s| self.renamed(s, name, NameScope::Whole))
             .map_err(|e| Fault::of_name("name", &e))
     }
 
     /// Names the faces that edits added to `before`, such as the walls of a pocket
     pub fn with_new_faces_named(&self, name: &str, before: &Self) -> Result<Self> {
         let made = self.0.with_new_faces_named(name, &before.0);
-        made.map(|s| self.renamed(s))
+        made.map(|s| self.renamed(s, name, NameScope::New(before.recipe().clone())))
             .map_err(|e| Fault::of_name("name new faces", &e))
     }
 
     /// Names chosen faces
     pub fn with_faces_named(&self, name: &str, chosen: &Faces) -> Result<Self> {
         let made = self.0.with_faces_named(name, &chosen.0);
-        made.map(|s| self.renamed(s))
+        made.map(|s| self.renamed(s, name, NameScope::Selected(chosen.1.clone())))
             .map_err(|e| Fault::of_name("name faces", &e))
     }
 
@@ -670,13 +683,22 @@ impl Solid {
 
     /// The faces behind a name, for a step that works on them
     pub fn named_faces(&self, name: &FaceName) -> Result<Faces> {
-        let found = self.0.choose_named(name).map(|f| Faces(Arc::new(f)));
+        let found = self
+            .0
+            .choose_named(name)
+            .map(|f| Faces(Arc::new(f), FaceOrigin::Named(name.clone())));
         found.map_err(|e| self.lost_name("named faces", e))
     }
 
     /// The edges where two named faces meet, for a round or a chamfer
     pub fn named_edges(&self, one: &FaceName, other: &FaceName) -> Result<Edges> {
-        let found = self.0.named_edges(one, other).map(|e| Edges(Arc::new(e)));
+        let found = self.0.named_edges(one, other).map(|e| {
+            Edges(
+                Arc::new(e),
+                EdgeOrigin::Named(vec![EdgeName([one.clone(), other.clone()])]),
+                self.0.clone(),
+            )
+        });
         found.map_err(|e| self.lost_name("named edges", e))
     }
 
