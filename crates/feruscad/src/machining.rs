@@ -139,17 +139,11 @@ impl Solid {
         let drilled = self.0.drill_traced(&hole.options());
         let (made, tool) = drilled.map_err(|e| Fault::of_machining("drill", e))?;
         let record = DrillRecord::new(self, hole, tool, &made, id);
-        let approach = if record.clear_approach {
-            0.
-        } else {
-            record.tool.rods[0].from
-        };
         Ok(self
             .drilled(Arc::new(made), Arc::new(record))
             .with_recipe(SolidRecipe::Drill {
                 base: self.recipe().clone(),
                 drill: hole,
-                approach,
             }))
     }
 

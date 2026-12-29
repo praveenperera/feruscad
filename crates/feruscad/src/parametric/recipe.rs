@@ -86,6 +86,53 @@ pub(crate) enum FaceWork {
     Boss(Length),
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct RecipeNode(Option<Arc<SolidRecipe>>);
+
+impl RecipeNode {
+    pub fn new(recipe: impl Into<Arc<SolidRecipe>>) -> Self {
+        Self(Some(recipe.into()))
+    }
+
+    pub fn root(&self) -> &Arc<SolidRecipe> {
+        self.0.as_ref().expect("a live recipe has a root")
+    }
+}
+
+impl Drop for RecipeNode {
+    fn drop(&mut self) {
+        let mut next = self.0.take();
+        let mut pending = Vec::new();
+        while let Some(node) = next.take().or_else(|| pending.pop()) {
+            let Some(recipe) = Arc::into_inner(node) else {
+                continue;
+            };
+            next = match recipe {
+                SolidRecipe::Boolean { base, tools, .. } => {
+                    pending.extend(tools);
+                    Some(base)
+                }
+                SolidRecipe::Named { base, scope, .. } => {
+                    if let NameScope::New(before) = scope {
+                        pending.push(before);
+                    }
+                    Some(base)
+                }
+                SolidRecipe::Shift { base, .. }
+                | SolidRecipe::Drill { base, .. }
+                | SolidRecipe::OnFace { base, .. }
+                | SolidRecipe::Punch { base, .. }
+                | SolidRecipe::Finish { base, .. } => Some(base),
+                SolidRecipe::Block(_)
+                | SolidRecipe::Cylinder { .. }
+                | SolidRecipe::Extrude { .. }
+                | SolidRecipe::Imported(_)
+                | SolidRecipe::Unsupported { .. } => None,
+            };
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum SolidRecipe {
     Imported(Arc<kernel::Solid>),
@@ -113,7 +160,6 @@ pub(crate) enum SolidRecipe {
     Drill {
         base: Arc<Self>,
         drill: Drill,
-        approach: f64,
     },
     OnFace {
         base: Arc<Self>,

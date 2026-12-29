@@ -35,11 +35,14 @@ even chamfers. Use `SolvedSketch::polygon` or `SolvedSketch::with_holes` to
 keep the pins and rules. The model replaces dashes in names with underscores
 and assigns keys to unnamed features.
 
-Through drills follow changes to the stock dimensions. Capture fails if it
-cannot determine a safe entry plane after edits, for example when drilling
-sideways through an extrusion of a constrained sketch. A separate alias for
-selected faces produces a partial capture. If a later feature needs the
-omitted alias, capture reports an unsupported reference.
+Through and blind drills follow changes to the stock dimensions. A blind
+hole keeps its depth from the entry plane. Capture fails if it cannot
+determine a safe entry plane or if the blind hole starts on a recessed face.
+
+A separate alias for selected faces, including a painted tag, produces a
+partial capture. If a later feature needs the omitted alias, capture reports
+an unsupported reference. Give each tool a unique name. When names repeat,
+the partial capture lists each replacement key.
 
 Use `parameters().formulas()` to find the dimensions, `affected_by()` to
 inspect their dependencies and `with_parameter()` to change a formula.

@@ -235,8 +235,25 @@ fn shared_tools_keep_a_single_driver_and_distinct_stable_keys() {
         .cut_all(&[left, right])
         .unwrap();
     for solid in [pair, batch] {
-        let model = capture(&solid);
-        let other = capture(&solid);
+        let capture_shared = || {
+            let partial = solid
+                .to_parametric(&name())
+                .unwrap()
+                .into_complete()
+                .unwrap_err();
+            assert_eq!(partial.omissions().len(), 2);
+            for tool in ["hole", "rib"] {
+                assert!(
+                    partial
+                        .omissions()
+                        .iter()
+                        .any(|loss| loss.why.starts_with(tool))
+                );
+            }
+            partial.into_partial_model()
+        };
+        let model = capture_shared();
+        let other = capture_shared();
         assert_eq!(model.parts(), other.parts());
         assert_eq!(model.parameters().formulas(), other.parameters().formulas());
         let body = model.parts()[0].single_body().unwrap();
@@ -278,6 +295,71 @@ fn shared_tools_keep_a_single_driver_and_distinct_stable_keys() {
         let edit = model.with_parameter(parameter, Formula::mm(2.5)).unwrap();
         assert!(edit.rebuild().unwrap().parts()[0].volume() < actual.volume() - 50.);
     }
+}
+
+#[test]
+fn duplicate_tool_names_report_the_renamed_wall() {
+    let [left, right] = [-6., 6.].map(|x| {
+        Solid::cylinder(mm(2.), mm(14.), at(x, 0., -7.))
+            .unwrap()
+            .named("hole")
+            .unwrap()
+    });
+    let stock = plate().cut_all(&[left, right]).unwrap();
+    let partial = stock
+        .to_parametric(&name())
+        .unwrap()
+        .into_complete()
+        .unwrap_err();
+    let [loss] = partial.omissions() else {
+        panic!("one duplicate feature name")
+    };
+    assert_eq!(loss.origin, Origin::Authored);
+    assert_eq!(loss.outcome, Outcome::Unsupported);
+    assert!(loss.why.contains("hole"));
+    let why = loss.why.clone();
+    let model = partial.into_partial_model();
+    let steps = &model.parts()[0].single_body().unwrap().then;
+    assert_eq!(steps[0].name.as_str(), "hole");
+    assert_ne!(steps[0].name, steps[1].name);
+    assert!(why.contains(steps[1].name.as_str()));
+    let rebuilt = model.rebuild().unwrap();
+    let actual = &rebuilt.parts()[0].single_body().unwrap().solid;
+    let area = |solid: &feruscad_kernel::Solid, name: &str| {
+        solid
+            .choose_named(&FaceName::feature(name))
+            .unwrap()
+            .triangles_on(solid)
+            .unwrap()
+            .iter()
+            .map(|&triangle| {
+                let [a, b, c] = solid.triangle(triangle);
+                (b - a).cross(c - a).len() / 2.
+            })
+            .sum::<f64>()
+    };
+    let combined = area(stock.kernel(), "hole");
+    assert!(combined > 240.);
+    for step in steps {
+        assert!((area(actual, step.name.as_str()) - combined / 2.).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn a_long_move_chain_drops_on_a_small_stack() {
+    let shared = plate();
+    let mut moved = shared.clone();
+    for _ in 0..2_000 {
+        moved = moved.moved(at(1., 0., 0.)).unwrap();
+    }
+    assert!((moved.centroid().x.in_mm() - 2_000.).abs() < 1e-3);
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || drop(moved))
+        .unwrap()
+        .join()
+        .unwrap();
+    equivalent(&shared, &capture(&shared));
 }
 
 #[test]
@@ -328,6 +410,74 @@ fn through_holes_follow_a_change_in_stock_thickness() {
     );
     let thicker = model.with_parameter(&parameter, Formula::mm(18.)).unwrap();
     equivalent(&drilled(18.), &thicker);
+}
+
+#[test]
+fn blind_holes_follow_the_stock_face_and_keep_their_depth() {
+    let drilled = |height: f64| {
+        let blank = Solid::block(mm(30.), mm(20.), mm(height), Point3::ORIGIN)
+            .unwrap()
+            .named("plate")
+            .unwrap();
+        blank
+            .drill(Drill::blind(
+                at(0., 0., height / 2.),
+                -Direction::Z,
+                mm(2.),
+                mm(3.),
+            ))
+            .unwrap()
+            .with_new_faces_named("bore", &blank)
+            .unwrap()
+    };
+    let original = drilled(10.);
+    let model = capture(&original);
+    equivalent(&original, &model);
+    let body = model.parts()[0].single_body().unwrap();
+    let FirstWork::Pad { height, .. } = &body.first.work else {
+        panic!("expected a pad")
+    };
+    let parameter = height.parameters().pop_first().unwrap();
+    let edited = model.with_parameter(&parameter, Formula::mm(18.)).unwrap();
+    let expected = drilled(18.);
+    equivalent(&expected, &edited);
+    let rebuilt = edited.rebuild().unwrap();
+    let actual = &rebuilt.parts()[0].single_body().unwrap().solid;
+    for solid in [expected.kernel(), actual] {
+        let bore = solid.choose_named(&FaceName::feature("bore")).unwrap();
+        let ends = bore
+            .triangles_on(solid)
+            .unwrap()
+            .iter()
+            .flat_map(|&t| solid.triangle(t))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
+                (low.min(p.z), high.max(p.z))
+            });
+        assert!(
+            (ends.0 - 6.).abs() < 1e-3 && (ends.1 - 9.).abs() < 1e-3,
+            "{ends:?}"
+        );
+    }
+}
+
+#[test]
+fn blind_drills_require_a_traceable_mouth() {
+    let solved = constrained(20., false);
+    let blind = solved
+        .drill(Drill::blind(at(17., 6., 2.), -Direction::X, mm(1.), mm(3.)))
+        .unwrap();
+    refused(&blind, "entry plane");
+    let stock = plate();
+    let top = stock
+        .named_faces(&FaceName::feature("plate").end())
+        .unwrap();
+    let raised = stock
+        .boss(top, &Loop::circle(mm(3.)).unwrap().drawing(), mm(4.))
+        .unwrap();
+    let beside = raised
+        .drill(Drill::blind(at(8., 0., 5.), -Direction::Z, mm(1.), mm(3.)))
+        .unwrap();
+    refused(&beside, "blind drill mouth");
 }
 
 #[test]
@@ -633,6 +783,11 @@ fn dropped_aliases_never_name_whole_features_or_break_later_rebuilds() {
         (
             plate.with_faces_named("cap", &named).unwrap(),
             FaceName::feature("cap"),
+            "plate",
+        ),
+        (
+            plate.painted().with_tag(&named, "lid").unwrap().solid(),
+            FaceName::feature("lid"),
             "plate",
         ),
         (

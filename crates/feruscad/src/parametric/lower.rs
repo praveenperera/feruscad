@@ -19,17 +19,27 @@ use crate::{DepthPolicy, DrillHead, Name};
 
 type Result<T> = std::result::Result<T, Error>;
 
+const POSITION_MM: f64 = 1e-6;
+
 pub(super) fn capture(root: &Recipe, name: &Name) -> Result<ParametricCapture> {
     let name: Key = name.as_str().replace('-', "_").parse()?;
     let mut plan = Plan::default();
     plan.reserve(root)?;
     let body = plan.body(root, name.clone(), &mut Names::default())?;
     let part = PlannedPart::from_body(name.clone(), body);
+    let parameters = plan.sizes.parameters()?;
+    for (entry, mouth) in plan.blind_mouths {
+        if (parameters.value_of(&entry)?.value - mouth).abs() > POSITION_MM {
+            return Err(Error::unsupported(
+                "blind drill mouth is not on the stock entry plane",
+            ));
+        }
+    }
     let mut model = ParametricModel::new(
         name,
         ModelParts {
             parts: vec![part],
-            parameters: plan.sizes.parameters()?,
+            parameters,
             ..ModelParts::default()
         },
     )?;
@@ -45,6 +55,7 @@ struct Plan {
     used: BTreeSet<Key>,
     next: usize,
     sizes: Dimensions,
+    blind_mouths: Vec<(Formula, f64)>,
     omissions: Vec<String>,
 }
 
@@ -111,8 +122,11 @@ impl Plan {
                 pending.push((base, depth));
             }
             match recipe {
-                Recipe::Named { name, .. } => {
-                    let key = feature_key(name)?;
+                Recipe::Named { name, scope, .. } => {
+                    let key = match feature_key(name) {
+                        Err(_) if matches!(scope, NameScope::Selected(_)) => continue,
+                        key => key?,
+                    };
                     if let Some(old) = self.reserved.insert(key.clone(), name.clone())
                         && old != *name
                     {
@@ -174,6 +188,8 @@ impl Plan {
         let mut key = feature_key(raw)?;
         if !self.used.insert(key.clone()) {
             key = self.fresh();
+            self.omissions
+                .push(format!("{raw}: duplicate feature name replaced by {key}"));
         }
         names.0.insert(raw.into(), Binding::Unique(key.clone()));
         Ok(key)
@@ -343,37 +359,28 @@ impl Plan {
     fn work(&mut self, recipe: &Recipe, names: &Names) -> Result<Work> {
         let sizes = &mut self.sizes;
         Ok(match recipe {
-            Recipe::Drill {
-                base,
-                drill,
-                approach,
-            } => {
+            Recipe::Drill { base, drill } => {
                 if drill.head != DrillHead::Plain {
                     return Err(Error::unsupported("a drill head requires a separate seat"));
                 }
                 let axis = drill.axis.direction.0;
                 let (on, plane) = datum(axis.reversed())?;
-                let at = V3::from(drill.axis.through) + axis.vector() * *approach;
+                let at = V3::from(drill.axis.through);
                 let mut profile = Profile::default();
                 let outer = profile.circle(
                     plane.to_local(at),
                     sizes.size(recipe, "radius", drill.radius.in_mm()),
                 );
-                let (offset, depth) = match drill.depth {
-                    DepthPolicy::Through => (
-                        stock_entry(base, plane.normal(), sizes).ok_or_else(|| {
-                            Error::unsupported(
-                                "through drill has no entry plane that follows stock edits",
-                            )
-                        })?,
-                        Depth::Through,
-                    ),
-                    DepthPolicy::Blind(d) => (
-                        Formula::mm(at.dot(plane.normal().vector())),
-                        Depth::Blind(
-                            sizes.size(recipe, "depth", d.in_mm()) - Formula::mm(*approach),
-                        ),
-                    ),
+                let offset = stock_entry(base, plane.normal(), sizes).ok_or_else(|| {
+                    Error::unsupported("drill has no entry plane that follows stock edits")
+                })?;
+                let depth = match drill.depth {
+                    DepthPolicy::Through => Depth::Through,
+                    DepthPolicy::Blind(d) => {
+                        self.blind_mouths
+                            .push((offset.clone(), at.dot(plane.normal().vector())));
+                        Depth::Blind(sizes.size(recipe, "depth", d.in_mm()))
+                    }
                 };
                 let sketch = profile.finish(outer, vec![])?;
                 let on = PlannedPlane::canonical_offset(on, offset);
@@ -459,7 +466,6 @@ impl Plan {
 }
 
 fn same_face_frame(plane: Plane) -> bool {
-    const POSITION_MM: f64 = 1e-6;
     const AXIS_GAP: f64 = 1e-9;
     let normal = plane.normal().vector();
     let x = Direction::X.vector();

@@ -9,6 +9,7 @@ use crate::face::{Face, Faces};
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::filament::Color;
 use crate::operation::{BodyRecord, Transform};
+use crate::parametric::NameScope;
 use crate::place::Move;
 use crate::solid::Solid;
 
@@ -107,9 +108,15 @@ impl Painted {
 
     /// Names some faces, which can have several tags. Find them on [`Painted::solid`]
     pub fn with_tag(&self, faces: impl Into<Faces>, tag: &str) -> Result<Self> {
-        let made = self.0.with_tag(&faces.into().0, tag);
-        made.map(|own| self.repainted(own))
-            .map_err(|e| refused("tag", e))
+        let faces = faces.into();
+        let made = self.0.with_tag(&faces.0, tag);
+        made.map(|own| {
+            Self(
+                Arc::new(own),
+                self.1.renamed(tag, NameScope::Selected(faces.1)),
+            )
+        })
+        .map_err(|e| refused("tag", e))
     }
 
     /// The color that a face has of its own. Fails with `several` when parts of it differ
