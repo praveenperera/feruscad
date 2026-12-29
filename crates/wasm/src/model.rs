@@ -1,4 +1,4 @@
-//! Browser WebAssembly modeler for live `.fcad` evaluation, verification, viewer HTML, and `.3mf` export
+//! Browser WebAssembly modeler for live `.fcad` evaluation, verification, viewer HTML, and verified 3MF and STEP exports
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -6,7 +6,8 @@ use std::io;
 use std::time::Duration;
 
 use feruscad::{
-    Budget, Design, Exceptions, Input, InputValue, Point3, Prepared, Printer, Report, Solid,
+    Bed, Budget, Design, Exceptions, Input, InputValue, Point3, Prepared, Printer, Report, Solid,
+    mm,
 };
 use feruscad_lang::diagnostic::Diagnostic;
 use feruscad_lang::source::Source;
@@ -94,6 +95,10 @@ struct RebuildRequest {
     #[serde(default = "default_true")]
     include_viewer: bool,
     #[serde(default)]
+    include_step: bool,
+    #[serde(default)]
+    bed_mm: Option<[f64; 3]>,
+    #[serde(default)]
     limits: BudgetBounds,
 }
 
@@ -150,6 +155,7 @@ struct ModelReply {
     json: Vec<u8>,
     viewer_html: Vec<u8>,
     threemf: Vec<u8>,
+    step: Vec<u8>,
 }
 
 impl ModelReply {
@@ -481,36 +487,54 @@ fn measure_design(design: &Design) -> Measures {
     }
 }
 
+enum CheckOutcome<'a> {
+    Passed { warnings: usize },
+    RefusedRequirements,
+    ExportFailed(&'a [String]),
+}
+
 fn render_check_text(
     source: &Source,
     problems: &[Diagnostic],
     design: &Design,
     report: &Report,
-    ok: bool,
-    warnings_count: usize,
+    bed_mm: Option<[f64; 3]>,
+    outcome: CheckOutcome<'_>,
 ) -> String {
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "printer with defaults, as no printer.json lies beside the model"
-    );
+    if let Some([width, depth, height]) = bed_mm {
+        let _ = writeln!(
+            out,
+            "printer with custom bed: {width} x {depth} x {height} mm"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "printer with defaults, as no printer.json lies beside the model"
+        );
+    }
     for problem in problems {
         let _ = writeln!(out, "{}", problem.render(source));
     }
     write_parts_text(&mut out, design);
     let _ = writeln!(out, "{report}\n{}", report.tally());
-    if ok {
-        match warnings_count {
-            0 => out.push_str("ok\n"),
-            1 => out.push_str("ok, with 1 warning\n"),
-            n => {
-                let _ = writeln!(out, "ok, with {n} warnings");
-            }
+    match outcome {
+        CheckOutcome::Passed { warnings: 0 } => out.push_str("ok\n"),
+        CheckOutcome::Passed { warnings: 1 } => out.push_str("ok, with 1 warning\n"),
+        CheckOutcome::Passed { warnings: n } => {
+            let _ = writeln!(out, "ok, with {n} warnings");
         }
-    } else {
-        let open = report.open().count();
-        let all = report.answers.len();
-        let _ = writeln!(out, "refused: {open} of {all} requirements are open");
+        CheckOutcome::RefusedRequirements => {
+            let open = report.open().count();
+            let all = report.answers.len();
+            let _ = writeln!(out, "refused: {open} of {all} requirements are open");
+        }
+        CheckOutcome::ExportFailed(export_errors) => {
+            for error in export_errors {
+                let _ = writeln!(out, "{error}");
+            }
+            out.push_str("refused: export failed\n");
+        }
     }
     out
 }
@@ -593,6 +617,8 @@ struct EvaluatedBuild {
     budget: Budget,
     include_viewer: bool,
     include_3mf: bool,
+    include_step: bool,
+    bed_mm: Option<[f64; 3]>,
 }
 
 /// The viewer page of a build, or why it has none. The checks usually tell the reason better
@@ -613,13 +639,26 @@ impl EvaluatedBuild {
         let source_text = std::str::from_utf8(source_bytes)
             .map_err(|error| refused(format!("model source is not valid UTF-8: {error}")))?;
 
+        let mut printer = Printer::unmeasured();
+        if let Some([width, depth, height]) = request.bed_mm {
+            if ![width, depth, height].into_iter().all(f64::is_finite) {
+                return Err(refused("bed_mm dimensions must be finite".into()));
+            }
+            printer = printer
+                .with_bed(Bed {
+                    width: mm(width),
+                    depth: mm(depth),
+                    height: mm(height),
+                })
+                .map_err(|fault| refused(format!("invalid bed_mm: {fault}")))?;
+        }
         let limits = request.limits.limits();
         let sizes: Vec<(String, String)> = request.overrides.into_iter().collect();
         let source = Source::new(format!("{}.fcad", request.name), source_text);
         let mut outcome = run(&Job {
             source: &source,
             sizes: &sizes,
-            printer: Printer::unmeasured(),
+            printer,
             limits,
             read: &no_external_files,
         });
@@ -649,6 +688,8 @@ impl EvaluatedBuild {
             budget,
             include_viewer: request.include_viewer,
             include_3mf: request.include_3mf,
+            include_step: request.include_step,
+            bed_mm: request.bed_mm,
         })
     }
 
@@ -672,6 +713,8 @@ impl EvaluatedBuild {
             budget,
             include_viewer: _,
             include_3mf,
+            include_step,
+            bed_mm,
         } = self;
         let checked = match budget.run(|| Ok(prepared.verify(&Exceptions::none()))) {
             Ok(checked) => checked,
@@ -696,6 +739,7 @@ impl EvaluatedBuild {
 
         let mut viewer_html = Vec::new();
         let mut threemf = Vec::new();
+        let mut step = Vec::new();
         let mut errors = Vec::new();
         match &checked {
             Ok(verified) => {
@@ -709,12 +753,29 @@ impl EvaluatedBuild {
                         Err(fault) => errors.push(format!("3MF export failed: {fault}")),
                     }
                 }
+                if include_step {
+                    match budget.run(|| {
+                        verified
+                            .step_assembly()
+                            .and_then(|assembly| assembly.write())
+                    }) {
+                        Ok(written) => step = written.into_text().into_bytes(),
+                        Err(fault) => errors.push(format!("STEP export failed: {fault}")),
+                    }
+                }
             }
             Err(_) => errors.extend(report.open().map(|a| format!("{} {a}", a.verdict.as_str()))),
         }
 
-        let ok = checked.is_ok() && errors.is_empty();
-        let check_text = render_check_text(&source, &problems, design, report, ok, warnings.len());
+        let outcome = match (&checked, errors.is_empty()) {
+            (Ok(_), true) => CheckOutcome::Passed {
+                warnings: warnings.len(),
+            },
+            (Ok(_), false) => CheckOutcome::ExportFailed(&errors),
+            (Err(_), _) => CheckOutcome::RefusedRequirements,
+        };
+        let ok = matches!(outcome, CheckOutcome::Passed { .. });
+        let check_text = render_check_text(&source, &problems, design, report, bed_mm, outcome);
         let mut reply = ModelReply::json(RebuildResponse {
             ok,
             patched_source,
@@ -729,6 +790,7 @@ impl EvaluatedBuild {
         if ok {
             reply.viewer_html = viewer_html;
             reply.threemf = threemf;
+            reply.step = step;
         }
         reply
     }
@@ -926,10 +988,36 @@ mod abi {
                 0 => &state.reply.json,
                 1 => &state.reply.viewer_html,
                 2 => &state.reply.threemf,
+                3 => &state.reply.step,
                 _ => return 0,
             };
             ((bytes.len() as u64) << 32) | bytes.as_ptr() as u64
         })
+    }
+
+    #[cfg(test)]
+    pub(super) mod test_support {
+        use super::{STATE, model_read_v1, model_rebuild_v1};
+
+        pub(crate) fn rebuild_and_read_step(
+            request: &[u8],
+            source: &[u8],
+        ) -> (u64, u64, u64, Vec<u8>) {
+            STATE.with_borrow_mut(|state| {
+                state.request = [request, source].concat();
+            });
+            model_rebuild_v1(request.len());
+            let slot3 = model_read_v1(3);
+            let slot4 = model_read_v1(4);
+            let (expected_slot3, step_bytes) = STATE.with_borrow(|state| {
+                let bytes = &state.reply.step;
+                (
+                    ((bytes.len() as u64) << 32) | bytes.as_ptr() as u64,
+                    bytes.clone(),
+                )
+            });
+            (slot3, expected_slot3, slot4, step_bytes)
+        }
     }
 }
 
@@ -1030,6 +1118,151 @@ mod tests {
 
     fn build_of(preview: &Value) -> BuildId {
         BuildId(u32::try_from(preview["build"].as_u64().unwrap()).unwrap())
+    }
+
+    const CYLINDER: &[u8] = br#"
+fn build() -> Result<Design> {
+    let body = cylinder(radius: 10mm, height: 20mm, at: (0mm, 0mm, 0mm))?
+    design(parts: [part("pin", body)?])
+}
+"#;
+
+    #[test]
+    fn slot_three_returns_verified_step_and_clears_when_omitted() {
+        let with_step = br#"{"include_step":true,"include_3mf":false,"include_viewer":false}"#;
+        let (slot3, expected_slot3, slot4, bytes) =
+            abi::test_support::rebuild_and_read_step(with_step, CYLINDER);
+        assert!(bytes.starts_with(b"ISO-10303-21;"));
+        assert_eq!(slot3, expected_slot3);
+        assert_eq!(slot4, 0);
+
+        let without_step = br#"{"include_step":false,"include_3mf":false,"include_viewer":false}"#;
+        let (cleared_slot3, _, _, cleared_bytes) =
+            abi::test_support::rebuild_and_read_step(without_step, CYLINDER);
+        assert!(cleared_bytes.is_empty());
+        assert_eq!(cleared_slot3 >> 32, 0);
+    }
+
+    #[test]
+    fn post_verify_export_error_renders_as_export_failure() {
+        let build = match EvaluatedBuild::evaluate(
+            br#"{"include_viewer":false,"include_3mf":false,"include_step":false}"#,
+            CYLINDER,
+        ) {
+            Ok(build) => build,
+            Err(reply) => panic!("expected cylinder to evaluate: {}", read(&reply)),
+        };
+        let reply = build.finish(Err("viewer build failed: synthetic fault".to_owned()));
+        let data = read(&reply);
+        assert_eq!(data["ok"], false, "{data}");
+        let check_text = data["summary"]["check_text"].as_str().unwrap();
+        assert!(
+            check_text.contains("viewer build failed: synthetic fault"),
+            "{check_text}"
+        );
+        assert!(
+            check_text.contains("refused: export failed"),
+            "{check_text}"
+        );
+        assert!(
+            !check_text.contains("0 of"),
+            "export failure should not report 0 open requirements:\n{check_text}"
+        );
+    }
+
+    #[test]
+    fn step_is_opt_in_and_only_available_after_verification() {
+        for request in [b"{}".as_slice(), br#"{"include_step":false}"#] {
+            let reply = rebuild_model(request, CYLINDER);
+            assert_eq!(read(&reply)["ok"], true);
+            assert!(reply.step.is_empty());
+        }
+
+        let request = br#"{"include_step":true}"#;
+        let whole = rebuild_model(request, CYLINDER);
+        assert_eq!(read(&whole)["ok"], true, "{}", read(&whole));
+        let text = std::str::from_utf8(&whole.step).unwrap();
+        assert!(text.starts_with("ISO-10303-21;"));
+        assert!(text.trim_end().ends_with("END-ISO-10303-21;"));
+        assert!(text.contains("CYLINDRICAL_SURFACE("));
+
+        let mut session = Session::default();
+        let preview = session.preview(request, CYLINDER);
+        assert!(preview.step.is_empty());
+        let finished = session.finish(build_of(&read(&preview)));
+        assert_eq!(finished.step, whole.step);
+    }
+
+    #[test]
+    fn smaller_bed_refuses_a_beam_and_withholds_both_exports() {
+        let beam = br#"
+fn build() -> Result<Design> {
+    let body = box(width: 200mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    design(parts: [part("beam", body)?])
+}
+"#;
+        let default = read(&rebuild_model(b"{}", beam));
+        assert_eq!(default["ok"], true, "{default}");
+        assert!(
+            default["summary"]["check_text"]
+                .as_str()
+                .unwrap()
+                .starts_with("printer with defaults, as no printer.json lies beside the model\n")
+        );
+
+        let reply = rebuild_model(br#"{"bed_mm":[180,180,180],"include_step":true}"#, beam);
+        let data = read(&reply);
+        assert_eq!(data["ok"], false, "{data}");
+        let summary = &data["summary"];
+        assert!(
+            summary["check_text"]
+                .as_str()
+                .unwrap()
+                .starts_with("printer with custom bed: 180 x 180 x 180 mm")
+        );
+        let errors = summary["errors"].to_string();
+        assert!(
+            errors.contains("beam") && errors.contains("bed"),
+            "{errors}"
+        );
+        assert!(reply.threemf.is_empty() && reply.step.is_empty());
+    }
+
+    #[test]
+    fn custom_bed_bounds_the_arranged_3mf_parts() {
+        let parts = br#"
+fn build() -> Result<Design> {
+    require printer.bed().x == 180mm, "expected the selected bed"
+    let one = box(width: 160mm, depth: 50mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let two = box(width: 160mm, depth: 50mm, height: 10mm, center: (300mm, 0mm, 5mm))?
+    design(parts: [part("one", one)?, part("two", two)?])
+}
+"#;
+        let reply = rebuild_model(br#"{"bed_mm":[180,180,180]}"#, parts);
+        assert_eq!(read(&reply)["ok"], true, "{}", read(&reply));
+        // Read the packaged model with its build transforms applied.
+        let file = feruscad::MeshFile::threemf(&reply.threemf).unwrap();
+        assert_eq!(file.parts().len(), 2);
+        for part in file.parts() {
+            let bounds = part.bounds().unwrap();
+            for point in [bounds.low(), bounds.high()] {
+                for axis in [point.x, point.y] {
+                    assert!((0.0..=180.0).contains(&axis.in_mm()), "{bounds:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_bed_dimensions_are_structured_refusals() {
+        for dimensions in ["0,180,180", "180,-10,180", "180,180,99999", "1e999,180,180"] {
+            let request = format!(r#"{{"bed_mm":[{dimensions}]}}"#);
+            let reply = rebuild_model(request.as_bytes(), CYLINDER);
+            let data = read(&reply);
+            assert_eq!(data["ok"], false, "{data}");
+            assert!(!data["summary"]["errors"][0].as_str().unwrap().is_empty());
+            assert!(reply.threemf.is_empty() && reply.step.is_empty());
+        }
     }
 
     #[test]
