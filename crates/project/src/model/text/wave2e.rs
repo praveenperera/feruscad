@@ -1,6 +1,7 @@
 //! Archive forms use the same formula, sketch and tool limits as classic features.
 use super::*;
 use advanced::{FilterText, local_sketch};
+use feruscad_kernel::LatticeSurface;
 use shapes::{point, point_text};
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,6 +13,50 @@ pub(super) struct RecipeText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Source {
+    Polyhedron {
+        points: Vec<[FormulaText; 3]>,
+        faces: Vec<Vec<usize>>,
+    },
+    PointHull {
+        points: Vec<[FormulaText; 3]>,
+    },
+    Relief {
+        heights: Vec<Vec<FormulaText>>,
+        width: Option<FormulaText>,
+        depth: Option<FormulaText>,
+        scale_z: FormulaText,
+        base: FormulaText,
+    },
+    VoxelJoin {
+        left: OperandText,
+        right: OperandText,
+        sampling: SamplingText,
+    },
+    VoxelCut {
+        base: OperandText,
+        tool: OperandText,
+        sampling: SamplingText,
+    },
+    VoxelCommon {
+        left: OperandText,
+        right: OperandText,
+        sampling: SamplingText,
+    },
+    Lattice {
+        base: OperandText,
+        kind: LatticeText,
+        period: FormulaText,
+        wall: FormulaText,
+        sampling: SamplingText,
+    },
+    Infill {
+        base: OperandText,
+        kind: LatticeText,
+        period: FormulaText,
+        lattice_wall: FormulaText,
+        shell_wall: FormulaText,
+        sampling: SamplingText,
+    },
     Stock {
         operand: OperandText,
     },
@@ -68,6 +113,45 @@ enum Source {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Edit {
+    AnyShell {
+        open: Vec<FaceText>,
+        thickness: FormulaText,
+        cell: Option<FormulaText>,
+    },
+    AnyHollow {
+        thickness: FormulaText,
+        cell: Option<FormulaText>,
+    },
+    AnyShellAround {
+        open: Vec<FaceText>,
+        thickness: FormulaText,
+        cell: Option<FormulaText>,
+    },
+    AnyOffset {
+        distance: FormulaText,
+        cell: Option<FormulaText>,
+    },
+    VoxelOffset {
+        distance: FormulaText,
+        sampling: SamplingText,
+    },
+    VoxelShell {
+        wall: FormulaText,
+        sampling: SamplingText,
+    },
+    Simplify {},
+    FewerTriangles {
+        within: FormulaText,
+        sharp: FormulaText,
+    },
+    ReliefCut {
+        on: SupportText,
+        heights: Vec<Vec<FormulaText>>,
+        width: Option<FormulaText>,
+        depth: Option<FormulaText>,
+        scale_z: FormulaText,
+        base: FormulaText,
+    },
     Split {
         plane: PlaneText,
         positive: bool,
@@ -109,13 +193,125 @@ enum Edit {
         plane: PlaneText,
     },
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SamplingText {
+    Cell {
+        size: FormulaText,
+        padding: Option<FormulaText>,
+    },
+    Across {
+        cells: FormulaText,
+        padding: Option<FormulaText>,
+    },
+}
+
+macro_rules! sampling_text {
+    ($s:expr) => {
+        if let Some((size, padding)) = $s.as_cell() {
+            SamplingText::Cell {
+                size: FormulaText::of(size)?,
+                padding: padding.as_ref().map(FormulaText::of).transpose()?,
+            }
+        } else if let Some((cells, padding)) = $s.as_across() {
+            SamplingText::Across {
+                cells: FormulaText::of(cells)?,
+                padding: padding.as_ref().map(FormulaText::of).transpose()?,
+            }
+        } else {
+            return Err(NotPortable::Text("unknown sampling".into()));
+        }
+    };
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LatticeText {
+    Gyroid,
+    SchwarzP,
+    Diamond,
+}
+impl From<LatticeSurface> for LatticeText {
+    fn from(surface: LatticeSurface) -> Self {
+        match surface {
+            LatticeSurface::Gyroid => Self::Gyroid,
+            LatticeSurface::SchwarzP => Self::SchwarzP,
+            LatticeSurface::Diamond => Self::Diamond,
+        }
+    }
+}
+impl From<LatticeText> for LatticeSurface {
+    fn from(surface: LatticeText) -> Self {
+        match surface {
+            LatticeText::Gyroid => Self::Gyroid,
+            LatticeText::SchwarzP => Self::SchwarzP,
+            LatticeText::Diamond => Self::Diamond,
+        }
+    }
+}
+
 impl RecipeText {
     pub(super) fn of(part: &PlannedPart) -> Written<Option<Self>> {
         let Some(body) = part.wave2e_body() else {
             return Ok(None);
         };
         let value = &body.first;
-        let source = if let Some((operand,)) = value.as_stock() {
+        let source = if let Some((points, faces)) = value.as_polyhedron() {
+            Source::Polyhedron {
+                points: each(points, point_text)?,
+                faces: faces.clone(),
+            }
+        } else if let Some((points,)) = value.as_point_hull() {
+            Source::PointHull {
+                points: each(points, point_text)?,
+            }
+        } else if let Some((heights, width, depth, scale_z, base)) = value.as_relief() {
+            Source::Relief {
+                heights: each(heights, |row| each(row, FormulaText::of))?,
+                width: width.as_ref().map(FormulaText::of).transpose()?,
+                depth: depth.as_ref().map(FormulaText::of).transpose()?,
+                scale_z: FormulaText::of(scale_z)?,
+                base: FormulaText::of(base)?,
+            }
+        } else if let Some((left, right, sampling)) = value.as_voxel_join() {
+            Source::VoxelJoin {
+                left: OperandText::of(left, MAX_TOOL_DEPTH)?,
+                right: OperandText::of(right, MAX_TOOL_DEPTH)?,
+                sampling: sampling_text!(sampling),
+            }
+        } else if let Some((base, tool, sampling)) = value.as_voxel_cut() {
+            Source::VoxelCut {
+                base: OperandText::of(base, MAX_TOOL_DEPTH)?,
+                tool: OperandText::of(tool, MAX_TOOL_DEPTH)?,
+                sampling: sampling_text!(sampling),
+            }
+        } else if let Some((left, right, sampling)) = value.as_voxel_common() {
+            Source::VoxelCommon {
+                left: OperandText::of(left, MAX_TOOL_DEPTH)?,
+                right: OperandText::of(right, MAX_TOOL_DEPTH)?,
+                sampling: sampling_text!(sampling),
+            }
+        } else if let Some((base, kind, period, wall, sampling)) = value.as_lattice() {
+            Source::Lattice {
+                base: OperandText::of(base, MAX_TOOL_DEPTH)?,
+                kind: (*kind).into(),
+                period: FormulaText::of(period)?,
+                wall: FormulaText::of(wall)?,
+                sampling: sampling_text!(sampling),
+            }
+        } else if let Some((base, kind, period, lattice_wall, shell_wall, sampling)) =
+            value.as_infill()
+        {
+            Source::Infill {
+                base: OperandText::of(base, MAX_TOOL_DEPTH)?,
+                kind: (*kind).into(),
+                period: FormulaText::of(period)?,
+                lattice_wall: FormulaText::of(lattice_wall)?,
+                shell_wall: FormulaText::of(shell_wall)?,
+                sampling: sampling_text!(sampling),
+            }
+        } else if let Some((operand,)) = value.as_stock() {
             Source::Stock {
                 operand: OperandText::of(operand, MAX_TOOL_DEPTH)?,
             }
@@ -183,7 +379,55 @@ impl RecipeText {
             return Err(NotPortable::Text("unknown kernel feature".into()));
         };
         let edits = each(&body.then, |(name, value)| {
-            let edit = if let Some((plane, positive)) = value.as_split() {
+            let edit = if let Some((open, thickness, cell)) = value.as_any_shell() {
+                Edit::AnyShell {
+                    open: each(open, FaceText::of)?,
+                    thickness: FormulaText::of(thickness)?,
+                    cell: cell.as_ref().map(FormulaText::of).transpose()?,
+                }
+            } else if let Some((thickness, cell)) = value.as_any_hollow() {
+                Edit::AnyHollow {
+                    thickness: FormulaText::of(thickness)?,
+                    cell: cell.as_ref().map(FormulaText::of).transpose()?,
+                }
+            } else if let Some((open, thickness, cell)) = value.as_any_shell_around() {
+                Edit::AnyShellAround {
+                    open: each(open, FaceText::of)?,
+                    thickness: FormulaText::of(thickness)?,
+                    cell: cell.as_ref().map(FormulaText::of).transpose()?,
+                }
+            } else if let Some((distance, cell)) = value.as_any_offset() {
+                Edit::AnyOffset {
+                    distance: FormulaText::of(distance)?,
+                    cell: cell.as_ref().map(FormulaText::of).transpose()?,
+                }
+            } else if let Some((distance, sampling)) = value.as_voxel_offset() {
+                Edit::VoxelOffset {
+                    distance: FormulaText::of(distance)?,
+                    sampling: sampling_text!(sampling),
+                }
+            } else if let Some((wall, sampling)) = value.as_voxel_shell() {
+                Edit::VoxelShell {
+                    wall: FormulaText::of(wall)?,
+                    sampling: sampling_text!(sampling),
+                }
+            } else if let Some(()) = value.as_simplify() {
+                Edit::Simplify {}
+            } else if let Some((within, sharp)) = value.as_fewer_triangles() {
+                Edit::FewerTriangles {
+                    within: FormulaText::of(within)?,
+                    sharp: FormulaText::of(sharp)?,
+                }
+            } else if let Some((on, heights, width, depth, scale_z, base)) = value.as_relief_cut() {
+                Edit::ReliefCut {
+                    on: SupportText::of(on)?,
+                    heights: each(heights, |row| each(row, FormulaText::of))?,
+                    width: width.as_ref().map(FormulaText::of).transpose()?,
+                    depth: depth.as_ref().map(FormulaText::of).transpose()?,
+                    scale_z: FormulaText::of(scale_z)?,
+                    base: FormulaText::of(base)?,
+                }
+            } else if let Some((plane, positive)) = value.as_split() {
                 Edit::Split {
                     plane: PlaneText::of(plane)?,
                     positive: *positive,
@@ -247,8 +491,92 @@ impl RecipeText {
         }))
     }
     pub(super) fn part(self, name: Key) -> Read<PlannedPart> {
+        let read_sampling = |s| -> Read<_> {
+            Ok(match s {
+                SamplingText::Cell { size, padding } => PlannedPart::sampling_cell(
+                    size.formula()?,
+                    padding.as_ref().map(FormulaText::formula).transpose()?,
+                ),
+                SamplingText::Across { cells, padding } => PlannedPart::sampling_across(
+                    cells.formula()?,
+                    padding.as_ref().map(FormulaText::formula).transpose()?,
+                ),
+            })
+        };
         let value = self.source;
         let source = match value {
+            Source::Polyhedron { points, faces } => {
+                PlannedPart::polyhedron(each(points, point)?, faces)
+            }
+            Source::PointHull { points } => PlannedPart::point_hull(each(points, point)?),
+            Source::Relief {
+                heights,
+                width,
+                depth,
+                scale_z,
+                base,
+            } => PlannedPart::relief(
+                each(heights, |row| each(&row, FormulaText::formula))?,
+                width.as_ref().map(FormulaText::formula).transpose()?,
+                depth.as_ref().map(FormulaText::formula).transpose()?,
+                scale_z.formula()?,
+                base.formula()?,
+            ),
+            Source::VoxelJoin {
+                left,
+                right,
+                sampling,
+            } => PlannedPart::voxel_join(
+                left.operand(MAX_TOOL_DEPTH)?,
+                right.operand(MAX_TOOL_DEPTH)?,
+                read_sampling(sampling)?,
+            ),
+            Source::VoxelCut {
+                base,
+                tool,
+                sampling,
+            } => PlannedPart::voxel_cut(
+                base.operand(MAX_TOOL_DEPTH)?,
+                tool.operand(MAX_TOOL_DEPTH)?,
+                read_sampling(sampling)?,
+            ),
+            Source::VoxelCommon {
+                left,
+                right,
+                sampling,
+            } => PlannedPart::voxel_common(
+                left.operand(MAX_TOOL_DEPTH)?,
+                right.operand(MAX_TOOL_DEPTH)?,
+                read_sampling(sampling)?,
+            ),
+            Source::Lattice {
+                base,
+                kind,
+                period,
+                wall,
+                sampling,
+            } => PlannedPart::lattice(
+                base.operand(MAX_TOOL_DEPTH)?,
+                kind.into(),
+                period.formula()?,
+                wall.formula()?,
+                read_sampling(sampling)?,
+            ),
+            Source::Infill {
+                base,
+                kind,
+                period,
+                lattice_wall,
+                shell_wall,
+                sampling,
+            } => PlannedPart::infill(
+                base.operand(MAX_TOOL_DEPTH)?,
+                kind.into(),
+                period.formula()?,
+                lattice_wall.formula()?,
+                shell_wall.formula()?,
+                read_sampling(sampling)?,
+            ),
             Source::Stock { operand } => PlannedPart::stock(operand.operand(MAX_TOOL_DEPTH)?),
             Source::RoundedPipe {
                 points,
@@ -321,6 +649,57 @@ impl RecipeText {
         };
         let edits = each(self.edits, |(name, value)| {
             let edit = match value {
+                Edit::AnyShell {
+                    open,
+                    thickness,
+                    cell,
+                } => PlannedPart::any_shell(
+                    open.into_iter().map(|f| f.face()).collect(),
+                    thickness.formula()?,
+                    cell.as_ref().map(FormulaText::formula).transpose()?,
+                ),
+                Edit::AnyHollow { thickness, cell } => PlannedPart::any_hollow(
+                    thickness.formula()?,
+                    cell.as_ref().map(FormulaText::formula).transpose()?,
+                ),
+                Edit::AnyShellAround {
+                    open,
+                    thickness,
+                    cell,
+                } => PlannedPart::any_shell_around(
+                    open.into_iter().map(|f| f.face()).collect(),
+                    thickness.formula()?,
+                    cell.as_ref().map(FormulaText::formula).transpose()?,
+                ),
+                Edit::AnyOffset { distance, cell } => PlannedPart::any_offset(
+                    distance.formula()?,
+                    cell.as_ref().map(FormulaText::formula).transpose()?,
+                ),
+                Edit::VoxelOffset { distance, sampling } => {
+                    PlannedPart::voxel_offset(distance.formula()?, read_sampling(sampling)?)
+                }
+                Edit::VoxelShell { wall, sampling } => {
+                    PlannedPart::voxel_shell(wall.formula()?, read_sampling(sampling)?)
+                }
+                Edit::Simplify {} => PlannedPart::simplify(),
+                Edit::FewerTriangles { within, sharp } => {
+                    PlannedPart::fewer_triangles(within.formula()?, sharp.formula()?)
+                }
+                Edit::ReliefCut {
+                    on,
+                    heights,
+                    width,
+                    depth,
+                    scale_z,
+                    base,
+                } => PlannedPart::relief_cut(
+                    on.support(None)?,
+                    each(heights, |row| each(&row, FormulaText::formula))?,
+                    width.as_ref().map(FormulaText::formula).transpose()?,
+                    depth.as_ref().map(FormulaText::formula).transpose()?,
+                    scale_z.formula()?,
+                    base.formula()?,
+                ),
                 Edit::Split { plane, positive } => PlannedPart::split(plane.plane(None)?, positive),
                 Edit::FilletEach { rounds } => PlannedPart::fillet_each(each(rounds, |(f, r)| {
                     Ok::<_, ModelReadError>((each(f, FilterText::filter)?, r.formula()?))

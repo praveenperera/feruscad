@@ -1,33 +1,53 @@
 //! Single-body recipes for kernel features outside the extrusion adapters.
 use super::advanced::PlannedEdgeFilter;
 use super::*;
-use crate::parametric::PlannedPart;
+use crate::parametric::{PlannedPart, Support};
+use k::Id;
+
+#[path = "wave2h.rs"]
+mod wave2h;
+use wave2h::{check_relief, relief_formulas};
+
+pub type PlannedLattice = k::LatticeSurface;
 
 // Keep the frozen FirstWork and Work vocabulary out of the new recipe.
 // Constructors and borrowed views let clients use the types through PlannedPart.
 macro_rules! features {
-    ($ty:ident { $( $variant:ident $make:ident $view:ident { $( $field:ident : $kind:ty ),+ } )+ })=>{
+    ($ty:ident { $( $variant:ident $make:ident $view:ident { $( $field:ident : $kind:ty ),* } )+ })=>{
         #[derive(Clone,Debug,PartialEq)]
-        pub enum $ty { $( $variant { $( $field:$kind ),+ } ),+ }
+        pub enum $ty { $( $variant { $( $field:$kind ),* } ),* }
         impl PlannedPart {
             $(
             #[doc=concat!("Plan a ",stringify!($variant)," feature.")]
-            pub fn $make($( $field:$kind ),+)->$ty { $ty::$variant { $( $field ),+ } }
+            pub fn $make($( $field:$kind ),*)->$ty { $ty::$variant { $( $field ),* } }
             )+
         }
         impl $ty {
             $(
             #[doc=concat!("Borrow the inputs of ",stringify!($variant),".")]
             #[allow(clippy::type_complexity)]
-            pub fn $view(&self)->Option<($( &$kind, )+)> {
-                if let Self::$variant { $( $field ),+ }=self { Some(($( $field, )+)) } else { None }
+            pub fn $view(&self)->Option<($( &$kind, )*)> {
+                if let Self::$variant { $( $field ),* }=self { Some(($( $field, )*)) } else { None }
             }
             )+
         }
     }
 }
 
+features! { PlannedSampling {
+    Cell sampling_cell as_cell { size:Formula, padding:Option<Formula> }
+    Across sampling_across as_across { cells:Formula, padding:Option<Formula> }
+}}
+
 features! { Wave2EShape {
+Polyhedron polyhedron as_polyhedron { points:Vec<[Formula;3]>, faces:Vec<Vec<usize>> }
+PointHull point_hull as_point_hull { points:Vec<[Formula;3]> }
+Relief relief as_relief { heights:Vec<Vec<Formula>>, width:Option<Formula>, depth:Option<Formula>, scale_z:Formula, base:Formula }
+VoxelJoin voxel_join as_voxel_join { left:Operand, right:Operand, sampling:PlannedSampling }
+VoxelCut voxel_cut as_voxel_cut { base:Operand, tool:Operand, sampling:PlannedSampling }
+VoxelCommon voxel_common as_voxel_common { left:Operand, right:Operand, sampling:PlannedSampling }
+Lattice lattice as_lattice { base:Operand, kind:PlannedLattice, period:Formula, wall:Formula, sampling:PlannedSampling }
+Infill infill as_infill { base:Operand, kind:PlannedLattice, period:Formula, lattice_wall:Formula, shell_wall:Formula, sampling:PlannedSampling }
     Stock stock as_stock { operand: Operand }
     RoundedPipe rounded_pipe as_rounded_pipe { points:Vec<[Formula;3]>, bend:Formula, profile:PlannedSketch }
     ExtrudeTo extrude_to as_extrude_to { on:PlannedPlane, sketch:PlannedSketch, target:Operand, into:Formula }
@@ -40,6 +60,15 @@ features! { Wave2EShape {
     PlanetaryGears planetary_gears as_planetary_gears { sun:Formula, planet:Formula, planets:Formula, module:Formula, thickness:Formula, backlash:Formula }
 }}
 features! { Wave2EOp {
+AnyShell any_shell as_any_shell { open:Vec<FaceName>, thickness:Formula, cell:Option<Formula> }
+AnyHollow any_hollow as_any_hollow { thickness:Formula, cell:Option<Formula> }
+AnyShellAround any_shell_around as_any_shell_around { open:Vec<FaceName>, thickness:Formula, cell:Option<Formula> }
+AnyOffset any_offset as_any_offset { distance:Formula, cell:Option<Formula> }
+VoxelOffset voxel_offset as_voxel_offset { distance:Formula, sampling:PlannedSampling }
+VoxelShell voxel_shell as_voxel_shell { wall:Formula, sampling:PlannedSampling }
+Simplify simplify as_simplify {  }
+FewerTriangles fewer_triangles as_fewer_triangles { within:Formula, sharp:Formula }
+ReliefCut relief_cut as_relief_cut { on:Support, heights:Vec<Vec<Formula>>, width:Option<Formula>, depth:Option<Formula>, scale_z:Formula, base:Formula }
     Split split as_split { plane:PlannedPlane, positive:bool }
     FilletEach fillet_each as_fillet_each { rounds:Vec<(Vec<PlannedEdgeFilter>,Formula)> }
     VaryingFillet varying_fillet as_varying_fillet { filter:Vec<PlannedEdgeFilter>, stops:Vec<(Formula,Formula)> }
@@ -80,7 +109,15 @@ impl Wave2EBody {
                 out.extend(rules(sketch));
                 vec![target]
             }
-            Minkowski { left, right } => vec![left, right],
+            Lattice { base, .. } | Infill { base, .. } => vec![base],
+            VoxelJoin { left, right, .. }
+            | VoxelCut {
+                base: left,
+                tool: right,
+                ..
+            }
+            | VoxelCommon { left, right, .. }
+            | Minkowski { left, right } => vec![left, right],
             _ => vec![],
         };
         for input in inputs {
@@ -97,6 +134,58 @@ impl Wave2EBody {
         use Wave2EShape::*;
         let mut all = Vec::new();
         match &mut self.first {
+            Polyhedron { points, .. } | PointHull { points } => {
+                all.extend(points.iter_mut().flatten())
+            }
+            Relief {
+                heights,
+                width,
+                depth,
+                scale_z,
+                base,
+            } => all.extend(relief_formulas(heights, width, depth, scale_z, base)),
+            VoxelJoin {
+                left,
+                right,
+                sampling,
+            }
+            | VoxelCut {
+                base: left,
+                tool: right,
+                sampling,
+            }
+            | VoxelCommon {
+                left,
+                right,
+                sampling,
+            } => {
+                all.extend(left.formulas_mut());
+                all.extend(right.formulas_mut());
+                all.extend(sampling.formulas_mut());
+            }
+            Lattice {
+                base,
+                period,
+                wall,
+                sampling,
+                ..
+            } => {
+                all.extend(base.formulas_mut());
+                all.extend([period, wall]);
+                all.extend(sampling.formulas_mut());
+            }
+            Infill {
+                base,
+                period,
+                lattice_wall,
+                shell_wall,
+                sampling,
+                ..
+            } => {
+                all.extend(base.formulas_mut());
+                all.extend([period, lattice_wall, shell_wall]);
+                all.extend(sampling.formulas_mut());
+            }
             Stock { operand } => all.extend(operand.formulas_mut()),
             RoundedPipe {
                 points,
@@ -159,6 +248,45 @@ impl Wave2EBody {
         use Wave2EOp::*;
         for (_, op) in &mut self.then {
             match op {
+                AnyShell {
+                    thickness, cell, ..
+                }
+                | AnyHollow { thickness, cell }
+                | AnyShellAround {
+                    thickness, cell, ..
+                }
+                | AnyOffset {
+                    distance: thickness,
+                    cell,
+                } => {
+                    all.push(thickness);
+                    all.extend(cell);
+                }
+                VoxelOffset { distance, sampling }
+                | VoxelShell {
+                    wall: distance,
+                    sampling,
+                } => {
+                    all.push(distance);
+                    all.extend(sampling.formulas_mut());
+                }
+                Simplify {} => {}
+                FewerTriangles { within, sharp } => all.extend([within, sharp]),
+                ReliefCut {
+                    on,
+                    heights,
+                    width,
+                    depth,
+                    scale_z,
+                    base,
+                } => {
+                    match on {
+                        Support::Plane(plane) => all.extend(plane.formulas_mut()),
+                        Support::FaceOffset { offset, .. } => all.push(offset.as_mut()),
+                        Support::Face(_) => {}
+                    }
+                    all.extend(relief_formulas(heights, width, depth, scale_z, base));
+                }
                 Split { plane, .. } => all.extend(plane.formulas_mut()),
                 FilletEach { rounds } => {
                     for (filters, r) in rounds {
@@ -286,6 +414,80 @@ impl Build<'_> {
         };
         let t = Tolerance::STANDARD;
         match shape {
+            Polyhedron { points, faces } => {
+                const FLAT_ENOUGH_MM: f64 = 0.001;
+                let points = points_of(points)?.into_iter().collect();
+                let faces = faces
+                    .iter()
+                    .map(|face| face.iter().copied().map(k::PointId::new).collect())
+                    .collect::<Vec<_>>();
+                Solid::polyhedron(&points, &faces, FLAT_ENOUGH_MM).map_err(self.step.shape())
+            }
+            PointHull { points } => {
+                Solid::hull_of_points(&points_of(points)?).map_err(|e| self.failure(e))
+            }
+            Relief {
+                heights,
+                width,
+                depth,
+                scale_z,
+                base,
+            } => self.relief(heights, width, depth, scale_z, base),
+            VoxelJoin {
+                left,
+                right,
+                sampling,
+            }
+            | VoxelCut {
+                base: left,
+                tool: right,
+                sampling,
+            }
+            | VoxelCommon {
+                left,
+                right,
+                sampling,
+            } => {
+                let combine = match shape {
+                    VoxelJoin { .. } => k::voxel_union,
+                    VoxelCut { .. } => k::voxel_cut,
+                    _ => k::voxel_intersect,
+                };
+                combine(
+                    self.input(left, states)?.as_ref(),
+                    self.input(right, states)?.as_ref(),
+                    self.sampling(sampling)?,
+                )
+                .map_err(|e| self.failure(e))
+            }
+            Lattice {
+                base,
+                kind,
+                period,
+                wall,
+                sampling,
+            } => self
+                .input(base, states)?
+                .latticed(
+                    &self.lattice(*kind, period, wall)?,
+                    self.sampling(sampling)?,
+                )
+                .map_err(|e| self.failure(e)),
+            Infill {
+                base,
+                kind,
+                period,
+                lattice_wall,
+                shell_wall,
+                sampling,
+            } => self
+                .input(base, states)?
+                .infilled(
+                    &self.lattice(*kind, period, lattice_wall)?,
+                    v(shell_wall)?,
+                    self.sampling(sampling)?,
+                )
+                .map_err(|e| self.failure(e)),
             Stock { operand } => Ok((*self.input(operand, states)?).clone()),
             RoundedPipe {
                 points,
@@ -395,7 +597,68 @@ impl Build<'_> {
         use Wave2EOp::*;
         let v = |f| self.value(f);
         let t = Tolerance::STANDARD;
+        let cell_size = |cell: &Option<Formula>| cell.as_ref().map(|f| self.value(f)).transpose();
         match op {
+            AnyShell {
+                open,
+                thickness,
+                cell,
+            } => solid
+                .any_shell(
+                    &self.faces(solid, open, false)?,
+                    v(thickness)?,
+                    t,
+                    cell_size(cell)?,
+                )
+                .map(|w| w.solid)
+                .map_err(|e| self.failure(e)),
+            AnyHollow { thickness, cell } => solid
+                .any_hollow(v(thickness)?, t, cell_size(cell)?)
+                .map(|w| w.solid)
+                .map_err(|e| self.failure(e)),
+            AnyShellAround {
+                open,
+                thickness,
+                cell,
+            } => solid
+                .any_shell_around(
+                    &self.faces(solid, open, false)?,
+                    v(thickness)?,
+                    t,
+                    cell_size(cell)?,
+                )
+                .map(|w| w.solid)
+                .map_err(|e| self.failure(e)),
+            AnyOffset { distance, cell } => solid
+                .any_offset(v(distance)?, t, cell_size(cell)?)
+                .map(|w| w.solid)
+                .map_err(|e| self.failure(e)),
+            VoxelOffset { distance, sampling } => solid
+                .voxel_offset(v(distance)?, self.sampling(sampling)?)
+                .map_err(|e| self.failure(e)),
+            VoxelShell { wall, sampling } => solid
+                .voxel_shell(v(wall)?, self.sampling(sampling)?)
+                .map_err(|e| self.failure(e)),
+            Simplify {} => solid.simplified().map_err(self.step.shape()),
+            FewerTriangles { within, sharp } => solid
+                .with_fewer_triangles(v(within)?, &k::FewerOptions { sharp: v(sharp)? })
+                .map(|made| made.solid)
+                .map_err(|e| self.failure(e)),
+            ReliefCut {
+                on,
+                heights,
+                width,
+                depth,
+                scale_z,
+                base,
+            } => {
+                let plane = self.step.plane_on(solid, on, self.parameters)?;
+                let tool = self
+                    .relief(heights, width, depth, scale_z, base)?
+                    .moved(Affine::onto(plane))
+                    .map_err(self.step.shape())?;
+                solid.cut(&tool).map_err(self.step.shape())
+            }
             Split { plane, positive } => {
                 let halves = solid
                     .halved(self.plane(plane)?)
@@ -521,12 +784,31 @@ impl Wave2EOp {
         stock.solid = Arc::new(
             match made.with_new_faces_named(step.name.as_str(), &stock.solid) {
                 Ok(named) => named,
-                // Healing may only extend the original faces. Their names survive.
                 Err(e)
-                    if matches!(self, Self::RemoveFaces { .. })
-                        && e.kind == k::FaceNameErrorKind::NoNewFace =>
+                    if matches!(
+                        self,
+                        Self::RemoveFaces { .. } | Self::Simplify {} | Self::FewerTriangles { .. }
+                    ) && e.kind == k::FaceNameErrorKind::NoNewFace =>
                 {
                     made
+                }
+                Err(e)
+                    if matches!(
+                        self,
+                        Self::AnyShell { .. }
+                            | Self::AnyHollow { .. }
+                            | Self::AnyShellAround { .. }
+                            | Self::AnyOffset { .. }
+                            | Self::VoxelOffset { .. }
+                            | Self::VoxelShell { .. }
+                            | Self::Simplify {}
+                            | Self::FewerTriangles { .. }
+                    ) && matches!(
+                        e.kind,
+                        k::FaceNameErrorKind::NotAnEdit | k::FaceNameErrorKind::NoNewFace
+                    ) =>
+                {
+                    made.named(step.name.as_str()).map_err(step.lost())?
                 }
                 Err(e) => return Err(step.lost()(e)),
             },
@@ -575,6 +857,70 @@ impl Wave2EBody {
             }
         };
         match &self.first {
+            Polyhedron { points, .. } | PointHull { points } => {
+                if points.len() < 4 {
+                    return Err(bad("a solid needs four points"));
+                }
+                if let Polyhedron { faces, .. } = &self.first
+                    && (faces.len() < 4
+                        || faces
+                            .iter()
+                            .any(|f| f.len() < 3 || f.iter().any(|&i| i >= points.len())))
+                {
+                    return Err(bad("invalid polyhedron faces"));
+                }
+                for pt in points {
+                    point(pt)?;
+                }
+            }
+            Relief {
+                heights,
+                width,
+                depth,
+                scale_z,
+                base,
+            } => check_relief(&model, name, heights, width, depth, scale_z, base)?,
+            VoxelJoin {
+                left,
+                right,
+                sampling,
+            }
+            | VoxelCut {
+                base: left,
+                tool: right,
+                sampling,
+            }
+            | VoxelCommon {
+                left,
+                right,
+                sampling,
+            } => {
+                input(left)?;
+                input(right)?;
+                sampling.resolve(p, name)?;
+            }
+            Lattice {
+                base,
+                period,
+                wall,
+                sampling,
+                ..
+            }
+            | Infill {
+                base,
+                period,
+                lattice_wall: wall,
+                sampling,
+                ..
+            } => {
+                input(base)?;
+                positive(period)?;
+                positive(wall)?;
+                if let Infill { shell_wall, .. } = &self.first {
+                    positive(shell_wall)?;
+                }
+                sampling.resolve(p, name)?;
+            }
             Stock { operand } => input(operand)?,
             RoundedPipe {
                 points,
@@ -695,6 +1041,15 @@ impl Wave2EBody {
                 feature: key.clone(),
                 why,
             };
+            let check_cell = |cell: &Option<Formula>| {
+                if let Some(f) = cell {
+                    let mm = p
+                        .as_kind(f, Dimension::LENGTH)
+                        .map_err(|why| formula_error(key.as_str(), why))?;
+                    k::Sampling::cell(mm).map_err(|_| bad("invalid shell cell size"))?;
+                }
+                Ok::<_, ModelError>(())
+            };
             let face = |f: &FaceName| {
                 if known.contains(f.feature_name()) {
                     Ok(())
@@ -706,6 +1061,74 @@ impl Wave2EBody {
                 }
             };
             match op {
+                AnyShell {
+                    open,
+                    thickness,
+                    cell,
+                }
+                | AnyShellAround {
+                    open,
+                    thickness,
+                    cell,
+                } => {
+                    if open.is_empty() {
+                        return Err(bad("no faces to open"));
+                    }
+                    for f in open {
+                        face(f)?;
+                    }
+                    positive(thickness)?;
+                    check_cell(cell)?;
+                }
+                AnyHollow { thickness, cell } => {
+                    positive(thickness)?;
+                    check_cell(cell)?;
+                }
+                AnyOffset { distance, cell } => {
+                    size(vec![Sized::length("distance", distance)])?;
+                    check_cell(cell)?;
+                }
+                VoxelOffset { distance, sampling } => {
+                    size(vec![Sized::length("distance", distance)])?;
+                    sampling.resolve(p, key)?;
+                }
+                VoxelShell { wall, sampling } => {
+                    positive(wall)?;
+                    sampling.resolve(p, key)?;
+                }
+                Simplify {} => {}
+                FewerTriangles { within, sharp } => {
+                    let distance = p
+                        .as_kind(within, Dimension::LENGTH)
+                        .map_err(|why| formula_error(key.as_str(), why))?;
+                    let angle = p
+                        .as_kind(sharp, Dimension::ANGLE)
+                        .map_err(|why| formula_error(key.as_str(), why))?;
+                    if !(k::FewerOptions::LEAST_WITHIN..=k::FewerOptions::MOST_WITHIN)
+                        .contains(&distance)
+                        || !(1.0..=90.).contains(&angle)
+                    {
+                        return Err(bad("invalid triangle reduction tolerance or angle"));
+                    }
+                }
+                ReliefCut {
+                    on,
+                    heights,
+                    width,
+                    depth,
+                    scale_z,
+                    base,
+                } => {
+                    match on {
+                        Support::Plane(plane) => size(plane.sizes())?,
+                        Support::Face(f) => face(f)?,
+                        Support::FaceOffset { face: f, offset } => {
+                            face(f)?;
+                            size(vec![Sized::length("offset", offset)])?;
+                        }
+                    }
+                    check_relief(&model, key, heights, width, depth, scale_z, base)?;
+                }
                 Split { plane, .. } => size(plane.sizes())?,
                 FilletEach { rounds } => {
                     if rounds.is_empty() {

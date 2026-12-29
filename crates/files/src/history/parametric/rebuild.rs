@@ -611,7 +611,7 @@ impl Step<'_> {
         })
     }
 
-    fn plane_on(
+    pub(super) fn plane_on(
         &self,
         solid: &Solid,
         on: &Support,
