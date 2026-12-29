@@ -523,6 +523,56 @@ try {
         assert.match(meta.filament, /PETG/i);
       }
 
+      // Checks tab: compact user-facing summary with raw output collapsed behind "Show technical details"
+      const checkSummary = await page.evaluate(() => {
+        const details = document.getElementById("demo-check-details");
+        const summaryBtn = details?.querySelector("summary")?.textContent.trim() || "";
+        const summaryText = document.getElementById("demo-check-summary")?.textContent.replace(/\s+/g, " ").trim() || "";
+        const badgeText = document.querySelector("#demo-check-summary .check-badge")?.textContent.trim() || "";
+        const facts = [...document.querySelectorAll("#demo-check-summary .check-facts li")].map((li) => li.textContent.trim());
+        const partsText = [...document.querySelectorAll("#demo-check-summary .check-parts li")].map((li) => li.textContent.replace(/\s+/g, " ").trim());
+        return {
+          detailsOpen: details?.open ?? true,
+          summaryBtn,
+          summaryText,
+          badgeText,
+          facts,
+          partsText,
+        };
+      });
+      assert.equal(checkSummary.detailsOpen, false, `${demo.slug}: technical check details must start collapsed`);
+      assert.equal(checkSummary.summaryBtn, "Show technical details");
+      assert.match(checkSummary.badgeText, /\d+ geometry checks passed/i);
+      assert.ok(!/\[evidence:|holds\s+closed:|digest\s+[0-9a-f]{16}/i.test(checkSummary.summaryText),
+        `${demo.slug}: raw check log leaked into user-facing Checks summary: ${checkSummary.summaryText}`);
+      assertPublicPlaygroundCopy(checkSummary.summaryText, `${vp.name} (${demo.slug}) checks summary`);
+      assert.ok(checkSummary.facts.includes("No open edges or flat triangles"), `${demo.slug}: missing measured closed-edges fact`);
+      if (demo.slug === "drawer-organizer") {
+        assert.ok(checkSummary.partsText.some((p) => p.includes("140 × 100 × 40 mm")), "drawer-organizer dimensions missing");
+        assert.ok(checkSummary.facts.includes("One solid piece"), "drawer-organizer should report One solid piece");
+      } else if (demo.slug === "phone-stand") {
+        assert.ok(checkSummary.partsText.some((p) => p.includes("base") && p.includes("76 × 118 × 18 mm")));
+        assert.ok(checkSummary.partsText.some((p) => p.includes("arm") && p.includes("59 × 100 × 12 mm")));
+        assert.ok(checkSummary.facts.some((f) => f.includes("Moving clearance: 0.3 mm")));
+      } else if (demo.slug === "barrel-hinge") {
+        assert.ok(checkSummary.facts.includes("2 separate interlocked bodies"));
+        assert.ok(checkSummary.facts.some((f) => f.includes("Internal gap between bodies: 0.35 mm")));
+      } else if (demo.slug === "sensor-enclosure") {
+        assert.ok(checkSummary.facts.some((f) => f.includes("Part clearance: 0.3 mm")));
+      }
+      if (demo.slug === "drawer-organizer") {
+        await page.click("#check-tab");
+        if (SCREENSHOT_DIR) {
+          await page.locator("#demo-workbench").scrollIntoViewIfNeeded();
+          await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-checks-summary.png`), fullPage: false });
+        }
+        await page.click("#demo-check-details > summary");
+        assert.equal(await page.evaluate(() => document.getElementById("demo-check-details").open), true,
+          `${vp.name}: clicking Show technical details must expand raw check output`);
+        await page.click("#demo-check-details > summary");
+        await page.click("#customize-tab");
+      }
+
       // wait for viewer iframe URL, WebGL startup, and human-readable top-left model dropdown
       await page.waitForFunction(
         (slug) => {
@@ -1653,6 +1703,8 @@ try {
         statusText: document.getElementById("playground-status").textContent,
         bannerText: document.getElementById("playground-error-text").textContent,
         checkText: document.getElementById("demo-check").textContent,
+        checkBadge: document.querySelector("#demo-check-summary .check-badge")?.textContent.trim() || "",
+        checkIssues: [...document.querySelectorAll("#demo-check-summary .check-issues li")].map((li) => li.textContent.trim()),
         disabled3mf: document.getElementById("demo-3mf").getAttribute("aria-disabled"),
         disabledFcad: document.getElementById("demo-get").getAttribute("aria-disabled"),
       }));
@@ -1660,6 +1712,9 @@ try {
       assert.equal(refusedState.bannerText, "simulated refusal at width=89mm");
       assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} refusal error state`);
       assert.ok(refusedState.checkText.includes("refused: simulated refusal at width=89mm"));
+      assert.match(refusedState.checkBadge, /1 problem found/i, "refused build must surface problem badge in Checks summary");
+      assert.ok(refusedState.checkIssues.some((m) => m.includes("simulated refusal at width=89mm")),
+        "refused build must show actionable problem first in Checks summary");
       assert.equal(refusedState.disabled3mf, "true", "downloads must stay disabled after refused rebuild");
       assert.equal(refusedState.disabledFcad, "true");
       await assertCleanPublicCopy(page, `${vp.name}: phone-stand refused state`);

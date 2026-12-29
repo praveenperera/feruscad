@@ -219,6 +219,304 @@ function answered(text) {
   return out;
 }
 
+function fmtCheckNumber(raw) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return String(raw);
+  if (Math.abs(num - Math.round(num)) < 0.005) return String(Math.round(num));
+  if (Math.abs(num * 10 - Math.round(num * 10)) < 0.005) return num.toFixed(1);
+  return num.toFixed(2).replace(/0$/, "");
+}
+
+function cleanCheckLine(line) {
+  return line
+    .replace(/\s*\[evidence:[^\]]*\]/gi, "")
+    .replace(/^(?:refused|fails|error|warns|warning):\s*/i, "")
+    .replace(/^(?:refused|fails|warns)\s+/i, "")
+    .trim();
+}
+
+function parseCheckSummary(text) {
+  const lines = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const parts = [];
+  const problems = [];
+  const warnings = [];
+  const notes = [];
+  const failedKinds = new Set();
+  const closed = [];
+  const crossing = [];
+  const bodies = [];
+  const hollows = [];
+  const overhangs = [];
+  const midAir = [];
+  const bed = [];
+  const clearances = [];
+  const bodyGaps = [];
+  const firstLayers = [];
+  const motions = [];
+  const assemblyOrders = [];
+  let overlapZero = false;
+  let platesCount = null;
+  let bedDims = "";
+  let holdsLineCount = 0;
+  let declaredHoldTotal = null;
+
+  for (const line of lines) {
+    const partMatch = /^part\s+([^:]+):\s+size\s+\(([^,]+)mm,\s*([^,]+)mm,\s*([^)]+)mm\)/.exec(line);
+    if (partMatch) {
+      parts.push({
+        name: partMatch[1].trim(),
+        x: fmtCheckNumber(partMatch[2]),
+        y: fmtCheckNumber(partMatch[3]),
+        z: fmtCheckNumber(partMatch[4]),
+      });
+      continue;
+    }
+
+    if (/^(?:refused|fails|error)\b/i.test(line)) {
+      const kindMatch = /^(?:refused|fails)\s+([a-z-]+):/i.exec(line);
+      if (kindMatch) failedKinds.add(kindMatch[1].toLowerCase());
+      const cleaned = cleanCheckLine(line);
+      if (cleaned) problems.push(cleaned);
+      continue;
+    }
+
+    if (/^(?:warns|warning)\b/i.test(line)) {
+      const kindMatch = /^warns\s+([a-z-]+):/i.exec(line);
+      if (kindMatch) failedKinds.add(kindMatch[1].toLowerCase());
+      const cleaned = cleanCheckLine(line);
+      if (cleaned) warnings.push(cleaned);
+      continue;
+    }
+
+    const noteMatch = /^note\s+([^:]+):\s*(.+)$/.exec(line);
+    if (noteMatch && !/^nobody\b/i.test(noteMatch[1].trim())) {
+      const textNote = cleanCheckLine(noteMatch[2]);
+      if (textNote) notes.push(`${noteMatch[1].trim()}: ${textNote}`);
+      continue;
+    }
+
+    const totalMatch = /^(\d+)\s+hold$/.exec(line);
+    if (totalMatch) {
+      declaredHoldTotal = Number(totalMatch[1]);
+      continue;
+    }
+
+    const holdsMatch = /^holds\s+([^:]+):(?:\s*(.*))$/.exec(line);
+    if (!holdsMatch) continue;
+    holdsLineCount += 1;
+    const key = holdsMatch[1].trim();
+    const rest = (holdsMatch[2] || "").trim();
+
+    if (key === "plates") {
+      const pm = /take\s+(\d+)\s+plate/i.exec(rest);
+      if (pm) platesCount = Number(pm[1]);
+      continue;
+    }
+
+    const colonIdx = rest.indexOf(":");
+    const subKey = colonIdx >= 0 ? key : key;
+    const detail = colonIdx >= 0 ? rest.slice(colonIdx + 1).trim() : rest;
+
+    if (subKey === "closed") {
+      closed.push(/^0\b/.test(detail));
+    } else if (subKey === "crossing") {
+      crossing.push(/^0\b/.test(detail));
+    } else if (subKey === "bodies") {
+      const bm = /^(\d+)\b/.exec(detail);
+      if (bm) bodies.push(Number(bm[1]));
+    } else if (subKey === "hollows") {
+      hollows.push(/^0\b/.test(detail));
+    } else if (subKey === "overlap") {
+      if (/^0mm3\b/i.test(detail) || /no two pieces share material/i.test(detail)) {
+        overlapZero = true;
+      }
+    } else if (subKey === "clearance") {
+      const cm = /^([0-9.]+)mm\b/i.exec(detail);
+      if (cm) clearances.push(Number(cm[1]));
+    } else if (subKey === "body-gap") {
+      const gm = /^([0-9.]+)mm\b/i.exec(detail);
+      if (gm) bodyGaps.push(Number(gm[1]));
+    } else if (subKey === "first-layer") {
+      const fm = /^([0-9.]+)mm\b/i.exec(detail);
+      if (fm) firstLayers.push(Number(fm[1]));
+    } else if (subKey === "motion") {
+      const mm = /^([0-9.]+)mm\b/i.exec(detail);
+      if (mm) motions.push(Number(mm[1]));
+    } else if (subKey === "assembly-order") {
+      const am = /(\d+)\s+step/i.exec(detail);
+      if (am) assemblyOrders.push(Number(am[1]));
+    } else if (subKey === "overhang") {
+      if (/^0mm2\b/i.test(detail)) {
+        overhangs.push("none");
+      } else if (/prints without supports/i.test(detail)) {
+        overhangs.push("small");
+      } else {
+        overhangs.push("other");
+      }
+    } else if (subKey === "mid-air") {
+      midAir.push(/^0\b/.test(detail));
+    } else if (subKey === "bed") {
+      bed.push(/^0mm\b/i.test(detail));
+      if (!bedDims) {
+        const bdm = /bed\s+([0-9.]+)\s*x\s*([0-9.]+)\s*mm,\s*([0-9.]+)\s*mm\s+high/i.exec(detail);
+        if (bdm) bedDims = `${fmtCheckNumber(bdm[1])} × ${fmtCheckNumber(bdm[2])} × ${fmtCheckNumber(bdm[3])} mm`;
+      }
+    }
+  }
+
+  const facts = [];
+  if (bodies.length > 0 && !failedKinds.has("bodies")) {
+    if (bodies.length === 1 && bodies[0] === 1) {
+      facts.push("One solid piece");
+    } else if (bodies.length === 1 && bodies[0] > 1) {
+      facts.push(`${bodies[0]} separate interlocked bodies`);
+    } else if (bodies.every((n) => n === 1)) {
+      facts.push(`${bodies.length} separate solid parts`);
+    }
+  }
+  if (closed.length > 0 && closed.every(Boolean) && !failedKinds.has("closed")) {
+    facts.push("No open edges or flat triangles");
+  }
+  if (crossing.length > 0 && crossing.every(Boolean) && !failedKinds.has("crossing")) {
+    facts.push("No self-intersecting faces");
+  }
+  if (hollows.length > 0 && hollows.every(Boolean) && !failedKinds.has("hollows")) {
+    facts.push("No sealed internal voids");
+  }
+  if (overlapZero && !failedKinds.has("overlap")) {
+    facts.push("Parts do not overlap");
+  }
+  if (clearances.length > 0 && !failedKinds.has("clearance")) {
+    facts.push(`Part clearance: ${fmtCheckNumber(Math.min(...clearances))} mm`);
+  }
+  if (bodyGaps.length > 0 && !failedKinds.has("body-gap")) {
+    facts.push(`Internal gap between bodies: ${fmtCheckNumber(Math.min(...bodyGaps))} mm`);
+  }
+  if (firstLayers.length > 0 && !failedKinds.has("first-layer")) {
+    facts.push(`First-layer gap: ${fmtCheckNumber(Math.min(...firstLayers))} mm`);
+  }
+  if (motions.length > 0 && !failedKinds.has("motion")) {
+    facts.push(`Moving clearance: ${fmtCheckNumber(Math.min(...motions))} mm across travel`);
+  }
+  if (assemblyOrders.length > 0 && !failedKinds.has("assembly-order")) {
+    const steps = assemblyOrders[0];
+    facts.push(`Assembly path clear (${steps} ${steps === 1 ? "step" : "steps"})`);
+  }
+  if (
+    overhangs.length > 0 &&
+    !failedKinds.has("overhang") &&
+    !failedKinds.has("mid-air") &&
+    (midAir.length === 0 || midAir.every(Boolean))
+  ) {
+    if (overhangs.every((kind) => kind === "none")) {
+      facts.push("No steep overhangs (>40°)");
+    } else if (overhangs.every((kind) => kind === "none" || kind === "small")) {
+      facts.push("Only short bridges or ledges (>40°); no mid-air starts");
+    }
+  }
+  if (platesCount != null && !failedKinds.has("plates") && !failedKinds.has("bed") && (bed.length === 0 || bed.every(Boolean))) {
+    const plateWord = platesCount === 1 ? "plate" : "plates";
+    facts.push(bedDims ? `Fits on ${platesCount} ${plateWord} (${bedDims} default bed)` : `Fits on ${platesCount} ${plateWord}`);
+  }
+
+  return {
+    parts,
+    problems,
+    warnings,
+    notes,
+    facts,
+    holdsTotal: declaredHoldTotal ?? holdsLineCount,
+  };
+}
+
+function renderCheckSummary(text) {
+  const host = byId("demo-check-summary");
+  if (!host) return;
+  const parsed = parseCheckSummary(text);
+  const frag = document.createDocumentFragment();
+
+  const head = document.createElement("div");
+  head.className = "check-head";
+  const badge = document.createElement("span");
+  badge.className = "check-badge";
+  if (parsed.problems.length > 0) {
+    badge.classList.add("is-problem");
+    badge.textContent = `${parsed.problems.length} ${parsed.problems.length === 1 ? "problem" : "problems"} found`;
+  } else if (parsed.warnings.length > 0) {
+    badge.classList.add("is-warn");
+    badge.textContent = `${parsed.warnings.length} ${parsed.warnings.length === 1 ? "warning" : "warnings"}`;
+  } else if (parsed.holdsTotal > 0) {
+    badge.textContent = `${parsed.holdsTotal} geometry ${parsed.holdsTotal === 1 ? "check" : "checks"} passed`;
+  } else {
+    badge.textContent = "Geometry checks";
+  }
+  head.append(badge);
+  frag.append(head);
+
+  if (parsed.problems.length > 0 || parsed.warnings.length > 0) {
+    const list = document.createElement("ul");
+    list.className = "check-issues";
+    for (const msg of parsed.problems) {
+      const li = document.createElement("li");
+      li.textContent = msg;
+      list.append(li);
+    }
+    for (const msg of parsed.warnings) {
+      const li = document.createElement("li");
+      li.className = "is-warn";
+      li.textContent = msg;
+      list.append(li);
+    }
+    frag.append(list);
+  }
+
+  if (parsed.parts.length > 0) {
+    const partsList = document.createElement("ul");
+    partsList.className = "check-parts";
+    for (const part of parsed.parts) {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.className = "check-part-name";
+      name.textContent = parsed.parts.length === 1 ? "Dimensions" : part.name;
+      const dims = document.createElement("span");
+      dims.className = "check-part-dims";
+      dims.textContent = `${part.x} × ${part.y} × ${part.z} mm`;
+      li.append(name, dims);
+      partsList.append(li);
+    }
+    frag.append(partsList);
+  }
+
+  if (parsed.facts.length > 0) {
+    const list = document.createElement("ul");
+    list.className = "check-facts";
+    for (const fact of parsed.facts) {
+      const li = document.createElement("li");
+      li.textContent = fact;
+      list.append(li);
+    }
+    frag.append(list);
+  }
+
+  if (parsed.notes.length > 0) {
+    const note = document.createElement("p");
+    note.className = "check-notes";
+    note.textContent = parsed.notes.join(" ");
+    frag.append(note);
+  }
+
+  host.replaceChildren(frag);
+}
+
+function applyCheckText(text, { collapseDetails = false } = {}) {
+  byId("demo-check").replaceChildren(answered(text));
+  renderCheckSummary(text);
+  if (collapseDetails) {
+    const details = byId("demo-check-details");
+    if (details) details.open = false;
+  }
+}
+
 /* ---- the parts */
 const byId = (id) => document.getElementById(id);
 let shown = "";
@@ -364,24 +662,35 @@ async function fill(node, slug, file, paint, getToken, expectedToken, expectedSe
       }));
     }
   };
-  if (staticTextCache.has(key)) {
-    const text = staticTextCache.get(key);
-    if (shown === slug && getToken() === expectedToken) {
+  const applyLoaded = (text) => {
+    if (file === "check.txt") {
+      applyCheckText(text, { collapseDetails: true });
+      byId("checks")?.scrollTo(0, 0);
+    } else {
       node.replaceChildren(paint(text));
       node.parentElement.scrollTo(0, 0);
       notifySource(text);
+    }
+  };
+  if (staticTextCache.has(key)) {
+    const text = staticTextCache.get(key);
+    if (shown === slug && getToken() === expectedToken) {
+      applyLoaded(text);
     }
     return;
   }
   try {
     node.textContent = "Loading…";
+    if (file === "check.txt") {
+      const host = byId("demo-check-summary");
+      if (host) host.innerHTML = '<p class="check-loading">Loading checks…</p>';
+    }
     const answer = await fetch(`demos/${slug}/${file}`);
     if (!answer.ok) throw new Error(String(answer.status));
     const text = await answer.text();
     staticTextCache.set(key, text);
     if (shown === slug && getToken() === expectedToken) {
-      node.replaceChildren(paint(text));
-      notifySource(text);
+      applyLoaded(text);
     }
   } catch {
     if (shown !== slug || getToken() !== expectedToken) return;
@@ -389,8 +698,14 @@ async function fill(node, slug, file, paint, getToken, expectedToken, expectedSe
     link.href = `demos/${slug}/${file}`;
     link.textContent = file;
     node.replaceChildren("Could not load ", link, ". Open it directly.");
+    if (file === "check.txt") {
+      const host = byId("demo-check-summary");
+      if (host) host.innerHTML = '<p class="check-loading">Could not load checks for this model.</p>';
+    }
   }
-  if (shown === slug && getToken() === expectedToken) node.parentElement.scrollTo(0, 0);
+  if (shown === slug && getToken() === expectedToken) {
+    (file === "check.txt" ? byId("checks") : node.parentElement)?.scrollTo(0, 0);
+  }
 }
 
 function restoreDefaults(slug, token = undefined) {
@@ -543,7 +858,7 @@ window.FERUSCAD_SHOWCASE = {
   setCheckText: (slug, text, token = undefined) => {
     if (!isCurrent(slug, token)) return false;
     checkToken += 1;
-    byId("demo-check").replaceChildren(answered(text));
+    applyCheckText(text);
     return true;
   },
 };
