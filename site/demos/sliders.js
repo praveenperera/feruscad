@@ -211,7 +211,6 @@ function mountSliders(api) {
       if (typeof result.summary?.check_text === "string") {
         api.setCheckText(state.slug, result.summary.check_text, state.token);
       }
-      api.setCustomCadNote(state.slug, true, state.token);
 
       const warningCount = Array.isArray(result.summary?.warnings) ? result.summary.warnings.length : 0;
       const suffix = warningCount > 0

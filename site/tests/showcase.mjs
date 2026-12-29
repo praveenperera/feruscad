@@ -105,6 +105,12 @@ const VIEWPORTS = [
   assert.match(hingeCheck, /^holds body-gap:hinge:/m, "barrel-hinge check.txt must verify body-gap:hinge");
 }
 
+// optional gitignored multi-format CAD manifests may be absent in a clean checkout
+function isOptionalAbsentCadManifest(urlPath) {
+  const match = /^\/demos\/([a-z0-9-]+)\/downloads\/downloads\.json$/.exec(urlPath);
+  return Boolean(match && !existsSync(join(SITE_DIR, "demos", match[1], "downloads", "downloads.json")));
+}
+
 const notFound = [];
 const server = createServer((req, res) => {
   const urlPath = new URL(req.url, "http://127.0.0.1").pathname;
@@ -115,7 +121,7 @@ const server = createServer((req, res) => {
     return;
   }
   if (!existsSync(full) || !statSync(full).isFile()) {
-    notFound.push(urlPath);
+    if (!isOptionalAbsentCadManifest(urlPath)) notFound.push(urlPath);
     res.writeHead(404).end();
     return;
   }
@@ -158,11 +164,24 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+      if (msg.type() !== "error") return;
+      const locUrl = msg.location()?.url || "";
+      if (locUrl.startsWith(`${origin}/`) && msg.text().includes("404")) {
+        try {
+          if (isOptionalAbsentCadManifest(new URL(locUrl).pathname)) return;
+        } catch {}
+      }
+      errors.push(`console.error: ${msg.text()}`);
     });
     page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
     page.on("response", (res) => {
-      if (res.status() >= 400) errors.push(`HTTP ${res.status()} ${res.url()}`);
+      if (res.status() < 400) return;
+      if (res.status() === 404) {
+        try {
+          if (isOptionalAbsentCadManifest(new URL(res.url()).pathname)) return;
+        } catch {}
+      }
+      errors.push(`HTTP ${res.status()} ${res.url()}`);
     });
 
     await page.goto(`${origin}/`, { waitUntil: "networkidle" });
@@ -559,6 +578,12 @@ try {
         () => document.querySelector("#d-drawer-organizer")?.getAttribute("aria-selected") === "true" &&
           (document.getElementById("demo-source")?.textContent || "").includes("input width: Length = 140mm"),
       );
+      const hasTrayCadManifest = existsSync(join(SITE_DIR, "demos", "drawer-organizer", "downloads", "downloads.json"));
+      if (hasTrayCadManifest) {
+        await page.waitForFunction(
+          () => !document.getElementById("demo-cad-menu").hidden && document.querySelectorAll("#demo-cad-list a").length >= 6,
+        );
+      }
       const staticTray3mf = readFileSync(join(SITE_DIR, "demos", "drawer-organizer", "drawer-organizer.3mf"));
 
       await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
@@ -588,7 +613,8 @@ try {
         source: document.getElementById("demo-source").textContent,
         check: document.getElementById("demo-check").textContent,
         cadHidden: document.getElementById("demo-cad-menu").hidden,
-        cadNote: document.getElementById("demo-cad-note").textContent,
+        cadOpen: document.getElementById("demo-cad-menu").open,
+        cadListCount: document.querySelectorAll("#demo-cad-list a").length,
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth: window.innerWidth,
       }));
@@ -599,10 +625,9 @@ try {
       assert.ok(trayAfter.source.includes("input cols: Int = 4"), "patched source must reflect cols=4");
       assert.ok(trayAfter.check.includes("ok"), "live check output must include ok");
       assert.ok(trayAfter.scrollWidth <= trayAfter.innerWidth, `${vp.name}: drawer-organizer overflow after rebuild`);
-      if (!trayAfter.cadHidden) {
-        assert.match(trayAfter.cadNote, /current slider settings/i);
-        assert.match(trayAfter.cadNote, /default dimensions/i);
-      }
+      assert.equal(trayAfter.cadHidden, true, "custom slider overrides must hide default-size #demo-cad-menu");
+      assert.equal(trayAfter.cadOpen, false, "custom slider overrides must close #demo-cad-menu");
+      assert.equal(trayAfter.cadListCount, 0, "custom slider overrides must clear #demo-cad-list");
 
       const trayBlob3mf = await readBlobBytes(trayAfter.href3mf);
       assert.ok(trayBlob3mf.length > 500, "rebuilt drawer-organizer .3mf too small");
@@ -635,7 +660,7 @@ try {
         await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-drawer-organizer-rebuilt.png`), fullPage: false });
       }
 
-      // Reset restores static downloads, viewer, source, export command, and CAD note
+      // Reset restores static downloads, viewer, source, export command, and CAD menu (when present)
       await page.click("#demo-params-reset");
       await page.waitForFunction(() => {
         const frame = document.getElementById("demo-view");
@@ -646,6 +671,11 @@ try {
           return false;
         }
       });
+      if (hasTrayCadManifest) {
+        await page.waitForFunction(
+          () => !document.getElementById("demo-cad-menu").hidden && document.querySelectorAll("#demo-cad-list a").length >= 6,
+        );
+      }
       const trayReset = await page.evaluate(() => ({
         resetDisabled: document.getElementById("demo-params-reset").disabled,
         statusState: document.getElementById("demo-params-status").dataset.state,
@@ -656,7 +686,7 @@ try {
         exportCmd: document.getElementById("demo-export").textContent,
         source: document.getElementById("demo-source").textContent,
         cadHidden: document.getElementById("demo-cad-menu").hidden,
-        cadNote: document.getElementById("demo-cad-note").textContent,
+        cadListCount: document.querySelectorAll("#demo-cad-list a").length,
       }));
       assert.equal(trayReset.resetDisabled, true);
       assert.equal(trayReset.statusState, "idle");
@@ -666,8 +696,9 @@ try {
       assert.equal(trayReset.hrefFcad, "demos/drawer-organizer/model.fcad");
       assert.equal(trayReset.exportCmd, "feruscad export drawer-organizer.fcad width=180mm cols=4");
       assert.ok(trayReset.source.includes("input width: Length = 140mm"));
-      if (!trayReset.cadHidden) {
-        assert.doesNotMatch(trayReset.cadNote, /current slider settings/i);
+      if (hasTrayCadManifest) {
+        assert.equal(trayReset.cadHidden, false, "Reset must restore #demo-cad-menu when downloads.json exists");
+        assert.ok(trayReset.cadListCount >= 6, "Reset must restore #demo-cad-list entries");
       }
 
       // 2) phone-stand live rebuild: width=90mm + postMessage check on rebuilt viewer + return-to-default via slider
@@ -811,7 +842,6 @@ try {
         api.setSourceText("wrong-slug", "bad", token) === false &&
         api.setCheckText("wrong-slug", "bad", token) === false &&
         api.setViewerHtml("wrong-slug", "<html></html>", token) === false &&
-        api.setCustomCadNote("wrong-slug", true, token) === false &&
         api.restoreDefaults("wrong-slug", token) === false &&
         api.setDownloads("wrong-slug", { threemfUrl: "blob:x", fcadUrl: "blob:y" }, token) === false;
       const staleTokenIgnored =
@@ -820,7 +850,6 @@ try {
         api.setSourceText(active, "stale-src", staleToken) === false &&
         api.setCheckText(active, "stale-chk", staleToken) === false &&
         api.setViewerHtml(active, "<html></html>", staleToken) === false &&
-        api.setCustomCadNote(active, true, staleToken) === false &&
         api.restoreDefaults(active, staleToken) === false &&
         api.setDownloads(active, { threemfUrl: "blob:x", fcadUrl: "blob:y" }, staleToken) === false &&
         api.setExportCommand(active, "missing-token") === false &&
@@ -889,6 +918,38 @@ try {
     assert.equal(hookChecks.staleTokenIgnored, true, "ABA stale selectionToken hook calls must be ignored");
     assert.equal(hookChecks.partialRejected, true, "partial setDownloads overrides must throw TypeError");
     assert.equal(hookChecks.happyPath, true, "happy-path Stage 2 hooks and blob URL cleanup must succeed");
+
+    // verify cadToken invalidates an in-flight loadCadDownloads() fetch when custom overrides arrive, and Reset restores it
+    const activeForCad = await page.evaluate(() => window.FERUSCAD_SHOWCASE.getActiveSlug());
+    if (existsSync(join(SITE_DIR, "demos", activeForCad, "downloads", "downloads.json"))) {
+      const cadRaceOk = await page.evaluate(async () => {
+        const api = window.FERUSCAD_SHOWCASE;
+        const slug = api.getActiveSlug();
+        const token = api.getSelectionToken();
+        const menu = document.getElementById("demo-cad-menu");
+        const list = document.getElementById("demo-cad-list");
+
+        // trigger a fresh loadCadDownloads() fetch, then immediately apply custom overrides before it resolves
+        api.setDownloads(slug, null, token);
+        const b1 = URL.createObjectURL(new Blob(["3mf"]));
+        const b2 = URL.createObjectURL(new Blob(["fcad"]));
+        api.setDownloads(slug, { threemfUrl: b1, fcadUrl: b2 }, token);
+
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        const hiddenDuringOverride = menu.hidden && !menu.open && list.children.length === 0;
+
+        // restore defaults and wait for loadCadDownloads() to repopulate
+        api.setDownloads(slug, null, token);
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline && (menu.hidden || list.children.length === 0)) {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        }
+        const restoredAfterReset = !menu.hidden && list.children.length >= 6;
+        return { hiddenDuringOverride, restoredAfterReset };
+      });
+      assert.equal(cadRaceOk.hiddenDuringOverride, true, "in-flight loadCadDownloads must not repopulate #demo-cad-menu while custom overrides are active");
+      assert.equal(cadRaceOk.restoredAfterReset, true, "clearing custom overrides must restore #demo-cad-menu");
+    }
 
     assert.deepEqual(errors, [], `${vp.name} browser/network errors: ${errors.join("; ")}`);
     await context.close();

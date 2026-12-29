@@ -234,10 +234,8 @@ let shown = "";
 let selectionToken = 0;
 let sourceToken = 0;
 let checkToken = 0;
+let cadToken = 0;
 let viewerCustomized = false;
-let cadNoteBase = "Verified offline readback; native desktop CAD app opening not yet verified. CAD files below contain fixed solids—use the .fcad source to change dimensions.";
-let cadHasPartOnly = false;
-let cadCustomActive = false;
 const activeBlobUrls = { threemf: null, fcad: null, viewer: null };
 const staticTextCache = new Map();
 
@@ -261,23 +259,15 @@ function navigateViewer(view, url) {
   }
 }
 
-function renderCadNote() {
-  const note = byId("demo-cad-note");
-  if (!note) return;
-  if (!cadCustomActive) {
-    note.textContent = cadNoteBase;
-    return;
-  }
-  note.textContent = cadHasPartOnly
-    ? "Download .3mf and Download .fcad above reflect your current slider settings. Static multi-format CAD files below reflect default dimensions (full assemblies where supported and individual parts where a format accepts one solid; fixed solids; verified offline readback; native desktop CAD app opening not yet verified)."
-    : "Download .3mf and Download .fcad above reflect your current slider settings. Static multi-format CAD files below reflect default dimensions and contain fixed solids (verified offline readback; native desktop CAD app opening not yet verified).";
-}
-
-function setCustomCadNote(slug, isCustom, token = undefined) {
-  if (!isCurrent(slug, token)) return false;
-  cadCustomActive = Boolean(isCustom);
-  renderCadNote();
-  return true;
+function clearCadDownloads() {
+  const menu = byId("demo-cad-menu");
+  const count = byId("demo-cad-count");
+  const list = byId("demo-cad-list");
+  if (!menu || !count || !list) return;
+  menu.open = false;
+  menu.hidden = true;
+  count.textContent = "0";
+  list.replaceChildren();
 }
 
 function setViewerHtml(slug, html = null, token = undefined) {
@@ -312,6 +302,9 @@ function setDownloads(slug, overrides = null, token = undefined) {
     if (!overrides.threemfUrl || !overrides.fcadUrl) {
       throw new TypeError("setDownloads requires both threemfUrl and fcadUrl");
     }
+    // pre-exported CAD formats reflect default dimensions only, so invalidate & hide them while custom sliders are active
+    cadToken += 1;
+    clearCadDownloads();
     swapBlobUrl("threemf", overrides.threemfUrl);
     swapBlobUrl("fcad", overrides.fcadUrl);
     link3mf.href = overrides.threemfUrl;
@@ -321,6 +314,8 @@ function setDownloads(slug, overrides = null, token = undefined) {
     swapBlobUrl("fcad", null);
     link3mf.href = `${folder}/${slug}.3mf`;
     linkFcad.href = `${folder}/model.fcad`;
+    const nextCadToken = ++cadToken;
+    loadCadDownloads(slug, token, nextCadToken);
   }
   link3mf.download = `${slug}.3mf`;
   linkFcad.download = `${slug}.fcad`;
@@ -359,7 +354,6 @@ function restoreDefaults(slug, token = undefined) {
   byId("demo-export").textContent = `feruscad export ${slug}.fcad ${part.parameter}`;
   setDownloads(slug, null, token);
   setViewerHtml(slug, null, token);
-  setCustomCadNote(slug, false, token);
   const mySourceToken = ++sourceToken;
   const myCheckToken = ++checkToken;
   fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken);
@@ -380,25 +374,27 @@ const FORMAT_LABELS = {
 
 const EDITABILITY_LABELS = {
   editable_history: "Editable history",
+  numeric_features: "Numeric features",
+  numeric_and_fixed: "Numeric + fixed solid",
+  checked_intermediate_solid: "Checked intermediate solid",
   fixed_solid: "Fixed solid",
   mesh: "Mesh",
   source: "Source",
 };
 
-async function loadCadDownloads(slug, expectedToken) {
+async function loadCadDownloads(slug, expectedSelectionToken, expectedCadToken) {
   const menu = byId("demo-cad-menu");
   const count = byId("demo-cad-count");
   const list = byId("demo-cad-list");
   const note = byId("demo-cad-note");
   if (!menu || !count || !list || !note) return;
-  menu.open = false;
-  menu.hidden = true;
-  list.replaceChildren();
+  const isCurrentCad = () => isCurrent(slug, expectedSelectionToken) && cadToken === expectedCadToken;
+  clearCadDownloads();
   try {
     const answer = await fetch(`demos/${slug}/downloads/downloads.json`);
-    if (!answer.ok) return;
+    if (!answer.ok || !isCurrentCad()) return;
     const manifest = await answer.json();
-    if (!isCurrent(slug, expectedToken)) return;
+    if (!isCurrentCad()) return;
     const items = (manifest.downloads || []).filter((entry) => entry.format !== "fcad" && entry.format !== "3mf");
     if (!items.length) return;
     const fragment = document.createDocumentFragment();
@@ -426,14 +422,12 @@ async function loadCadDownloads(slug, expectedToken) {
     list.replaceChildren(fragment);
     count.textContent = String(items.length);
     const hasPartOnly = items.some((entry) => entry.scope === "part") && items.some((entry) => entry.scope === "assembly");
-    cadHasPartOnly = hasPartOnly;
-    cadNoteBase = hasPartOnly
+    note.textContent = hasPartOnly
       ? "Verified offline readback; native desktop CAD app opening not yet verified. Multi-part models include full assemblies where supported and individual parts where a format accepts one solid. CAD files contain fixed solids—use the .fcad source to change dimensions."
       : "Verified offline readback; native desktop CAD app opening not yet verified. CAD files below contain fixed solids—use the .fcad source to change dimensions.";
-    renderCadNote();
     menu.hidden = false;
   } catch {
-    if (isCurrent(slug, expectedToken)) menu.hidden = true;
+    if (isCurrentCad()) clearCadDownloads();
   }
 }
 
@@ -445,7 +439,6 @@ function show(tab) {
   const mySelectionToken = ++selectionToken;
   const mySourceToken = ++sourceToken;
   const myCheckToken = ++checkToken;
-  cadCustomActive = false;
   swapBlobUrl("viewer", null);
   viewerCustomized = false;
   const folder = `demos/${slug}`;
@@ -466,7 +459,6 @@ function show(tab) {
   byId("demo-testing").textContent = part.guide.testing;
   fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken);
   fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken);
-  loadCadDownloads(slug, mySelectionToken);
   document.dispatchEvent(new CustomEvent("feruscad:demo-change", { detail: { slug, part, token: mySelectionToken } }));
   if (first) return;
   const view = byId("demo-view");
@@ -485,7 +477,6 @@ window.FERUSCAD_SHOWCASE = {
   getCachedStaticText: (slug, file) => staticTextCache.get(`${slug}/${file}`),
   setDownloads: (slug, overrides = null, token = undefined) => setDownloads(slug, overrides, token),
   setViewerHtml: (slug, html = null, token = undefined) => setViewerHtml(slug, html, token),
-  setCustomCadNote: (slug, isCustom, token = undefined) => setCustomCadNote(slug, isCustom, token),
   restoreDefaults: (slug, token = undefined) => restoreDefaults(slug, token),
   setExportCommand: (slug, text, token = undefined) => {
     if (!isCurrent(slug, token)) return false;
