@@ -1349,3 +1349,123 @@ fn real_parts_keep_live_geometry_and_disclose_cross_part_checks() {
         }
     }
 }
+
+#[test]
+fn bound_parts_keep_discarded_helper_calls_in_their_own_scope() {
+    for call in [r#"part("sample", slab()?)?"#, r#"make_part("sample")?"#] {
+        let source = Source::new(
+            "owner.fcad",
+            format!(
+                r#"//! Selected part
+fn slab() -> Result<Solid> {{
+    let _ = circle(radius: 1mm)?
+    rectangle(width: 20mm, height: 10mm)?.extrude(5mm)
+}}
+fn make_part(name: Text) -> Result<Part> {{ part(name, slab()?) }}
+fn build() -> Result<Design> {{
+    let p = {call}
+    let sibling = part("other", rectangle(width: 12mm, height: 10mm, at: (40mm,0mm))?.extrude(2mm)?)?
+    design(parts: [p,sibling])
+}}"#
+            ),
+        );
+        for result in [
+            lower(&source, key("model")),
+            lower_part(&source, key("model"), key("sample")),
+        ] {
+            let missed = result.unwrap().into_complete().unwrap_err();
+            assert!(
+                missed
+                    .omissions()
+                    .iter()
+                    .any(|note| note.what == IntentKind::Features
+                        && note.why == "line 3: circle(radius: 1mm)"),
+                "{call} {:?}",
+                missed.omissions()
+            );
+        }
+        let other = strict(&source, "other");
+        assert_eq!(other.parts().len(), 1);
+    }
+}
+
+#[test]
+fn selected_parts_keep_their_own_loop_block_and_branch_inputs() {
+    for body in [
+        r#"let rows: List<(Text, Length, Length)> = [("first", w, 0mm), ("second", 20mm, 40mm)]
+    let parts = for (name, size, x) in rows {
+        part(name, rectangle(width: size, height: 10mm, at: (x,0mm))?.extrude(5mm)?)?
+    }
+    design(parts: parts)"#,
+        r#"let p = { let size = w
+        part("first", rectangle(width: size, height: 10mm)?.extrude(5mm)?)? }
+    design(parts: [p])"#,
+        r#"let p = if true { let size = w
+        part("first", rectangle(width: size, height: 10mm)?.extrude(5mm)?)? }
+    else { part("other", rectangle(width: 4mm, height: 4mm)?.extrude(5mm)?)? }
+    design(parts: [p])"#,
+    ] {
+        let source = Source::new(
+            "locals.fcad",
+            format!(
+                r#"//! Parts with local dimensions
+/// Width
+input w: Length = 12mm in 10mm..=20mm
+fn build() -> Result<Design> {{
+    {body}
+}}"#
+            ),
+        );
+        let selected = strict(&source, "first");
+        assert_eq!(selected.model().requirements().len(), 2);
+        let updated = check_edit(&source, &selected, "w", mm(18.).into());
+        assert!((updated.parts()[0].single_body().unwrap().solid.volume() - 900.).abs() < 1e-7);
+        if body.contains("second") {
+            let other = strict(&source, "second");
+            assert!(other.model().parameters().value(&key("w")).is_err());
+        }
+    }
+}
+
+#[test]
+fn unsupported_checks_survive_discarded_elements_and_fold_initializers() {
+    for binding in [
+        "let pair = (checked_width(w)?, 20mm)\n    let width = pair.y",
+        "let width = for (_, x) in [(checked_width(w)?, 5mm)] with _s = 1mm { x }",
+        "let width = for _i in 0..1 with _s = checked_width(w)? { 5mm }",
+    ] {
+        let source = Source::new(
+            "checks.fcad",
+            format!(
+                r#"//! Checked width
+/// Width
+input w: Length = 10mm in 5mm..=15mm
+fn checked_width(x: Length) -> Result<Length> {{
+    ensure(x >= 8mm, "too narrow")?
+    Ok(x)
+}}
+fn build() -> Result<Design> {{
+    {binding}
+    design(parts: [part("sample",rectangle(width: width, height: 10mm)?.extrude(5mm)?)?])
+}}"#
+            ),
+        );
+        let _ = evaluate(&source, &[]);
+        for result in [
+            lower(&source, key("model")),
+            lower_part(&source, key("model"), key("sample")),
+        ] {
+            let losses = match result {
+                Ok(Capture::Partial(partial)) => partial.omissions().to_vec(),
+                Err(Error::Model(ModelError::Empty, notes)) => notes,
+                other => panic!("{binding} {other:?}"),
+            };
+            assert!(
+                losses
+                    .iter()
+                    .any(|note| note.why.contains("checked_width(w)")),
+                "{binding} {losses:?}"
+            );
+        }
+    }
+}

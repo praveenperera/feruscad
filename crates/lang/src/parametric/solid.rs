@@ -412,9 +412,8 @@ impl Lower<'_> {
         for item in parts.items()? {
             if let Some((_, name)) = item.any_part_raw_and_key()
                 && self.scope.includes(&Owner::Part(name))
-                && let Some(caller) = self.expansion.callers.get(&item.site())
             {
-                self.reach(*caller);
+                self.reach_origin(item.site());
             }
             let mut owner = Owner::Global;
             if let Some((raw, name)) = item.part_raw_and_key() {

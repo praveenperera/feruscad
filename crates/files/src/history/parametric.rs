@@ -810,8 +810,13 @@ impl ParametricModel {
         known.map_err(|why| formula_error(parameter.as_str(), why))?;
         let parameters = own.parameters.driven_by(parameter);
         let mut found = Affected::default();
+        let mut moved_faces = BTreeMap::new();
         for part in &own.parts {
             for body in part.bodies() {
+                moved_faces
+                    .entry(&part.name)
+                    .or_insert_with(BTreeSet::new)
+                    .extend(body.moved_faces(&parameters));
                 for (name, driving, faces) in body.driven() {
                     let is_moved = |face: &&FaceName| {
                         found.features.iter().any(|(owner, owner_body, own)| {
@@ -829,10 +834,13 @@ impl ParametricModel {
             }
         }
         let is_moved = |part: &Key, face: &FaceName| {
-            found
-                .features
-                .iter()
-                .any(|(owner, _, own)| owner == part && own.as_str() == face.feature_name())
+            moved_faces
+                .get(part)
+                .is_some_and(|owners| owners.contains(face.feature_name()))
+                || found
+                    .features
+                    .iter()
+                    .any(|(owner, _, own)| owner == part && own.as_str() == face.feature_name())
         };
         let is_driven = |formulas: Vec<&Formula>| {
             let mut all = formulas.into_iter();

@@ -69,6 +69,14 @@ fn roots_and_trig_check_units_and_domain() {
     for (expr, want) in [
         (Formula::mm(4.).squared().sqrt(), Formula::mm(4.)),
         (Formula::number(9.).sqrt(), Formula::number(3.)),
+        (
+            Formula::degrees(45.).squared().sqrt(),
+            Formula::degrees(45.),
+        ),
+        (
+            Formula::mm(2.).squared().squared().sqrt(),
+            Formula::mm(2.).squared(),
+        ),
         (Formula::degrees(90.).sin(), Formula::number(1.)),
         (Formula::degrees(180.).cos(), Formula::number(-1.)),
     ] {

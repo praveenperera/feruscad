@@ -14,18 +14,27 @@ type Frame = BTreeMap<Span, Value>;
 pub(super) struct Expansion {
     frames: Vec<Frame>,
     helpers: Vec<(Span, Span)>,
-    pub(super) callers: BTreeMap<Site, Span>,
+    origins: BTreeMap<Site, PartOrigin>,
     rounds: usize,
     visits: usize,
     instance: usize,
 }
 
+struct PartOrigin {
+    binding: Option<Span>,
+    caller: Option<Span>,
+}
+
 impl Expansion {
-    pub(super) fn record_caller(&mut self, site: Site) {
-        if let Some((_, caller)) = self.helpers.first() {
-            self.callers.insert(site, *caller);
-        }
+    pub(super) fn record_part(&mut self, site: Site, owner: &super::Owner) {
+        let binding = match owner {
+            super::Owner::Binding(span) => Some(*span),
+            _ => None,
+        };
+        let caller = self.helpers.first().map(|(_, span)| *span);
+        self.origins.insert(site, PartOrigin { binding, caller });
     }
+
     pub(super) fn visit(&mut self) -> bool {
         self.visits += 1;
         self.visits <= 100_000
@@ -114,6 +123,19 @@ pub(super) fn fits(formula: &Formula) -> bool {
 }
 
 impl Lower<'_> {
+    pub(super) fn reach_origin(&mut self, site: Site) {
+        if let Some(origin) = self.expansion.origins.get(&site) {
+            if let (super::Scope::Part { reached, .. }, Some(binding)) =
+                (&mut self.scope, origin.binding)
+            {
+                reached.insert(binding);
+            }
+            if let Some(caller) = origin.caller {
+                self.reach(caller);
+            }
+        }
+    }
+
     pub(super) fn node(&mut self, span: Span, kind: Kind) -> Value {
         self.expansion.instance += 1;
         let kind = match kind {
@@ -250,6 +272,9 @@ impl Lower<'_> {
         self.expansion.rounds += values.len();
         let mut state = step.state.as_ref().map(|(_, init)| self.expr(init));
         if let Some(initial) = &state {
+            if matches!(initial.kind, Kind::Unknown) {
+                return None;
+            }
             initial.calls(&mut self.calls, &self.active);
         }
         let mut items = Vec::new();

@@ -415,7 +415,7 @@ fn build() -> Result<Design> {
     let pin = cylinder_along(radius: 1mm, from: (0mm,0mm,-1mm), to: (1mm,0mm,drop))?
     let body = outline.extrude(-drop)?.join(pin)?
     let by = turn(spin, around: Z).then((drop * cos(spin), drop * sin(spin), drop * tan(spin)))
-    design(parts: [part("base", body.moved(by)?, print: turn(spin, around: X))?])
+    design(parts: [part("base", body.moved(by)?, print: turn(sqrt(spin * spin), around: X))?])
 }"#;
     let model = lower(&Source::new("moving.fcad", text), key("moving"))
         .unwrap()

@@ -350,6 +350,18 @@ impl PlannedPart {
             .collect()
     }
 
+    /// Direct parameter references in the bodies and their common print transform.
+    pub fn parameters(&self) -> BTreeSet<Key> {
+        let mut keys = BTreeSet::new();
+        for body in self.bodies() {
+            body.collect_parameters(&mut keys);
+        }
+        if let Some(print) = &self.print {
+            keys.extend(driving(print.sizes(), None));
+        }
+        keys
+    }
+
     /// Sketch equations across all bodies, with the name and provenance of each step
     pub fn constraints(&self) -> impl Iterator<Item = (&Key, Origin, &super::PlannedRule)> {
         self.bodies().flat_map(PlannedBody::constraints)
@@ -656,6 +668,26 @@ impl PlannedBody {
         })
     }
 
+    fn collect_parameters(&self, keys: &mut BTreeSet<Key>) {
+        keys.extend(driving(self.first.sizes(), self.first.sketch()));
+        for step in &self.then {
+            if let Some(tool) = step.construction() {
+                tool.collect_parameters(keys);
+            }
+            keys.extend(driving(step.sizes(), step.sketch()));
+        }
+    }
+
+    /// Face names from stock that a driven rigid motion can relocate.
+    pub(super) fn moved_faces(&self, parameters: &BTreeSet<Key>) -> BTreeSet<String> {
+        let Some(last) = self.then.iter().rposition(|step| {
+            matches!(&step.work, Work::Move(by) if !driving(by.sizes(), None).is_disjoint(parameters))
+        }) else {
+            return BTreeSet::new();
+        };
+        self.face_owners_through(last)
+    }
+
     /// Every step with the parameters in its stock and its own sizes
     pub(super) fn driven(&self) -> Vec<(&Key, BTreeSet<Key>, Vec<&FaceName>)> {
         let first = &self.first;
@@ -679,9 +711,14 @@ impl PlannedBody {
 
     /// The names that faces of the finished body can have
     pub(super) fn face_owners(&self) -> BTreeSet<String> {
+        self.face_owners_through(self.then.len())
+    }
+
+    fn face_owners_through(&self, stage: usize) -> BTreeSet<String> {
         let mut all: BTreeSet<String> = self
             .members()
             .into_iter()
+            .filter(|member| member.stage <= stage)
             .map(|m| m.name.to_string())
             .collect();
         all.extend(self.imported_names());

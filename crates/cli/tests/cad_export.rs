@@ -2181,3 +2181,27 @@ fn examples_plate_exports_strict_editable_history_in_all_four_cad_formats() {
         assert_eq!(entry["editability"], "editable_history", "{entry}");
     }
 }
+
+#[test]
+fn strict_part_export_keeps_discarded_helper_calls() {
+    for call in [r#"part("pin", slab()?)?"#, r#"make_part("pin")?"#] {
+        let model = format!(
+            r#"//! Selected pin
+fn slab() -> Result<Solid> {{
+    let _ = circle(radius: 1mm)?
+    rectangle(width: 20mm, height: 10mm)?.extrude(5mm)
+}}
+fn make_part(name: Text) -> Result<Part> {{ part(name, slab()?) }}
+fn build() -> Result<Design> {{
+    let p = {call}
+    design(parts: [p])
+}}"#
+        );
+        let folder = Folder::new("cad-helper-omission", &[("model.fcad", &model)]);
+        let reason = strict_refusal(&folder, "--fcstd", "pin.FCStd", "circle(radius: 1mm)");
+        assert_has(
+            &reason,
+            &["capture_omission", "strict FreeCAD history refused for pin"],
+        );
+    }
+}

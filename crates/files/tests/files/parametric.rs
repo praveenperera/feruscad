@@ -539,6 +539,40 @@ fn ids_stay_through_edits_and_new_names_and_no_id_comes_twice() {
 }
 
 #[test]
+fn a_driven_move_carries_the_base_faces_and_their_mates() {
+    use feruscad_files::parametric::PlannedTransform;
+    let mut parts = bracket_parts();
+    let mut formulas = parts.parameters.formulas().to_vec();
+    formulas.push((key("lift"), Formula::mm(2.)));
+    parts.parameters = Parameters::new(formulas).unwrap();
+    parts.parts[0].single_body_mut().unwrap().then.push(later(
+        "raise",
+        Work::Move(PlannedTransform::Translate([
+            Formula::mm(0.),
+            Formula::mm(0.),
+            of("lift"),
+        ])),
+    ));
+    let model = ParametricModel::new(key("bracket"), parts).unwrap();
+    let affected = model.affected_by(&key("lift")).unwrap();
+    assert_eq!(
+        affected.features,
+        [(key("plate"), key("plate"), key("raise"))].into()
+    );
+    assert_eq!(affected.mates, [key("in_hole"), key("on_top")].into());
+    assert!(affected.requirements.contains(&key("lets_the_pin_in")));
+    for lift in [2., 7.] {
+        let built = model
+            .with_parameter(&key("lift"), Formula::mm(lift))
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        let foot = built.place(&key("left_pin")).unwrap().point(v3(0., 0., 0.));
+        assert_near(foot.z, lift - 5., 1e-6);
+    }
+}
+
+#[test]
 fn a_graph_says_what_drives_what_and_what_a_file_leaves_out() {
     let model = bracket();
     let affected = model.affected_by(&key("bore")).unwrap();

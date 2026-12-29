@@ -100,6 +100,9 @@ pub enum FormulaError {
         /// Each needs the next one, and the last one needs the first
         names: Vec<Key>,
     },
+    /// At least one unit exponent is odd.
+    #[error("{0} has no square root with integral unit powers")]
+    NoRoot(Dimension),
     /// Such as a length plus an angle, or a division by zero
     #[error("{formula}: {why}")]
     Math {
@@ -348,14 +351,10 @@ impl FormulaExpr {
             }
             Self::Sqrt(of) => {
                 let Worked { value, largest } = of.worked(known)?;
-                let dimension = if value.dimension == Dimension::NONE {
-                    Dimension::NONE
-                } else {
-                    value
-                        .expect(Dimension::AREA)
-                        .map_err(|e| refused(e.into()))?;
-                    Dimension::LENGTH
-                };
+                let dimension = value
+                    .dimension
+                    .root()
+                    .ok_or(FormulaError::NoRoot(value.dimension))?;
                 if value.value < 0. {
                     return Err(refused(QuantityError::NotFinite));
                 }

@@ -102,7 +102,8 @@ A role has to fit its folder. The other roles are `ledger`, `verifications`, `im
 A value has its amount in the stored unit, which is mm, degrees, tonnes, seconds and kelvin, with the exponents of its unit such as
 `"length": 1`. The signs are `plus`, `minus`, `times`, `over`, `minimum`, `maximum`, `negative`, `absolute`, `squared`, `sin`, `cos`, `tan` and `sqrt`.
 The three trigonometric operations take an angle and return a number. A square root takes a
-nonnegative area or unitless number and returns a length or unitless number, respectively.
+nonnegative value with even unit exponents and halves each exponent. For example, the
+square root of an area is a length, and the square root of a squared angle is an angle.
 Sketches keep their point definitions, constraints and loop orientation. Plane and face offsets are
 stored on the support itself (legacy `sketch.offset` fields are still accepted on read and migrated
 onto the plane or face support). A `pad` or `pocket` uses a sketch on a plane (`plane`), a flat face

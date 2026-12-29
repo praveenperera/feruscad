@@ -152,6 +152,7 @@ impl Syntax<'_> {
                     end: 0,
                 },
             )
+            .filter(move |(call, _)| call.end <= span.end)
             .map(|(_, (f, _))| f.body.span)
     }
 
@@ -207,4 +208,36 @@ fn written(expr: &Expr) -> Option<Vec<&Expr>> {
             .chain(arguments.iter().map(|arg| &arg.value))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_receiver_does_not_reach_its_enclosing_method() {
+        let source = Source::new(
+            "methods.fcad",
+            r#"//! Chained helpers
+fn inner(x: Length) -> Length { x }
+fn outer(x: Length) -> Length { 2 * x }
+fn build() -> Result<Design> {
+    let w = inner(5mm).outer()
+    design(parts: [part("sample", rectangle(width: w, height: 6mm)?.extrude(2mm)?)?])
+}"#,
+        );
+        with_syntax(&source, |syntax| {
+            let Statement::Let(binding) = &syntax.build().0[0] else {
+                panic!("missing binding")
+            };
+            let ExprKind::Method { target, .. } = &binding.value.kind else {
+                panic!("missing receiver")
+            };
+            let bodies = syntax.helper_bodies(target.span).collect::<Vec<_>>();
+            assert_eq!(bodies.len(), 1);
+            assert_eq!(source.slice(bodies[0]), "{ x }");
+            assert_eq!(syntax.helper_bodies(binding.value.span).count(), 2);
+        })
+        .unwrap();
+    }
 }

@@ -811,7 +811,15 @@ impl Lower<'_> {
                 _ => Kind::Unknown,
             },
             ExprKind::List(all) | ExprKind::Tuple(all) => {
-                Kind::Items(all.iter().map(|v| self.expr(v)).collect())
+                let mut items = Vec::with_capacity(all.len());
+                for element in all {
+                    let value = self.expr(element);
+                    if matches!(value.kind, Kind::Unknown) {
+                        self.omitted(self.active.clone(), IntentKind::Features, element.span);
+                    }
+                    items.push(value);
+                }
+                Kind::Items(items)
             }
             ExprKind::Unary(Unary::Minus, x) => {
                 let x = self.expr(x);
@@ -872,7 +880,7 @@ impl Lower<'_> {
         let node = self.node(e.span, kind);
         match node.call() {
             "part" | "part_of_bodies" => {
-                self.expansion.record_caller(node.site());
+                self.expansion.record_part(node.site(), &self.active);
                 node
             }
             "join_all" | "cut_all" => self.boolean_list(&node).unwrap_or(node),
@@ -1115,6 +1123,20 @@ impl Lower<'_> {
         } else {
             BTreeMap::new()
         };
+        if let Scope::Part { reached, .. } = &mut self.scope {
+            let mut used: BTreeSet<_> = self
+                .parts
+                .parts
+                .iter()
+                .flat_map(|part| part.parameters())
+                .collect();
+            for (span, key, formula) in self.formulas.iter().rev() {
+                if used.contains(key) {
+                    reached.insert(*span);
+                    used.extend(formula.parameters());
+                }
+            }
+        }
         let mut checks = CheckParams::new(&self.formulas, &self.scope, &input_keys);
         if let Some(design) = &design {
             self.design_requirements(design, &captured, &mut checks);
