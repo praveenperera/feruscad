@@ -77,7 +77,10 @@ fn every_registered_operation_has_a_shared_ir_disposition() {
             }
         }
     }
-    assert_eq!((seen.len(), replayable, gaps), (102, 13, 88));
+    // Headed drills and rounded profiles extend Drill and Extrude. Fits and insertion
+    // orders are requirements. None adds another solid operation kind.
+    let fixed = seen.len() - replayable - gaps;
+    assert_eq!((seen.len(), replayable, gaps, fixed), (102, 13, 88, 1));
 }
 
 fn expect_construction(solid: &Solid, kind: OperationKind, class: ConstructionClass) {
@@ -203,7 +206,7 @@ const ASSEMBLY: SdkStatus = SdkStatus::TrackedSdkGap {
 };
 const CHECK: SdkStatus = SdkStatus::TrackedSdkGap {
     rank: 7,
-    reason: "SDK fits and checks need shared requirements and invalidation",
+    reason: "press fits, side measurements, tool access and removal still need shared checks",
 };
 const PRINT: SdkStatus = SdkStatus::TrackedSdkGap {
     rank: 7,
@@ -458,7 +461,7 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
     declaration(
         requirements,
         "struct PartFit",
-        "first: FitSide, second: FitSide, rule: FitRule",
+        "first: FitSide, second: FitSide, rule: FitRule, dimensions: Option<Box<FitDimensions>>",
         CHECK,
     );
     declaration(

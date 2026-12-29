@@ -1,8 +1,8 @@
 //! The box with a lid as a model whose lengths can be edited without the program
 
 use feruscad::{
-    Check, Fit, Formula, IntentKind, ItemId, Key, Length, Name, ParametricCapture, ParametricModel,
-    Printer, Solid, Status, mm,
+    Check, Exceptions, Fit, Formula, Key, Length, Name, ParametricCapture, ParametricModel,
+    Printer, Solid, Status, Subject, Verdict, mm,
 };
 use feruscad_models::{Model, Starter};
 
@@ -24,10 +24,10 @@ fn key(name: &str) -> Key {
 
 fn captured() -> ParametricModel {
     let design = starter(USUAL).parametric(&Printer::unmeasured()).unwrap();
-    let ParametricCapture::Partial(partial) = design.to_parametric().unwrap() else {
-        panic!("a design with a fit is never complete");
+    let ParametricCapture::Complete(model) = design.to_parametric().unwrap() else {
+        panic!("Starter lost authored intent");
     };
-    partial.into_partial_model()
+    model
 }
 
 /// The solids that the program builds from plain lengths
@@ -44,6 +44,10 @@ fn fresh(sizes: [f64; 4]) -> [Solid; 2] {
 #[track_caller]
 fn rebuilds_as(model: &ParametricModel, sizes: [f64; 4]) {
     let rebuilt = model.rebuild().unwrap();
+    assert_eq!(
+        rebuilt.model().status(&key("base_lid_clearance")).unwrap(),
+        &Status::Measured
+    );
     for (name, solid) in ["base", "lid"].into_iter().zip(fresh(sizes)) {
         let part = rebuilt.part(&key(name)).unwrap();
         let (volume, bounds) = (solid.volume().in_mm3(), solid.bounds());
@@ -101,37 +105,66 @@ fn every_length_edits_like_a_fresh_build() {
 }
 
 #[test]
-fn the_lid_keeps_its_turn_for_the_bed_and_the_fit_is_named_as_missing() {
-    let design = starter(USUAL).parametric(&Printer::unmeasured()).unwrap();
-    let partial = design.to_parametric().unwrap().into_complete().unwrap_err();
-    let lost: Vec<(IntentKind, &str)> = partial
-        .omissions()
-        .iter()
-        .map(|own| (own.what, own.why.as_str()))
-        .collect();
-    assert_eq!(
-        lost,
-        [(
-            IntentKind::Requirements,
-            "clearance between base and lid: the model cannot check how parts fit"
-        )]
-    );
-    let of: Vec<ItemId> = partial.omissions().iter().map(|own| own.of).collect();
-    let model = partial.into_partial_model();
+fn the_lid_keeps_its_turn_for_the_bed_and_its_clearance() {
+    let model = captured();
     let fit = key("base_lid_clearance");
-    assert_eq!(
-        of,
-        [ItemId::Requirement(model.requirement_id(&fit).unwrap())]
-    );
     let rebuilt = model.rebuild().unwrap();
     let print = |part: &str| rebuilt.part(&key(part)).unwrap().print;
     assert_eq!(print("base"), None);
     let [x, y, z, origin] = print("lid").unwrap().map().columns();
     assert_eq!([x.x, y.y, z.z], [1.0, -1.0, -1.0]);
     assert_eq!([origin.x, origin.y, origin.z], [0.0; 3]);
-    assert_eq!(rebuilt.model().status(&fit).unwrap(), &Status::Unchecked);
+    assert_eq!(rebuilt.model().status(&fit).unwrap(), &Status::Measured);
     let asked = model.requirements().find(|(own, _)| own.name == fit);
-    assert!(matches!(asked.unwrap().0.check, Check::Outside));
+    assert!(matches!(
+        asked.unwrap().0.check,
+        Check::Clearance {
+            pulled: Some(_),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_shallow_box_loses_clearance_even_after_lifting_the_lid() {
+    // All in-range sizes leave room. Below the height range the lip can hit the floor.
+    let fit = key("base_lid_clearance");
+    let before = captured().rebuild().unwrap();
+    for (height, passes) in [(10., true), (4.1, false)] {
+        let model = before
+            .model()
+            .with_parameter(&key("height"), Formula::mm(height))
+            .unwrap();
+        assert!(matches!(
+            model.status(&fit).unwrap(),
+            Status::Invalidated { .. }
+        ));
+        let rebuilt = model.rebuild().unwrap();
+        let fresh = starter([60., 40., height, 2.])
+            .build(&Printer::unmeasured())
+            .unwrap();
+        let report = match fresh.verify(&Exceptions::none()) {
+            Ok(good) => good.report().clone(),
+            Err(bad) => bad.report,
+        };
+        let answer = report
+            .answers
+            .iter()
+            .find(|a| a.subject == Subject::Clearance)
+            .unwrap();
+        assert!(
+            matches!(
+                (
+                    passes,
+                    answer.verdict,
+                    rebuilt.model().status(&fit).unwrap()
+                ),
+                (true, Verdict::Holds(_), Status::Measured)
+                    | (false, Verdict::Fails(_), Status::Failed { .. })
+            ),
+            "{answer:?}"
+        );
+    }
 }
 
 #[test]

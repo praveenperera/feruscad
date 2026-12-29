@@ -4,21 +4,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
     Check, Formula, IntentKind, ItemId, Key, Limit, Measurement, ModelParts, Occurrence, Origin,
-    Outcome, ParametricModel, PlannedMate, PlannedPart, PlannedRequirement, PlannedTransform,
-    Purpose, Transfer,
+    Outcome, ParametricModel, PlannedDirection, PlannedInsertStep, PlannedMate, PlannedPart,
+    PlannedRequirement, PlannedTransform, Purpose, Transfer,
 };
 use feruscad_kernel::Placement;
 
 use super::expr::{CheckName, ParamScope, Scope};
 use super::lower::{self, Lowered};
-use super::sketch::Dimensions;
+use super::sketch::{Dimensions, exact};
 use super::{ParametricCapture, ParametricError as Error, SolidRecipe};
 use super::{mates, rigid};
 use crate::assembly::{Mating, PlacedBy};
 use crate::group::RigidGroup;
 use crate::input::Input;
 use crate::part::{Make, Stock};
-use crate::require::{PartRule, Rule};
+use crate::require::{FitRule, GAP_WITHIN, GapLimits, PartRule, Rule};
+use crate::{AssemblyOrder, Direction, Gap, Point3, Printer, Sides};
 use crate::{Body, Design, Move, Name, Part, PartFit, Requirement, Solid};
 
 type Result<T> = std::result::Result<T, Error>;
@@ -66,8 +67,9 @@ impl Design {
     /// [reference part](Part::as_reference) of several bodies, which can share room. The model never says
     /// that a design is verified
     ///
-    /// The turn of [`Part::with_print`] goes with its part. Anything else, such as fits, motions,
-    /// filaments and other options for printing, is not in the model.
+    /// The model also checks closest clearances, contact and straight insertions at the solved
+    /// places. The turn of [`Part::with_print`] goes with its part. Other fits, motions,
+    /// filaments and other options for printing stay outside the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
     /// capture is only partial then. The [`Printer`](crate::Printer) stays with the design
     ///
@@ -94,8 +96,7 @@ impl Design {
     pub fn to_parametric(&self) -> Result<ParametricCapture> {
         let Self {
             name,
-            // what it says about gaps is in the solids already
-            printer: _,
+            printer,
             parts,
             fits,
             requirements,
@@ -137,10 +138,11 @@ impl Design {
             }
         }
         for requirement in requirements {
-            draft.requirement(requirement)?;
+            draft.requirement(requirement, fits)?;
         }
         for fit in fits {
-            draft.fit(fit);
+            fit.tag().within(scope)?;
+            draft.fit(fit, printer, parts);
         }
         for group in rigid_groups {
             draft.group(group);
@@ -380,14 +382,17 @@ impl Draft {
         }
     }
 
-    fn requirement(&mut self, requirement: &Requirement) -> Result<()> {
+    fn requirement(&mut self, requirement: &Requirement, fits: &[PartFit]) -> Result<()> {
         let Some(PartRule { part, rule }) = requirement.rule() else {
             let kind = requirement.kind();
             let parts: Vec<&str> = requirement.names().into_iter().map(Name::as_str).collect();
             let about = parts.first().copied().unwrap_or("design");
             let reason = format!("{kind} of {}", parts.join(", "));
-            let why = format!("{reason}: the model cannot check this kind of requirement");
-            self.requires_outside(about, &format!("_{}", kind.replace(' ', "_")), reason, why);
+            let check = match requirement.order() {
+                Some(order) => self.order(order, fits),
+                None => Err("the model cannot check this kind of requirement"),
+            };
+            self.placed_check(about, kind, reason, check);
             return Ok(());
         };
         let key = key_of(part)?;
@@ -450,13 +455,160 @@ impl Draft {
         Ok(())
     }
 
-    fn fit(&mut self, fit: &PartFit) {
+    fn placed_check(&mut self, about: &str, kind: &str, reason: String, check: PlacedCheck) {
+        let tail = format!("_{}", kind.replace(' ', "_"));
+        match check {
+            Ok(check) => {
+                self.requires(about, &tail, reason, check);
+            }
+            Err(detail) => {
+                let why = format!("{reason}: {detail}");
+                self.requires_outside(about, &tail, reason, why);
+            }
+        }
+    }
+
+    /// Rebuilt::placed uses part keys only when the model has no occurrences.
+    fn placed(&self, part: &Name) -> std::result::Result<Key, &'static str> {
+        let key = key_of(part).map_err(|_| "invalid part name")?;
+        if !self.faces.contains_key(&key) {
+            return Err("the part is not in the model");
+        }
+        if self.unlike.contains_key(&key) {
+            return Err("the part has a different printed shape or overlapping bodies");
+        }
+        if self.occurrences.is_empty() {
+            return Ok(key);
+        }
+        let mut occurrences = self.occurrences.iter().filter(|own| own.part == key);
+        let Some(only) = occurrences.next() else {
+            return Err("missing occurrence");
+        };
+        if occurrences.next().is_some() {
+            return Err("ambiguous occurrence");
+        }
+        if self.losses.iter().any(|loss| match loss.what {
+            IntentKind::Mates if matches!(loss.of, About::Model) => true,
+            IntentKind::Mates | IntentKind::Places => {
+                matches!(&loss.of, About::Occurrence(name) if *name == only.name)
+            }
+            _ => false,
+        }) {
+            return Err("the model cannot recover the placement after edits");
+        }
+        Ok(only.name.clone())
+    }
+
+    fn order(&self, order: &AssemblyOrder, fits: &[PartFit]) -> PlacedCheck {
+        if let Some(why) = order.unsupported_check(fits) {
+            return Err(why);
+        }
+        let base = order
+            .base()
+            .iter()
+            .map(|name| self.placed(name))
+            .collect::<std::result::Result<_, _>>()?;
+        let mut steps = Vec::new();
+        for step in order.steps() {
+            steps.push(PlannedInsertStep {
+                part: self.placed(step.part_name())?,
+                approach: direction(step.approach_direction()),
+                distance: Formula::mm(step.distance().in_mm()),
+            });
+        }
+        Ok(Check::AssemblyOrder { base, steps })
+    }
+
+    fn fit(&mut self, fit: &PartFit, printer: &Printer, parts: &[Part]) {
         let [first, second] = fit.sides().map(|side| side.item().name());
         let kind = fit.kind();
         let reason = format!("{kind} between {first} and {second}");
-        let why = format!("{reason}: the model cannot check how parts fit");
-        let tail = format!("_{}", kind.replace(' ', "_"));
-        self.requires_outside(&format!("{first}_{second}"), &tail, reason, why);
+        let check = self.fit_check(fit, printer, parts);
+        self.placed_check(&format!("{first}_{second}"), kind, reason, check);
+    }
+
+    fn fit_check(&self, fit: &PartFit, printer: &Printer, parts: &[Part]) -> PlacedCheck {
+        if fit
+            .sides()
+            .iter()
+            .any(|side| side.inside().is_some() || side.item().which() != crate::item::Which::Whole)
+        {
+            return Err("the fit names a body, piece or pin instead of a whole part");
+        }
+        let [first, second] = fit.parts();
+        let first = self.placed(first)?;
+        let second = self.placed(second)?;
+        let d = fit.dimensions.as_deref();
+        let tolerance = |value: crate::Length| {
+            d.and_then(|d| d.within.as_ref())
+                .map_or_else(|| Formula::mm(value.in_mm()), exact)
+        };
+        match fit.rule {
+            FitRule::Clearance {
+                gap,
+                within,
+                pull,
+                in_round_hole,
+                sides,
+            } => {
+                if in_round_hole {
+                    return Err("in_round_hole needs the printer's hole allowance");
+                }
+                if sides != Sides::Closest {
+                    return Err("on_sides requires directional measurements");
+                }
+                if matches!(gap, Gap::Fit(_))
+                    && parts
+                        .iter()
+                        .filter(|p| fit.parts().contains(&p.name()))
+                        .flat_map(Part::bodies)
+                        .any(|b| b.filament().is_some())
+                {
+                    return Err("the model lacks the filament data that determines how parts fit");
+                }
+                let gap = d
+                    .and_then(|d| d.gap.as_ref())
+                    .map_or_else(|| Formula::mm(printer.gap(gap).in_mm()), exact);
+                let within = tolerance(within.gap());
+                // The SDK constructs an exact clearance with the default tolerance before
+                // applying a tighter one. A single IR check only sees the final tolerance.
+                if !gap.is_fixed()
+                    && !self
+                        .sizes
+                        .minimum(&gap)
+                        .is_some_and(|min| GapLimits::new(min, 0., GAP_WITHIN).is_ok())
+                    && !self
+                        .sizes
+                        .minimum(&within)
+                        .is_some_and(|min| min >= GAP_WITHIN)
+                {
+                    return Err(
+                        "the dynamic gap can fail the SDK default tolerance before within is applied",
+                    );
+                }
+                let pulled = match d.and_then(|d| d.pull.as_ref()) {
+                    Some(by) => Some([exact(&by.x), exact(&by.y), exact(&by.z)]),
+                    None if pull == Point3::ORIGIN => None,
+                    None => Some([pull.x, pull.y, pull.z].map(|v| Formula::mm(v.in_mm()))),
+                };
+                Ok(Check::Clearance {
+                    between: [first, second],
+                    gap,
+                    within,
+                    pulled,
+                })
+            }
+            FitRule::RestsOn(options) => Ok(Check::RestsOn {
+                upper: first,
+                lower: second,
+                down: direction(options.down),
+                within: tolerance(options.within),
+            }),
+            FitRule::Press { .. } | FitRule::PressBy { .. } => {
+                Err("press fits require a penetration check")
+            }
+            FitRule::Seats => Err("seats require contact on multiple sides"),
+        }
     }
 
     fn group(&mut self, group: &RigidGroup) {
@@ -505,6 +657,16 @@ impl Draft {
         }
         Ok(ParametricCapture::from_model(model))
     }
+}
+
+type PlacedCheck = std::result::Result<Check, &'static str>;
+
+fn direction(way: Direction) -> PlannedDirection {
+    if let Some(axis) = rigid::cardinal(way.0) {
+        return PlannedDirection::Cardinal(axis);
+    }
+    let v = way.0.vector();
+    PlannedDirection::Vector([v.x, v.y, v.z].map(Formula::mm))
 }
 
 /// Why the model cannot judge limits on a part as a check of the design does

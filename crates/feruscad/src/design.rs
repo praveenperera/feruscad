@@ -190,6 +190,9 @@ impl Design {
                 .within(Some(scope))
                 .step(&format!("part {}", part.name()))?;
         }
+        for fit in &self.fits {
+            fit.tag().within(Some(scope)).step("fit")?;
+        }
         if let Some(mating) = &self.mating {
             mating.tag().within(Some(scope)).step("mates")?;
         }

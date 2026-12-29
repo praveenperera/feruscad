@@ -9,7 +9,7 @@ use feruscad_units::{Clearance, Density, Length, Mass, Positive, Typed, Volume};
 
 use crate::digest::{Digested, Digester};
 use crate::displacement::StillRule;
-use crate::fault::{Fault, FaultCode, Result};
+use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::group::RigidGroup;
 use crate::hardware::{FastenerInstall, SpringInstall};
 use crate::item::PartItem;
@@ -19,6 +19,7 @@ use crate::motion::order::AssemblyOrder;
 use crate::motion::play::PartPlay;
 use crate::motion::rule::MotionRule;
 use crate::name::Name;
+use crate::parametric::{Dim, DimPoint3, ScopeTag};
 use crate::part::{Body, Part};
 use crate::piece::Piece;
 use crate::place::Direction;
@@ -137,6 +138,15 @@ pub struct PartFit {
     pub(crate) first: FitSide,
     pub(crate) second: FitSide,
     pub(crate) rule: FitRule,
+    // Verification uses the resolved rule. Capture also needs the authored formulas.
+    pub(crate) dimensions: Option<Box<FitDimensions>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FitDimensions {
+    pub gap: Option<Dim<Length>>,
+    pub within: Option<Dim<Length>>,
+    pub pull: Option<DimPoint3>,
 }
 
 /// What a fit asks for
@@ -171,8 +181,17 @@ impl Digested for PartFit {
             first,
             second,
             rule,
+            dimensions,
         } = self;
         d.all(&[first, second, rule]);
+        if let Some(sizes) = dimensions {
+            d.added("gap", sizes.gap.as_ref());
+            d.added("within", sizes.within.as_ref());
+            if let Some(by) = &sizes.pull {
+                d.text("pulled by");
+                d.all(&[&by.x, &by.y, &by.z]);
+            }
+        }
     }
 }
 
@@ -310,7 +329,57 @@ impl PartFit {
             first,
             second,
             rule,
+            dimensions: None,
         })
+    }
+
+    pub(crate) fn tag(&self) -> ScopeTag {
+        let Some(d) = &self.dimensions else {
+            return ScopeTag::Literal;
+        };
+        ScopeTag::all([
+            d.gap.as_ref().map_or(ScopeTag::Literal, Dim::tag),
+            d.within.as_ref().map_or(ScopeTag::Literal, Dim::tag),
+            d.pull.as_ref().map_or(ScopeTag::Literal, DimPoint3::tag),
+        ])
+    }
+
+    /// A clearance whose exact gap can be a formula.
+    pub fn clearance_dim(
+        first: impl Into<FitSide>,
+        second: impl Into<FitSide>,
+        gap: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let gap = gap.into();
+        gap.tag().unmixed().step("clearance")?;
+        let mut fit = Self::clearance(first, second, Clearance::new(gap.value())?)?;
+        if !gap.is_literal() {
+            fit.dimensions.get_or_insert_default().gap = Some(gap);
+        }
+        Ok(fit)
+    }
+
+    /// A contact check with a direction and a maximum travel that can be a formula.
+    pub fn rests_on_dim(
+        upper: impl Into<FitSide>,
+        lower: impl Into<FitSide>,
+        down: Direction,
+        within: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let within = within.into();
+        within.tag().unmixed().step("rests on")?;
+        let mut fit = Self::rests_on_with(
+            upper,
+            lower,
+            RestOptions {
+                down,
+                within: within.value(),
+            },
+        )?;
+        if !within.is_literal() {
+            fit.dimensions.get_or_insert_default().within = Some(within);
+        }
+        Ok(fit)
     }
 
     /// Fails unless both sides are something else in the parts of a design, which may not be those
@@ -630,7 +699,32 @@ impl PartFit {
             return Err(self.only_for_clearance("pulled"));
         };
         *pull = by.into();
+        if let Some(d) = &mut self.dimensions {
+            d.pull = None;
+        }
         Ok(self)
+    }
+
+    /// Moves the second part by a vector whose coordinates can be formulas.
+    pub fn pulled_dim(self, by: impl Into<DimPoint3>) -> Result<Self> {
+        let by = by.into();
+        let mut fit = self.pulled(by.value())?;
+        if by.tag() != ScopeTag::Literal {
+            fit.dimensions.get_or_insert_default().pull = Some(by);
+            fit.tag().unmixed().step("pulled")?;
+        }
+        Ok(fit)
+    }
+
+    /// The allowed error of a clearance as a formula.
+    pub fn within_dim(self, most: impl Into<Dim<Length>>) -> Result<Self> {
+        let most = most.into();
+        let mut fit = self.within(Clearance::new(most.value())?)?;
+        if !most.is_literal() {
+            fit.dimensions.get_or_insert_default().within = Some(most);
+            fit.tag().unmixed().step("within")?;
+        }
+        Ok(fit)
     }
 
     /// The same, with another limit for how far the measured gap may be off, which has to be
@@ -642,6 +736,9 @@ impl PartFit {
             FitRule::Press { .. } | FitRule::RestsOn(_) | FitRule::Seats => {
                 return Err(self.only_with_number("within"));
             }
+        }
+        if let Some(d) = &mut self.dimensions {
+            d.within = None;
         }
         self.leaves_room()?.leaves_overlap()
     }

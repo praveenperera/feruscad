@@ -1,5 +1,6 @@
 //! Work on a finished solid: holes, pockets and bosses, and edits of the features that it has
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use feruscad_files::{History, Primitive, Prism};
@@ -81,7 +82,7 @@ impl Drill {
             axis: way,
             radius: radius.into(),
             depth: None,
-            head: DrillHead::Plain,
+            head: DimDrillHead::Plain,
         }
     }
 
@@ -156,10 +157,51 @@ pub struct DimDrill {
     pub(crate) radius: Dim<Length>,
     /// None for a hole through everything
     pub(crate) depth: Option<Dim<Length>>,
-    pub(crate) head: DrillHead,
+    pub(crate) head: DimDrillHead,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DimDrillHead {
+    Plain,
+    Counterbore {
+        radius: Dim<Length>,
+        depth: Dim<Length>,
+    },
+    Countersink {
+        radius: Dim<Length>,
+        angle: Dim<Angle>,
+    },
 }
 
 impl DimDrill {
+    /// A flat step at the mouth with a radius and depth that can be formulas.
+    #[must_use]
+    pub fn counterbored(
+        mut self,
+        radius: impl Into<Dim<Length>>,
+        depth: impl Into<Dim<Length>>,
+    ) -> Self {
+        self.head = DimDrillHead::Counterbore {
+            radius: radius.into(),
+            depth: depth.into(),
+        };
+        self
+    }
+
+    /// A cone at the mouth with a radius and full angle that can be formulas.
+    #[must_use]
+    pub fn countersunk(
+        mut self,
+        radius: impl Into<Dim<Length>>,
+        angle: impl Into<Dim<Angle>>,
+    ) -> Self {
+        self.head = DimDrillHead::Countersink {
+            radius: radius.into(),
+            angle: angle.into(),
+        };
+        self
+    }
+
     /// The drill with the parameters as they were declared
     pub fn value(&self) -> Drill {
         Drill {
@@ -172,29 +214,109 @@ impl DimDrill {
                 None => DepthPolicy::Through,
                 Some(depth) => DepthPolicy::Blind(depth.value()),
             },
-            head: self.head,
+            head: match &self.head {
+                DimDrillHead::Plain => DrillHead::Plain,
+                DimDrillHead::Counterbore { radius, depth } => DrillHead::Counterbore {
+                    radius: radius.value(),
+                    depth: depth.value(),
+                },
+                DimDrillHead::Countersink { radius, angle } => DrillHead::Countersink {
+                    radius: radius.value(),
+                    angle: angle.value(),
+                },
+            },
         }
     }
 
     pub(crate) fn tag(&self) -> ScopeTag {
         let depth = self.depth.as_ref().map_or(ScopeTag::Literal, Dim::tag);
-        ScopeTag::all([self.at.tag(), self.radius.tag(), depth])
+        let head = match &self.head {
+            DimDrillHead::Plain => ScopeTag::Literal,
+            DimDrillHead::Counterbore { radius, depth } => radius.tag().with(depth.tag()),
+            DimDrillHead::Countersink { radius, angle } => radius.tag().with(angle.tag()),
+        };
+        ScopeTag::all([self.at.tag(), self.radius.tag(), depth, head])
     }
 }
 
 impl From<Drill> for DimDrill {
     fn from(drill: Drill) -> Self {
-        Self {
-            at: drill.axis.through.into(),
-            axis: drill.axis.direction,
-            radius: drill.radius.into(),
-            depth: match drill.depth {
-                DepthPolicy::Through => None,
-                DepthPolicy::Blind(depth) => Some(depth.into()),
-            },
-            head: drill.head,
+        let mut hole = Drill::through_dim(drill.axis.through, drill.axis.direction, drill.radius);
+        if let DepthPolicy::Blind(depth) = drill.depth {
+            hole.depth = Some(depth.into());
+        }
+        match drill.head {
+            DrillHead::Plain => hole,
+            DrillHead::Counterbore { radius, depth } => hole.counterbored(radius, depth),
+            DrillHead::Countersink { radius, angle } => hole.countersunk(radius, angle),
         }
     }
+}
+
+/// Match the shared IR's mouth check. The shaft alone can reach stock even when
+/// a head cuts nothing, or only the last fraction of its intended depth.
+fn check_head(
+    before: &kernel::Solid,
+    made: &kernel::Solid,
+    drill: &kernel::DrillOptions,
+) -> Result<()> {
+    if drill.head == kernel::DrillHead::Plain {
+        return Ok(());
+    }
+    let names = made.face_names();
+    let name = (1..)
+        .map(|n| format!("drill{n}"))
+        .find(|name| names.iter().all(|own| own.as_ref() != name))
+        .expect("a free name");
+    let named = made
+        .with_new_faces_named(&name, before)
+        .map_err(|e| Fault::new(FaultCode::Missed, "drill", e.to_string()))?;
+    let own: HashSet<_> = named
+        .named_triangles()
+        .into_iter()
+        .filter(|(feature, _)| feature.feature_name() == name)
+        .flat_map(|(_, triangles)| triangles)
+        .collect();
+    let along = drill.axis.vector();
+    let corners = made.corners();
+    let mut near = HashSet::new();
+    let chord = 0.01; // Standard chord tolerance, as in the shared IR.
+    for side in own.iter().flat_map(|t| t.sides()) {
+        let point = corners[side];
+        let from = made.points()[point] - drill.at;
+        if from.cross(along).len() > drill.radius + chord {
+            let below = from.dot(along);
+            if below <= kernel::SPECK {
+                return Ok(());
+            }
+            if below <= chord + kernel::SPECK {
+                near.insert(point);
+            }
+        }
+    }
+    // Allow a chord of error only where an adjacent curved surface faces the mouth.
+    if !near.is_empty()
+        && made.topology().is_ok_and(|topology| {
+            topology.faces().iter().any(|face| {
+                !matches!(
+                    face.surface(),
+                    kernel::Surface::Flat { .. } | kernel::Surface::Unknown { flat: true, .. }
+                ) && face.triangles().iter().any(|t| {
+                    let normal = made.normal(*t);
+                    !own.contains(t)
+                        && normal.dot(along) < -1e-6 * normal.len()
+                        && t.sides().iter().any(|&h| near.contains(&corners[h]))
+                })
+            })
+        })
+    {
+        return Ok(());
+    }
+    Err(Fault::new(
+        FaultCode::Missed,
+        "drill",
+        "the head is cut short or lost at the mouth",
+    ))
 }
 
 /// What the edge between two faces looks like
@@ -231,8 +353,10 @@ impl Solid {
         let drill = hole.into();
         drill.tag().unmixed().step("drill")?;
         let hole = drill.value();
-        let drilled = self.0.drill_traced(&hole.options());
+        let options = hole.options();
+        let drilled = self.0.drill_traced(&options);
         let (made, tool) = drilled.map_err(|e| Fault::of_machining("drill", e))?;
+        check_head(&self.0, &made, &options)?;
         let record = DrillRecord::new(self, hole, tool, &made, id);
         Ok(self
             .drilled(Arc::new(made), Arc::new(record))

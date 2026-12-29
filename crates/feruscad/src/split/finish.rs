@@ -164,6 +164,7 @@ impl Finish<'_> {
             first: first.into(),
             second: second.into(),
             rule,
+            dimensions: None,
         })
     }
 

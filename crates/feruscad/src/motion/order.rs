@@ -220,6 +220,26 @@ impl AssemblyOrder {
         &self.steps
     }
 
+    /// What the shared insertion check cannot judge.
+    pub(crate) fn unsupported_check(&self, fits: &[PartFit]) -> Option<&'static str> {
+        if self.removal.is_some() {
+            return Some("the order also requires removal");
+        }
+        if self.steps.iter().any(|step| step.tool.is_some()) {
+            return Some("the order also requires tool clearance");
+        }
+        for (i, step) in self.steps.iter().enumerate() {
+            if self
+                .names()
+                .take(self.base.len() + i)
+                .any(|other| is_pressed(fits, [other, step.part_name()]))
+            {
+                return Some("insertion allows a press fit");
+            }
+        }
+        None
+    }
+
     /// All parts that it names, in the order in which they are there
     pub(crate) fn names(&self) -> impl Iterator<Item = &Name> {
         self.base

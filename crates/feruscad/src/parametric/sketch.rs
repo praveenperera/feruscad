@@ -128,12 +128,16 @@ impl Dimensions {
         if sides.iter().any(|own| own.is_literal()) {
             return [width, height];
         }
-        let is_safe = |side: &Formula| least(side, &self.ranges).is_some_and(|least| least > 0.);
+        let is_safe = |side: &Formula| self.minimum(side).is_some_and(|least| least > 0.);
         if is_safe(&width) || is_safe(&height) {
             [width, height]
         } else {
             [width.max(Formula::mm(0.)), height]
         }
+    }
+
+    pub fn minimum(&self, formula: &Formula) -> Option<f64> {
+        least(formula, &self.ranges)
     }
 
     pub fn parameters(&self) -> Result<Parameters> {
@@ -318,6 +322,20 @@ impl Profile {
                 let sides = sizes.sides(owner, ["width", "height"], [w, h]);
                 self.rectangle(shift, sides)
             }
+            Outline::RoundedRectangle(w, h, r) => {
+                // A capsule is a valid SDK loop but has no straight side between two arcs.
+                if 2. * r.value().in_mm() >= w.value().in_mm().min(h.value().in_mm()) {
+                    return Err(ParametricError::unsupported(
+                        "rounded rectangle radius must be smaller than half of both sides",
+                    ));
+                }
+                PlannedLoop::RoundedRectangle {
+                    center: self.corner(shift),
+                    width: sizes.size(owner, "width", w),
+                    height: sizes.size(owner, "height", h),
+                    radius: sizes.size(owner, "radius", r),
+                }
+            }
             Outline::Circle(r) => self.circle(shift, sizes.size(owner, "radius", r)),
             Outline::Polygon(vertices) => PlannedLoop::UnorientedPolygon(
                 vertices
@@ -343,7 +361,7 @@ impl LoopRecipe {
     pub(super) fn extent(&self, axis: V2, sizes: &mut Dimensions) -> Option<Formula> {
         let owner = &*self.outline;
         let distance = match owner {
-            Outline::Rectangle(width, height) => {
+            Outline::Rectangle(width, height) | Outline::RoundedRectangle(width, height, _) => {
                 if axis.x != 0. {
                     sizes.size(owner, "width", width) / 2.
                 } else {

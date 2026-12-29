@@ -620,14 +620,6 @@ fn unsupported_authored_operations_and_face_frames_are_explicit_losses() {
         .named_faces(&FaceName::feature("plate").end())
         .unwrap();
     refused(&shifted.pocket(top, &drawing, mm(2.)).unwrap(), "frame");
-    refused(
-        &stock
-            .drill(
-                Drill::through(at(0., 0., 5.), -Direction::Z, mm(1.)).counterbored(mm(2.), mm(1.)),
-            )
-            .unwrap(),
-        "head",
-    );
 }
 
 #[test]

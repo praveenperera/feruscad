@@ -84,13 +84,37 @@ impl Loop {
 
     /// A rectangle around the origin with round corners
     pub fn rounded_rectangle(width: Length, height: Length, radius: Length) -> Result<Self> {
+        Self::rounded_rectangle_dim(width, height, radius)
+    }
+
+    /// A centered rounded rectangle whose sides and corner radius can be formulas.
+    pub fn rounded_rectangle_dim(
+        width: impl Into<Dim<Length>>,
+        height: impl Into<Dim<Length>>,
+        radius: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let step = "rounded rectangle";
+        let (width, height, radius) = (width.into(), height.into(), radius.into());
+        ScopeTag::all([width.tag(), height.tag(), radius.tag()])
+            .unmixed()
+            .step(step)?;
+        // The kernel treats magnitudes below its tolerance as zero. An edited
+        // radius in the shared model must still be nonnegative.
+        if radius.value() < Length::ZERO {
+            return Err(Fault::new(
+                FaultCode::BadSize,
+                step,
+                "the radius must be nonnegative",
+            ));
+        }
         let made = kernel::Loop::rounded_rectangle(
-            width.in_mm(),
-            height.in_mm(),
-            radius.in_mm(),
+            width.value().in_mm(),
+            height.value().in_mm(),
+            radius.value().in_mm(),
             RectanglePosition::default(),
         );
-        Self::of_kernel(made.step("rounded rectangle")?, "rounded rectangle")
+        Ok(Self::of_kernel(made.step(step)?, step)?
+            .authored(Outline::RoundedRectangle(width, height, radius)))
     }
 
     /// A circle around the origin

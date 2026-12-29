@@ -16,7 +16,8 @@ use super::{
     EdgeOrigin, FaceOrigin, FaceWork, FinishRecipe, NameScope, ParametricError as Error,
     SolidRecipe as Recipe,
 };
-use crate::{DrillHead, OperationKind, Point2, Point3};
+use crate::machining::DimDrillHead;
+use crate::{OperationKind, Point2, Point3};
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -387,9 +388,6 @@ impl Plan<'_> {
         let sizes = &mut *self.sizes;
         Ok(match recipe {
             Recipe::Drill { base, drill } => {
-                if drill.head != DrillHead::Plain {
-                    return Err(Error::unsupported("a drill head requires a separate seat"));
-                }
                 let (on, plane) = datum(drill.axis.0.reversed())?;
                 let mut profile = Profile::default();
                 // nothing tells where the stock begins once it moved, and a mouth in space does not move
@@ -401,13 +399,43 @@ impl Plan<'_> {
                     sizes.size(recipe, "radius", &drill.radius),
                 );
                 let (offset, depth) = match &drill.depth {
-                    depth if is_moved => (
-                        exact(&drill.at.along(plane.normal())),
-                        Depth::Drill {
-                            depth: depth.as_ref().map(|deep| sizes.size(recipe, "depth", deep)),
-                            head: PlannedDrillHead::Plain,
-                        },
-                    ),
+                    depth if is_moved || drill.head != DimDrillHead::Plain => {
+                        // A head needs the actual mouth, even on stock with earlier cuts.
+                        // Only infer an attachment for a literal on a literal stock face.
+                        let mouth = drill.at.along(plane.normal());
+                        let mut offset = exact(&mouth);
+                        if !is_moved
+                            && !base.has_shifted_stock()
+                            && mouth.is_literal()
+                            && base.tag() == super::ScopeTag::Literal
+                            && let Some(entry) = blind_mouth(base, plane.normal(), sizes)
+                            && sizes.parameters()?.value_of(&entry)?.value == mouth.value().in_mm()
+                        {
+                            offset = entry;
+                        }
+                        let head = match &drill.head {
+                            DimDrillHead::Plain => PlannedDrillHead::Plain,
+                            DimDrillHead::Counterbore { radius, depth } => {
+                                PlannedDrillHead::Counterbore {
+                                    radius: sizes.size(recipe, "head_radius", radius),
+                                    depth: sizes.size(recipe, "head_depth", depth),
+                                }
+                            }
+                            DimDrillHead::Countersink { radius, angle } => {
+                                PlannedDrillHead::Countersink {
+                                    radius: sizes.size(recipe, "head_radius", radius),
+                                    angle: sizes.size(recipe, "head_angle", angle),
+                                }
+                            }
+                        };
+                        (
+                            offset,
+                            Depth::Drill {
+                                depth: depth.as_ref().map(|deep| sizes.size(recipe, "depth", deep)),
+                                head,
+                            },
+                        )
+                    }
                     None => (
                         stock_entry(base, plane.normal(), sizes).ok_or_else(|| {
                             Error::unsupported("drill has no entry plane that follows stock edits")

@@ -41,6 +41,7 @@ impl SketchRecipe {
 #[derive(Debug)]
 pub(crate) enum Outline {
     Rectangle(Dim<Length>, Dim<Length>),
+    RoundedRectangle(Dim<Length>, Dim<Length>, Dim<Length>),
     Circle(Dim<Length>),
     Polygon(Vec<DimPoint2>),
     Solved(Arc<SketchRecipe>, Vec<Pin>),
@@ -51,6 +52,7 @@ impl Outline {
     fn tag(&self) -> ScopeTag {
         match self {
             Self::Rectangle(width, height) => width.tag().with(height.tag()),
+            Self::RoundedRectangle(w, h, r) => ScopeTag::all([w.tag(), h.tag(), r.tag()]),
             Self::Circle(radius) => radius.tag(),
             Self::Polygon(corners) => ScopeTag::all(corners.iter().map(DimPoint2::tag)),
             Self::Solved(sketch, _) => sketch.tag(),
@@ -62,7 +64,7 @@ impl Outline {
     /// that are plain numbers, and coordinates only have those of their formulas
     fn is_editable(&self) -> bool {
         match self {
-            Self::Rectangle(..) | Self::Circle(_) => true,
+            Self::Rectangle(..) | Self::RoundedRectangle(..) | Self::Circle(_) => true,
             Self::Polygon(_) => self.tag() != ScopeTag::Literal,
             Self::Solved(sketch, _) => {
                 let is_size =
@@ -118,6 +120,9 @@ impl LoopRecipe {
             (Outline::Rectangle(width, height), Outline::Rectangle(w, h)) => {
                 is_same(width, w) && is_same(height, h) && meet(by, back)
             }
+            (Outline::RoundedRectangle(w, h, r), Outline::RoundedRectangle(x, y, z)) => {
+                is_same(w, x) && is_same(h, y) && is_same(r, z) && meet(by, back)
+            }
             (Outline::Circle(radius), Outline::Circle(r)) => is_same(radius, r) && meet(by, back),
             (Outline::Polygon(corners), Outline::Polygon(others)) => {
                 let is_fixed = |p: &DimPoint2| p.tag() == ScopeTag::Literal;
@@ -166,7 +171,7 @@ impl DrawingRecipe {
         let is_whole = self.holes.is_empty()
             && matches!(
                 *self.outer.outline,
-                Outline::Rectangle(..) | Outline::Circle(_)
+                Outline::Rectangle(..) | Outline::RoundedRectangle(..) | Outline::Circle(_)
             );
         self.loops().all(|own| own.shift.tag() == ScopeTag::Literal)
             && (is_whole || !self.loops().any(|own| own.outline.is_editable()))
