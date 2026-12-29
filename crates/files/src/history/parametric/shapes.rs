@@ -1,4 +1,6 @@
 //! Editable solid features. Only the numeric history handed to extrusion writers is fixed.
+#[path = "wave2e.rs"]
+pub(crate) mod wave2e;
 
 #[path = "advanced.rs"]
 pub(crate) mod advanced;

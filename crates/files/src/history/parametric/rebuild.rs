@@ -915,7 +915,30 @@ impl PlannedPart {
             };
             body.built(&owner, parameters)
         });
-        let first_body = built_bodies.next().expect("PlannedPart is non-empty")?;
+        let first_body = if let Some(body) = self.wave2e_body() {
+            let owner = self.name.to_string();
+            let step = Step {
+                part: &owner,
+                name: &body.name,
+            };
+            let mut growing = body.first.build(&step, parameters)?;
+            let mut steps = vec![growing.stage()];
+            for (name, op) in &body.then {
+                let step = Step { part: &owner, name };
+                op.apply(&step, parameters, &mut growing)?;
+                steps.push(growing.stage());
+            }
+            RebuiltBody {
+                name: self.name.clone(),
+                solid: growing.solid,
+                history: growing.history,
+                sketches: growing.sketches,
+                tools: growing.tools,
+                steps,
+            }
+        } else {
+            built_bodies.next().expect("PlannedPart is non-empty")?
+        };
         let extra_bodies = built_bodies.collect::<Result<Vec<_>, _>>()?;
         let print = self
             .print

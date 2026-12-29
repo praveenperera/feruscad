@@ -4,6 +4,7 @@ mod advanced;
 mod mechanical;
 mod profiles2d;
 mod shapes;
+mod wave2e;
 use mechanical::{MechanicalText, PrintText};
 use shapes::{ShapeOpText, ShapeText};
 use std::collections::BTreeMap;
@@ -38,12 +39,33 @@ const MOST_IN_A_ROW: usize = 256;
 #[serde(deny_unknown_fields)]
 pub(super) struct ModelText {
     name: Name,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    printer: Option<PrinterText>,
     parameters: Vec<ParameterText>,
     parts: Vec<PartText>,
     occurrences: Vec<OccurrenceText>,
     mates: Vec<MateText>,
     requirements: Vec<RequirementText>,
     outputs: Vec<OutputText>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrinterText {
+    nozzle: f64,
+    layer_height: f64,
+    hole_compensation: f64,
+    press: f64,
+    snug: f64,
+    sliding: f64,
+    loose: f64,
+    rules: Vec<(Name, PrinterRuleText)>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum PrinterRuleText {
+    Hole { nominal: FormulaText },
+    Gap { fit: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -66,6 +88,8 @@ struct BodyText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PartText {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe: Option<Box<wave2e::RecipeText>>,
     name: Name,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     print: Option<TransformText>,
@@ -724,16 +748,53 @@ impl ModelText {
     ) -> Written<Self> {
         Ok(Self {
             name: model.name().into(),
-            parameters: each(model.parameters().formulas(), |(name, formula)| {
-                Ok::<_, NotPortable>(ParameterText {
-                    integer: model
-                        .parameters()
-                        .integer_bounds(name)
-                        .map(|r| [*r.start(), *r.end()]),
-                    name: name.into(),
-                    formula: FormulaText::of(formula)?,
+            printer: model
+                .printer()
+                .map(|profile| {
+                    let mut rules = Vec::new();
+                    for (name, _) in model.parameters().formulas() {
+                        if let Some(rule) = model.parameters().printer_rule(name) {
+                            let value = if let Some(nominal) = rule.nominal() {
+                                PrinterRuleText::Hole {
+                                    nominal: FormulaText::of(nominal)?,
+                                }
+                            } else {
+                                PrinterRuleText::Gap {
+                                    fit: rule.fit().expect("gap").into(),
+                                }
+                            };
+                            rules.push((name.into(), value));
+                        }
+                    }
+                    Ok::<_, NotPortable>(PrinterText {
+                        nozzle: profile.nozzle,
+                        layer_height: profile.layer_height,
+                        hole_compensation: profile.hole_compensation,
+                        press: profile.press,
+                        snug: profile.snug,
+                        sliding: profile.sliding,
+                        loose: profile.loose,
+                        rules,
+                    })
                 })
-            })?,
+                .transpose()?,
+            parameters: each(
+                model
+                    .parameters()
+                    .formulas()
+                    .iter()
+                    .filter(|(name, _)| model.parameters().printer_rule(name).is_none()),
+                |(name, formula)| {
+                    Ok::<_, NotPortable>(ParameterText {
+                        integer: model
+                            .parameters()
+                            .integer_bounds(name)
+                            .map(|r| [*r.start(), *r.end()]),
+                        name: name.into(),
+                        formula: FormulaText::of(formula)?,
+                    })
+                },
+            )?,
             parts: each(model.parts(), |own| {
                 PartText::of(own, &mut solids, MAX_TOOL_DEPTH)
             })?,
@@ -778,8 +839,32 @@ impl ModelText {
             }
             Ok::<_, ModelReadError>((own.name.0, own.formula.formula()?))
         })?;
-        check_rows(&parameters)?;
-        let mut parameters = Parameters::new(parameters)?;
+        let mut parameters = if let Some(p) = self.printer {
+            let printer = Parameters::calibration(
+                p.nozzle,
+                p.layer_height,
+                p.hole_compensation,
+                [p.press, p.snug, p.sliding, p.loose],
+            )?;
+            let rules = each(p.rules, |(name, rule)| {
+                let value = match rule {
+                    PrinterRuleText::Hole { nominal } => Parameters::hole(nominal.formula()?),
+                    PrinterRuleText::Gap { fit } => Parameters::gap(&fit)?,
+                };
+                Ok::<_, ModelReadError>((name.0, value))
+            })?;
+            let mut all = parameters.clone();
+            all.extend(
+                rules
+                    .iter()
+                    .map(|(name, rule)| (name.clone(), rule.equation(printer))),
+            );
+            check_rows(&all)?;
+            Parameters::for_printer(parameters, printer, rules)?
+        } else {
+            check_rows(&parameters)?;
+            Parameters::new(parameters)?
+        };
         for (name, bounds) in integers {
             parameters = parameters.with_integer(&name, bounds)?;
         }
@@ -932,6 +1017,17 @@ impl PartText {
     ) -> Written<Self> {
         let print_settings = own.print_settings.as_ref().map(PrintText::of).transpose()?;
         let print = own.print.as_ref().map(TransformText::of).transpose()?;
+        if let Some(recipe) = wave2e::RecipeText::of(own)? {
+            return Ok(Self {
+                name: (&own.name).into(),
+                print,
+                print_settings,
+                recipe: Some(Box::new(recipe)),
+                first: None,
+                then: None,
+                bodies: None,
+            });
+        }
         if let Some(body) = own.single_body()
             && body.name == own.name
         {
@@ -940,6 +1036,7 @@ impl PartText {
                 print,
                 print_settings,
                 name: body.name,
+                recipe: None,
                 first: Some(body.first),
                 then: Some(body.then),
                 bodies: None,
@@ -949,6 +1046,7 @@ impl PartText {
                 name: (&own.name).into(),
                 print,
                 print_settings,
+                recipe: None,
                 first: None,
                 then: None,
                 bodies: Some(each(own.bodies(), |body| {
@@ -963,8 +1061,9 @@ impl PartText {
         solids: &BTreeMap<(Key, Key), Arc<Solid>>,
         remaining: usize,
     ) -> Read<PlannedPart> {
-        let mut part = match (self.first, self.then, self.bodies) {
-            (Some(first), Some(then), None) => {
+        let mut part = match (self.first, self.then, self.bodies, self.recipe) {
+            (None, None, None, Some(recipe)) => recipe.part(self.name.0)?,
+            (Some(first), Some(then), None, None) => {
                 let name = self.name.0.clone();
                 let body = BodyText {
                     name: self.name,
@@ -974,7 +1073,7 @@ impl PartText {
                 .body(Some(&name), solids, remaining)?;
                 PlannedPart::from_body(name, body)
             }
-            (None, None, Some(bodies)) => {
+            (None, None, Some(bodies), None) => {
                 let name = self.name.0;
                 let bodies = each(bodies, |body| body.body(Some(&name), solids, remaining))?;
                 PlannedPart::new_bodies(name, bodies)?

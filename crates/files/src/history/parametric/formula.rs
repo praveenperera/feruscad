@@ -8,6 +8,9 @@ use feruscad_units::{Angle, Dimension, Mismatch, Quantity, QuantityError};
 use thiserror::Error;
 
 use super::Key;
+#[path = "printer.rs"]
+pub(crate) mod printer;
+use printer::{PlannedPrinter, PrinterDerived};
 
 /// How two numbers become one
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +87,9 @@ impl Worked {
 /// Why a formula has no value
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum FormulaError {
+    /// Invalid printer binding or calibration.
+    #[error("printer: {0}")]
+    Printer(&'static str),
     /// A count or integer equation evaluated outside its domain.
     #[error("{formula} must be an integer in {min}..={max}, got {value}")]
     Integer {
@@ -613,6 +619,8 @@ impl Neg for Formula {
 /// is missing a parameter, goes in a circle or mixes units
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parameters {
+    printer: Option<PlannedPrinter>,
+    rules: BTreeMap<Key, PrinterDerived>,
     formulas: Vec<(Key, Formula)>,
     values: BTreeMap<Key, Worked>,
     integers: BTreeMap<Key, RangeInclusive<i32>>,
@@ -632,10 +640,61 @@ impl Parameters {
             solve(name, &known, &mut values, &mut Vec::new())?;
         }
         Ok(Self {
+            printer: None,
+            rules: BTreeMap::new(),
             formulas,
             values,
             integers: BTreeMap::new(),
         })
+    }
+
+    /// Solve ordinary and derived definitions together, including forward references.
+    pub fn for_printer(
+        mut formulas: Vec<(Key, Formula)>,
+        printer: PlannedPrinter,
+        rules: Vec<(Key, PrinterDerived)>,
+    ) -> Result<Self, FormulaError> {
+        printer.check()?;
+        formulas.extend(rules.iter().map(|(k, r)| (k.clone(), r.equation(printer))));
+        let mut solved = Self::new(formulas)?;
+        solved.printer = Some(printer);
+        solved.rules = rules.into_iter().collect();
+        Ok(solved)
+    }
+
+    /// The active profile.
+    pub fn printer(&self) -> Option<PlannedPrinter> {
+        self.printer
+    }
+    /// Definition before lowering to arithmetic.
+    pub fn printer_rule(&self, key: &Key) -> Option<&PrinterDerived> {
+        self.rules.get(key)
+    }
+    pub(super) fn recalibrated(&self, printer: PlannedPrinter) -> Result<Self, FormulaError> {
+        printer.check()?;
+        let formulas = self
+            .formulas
+            .iter()
+            .map(|(k, f)| {
+                (
+                    k.clone(),
+                    self.rules
+                        .get(k)
+                        .map_or_else(|| f.clone(), |r| r.equation(printer)),
+                )
+            })
+            .collect();
+        let mut next = self.resolved(formulas)?;
+        next.printer = Some(printer);
+        Ok(next)
+    }
+    fn resolved(&self, formulas: Vec<(Key, Formula)>) -> Result<Self, FormulaError> {
+        let mut next = Self::new(formulas)?;
+        next.printer = self.printer;
+        next.rules = self.rules.clone();
+        self.integers
+            .iter()
+            .try_fold(next, |p, (key, bounds)| p.with_integer(key, bounds.clone()))
     }
 
     /// Constrain a dimensionless driver or equation, including after upstream edits.
@@ -676,6 +735,11 @@ impl Parameters {
     /// The same with another formula for a parameter that is there. It has to stay a length, an
     /// angle or whatever it is, as its places need that
     pub(super) fn with(&self, name: &Key, formula: Formula) -> Result<Self, FormulaError> {
+        if self.rules.contains_key(name) {
+            return Err(FormulaError::Printer(
+                "edit the nominal dimension or profile of a derived parameter",
+            ));
+        }
         let was = self.value(name)?.dimension;
         let mut formulas = self.formulas.clone();
         for own in &mut formulas {
@@ -683,11 +747,9 @@ impl Parameters {
                 own.1 = formula.clone();
             }
         }
-        let next = Self::new(formulas)?;
+        let next = self.resolved(formulas)?;
         next.as_kind(&formula, was)?;
-        self.integers
-            .iter()
-            .try_fold(next, |p, (key, bounds)| p.with_integer(key, bounds.clone()))
+        Ok(next)
     }
 
     /// Names and formulas in the order in which they were given
@@ -739,11 +801,19 @@ impl Parameters {
             let name = if name == from { to } else { name };
             (name.clone(), formula.renamed(from, to))
         });
-        self.integers
-            .iter()
-            .try_fold(Self::new(formulas.collect())?, |p, (key, bounds)| {
-                p.with_integer(if key == from { to } else { key }, bounds.clone())
-            })
+        let mut next = Self::new(formulas.collect())?;
+        next.printer = self.printer;
+        for (key, rule) in &self.rules {
+            let key = if key == from { to } else { key };
+            let mut rule = rule.clone();
+            if let PrinterDerived::Hole { nominal } = &mut rule {
+                *nominal = nominal.renamed(from, to);
+            }
+            next.rules.insert(key.clone(), rule);
+        }
+        self.integers.iter().try_fold(next, |p, (key, bounds)| {
+            p.with_integer(if key == from { to } else { key }, bounds.clone())
+        })
     }
 
     /// The parameter and all others that change with it

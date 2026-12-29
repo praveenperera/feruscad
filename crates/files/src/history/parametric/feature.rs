@@ -8,6 +8,7 @@ use feruscad_kernel::{FaceName, Solid};
 
 use super::frame::{PlannedPlane, PlannedTransform};
 use super::shapes::PlannedShape;
+use super::shapes::wave2e::{Wave2EBody, Wave2EOp, Wave2EShape};
 use super::sketch::Sized;
 use super::{Formula, Key, Parameters, PlannedPattern, PlannedSketch};
 use crate::history::Origin;
@@ -324,23 +325,47 @@ pub struct PlannedPart {
     pub print: Option<PlannedTransform>,
     /// Authored manufacturing hints.
     pub print_settings: Option<super::PlannedPrintSettings>,
-    first_body: PlannedBody,
-    extra_bodies: Vec<PlannedBody>,
+    bodies: Vec<PlannedBody>,
+    wave: Option<Box<Wave2EBody>>,
 }
 
 impl PlannedPart {
+    /// A single named body with a kernel source and ordered surface edits.
+    pub fn wave2e(
+        name: Key,
+        first_name: Key,
+        first: Wave2EShape,
+        then: Vec<(Key, Wave2EOp)>,
+    ) -> Self {
+        Self {
+            name,
+            print: None,
+            print_settings: None,
+            bodies: vec![],
+            wave: Some(Box::new(Wave2EBody {
+                name: first_name,
+                first,
+                then,
+            })),
+        }
+    }
+    /// Kernel construction, for parts outside the classic body vocabulary.
+    pub fn wave2e_body(&self) -> Option<&Wave2EBody> {
+        self.wave.as_deref()
+    }
+
     /// A single-body part whose sole body shares the part's name
     pub fn single(name: Key, first: FirstFeature, then: Vec<PlannedFeature>) -> Self {
         Self {
             print: None,
             print_settings: None,
-            first_body: PlannedBody {
+            bodies: vec![PlannedBody {
                 name: name.clone(),
                 first,
                 then,
-            },
+            }],
             name,
-            extra_bodies: Vec::new(),
+            wave: None,
         }
     }
 
@@ -350,8 +375,8 @@ impl PlannedPart {
             name,
             print: None,
             print_settings: None,
-            first_body: body,
-            extra_bodies: Vec::new(),
+            bodies: vec![body],
+            wave: None,
         }
     }
 
@@ -374,8 +399,8 @@ impl PlannedPart {
             name,
             print: None,
             print_settings: None,
-            first_body,
-            extra_bodies,
+            bodies: std::iter::once(first_body).chain(extra_bodies).collect(),
+            wave: None,
         })
     }
 
@@ -388,29 +413,37 @@ impl PlannedPart {
         Self::of_bodies(name, first_body, iter.collect())
     }
 
-    /// All bodies in their authored order
+    /// Classic bodies in authored order. See also [Self::wave2e_body].
     pub fn bodies(&self) -> impl Iterator<Item = &PlannedBody> {
-        std::iter::once(&self.first_body).chain(&self.extra_bodies)
+        self.bodies.iter()
     }
 
     /// Number of bodies in the part (always at least 1)
     pub fn body_count(&self) -> usize {
-        1 + self.extra_bodies.len()
+        self.bodies.len() + usize::from(self.wave.is_some())
     }
 
     /// Whether this part contains more than one named body
     pub fn is_multi_body(&self) -> bool {
-        !self.extra_bodies.is_empty()
+        self.body_count() > 1
     }
 
-    /// The sole body when this part has exactly one body, or None for multi-body parts
+    /// The sole classic body. For a kernel recipe use [Self::wave2e_body].
     pub fn single_body(&self) -> Option<&PlannedBody> {
-        self.extra_bodies.is_empty().then_some(&self.first_body)
+        if let [body] = self.bodies.as_slice() {
+            Some(body)
+        } else {
+            None
+        }
     }
 
-    /// Mutable reference to the sole body when this part has exactly one body
+    /// Mutable reference to the sole classic body.
     pub fn single_body_mut(&mut self) -> Option<&mut PlannedBody> {
-        self.extra_bodies.is_empty().then_some(&mut self.first_body)
+        if let [body] = self.bodies.as_mut_slice() {
+            Some(body)
+        } else {
+            None
+        }
     }
 
     /// The named body, if present
@@ -420,34 +453,41 @@ impl PlannedPart {
 
     /// Body names in their authored order
     pub fn body_names(&self) -> impl Iterator<Item = &Key> {
-        self.bodies().map(|own| &own.name)
+        self.bodies()
+            .map(|own| &own.name)
+            .chain(self.wave.iter().map(|_| &self.name))
     }
 
     /// Mutable iterator over all bodies in their authored order
     pub fn bodies_mut(&mut self) -> impl Iterator<Item = &mut PlannedBody> {
-        std::iter::once(&mut self.first_body).chain(&mut self.extra_bodies)
+        self.bodies.iter_mut()
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         self.print
             .iter_mut()
             .flat_map(PlannedTransform::formulas_mut)
+            .chain(self.wave.iter_mut().flat_map(|w| w.formulas_mut()))
             .chain(
                 self.print_settings
                     .iter_mut()
                     .flat_map(super::PlannedPrintSettings::formulas_mut),
             )
-            .chain(
-                std::iter::once(&mut self.first_body)
-                    .chain(&mut self.extra_bodies)
-                    .flat_map(PlannedBody::formulas_mut),
-            )
+            .chain(self.bodies.iter_mut().flat_map(PlannedBody::formulas_mut))
             .collect()
     }
 
     /// Direct parameter references in the bodies and their printing instructions.
     pub fn parameters(&self) -> BTreeSet<Key> {
         let mut keys = BTreeSet::new();
+        if let Some(w) = &self.wave {
+            keys.extend(
+                w.clone()
+                    .formulas_mut()
+                    .into_iter()
+                    .flat_map(|f| f.parameters()),
+            );
+        }
         for body in self.bodies() {
             body.collect_parameters(&mut keys);
         }
@@ -462,7 +502,11 @@ impl PlannedPart {
 
     /// Sketch equations across all bodies, with the name and provenance of each step
     pub fn constraints(&self) -> impl Iterator<Item = (&Key, Origin, &super::PlannedRule)> {
-        self.bodies().flat_map(PlannedBody::constraints)
+        self.bodies().flat_map(PlannedBody::constraints).chain(
+            self.wave2e_body()
+                .into_iter()
+                .flat_map(Wave2EBody::constraints),
+        )
     }
 }
 

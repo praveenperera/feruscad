@@ -185,6 +185,9 @@ primitives! {
 
 impl super::PlannedPart {
     pub(super) fn check_print(&self, p: &Parameters) -> Result<(), ModelError> {
+        if let Some(w) = self.wave2e_body() {
+            w.check(p)?;
+        }
         if let Some(settings) = &self.print_settings {
             settings.check(self.name.as_str(), p)?;
         }

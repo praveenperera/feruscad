@@ -138,6 +138,15 @@ impl Told<'_> {
             };
             self.say(what, of, Origin::Authored, outcome, why);
         }
+        if model.printer().is_some() {
+            self.say(
+                IntentKind::Requirements,
+                Some(ItemId::Model),
+                Origin::Authored,
+                Outcome::Unsupported,
+                "printer calibration is evaluated but the profile is not stored",
+            );
+        }
         for part in model.parts().iter().filter(|p| p.print.is_some()) {
             self.say(
                 IntentKind::Requirements,
@@ -323,7 +332,23 @@ impl Rebuilt {
         Ok((file, told.all))
     }
 
+    fn require_classic_bodies(&self) -> Result<(), OutputError> {
+        if let Some(part) = self
+            .model()
+            .parts()
+            .iter()
+            .find(|part| part.wave2e_body().is_some())
+        {
+            return Err(OutputError::History(format!(
+                "{}: extrusion-only FreeCAD writer cannot represent a Wave 2E body",
+                part.name
+            )));
+        }
+        Ok(())
+    }
+
     fn require_editable(&self, scope: ConstructionScope) -> Result<(), OutputError> {
+        self.require_classic_bodies()?;
         let model = self.model();
         if model
             .parts()
@@ -541,6 +566,8 @@ impl Rebuilt {
     }
 
     fn freecad_file(&self, told: &mut Told, mode: HistoryMode) -> Result<Vec<u8>, OutputError> {
+        // The legacy adapter walks only classic bodies. Never emit an empty group.
+        self.require_classic_bodies()?;
         let (bytes, reports) = authored::write(self, mode)?;
         for ((plan, part), report) in self.model().parts().iter().zip(self.parts()).zip(reports) {
             if let Some(body_reports) = report {

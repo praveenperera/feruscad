@@ -16,7 +16,7 @@ pub(super) enum FilterText {
     At([FormulaText; 3]),
 }
 impl FilterText {
-    fn of(f: &PlannedEdgeFilter) -> Written<Self> {
+    pub(super) fn of(f: &PlannedEdgeFilter) -> Written<Self> {
         Ok(match f {
             PlannedEdgeFilter::Concave => Self::Concave,
             PlannedEdgeFilter::Convex => Self::Convex,
@@ -26,7 +26,7 @@ impl FilterText {
             PlannedEdgeFilter::At(p) => Self::At(point_text(p)?),
         })
     }
-    fn filter(self) -> Read<PlannedEdgeFilter> {
+    pub(super) fn filter(self) -> Read<PlannedEdgeFilter> {
         Ok(match self {
             Self::Concave => PlannedEdgeFilter::Concave,
             Self::Convex => PlannedEdgeFilter::Convex,
@@ -53,7 +53,7 @@ impl PathText {
     }
 }
 
-fn local_sketch(text: SketchText) -> Read<PlannedSketch> {
+pub(super) fn local_sketch(text: SketchText) -> Read<PlannedSketch> {
     let (s, offset) = text.sketch()?;
     if offset.is_some() {
         return Err(ModelReadError::Text(

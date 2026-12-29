@@ -511,7 +511,7 @@ impl Build<'_> {
         Ok(options)
     }
 
-    fn profile(&self, sheet: &k::Sheet) -> Result<k::Profile, RebuildError> {
+    pub(super) fn profile(&self, sheet: &k::Sheet) -> Result<k::Profile, RebuildError> {
         let [profile] = sheet.drawing().profiles() else {
             return Err(self.failure("sweep needs a single connected profile at each stop"));
         };
@@ -593,7 +593,7 @@ impl Build<'_> {
         }
         .map_err(|e| self.failure(e))
     }
-    fn faces(
+    pub(super) fn faces(
         &self,
         solid: &Solid,
         names: &[FaceName],
@@ -619,7 +619,7 @@ impl Build<'_> {
         solid.choose_faces(&triangles).map_err(self.step.shape())
     }
 
-    fn edges(
+    pub(super) fn edges(
         &self,
         solid: &Solid,
         filter: &[PlannedEdgeFilter],
