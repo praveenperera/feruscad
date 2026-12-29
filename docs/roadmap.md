@@ -118,9 +118,16 @@ blocking early user feedback on 100% operation coverage. Immediate priorities fo
 - **A full cycle.** Give mechanisms reusable checks for retention, timing, alignment, travel
   and loss of power. Test the checks by removing a retaining ring, mistiming a shutter,
   shortening a shaft flat or blocking travel.
-- **Assembly steps.** Keep track of what is in place and what is under compression after each
-  step. Check insertion, tool access, fastening and removal. Generate instructions and play
-  back the checked steps.
+- **Assembly steps and automatic assembly guides.** Keep track of what is in place and what is
+  under compression after each step. Check insertion, tool access, fastening and removal, and
+  play back the checked steps. Generate optional native assembly guides directly from shared
+  design and assembly data—including illustrated step-by-step instructions, labeled exploded
+  diagrams, sized hardware with quantities and a shopping list, required tools, print
+  orientations and downloadable PDF output. Guides refresh automatically whenever dimensions
+  change, clearly distinguish author-supplied facts from inferred details, and flag missing
+  information instead of guessing. First acceptance example: the adjustable phone stand
+  (width-dependent M6 bolt length, two outer flat washers, two 0.5 mm friction washers, M6
+  locknut and exact stack order). Linked with hardware and finishing below.
 - **Production toolpaths.** Read the G-code that will go to the printer. Identify the feature
   and layer where a bore closes, a tooth disappears, a gap fuses, a wall has too few lines
   or a support gets trapped.
@@ -128,7 +135,8 @@ blocking early user feedback on 100% operation coverage. Immediate priorities fo
   start, during travel, in reverse, at stall and while holding a load. Make strength checks
   available in `.fcad` and say which measurements are missing.
 - **Hardware and finishing.** Link each purchased part to the source of its dimensions,
-  allowed substitutes, the bill of materials and any drilling, tapping or other finishing steps.
+  allowed substitutes, required tools, the bill of materials (feeding the native automatic
+  assembly guides above) and any drilling, tapping or other finishing steps.
 
 Use four assemblies to measure progress. Check that a **screw-lid bin** closes, a **loaded motor
 bracket** holds its load, a **filter wheel** aligns each filter and a **powered shade drive** travels
