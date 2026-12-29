@@ -399,33 +399,11 @@ impl<N> Occurrence<N> {
             return GlbTransform::Bake;
         }
 
-        let mut turned_length = None;
-        for axis in [at.x, at.y, at.z] {
-            let length = axis.len();
-            let aligned = [axis.x, axis.y, axis.z]
-                .into_iter()
-                .filter(|&c| c != 0.)
-                .count()
-                == 1;
-            let expected = if aligned {
-                1.
-            } else {
-                *turned_length.get_or_insert(length)
-            };
-            if (length - expected).abs() > 1e-9 || (length - 1.).abs() > 2e-6 {
-                return GlbTransform::Bake;
-            }
-        }
-        let unit = Affine {
-            x: at.x.unit(),
-            y: at.y.unit(),
-            z: at.z.unit(),
-            origin: at.origin,
-        };
-        let Ok(rotation) = Placement::new(unit) else {
+        let Some(rotation) = rounded_rotation(at) else {
             return GlbTransform::Bake;
         };
 
+        let unit = rotation.map();
         let local = solid.bounds();
         let extent = local.high.high(-local.low);
         let abs = |v: V3| v.high(-v);
@@ -440,6 +418,35 @@ impl<N> Occurrence<N> {
             GlbTransform::Bake
         }
     }
+}
+
+fn rounded_rotation(at: Affine) -> Option<Placement> {
+    let aligned = |v: V3| [v.x, v.y, v.z].into_iter().filter(|&c| c != 0.).count() == 1;
+    if [at.x, at.y, at.z].into_iter().all(aligned) {
+        return None;
+    }
+
+    // Two polar iterations remove six-decimal rounding without favoring any axis.
+    let mut turn = at;
+    for _ in 0..2 {
+        let Affine { x, y, z, .. } = turn;
+        let cofactor = y.cross(z);
+        let det = x.dot(cofactor);
+        if det <= 0. {
+            return None;
+        }
+        turn.x = (x + cofactor * det.recip()) * 0.5;
+        turn.y = (y + z.cross(x) * det.recip()) * 0.5;
+        turn.z = (z + x.cross(y) * det.recip()) * 0.5;
+    }
+    let delta = (at.x - turn.x)
+        .len()
+        .max((at.y - turn.y).len())
+        .max((at.z - turn.z).len());
+    if delta > 2e-6 {
+        return None;
+    }
+    Placement::new(turn).ok()
 }
 
 fn placed(solid: &Solid, at: Affine) -> Result<Cow<'_, Solid>, Refusal> {

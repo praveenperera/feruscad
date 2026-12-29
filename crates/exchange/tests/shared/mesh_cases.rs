@@ -7,8 +7,8 @@ use feruscad_files::{
     write_threemf,
 };
 use feruscad_kernel::{
-    Affine, BoxPosition, Loop, ORIGIN, Painted, Placement, Profile, Tolerance, block, extrude, v2,
-    v3,
+    Affine, BoxPosition, Loop, ORIGIN, Painted, Placement, Profile, Tolerance, V3, block, extrude,
+    v2, v3,
 };
 use serde_json::{Value, json};
 
@@ -903,20 +903,97 @@ fn check_long_box_matrix(format: Target, cosine: f64, sine: f64, scale: f64) {
     assert!(!reported(&report, "mesh-1", "rotation", "approximated"));
 }
 
+fn rounded_3d_turn(angle: f64, round: fn(f64) -> f64) -> Affine {
+    let turn = Affine::turn_x(17.)
+        .then(Affine::turn_y(31.))
+        .then(Affine::turn_z(angle));
+    let axis = |v: V3| v3(round(v.x), round(v.y), round(v.z));
+    Affine {
+        x: axis(turn.x),
+        y: axis(turn.y),
+        z: axis(turn.z),
+        origin: ORIGIN,
+    }
+}
+
+fn float32(n: f64) -> f64 {
+    f64::from(n as f32)
+}
+
+fn check_shared_rotations(shape: &Painted, places: &[Affine], tolerance: f64) {
+    use feruscad_files::read_glb_placements;
+
+    let input = write_threemf(&[ThreeMfObject {
+        name: "rotated",
+        shape,
+        places,
+    }])
+    .unwrap();
+    let (glb, report) = convert(&open(&input), Selection::Whole, Target::Glb);
+    assert_eq!(glb_json(&glb)["meshes"].as_array().unwrap().len(), 1);
+    assert!(reported(&report, "mesh-1", "instances", "preserved"));
+    assert!(reported(&report, "mesh-1", "rotation", "approximated"));
+    assert!(
+        !report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "non_rigid_transform_baked")
+    );
+    let (copies, skipped) = read_glb_placements(&glb, FileUnit::Meter).unwrap();
+    assert_eq!((copies.len(), skipped), (places.len(), 0));
+    let direct = read_threemf(&input).unwrap();
+    assert_eq!(direct.parts.len(), copies.len());
+    for (source, copy) in direct.parts.iter().zip(&copies) {
+        assert_eq!(copy.triangles, shape.solid().triangle_count());
+        let expected = source.mesh.mesh().bounds().unwrap();
+        assert!((copy.bounds.low - expected.low).len() < tolerance);
+        assert!((copy.bounds.high - expected.high).len() < tolerance);
+    }
+}
+
 #[test]
-fn small_stretches_and_shears_are_not_rotation_rounding_even_on_short_parts() {
-    let shape = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN))
+fn rounded_3d_rotations_share_one_mesh_for_a_hundred_copies() {
+    let shape = block(v3(0.5, 0.4, 0.3), BoxPosition::Center(ORIGIN))
         .unwrap()
         .painted();
-    let rotation = Affine::turn_z(45.);
-    let stretch = Affine::scale(1.0000001, 1., 1., ORIGIN);
+    let six_digits = |n: f64| (n * 1e6).round() / 1e6;
+    for round in [float32 as fn(f64) -> f64, six_digits] {
+        let places: Vec<_> = (0..100)
+            .map(|i| rounded_3d_turn(1.7 * f64::from(i), round))
+            .collect();
+        check_shared_rotations(&shape, &places, 1e-6);
+    }
+}
+
+#[test]
+fn rounded_3d_rotations_keep_fine_detail_far_from_the_origin() {
+    let profile = Profile::new(Loop::regular(40., 5000).unwrap()).unwrap();
+    let disc = extrude(&profile, 2., Tolerance::STANDARD)
+        .unwrap()
+        .painted();
+    assert_eq!(disc.solid().triangle_count(), 19_996);
+    let places = [5000., 20000., 50000.]
+        .map(|x| rounded_3d_turn(43., float32).then(Affine::shift(v3(x, 0., 0.))));
+    check_shared_rotations(&disc, &places, 1e-5);
+}
+
+#[test]
+fn stretches_and_shears_beyond_the_movement_limit_are_baked() {
+    let shape = block(v3(1000., 10., 10.), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .painted();
+    let rotation = Affine::turn_x(17.)
+        .then(Affine::turn_y(31.))
+        .then(Affine::turn_z(45.));
+    let stretch = Affine::scale(1.0000015, 1., 1., ORIGIN);
     let shear = Affine {
-        x: v3(1., 0.0000001, 0.),
+        x: v3(1., 0.0000015, 0.),
         ..Affine::IDENTITY
     };
     for map in [stretch, shear] {
         let bytes = write_threemf(&[ThreeMfObject {
-            name: "small",
+            name: "beam",
             shape: &shape,
             places: &[Affine::IDENTITY, map.then(rotation)],
         }])

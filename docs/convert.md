@@ -45,7 +45,7 @@ Reports use `feruscad.exchange` version 1. A plan has no output; a written repor
 
 Converting exact solids to meshes tessellates curved faces into triangles. Mesh export requires closed solids and does no Boolean union or hole filling. Nested groups flatten to placed parts, and shared 3MF meshes share one name across copies.
 
-For GLB and 3MF, the 1 km coordinate limit applies to each placed copy. A distant local origin can move with the placement. GLB output applies stretches and shears to the vertices. If correcting a rounded rotation would move the part too far, the writer applies the original matrix to a separate mesh. Readback checks the bounds of each copy against its original placement.
+For GLB and 3MF, the 1 km coordinate limit applies to each placed copy. A distant local origin can move with the placement. GLB output can keep one mesh for copies with rounded 3D rotations. Separate placements preserve fine detail far from the origin. The writer applies explicit scales and shears to the vertices. If correcting a rounded rotation would move the part too far, the writer applies the original matrix to a separate mesh. Readback checks the bounds of each copy against its original placement.
 
 For STEP files with mixed length units, the report lists `mixed_source_units` and gives the scale for each body. The decoded geometry uses mm. The source field `millimeters_per_unit` is null when there is no common scale.
 
