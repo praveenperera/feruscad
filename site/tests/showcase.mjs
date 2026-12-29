@@ -219,6 +219,12 @@ try {
       const RealWorker = window.Worker;
       window.Worker = class TestModelWorker extends RealWorker {
         postMessage(message, transfer) {
+          if (window.__delayNextRebuildMs && message?.op === "rebuild") {
+            const delay = window.__delayNextRebuildMs;
+            window.__delayNextRebuildMs = 0;
+            setTimeout(() => super.postMessage(message, transfer), delay);
+            return;
+          }
           if (
             window.__injectInternalErrorOnce &&
             message?.op === "rebuild" &&
@@ -1304,7 +1310,118 @@ try {
       assert.equal(await page.locator("#demo-params .params-empty").isVisible(), true, "zero-input model must show clean empty state in Customize");
       assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} zero-input empty state`);
 
+      // Regression (P2 #2): decimal default (width = 140.5mm) must keep exact decimal readout & step across repeated Runs without snapping to 141mm
+      await page.click("#code-tab");
+      const decimalTrayFcad = origTrayFcad.replace(
+        "input width: Length = 140mm in 80mm..=220mm",
+        "input width: Length = 140.5mm in 80mm..=220mm",
+      );
+      await page.locator("#demo-editor").evaluate((el, src) => {
+        el.value = src;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }, decimalTrayFcad);
+      await page.click("#playground-run");
+      await page.waitForFunction(
+        () => document.getElementById("playground-status")?.dataset.state === "ready",
+        null,
+        { timeout: 30000 },
+      );
+      await page.click("#customize-tab");
+      const decimalRun1 = await page.evaluate(() => {
+        const input = document.querySelector('#demo-params input[data-param="width"]');
+        const out = document.querySelector('#demo-params .param-field[data-param="width"] .param-value');
+        return {
+          value: input.value,
+          step: input.step,
+          readout: out.textContent.trim(),
+          editorVal: document.getElementById("demo-editor").value,
+          hrefFcad: document.getElementById("demo-get").getAttribute("href"),
+          exportCmd: document.getElementById("demo-export").textContent,
+        };
+      });
+      assert.equal(decimalRun1.value, "140.5", "decimal default width must not snap to integer on Run 1");
+      assert.equal(decimalRun1.step, "0.5", "decimal default width should pick aligned 0.5 step");
+      assert.equal(decimalRun1.readout, "140.5 mm");
+      assert.ok(decimalRun1.editorVal.includes("input width: Length = 140.5mm"));
+      assert.equal(decimalRun1.exportCmd, "feruscad export drawer-organizer.fcad");
+      assert.ok((await readBlobText(decimalRun1.hrefFcad)).includes("input width: Length = 140.5mm"));
+
+      // Second Run without touching sliders must NOT drift 140.5mm -> 141mm
+      await page.click("#playground-run");
+      await page.waitForFunction(
+        () => document.getElementById("playground-status")?.dataset.state === "ready",
+        null,
+        { timeout: 30000 },
+      );
+      const decimalRun2 = await page.evaluate(() => {
+        const input = document.querySelector('#demo-params input[data-param="width"]');
+        const out = document.querySelector('#demo-params .param-field[data-param="width"] .param-value');
+        return {
+          value: input.value,
+          readout: out.textContent.trim(),
+          editorVal: document.getElementById("demo-editor").value,
+          hrefFcad: document.getElementById("demo-get").getAttribute("href"),
+          exportCmd: document.getElementById("demo-export").textContent,
+        };
+      });
+      assert.equal(decimalRun2.value, "140.5", "second Run without slider edit must keep 140.5mm");
+      assert.equal(decimalRun2.readout, "140.5 mm");
+      assert.ok(decimalRun2.editorVal.includes("input width: Length = 140.5mm"));
+      assert.equal(decimalRun2.exportCmd, "feruscad export drawer-organizer.fcad");
+      assert.ok((await readBlobText(decimalRun2.hrefFcad)).includes("input width: Length = 140.5mm"));
+
+      // Regression (P2 #3): Escape must exit #demo-editor focus even while a build is pending and Run button is disabled
+      await page.click("#code-tab");
+      await page.evaluate(() => { window.__delayNextRebuildMs = 450; });
+      await page.locator("#demo-editor").focus();
+      await page.keyboard.press("Control+Enter");
+      await page.waitForFunction(
+        () => document.getElementById("playground-status")?.dataset.state === "rebuilding" &&
+          document.getElementById("playground-run")?.disabled === true,
+      );
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "demo-editor");
+      await page.keyboard.press("Escape");
+      const escapedDuringBuild = await page.evaluate(() => document.activeElement?.id || "");
+      assert.notEqual(escapedDuringBuild, "demo-editor", "Escape must exit editor focus while Run button is disabled during a build");
+      await page.waitForFunction(
+        () => document.getElementById("playground-status")?.dataset.state === "ready",
+        null,
+        { timeout: 30000 },
+      );
+
       // Reset to example restores original code, original sliders, static viewer, downloads, and CAD menu
+      await page.click("#playground-reset");
+      await page.waitForFunction(() => {
+        const frame = document.getElementById("demo-view");
+        try {
+          return frame.contentWindow.location.pathname.endsWith("/demos/drawer-organizer/viewer.html") &&
+            frame.contentDocument?.readyState === "complete";
+        } catch {
+          return false;
+        }
+      });
+
+      // Also verify Escape exits editor focus when BOTH Run and Reset are disabled (clean example rebuild)
+      await page.click("#code-tab");
+      await page.evaluate(() => { window.__delayNextRebuildMs = 450; });
+      await page.locator("#demo-editor").focus();
+      await page.keyboard.press("Control+Enter");
+      await page.waitForFunction(
+        () => document.getElementById("playground-status")?.dataset.state === "rebuilding" &&
+          document.getElementById("playground-run")?.disabled === true &&
+          document.getElementById("playground-reset")?.disabled === true,
+      );
+      await page.keyboard.press("Escape");
+      const escapedCleanBuild = await page.evaluate(() => document.activeElement?.id || "");
+      assert.notEqual(escapedCleanBuild, "demo-editor", "Escape must exit editor focus even when both Run and Reset are disabled");
+      await page.waitForFunction(
+        () => document.getElementById("playground-status")?.dataset.state === "ready",
+        null,
+        { timeout: 30000 },
+      );
+
+      // Reset cleanly after the Escape build check before continuing
+      await page.click("#customize-tab");
       await page.click("#playground-reset");
       await page.waitForFunction(() => {
         const frame = document.getElementById("demo-view");
@@ -1924,6 +2041,67 @@ try {
     assert.deepEqual(errors, [], `${vp.name} browser/network errors: ${errors.join("; ")}`);
     await context.close();
     console.log(`PASS ${vp.name} (${vp.width}x${vp.height}): sticky preview, last-slider visibility, unstick & dropdown verified`);
+  }
+
+  // Regression (P2 #1): delayed model.fcad fetch after a slider change must NOT overwrite newer Code edits or downloads
+  {
+    const errors = [];
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+
+    let releaseModelFetch;
+    const modelGate = new Promise((resolveGate) => {
+      releaseModelFetch = resolveGate;
+    });
+    let interceptedCount = 0;
+    await page.route("**/demos/drawer-organizer/model.fcad", async (route) => {
+      interceptedCount += 1;
+      await modelGate;
+      await route.continue();
+    });
+
+    await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('#demo-params input[data-param="width"]');
+
+    // trigger a slider rebuild while demos/drawer-organizer/model.fcad is still in flight
+    await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+      el.value = "200";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    // before the delayed fetch resolves, switch to Code and write newer user edits
+    const newerCode = '// newer user edit\nfn build() -> Result<Design> {\n    let b = rounded_rectangle(width: 30mm, height: 30mm, radius: 4mm)?.extrude(20mm)?\n    design(parts: [part("b", b)?])\n}\n';
+    await page.click("#code-tab");
+    await page.locator("#demo-editor").evaluate((el, src) => {
+      el.value = src;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }, newerCode);
+
+    // release the delayed model.fcad fetches and give any stale build plenty of time to misbehave
+    releaseModelFetch();
+    await page.waitForTimeout(700);
+
+    const lateState = await page.evaluate(() => ({
+      editorVal: document.getElementById("demo-editor").value,
+      sourceText: document.getElementById("demo-source").textContent,
+      statusState: document.getElementById("playground-status").dataset.state,
+      disabled3mf: document.getElementById("demo-3mf").getAttribute("aria-disabled"),
+      disabledFcad: document.getElementById("demo-get").getAttribute("aria-disabled"),
+      href3mf: document.getElementById("demo-3mf").getAttribute("href"),
+    }));
+    assert.ok(interceptedCount >= 2, `expected both initial and slider model.fcad fetches to be intercepted, got ${interceptedCount}`);
+    assert.equal(lateState.editorVal, newerCode, "late source fetch must not overwrite newer Code edits");
+    assert.equal(lateState.sourceText, newerCode, "late source fetch must not overwrite syntax highlight");
+    assert.equal(lateState.statusState, "dirty", "late source fetch must not launch stale slider rebuild over dirty code");
+    assert.equal(lateState.disabled3mf, "true", "downloads must remain disabled for unrun dirty code");
+    assert.equal(lateState.disabledFcad, "true");
+    assert.ok(!lateState.href3mf.startsWith("blob:"), "stale slider build must not attach a 200mm blob download");
+    assert.deepEqual(errors, [], `late-source regression errors: ${errors.join("; ")}`);
+    await context.close();
+    console.log("PASS late-source regression: delayed fetch did not clobber newer Code edits");
   }
 
   assert.deepEqual(notFound, [], `404 requests: ${notFound.join(", ")}`);

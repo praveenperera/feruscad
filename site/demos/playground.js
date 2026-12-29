@@ -8,23 +8,53 @@ const EDITOR_PAD_TOP_PX = 12;
 const client = createModelClient({ timeoutMs: REBUILD_TIMEOUT_MS });
 const sourceCache = new Map();
 
-function stepPrecision(step) {
-  const text = String(step ?? 1);
+function decimalPlaces(value) {
+  if (!Number.isFinite(value)) return 0;
+  const text = String(value).toLowerCase();
+  if (text.includes("e-")) {
+    const [coeff, exp] = text.split("e-");
+    const dot = coeff.indexOf(".");
+    const frac = dot < 0 ? 0 : coeff.length - dot - 1;
+    return frac + Number(exp);
+  }
   const dot = text.indexOf(".");
   return dot < 0 ? 0 : text.length - dot - 1;
 }
 
+function stepPrecision(step) {
+  if (step === "any") return null;
+  return decimalPlaces(Number(step ?? 1));
+}
+
+function paramPrecision(param) {
+  if (param?.step === "any") return null;
+  return Math.max(
+    stepPrecision(param?.step ?? 1) ?? 0,
+    decimalPlaces(param?.defaultValue),
+    decimalPlaces(param?.min),
+  );
+}
+
+function isAlignedToStep(value, min, step) {
+  if (step === "any") return true;
+  const numericStep = Number(step);
+  if (!Number.isFinite(numericStep) || numericStep <= 0) return false;
+  const offset = (value - min) / numericStep;
+  return Math.abs(offset - Math.round(offset)) < 1e-6;
+}
+
 function normalizeValue(raw, param) {
-  const step = param.step ?? 1;
-  const digits = stepPrecision(step);
   const num = Number(raw);
   if (!Number.isFinite(num)) return param.defaultValue;
   const clamped = Math.min(param.max, Math.max(param.min, num));
+  const digits = paramPrecision(param);
+  if (digits == null) return Number(clamped.toPrecision(12));
   return Number(clamped.toFixed(digits));
 }
 
 function formatNumber(value, param) {
-  const digits = stepPrecision(param.step ?? 1);
+  const digits = paramPrecision(param);
+  if (digits == null) return String(Number(value.toPrecision(12)));
   return String(Number(value.toFixed(digits)));
 }
 
@@ -49,25 +79,28 @@ function humanizeName(name) {
 }
 
 function inferStep(kind, defaultValue, min, max) {
-  if (kind === "int") return 1;
-  const precisions = [defaultValue, min, max].map((v) => {
-    const s = String(v);
-    const dot = s.indexOf(".");
-    return dot < 0 ? 0 : s.length - dot - 1;
-  });
-  const maxDecimals = Math.max(...precisions);
-  if (maxDecimals >= 2) {
-    const isStep005 = [defaultValue, min, max].every((v) => Math.abs(Math.round(v * 20) - v * 20) < 1e-6);
-    return isStep005 ? 0.05 : 0.01;
+  if (kind === "int") {
+    return isAlignedToStep(defaultValue, min, 1) ? 1 : "any";
   }
-  if (maxDecimals === 1) {
-    const isStep05 = [defaultValue, min, max].every((v) => Math.abs(Math.round(v * 2) - v * 2) < 1e-6);
-    if (isStep05) return 0.5;
-    const isStep02 = [defaultValue, min, max].every((v) => Math.abs(Math.round(v * 5) - v * 5) < 1e-6);
-    if (isStep02 && max - min <= 5) return 0.2;
-    return 0.1;
+  const maxDecimals = Math.max(decimalPlaces(defaultValue), decimalPlaces(min), decimalPlaces(max));
+  if (maxDecimals === 0) {
+    const coarse = max - min <= 5 ? 0.5 : 1;
+    if (isAlignedToStep(defaultValue, min, coarse)) return coarse;
   }
-  return max - min <= 5 ? 0.5 : 1;
+  if (maxDecimals <= 1) {
+    if (isAlignedToStep(defaultValue, min, 0.5) && isAlignedToStep(max, min, 0.5)) return 0.5;
+    if (max - min <= 5 && isAlignedToStep(defaultValue, min, 0.2) && isAlignedToStep(max, min, 0.2)) return 0.2;
+    if (isAlignedToStep(defaultValue, min, 0.1)) return 0.1;
+  }
+  if (maxDecimals <= 2) {
+    if (isAlignedToStep(defaultValue, min, 0.05) && isAlignedToStep(max, min, 0.05)) return 0.05;
+    if (isAlignedToStep(defaultValue, min, 0.01)) return 0.01;
+  }
+  if (maxDecimals <= 6) {
+    const fine = Number((10 ** -maxDecimals).toFixed(maxDecimals));
+    if (isAlignedToStep(defaultValue, min, fine)) return fine;
+  }
+  return "any";
 }
 
 function paramsFromInspect(inspectedInputs, curatedParams) {
@@ -85,7 +118,8 @@ function paramsFromInspect(inspectedInputs, curatedParams) {
     const unit = typeof item.unit === "string" ? item.unit : "";
     const curated = curatedByName.get(item.name);
     const sameShape = curated && curated.kind === item.kind && (curated.unit || "") === unit;
-    const step = sameShape && curated.step != null
+    const curatedAligned = sameShape && curated.step != null && isAlignedToStep(defaultValue, min, curated.step);
+    const step = curatedAligned
       ? curated.step
       : inferStep(item.kind, defaultValue, min, max);
     const label = sameShape && curated.label
@@ -648,17 +682,23 @@ function mountPlayground(api) {
     const wasCodeDirty = state.codeDirty;
     let source = wasCodeDirty ? state.editorSource : state.sliderBaseSource;
     if (source == null) {
+      const loadSeq = state.requestSeq;
       try {
         source = await loadBaseSource(state.slug, api);
-        if (active !== state || api.getActiveSlug() !== state.slug || api.getSelectionToken() !== state.token) {
+        if (active === state && api.getActiveSlug() === state.slug && api.getSelectionToken() === state.token) {
+          if (state.originalSource == null) state.originalSource = source;
+        }
+        if (!isStillActive(state, loadSeq) || state.codeDirty) {
           return;
         }
-        state.originalSource = source;
         if (state.sliderBaseSource == null) state.sliderBaseSource = source;
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        if (!isStillActive(state, loadSeq) || state.codeDirty) {
+          return;
+        }
+        const message = friendlyErrorMessage(error instanceof Error ? error.message : String(error));
         showErrorBanner(state, parseDiagnostic([message], ""));
-        setStatus(state, "error", message);
+        setStatus(state, "error", "Could not update model — check the message below.");
         return;
       }
     }
@@ -676,18 +716,24 @@ function mountPlayground(api) {
     clearDebounce(state);
     let source = state.editorSource;
     if (!source && state.originalSource == null) {
+      const loadSeq = state.requestSeq;
       try {
         source = await loadBaseSource(state.slug, api);
-        if (active !== state || api.getActiveSlug() !== state.slug || api.getSelectionToken() !== state.token) {
+        if (active === state && api.getActiveSlug() === state.slug && api.getSelectionToken() === state.token) {
+          if (state.originalSource == null) state.originalSource = source;
+        }
+        if (!isStillActive(state, loadSeq) || state.codeDirty || state.editorSource) {
           return;
         }
-        state.originalSource = source;
         state.sliderBaseSource = source;
         setEditorSource(state, source);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        if (!isStillActive(state, loadSeq) || state.codeDirty) {
+          return;
+        }
+        const message = friendlyErrorMessage(error instanceof Error ? error.message : String(error));
         showErrorBanner(state, parseDiagnostic([message], ""));
-        setStatus(state, "error", message);
+        setStatus(state, "error", "Could not update model — check the message below.");
         return;
       }
     }
@@ -876,6 +922,23 @@ function mountPlayground(api) {
     updateResetButton(state);
   }
 
+  function exitEditorFocus() {
+    const activeTab = workbench.querySelector('[role="tab"][aria-selected="true"]');
+    const candidates = [
+      runButton,
+      resetButton,
+      activeTab,
+      document.getElementById("customize-tab"),
+      document.getElementById("code-tab"),
+    ];
+    for (const el of candidates) {
+      if (!el || el.disabled || el.hidden || el.getAttribute("aria-disabled") === "true") continue;
+      el.focus();
+      if (document.activeElement === el) return;
+    }
+    editor.blur();
+  }
+
   editor.addEventListener("input", handleEditorInput);
   editor.addEventListener("scroll", () => {
     if (active) syncEditorScroll(active);
@@ -889,7 +952,7 @@ function mountPlayground(api) {
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      runButton.focus();
+      exitEditorFocus();
       return;
     }
     if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
