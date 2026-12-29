@@ -9,8 +9,8 @@ use feruscad_kernel::{Affine, Color, trig};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::MeshAppearance;
 use crate::error::{FilePlace, GlbList, ImportError, ImportErrorKind};
+use crate::{MeshAppearance, MeshAxes};
 
 use super::chunks::Chunks;
 use super::json::{Anything, Entries, Object, Whole, or_missing};
@@ -42,6 +42,7 @@ pub(super) struct Node {
     pub(super) mesh: Option<usize>,
     pub(super) children: Vec<usize>,
     pub(super) place: Affine,
+    pub(super) axes: MeshAxes,
     pub(super) is_hidden: bool,
     pub(super) form: Form,
 }

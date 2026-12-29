@@ -1,5 +1,6 @@
 //! Places in a scene
 
+use crate::MeshAxes;
 use feruscad_kernel::{Affine, ORIGIN, v3};
 use serde::Deserialize;
 
@@ -45,6 +46,13 @@ impl NodeEntry {
             mesh,
             children: existing(&self.children, nodes)?,
             place: self.place()?,
+            axes: if self.matrix.is_some() {
+                MeshAxes::Matrix
+            } else if self.scale.is_some_and(|s| s != [1.; 3]) {
+                MeshAxes::Scaled
+            } else {
+                MeshAxes::Rigid
+            },
             is_hidden: self
                 .extensions
                 .0

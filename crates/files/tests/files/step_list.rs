@@ -61,6 +61,7 @@ fn copies(at: impl IntoIterator<Item = Placement>) -> Vec<StepCopy> {
 
 fn body_at(name: &str, solid: Solid, places: Vec<Placement>) -> StepBody {
     StepBody {
+        unit: Some(1.),
         name: name.into(),
         definition: "part".parse().unwrap(),
         copies: copies(places),
@@ -81,6 +82,7 @@ fn body(name: &str, solid: Solid) -> StepBody {
 
 fn missing(name: &str, fault: StepFault, size: f64) -> StepBody {
     StepBody {
+        unit: Some(1.),
         name: name.into(),
         definition: name.parse().unwrap(),
         copies: copies([place(shift(0.0, 0.0, 0.0))]),

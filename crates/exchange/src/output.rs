@@ -4,9 +4,9 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use feruscad_files::{
-    FileUnit, GlbPlacement, PartName, StepChild, StepGroup, StepPart, StlWriter, ThreeMfObject,
-    read_glb_placements, read_obj, read_stl_bounds, read_threemf, threemf_name, write_glb,
-    write_obj_with_counts_within, write_threemf,
+    FileUnit, GlbPlacement, MeshAxes, PartName, StepChild, StepGroup, StepPart, StlWriter,
+    ThreeMfObject, read_glb_placements, read_obj, read_stl_bounds, read_threemf, threemf_name,
+    write_glb, write_obj_with_counts_within, write_threemf,
 };
 use feruscad_kernel::{
     Affine, Bounds, FileError, FileMesh, Mesh, Painted, Placement, Solid, V3, limit_now,
@@ -79,28 +79,19 @@ impl<'a> MeshJob<'a> {
             if part.shapes.is_empty() || part.places.is_empty() {
                 return Err(Refusal::UnavailableItem { id: part.id.into() });
             }
-            if matches!(source, Format::Threemf | Format::Glb) && writer == Writer::Glb {
-                let mut rounded = false;
-                for copy in &mut part.places {
-                    if let Some(rotation) = rounded_rotation(copy.at) {
-                        copy.at = rotation.map();
-                        rounded = true;
-                    }
-                }
-                if rounded {
-                    transfers.push(
-                        Transfer::imported(
-                            part.id,
-                            "rotation",
-                            Outcome::Approximated,
-                            "rounded_rotation_normalized",
-                        )
-                        .detail(format!(
-                            "Rounded {} axes were restored to a rigid rotation",
-                            source.name().to_ascii_uppercase()
-                        )),
-                    );
-                }
+            if writer == Writer::Glb && part.places.iter().any(|p| p.rounded_rotation().is_some()) {
+                transfers.push(
+                    Transfer::imported(
+                        part.id,
+                        "rotation",
+                        Outcome::Approximated,
+                        "rounded_rotation_normalized",
+                    )
+                    .detail(format!(
+                        "Rounded {} axes were restored to a rigid rotation",
+                        source.name().to_ascii_uppercase()
+                    )),
+                );
             }
             writer.describe(part, source, transfers);
             if writer == Writer::Threemf {
@@ -163,7 +154,7 @@ impl<'a> MeshJob<'a> {
             Writer::Stl | Writer::Obj => part.places.len(),
             Writer::Threemf => threemf_groups(part).count(),
             Writer::Glb => {
-                let baked = part.places.iter().filter(|p| Placement::new(p.at).is_err());
+                let baked = part.places.iter().filter(|p| p.glb_placement().is_none());
                 let baked = baked.count();
                 baked + usize::from(baked < part.places.len())
             }
@@ -259,9 +250,9 @@ impl<'a> MeshJob<'a> {
         // only rigid maps fit a GLB placement in the solid writer
         let mut nodes = Vec::new();
         for (part, shape, node) in self.occurrences() {
-            let (shape, place): (Cow<'_, Painted>, _) = match Placement::new(node.at) {
-                Ok(place) => (Cow::Borrowed(shape), place),
-                Err(_) => (
+            let (shape, place): (Cow<'_, Painted>, _) = match node.glb_placement() {
+                Some(place) => (Cow::Borrowed(shape), place),
+                None => (
                     Cow::Owned(shape.moved(node.at).map_err(encoding)?),
                     Placement::STILL,
                 ),
@@ -400,26 +391,42 @@ fn threemf_groups<'a, 'n>(part: &'a Part<'n>) -> impl Iterator<Item = &'a [Occur
         .chunk_by(|a, b| !a.at.mirrors() && !b.at.mirrors())
 }
 
-// six decimal places can put a true rotation outside Placement's 1e-9 limit.
-// bound the change to each axis and leave reflections and stretches for baking
-fn rounded_rotation(at: Affine) -> Option<Placement> {
-    if Placement::new(at).is_ok() || at.x.cross(at.y).dot(at.z) <= 0. {
-        return None;
+impl<N> Occurrence<N> {
+    // encoding may restore a rounded rotation, but readback must use the source map
+    fn glb_placement(&self) -> Option<Placement> {
+        Placement::new(self.at)
+            .ok()
+            .or_else(|| self.rounded_rotation())
     }
-    let x = at.x.unit();
-    let z = x.cross(at.y).unit();
-    let y = z.cross(x);
-    let delta = (at.x - x).len().max((at.y - y).len()).max((at.z - z).len());
-    if delta > 2e-6 {
-        return None;
+
+    // six decimal places can put a true rotation outside Placement's 1e-9 limit
+    fn rounded_rotation(&self) -> Option<Placement> {
+        if self.axes != MeshAxes::Matrix {
+            return None;
+        }
+        let at = self.at;
+        if Placement::new(at).is_ok() || at.x.cross(at.y).dot(at.z) <= 0. {
+            return None;
+        }
+        let x = at.x.unit();
+        let z = x.cross(at.y).unit();
+        let y = z.cross(x);
+        let delta = (at.x - x).len().max((at.y - y).len()).max((at.z - z).len());
+        if delta > 2e-6
+            || [at.x, at.y, at.z]
+                .into_iter()
+                .all(|v| [v.x, v.y, v.z].into_iter().filter(|&c| c != 0.).count() == 1)
+        {
+            return None;
+        }
+        Placement::new(Affine {
+            x,
+            y,
+            z,
+            origin: at.origin,
+        })
+        .ok()
     }
-    Placement::new(Affine {
-        x,
-        y,
-        z,
-        origin: at.origin,
-    })
-    .ok()
 }
 
 fn placed(solid: &Solid, at: Affine) -> Result<Cow<'_, Solid>, Refusal> {
@@ -483,7 +490,7 @@ impl Writer {
                 Self::Obj | Self::Stl => {
                     transfers.push(instances(Unsupported, "placements_baked_into_triangles"))
                 }
-                Self::Glb if part.places.iter().any(|p| Placement::new(p.at).is_err()) => {
+                Self::Glb if part.places.iter().any(|p| p.glb_placement().is_none()) => {
                     transfers.push(instances(Translated, "non_rigid_transform_baked"))
                 }
                 Self::Threemf if part.places.iter().any(|p| p.at.mirrors()) => {
@@ -578,11 +585,12 @@ mod tests {
     use super::{Encoded, MeshJob, Occurrence, Writer};
     use crate::Refusal;
     use crate::select::{Colors, Part};
-    use feruscad_files::write_obj;
+    use feruscad_files::{MeshAxes, write_obj};
     use feruscad_kernel::{Affine, BoxPosition, ORIGIN, Painted, block, v3};
 
     fn job<'a>(writer: Writer, shape: &'a Painted, shifts: &[(&'a str, f64)]) -> MeshJob<'a> {
         let places = shifts.iter().map(|&(name, x)| Occurrence {
+            axes: MeshAxes::Rigid,
             name,
             at: Affine::shift(v3(x, 0., 0.)),
         });
@@ -650,6 +658,28 @@ mod tests {
     }
 
     #[test]
+    fn glb_readback_rejects_a_copy_that_lost_its_scale() {
+        let shape = block(v3(1000., 1000., 1000.), BoxPosition::Corner(ORIGIN))
+            .unwrap()
+            .painted();
+        let mut source = job(Writer::Glb, &shape, &[("a", 0.), ("b", 2000.)]);
+        let rigid = source.encode(1 << 20).unwrap();
+        let second = &mut source.parts[0].places[1];
+        second.axes = MeshAxes::Scaled;
+        second.at.x.x = 1.0000015;
+        let plan = MeshJob::new(
+            source.parts,
+            crate::Format::Glb,
+            Writer::Glb,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(
+            matches!(plan.check(&rigid), Err(Refusal::ReadbackFailed { message }) if message == "placed bounds changed")
+        );
+    }
+
+    #[test]
     fn valid_obj_with_wrong_placement_or_occurrence_count_fails_readback() {
         let solid = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN)).unwrap();
         let paint = solid.painted();
@@ -660,6 +690,7 @@ mod tests {
                 colors: Colors::Exact,
                 shapes: std::slice::from_ref(&paint),
                 places: vec![Occurrence {
+                    axes: MeshAxes::Rigid,
                     name: "box",
                     at: Affine::shift(v3(1., 0., 0.)),
                 }],
@@ -675,6 +706,7 @@ mod tests {
         );
         job.parts[0].places = vec![
             Occurrence {
+                axes: MeshAxes::Rigid,
                 name: "box",
                 at: Affine::IDENTITY
             };

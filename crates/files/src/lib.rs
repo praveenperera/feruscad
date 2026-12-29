@@ -98,10 +98,23 @@ pub struct MeshInstance {
     pub mesh: ColoredMesh,
     /// Transform from local to assembly coordinates
     pub place: feruscad_kernel::Affine,
+    /// How the source specified the axes of this placement
+    pub axes: MeshAxes,
     /// Appearance changes when reducing the source to plain triangle colors
     pub appearance: MeshAppearance,
     /// Triangles omitted because two corners coincided
     pub collapsed: usize,
+}
+
+/// Source of a mesh placement's axes, including parent nodes
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshAxes {
+    /// Rigid placements without a matrix
+    Rigid,
+    /// A matrix whose rotation coefficients can have rounding errors
+    Matrix,
+    /// An explicit non-unit scale that must survive conversion
+    Scaled,
 }
 
 /// Losses during import of one mesh definition

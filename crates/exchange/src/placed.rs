@@ -6,6 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(super) trait BoundarySource {
     fn solid(&self) -> &Arc<Solid>;
+    fn colors(&self) -> crate::select::Colors;
     #[cfg(feature = "inventor")]
     fn boundary_source(&self) -> crate::select::Boundary<'_>;
 }

@@ -464,7 +464,7 @@ pub struct Inventory {
     pub format: Format,
     /// Unit of decoded geometry, absent for a unitless drawing
     pub unit: Option<&'static str>,
-    /// Original millimeters per coordinate unit where known
+    /// Original millimeters per coordinate unit when known and common to all bodies
     pub millimeters_per_unit: Option<f64>,
     /// Definition or layer coverage
     pub definitions: Counts,
@@ -677,6 +677,20 @@ fn assembly(
 ) -> Result<(Inventory, Model), ExchangeError> {
     let model = read_step(&source[start..], Tolerance::STANDARD)?;
     let mut inv = Inventory::new(name, Format::Step, model.unit);
+    let mut scales = model.bodies.iter().filter_map(|b| b.unit);
+    if let Some(first) = scales.next()
+        && scales.any(|scale| scale != first)
+    {
+        inv.transfers.push(
+            Transfer::imported(
+                "document",
+                "units",
+                Outcome::Translated,
+                "mixed_source_units",
+            )
+            .detail("STEP bodies use different length units. Decoded geometry uses mm"),
+        );
+    }
     if model.unit.is_some_and(|scale| scale != 1.) {
         inv.transfers.push(Transfer::imported(
             "document",
@@ -687,6 +701,29 @@ fn assembly(
     }
     for (index, body) in model.bodies.iter().enumerate() {
         let id = format!("body-{}", index + 1);
+        if model.unit.is_none()
+            && let Some(scale) = body.unit
+        {
+            let (outcome, reason, detail) = match scale {
+                1. => (
+                    Outcome::Preserved,
+                    "source_mm",
+                    "Source coordinates use mm".into(),
+                ),
+                25.4 => (
+                    Outcome::Translated,
+                    "physical_scale_to_mm",
+                    "25.4 mm per inch".into(),
+                ),
+                _ => (
+                    Outcome::Translated,
+                    "physical_scale_to_mm",
+                    format!("{scale} mm per source unit"),
+                ),
+            };
+            inv.transfers
+                .push(Transfer::imported(&id, "units", outcome, reason).detail(detail));
+        }
         let count = body.copies.len() + body.unplaced;
         let missing = match &body.shape {
             Ok(shape) => {

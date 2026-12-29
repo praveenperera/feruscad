@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use feruscad_files::{
-    ColoredMesh, FileUnit, ImportError, ImportErrorKind, MeshAppearance, MeshInstance, mesh_of,
-    read_glb_instances, read_obj_details, read_stl_details, read_threemf_scene_within,
+    ColoredMesh, FileUnit, ImportError, ImportErrorKind, MeshAppearance, MeshAxes, MeshInstance,
+    mesh_of, read_glb_instances, read_obj_details, read_stl_details, read_threemf_scene_within,
 };
 use feruscad_kernel::{Affine, Mesh, Painted, ShapeError, ShapeErrorKind, limit_now};
 
@@ -21,6 +21,7 @@ pub(super) struct Definition {
 pub(super) struct Occurrence<N> {
     pub name: N,
     pub at: Affine,
+    pub axes: MeshAxes,
 }
 
 pub(super) fn detect(name: &str, bytes: &[u8], text: &[u8]) -> Option<Format> {
@@ -73,6 +74,7 @@ fn plain(definition: usize, name: String, mesh: Mesh) -> MeshInstance {
         name,
         mesh: mesh.into(),
         place: Affine::IDENTITY,
+        axes: MeshAxes::Rigid,
         collapsed: 0,
         appearance: MeshAppearance::default(),
     }
@@ -228,6 +230,7 @@ pub(super) fn open(
         let place = Occurrence {
             name: std::mem::take(&mut instance.name),
             at: instance.place,
+            axes: instance.axes,
         };
         if index == groups.len() {
             groups.push((instance, Vec::new()));

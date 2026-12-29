@@ -16,7 +16,7 @@ use crate::error::{FilePlace, GlbList, ImportError, ImportErrorKind};
 use crate::mesh::MOST_TRIANGLES;
 use crate::text::check_length;
 use crate::unit::{FileUnit, check_place};
-use crate::{MeshAppearance, MeshInstance};
+use crate::{MeshAppearance, MeshAxes, MeshInstance};
 
 use scene::{Form, Group, Mesh, Scene, Way};
 
@@ -57,10 +57,12 @@ pub struct GlbPart {
 /// and with `Posed` when a skeleton shapes them
 pub fn read_glb(data: &[u8], unit: FileUnit) -> Result<Glb, ImportError> {
     let (parts, skipped) = decode(data, unit, |visit, room| {
-        let placed = visit.place_mesh(visit.at, room)?;
-        Ok(placed.map(|(mesh, color)| GlbPart {
+        let Some((triangles, color)) = visit.place_mesh(visit.at, room)? else {
+            return Ok(None);
+        };
+        Ok(Some(GlbPart {
             name: visit.name.into(),
-            mesh,
+            mesh: triangles.finish()?,
             color,
         }))
     })?;
@@ -82,14 +84,18 @@ pub fn read_glb_instances(data: &[u8]) -> Result<(Vec<MeshInstance>, usize), Imp
                     .min(FileUnit::Meter.millimeters());
             let map = cad_axes(scale);
             check_place(map)?;
-            let placed = visit.place_mesh(map, room)?;
+            let Some((triangles, _)) = visit.place_mesh(map, room)? else {
+                return Ok(None);
+            };
+            let (mesh, basis) = triangles.finish_local()?;
             let mut appearance = MeshAppearance::default();
             for group in &visit.mesh.groups {
                 appearance.non_plain |= group.appearance.non_plain;
                 appearance.transparent |= group.appearance.transparent;
                 appearance.named_material |= group.appearance.named_material;
             }
-            Ok(placed.map(|(mesh, _)| Local {
+            Ok(Some(Local {
+                basis,
                 scale,
                 mesh,
                 appearance,
@@ -99,12 +105,12 @@ pub fn read_glb_instances(data: &[u8]) -> Result<(Vec<MeshInstance>, usize), Imp
             return Ok(None);
         };
         let inverse = 1.0 / local_mesh.scale;
-        let place = Affine {
+        let place = local_mesh.basis.then(Affine {
             x: at.x * inverse,
             y: at.z * -inverse,
             z: at.y * inverse,
             origin: at.origin,
-        };
+        });
         let mesh = local_mesh.mesh.mesh();
         if mesh.points().iter().any(|&p| !place.point(p).is_in_reach()) {
             return Err(ImportErrorKind::Shape(OutOfReach.into()).into());
@@ -115,12 +121,14 @@ pub fn read_glb_instances(data: &[u8]) -> Result<(Vec<MeshInstance>, usize), Imp
             mesh: local_mesh.mesh.clone(),
             appearance: local_mesh.appearance,
             place,
+            axes: visit.axes,
             collapsed: local.triangles - mesh.triangles().len(),
         }))
     })
 }
 
 struct Local {
+    basis: Affine,
     scale: f64,
     mesh: ColoredMesh,
     appearance: MeshAppearance,
@@ -177,6 +185,7 @@ struct Definition<T> {
 }
 
 struct Visit<'a> {
+    axes: MeshAxes,
     body: &'a [u8],
     scene: &'a Scene,
     mesh: &'a Mesh,
@@ -226,13 +235,18 @@ fn decode<T>(
         triangles: MOST_TRIANGLES,
     };
     let mut waiting = Waiting::new(scene.nodes.len());
-    waiting.add(&scene.roots, from_file(unit), false)?;
+    waiting.add(&scene.roots, from_file(unit), MeshAxes::Rigid, false)?;
     while let Some(next) = waiting.places.pop() {
         let node = &scene.nodes[next.node];
         let at = node.place.then(next.around);
         // a hidden node hides all that it holds
         let is_hidden = next.is_hidden || node.is_hidden;
-        waiting.add(&node.children, at, is_hidden)?;
+        let axes = match (next.axes, node.axes) {
+            (MeshAxes::Scaled, _) | (_, MeshAxes::Scaled) => MeshAxes::Scaled,
+            (MeshAxes::Matrix, _) | (_, MeshAxes::Matrix) => MeshAxes::Matrix,
+            _ => MeshAxes::Rigid,
+        };
+        waiting.add(&node.children, at, axes, is_hidden)?;
         let Some(definition) = node.mesh else {
             continue;
         };
@@ -259,6 +273,7 @@ fn decode<T>(
             &node.name
         };
         let visit = Visit {
+            axes,
             body: file.body,
             scene: &scene,
             mesh,
@@ -296,6 +311,7 @@ fn cad_axes(k: f64) -> Affine {
 
 /// A node that still has to be placed, and what the ones around it say
 struct Next {
+    axes: MeshAxes,
     node: usize,
     around: Affine,
     is_hidden: bool,
@@ -316,13 +332,20 @@ impl Waiting {
     }
 
     /// Puts nodes on the pile so that the first one comes off first
-    fn add(&mut self, nodes: &[usize], around: Affine, is_hidden: bool) -> Result<(), ImportError> {
+    fn add(
+        &mut self,
+        nodes: &[usize],
+        around: Affine,
+        axes: MeshAxes,
+        is_hidden: bool,
+    ) -> Result<(), ImportError> {
         for &node in nodes.iter().rev() {
             // no node stands in two others, which also rules out one that contains itself
             if std::mem::replace(&mut self.seen[node], true) {
                 return Err(ImportErrorKind::BadEntry.at(FilePlace::Entry(GlbList::Node, node)));
             }
             self.places.push(Next {
+                axes,
                 node,
                 around,
                 is_hidden,
@@ -356,7 +379,7 @@ impl Visit<'_> {
         &self,
         at: Affine,
         room: &mut Room,
-    ) -> Result<Option<(ColoredMesh, Option<Color>)>, ImportError> {
+    ) -> Result<Option<(ColoredTriangles, Option<Color>)>, ImportError> {
         let mesh = self.mesh;
         let mut triangles = ColoredTriangles::default();
         let mut areas: HashMap<Color, f64> = HashMap::new();
@@ -365,7 +388,12 @@ impl Visit<'_> {
             let mut area = 0.0;
             let mirrored = at.mirrors();
             self.read_group(group, room, |corners| {
-                let [a, b, c] = transformed(corners, at)?;
+                let world = transformed(corners, self.at)?;
+                let [a, b, c] = if at == self.at {
+                    world
+                } else {
+                    corners.map(|p| at.point(p))
+                };
                 let turned = if mirrored { [a, c, b] } else { [a, b, c] };
                 if triangles.push(turned, group.color) {
                     let (twice, wide) = triangle_cover([a, b, c]);
@@ -388,7 +416,7 @@ impl Visit<'_> {
                 (color, most) = (Some(c), areas[&c]);
             }
         }
-        Ok(Some((triangles.finish()?, color)))
+        Ok(Some((triangles, color)))
     }
 
     fn read_group(
