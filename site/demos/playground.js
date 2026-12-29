@@ -2,6 +2,7 @@ import { createModelClient, SupersededError } from "./model-client.js";
 
 const REBUILD_TIMEOUT_MS = 60_000;
 const FAST_DEBOUNCE_MS = 80;
+const PROGRESS_DELAY_MS = 320;
 const LINE_HEIGHT_PX = 21;
 const EDITOR_PAD_TOP_PX = 12;
 
@@ -347,16 +348,8 @@ function lineColToOffset(text, line, col) {
   return offset + (clampedCol - 1);
 }
 
-function idleMessage() {
-  return "";
-}
-
-function rebuildingMessage() {
+function progressMessage() {
   return "Updating…";
-}
-
-function checkingMessage() {
-  return "Checking…";
 }
 
 function friendlyErrorMessage(raw) {
@@ -401,6 +394,7 @@ function mountPlayground(api) {
   const workbench = document.getElementById("demo-workbench");
   const statusBar = document.getElementById("playground-status-bar");
   const statusNode = document.getElementById("playground-status");
+  const progressBar = document.getElementById("playground-progress");
   const runButton = document.getElementById("playground-run");
   const runKey = document.getElementById("playground-run-key");
   const resetButton = document.getElementById("playground-reset");
@@ -455,18 +449,76 @@ function mountPlayground(api) {
     );
   }
 
-  function setStatus(state, kind, text) {
+  function clearProgressTimer(state) {
+    if (state?.progressTimer != null) {
+      clearTimeout(state.progressTimer);
+      state.progressTimer = null;
+    }
+  }
+
+  function syncStatusUi(state) {
     if (active !== state) return;
-    if (statusBar) statusBar.dataset.state = kind;
+    const kind = state.statusKind;
+    const busy = kind === "rebuilding" || kind === "checking";
+    const showProgress = state.progressPhase === "visible" && kind !== "error" && kind !== "dirty";
+    let visible = false;
+    let text = "";
+    if (kind === "error") {
+      visible = true;
+      text = "Update failed";
+    } else if (kind === "dirty") {
+      visible = true;
+      text = "Unsaved edits";
+    } else if (showProgress) {
+      visible = true;
+      text = progressMessage();
+    }
+    if (statusBar) {
+      statusBar.dataset.state = kind;
+      statusBar.dataset.visible = visible ? "true" : "false";
+    }
+    if (progressBar) {
+      progressBar.dataset.active = showProgress ? "true" : "false";
+    }
+    workbench.dataset.progress = showProgress ? "true" : "false";
     statusNode.dataset.state = kind;
     statusNode.textContent = text;
-    const busy = kind === "rebuilding" || kind === "checking";
     workbench.setAttribute("aria-busy", busy ? "true" : "false");
-    runButton.disabled = busy;
     if (checkTab) {
       if (kind === "error") checkTab.dataset.alert = "error";
       else delete checkTab.dataset.alert;
     }
+  }
+
+  function beginProgressWait(state) {
+    if (state.progressPhase === "visible" || state.progressPhase === "delayed") {
+      syncStatusUi(state);
+      return;
+    }
+    state.progressPhase = "delayed";
+    state.progressTimer = setTimeout(() => {
+      state.progressTimer = null;
+      if (active !== state || state.progressPhase !== "delayed") return;
+      state.progressPhase = "visible";
+      syncStatusUi(state);
+    }, PROGRESS_DELAY_MS);
+    syncStatusUi(state);
+  }
+
+  function endProgressWait(state) {
+    clearProgressTimer(state);
+    state.progressPhase = "quiet";
+    syncStatusUi(state);
+  }
+
+  function setStatus(state, kind) {
+    if (active !== state) return;
+    state.statusKind = kind;
+    if (kind === "error" || kind === "dirty") {
+      clearProgressTimer(state);
+      state.progressPhase = "quiet";
+    }
+    syncStatusUi(state);
   }
 
   function syncErrorLinePosition(state) {
@@ -623,7 +675,7 @@ function mountPlayground(api) {
       api.setViewerHtml(state.slug, viewerHtml, state.token);
       api.setViewerPending(state.slug, true, state.token);
     }
-    setStatus(state, "checking", checkingMessage());
+    setStatus(state, "checking");
   }
 
   function restoreCheckedViewer(state) {
@@ -637,15 +689,19 @@ function mountPlayground(api) {
     const message = friendlyErrorMessage(error instanceof Error ? error.message : String(error));
     api.setCheckText(state.slug, `error: ${message}`, state.token);
     showErrorBanner(state, parseDiagnostic([message], ""));
-    setStatus(state, "error", "Could not update model");
+    setStatus(state, "error");
   }
 
-  function invalidateInFlight(state) {
+  function invalidateInFlight(state, { keepProgressWait = false } = {}) {
     clearDebounce(state);
     state.requestSeq += 1;
+    state.inFlightMode = "";
     state.inFlightKey = "";
     state.inFlightSource = "";
     client.cancelPending();
+    if (!keepProgressWait) {
+      endProgressWait(state);
+    }
   }
 
   function markDownloadsPending(state) {
@@ -675,7 +731,7 @@ function mountPlayground(api) {
       if (state.applied.checkText != null) {
         api.setCheckText(state.slug, state.applied.checkText, state.token);
       }
-      setStatus(state, "ready", "Updated");
+      setStatus(state, "ready");
     }
     updateResetButton(state);
   }
@@ -696,7 +752,7 @@ function mountPlayground(api) {
     syncControls(state);
     setEditorSource(state, state.originalSource ?? "", { updateHighlight: false });
     api.restoreDefaults(state.slug, state.token);
-    setStatus(state, "idle", idleMessage());
+    setStatus(state, "idle");
     updateResetButton(state);
   }
 
@@ -713,7 +769,8 @@ function mountPlayground(api) {
       ) {
         restoreToDefaults(state);
       } else {
-        setStatus(state, "idle", idleMessage());
+        endProgressWait(state);
+        setStatus(state, "idle");
         updateResetButton(state);
       }
       return true;
@@ -731,12 +788,14 @@ function mountPlayground(api) {
 
   async function executeBuild(state, { mode, source, overrides, sliderKey, shouldInspect }) {
     const mySeq = ++state.requestSeq;
+    state.inFlightMode = mode;
     state.inFlightKey = mode === "slider" ? sliderKey : "";
     state.inFlightSource = source;
     restoreCheckedViewer(state);
     markDownloadsPending(state);
     clearErrorBanner(state);
-    setStatus(state, "rebuilding", rebuildingMessage());
+    setStatus(state, "rebuilding");
+    beginProgressWait(state);
     let viewerHtml = null;
 
     try {
@@ -755,6 +814,7 @@ function mountPlayground(api) {
       });
       if (!isStillActive(state, mySeq)) return;
 
+      state.inFlightMode = "";
       state.inFlightKey = "";
       state.inFlightSource = "";
 
@@ -775,7 +835,7 @@ function mountPlayground(api) {
           editor.scrollTop = Math.max(0, (diagnostic.line - 1) * LINE_HEIGHT_PX - Math.floor(editor.clientHeight / 3));
           syncEditorScroll(state);
         }
-        setStatus(state, "error", "Could not update model");
+        setStatus(state, "error");
         updateResetButton(state);
         return;
       }
@@ -858,11 +918,13 @@ function mountPlayground(api) {
         viewerHtml,
       };
       clearErrorBanner(state);
-      setStatus(state, "ready", "Updated");
+      state.statusKind = "ready";
+      endProgressWait(state);
       updateResetButton(state);
     } catch (error) {
       if (error instanceof SupersededError || error?.superseded) return;
       if (!isStillActive(state, mySeq)) return;
+      state.inFlightMode = "";
       state.inFlightKey = "";
       state.inFlightSource = "";
       restoreCheckedViewer(state);
@@ -897,7 +959,8 @@ function mountPlayground(api) {
     let source = wasCodeDirty ? state.editorSource : state.sliderBaseSource;
     if (source == null) {
       markDownloadsPending(state);
-      setStatus(state, "rebuilding", rebuildingMessage());
+      setStatus(state, "rebuilding");
+      beginProgressWait(state);
       const loadSeq = ++state.requestSeq;
       try {
         source = await loadBaseSource(state.slug, api);
@@ -930,7 +993,8 @@ function mountPlayground(api) {
     let source = state.editorSource;
     if (!source && state.originalSource == null) {
       markDownloadsPending(state);
-      setStatus(state, "rebuilding", rebuildingMessage());
+      setStatus(state, "rebuilding");
+      beginProgressWait(state);
       const loadSeq = ++state.requestSeq;
       try {
         source = await loadBaseSource(state.slug, api);
@@ -953,9 +1017,13 @@ function mountPlayground(api) {
     const overrides = state.codeDirty ? {} : collectOverrides(state);
     const sliderKey = overrideKey(overrides);
     if (!state.codeDirty && sliderKey) {
+      const targetSource = state.sliderBaseSource ?? source;
+      if (state.inFlightMode === "slider" && state.inFlightKey === sliderKey && state.inFlightSource === targetSource) {
+        return;
+      }
       await executeBuild(state, {
         mode: "slider",
-        source: state.sliderBaseSource ?? source,
+        source: targetSource,
         overrides,
         sliderKey,
         shouldInspect: false,
@@ -963,6 +1031,9 @@ function mountPlayground(api) {
       return;
     }
 
+    if (state.inFlightMode === "code" && state.inFlightSource === source) {
+      return;
+    }
     await executeBuild(state, {
       mode: "code",
       source,
@@ -1094,11 +1165,12 @@ function mountPlayground(api) {
         }
 
         // invalidate any older in-flight rebuild immediately whenever slider values move
-        invalidateInFlight(state);
+        const keepProgressWait = !state.part?.slowRebuild && state.progressPhase !== "quiet";
+        invalidateInFlight(state, { keepProgressWait });
         restoreCheckedViewer(state);
         markDownloadsPending(state);
 
-        setStatus(state, "idle", idleMessage());
+        setStatus(state, "idle");
         if (state.part?.slowRebuild) return;
         state.debounceTimer = setTimeout(() => {
           state.debounceTimer = null;
@@ -1159,7 +1231,7 @@ function mountPlayground(api) {
     state.codeDirty = true;
     markDownloadsPending(state);
     clearErrorBanner(state);
-    setStatus(state, "dirty", "Unsaved edits");
+    setStatus(state, "dirty");
     updateResetButton(state);
   }
 
@@ -1253,8 +1325,12 @@ function mountPlayground(api) {
       sliderBaseSource: cachedSource,
       editorSource: cachedSource ?? "",
       debounceTimer: null,
+      progressTimer: null,
+      progressPhase: "quiet",
+      statusKind: "idle",
       requestSeq: 0,
       applied: null,
+      inFlightMode: "",
       inFlightKey: "",
       inFlightSource: "",
       codeDirty: false,
@@ -1278,7 +1354,7 @@ function mountPlayground(api) {
     editor.scrollTop = 0;
     editor.scrollLeft = 0;
     syncEditorScroll(state);
-    setStatus(state, "idle", idleMessage());
+    setStatus(state, "idle");
     updateResetButton(state);
   }
 

@@ -560,7 +560,8 @@ try {
           minTabHeight: Math.min(...tabs.map((t) => t.getBoundingClientRect().height)),
           statusState: document.getElementById("playground-status")?.dataset.state ?? "",
           statusText: document.getElementById("playground-status")?.textContent.trim() ?? "",
-          statusBarDisplay: getComputedStyle(document.getElementById("playground-status-bar")).display,
+          statusBarVisible: document.getElementById("playground-status-bar")?.dataset.visible ?? "",
+          progressActive: document.getElementById("playground-progress")?.dataset.active ?? "",
           aboutText: document.getElementById("demo-about")?.textContent.trim() ?? "",
           editorText: document.getElementById("demo-editor")?.value ?? "",
           gutterCount: document.querySelectorAll("#playground-gutter span").length,
@@ -579,7 +580,8 @@ try {
       assert.equal(sliderDom.resetDisabled, true, `${demo.slug} Reset to example must start disabled`);
       assert.equal(sliderDom.statusState, "idle", `${demo.slug} status must start idle`);
       assert.equal(sliderDom.statusText, "", `${demo.slug} idle status must not show control tutorial or timing filler`);
-      assert.equal(sliderDom.statusBarDisplay, "none", `${demo.slug} idle status bar must stay hidden`);
+      assert.equal(sliderDom.statusBarVisible, "false", `${demo.slug} idle status bar must stay hidden`);
+      assert.equal(sliderDom.progressActive, "false", `${demo.slug} idle progress bar must stay inactive`);
       if (demo.slug === "planetary-gearbox") {
         assert.equal(
           sliderDom.aboutText,
@@ -1036,7 +1038,8 @@ try {
         readout: document.querySelector('#demo-params .param-field[data-param="thickness"] .param-value').textContent,
         statusState: document.getElementById("playground-status").dataset.state,
         statusText: document.getElementById("playground-status").textContent.trim(),
-        statusBarDisplay: getComputedStyle(document.getElementById("playground-status-bar")).display,
+        statusBarVisible: document.getElementById("playground-status-bar").dataset.visible,
+        progressActive: document.getElementById("playground-progress").dataset.active,
         ariaBusy: document.getElementById("demo-workbench").getAttribute("aria-busy"),
         disabled3mf: link3mf.getAttribute("aria-disabled"),
         disabledFcad: linkFcad.getAttribute("aria-disabled"),
@@ -1048,7 +1051,8 @@ try {
     assert.equal(gearboxPending.readout, "10 mm", `${vp.name}: planetary-gearbox readout should update live on input`);
     assert.equal(gearboxPending.statusState, "idle", `${vp.name}: planetary-gearbox status must stay hidden while dragging`);
     assert.equal(gearboxPending.statusText, "", `${vp.name}: planetary-gearbox must not show Release to update while dragging`);
-    assert.equal(gearboxPending.statusBarDisplay, "none", `${vp.name}: status bar must stay hidden while dragging without real work`);
+    assert.equal(gearboxPending.statusBarVisible, "false", `${vp.name}: status bar must stay hidden while dragging without real work`);
+    assert.equal(gearboxPending.progressActive, "false", `${vp.name}: progress bar must stay inactive while dragging without real work`);
     assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} planetary-gearbox dragging`);
     assert.equal(gearboxPending.ariaBusy, "false");
     assert.equal(gearboxPending.disabled3mf, "true", `${vp.name}: default .3mf must be disabled while slider diverges`);
@@ -1164,7 +1168,8 @@ try {
       const trayPending = await page.evaluate(() => ({
         statusState: document.getElementById("playground-status").dataset.state,
         statusText: document.getElementById("playground-status").textContent.trim(),
-        statusBarDisplay: getComputedStyle(document.getElementById("playground-status-bar")).display,
+        statusBarVisible: document.getElementById("playground-status-bar").dataset.visible,
+        progressActive: document.getElementById("playground-progress").dataset.active,
         ariaBusy: document.getElementById("demo-workbench").getAttribute("aria-busy"),
         disabled3mf: document.getElementById("demo-3mf").getAttribute("aria-disabled"),
         disabledFcad: document.getElementById("demo-get").getAttribute("aria-disabled"),
@@ -1173,7 +1178,8 @@ try {
       }));
       assert.equal(trayPending.statusState, "idle");
       assert.equal(trayPending.statusText, "");
-      assert.equal(trayPending.statusBarDisplay, "none");
+      assert.equal(trayPending.statusBarVisible, "false");
+      assert.equal(trayPending.progressActive, "false");
       assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} debouncing drag state`);
       assert.equal(trayPending.ariaBusy, "false");
       assert.equal(trayPending.disabled3mf, "true", "downloads must disable immediately while custom rebuild is pending");
@@ -1189,7 +1195,9 @@ try {
 
       assert.equal(wasmRequests.length, 1, `${vp.name}: WASM should be fetched lazily exactly once`);
       assert.equal(workerRequests.length, 1, `${vp.name}: worker should be spawned lazily exactly once`);
-      assert.equal(await page.locator("#playground-status").textContent(), "Updated");
+      assert.equal(await page.locator("#playground-status").textContent(), "");
+      assert.equal(await page.locator("#playground-status-bar").getAttribute("data-visible"), "false");
+      assert.equal(await page.locator("#playground-progress").getAttribute("data-active"), "false");
       assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} ready state`);
       assert.equal(await page.locator("#playground-reset").isDisabled(), false);
 
@@ -1263,12 +1271,12 @@ try {
       });
       const awayState = await page.evaluate(() => ({
         statusState: document.getElementById("playground-status").dataset.state,
-        statusBarDisplay: getComputedStyle(document.getElementById("playground-status-bar")).display,
+        statusBarVisible: document.getElementById("playground-status-bar").dataset.visible,
         ariaBusy: document.getElementById("demo-workbench").getAttribute("aria-busy"),
         disabled3mf: document.getElementById("demo-3mf").getAttribute("aria-disabled"),
       }));
       assert.equal(awayState.statusState, "idle");
-      assert.equal(awayState.statusBarDisplay, "none");
+      assert.equal(awayState.statusBarVisible, "false");
       assert.equal(awayState.ariaBusy, "false");
       assert.equal(awayState.disabled3mf, "true");
 
@@ -1552,19 +1560,19 @@ try {
       assert.equal(decimalRun2.exportCmd, "feruscad export drawer-organizer.fcad");
       assert.ok((await readBlobText(decimalRun2.hrefFcad)).includes("input width: Length = 140.5mm"));
 
-      // Regression (P2 #3): Escape must exit #demo-editor focus even while a build is pending and Run button is disabled
+      // Regression (P2 #3): Escape must exit #demo-editor focus while a build is pending and Run stays enabled/stable
       await page.click("#code-tab");
       await page.evaluate(() => { window.__delayNextRebuildMs = 450; });
       await page.locator("#demo-editor").focus();
       await page.keyboard.press("Control+Enter");
       await page.waitForFunction(
         () => document.getElementById("playground-status")?.dataset.state === "rebuilding" &&
-          document.getElementById("playground-run")?.disabled === true,
+          document.getElementById("playground-run")?.disabled === false,
       );
       assert.equal(await page.evaluate(() => document.activeElement?.id), "demo-editor");
       await page.keyboard.press("Escape");
       const escapedDuringBuild = await page.evaluate(() => document.activeElement?.id || "");
-      assert.notEqual(escapedDuringBuild, "demo-editor", "Escape must exit editor focus while Run button is disabled during a build");
+      assert.notEqual(escapedDuringBuild, "demo-editor", "Escape must exit editor focus while a build is pending");
       await page.waitForFunction(
         () => document.getElementById("playground-status")?.dataset.state === "ready",
         null,
@@ -1583,14 +1591,14 @@ try {
         }
       });
 
-      // Also verify Escape exits editor focus when BOTH Run and Reset are disabled (clean example rebuild)
+      // Also verify Escape exits editor focus when Reset is disabled during a clean example rebuild
       await page.click("#code-tab");
       await page.evaluate(() => { window.__delayNextRebuildMs = 450; });
       await page.locator("#demo-editor").focus();
       await page.keyboard.press("Control+Enter");
       await page.waitForFunction(
         () => document.getElementById("playground-status")?.dataset.state === "rebuilding" &&
-          document.getElementById("playground-run")?.disabled === true &&
+          document.getElementById("playground-run")?.disabled === false &&
           document.getElementById("playground-reset")?.disabled === true,
       );
       await page.keyboard.press("Escape");
@@ -1649,7 +1657,9 @@ try {
             frame.contentWindow.location.href === document.getElementById("demo-open").href &&
             frame.contentDocument?.getElementById("fcad-model-select")?.value === slug;
         }, slug);
-        assert.equal(await page.textContent("#playground-status"), "Updated");
+        assert.equal(await page.textContent("#playground-status"), "");
+        assert.equal(await page.getAttribute("#playground-status-bar", "data-visible"), "false");
+        assert.equal(await page.getAttribute("#playground-progress", "data-active"), "false");
         assert.equal(await page.textContent("#demo-export"), `feruscad export ${slug}.fcad ${args}`);
         assert.match(await page.getAttribute("#demo-open", "href"), /^blob:/);
         assert.equal(await page.isVisible("#demo-cad-menu"), false);
@@ -1707,12 +1717,21 @@ try {
       await assertBatteryDefault();
       await page.evaluate(() => { window.__delayNextRebuildMs = 450; });
       await batteryButton("18650").click();
-      assert.equal(await page.textContent("#playground-status"), "Updating…");
+      // immediately after click (<320 ms delay), transient status stays quiet while downloads lock immediately
+      assert.equal(await page.textContent("#playground-status"), "");
+      assert.equal(await page.getAttribute("#playground-status-bar", "data-visible"), "false");
+      assert.equal(await page.getAttribute("#playground-progress", "data-active"), "false");
       assert.equal(await page.getAttribute("#demo-3mf", "href"), null);
       assert.equal(await page.getAttribute("#demo-get", "href"), null);
       assert.equal(await page.getAttribute("#demo-3mf", "aria-disabled"), "true");
       assert.equal(await page.getAttribute("#demo-get", "aria-disabled"), "true");
       assert.equal(await page.isVisible("#demo-cad-menu"), false);
+      // once sustained wait crosses the progress delay, the single quiet delayed indicator appears
+      await page.waitForFunction(
+        () => document.getElementById("playground-progress")?.dataset.active === "true" &&
+          document.getElementById("playground-status")?.textContent === "Updating…",
+      );
+      assert.equal(await page.isDisabled("#playground-run"), false);
       await assertCleanPublicCopy(page, `${vp.name} battery pending`);
       const lithium = await checkCustomModel("battery-tray", "battery=Li18650", ["88.8 × 45.6 × 38.4 mm"]);
       assert.match(lithium, /input battery: Battery = \.Li18650\b/);
@@ -1960,7 +1979,7 @@ try {
         disabled3mf: document.getElementById("demo-3mf").getAttribute("aria-disabled"),
         disabledFcad: document.getElementById("demo-get").getAttribute("aria-disabled"),
       }));
-      assert.match(refusedState.statusText, /Could not update model/i);
+      assert.match(refusedState.statusText, /Update failed/i);
       assert.equal(refusedState.bannerText, "simulated refusal at width=89mm");
       assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} refusal error state`);
       assert.ok(refusedState.checkText.includes("refused: simulated refusal at width=89mm"));
@@ -2945,7 +2964,8 @@ try {
           const viewer = link("demo-view").contentWindow.location.href;
           return {
             status: link("playground-status").textContent,
-            barShown: getComputedStyle(link("playground-status-bar")).display !== "none",
+            barShown: link("playground-status-bar").dataset.visible === "true",
+            progressActive: link("playground-progress").dataset.active === "true",
             busy: link("demo-workbench").getAttribute("aria-busy"),
             width: document.querySelector('#demo-params input[data-param="width"]')?.value,
             viewer,
@@ -3001,10 +3021,16 @@ try {
       await slide(86);
       await statusIs("checking");
       await viewerShows("blob:");
+      // wait past the progress delay so the sustained check wait surfaces the one quiet indicator
+      await page.waitForFunction(
+        () => document.getElementById("playground-progress")?.dataset.active === "true" &&
+          document.getElementById("playground-status")?.textContent === "Updating…",
+      );
       const preview = await look();
       assert.deepEqual(preview.steps, ["preview", "finish"]);
-      assert.equal(preview.status, "Checking…");
+      assert.equal(preview.status, "Updating…");
       assert.equal(preview.barShown, true);
+      assert.equal(preview.progressActive, true);
       assert.equal(preview.busy, "true");
       assert.equal(preview.error, null);
       assert.notEqual(preview.page, firstPreview.page);
@@ -3794,6 +3820,243 @@ fn build() -> Result<Design> {
     }
     console.log("PASS footer and /agents/ onboarding page (desktop + mobile, light + dark)");
   };
+  const verifySteadyEditUi = async () => {
+    const viewports = [
+      VIEWPORTS[0],
+      VIEWPORTS[1],
+      SHORT_IPHONE_VIEWPORTS[0],
+    ];
+    for (const vp of viewports) {
+      const context = await browser.newContext({
+        viewport: { width: vp.width, height: vp.height },
+        hasTouch: vp.isMobile,
+        isMobile: vp.isMobile,
+      });
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
+
+      await page.addInitScript(() => {
+        const RealWorker = window.Worker;
+        window.steadyBuildDelayMs = 0;
+        window.steadyHoldBuilds = false;
+        window.steadyRelease = [];
+        window.steadyWorkerBuilds = 0;
+        window.Worker = class SteadyMockWorker {
+          constructor(url, options) {
+            this.real = new RealWorker(url, options);
+            this.onmessage = null;
+            this.onerror = null;
+            this.real.onmessage = (event) => {
+              const msg = event.data;
+              const deliver = () => this.onmessage?.(event);
+              if (msg?.op === "preview" || msg?.op === "finish") {
+                if (window.steadyHoldBuilds) {
+                  window.steadyRelease.push(deliver);
+                  return;
+                }
+                const delay = Number(window.steadyBuildDelayMs || 0);
+                if (delay > 0) {
+                  setTimeout(deliver, delay);
+                  return;
+                }
+              }
+              deliver();
+            };
+            this.real.onerror = (event) => this.onerror?.(event);
+          }
+          postMessage(message) {
+            if (message?.op === "preview") window.steadyWorkerBuilds += 1;
+            this.real.postMessage(message);
+          }
+          terminate() {
+            this.real.terminate();
+          }
+        };
+      });
+
+      await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+      await page.click("#d-cable-organizer");
+      await page.waitForFunction(
+        () => document.querySelector("#d-cable-organizer")?.getAttribute("aria-selected") === "true" &&
+          Boolean(document.querySelector('#demo-params input[data-param="cable_dia"]')),
+      );
+
+      // warm up the worker once so subsequent fast-edit measurements reflect real fast edits
+      await page.locator('#demo-params input[data-param="count"]').evaluate((el) => {
+        el.value = "6";
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await page.waitForFunction(() => document.getElementById("playground-status")?.dataset.state === "ready", null, { timeout: 30000 });
+      await page.click("#playground-reset");
+      await page.waitForFunction(() => document.getElementById("playground-status")?.dataset.state === "idle");
+
+      const installProbe = async () => page.evaluate(() => {
+        const runBtn = document.getElementById("playground-run");
+        const statusBar = document.getElementById("playground-status-bar");
+        const statusEl = document.getElementById("playground-status");
+        const progressEl = document.getElementById("playground-progress");
+        const sliderEl = document.querySelector('#demo-params input[data-param="cable_dia"]');
+        const rectOf = (el) => {
+          const r = el.getBoundingClientRect();
+          return { x: Math.round(r.x * 10) / 10, y: Math.round(r.y * 10) / 10, w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 };
+        };
+        const probe = {
+          baselineRun: { text: runBtn.textContent, disabled: runBtn.disabled, opacity: getComputedStyle(runBtn).opacity, rect: rectOf(runBtn) },
+          baselineSliderY: sliderEl ? rectOf(sliderEl).y : null,
+          runChanged: false,
+          layoutShifted: false,
+          progressTransitions: [],
+          statusTextsSeen: [],
+        };
+        const sample = () => {
+          const curRect = rectOf(runBtn);
+          const curOpacity = getComputedStyle(runBtn).opacity;
+          if (
+            runBtn.textContent !== probe.baselineRun.text ||
+            runBtn.disabled !== false ||
+            curOpacity !== probe.baselineRun.opacity ||
+            Math.abs(curRect.x - probe.baselineRun.rect.x) > 0.5 ||
+            Math.abs(curRect.y - probe.baselineRun.rect.y) > 0.5 ||
+            Math.abs(curRect.w - probe.baselineRun.rect.w) > 0.5 ||
+            Math.abs(curRect.h - probe.baselineRun.rect.h) > 0.5
+          ) {
+            probe.runChanged = true;
+          }
+          const curSlider = document.querySelector('#demo-params input[data-param="cable_dia"]');
+          if (curSlider && probe.baselineSliderY != null) {
+            if (Math.abs(rectOf(curSlider).y - probe.baselineSliderY) > 0.5) {
+              probe.layoutShifted = true;
+            }
+          }
+          const active = progressEl.dataset.active === "true";
+          if (probe.progressTransitions.at(-1) !== active) {
+            probe.progressTransitions.push(active);
+          }
+          const visText = statusBar.dataset.visible === "true" ? statusEl.textContent.trim() : "";
+          if (visText && probe.statusTextsSeen.at(-1) !== visText) {
+            probe.statusTextsSeen.push(visText);
+          }
+        };
+        const obs = new MutationObserver(sample);
+        obs.observe(document.getElementById("demo-workbench"), {
+          attributes: true,
+          subtree: true,
+          characterData: true,
+          childList: true,
+        });
+        sample();
+        window.__steadyProbe = { probe, obs, sample };
+      });
+
+      const readProbe = async () => page.evaluate(() => {
+        window.__steadyProbe.sample();
+        window.__steadyProbe.obs.disconnect();
+        return window.__steadyProbe.probe;
+      });
+
+      // 1) Rapid fast slider edits: Run stays stable, zero layout shift, zero "Updating..." or "Updated" flashes
+      await installProbe();
+      for (const val of ["6", "6.5", "7", "7.5", "8"]) {
+        await page.locator('#demo-params input[data-param="cable_dia"]').evaluate((el, v) => {
+          el.value = v;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }, val);
+        await page.waitForTimeout(30);
+      }
+      await page.locator('#demo-params input[data-param="cable_dia"]').evaluate((el) => {
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await page.waitForFunction(() => document.getElementById("playground-status")?.dataset.state === "ready", null, { timeout: 30000 });
+      const fastReport = await readProbe();
+      assert.equal(fastReport.runChanged, false, `${vp.name}: Run button changed during rapid fast slider edits`);
+      assert.equal(fastReport.layoutShifted, false, `${vp.name}: layout shifted during rapid fast slider edits`);
+      assert.deepEqual(fastReport.progressTransitions, [false], `${vp.name}: fast edits must not flash progress bar: ${JSON.stringify(fastReport.progressTransitions)}`);
+      assert.deepEqual(fastReport.statusTextsSeen, [], `${vp.name}: fast edits must not flash Updating/Updated: ${JSON.stringify(fastReport.statusTextsSeen)}`);
+      assert.equal(await page.textContent("#playground-status"), "");
+      assert.equal(await page.getAttribute("#playground-status-bar", "data-visible"), "false");
+
+      // 2) Sustained wait across rapid edits: one quiet delayed indicator stays steady across edits, no blink, no shift
+      await page.evaluate(() => { window.steadyHoldBuilds = true; window.steadyRelease = []; });
+      await installProbe();
+      await page.locator('#demo-params input[data-param="cable_dia"]').evaluate((el) => {
+        el.value = "8.5";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      // before 320 ms delay, indicator stays suppressed
+      await page.waitForTimeout(120);
+      assert.equal(await page.getAttribute("#playground-progress", "data-active"), "false", `${vp.name}: progress must stay delayed at 120 ms`);
+      assert.equal(await page.getAttribute("#playground-status-bar", "data-visible"), "false");
+
+      // supersede with another rapid edit before 320 ms — the wait chain continues toward one delayed indicator
+      await page.locator('#demo-params input[data-param="cable_dia"]').evaluate((el) => {
+        el.value = "9";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await page.waitForFunction(() => document.getElementById("playground-progress")?.dataset.active === "true", null, { timeout: 2000 });
+      assert.equal(await page.textContent("#playground-status"), "Updating…");
+      assert.equal(await page.getAttribute("#demo-3mf", "aria-disabled"), "true");
+
+      // issue another rapid edit while indicator is active — it must stay calmly ON (no blink off/on)
+      await page.locator('#demo-params input[data-param="cable_dia"]').evaluate((el) => {
+        el.value = "9.5";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await page.waitForTimeout(120);
+      assert.equal(await page.getAttribute("#playground-progress", "data-active"), "true", `${vp.name}: rapid edit must not blink active progress off`);
+
+      // release worker so final edit finishes cleanly
+      await page.evaluate(() => {
+        window.steadyHoldBuilds = false;
+        const pending = window.steadyRelease.splice(0);
+        for (const fn of pending) fn();
+      });
+      await page.waitForFunction(() => document.getElementById("playground-status")?.dataset.state === "ready", null, { timeout: 30000 });
+      const sustainedReport = await readProbe();
+      assert.equal(sustainedReport.runChanged, false, `${vp.name}: Run button changed during sustained rapid edits`);
+      assert.equal(sustainedReport.layoutShifted, false, `${vp.name}: layout shifted during sustained rapid edits`);
+      assert.deepEqual(sustainedReport.progressTransitions, [false, true, false], `${vp.name}: expected exactly one quiet progress cycle, got ${JSON.stringify(sustainedReport.progressTransitions)}`);
+      assert.deepEqual(sustainedReport.statusTextsSeen, ["Updating…"], `${vp.name}: expected only Updating... during sustained wait, got ${JSON.stringify(sustainedReport.statusTextsSeen)}`);
+      assert.equal(await page.getAttribute("#demo-3mf", "aria-disabled"), null);
+      assert.match(await page.textContent("#demo-export"), /cable_dia=9\.5mm/);
+
+      // 3) Code Run (sustained + duplicate click ignored + zero layout shift + stable Run)
+      await page.click("#code-tab");
+      const baseCode = await page.inputValue("#demo-editor");
+      await page.evaluate(() => { window.steadyHoldBuilds = true; window.steadyRelease = []; window.steadyWorkerBuilds = 0; });
+      await installProbe();
+      await page.locator("#demo-editor").evaluate((el, src) => {
+        el.value = src.replace("input count: Int = 5", "input count: Int = 6");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }, baseCode);
+      assert.equal(await page.textContent("#playground-status"), "Unsaved edits");
+      await page.click("#playground-run");
+      await page.click("#playground-run"); // duplicate click for identical in-flight code build is ignored
+      await page.waitForFunction(() => document.getElementById("playground-progress")?.dataset.active === "true", null, { timeout: 2000 });
+      assert.equal(await page.evaluate(() => window.steadyWorkerBuilds), 1, `${vp.name}: duplicate Run click must not restart identical build`);
+      await page.evaluate(() => {
+        window.steadyHoldBuilds = false;
+        const pending = window.steadyRelease.splice(0);
+        for (const fn of pending) fn();
+      });
+      await page.waitForFunction(() => document.getElementById("playground-status")?.dataset.state === "ready", null, { timeout: 30000 });
+      const codeReport = await readProbe();
+      assert.equal(codeReport.runChanged, false, `${vp.name}: Run button changed during Code Run`);
+      assert.deepEqual(codeReport.progressTransitions, [false, true, false], `${vp.name}: Code Run progress transitions: ${JSON.stringify(codeReport.progressTransitions)}`);
+      assert.deepEqual(codeReport.statusTextsSeen, ["Unsaved edits", "Updating…"], `${vp.name}: Code Run status sequence: ${JSON.stringify(codeReport.statusTextsSeen)}`);
+      assert.equal(await page.textContent("#playground-status"), "");
+      assert.equal(await page.getAttribute("#playground-status-bar", "data-visible"), "false");
+
+      assert.deepEqual(errors, [], `${vp.name} steady edit UI errors: ${errors.join("; ")}`);
+      await context.close();
+    }
+    console.log("PASS steady edit UI: stable Run, delayed progress across rapid edits, zero layout shifts (desktop + mobile)");
+  };
+  await verifySteadyEditUi();
+
   await verifyFooterAndAgents();
 
   assert.deepEqual(notFound, [], `404 requests: ${notFound.join(", ")}`);

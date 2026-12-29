@@ -95,19 +95,22 @@
           <iframe id="demo-view" src="demos/drawer-organizer/viewer.html" loading="lazy" title="Interactive 3D view of the drawer organizer"></iframe>
         </div>
         <div class="workbench" id="demo-workbench">
-          <div class="workbench-bar">
-            <div class="tabs" role="tablist" aria-label="Model workspace">
-              <button type="button" role="tab" id="customize-tab" aria-controls="customize-panel" aria-selected="true">Customize</button>
-              <button type="button" role="tab" id="code-tab" aria-controls="code-panel" aria-selected="false" tabindex="-1">Code</button>
-              <button type="button" role="tab" id="check-tab" aria-controls="checks" aria-selected="false" tabindex="-1">Checks</button>
+          <div class="workbench-head">
+            <div class="workbench-top">
+              <div class="tabs" role="tablist" aria-label="Model workspace">
+                <button type="button" role="tab" id="customize-tab" aria-controls="customize-panel" aria-selected="true">Customize</button>
+                <button type="button" role="tab" id="code-tab" aria-controls="code-panel" aria-selected="false" tabindex="-1">Code</button>
+                <button type="button" role="tab" id="check-tab" aria-controls="checks" aria-selected="false" tabindex="-1">Checks</button>
+              </div>
+              <div id="playground-status-bar" class="workbench-status" data-state="idle" data-visible="false">
+                <p id="playground-status" class="wb-status-text" role="status" aria-live="polite" data-state="idle"></p>
+              </div>
             </div>
             <div class="workbench-actions">
               <button type="button" id="playground-run" class="wb-btn wb-run">Run <kbd id="playground-run-key">Ctrl+↵</kbd></button>
               <button type="button" id="playground-reset" class="wb-btn wb-reset" disabled>Reset to example</button>
             </div>
-          </div>
-          <div id="playground-status-bar" class="workbench-status" data-state="idle">
-            <p id="playground-status" class="wb-status-text" role="status" aria-live="polite" data-state="idle"></p>
+            <div id="playground-progress" class="wb-progress" aria-hidden="true" data-active="false"></div>
           </div>
           <div id="playground-error" class="workbench-error" role="alert" hidden>
             <span id="playground-error-text" class="wb-error-text"></span>
