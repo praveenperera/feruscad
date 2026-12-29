@@ -516,6 +516,7 @@ impl Plan<'_> {
         }
         match &step.work {
             Work::Move(_) => bail!("rigid motion is unsupported"),
+            Work::Pattern(_) => bail!("pattern history is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
             Work::Round {
                 edges,

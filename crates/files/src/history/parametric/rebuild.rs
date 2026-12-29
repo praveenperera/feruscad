@@ -1,5 +1,8 @@
 //! Builds the solids of a parametric model from its sizes of now
 
+#[path = "pattern.rs"]
+pub(super) mod pattern;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -693,6 +696,31 @@ impl Growing {
         })
     }
 
+    fn operand(
+        &mut self,
+        step: &Step<'_>,
+        tool: &Operand,
+        parameters: &Parameters,
+    ) -> Result<(Arc<Solid>, History), RebuildError> {
+        Ok(match tool {
+            Operand::Mechanical(m) => {
+                let tool = Self::mechanical(step, m, parameters)?;
+                (tool.solid, tool.history)
+            }
+            Operand::Prism { on, sketch, height } => {
+                let prism = first_pad(step, on, sketch, height, parameters)?;
+                self.sketches.extend(prism.sketches);
+                (prism.solid, prism.history)
+            }
+            Operand::Construction(plan) => {
+                let built = plan.built(plan.name.as_str(), parameters)?;
+                let solid = built.solid.named(step.name.as_str()).map_err(step.lost())?;
+                let history = built.history.clone();
+                self.tools.insert(step.name.clone(), built);
+                (Arc::new(solid), history)
+            }
+        })
+    }
     fn stage(&self) -> Stage {
         Stage {
             solid: Arc::clone(&self.solid),
@@ -717,6 +745,7 @@ impl Growing {
     ) -> Result<(), RebuildError> {
         let before = Arc::clone(&self.solid);
         match work {
+            Work::Pattern(plan) => plan.apply(self, step, parameters)?,
             Work::Move(by) => {
                 let map = by.resolve(parameters).map_err(|e| step.frame(e))?.map();
                 let moved = Arc::new(before.moved(map).map_err(step.shape())?);
@@ -727,24 +756,7 @@ impl Growing {
                 self.solid = moved;
             }
             Work::Boolean { op, tool } => {
-                let (solid, history) = match tool {
-                    Operand::Mechanical(m) => {
-                        let tool = Self::mechanical(step, m, parameters)?;
-                        (tool.solid, tool.history)
-                    }
-                    Operand::Prism { on, sketch, height } => {
-                        let prism = first_pad(step, on, sketch, height, parameters)?;
-                        self.sketches.extend(prism.sketches);
-                        (prism.solid, prism.history)
-                    }
-                    Operand::Construction(plan) => {
-                        let built = plan.built(plan.name.as_str(), parameters)?;
-                        let solid = built.solid.named(step.name.as_str()).map_err(step.lost())?;
-                        let history = built.history.clone();
-                        self.tools.insert(step.name.clone(), built);
-                        (Arc::new(solid), history)
-                    }
-                };
+                let (solid, history) = self.operand(step, tool, parameters)?;
                 let made = match op {
                     Boolean::Join => before.union(&solid),
                     Boolean::Cut => before.cut(&solid),

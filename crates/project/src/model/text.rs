@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use feruscad_files::parametric::{
     Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Key, ModelParts, Occurrence,
-    OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PlannedBody,
-    PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep, PlannedLoop,
-    PlannedMate, PlannedMateRule, PlannedOutput, PlannedPart, PlannedPlane, PlannedPoint,
-    PlannedRequirement, PlannedRule, PlannedSketch, PlannedTransform, Support, Work,
+    OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PatternLayout, PatternOp,
+    PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
+    PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput, PlannedPart, PlannedPattern,
+    PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, PlannedTransform,
+    Support, Work,
 };
 use feruscad_kernel::{Affine, FaceName, FacePart, Placement, Solid, v2, v3};
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,8 @@ pub(super) struct ModelText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ParameterText {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    integer: Option<[i32; 2]>,
     name: Name,
     formula: FormulaText,
 }
@@ -170,6 +173,10 @@ impl TransformText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum WorkText {
+    Pattern {
+        layout: Box<LayoutText>,
+        op: PatternOpText,
+    },
     Move(TransformText),
     Join(OperandText),
     Cut(OperandText),
@@ -192,6 +199,125 @@ enum WorkText {
         edges: Vec<[FaceText; 2]>,
         size: FormulaText,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum PatternOpText {
+    Cut(OperandText),
+    Join(OperandText),
+    Body,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum LayoutText {
+    Linear {
+        count: FormulaText,
+        step: [FormulaText; 3],
+        centered: bool,
+    },
+    Grid {
+        cols: FormulaText,
+        rows: FormulaText,
+        step_x: [FormulaText; 3],
+        step_y: [FormulaText; 3],
+        centered: bool,
+        row_stagger: Option<FormulaText>,
+    },
+    Circular {
+        count: FormulaText,
+        origin: [FormulaText; 3],
+        axis: DirectionText,
+        start_angle: FormulaText,
+        step_angle: Option<FormulaText>,
+    },
+}
+
+impl LayoutText {
+    fn of(layout: &PatternLayout) -> Written<Self> {
+        Ok(match layout {
+            PatternLayout::Linear {
+                count,
+                step,
+                centered,
+            } => Self::Linear {
+                count: FormulaText::of(count)?,
+                step: triple(step.each_ref(), FormulaText::of)?,
+                centered: *centered,
+            },
+            PatternLayout::Grid {
+                cols,
+                rows,
+                step_x,
+                step_y,
+                centered,
+                row_stagger,
+            } => Self::Grid {
+                cols: FormulaText::of(cols)?,
+                rows: FormulaText::of(rows)?,
+                step_x: triple(step_x.each_ref(), FormulaText::of)?,
+                step_y: triple(step_y.each_ref(), FormulaText::of)?,
+                centered: *centered,
+                row_stagger: row_stagger.as_ref().map(FormulaText::of).transpose()?,
+            },
+            PatternLayout::Circular {
+                count,
+                origin,
+                axis,
+                start_angle,
+                step_angle,
+            } => Self::Circular {
+                count: FormulaText::of(count)?,
+                origin: triple(origin.each_ref(), FormulaText::of)?,
+                axis: DirectionText::of(axis)?,
+                start_angle: FormulaText::of(start_angle)?,
+                step_angle: step_angle.as_ref().map(FormulaText::of).transpose()?,
+            },
+        })
+    }
+
+    fn layout(self) -> Read<PatternLayout> {
+        Ok(match self {
+            Self::Linear {
+                count,
+                step,
+                centered,
+            } => PatternLayout::Linear {
+                count: count.formula()?,
+                step: triple(step, |f| f.formula())?,
+                centered,
+            },
+            Self::Grid {
+                cols,
+                rows,
+                step_x,
+                step_y,
+                centered,
+                row_stagger,
+            } => PatternLayout::Grid {
+                cols: cols.formula()?,
+                rows: rows.formula()?,
+                step_x: triple(step_x, |f| f.formula())?,
+                step_y: triple(step_y, |f| f.formula())?,
+                centered,
+                row_stagger: row_stagger.map(|f| f.formula()).transpose()?,
+            },
+            Self::Circular {
+                count,
+                origin,
+                axis,
+                start_angle,
+                step_angle,
+            } => PatternLayout::Circular {
+                count: count.formula()?,
+                origin: triple(origin, |f| f.formula())?,
+                axis: axis.direction()?,
+                start_angle: start_angle.formula()?,
+                step_angle: step_angle.map(|f| f.formula()).transpose()?,
+            },
+        })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -589,6 +715,10 @@ impl ModelText {
             name: model.name().into(),
             parameters: each(model.parameters().formulas(), |(name, formula)| {
                 Ok::<_, NotPortable>(ParameterText {
+                    integer: model
+                        .parameters()
+                        .integer_bounds(name)
+                        .map(|r| [*r.start(), *r.end()]),
                     name: name.into(),
                     formula: FormulaText::of(formula)?,
                 })
@@ -626,19 +756,29 @@ impl ModelText {
 
     /// The model with the solids that were read for it. Nobody has looked at its requirements yet
     pub(super) fn model(self, solids: &BTreeMap<(Key, Key), Arc<Solid>>) -> Read<ParametricModel> {
+        let mut integers = Vec::new();
         let parameters = each(self.parameters, |own| {
+            if let Some([min, max]) = own.integer {
+                integers.push((own.name.0.clone(), min..=max));
+            }
             Ok::<_, ModelReadError>((own.name.0, own.formula.formula()?))
         })?;
         check_rows(&parameters)?;
+        let mut parameters = Parameters::new(parameters)?;
+        for (name, bounds) in integers {
+            parameters = parameters.with_integer(&name, bounds)?;
+        }
         let parts = ModelParts {
-            parameters: Parameters::new(parameters)?,
+            parameters,
             parts: each(self.parts, |own| own.part(solids, MAX_TOOL_DEPTH))?,
             occurrences: each(self.occurrences, OccurrenceText::occurrence)?,
             mates: each(self.mates, MateText::mate)?,
             requirements: each(self.requirements, RequirementText::requirement)?,
             outputs: self.outputs.into_iter().map(OutputText::output).collect(),
         };
-        Ok(ParametricModel::new(self.name.0, parts)?)
+        let model = ParametricModel::new(self.name.0, parts)?;
+        model.check_pattern_counts()?;
+        Ok(model)
     }
 }
 
@@ -838,23 +978,17 @@ impl StepText {
     fn of(own: &PlannedFeature, remaining: usize) -> Written<Self> {
         let edges = |all: &[EdgeName]| each(all, |own| pair(own.0.each_ref(), FaceText::of));
         let work = match &own.work {
+            Work::Pattern(plan) => WorkText::Pattern {
+                layout: Box::new(LayoutText::of(&plan.layout)?),
+                op: match &plan.op {
+                    PatternOp::Cut(t) => PatternOpText::Cut(OperandText::of(t, remaining)?),
+                    PatternOp::Join(t) => PatternOpText::Join(OperandText::of(t, remaining)?),
+                    PatternOp::Body => PatternOpText::Body,
+                },
+            },
             Work::Move(by) => WorkText::Move(TransformText::of(by)?),
             Work::Boolean { op, tool } => {
-                let tool = match tool {
-                    Operand::Prism { on, sketch, height } => OperandText::Prism {
-                        on: PlaneText::of(on)?,
-                        sketch: SketchText::of(sketch)?,
-                        height: FormulaText::of(height)?,
-                    },
-                    Operand::Mechanical(m) => OperandText::Mechanical(MechanicalText::of(m)?),
-                    Operand::Construction(body) => {
-                        let next = remaining.checked_sub(1).ok_or(NotPortable::ToolNesting)?;
-                        let nested = BodyText::of(body, None, &mut BTreeMap::new(), next)?;
-                        OperandText::Construction(
-                            to_raw_value(&nested).map_err(|e| NotPortable::Text(e.to_string()))?,
-                        )
-                    }
-                };
+                let tool = OperandText::of(tool, remaining)?;
                 match op {
                     Boolean::Join => WorkText::Join(tool),
                     Boolean::Cut => WorkText::Cut(tool),
@@ -893,6 +1027,14 @@ impl StepText {
             all.map(|own| EdgeName(own.map(FaceText::face))).collect()
         };
         let work = match self.work {
+            WorkText::Pattern { layout, op } => Work::Pattern(PlannedPattern {
+                layout: Box::new(layout.layout()?),
+                op: match op {
+                    PatternOpText::Cut(t) => PatternOp::Cut(t.operand(remaining)?),
+                    PatternOpText::Join(t) => PatternOp::Join(t.operand(remaining)?),
+                    PatternOpText::Body => PatternOp::Body,
+                },
+            }),
             WorkText::Move(by) => Work::Move(by.motion()?),
             WorkText::Join(tool) => tool.boolean(Boolean::Join, remaining)?,
             WorkText::Cut(tool) => tool.boolean(Boolean::Cut, remaining)?,
@@ -982,7 +1124,31 @@ impl DepthText {
 }
 
 impl OperandText {
+    fn of(tool: &Operand, remaining: usize) -> Written<Self> {
+        Ok(match tool {
+            Operand::Prism { on, sketch, height } => OperandText::Prism {
+                on: PlaneText::of(on)?,
+                sketch: SketchText::of(sketch)?,
+                height: FormulaText::of(height)?,
+            },
+            Operand::Mechanical(m) => OperandText::Mechanical(MechanicalText::of(m)?),
+            Operand::Construction(body) => {
+                let next = remaining.checked_sub(1).ok_or(NotPortable::ToolNesting)?;
+                let nested = BodyText::of(body, None, &mut BTreeMap::new(), next)?;
+                OperandText::Construction(
+                    to_raw_value(&nested).map_err(|e| NotPortable::Text(e.to_string()))?,
+                )
+            }
+        })
+    }
     fn boolean(self, op: Boolean, remaining: usize) -> Read<Work> {
+        Ok(Work::Boolean {
+            op,
+            tool: self.operand(remaining)?,
+        })
+    }
+
+    fn operand(self, remaining: usize) -> Read<Operand> {
         let tool = match self {
             Self::Prism { on, sketch, height } => {
                 let (sketch, legacy_offset) = sketch.sketch()?;
@@ -1003,7 +1169,7 @@ impl OperandText {
                 Operand::Construction(Box::new(body.body(None, &BTreeMap::new(), next)?))
             }
         };
-        Ok(Work::Boolean { op, tool })
+        Ok(tool)
     }
 }
 

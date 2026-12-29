@@ -258,7 +258,7 @@ impl PortableModel {
         }
         let original = &self.model;
         if original.name() == back.name()
-            && original.parameters().formulas() == back.parameters().formulas()
+            && original.parameters() == back.parameters()
             && original.parts() == back.parts()
             && original.occurrences() == back.occurrences()
             && original.mates() == back.mates()

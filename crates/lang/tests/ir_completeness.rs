@@ -307,7 +307,8 @@ fn replay(model: &ParametricModel, expected: &[Part]) -> Replay {
                         check_authored_operand(tool);
                         editable = true;
                     }
-                    Work::Move(_)
+                    Work::Pattern(_)
+                    | Work::Move(_)
                     | Work::Pad { .. }
                     | Work::Pocket { .. }
                     | Work::Round { .. }

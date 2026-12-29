@@ -199,6 +199,7 @@ fn feature(
         (sketch, Some(on), None, Action::Pad(p.height), p)
     } else {
         match &plan.then[row - 1].work {
+            Work::Pattern(_) => return Err("pattern features cannot be bound in FreeCAD"),
             // A Body placement acts on every child, including earlier sketches.
             Work::Move(by) => {
                 if row != plan.then.len() || fixed == row {

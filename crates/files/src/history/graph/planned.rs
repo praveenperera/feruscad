@@ -370,6 +370,7 @@ fn chain(
                     Boolean::Cut => FeatureKind::Cut,
                     Boolean::Common => FeatureKind::Common,
                 },
+                Work::Pattern(_) => FeatureKind::Pattern,
                 Work::Pad { .. } => FeatureKind::Pad,
                 Work::Pocket { .. } => FeatureKind::Pocket,
                 Work::Round { .. } => FeatureKind::Fillet,

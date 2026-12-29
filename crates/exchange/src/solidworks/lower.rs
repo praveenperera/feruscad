@@ -265,6 +265,7 @@ pub(super) fn lower(
                     Ok(1)
                 }
                 Work::Move(_) => bail!("rigid motion is unsupported"),
+            Work::Pattern(_) => bail!("pattern history is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
                 Work::Pad { .. } => bail!("additional boss is unsupported for {name}"),
             }

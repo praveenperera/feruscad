@@ -127,6 +127,7 @@ pub(super) fn preflight(
     let check = |index, step: &PlannedFeature| -> Result<Option<Cut>> {
         let (on, sketch, depth) = match &step.work {
             Work::Move(_) => bail!("rigid motion is unsupported"),
+            Work::Pattern(_) => bail!("pattern history is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
             Work::Pad { .. } => bail!("additional pad requires stored geometry"),
             Work::Round { .. } | Work::Chamfer { .. } => return Ok(None),
@@ -576,6 +577,7 @@ impl<'a> Translation<'a> {
     ) -> Result<()> {
         match &step.work {
             Work::Move(_) => bail!("rigid motion is unsupported"),
+            Work::Pattern(_) => bail!("pattern history is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
             Work::Pad { .. } => {
                 bail!("a later pad is not written, as no reference shows one");

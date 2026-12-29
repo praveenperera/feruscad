@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use std::ops::{Add, Div, Mul, Neg, RangeInclusive, Sub};
 
 use feruscad_units::{Angle, Dimension, Mismatch, Quantity, QuantityError};
 use thiserror::Error;
@@ -84,6 +84,18 @@ impl Worked {
 /// Why a formula has no value
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum FormulaError {
+    /// A count or integer equation evaluated outside its domain.
+    #[error("{formula} must be an integer in {min}..={max}, got {value}")]
+    Integer {
+        /// Parameter or expression being checked.
+        formula: String,
+        /// Inclusive lower bound.
+        min: i32,
+        /// Inclusive upper bound.
+        max: i32,
+        /// Evaluated number.
+        value: f64,
+    },
     /// It needs a parameter that is not there
     #[error("there is no parameter {name}")]
     Unknown {
@@ -603,6 +615,7 @@ impl Neg for Formula {
 pub struct Parameters {
     formulas: Vec<(Key, Formula)>,
     values: BTreeMap<Key, Worked>,
+    integers: BTreeMap<Key, RangeInclusive<i32>>,
 }
 
 impl Parameters {
@@ -618,7 +631,46 @@ impl Parameters {
         for (name, _) in &formulas {
             solve(name, &known, &mut values, &mut Vec::new())?;
         }
-        Ok(Self { formulas, values })
+        Ok(Self {
+            formulas,
+            values,
+            integers: BTreeMap::new(),
+        })
+    }
+
+    /// Constrain a dimensionless driver or equation, including after upstream edits.
+    pub fn with_integer(
+        mut self,
+        name: &Key,
+        bounds: RangeInclusive<i32>,
+    ) -> Result<Self, FormulaError> {
+        self.integer(&Formula::of(name), bounds.clone())?;
+        self.integers.insert(name.clone(), bounds);
+        Ok(self)
+    }
+
+    /// Inclusive limits for an integer parameter.
+    pub fn integer_bounds(&self, name: &Key) -> Option<&RangeInclusive<i32>> {
+        self.integers.get(name)
+    }
+
+    /// Check the evaluated value before converting it to an integer.
+    pub fn integer(
+        &self,
+        formula: &Formula,
+        bounds: RangeInclusive<i32>,
+    ) -> Result<i32, FormulaError> {
+        let value = self.as_kind(formula, Dimension::NONE)?;
+        let (min, max) = bounds.into_inner();
+        if value.fract() != 0. || value < f64::from(min) || value > f64::from(max) {
+            return Err(FormulaError::Integer {
+                formula: formula.to_string(),
+                min,
+                max,
+                value,
+            });
+        }
+        Ok(value as i32)
     }
 
     /// The same with another formula for a parameter that is there. It has to stay a length, an
@@ -633,7 +685,9 @@ impl Parameters {
         }
         let next = Self::new(formulas)?;
         next.as_kind(&formula, was)?;
-        Ok(next)
+        self.integers
+            .iter()
+            .try_fold(next, |p, (key, bounds)| p.with_integer(key, bounds.clone()))
     }
 
     /// Names and formulas in the order in which they were given
@@ -685,7 +739,11 @@ impl Parameters {
             let name = if name == from { to } else { name };
             (name.clone(), formula.renamed(from, to))
         });
-        Self::new(formulas.collect())
+        self.integers
+            .iter()
+            .try_fold(Self::new(formulas.collect())?, |p, (key, bounds)| {
+                p.with_integer(if key == from { to } else { key }, bounds.clone())
+            })
     }
 
     /// The parameter and all others that change with it

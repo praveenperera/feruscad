@@ -8,7 +8,7 @@ use feruscad_kernel::{FaceName, Solid};
 
 use super::frame::{PlannedPlane, PlannedTransform};
 use super::sketch::Sized;
-use super::{Formula, Key, Parameters, PlannedSketch};
+use super::{Formula, Key, Parameters, PlannedPattern, PlannedSketch};
 use crate::history::Origin;
 
 /// What a sketch lies on
@@ -234,6 +234,8 @@ pub enum Operand {
 /// A later step of a body
 #[derive(Clone, Debug, PartialEq)]
 pub enum Work {
+    /// Repeat a tool or the preceding body.
+    Pattern(PlannedPattern),
     /// Move the solid made by the preceding steps
     Move(PlannedTransform),
     /// Apply an independently built tool
@@ -492,6 +494,10 @@ impl FirstFeature {
 impl PlannedFeature {
     pub(crate) fn construction(&self) -> Option<&PlannedBody> {
         match &self.work {
+            Work::Pattern(pattern) => match pattern.tool() {
+                Some(Operand::Construction(body)) => Some(body),
+                _ => None,
+            },
             Work::Boolean {
                 tool: Operand::Construction(body),
                 ..
@@ -502,6 +508,7 @@ impl PlannedFeature {
 
     fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match &mut self.work {
+            Work::Pattern(pattern) => pattern.formulas_mut(),
             Work::Boolean {
                 tool: Operand::Mechanical(m),
                 ..
@@ -553,6 +560,10 @@ impl PlannedFeature {
             }
             | Work::Pad { sketch, .. }
             | Work::Pocket { sketch, .. } => Some(sketch),
+            Work::Pattern(pattern) => match pattern.tool() {
+                Some(Operand::Prism { sketch, .. }) => Some(sketch),
+                _ => None,
+            },
             Work::Move(_) | Work::Round { .. } | Work::Chamfer { .. } => None,
         }
     }
@@ -594,6 +605,7 @@ impl PlannedFeature {
                 all.extend(depth.sizes());
                 all
             }
+            Work::Pattern(pattern) => pattern.sizes(),
             Work::Move(by) => by.sizes(),
             Work::Round { radius, .. } => vec![Sized::length("radius", radius)],
             Work::Chamfer { size, .. } => vec![Sized::length("size", size)],
@@ -603,7 +615,7 @@ impl PlannedFeature {
     /// The faces of earlier features that it needs
     pub fn faces(&self) -> Vec<&FaceName> {
         match &self.work {
-            Work::Move(_) | Work::Boolean { .. } => Vec::new(),
+            Work::Pattern(_) | Work::Move(_) | Work::Boolean { .. } => Vec::new(),
             Work::Pad { on, .. } | Work::Pocket { on, .. } => match on {
                 Support::Plane(_) => Vec::new(),
                 Support::Face(face) | Support::FaceOffset { face, .. } => vec![face],

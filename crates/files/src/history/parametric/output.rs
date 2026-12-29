@@ -335,6 +335,16 @@ impl Rebuilt {
                 "mechanical features would become fixed solids".into(),
             ));
         }
+        if model
+            .parts()
+            .iter()
+            .flat_map(|part| part.bodies())
+            .any(PlannedBody::has_pattern)
+        {
+            return Err(OutputError::History(
+                "pattern dependencies cannot be bound in FreeCAD".into(),
+            ));
+        }
         if !model.mates().is_empty() {
             return Err(OutputError::History(
                 "mates would become fixed placements".into(),

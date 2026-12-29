@@ -161,6 +161,8 @@ pub enum FeatureKind {
     Fillet,
     Chamfer,
     Move,
+    /// Repeated bodies or tools
+    Pattern,
     /// Finished faces from a file
     Imported,
     /// Finished faces of a step without a description

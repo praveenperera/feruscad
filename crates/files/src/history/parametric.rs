@@ -42,6 +42,7 @@ pub use intent::{
 pub use key::{Key, KeyError};
 pub use mechanical::{PlannedMechanical, PlannedPrintSettings, PlannedSupports};
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
+pub use rebuild::pattern::{MAX_PATTERN_INSTANCES, PatternLayout, PatternOp, PlannedPattern};
 pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltBody, RebuiltPart, SketchState};
 pub(crate) use sketch::Sized;
 pub use sketch::{
