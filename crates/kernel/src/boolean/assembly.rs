@@ -7,6 +7,7 @@ use super::cutout::{Cutout, NearTriangle};
 use super::seams::{Rim, Source, Sources};
 use super::which::{Both, Which};
 use crate::clip::{Seam, Weave, settle_joins};
+use crate::error::{ShapeError, ShapeErrorKind::Nothing};
 use crate::faces::FaceNumber;
 use crate::ids::{Id, PointId, Side, Table, Triangle};
 use crate::solid::{Draft, Solid, Weaving};
@@ -177,9 +178,9 @@ impl Assembly {
         woven: &Woven,
         rims: &[Rim],
         turns: bool,
-    ) -> Option<Raw> {
+    ) -> Result<Raw, ShapeError> {
         if self.corners.is_empty() {
-            return None;
+            return Err(Nothing.into());
         }
         let mut pair: Table<Side, Side> = Table::filled(self.corners.len(), Side::new(0));
         for which in Which::BOTH {
@@ -199,7 +200,7 @@ impl Assembly {
             (Seam::Side(copy.side(r.side)), Seam::Edge(r.edge.across()))
         });
         let joins: Vec<_> = new.chain(rims).collect();
-        for (one, other) in settle_joins(&joins) {
+        for (one, other) in settle_joins(&joins)? {
             pair[one] = other;
             pair[other] = one;
         }
@@ -218,7 +219,7 @@ impl Assembly {
             faces,
         };
         draft.part_fans(&self.new);
-        Some(Raw {
+        Ok(Raw {
             draft,
             fresh: self.fresh,
         })

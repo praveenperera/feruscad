@@ -37,34 +37,38 @@ impl Stride {
 }
 
 /// The straight pieces of a trail. A flat face is one piece, however its triangles divide it
-fn strides(points: &[V2]) -> Vec<Stride> {
+fn strides(points: &[V2]) -> Option<Vec<Stride>> {
     let mut out: Vec<Stride> = Vec::new();
     for (i, pair) in points.windows(2).enumerate() {
         let is_last = i + 2 == points.len();
         let step = pair[1] - pair[0];
-        let along = step * (1.0 / step.len());
+        let length = step.len();
+        if !length.is_normal() {
+            return None;
+        }
+        let along = step * (1.0 / length);
         match out.last_mut() {
             Some(own) if (own.along - along).len() < 1e-9 => {
-                own.length += step.len();
+                own.length += length;
                 own.is_last = is_last;
             }
             _ => out.push(Stride {
                 from: pair[0],
                 along,
-                length: step.len(),
+                length,
                 is_first: i == 0,
                 is_last,
             }),
         }
     }
-    out
+    Some(out)
 }
 
 /// Fits a circle between two lines of straight pieces that leave the same corner
 ///
 /// Nothing comes back when it does not fit on them
 pub(super) fn rolling_ball(a: &[V2], b: &[V2], radius: f64) -> Option<Touch> {
-    let (row, other) = (strides(a), strides(b));
+    let (row, other) = (strides(a)?, strides(b)?);
     let side = if row.first()?.along.cross(other.first()?.along) > 0.0 {
         1.0
     } else {
@@ -106,11 +110,26 @@ pub(super) fn rolling_ball(a: &[V2], b: &[V2], radius: f64) -> Option<Touch> {
 /// The point at a distance along a line of straight pieces
 pub(super) fn walk_along(points: &[V2], distance: f64) -> Option<V2> {
     let mut rest = distance;
-    for p in strides(points) {
+    for p in strides(points)? {
         if rest <= p.length + 1e-7 {
             return Some(p.at(rest.min(p.length)));
         }
         rest -= p.length;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rolling_ball, walk_along};
+    use crate::vector::v2;
+
+    #[test]
+    fn a_collapsed_trail_refuses_both_kinds_of_cut() {
+        let start = v2(0., 0.);
+        let end = v2(2., 0.);
+        let trail = [start, end, end];
+        assert_eq!(walk_along(&trail, 1.), None);
+        assert!(rolling_ball(&trail, &[start, v2(0., 2.)], 1.).is_none());
+    }
 }

@@ -319,10 +319,26 @@ fn settled(joins: &[(Seam, Seam)]) -> Vec<(Side, Side)> {
         .iter()
         .map(|&(a, b)| (for_model(a), for_model(b)))
         .collect();
-    let links = settle_joins(joins);
+    let links = settle_joins(joins).unwrap();
     let found: Vec<_> = links.iter().map(|&(a, b)| (a.row(), b.row())).collect();
     assert_eq!(found, model::settle_joins(&copy));
     links
+}
+
+#[test]
+fn a_cycle_reached_from_a_triangle_has_no_partner() {
+    let side = Seam::Side(Side::new(0));
+    let a = Seam::edge(0, false);
+    let b = Seam::edge(1, false);
+    let joins = [
+        (side, a),
+        (Seam::edge(0, true), b),
+        (Seam::edge(1, true), a),
+    ];
+    assert_eq!(
+        settle_joins(&joins).unwrap_err().kind,
+        crate::ShapeErrorKind::Tangled
+    );
 }
 
 /// Calls `look` with every order of the first `count` numbers

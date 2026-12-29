@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use crate::edge::{CornerBall, edge_rows, swing, tube_through};
+use crate::error::ShapeErrorKind::{Degenerate, Tangled};
 use crate::ids::{Side, Table};
 use crate::offset::error::OffsetError;
 use crate::offset::layer::{Layer, LayerSide};
@@ -140,13 +141,14 @@ impl Layer<'_> {
         is_whole: bool,
         out: &mut Vec<Solid>,
     ) -> Result<(), OffsetError> {
-        match tube_through(rings, is_whole).map_err(OffsetError::from) {
+        match tube_through(rings, is_whole) {
             Ok(made) => {
                 out.push(made);
                 return Ok(());
             }
-            Err(e) if !e.is_tangled() => return Err(e),
-            Err(_) => {}
+            // a ring can close to a point. Split the wedge as for a crossing
+            Err(e) if matches!(e.kind, Degenerate | Tangled) => {}
+            Err(e) => return Err(e.into()),
         }
         let base: Vec<[V3; 3]> = edge.windows(2).map(|w| [w[0], w[1], w[1]]).collect();
         if let Some(made) = self.spec.convex_piece(&rings.concat(), &base)? {

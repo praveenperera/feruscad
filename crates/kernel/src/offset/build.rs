@@ -1,7 +1,7 @@
 //! Builds what a layer is for, and proves it
 
 use crate::boolean::{Look, Operation, Take, Task, combine_marked};
-use crate::budget::Limit;
+use crate::error::ShapeError;
 use crate::error::ShapeErrorKind::{Nothing, Tangled};
 use crate::ids::Table;
 use crate::offset::error::{GridWall, OffsetError};
@@ -163,7 +163,7 @@ impl<'a> Layer<'a> {
         }
     }
 
-    fn base(self, start: LayerStart) -> Result<Option<Base<'a>>, Limit> {
+    fn base(self, start: LayerStart) -> Result<Option<Base<'a>>, ShapeError> {
         let even = |base| Base::Even(Box::new(base));
         Ok(match start {
             LayerStart::Even => self.evened(Stay::Flat)?.map(even),

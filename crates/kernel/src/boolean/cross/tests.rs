@@ -277,7 +277,7 @@ fn layered(levels: [[f64; 4]; 3]) -> Solid {
                 at
             };
             let mut number = |at: [usize; 3]| {
-                let [x, y, z] = std::array::from_fn(|k| levels[k][at[k]]);
+                let [x, y, z] = at.map(|i| i as f64);
                 *numbers
                     .entry(at)
                     .or_insert_with(|| points.push(v3(x, y, z)))
@@ -292,7 +292,17 @@ fn layered(levels: [[f64; 4]; 3]) -> Solid {
             triangles.extend(two);
         }
     }
-    Solid::from_triangles(points, triangles, None).unwrap()
+    // the predicates must agree even on coincident corners that a mesh import refuses.
+    // establish the box topology before collapsing the levels for this test
+    let grid = Solid::from_triangles(points, triangles, None).unwrap();
+    let collapsed = grid.points().map(|p| {
+        v3(
+            levels[0][p.x as usize],
+            levels[1][p.y as usize],
+            levels[2][p.z as usize],
+        )
+    });
+    Solid::from_sides(&collapsed, grid.weaving(), None)
 }
 
 /// Numbers around the least one that counts, which is 2^-305, and on both sides far from it

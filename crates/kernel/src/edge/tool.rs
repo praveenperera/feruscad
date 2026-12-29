@@ -5,14 +5,18 @@ use crate::edge::corner::{EdgeCorner, Patch};
 use crate::edge::cut::{AROUND, EdgeCut, out_weld, swing};
 use crate::edge::error::Flaw;
 use crate::edge::work::Turn;
-use crate::error::{ShapeError, ShapeErrorKind::InsideOut};
+use crate::error::{
+    ShapeError,
+    ShapeErrorKind::{InsideOut, Tangled},
+};
 use crate::faces::{FaceGeometry, FaceNumber};
 use crate::ids::{Id, PointId, Table, Triangle, id};
 use crate::plane::{Axis, Direction};
 use crate::solid::Solid;
 use crate::surface::Surface;
 use crate::sweep::Soup;
-use crate::tolerance::{LEVEL, SPECK};
+use crate::tolerance::{JOIN, LEVEL, SPECK};
+use crate::tree::BoxTree;
 use crate::vector::{ORIGIN, V2, V3, v2};
 
 id! {
@@ -75,18 +79,55 @@ pub(super) fn against<T: Copy>(ring: &[T]) -> Vec<T> {
 
 impl Soup {
     /// Proves the triangles closed and free of crossings, whichever way they face
-    pub(crate) fn proven_either_way(mut self) -> Result<Solid, ShapeError> {
+    pub(crate) fn proven_either_way(self) -> Result<Solid, ShapeError> {
+        self.outward()?.proven()
+    }
+
+    fn outward(mut self) -> Result<Solid, ShapeError> {
         match Solid::from_triangles(self.points.clone(), self.triangles.clone(), None) {
             Err(e) if e.kind == InsideOut => {
                 self.flip();
-                Solid::from_triangles(self.points, self.triangles, None)?.proven()
+                Solid::from_triangles(self.points, self.triangles, None)
             }
-            made => made?.proven(),
+            made => made,
         }
     }
 }
 
 impl Solid {
+    /// Where the ball just fits, rings can meet at a point and the caps of separate tools
+    /// can cover each other. Remove the short edges and join touching bodies before use
+    fn proven_tool(self) -> Result<Self, ShapeError> {
+        let tool = if self
+            .corners()
+            .ids()
+            .any(|h| (self.corner(h) - self.corner(h.after())).len() <= JOIN)
+        {
+            self.settled()?
+        } else {
+            self
+        };
+        match tool.check_surface() {
+            Ok(()) => Ok(tool),
+            Err(e) if e.kind == Tangled && tool.shell_count() > 1 => {
+                let parts = tool.bodies()?;
+                // caps may coincide, but a union of overlapping tools would let a radius
+                // larger than half the width of a face pass the fit check
+                let tree = BoxTree::new(parts.iter().map(Self::bounds).collect());
+                if parts.len() < 2
+                    || tree.any_meeting(|i, j| Ok(!tree.boxes[i].only_touches(tree.boxes[j])))?
+                {
+                    return Err(e);
+                }
+                for part in &parts {
+                    part.check_surface()?;
+                }
+                Self::join_all(&parts.iter().collect::<Vec<_>>())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// A tool whose triangles know the surfaces that it leaves, none of them unknown
     fn with_places(self, of: &Table<Triangle, Place>, rounds: &Table<RoundId, Surface>) -> Self {
         let old = self.faces();
@@ -643,13 +684,16 @@ impl EdgeTool {
             lids,
             backs,
         } = self;
-        let made = soup.proven_either_way().map_err(|e| match Flaw::from(e) {
-            // tools that cross each other or themselves have no room on the faces
-            Flaw::Tangled => Flaw::TooLarge,
-            other => other,
-        })?;
+        let made = soup
+            .outward()
+            .and_then(|s| s.with_places(&of, &rounds).proven_tool())
+            .map_err(|e| match Flaw::from(e) {
+                // tools that cross each other or themselves have no room on the faces
+                Flaw::Tangled => Flaw::TooLarge,
+                other => other,
+            })?;
         Ok(EdgePart {
-            solid: made.with_places(&of, &rounds),
+            solid: made,
             lids,
             backs,
         })

@@ -13,7 +13,7 @@ use crate::edge::work::{ChainEnd, ChainWork, EdgeChain, EdgeWork, Turn};
 use crate::error::ShapeErrorKind;
 use crate::ids::{Side, Table, id};
 use crate::solid::Solid;
-use crate::tolerance::MOST_POINTS;
+use crate::tolerance::{MOST_POINTS, SPECK};
 use crate::vector::V3;
 
 id! {
@@ -259,7 +259,7 @@ impl<'a> EdgeWork<'a> {
                             End::High => against(ring),
                         }]
                     }
-                    Some((end, at)) => end_rings(self.solid, c, cut, (end, at), points)
+                    Some((end, at)) => end_rings(self.solid, c, cut, (end, at), points)?
                         .iter()
                         .map(|r| t.ring(r))
                         .collect(),
@@ -305,8 +305,8 @@ pub(super) fn end_rings(
     cut: &EdgeCut,
     (end, at): (End, ChainEnd),
     points: Vec<V3>,
-) -> Vec<Vec<V3>> {
-    match at {
+) -> Result<Vec<Vec<V3>>, Flaw> {
+    Ok(match at {
         ChainEnd::Flush(n) => {
             let through = match end {
                 End::Low => s.corner(c.first()),
@@ -314,6 +314,9 @@ pub(super) fn end_rings(
             };
             // slides the ring along its edge onto the plane
             let slope = cut.along.dot(n);
+            if !slope.is_finite() || slope.abs() < SPECK {
+                return Err(Flaw::BadEdge);
+            }
             let slid = |&p: &V3| p - cut.along * ((p - through).dot(n) / slope);
             vec![points.iter().map(slid).collect()]
         }
@@ -325,5 +328,43 @@ pub(super) fn end_rings(
             }
         }
         ChainEnd::Patch(_) | ChainEnd::Miter(_) => vec![points],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChainEnd, EdgeChain, End, Flaw, Turn, end_rings};
+    use crate::edge::cut::BallSection;
+    use crate::test_support::cube;
+    use crate::vector::{ORIGIN, v3};
+
+    #[test]
+    fn an_end_ring_cannot_slide_parallel_to_its_wall() {
+        let s = cube(2., 0., 0., 0.);
+        let chain = EdgeChain {
+            sides: vec![s.triangles().next().unwrap().side(0)],
+            is_closed: false,
+            turn: Turn::Outer,
+            share: vec![0., 1.],
+            low: None,
+            high: None,
+        };
+        let x = v3(1., 0., 0.);
+        let y = v3(0., 1., 0.);
+        let z = v3(0., 0., 1.);
+        let cut = BallSection {
+            center: ORIGIN,
+            way: x,
+            foot: ORIGIN,
+            radius: 1.,
+        }
+        .cut([y, z], [y, z], y + z);
+        for slope in [0., 1e-12] {
+            let end = (End::Low, ChainEnd::Flush(y + x * slope));
+            assert_eq!(
+                end_rings(&s, &chain, &cut, end, cut.ring(3)),
+                Err(Flaw::BadEdge)
+            );
+        }
     }
 }

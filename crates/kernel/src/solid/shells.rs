@@ -4,6 +4,7 @@ use std::f64::consts::PI;
 
 use super::Solid;
 use crate::bounds::Bounds;
+use crate::budget::{Limit, step};
 use crate::ids::{Id, Side, Table, Triangle, id};
 use crate::mesh::{six_volumes, volume_inside};
 use crate::tolerance::{JOIN, LEVEL};
@@ -119,13 +120,19 @@ impl Solid {
     ///
     /// The volume of all surfaces together cannot tell, as a large one hides a small one that is
     /// wrong
-    pub(crate) fn has_outside_out(&self) -> bool {
+    pub(crate) fn has_outside_out(&self) -> Result<bool, Limit> {
+        step(self.triangle_count())?;
         let shells = self.shells();
         if shells.count == 1 {
-            return self.volume() > 0.0;
+            return Ok(self.volume() > 0.0);
         }
         let all = self.shell_boxes(&shells);
-        all.boxes.ids().all(|i| self.is_right_way(&all, i))
+        for i in all.boxes.ids() {
+            if !self.is_right_way(&all, i)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) fn shell_boxes(&self, shells: &Shells) -> ShellBoxes {
@@ -141,37 +148,73 @@ impl Solid {
     }
 
     /// Whether surface `i` lies in the open and faces outward, or lies in material and faces inward
-    pub(crate) fn is_right_way(&self, all: &ShellBoxes, i: Shell) -> bool {
+    pub(crate) fn is_right_way(&self, all: &ShellBoxes, i: Shell) -> Result<bool, Limit> {
         let own = &all.members[i];
+        step(own.len())?;
         let six = six_volumes(
             own.iter().map(|&t| self.triangle(t)),
             self.triangle(own[0])[0],
         );
         if six == 0.0 {
-            return false;
+            return Ok(false);
         }
         let wanted = if six > 0.0 { 0.0 } else { 1.0 };
         // where surfaces touch, a spot can land on the wrong side. A surface that faces the wrong
         // way is wrong everywhere, so one spot that agrees is enough
         let tries = own.len().min(64);
-        (0..tries).any(|k| {
+        for k in 0..tries {
             let t = own[k * own.len() / tries];
             let [a, b, c] = self.triangle(t);
             // just below the surface, as nothing can be said about a spot that lies on another one.
             // A very thin wall has room only for the smaller step
-            [LEVEL, JOIN].iter().any(|&depth| {
+            for depth in [LEVEL, JOIN] {
                 let spot = (a + b + c) * (1.0 / 3.0) - self.normal(t).unit() * depth;
                 let mut around = 0.0;
                 for (j, room) in all.boxes.numbered() {
+                    step(1)?;
                     if j != i && room.touches(Bounds::point(spot)) {
-                        let sum = all.members[j]
-                            .iter()
-                            .fold(0.0, |sum, &f| sum + solid_angle(self.triangle(f), spot));
+                        let mut sum = 0.0;
+                        for &f in &all.members[j] {
+                            step(1)?;
+                            sum += solid_angle(self.triangle(f), spot);
+                        }
                         around += (sum / (4.0 * PI)).round();
                     }
                 }
-                around == wanted
-            })
-        })
+                if around == wanted {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use super::{Limit, Solid};
+    use crate::budget::Budget;
+    use crate::test_support::{cube, finely_cut};
+
+    #[test]
+    fn a_shell_check_can_stop_while_counting_the_outer_surface() {
+        let small = cube(1., 0., 0., 0.);
+        let large = finely_cut(&cube(4., 0., 0., 0.), 4);
+        let s = Solid::gathered(&[small, large]);
+        let all = s.shell_boxes(&s.shells());
+        let inner = all.boxes.ids().next().unwrap();
+        assert_eq!(s.is_right_way(&all, inner), Ok(false));
+        let budget = Budget {
+            stop: Some(Arc::new(AtomicBool::new(true))),
+            ..Budget::default()
+        };
+        let result = budget.run(|| {
+            assert_eq!(s.is_right_way(&all, inner), Err(Limit::Stopped));
+            assert_eq!(s.has_outside_out(), Err(Limit::Stopped));
+        });
+        assert_eq!(result, Err(Limit::Stopped));
     }
 }

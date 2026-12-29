@@ -410,10 +410,14 @@ impl Around {
                 .map(|i| {
                     let a = normals[i].cross(along[i]);
                     let b = along[(i + 1) % n].cross(normals[i]);
-                    let t = (width - width * a.dot(b)) / along[i].dot(b);
-                    along[i] * t + a * width
+                    let slope = along[i].dot(b);
+                    if !slope.is_finite() || slope.abs() < SPECK {
+                        return Err(Flaw::BadEdge);
+                    }
+                    let t = (width - width * a.dot(b)) / slope;
+                    Ok(along[i] * t + a * width)
                 })
-                .collect(),
+                .collect::<Result<_, _>>()?,
         };
         let margin = touch
             .iter()
@@ -721,4 +725,31 @@ fn edge_at_plane(edge: &[V3], p: V3, n: V3) -> Result<OnEdge, Flaw> {
         });
     }
     Err(Flaw::TooLarge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Around, EvenShape, Flaw, ORIGIN, Side, Turn};
+    use crate::ids::Id;
+    use crate::vector::v3;
+
+    #[test]
+    fn parallel_chamfers_have_no_corner() {
+        let x = v3(1., 0., 0.);
+        let y = v3(0., 1., 0.);
+        let z = v3(0., 0., 1.);
+        for slope in [0., 1e-12] {
+            let around = Around {
+                sides: (0..3).map(Side::new).collect(),
+                normals: vec![z, y, x],
+                along: vec![x, x + y * slope, z],
+            };
+            assert_eq!(
+                around
+                    .flat_corner(ORIGIN, z, EvenShape::Flat(1.), Turn::Outer)
+                    .unwrap_err(),
+                Flaw::BadEdge
+            );
+        }
+    }
 }

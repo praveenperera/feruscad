@@ -12,6 +12,7 @@ mod tests;
 mod untangle;
 
 use crate::budget::{Limit, step};
+use crate::error::ShapeError;
 use crate::faces::{FaceNumber, Faces};
 use crate::ids::{Id, PointId, Side, Table, Triangle};
 use crate::mesh::height_and_normal;
@@ -109,7 +110,7 @@ impl Draft {
         self,
         fresh: &Table<Triangle, bool>,
         speck: f64,
-    ) -> Result<Option<Cleaned>, Limit> {
+    ) -> Result<Option<Cleaned>, ShapeError> {
         self.cleaned_beside(fresh, speck, &Table::new())
     }
 
@@ -119,7 +120,7 @@ impl Draft {
         fresh: &Table<Triangle, bool>,
         speck: f64,
         stiff: &Table<FaceNumber, bool>,
-    ) -> Result<Option<Cleaned>, Limit> {
+    ) -> Result<Option<Cleaned>, ShapeError> {
         let Self {
             points,
             weaving: Weaving { corners, pair },
@@ -173,7 +174,7 @@ impl Draft {
         if w.open_lines() || w.held_back {
             at_rest = false;
         }
-        Ok(w.finish(&faces, at_rest))
+        Ok(w.finish(&faces, at_rest)?)
     }
 }
 
@@ -618,7 +619,7 @@ impl Workshop<'_> {
 
     /// Collects what is left, without surfaces that are thinner than a speck all over, and without
     /// crumbs on the wrong side
-    fn finish(self, faces: &Faces, at_rest: bool) -> Option<Cleaned> {
+    fn finish(self, faces: &Faces, at_rest: bool) -> Result<Option<Cleaned>, Limit> {
         let left = |gone: &Table<Triangle, bool>, changed: &Table<Triangle, bool>| {
             changed
                 .iter()
@@ -634,29 +635,29 @@ impl Workshop<'_> {
             face: &self.face,
         };
         if self.gone.iter().all(|&is| is) {
-            return None;
+            return Ok(None);
         }
         let s = lists.packed(&self.gone, faces, &self.loose);
         let changed = left(&self.gone, &self.changed);
         let shells = s.shells();
         let mut is_lost = s.thin_shells(&shells, self.speck);
-        for i in s.lost_crumbs(&shells, &changed) {
+        for i in s.lost_crumbs(&shells, &changed)? {
             is_lost[i] = true;
         }
         let gone: Table<Triangle, bool> = shells.of.map(|&i| is_lost[i]);
         if is_lost.iter().all(|&is| is) {
-            return None;
+            return Ok(None);
         }
         let (solid, changed) = if is_lost.iter().any(|&is| is) {
             (s.without(&gone), left(&gone, &changed))
         } else {
             (s, changed)
         };
-        Some(Cleaned {
+        Ok(Some(Cleaned {
             solid,
             changed,
             at_rest,
             smudged: self.smudged,
-        })
+        }))
     }
 }

@@ -211,7 +211,7 @@ impl Solid {
     ///
     /// Tries the fillet many times, so it takes about ten times as long. The refusal of a fillet
     /// that is too large says the same. Fails with the error of the fillet when even a radius of
-    /// 0.01 mm does not work
+    /// 0.01 mm does not work. A budget limit ends the search without a radius
     pub fn fillet_room(
         &self,
         edges: &ChosenEdges,
@@ -225,10 +225,10 @@ impl Solid {
         let wish = EdgeWish::Round(most);
         // whoever asks for the room waits for it
         let mut search = EdgeSearch::new(self, sides, &wish, tolerance).patient();
-        if search.works(sides, &wish) == Some(true) {
+        if search.works(sides, &wish)? == Some(true) {
             return Ok(FilletRoom::Enough);
         }
-        let Found { spot, largest } = search.limit();
+        let Found { spot, largest } = search.limit()?;
         let radius = if let LargestEdge::Radius { radius, .. } = largest {
             radius
         } else {
@@ -290,7 +290,7 @@ impl Solid {
             Flaw::Shape(e) => return Err(EdgeError::Shape(e)),
             Flaw::TooLarge | Flaw::Tangled => {}
         }
-        let room = EdgeSearch::new(self, sides, wish, tolerance).refusal();
+        let room = EdgeSearch::new(self, sides, wish, tolerance).refusal()?;
         // a surface that meets itself may have another cause than the size
         let is_known = !matches!(room.largest, LargestEdge::NotFound | LargestEdge::Unsure);
         Err(if flaw == Flaw::Tangled && !is_known {

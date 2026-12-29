@@ -279,7 +279,7 @@ impl Crossings<'_> {
                         rings.push(points);
                     }
                 }
-                Some(at) => rings.extend(end_rings(s, c, cut, at, points)),
+                Some(at) => rings.extend(end_rings(s, c, cut, at, points)?),
                 None => {
                     let ring = match rings.last() {
                         Some(last) => settled(points, last, row.work.weld()),

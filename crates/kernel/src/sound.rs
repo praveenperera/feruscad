@@ -10,9 +10,12 @@ use crate::ids::{Id, Table, Triangle};
 use crate::in_file::point_in_file;
 use crate::solid::Solid;
 use crate::threads::{both, in_parallel};
-use crate::tolerance::{REACH, SPECK};
+use crate::tolerance::{JOIN, REACH, SPECK};
 use crate::tree::BoxTree;
-use crate::vector::V3;
+use crate::vector::{ORIGIN, V3, v3};
+
+/// Maximum sideways travel per unit of rise when a ray hits an edge
+const TILT: f64 = 1e-4;
 
 /// A line that runs along an axis of the world
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,14 @@ enum Along {
 
 impl Along {
     const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
+    fn rays(self) -> [V3; 3] {
+        [ORIGIN, v3(0.37, -0.61, 1.), v3(-0.83, 1., 0.41)].map(|v| {
+            let mut d = v * TILT;
+            *self.part_mut(&mut d) = 1.;
+            d
+        })
+    }
 
     #[inline]
     fn part(self, v: V3) -> f64 {
@@ -103,11 +114,19 @@ impl Solid {
     ///
     /// There must also be no material in front of any triangle, and exactly one layer behind it
     pub(crate) fn proven(self) -> Result<Self, ShapeError> {
+        self.check_surface()?;
+        Ok(self)
+    }
+
+    pub(crate) fn check_surface(&self) -> Result<(), ShapeError> {
         let place = match self.self_crossing()? {
             Some(place) => Some(place),
             None => self.unsound_place(|| self.fold_place(), self.bounds())?,
         };
-        self.unless_tangled(place)
+        match place {
+            Some(p) => Err(Tangled.at(p)),
+            None => Ok(()),
+        }
     }
 
     /// Passes on the result of a Boolean that changed `before` only inside of `room`
@@ -189,8 +208,9 @@ impl Solid {
     /// A place on the first triangle inside of `room` that has material in front of it or none
     /// behind it
     fn unlayered_in(&self, room: Bounds) -> Result<Option<V3>, Limit> {
-        let rooms = Along::ALL.map(|axis| axis.upward(room));
-        // those that a line can meet that starts in `room` and goes up along an axis
+        let size = self.bounds().size();
+        // keep every triangle a tilted retry could meet, also for a local proof
+        let rooms = Along::ALL.map(|axis| axis.upward(room).grown(axis.part(size) * TILT + JOIN));
         let chosen: Table<Met, Triangle> = self
             .triangles()
             .filter(|&t| {
@@ -205,7 +225,6 @@ impl Solid {
             tree: BoxTree::new(boxes.collect()),
             chosen,
         };
-        let size = self.bounds().size();
         let all: Vec<Met> = layers.chosen.ids().collect();
         let rows: Vec<&[Met]> = all.chunks(LONG).collect();
         let places = in_parallel(&rows, |row| {
@@ -216,11 +235,18 @@ impl Solid {
                     continue;
                 }
                 let axis = Along::out_of(layers.normals[i], size);
-                found.clear();
-                let far = axis.upward(Bounds::point(p));
-                layers.tree.collect(far, &mut stack, &mut found);
-                step(LINE + found.len())?;
-                if !layers.is_layered(i, p, axis, &found) {
+                let mut layered = false;
+                for ray in axis.rays() {
+                    found.clear();
+                    let far = Bounds::point(p).with(p + ray * axis.part(size)).grown(JOIN);
+                    layers.tree.collect(far, &mut stack, &mut found);
+                    step(LINE + found.len())?;
+                    if let Some(answer) = layers.is_layered(i, p, ray, &found) {
+                        layered = answer;
+                        break;
+                    }
+                }
+                if !layered {
                     return Ok(Some(p));
                 }
             }
@@ -236,38 +262,40 @@ impl Solid {
 }
 
 impl Layers<'_> {
-    /// Whether the front of a triangle is outside and its back inside, counted along an axis from
-    /// the place `p` on it. `found` are the triangles that a line from there can meet
-    fn is_layered(&self, i: Met, p: V3, axis: Along, found: &[u32]) -> bool {
+    /// Whether the front of a triangle is outside and its back inside. A ray through an edge
+    /// gives no count, so the caller must try another direction
+    fn is_layered(&self, i: Met, p: V3, ray: V3, found: &[u32]) -> Option<bool> {
         let mut depth = 0i64;
         for o in found.iter().map(|&o| Met::new(o as usize)) {
             if o == i {
                 continue;
             }
             let n = self.normals[o];
-            let m = axis.part(n);
+            let m = ray.dot(n);
             // a wall along the line has no side to count
             if m.abs() < 1e-7 {
                 continue;
             }
             let at = self.s.triangle(self.chosen[o]);
             let up = (at[0] - p).dot(n) / m;
-            if up < -SPECK {
+            if up < -JOIN {
                 continue;
             }
-            let mut x = p;
-            *axis.part_mut(&mut x) += up;
-            let least = room_in(at, n, x);
-            if least < -1e-9 {
+            let least = room_in(at, n, p + ray * up);
+            if least < -JOIN {
                 continue;
             }
-            // on an edge nobody can tell which triangle is hit, and a face this close only touches
-            if least <= 1e-9 || up <= SPECK {
-                return true;
+            if least <= JOIN {
+                return None;
+            }
+            // the lookout lies inside its own triangle. Sharing a boundary cannot put it
+            // inside another triangle at the same place, even when they share a vertex
+            if up <= JOIN {
+                return Some(false);
             }
             depth += if m > 0.0 { 1 } else { -1 };
         }
-        depth == i64::from(axis.part(self.normals[i]) <= 0.0)
+        Some(depth == i64::from(ray.dot(self.normals[i]) <= 0.0))
     }
 }
 
@@ -282,3 +310,40 @@ fn room_in(t: [V3; 3], normal: V3, x: V3) -> f64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod test_support {
+    use super::{Bounds, JOIN, Solid};
+    use crate::test_support::{cube, stood};
+    use crate::vector::v3;
+
+    #[test]
+    fn a_ray_through_a_corner_still_checks_the_face_below() {
+        let block = cube(2., 0., 0., 0.);
+        let top = block.triangles().find(|&t| block.normal(t).z > 0.).unwrap();
+        let inverted = Solid::from_sides(
+            &block.points().map(|p| v3(-p.x, p.y, p.z)),
+            block.weaving(),
+            None,
+        );
+        for (base, wrong) in [(block, false), (inverted, true)] {
+            let p = base.lookout(top);
+            let above = stood(1., 1., 1., v3(p.x, p.y, 2.));
+            let pair = Solid::gathered(&[base, above]);
+            assert_eq!(
+                pair.unlayered_in(Bounds::point(p).grown(JOIN)),
+                Ok(wrong.then_some(p))
+            );
+        }
+    }
+
+    #[test]
+    fn two_opposing_faces_cannot_cover_the_same_place() {
+        let block = cube(2., 0., 0., 0.);
+        let top = block.triangles().find(|&t| block.normal(t).z > 0.).unwrap();
+        let p = block.lookout(top);
+        let room = Bounds::point(p).grown(JOIN);
+        let pair = Solid::gathered(&[block, cube(2., 0., 0., 2.)]);
+        assert_eq!(pair.unlayered_in(room), Ok(Some(p)));
+    }
+}

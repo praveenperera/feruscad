@@ -1,6 +1,6 @@
 //! Layers over a surface without tiny steps
 
-use crate::budget::Limit;
+use crate::error::ShapeError;
 use crate::faces::chords::Chords;
 use crate::ids::{Id, Table, Triangle};
 use crate::offset::layer::{Layer, LayerSpec};
@@ -57,7 +57,7 @@ impl Layer<'_> {
     /// Along the seam of a round, facets that miss each other by a few thousandths of a millimeter
     /// leave narrow triangles that stand upright. Each would get rounds as large as the depth of
     /// the layer, with thousands of triangles, and none of them shows in the result
-    pub(super) fn evened(self, stay: Stay) -> Result<Option<EvenBase>, Limit> {
+    pub(super) fn evened(self, stay: Stay) -> Result<Option<EvenBase>, ShapeError> {
         let chord = self.spec.tolerance.chord;
         for most in EVEN_MOVES {
             for times in FACET_STEPS {
@@ -73,7 +73,7 @@ impl Layer<'_> {
         Ok(None)
     }
 
-    fn evened_below(self, limits: EvenLimits, stay: Stay) -> Result<Option<EvenBase>, Limit> {
+    fn evened_below(self, limits: EvenLimits, stay: Stay) -> Result<Option<EvenBase>, ShapeError> {
         let s = self.solid;
         let EvenLimits { step, most } = limits;
         // the layer starts below the lowest place of a step, which takes a part of its depth

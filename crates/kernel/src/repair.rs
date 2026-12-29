@@ -181,7 +181,7 @@ impl Mesh {
         if let Some(place) = solid.self_crossing()? {
             return Err(RepairErrorKind::CrossesItself.at(place));
         }
-        if !solid.has_outside_out() {
+        if !solid.has_outside_out()? {
             return Err(RepairErrorKind::Misfacing.into());
         }
         report.volume_after = solid.volume();

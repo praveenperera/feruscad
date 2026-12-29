@@ -17,8 +17,13 @@ pub(crate) fn stored(s: &Solid) -> Solid {
 
 /// The solid out of a text file with this many decimals
 pub(crate) fn written(s: &Solid, decimals: usize) -> Solid {
+    try_written(s, decimals).unwrap()
+}
+
+/// Reads the rounded mesh, including any failure caused by rounding
+pub(crate) fn try_written(s: &Solid, decimals: usize) -> Result<Solid, ShapeError> {
     let cut = |x: f64| format!("{x:.decimals$}").parse().unwrap();
-    with_points(s, |p| v3(cut(p.x), cut(p.y), cut(p.z))).unwrap()
+    with_points(s, |p| v3(cut(p.x), cut(p.y), cut(p.z)))
 }
 
 /// The solid as each kind of file holds it

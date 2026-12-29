@@ -7,6 +7,7 @@ mod proofs;
 
 use crate::bounds::Bounds;
 use crate::budget::{Limit, step};
+use crate::error::{ShapeError, ShapeErrorKind::Tangled};
 use crate::ids::{Id, PointId, Side};
 use crate::region::{passes_right, segment_gap};
 use crate::tolerance::SPECK;
@@ -90,7 +91,7 @@ impl Weave {
 /// Follows the joins through edges and vanished slivers until each links two sides of triangles
 ///
 /// Each such pair comes twice, once from either side
-pub(crate) fn settle_joins(joins: &[(Seam, Seam)]) -> Vec<(Side, Side)> {
+pub(crate) fn settle_joins(joins: &[(Seam, Seam)]) -> Result<Vec<(Side, Side)>, ShapeError> {
     let rows = joins
         .iter()
         .flat_map(|&(a, b)| [a, b])
@@ -100,29 +101,34 @@ pub(crate) fn settle_joins(joins: &[(Seam, Seam)]) -> Vec<(Side, Side)> {
         })
         .max()
         .unwrap_or(0);
-    let mut beyond = vec![Seam::edge(0, false); rows];
+    let mut beyond = vec![None; rows];
     for &(a, b) in joins {
         for (one, other) in [(a, b), (b, a)] {
             if let Seam::Edge(e) = one {
-                beyond[e.row()] = other;
+                beyond[e.row()] = Some(other);
             }
         }
     }
-    let end_of = |mut s: Seam| loop {
+    let end_of = |mut s: Seam| {
+        // a longer walk visits a row twice and can never reach a triangle
+        for _ in 0..beyond.len() {
+            let Seam::Edge(e) = s else { break };
+            s = beyond[e.across().row()].ok_or(Tangled)?;
+        }
         match s {
-            Seam::Side(h) => return h,
-            Seam::Edge(e) => s = beyond[e.across().row()],
+            Seam::Side(h) => Ok(h),
+            Seam::Edge(_) => Err(ShapeError::from(Tangled)),
         }
     };
     let mut links = Vec::with_capacity(joins.len());
     for &(a, b) in joins {
         for (one, other) in [(a, b), (b, a)] {
             if let Seam::Side(h) = one {
-                links.push((h, end_of(other)));
+                links.push((h, end_of(other)?));
             }
         }
     }
-    links
+    Ok(links)
 }
 
 /// A polygon corner. `opposite` lies across the edge from this corner to `next`

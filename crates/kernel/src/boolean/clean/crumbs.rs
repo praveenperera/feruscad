@@ -1,5 +1,6 @@
 //! Surfaces that are too thin to stay
 
+use crate::budget::Limit;
 use crate::ids::{Table, Triangle};
 use crate::solid::{Shell, Shells, Solid};
 use crate::tolerance::SPECK;
@@ -23,26 +24,28 @@ impl Solid {
         &self,
         shells: &Shells,
         changed: &Table<Triangle, bool>,
-    ) -> Vec<Shell> {
+    ) -> Result<Vec<Shell>, Limit> {
         if shells.count == 1 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut is_crumb = self.thin_shells(shells, 10.0 * SPECK);
         if !is_crumb.iter().any(|&is| is) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         for (&shell, &is_new) in shells.of.iter().zip(changed) {
             is_crumb[shell] &= is_new;
         }
         if !is_crumb.iter().any(|&is| is) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let all = self.shell_boxes(shells);
-        is_crumb
-            .numbered()
-            .filter(|&(i, &is)| is && !self.is_right_way(&all, i))
-            .map(|(i, _)| i)
-            .collect()
+        let mut lost = Vec::new();
+        for (i, &crumb) in is_crumb.numbered() {
+            if crumb && !self.is_right_way(&all, i)? {
+                lost.push(i);
+            }
+        }
+        Ok(lost)
     }
 
     /// Which surfaces are thinner than a speck all over. A sheet has two sides, so its volume is

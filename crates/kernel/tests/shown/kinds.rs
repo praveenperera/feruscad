@@ -3,10 +3,11 @@ use std::f64::consts::TAU;
 use feruscad_kernel::trig::{cos, sin};
 use feruscad_kernel::{
     Affine, Axis, Direction, EdgeFinder, EdgeKind, FaceFinder, FaceSpot, Finder, FinderOrder, Loop,
-    ORIGIN, RingOptions, RoundOptions, Surface, Tolerance, cylinder, torus, v2, v3,
+    ORIGIN, Place, RingOptions, RoundOptions, ShapeErrorKind, Surface, Tolerance, cylinder, torus,
+    v2, v3,
 };
 
-use super::files::{stored, written};
+use super::files::{stored, try_written, written};
 use crate::support::{
     around, assert_at, assert_near, kinds, raised, rod, rounded_bar, shifted, stood,
 };
@@ -205,7 +206,7 @@ fn a_part_from_a_file_knows_its_holes_wherever_it_is_moved() {
 }
 
 #[test]
-fn an_edge_whose_ends_a_file_puts_into_one_place_has_its_center_there() {
+fn a_file_that_collapses_an_edge_is_refused_at_that_edge() {
     // three decimals shut parts of the step between two holes of nearly the same width
     let tool = |radius, degrees, turn, z| {
         let tolerance = Tolerance::new(0.5, degrees).unwrap();
@@ -214,11 +215,8 @@ fn an_edge_whose_ends_a_file_puts_into_one_place_has_its_center_there() {
     };
     let plate = around(20.0, 20.0, 5.0, v3(0.0, 0.0, 2.5));
     let part = plate.cut(&tool(3.0, 7.0, 5.0, -1.0)).unwrap();
-    let read = written(&part.cut(&tool(3.0008, 5.0, 0.0, 2.4)).unwrap(), 3);
-    let t = read.topology().unwrap();
-    let shut: Vec<_> = t.edges().iter().filter(|e| e.length() == 0.0).collect();
-    assert_eq!(shut.len(), 1);
-    let center = shut[0].center();
-    assert_near(center.z, 5.0, 1e-12);
-    assert_near(v2(center.x, center.y).len(), 3.0, 2e-3);
+    let cut = part.cut(&tool(3.0008, 5.0, 0.0, 2.4)).unwrap();
+    let error = try_written(&cut, 3).unwrap_err();
+    assert_eq!(error.kind, ShapeErrorKind::Degenerate);
+    assert_eq!(error.place, Some(Place::Space(v3(-1.913, 2.311, 5.0))));
 }
