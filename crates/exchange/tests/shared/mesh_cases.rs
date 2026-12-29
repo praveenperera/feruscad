@@ -856,3 +856,138 @@ fn glb_keeps_an_explicit_scale_on_the_second_copy() {
         assert!((actual.high - bounds.high).len() < 0.0002);
     }
 }
+
+fn check_long_box_matrix(format: Target, cosine: f64, sine: f64, scale: f64) {
+    let shape = block(v3(1000., 10., 10.), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .painted();
+    let x = cosine * scale;
+    let y = sine * scale;
+    let input = match format {
+        Target::Threemf => {
+            let at = Affine {
+                x: v3(x, y, 0.),
+                y: v3(-sine, cosine, 0.),
+                ..Affine::IDENTITY
+            };
+            write_threemf(&[ThreeMfObject {
+                name: "beam",
+                shape: &shape,
+                places: &[Affine::IDENTITY, at],
+            }])
+            .unwrap()
+        }
+        Target::Glb => {
+            let (glb, _) = convert(
+                &step_model(&shape, &[Affine::IDENTITY; 2]),
+                Selection::Whole,
+                Target::Glb,
+            );
+            let mut scene = glb_json(&glb);
+            scene["nodes"][2] = json!({
+                "mesh": 0,
+                "matrix": [x, 0., -y, 0., 0., 1., 0., 0., sine, 0., cosine, 0., 0., 0., 0., 1.]
+            });
+            with_scene(&glb, &scene)
+        }
+        _ => unreachable!(),
+    };
+    let (output, report) = convert(&open(&input), Selection::Whole, Target::Glb);
+    let copies = output_meshes(&output, Target::Glb);
+    assert_eq!(copies.len(), 2);
+    let bounds = copies[1].mesh().bounds().unwrap();
+    let expected = v3(1000. * x, 1000. * y + 10. * cosine, 10.);
+    assert!((bounds.low - v3(-10. * sine, 0., 0.)).len() < 0.0001);
+    assert!((bounds.high - expected).len() < 0.0001, "{bounds:?}");
+    assert!(reported(&report, "mesh-1", "instances", "translated"));
+    assert!(!reported(&report, "mesh-1", "rotation", "approximated"));
+}
+
+#[test]
+fn small_stretches_and_shears_are_not_rotation_rounding_even_on_short_parts() {
+    let shape = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .painted();
+    let rotation = Affine::turn_z(45.);
+    let stretch = Affine::scale(1.0000001, 1., 1., ORIGIN);
+    let shear = Affine {
+        x: v3(1., 0.0000001, 0.),
+        ..Affine::IDENTITY
+    };
+    for map in [stretch, shear] {
+        let bytes = write_threemf(&[ThreeMfObject {
+            name: "small",
+            shape: &shape,
+            places: &[Affine::IDENTITY, map.then(rotation)],
+        }])
+        .unwrap();
+        let (glb, report) = convert(&open(&bytes), Selection::Whole, Target::Glb);
+        assert_eq!(glb_json(&glb)["meshes"].as_array().unwrap().len(), 2);
+        assert!(reported(&report, "mesh-1", "instances", "translated"));
+        assert!(!reported(&report, "mesh-1", "rotation", "approximated"));
+    }
+}
+
+#[test]
+fn three_mf_six_decimal_rotation_keeps_the_end_of_a_long_box() {
+    check_long_box_matrix(Target::Threemf, 0.866025, 0.5, 1.);
+}
+
+#[test]
+fn three_mf_truncated_rotation_keeps_the_end_of_a_long_box() {
+    let truncated = (std::f64::consts::FRAC_1_SQRT_2 * 1e6).trunc() / 1e6;
+    check_long_box_matrix(Target::Threemf, truncated, truncated, 1.);
+}
+
+#[test]
+fn glb_six_decimal_rotation_keeps_the_end_of_a_long_box() {
+    check_long_box_matrix(Target::Glb, 0.866025, 0.5, 1.);
+}
+
+#[test]
+fn three_mf_keeps_a_small_stretch_along_a_rotated_axis() {
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    check_long_box_matrix(Target::Threemf, c, c, 1.0000015);
+}
+
+#[test]
+fn glb_keeps_a_small_stretch_along_a_rotated_axis() {
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    check_long_box_matrix(Target::Glb, c, c, 1.0000015);
+}
+
+#[test]
+fn three_mf_rebases_extreme_finite_vertices_without_flattening_the_other_axes() {
+    use std::io::{Cursor, Write};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("3D/3dmodel.model", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(br#"<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+      <resources><object id="1" type="model"><mesh><vertices>
+      <vertex x="1e308" y="0" z="0"/><vertex x="1.5e308" y="0" z="0"/>
+      <vertex x="1e308" y="10" z="0"/><vertex x="1e308" y="0" z="10"/>
+      </vertices><triangles>
+      <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>
+      <triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/>
+      </triangles></mesh></object></resources><build>
+      <item objectid="1" transform="1e-305 0 0 0 1 0 0 0 1 0 0 0"/>
+      </build></model>"#).unwrap();
+    let input = zip.finish().unwrap().into_inner();
+    let direct = read_threemf(&input).unwrap().parts[0]
+        .mesh
+        .mesh()
+        .bounds()
+        .unwrap();
+    assert!((direct.low - v3(1000., 0., 0.)).len() < 1e-9);
+    assert!((direct.high - v3(1500., 10., 10.)).len() < 1e-9);
+    let (bytes, _) = convert(&open(&input), Selection::Whole, Target::Threemf);
+    let result = read_threemf(&bytes).unwrap().parts[0]
+        .mesh
+        .mesh()
+        .bounds()
+        .unwrap();
+    assert!((result.low - direct.low).len() < 1e-9);
+    assert!((result.high - direct.high).len() < 1e-9);
+}
