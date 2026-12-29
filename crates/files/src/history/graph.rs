@@ -92,6 +92,12 @@ pub struct GraphPart {
     pub id: Option<String>,
     /// Its name
     pub name: String,
+    /// The owning part name when this entry is a named body of a part
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// The body name within the owning part when distinct or part of a multi-body part
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
     /// Its steps, each after all those that it needs. The last one gives the part
     pub features: Vec<GraphFeature>,
     /// The faces of the finished solid

@@ -518,7 +518,8 @@ impl<'a> Translation<'a> {
             Support::Plane(PlannedPlane::Canonical {
                 plane: PlaneName::Xy,
                 offset: Some(_),
-            }) => bail!("offset pocket support"),
+            })
+            | Support::FaceOffset { .. } => bail!("offset pocket support"),
             Support::Plane(_) => bail!("unsupported pocket plane or direction"),
         };
         if !sketch.holes().is_empty() {

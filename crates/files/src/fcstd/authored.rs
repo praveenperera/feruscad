@@ -187,7 +187,10 @@ fn feature(
                 bind(&mut bindings, "Length".into(), height);
                 let (plane, face) = match on {
                     Support::Plane(p) => (Some(p), None),
-                    Support::Face(f) => (None, Some(f)),
+                    Support::Face(f) => (None, Some((f, None))),
+                    Support::FaceOffset { face, offset } => {
+                        (None, Some((face, Some(offset.as_ref()))))
+                    }
                 };
                 (sketch, plane, face, Action::Pad(p.height), p)
             }
@@ -207,7 +210,10 @@ fn feature(
                 };
                 let (plane, face) = match on {
                     Support::Plane(p) => (Some(p), None),
-                    Support::Face(f) => (None, Some(f)),
+                    Support::Face(f) => (None, Some((f, None))),
+                    Support::FaceOffset { face, offset } => {
+                        (None, Some((face, Some(offset.as_ref()))))
+                    }
                 };
                 (sketch, plane, face, Action::Pocket(cut), p)
             }
@@ -241,7 +247,7 @@ fn feature(
         .ok_or("sketch constraints could not be mapped independently to unique geometry")?;
     if let Some(plane) = support_plane {
         bind_plane(plane, state, &mut rules)?;
-    } else if let Some(face) = support_face {
+    } else if let Some((face, face_offset)) = support_face {
         let broken = "broken dependency: sketch support is not a unique, transferable face";
         if fixed != 0
             || part.steps[row - 1]
@@ -265,6 +271,7 @@ fn feature(
         if face.feature_name() != plan.first.name.as_str() {
             return Err(broken);
         }
+        let extra = face_offset.cloned().unwrap_or_else(|| Formula::mm(0.));
         match base_on {
             PlannedPlane::Canonical {
                 offset: base_offset,
@@ -275,11 +282,12 @@ fn feature(
                     .cloned()
                     .unwrap_or_else(|| Formula::mm(0.));
                 let offset = match face.selection() {
-                    FacePart::End => start + height.clone(),
-                    FacePart::Start => -start,
+                    FacePart::End => extra + start + height.clone(),
+                    FacePart::Start => extra - start,
                     FacePart::Side { .. }
                         if base.sizes().iter().all(|item| item.formula.is_fixed())
-                            && start.is_fixed() =>
+                            && start.is_fixed()
+                            && extra.is_fixed() =>
                     {
                         Formula::mm(0.)
                     }
@@ -293,6 +301,7 @@ fn feature(
                     || !facing.origin.iter().all(Formula::is_fixed)
                     || !height.is_fixed()
                     || !base.sizes().iter().all(|item| item.formula.is_fixed())
+                    || !extra.is_fixed()
                 {
                     return Err(broken);
                 }

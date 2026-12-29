@@ -160,6 +160,15 @@ pub enum StepChild<'a> {
     Kept(KeptPart<'a>),
     /// Another group, which goes to one place
     Group(StepGroup<'a>, Placement),
+    /// Another group at one place, keeping its occurrence id in the assembly
+    KeptGroup {
+        /// The group
+        group: StepGroup<'a>,
+        /// What the assembly calls this placed group
+        id: StepId,
+        /// Where it goes
+        place: Placement,
+    },
 }
 
 /// Per-shape STEP representation: a single shape is always either full edges or corner lists
@@ -424,6 +433,14 @@ fn node_of<'a>(
                 children.extend(node_of(group, round, shapes)?.map(|node| Placed {
                     name: group.name.clone(),
                     id: None,
+                    place: *place,
+                    node,
+                }));
+            }
+            StepChild::KeptGroup { group, id, place } => {
+                children.extend(node_of(group, round, shapes)?.map(|node| Placed {
+                    name: group.name.clone(),
+                    id: Some(id.clone()),
                     place: *place,
                     node,
                 }));

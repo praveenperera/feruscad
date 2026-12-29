@@ -49,13 +49,37 @@ pub(super) fn graph(
     for own in model.occurrences() {
         held.insert(own.name.as_str(), own.is_held);
     }
-    let occurrences = built.placed().iter().map(|own| GraphOccurrence {
-        id: model.occurrence_id(&own.name).map(|own| own.to_string()),
-        name: own.name.to_string(),
-        part: built.parts()[own.part].name.to_string(),
-        place: own.place.numbers(),
-        is_held: held.get(own.name.as_str()).copied().unwrap_or(true),
-    });
+    let mut occurrences = Vec::new();
+    for own in built.placed() {
+        let part = &built.parts()[own.part];
+        let is_held = held.get(own.name.as_str()).copied().unwrap_or(true);
+        let occ_id = model.occurrence_id(&own.name).map(|id| id.to_string());
+        if part.is_multi_body() {
+            for body in part.bodies() {
+                let id = occ_id
+                    .as_ref()
+                    .map(|occ| match model.body_id(&part.name, &body.name) {
+                        Some(body_id) => format!("{occ}/{body_id}"),
+                        None => occ.clone(),
+                    });
+                occurrences.push(GraphOccurrence {
+                    id,
+                    name: format!("{}/{}", own.name, body.name),
+                    part: format!("{}/{}", part.name, body.name),
+                    place: own.place.numbers(),
+                    is_held,
+                });
+            }
+        } else {
+            occurrences.push(GraphOccurrence {
+                id: occ_id,
+                name: own.name.to_string(),
+                part: part.name.to_string(),
+                place: own.place.numbers(),
+                is_held,
+            });
+        }
+    }
     let side = |own: &OccurrenceFace| (own.of.to_string(), GraphFaceName::from(&own.face));
     let mates = model.mates().iter().map(|own| GraphMate {
         id: text(model.mate_id(&own.name)),
@@ -88,7 +112,7 @@ pub(super) fn graph(
         name: model.name().to_string(),
         parameters: parameters.collect(),
         parts,
-        occurrences: occurrences.collect(),
+        occurrences,
         mates: mates.collect(),
         requirements: requirements.collect(),
         transfers: told(&model.transfers()),
@@ -195,11 +219,14 @@ fn part(
         } else {
             plan.name.to_string()
         };
+        let named_body = multi || body_plan.name != plan.name;
         out.push(GraphPart {
             id: model
                 .body_id(&plan.name, &body_plan.name)
                 .map(|own| own.to_string()),
             name,
+            part: named_body.then(|| plan.name.to_string()),
+            body: named_body.then(|| body_plan.name.to_string()),
             features,
             faces,
             edges,

@@ -21,6 +21,23 @@ pub enum Support {
     /// The sketch counts from the place of the face that is closest to the origin of the part. Its
     /// x runs along x of the part, or along y on a face that looks along x
     Face(FaceName),
+    /// A plane parallel to a flat face of an earlier feature, shifted along its outward normal
+    FaceOffset {
+        /// The flat face whose position and outward normal define the base plane
+        face: FaceName,
+        /// Signed distance along the face's outward normal
+        offset: Box<Formula>,
+    },
+}
+
+impl Support {
+    /// A support plane parallel to `face`, shifted along its outward normal by `offset`
+    pub fn face_with_offset(face: FaceName, offset: Formula) -> Self {
+        Self::FaceOffset {
+            face,
+            offset: Box::new(offset),
+        }
+    }
 }
 
 /// How far a pocket goes into the material
@@ -290,7 +307,8 @@ impl PlannedPart {
         self.bodies().map(|own| &own.name)
     }
 
-    pub(super) fn bodies_mut(&mut self) -> impl Iterator<Item = &mut PlannedBody> {
+    /// Mutable iterator over all bodies in their authored order
+    pub fn bodies_mut(&mut self) -> impl Iterator<Item = &mut PlannedBody> {
         std::iter::once(&mut self.first_body).chain(&mut self.extra_bodies)
     }
 
@@ -363,6 +381,7 @@ impl PlannedFeature {
                 let mut all = match on {
                     Support::Plane(plane) => plane.formulas_mut(),
                     Support::Face(_) => Vec::new(),
+                    Support::FaceOffset { offset, .. } => vec![offset.as_mut()],
                 };
                 all.extend(with_sketch(sketch, Some(height)));
                 all
@@ -371,6 +390,7 @@ impl PlannedFeature {
                 let mut all = match on {
                     Support::Plane(plane) => plane.formulas_mut(),
                     Support::Face(_) => Vec::new(),
+                    Support::FaceOffset { offset, .. } => vec![offset.as_mut()],
                 };
                 all.extend(with_sketch(
                     sketch,
@@ -420,6 +440,7 @@ impl PlannedFeature {
                 let mut all = match on {
                     Support::Plane(plane) => plane.sizes(),
                     Support::Face(_) => Vec::new(),
+                    Support::FaceOffset { offset, .. } => vec![Sized::length("offset", offset)],
                 };
                 all.push(Sized::length("height", height));
                 all
@@ -428,6 +449,7 @@ impl PlannedFeature {
                 let mut all = match on {
                     Support::Plane(plane) => plane.sizes(),
                     Support::Face(_) => Vec::new(),
+                    Support::FaceOffset { offset, .. } => vec![Sized::length("offset", offset)],
                 };
                 if let Depth::Blind(depth) | Depth::AlongNormal(depth) = depth {
                     all.push(Sized::length("depth", depth));
@@ -445,7 +467,7 @@ impl PlannedFeature {
             Work::Boolean { .. } => Vec::new(),
             Work::Pad { on, .. } | Work::Pocket { on, .. } => match on {
                 Support::Plane(_) => Vec::new(),
-                Support::Face(face) => vec![face],
+                Support::Face(face) | Support::FaceOffset { face, .. } => vec![face],
             },
             Work::Round { edges, .. } | Work::Chamfer { edges, .. } => {
                 edges.iter().flat_map(|own| &own.0).collect()

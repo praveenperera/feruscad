@@ -14,7 +14,7 @@ use feruscad_files::parametric::{
     Purpose, RebuildError, Rebuilt, Status, StepOrigin, Support, Transfer, Work, WrittenOutput,
 };
 use feruscad_files::{StepModel, StepSchema, read_step};
-use feruscad_kernel::{FaceName, PlaneName, Solid, Surface, Tolerance, V3, v2, v3};
+use feruscad_kernel::{FaceName, Placement, PlaneName, Solid, Surface, Tolerance, V3, v2, v3};
 use feruscad_units::{Quantity, Unit};
 
 use super::support::{assert_near, plate, rod};
@@ -1229,4 +1229,201 @@ fn datum_plane_extrusions_rebuild_and_edit_across_orientations() {
             && t.outcome == Outcome::Fixed
             && t.why.contains("parametric datum plane orientation")
     }));
+}
+
+#[test]
+fn multibody_graph_occurrences_and_step_ids_stay_linked_and_stable() {
+    let pair = PlannedPart::new_bodies(
+        key("pair"),
+        vec![
+            PlannedBody {
+                name: key("left"),
+                first: FirstFeature {
+                    name: key("base"),
+                    work: FirstWork::Pad {
+                        on: PlannedPlane::canonical(PlaneName::Xy),
+                        sketch: rectangle(Formula::mm(10.), Formula::mm(10.)),
+                        height: Formula::mm(4.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                then: vec![],
+            },
+            PlannedBody {
+                name: key("right"),
+                first: FirstFeature {
+                    name: key("base"),
+                    work: FirstWork::Pad {
+                        on: PlannedPlane::canonical(PlaneName::Xy),
+                        sketch: rectangle(Formula::mm(6.), Formula::mm(12.)),
+                        height: Formula::mm(8.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                then: vec![],
+            },
+        ],
+    )
+    .unwrap();
+
+    let make_model = |occurrences: Vec<Occurrence>| {
+        ParametricModel::new(
+            key("assembly"),
+            ModelParts {
+                parts: vec![pair.clone()],
+                occurrences,
+                outputs: vec![PlannedOutput {
+                    name: key("step"),
+                    format: OutputFormat::Step(StepSchema::Ap242),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+
+    // implicit single placement: every graph occurrence resolves to an emitted body entry
+    let implicit = make_model(vec![]);
+    let built_implicit = implicit.rebuild().unwrap();
+    let graph_implicit = FeatureGraph::of_model(&built_implicit, &[]).unwrap();
+    let part_names: Vec<&str> = graph_implicit
+        .parts
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(part_names, ["pair/left", "pair/right"]);
+    assert_eq!(graph_implicit.parts[0].part.as_deref(), Some("pair"));
+    assert_eq!(graph_implicit.parts[0].body.as_deref(), Some("left"));
+    assert_eq!(graph_implicit.parts[1].part.as_deref(), Some("pair"));
+    assert_eq!(graph_implicit.parts[1].body.as_deref(), Some("right"));
+    assert_eq!(graph_implicit.occurrences.len(), 2);
+    for occ in &graph_implicit.occurrences {
+        assert!(
+            part_names.contains(&occ.part.as_str()),
+            "unresolved occurrence reference: {occ:?}"
+        );
+        assert!(occ.id.is_none());
+    }
+
+    // 1 explicit occurrence vs 2 explicit occurrences: graph links resolve AND STEP IDs stay stable
+    let occ_a = Occurrence {
+        name: key("pair_a"),
+        part: key("pair"),
+        place: Placement::STILL,
+        is_held: true,
+    };
+    let occ_b = Occurrence {
+        name: key("pair_b"),
+        part: key("pair"),
+        place: Placement::shift(v3(40., 0., 0.)).unwrap(),
+        is_held: false,
+    };
+
+    let one = make_model(vec![occ_a.clone()]);
+    let two = make_model(vec![occ_a, occ_b]);
+    let built_one = one.rebuild().unwrap();
+    let built_two = two.rebuild().unwrap();
+
+    let o1 = one.occurrence_id(&key("pair_a")).unwrap().to_string();
+    let b1 = one.body_id(&key("pair"), &key("left")).unwrap().to_string();
+    let b2 = one
+        .body_id(&key("pair"), &key("right"))
+        .unwrap()
+        .to_string();
+    let o1_two = two.occurrence_id(&key("pair_a")).unwrap().to_string();
+    let o2_two = two.occurrence_id(&key("pair_b")).unwrap().to_string();
+    assert_eq!(o1, o1_two);
+
+    // graph for 2 occurrences links every occurrence to its body with composite occurrence/body IDs
+    let graph_two = FeatureGraph::of_model(&built_two, &[]).unwrap();
+    let two_part_names: Vec<&str> = graph_two.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(two_part_names, ["pair/left", "pair/right"]);
+    assert_eq!(graph_two.occurrences.len(), 4);
+    for occ in &graph_two.occurrences {
+        assert!(
+            two_part_names.contains(&occ.part.as_str()),
+            "unresolved occurrence reference: {occ:?}"
+        );
+    }
+    let occ_summary: Vec<(&str, &str, Option<&str>)> = graph_two
+        .occurrences
+        .iter()
+        .map(|o| (o.name.as_str(), o.part.as_str(), o.id.as_deref()))
+        .collect();
+    let expected_o1_b1 = format!("{o1_two}/{b1}");
+    let expected_o1_b2 = format!("{o1_two}/{b2}");
+    let expected_o2_b1 = format!("{o2_two}/{b1}");
+    let expected_o2_b2 = format!("{o2_two}/{b2}");
+    assert_eq!(
+        occ_summary,
+        [
+            ("pair_a/left", "pair/left", Some(expected_o1_b1.as_str())),
+            ("pair_a/right", "pair/right", Some(expected_o1_b2.as_str())),
+            ("pair_b/left", "pair/left", Some(expected_o2_b1.as_str())),
+            ("pair_b/right", "pair/right", Some(expected_o2_b2.as_str())),
+        ]
+    );
+
+    // STEP export: both 1 and 2 occurrences preserve the group occurrence NAUO ID and emit
+    // identical occurrence/body copy IDs for the first placement
+    let step_one = built_one.write(&key("step")).unwrap();
+    let step_two = built_two.write(&key("step")).unwrap();
+    let text_one = std::str::from_utf8(&step_one.bytes).unwrap();
+    let text_two = std::str::from_utf8(&step_two.bytes).unwrap();
+    assert!(
+        text_one.contains(&format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE('{o1}','pair_a',")),
+        "missing group occurrence ID in 1-placement STEP"
+    );
+    assert!(
+        text_two.contains(&format!(
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{o1_two}','pair_a',"
+        )),
+        "missing first group occurrence ID in 2-placement STEP"
+    );
+    assert!(
+        text_two.contains(&format!(
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{o2_two}','pair_b',"
+        )),
+        "missing second group occurrence ID in 2-placement STEP"
+    );
+
+    let read_one = read_step(&step_one.bytes, Tolerance::STANDARD).unwrap();
+    let read_two = read_step(&step_two.bytes, Tolerance::STANDARD).unwrap();
+    assert_eq!(read_one.bodies.len(), 2);
+    assert_eq!(read_two.bodies.len(), 2);
+    assert_eq!(read_one.bodies[0].definition.as_str(), b1);
+    assert_eq!(read_one.bodies[1].definition.as_str(), b2);
+    assert_eq!(read_two.bodies[0].definition.as_str(), b1);
+    assert_eq!(read_two.bodies[1].definition.as_str(), b2);
+
+    let ids_one_l: Vec<&str> = read_one.bodies[0]
+        .copies
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    let ids_one_r: Vec<&str> = read_one.bodies[1]
+        .copies
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    let ids_two_l: Vec<&str> = read_two.bodies[0]
+        .copies
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    let ids_two_r: Vec<&str> = read_two.bodies[1]
+        .copies
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(ids_one_l, [expected_o1_b1.as_str()]);
+    assert_eq!(ids_one_r, [expected_o1_b2.as_str()]);
+    assert_eq!(
+        ids_two_l,
+        [expected_o1_b1.as_str(), expected_o2_b1.as_str()]
+    );
+    assert_eq!(
+        ids_two_r,
+        [expected_o1_b2.as_str(), expected_o2_b2.as_str()]
+    );
 }

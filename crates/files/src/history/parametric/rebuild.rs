@@ -345,16 +345,43 @@ impl Step<'_> {
     ) -> Result<Plane, RebuildError> {
         match on {
             Support::Plane(plane) => plane.resolve(parameters).map_err(|e| self.frame(e)),
-            Support::Face(face) => match solid.named_surface(face).map_err(self.lost())? {
-                Surface::Flat { through, outward } => {
-                    plane_of_face(through, outward).map_err(self.shape())
-                }
-                _ => Err(RebuildError::NotFlat {
+            Support::Face(face) => self.face_plane(solid, face, None, parameters),
+            Support::FaceOffset { face, offset } => {
+                self.face_plane(solid, face, Some(offset), parameters)
+            }
+        }
+    }
+
+    fn face_plane(
+        &self,
+        solid: &Solid,
+        face: &FaceName,
+        offset: Option<&Formula>,
+        parameters: &Parameters,
+    ) -> Result<Plane, RebuildError> {
+        let plane = match solid.named_surface(face).map_err(self.lost())? {
+            Surface::Flat { through, outward } => {
+                plane_of_face(through, outward).map_err(self.shape())?
+            }
+            _ => {
+                return Err(RebuildError::NotFlat {
                     of: self.to_string(),
                     face: face.clone(),
-                }),
-            },
-        }
+                });
+            }
+        };
+        let Some(offset) = offset else {
+            return Ok(plane);
+        };
+        let distance = parameters
+            .as_kind(offset, Dimension::LENGTH)
+            .map_err(|why| RebuildError::Formula {
+                of: self.to_string(),
+                why,
+            })?;
+        plane
+            .at(plane.origin() + plane.normal().vector() * distance)
+            .map_err(self.shape())
     }
 
     fn edges(&self, solid: &Solid, edges: &[EdgeName]) -> Result<ChosenEdges, RebuildError> {

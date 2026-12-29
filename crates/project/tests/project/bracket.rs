@@ -42,7 +42,7 @@ fn point(name: &str, x: f64, y: f64) -> PlannedPoint {
 }
 
 /// A rectangle with every rule that a sketch can have
-fn rectangle(width: Formula, depth: Formula) -> PlannedSketch {
+pub(crate) fn rectangle(width: Formula, depth: Formula) -> PlannedSketch {
     let zero = || Formula::mm(0.0);
     let (a, b, c, d) = (|| key("a"), || key("b"), || key("c"), || key("d"));
     PlannedSketch::new(
