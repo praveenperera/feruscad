@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use crate::assembly::{Mated, Mating};
 use crate::digest::{Digest, Digester, MARK};
-use crate::fault::{Fault, FaultCode, Result};
+use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::filament::Filament;
 use crate::group::RigidGroup;
 use crate::input::{Input, InputValue};
@@ -31,6 +32,8 @@ pub struct Design {
     /// With one for each declared parameter, of the same value
     pub(crate) inputs: Vec<Input>,
     pub(crate) rigid_groups: Vec<RigidGroup>,
+    /// Each part of the assembly is one of `parts` in the same place
+    pub(crate) mating: Option<Arc<Mating>>,
     /// All parts with parameters have those of this scope
     pub(crate) parameters: Option<Arc<Scope>>,
 }
@@ -133,6 +136,7 @@ impl Design {
             requirements,
             inputs: Vec::new(),
             rigid_groups: Vec::new(),
+            mating: None,
             parameters: None,
         })
     }
@@ -182,11 +186,12 @@ impl Design {
             return refused("it has the parameters of another scope already".into());
         }
         for part in &self.parts {
-            for body in part.bodies() {
-                let tag = body.solid().recipe().tag();
-                tag.within(Some(scope))
-                    .map_err(|e| Fault::from(e).about(format!("part {}", part.name())))?;
-            }
+            part.tag()
+                .within(Some(scope))
+                .step(&format!("part {}", part.name()))?;
+        }
+        if let Some(mating) = &self.mating {
+            mating.tag().within(Some(scope)).step("mates")?;
         }
         for (name, value) in scope.declared() {
             let mut same = self.inputs.iter().filter(|own| own.name() == name.as_str());
@@ -264,6 +269,79 @@ impl Design {
         Ok(self)
     }
 
+    /// The same with the mates that placed its parts, so that they place them again after an edit of the
+    /// [parametric model](Self::to_parametric)
+    ///
+    /// The design needs every part of the assembly in the same shape and place, so take them from
+    /// [`Assembly::parts`](crate::Assembly::parts) of [`Mated::assembly`]. It can have others too, which
+    /// stay where they are. Without this, the model has the places that the mates gave as numbers, and
+    /// reports it
+    ///
+    /// Refused where a design has the mates of an assembly already, or parameters of another scope
+    ///
+    /// ```
+    /// use feruscad::{
+    ///     Assembly, Design, FaceName, Formula, Mate, ParamScope, Part, Point3, Printer, Seat, Solid, mm,
+    /// };
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut scope = ParamScope::new();
+    /// let gap = scope.declare("gap", mm(1.0), mm(0.5)..=mm(5.0))?;
+    /// let block = |name| Solid::block(mm(20.0), mm(20.0), mm(4.0), Point3::ORIGIN)?.named(name);
+    /// let (base, lid) = (Part::new("base", &block("base")?)?, Part::new("lid", &block("lid")?)?);
+    /// let mated = Assembly::group("box")?
+    ///     .with(Assembly::of(&base)?)?
+    ///     .with(Assembly::of(&lid)?)?
+    ///     .mated(
+    ///         &["base"],
+    ///         &[Mate::distance_dim(
+    ///             &Seat::named_face(&base, &FaceName::feature("base").end())?,
+    ///             &Seat::named_face(&lid, &FaceName::feature("lid").start())?,
+    ///             &gap,
+    ///         )?],
+    ///     )?;
+    /// let design = Design::new(&Printer::unmeasured(), mated.assembly().parts()?, vec![], vec![])?
+    ///     .with_assembly(&mated)?
+    ///     .with_parameters(&scope)?;
+    ///
+    /// let model = design.to_parametric()?.into_complete().unwrap();
+    /// let wider = model.with_parameter(gap.key(), Formula::mm(3.0))?.rebuild()?;
+    /// let lid = wider.place(&"lid".parse()?).unwrap();
+    /// assert!((lid.map().origin.z - 7.0).abs() < 1e-9);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_assembly(self, mated: &Mated) -> Result<Self> {
+        if self.mating.is_some() {
+            let fault = Fault::new(
+                FaultCode::BadOptions,
+                format!("design {}", self.name),
+                "it has the mates of an assembly already",
+            );
+            return Err(fault.hint("put all parts into one assembly, and give all mates at once"));
+        }
+        for own in mated.assembly().parts()? {
+            let subject = format!("part {}", own.name());
+            let Some(part) = self.parts.iter().find(|part| part.name() == own.name()) else {
+                let reason = "the assembly has it, and the design has no such part";
+                let fault = Fault::new(FaultCode::UnknownPart, subject, reason);
+                return Err(fault.hint(format!("the parts are {}", listed(&self.parts))));
+            };
+            if part.place() != own.place() || !is_equal(&*part.whole()?, &*own.whole()?) {
+                let reason = "the assembly has it in another shape or place than the design";
+                let fault = Fault::new(FaultCode::WrongSolid, subject, reason);
+                return Err(fault.hint("give the design the parts of the assembly after its mates"));
+            }
+        }
+        if let Some(scope) = &self.parameters {
+            mated.mating().tag().within(Some(scope)).step("mates")?;
+        }
+        Ok(Self {
+            mating: Some(mated.mating().clone()),
+            ..self
+        })
+    }
+
     /// The parts that something binds together, as far as somebody has said so.
     /// [`RigidGroup::member_names`] lists those of each
     pub fn rigid_groups(&self) -> &[RigidGroup] {
@@ -326,6 +404,7 @@ impl Design {
             requirements,
             inputs,
             rigid_groups,
+            mating,
             parameters,
         } = self;
         let mut d = Digester::default();
@@ -335,6 +414,7 @@ impl Design {
             "rigid groups",
             (!rigid_groups.is_empty()).then_some(rigid_groups),
         );
+        d.added("mates", mating.as_deref());
         d.added("parameters", parameters.as_deref());
         d.end()
     }

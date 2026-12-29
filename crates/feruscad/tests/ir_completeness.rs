@@ -199,7 +199,7 @@ use feruscad_kernel::{MateGeometry, MatePair, MateRule, ORIGIN};
 // these SDK choices still have no route from the evaluated document to shared intent
 const ASSEMBLY: SdkStatus = SdkStatus::TrackedSdkGap {
     rank: 7,
-    reason: "solved placements lack the authored mate graph",
+    reason: "only mates between named faces of single bodies have shared records",
 };
 const CHECK: SdkStatus = SdkStatus::TrackedSdkGap {
     rank: 7,
@@ -372,13 +372,44 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
     declaration(
         assembly,
         "struct Seat",
-        "part: String, geometry: MateGeometry",
+        "part: String, geometry: MateGeometry, origin: SeatOrigin",
+        ASSEMBLY,
+    );
+    declaration(
+        assembly,
+        "enum SeatOrigin",
+        "Named(FaceName), Face, Edge, Plane, Axis, Point",
         ASSEMBLY,
     );
     declaration(
         assembly,
         "struct Mate",
-        "stays: String, moves: String, rule: MateRule",
+        "stays: Seat, moves: Seat, relation: Relation",
+        ASSEMBLY,
+    );
+    declaration(
+        assembly,
+        "enum Relation",
+        "Coincident, Concentric, Distance(Dim<Length>), Angle(Dim<Angle>)",
+        ASSEMBLY,
+    );
+    let mating = include_str!("../src/assembly/mating.rs");
+    declaration(
+        mating,
+        "struct Mating",
+        "parts: Vec<Mated>, rigid: Vec<Name>, held: Vec<String>, mates: Vec<Mate>",
+        ASSEMBLY,
+    );
+    declaration(
+        mating,
+        "struct Mated",
+        "name: Name, start: Placement, was_mated: bool, motion: Motion",
+        ASSEMBLY,
+    );
+    declaration(
+        mating,
+        "enum Motion",
+        "Still, Mated, Carried(String)",
         ASSEMBLY,
     );
     let requirements = include_str!("../src/require.rs");
@@ -452,7 +483,13 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
         CHECK,
     );
     let part = include_str!("../src/part.rs");
-    declaration(part, "struct PartData", "name: Name, stock: Stock", PRINT);
+    declaration(
+        part,
+        "struct PartData",
+        "name: Name, stock: Stock, placed_by: PlacedBy",
+        PRINT,
+    );
+    declaration(part, "enum PlacedBy", "Author, Mates", ASSEMBLY);
     declaration(
         part,
         "struct Body",

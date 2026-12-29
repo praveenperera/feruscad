@@ -159,7 +159,7 @@ impl RigidGroup {
     pub fn parts(&self) -> Result<Vec<Part>> {
         self.placed()?
             .into_iter()
-            .filter_map(|own| own.part.map(|part| part.with_place(Move(own.place.map()))))
+            .filter_map(|own| own.part.map(|part| part.carried_to(Move(own.place.map()))))
             .collect()
     }
 

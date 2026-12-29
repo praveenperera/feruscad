@@ -1,17 +1,20 @@
 //! A solid or a whole design as one model
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use feruscad_files::parametric::{
     Check, Formula, IntentKind, ItemId, Key, Limit, Measurement, ModelParts, Occurrence, Origin,
-    Outcome, ParametricModel, PlannedPart, PlannedRequirement, Purpose, Transfer,
+    Outcome, ParametricModel, PlannedMate, PlannedPart, PlannedRequirement, Purpose, Transfer,
 };
 use feruscad_kernel::Placement;
 
 use super::expr::{CheckName, ParamScope, Scope};
-use super::lower;
+use super::lower::{self, Lowered};
+use super::mates;
 use super::sketch::Dimensions;
 use super::{ParametricCapture, ParametricError as Error, SolidRecipe};
+use crate::assembly::Mating;
 use crate::group::RigidGroup;
 use crate::input::Input;
 use crate::part::{Make, Stock};
@@ -55,10 +58,12 @@ impl Design {
     /// The whole design as a model whose parameters can be edited without this program
     ///
     /// Its [`ParamScope`] gives the parameters, and their ranges and guards become requirements.
-    /// Every part of one body becomes a part at its place. The room and the volume that a part may
-    /// have are measured again by every rebuild, and an edit takes back what was known about them. A
-    /// part with a [`Relief`](crate::Relief) or with seams prints in another shape than the one in
-    /// the model, so nothing there judges its limits. The model never says that a design is verified
+    /// Every part becomes a part at its place, with each of its bodies. The mates of
+    /// [`with_assembly`](Self::with_assembly) place the parts again after an edit. The room and the
+    /// volume that a part may have are measured again by every rebuild, and an edit takes back what was
+    /// known about them. A part with a [`Relief`](crate::Relief) or with seams prints in another shape
+    /// than the one in the model, so nothing there judges its limits. The model never says that a design
+    /// is verified
     ///
     /// Anything else, such as fits, motions, filaments and options for printing, is not in the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
@@ -94,15 +99,37 @@ impl Design {
             requirements,
             inputs,
             rigid_groups,
+            mating,
             parameters,
         } = self;
         let scope = parameters.as_deref();
-        for body in parts.iter().flat_map(Part::bodies) {
-            body.solid().recipe().tag().within(scope)?;
+        for part in parts {
+            part.tag().within(scope)?;
+        }
+        if let Some(mating) = mating {
+            mating.tag().within(scope)?;
         }
         let mut draft = Draft::new(scope);
         for part in parts {
             draft.part(part)?;
+        }
+        if let Some(mating) = mating {
+            draft.mates(mating, parts)?;
+        }
+        for part in parts {
+            let is_known = |own: &Arc<Mating>| own.part(part.name()).is_some();
+            if part.is_placed_by_mates() && !mating.as_ref().is_some_and(is_known) {
+                let why = format!(
+                    "part {}: mates placed it, and the design does not have them. Add them with \
+                     `Design::with_assembly`",
+                    part.name()
+                );
+                draft.lose(
+                    About::Occurrence(key_of(part.name())?),
+                    IntentKind::Mates,
+                    why,
+                );
+            }
         }
         for requirement in requirements {
             draft.requirement(requirement)?;
@@ -120,12 +147,12 @@ impl Design {
     }
 }
 
-fn key_of(name: &Name) -> Result<Key> {
+pub(super) fn key_of(name: &Name) -> Result<Key> {
     Ok(name.as_str().replace('-', "_").parse()?)
 }
 
 /// What a loss is about, by the name that it gets in the model
-enum About {
+pub(super) enum About {
     Model,
     Body { part: Key, body: Key },
     Occurrence(Key),
@@ -156,64 +183,13 @@ impl Loss {
     }
 }
 
-/// A model in the making
-struct Draft {
-    sizes: Dimensions,
-    parts: Vec<PlannedPart>,
-    occurrences: Vec<Occurrence>,
-    requirements: Vec<PlannedRequirement>,
-    /// What the shape of a part lacks in the model, which keeps every limit on it from being judged
-    misshapen: BTreeMap<Key, &'static str>,
-    /// The names of requirements, also of those to come that nobody may take before
-    names: BTreeSet<Key>,
-    losses: Vec<Loss>,
-}
+/// Names of one kind of thing in the model
+#[derive(Default)]
+pub(super) struct Names(BTreeSet<Key>);
 
-impl Draft {
-    fn new(scope: Option<&Scope>) -> Self {
-        let mut draft = Self {
-            sizes: Dimensions::of(scope),
-            parts: Vec::new(),
-            occurrences: Vec::new(),
-            requirements: Vec::new(),
-            misshapen: BTreeMap::new(),
-            names: BTreeSet::new(),
-            losses: Vec::new(),
-        };
-        let checks: Vec<_> = scope.into_iter().flat_map(Scope::checks).collect();
-        // a name that somebody chose stays as it is
-        draft.names = checks
-            .iter()
-            .filter_map(|own| match &own.name {
-                CheckName::Chosen(name) => Some(name.clone()),
-                CheckName::Bound(..) => None,
-            })
-            .collect();
-        for own in checks {
-            let name = match own.name {
-                CheckName::Chosen(name) => name,
-                CheckName::Bound(parameter, end) => draft.free_name(parameter.as_str(), end),
-            };
-            draft.requirements.push(PlannedRequirement {
-                name,
-                purpose: Purpose::Functional,
-                reason: own.reason,
-                check: own.check,
-            });
-        }
-        draft
-    }
-
-    fn lose(&mut self, of: About, what: IntentKind, why: impl Into<String>) {
-        self.losses.push(Loss {
-            of,
-            what,
-            why: why.into(),
-        });
-    }
-
-    /// A name for a requirement that no other one has
-    fn free_name(&mut self, about: &str, tail: &str) -> Key {
+impl Names {
+    /// A name that no other one has
+    pub fn free(&mut self, about: &str, tail: &str) -> Key {
         let about = about.replace('-', "_");
         let name = (1..)
             .map(|n| {
@@ -227,14 +203,74 @@ impl Draft {
                     .parse()
                     .expect("the start of a key and a tail are a key")
             })
-            .find(|name| !self.names.contains(name))
+            .find(|name| !self.0.contains(name))
             .expect("a free number");
-        self.names.insert(Key::clone(&name));
+        self.0.insert(Key::clone(&name));
         name
+    }
+}
+
+/// A model in the making
+pub(super) struct Draft {
+    pub sizes: Dimensions,
+    parts: Vec<PlannedPart>,
+    /// For each part in the model, where the faces of each of its bodies are
+    pub faces: BTreeMap<Key, Vec<lower::Names>>,
+    pub occurrences: Vec<Occurrence>,
+    pub mates: Vec<PlannedMate>,
+    requirements: Vec<PlannedRequirement>,
+    /// What the shape of a part lacks in the model, which keeps every limit on it from being judged
+    misshapen: BTreeMap<Key, &'static str>,
+    /// The names of requirements, also of those to come that nobody may take before
+    names: Names,
+    losses: Vec<Loss>,
+}
+
+impl Draft {
+    fn new(scope: Option<&Scope>) -> Self {
+        let mut draft = Self {
+            sizes: Dimensions::of(scope),
+            parts: Vec::new(),
+            faces: BTreeMap::new(),
+            occurrences: Vec::new(),
+            mates: Vec::new(),
+            requirements: Vec::new(),
+            misshapen: BTreeMap::new(),
+            names: Names::default(),
+            losses: Vec::new(),
+        };
+        let checks: Vec<_> = scope.into_iter().flat_map(Scope::checks).collect();
+        // a name that somebody chose stays as it is
+        let chosen = checks.iter().filter_map(|own| match &own.name {
+            CheckName::Chosen(name) => Some(name.clone()),
+            CheckName::Bound(..) => None,
+        });
+        draft.names = Names(chosen.collect());
+        for own in checks {
+            let name = match own.name {
+                CheckName::Chosen(name) => name,
+                CheckName::Bound(parameter, end) => draft.names.free(parameter.as_str(), end),
+            };
+            draft.requirements.push(PlannedRequirement {
+                name,
+                purpose: Purpose::Functional,
+                reason: own.reason,
+                check: own.check,
+            });
+        }
+        draft
+    }
+
+    pub fn lose(&mut self, of: About, what: IntentKind, why: impl Into<String>) {
+        self.losses.push(Loss {
+            of,
+            what,
+            why: why.into(),
+        });
     }
 
     fn requires(&mut self, about: &str, tail: &str, reason: String, check: Check) -> Key {
-        let name = self.free_name(about, tail);
+        let name = self.names.free(about, tail);
         self.requirements.push(PlannedRequirement {
             name: name.clone(),
             purpose: Purpose::Functional,
@@ -256,44 +292,62 @@ impl Draft {
             return Err(Error::KeyCollision(name));
         }
         let bodies = part.bodies();
-        let [body] = bodies.as_slice() else {
-            let why = format!(
-                "part {name}: it has {} bodies, and only a part of one is supported",
-                bodies.len()
-            );
-            self.lose(About::Model, IntentKind::Features, why);
-            return Ok(());
+        let is_only = bodies.len() == 1;
+        let told = |body: &Body| match is_only {
+            true => format!("part {name}"),
+            false => format!("part {name}, body {}", body.name()),
         };
-        let body_name = key_of(body.name())?;
         let before = self.sizes.clone();
-        let lowered = match lower::body(body.solid().recipe(), body_name.clone(), &mut self.sizes) {
-            Ok(lowered) => lowered,
-            Err(Error::Unrepresentable { reason, .. }) => {
-                self.sizes = before;
-                let why = format!("part {name}: {reason}");
-                self.lose(About::Model, IntentKind::Features, why);
-                return Ok(());
+        let mut lowered = Vec::with_capacity(bodies.len());
+        for body in &bodies {
+            let recipe = body.solid().recipe();
+            match lower::body(recipe, key_of(body.name())?, &mut self.sizes) {
+                Ok(own) => lowered.push(own),
+                Err(Error::Unrepresentable { reason, .. }) => {
+                    // without one of its bodies it would be another part
+                    self.sizes = before;
+                    let why = format!("{}: {reason}", told(body));
+                    self.lose(About::Model, IntentKind::Features, why);
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
-        };
-        self.parts
-            .push(PlannedPart::from_body(name.clone(), lowered.body));
-        let about = || About::Body {
+        }
+        let about = |own: &Lowered| About::Body {
             part: name.clone(),
-            body: body_name.clone(),
+            body: own.body.name.clone(),
         };
-        for why in lowered.omissions {
-            self.lose(about(), IntentKind::Features, why);
+        for own in &lowered {
+            for why in &own.omissions {
+                self.lose(about(own), IntentKind::Features, why.as_str());
+            }
         }
-        for why in lost_making(part, body) {
-            let why = format!("part {name}: {why}");
-            self.lose(about(), IntentKind::Requirements, why);
+        for why in lost_making(part) {
+            let of = match &lowered[..] {
+                [only] => about(only),
+                _ => About::Occurrence(name.clone()),
+            };
+            self.lose(of, IntentKind::Requirements, format!("part {name}: {why}"));
         }
+        for (own, body) in lowered.iter().zip(&bodies) {
+            if let Some(why) = lost_look(body) {
+                let why = format!("{}: {why}", told(body));
+                self.lose(about(own), IntentKind::Requirements, why);
+            }
+        }
+        let (planned, faces) = lowered.into_iter().map(|own| (own.body, own.faces)).unzip();
+        self.parts
+            .push(PlannedPart::new_bodies(name.clone(), planned)?);
+        self.faces.insert(name.clone(), faces);
         if let Some(lacks) = lost_shape(part) {
             self.misshapen.insert(name.clone(), lacks);
         }
         self.place(part, name);
         Ok(())
+    }
+
+    fn mates(&mut self, mating: &Mating, parts: &[Part]) -> Result<()> {
+        mates::lower(self, mating, parts)
     }
 
     fn place(&mut self, part: &Part, name: Key) {
@@ -429,6 +483,7 @@ impl Draft {
                 parameters: self.sizes.parameters()?,
                 parts: self.parts,
                 occurrences: self.occurrences,
+                mates: self.mates,
                 requirements: self.requirements,
                 ..ModelParts::default()
             },
@@ -455,8 +510,8 @@ fn lost_shape(part: &Part) -> Option<&'static str> {
     }
 }
 
-/// What a part has beside its shape and its place
-fn lost_making(part: &Part, body: &Body) -> Vec<String> {
+/// What a part has beside its bodies and its place
+fn lost_making(part: &Part) -> Vec<String> {
     let mut lost = Vec::new();
     match part.stock() {
         Stock::Printed(own) => {
@@ -476,10 +531,16 @@ fn lost_making(part: &Part, body: &Body) -> Vec<String> {
             }
         }
     }
-    if body.has_painted_faces() {
-        lost.push("the model has no filaments for its faces".into());
-    } else if !body.filaments().is_empty() {
-        lost.push("the model has no filament for it".into());
-    }
     lost
+}
+
+/// What a body has beside its shape
+fn lost_look(body: &Body) -> Option<&'static str> {
+    if body.has_painted_faces() {
+        Some("the model has no filaments for its faces")
+    } else if !body.filaments().is_empty() {
+        Some("the model has no filament for it")
+    } else {
+        None
+    }
 }

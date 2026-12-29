@@ -666,7 +666,7 @@ fn whatever_the_model_cannot_hold_is_named() {
 }
 
 #[test]
-fn split_parts_and_parts_of_many_bodies_are_named() {
+fn parts_of_many_bodies_are_in_the_model_and_seams_are_named() {
     let block = |x: f64| Solid::block(mm(10.0), mm(5.0), mm(5.0), (mm(x), ZERO, ZERO)).unwrap();
     let pair = Part::of_bodies(
         "pair",
@@ -681,18 +681,9 @@ fn split_parts_and_parts_of_many_bodies_are_named() {
         vec![],
         vec![],
     );
-    let (lost, model) = losses(&whole);
-    assert_eq!(lost.len(), 1);
-    assert_eq!(
-        (lost[0].of, lost[0].what),
-        (ItemId::Model, IntentKind::Features)
-    );
-    assert!(
-        lost[0].why.contains("part pair: it has 2 bodies"),
-        "{}",
-        lost[0].why
-    );
-    assert_eq!(model.parts().len(), 1);
+    let model = complete(whole.to_parametric().unwrap());
+    let bodies: Vec<usize> = model.parts().iter().map(|own| own.body_count()).collect();
+    assert_eq!(bodies, [2, 1]);
 
     let seams = vec![
         Seam::new(

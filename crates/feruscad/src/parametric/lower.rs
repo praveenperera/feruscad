@@ -24,6 +24,8 @@ pub(super) const POSITION_MM: f64 = 1e-6;
 pub(super) struct Lowered {
     pub body: PlannedBody,
     pub omissions: Vec<String>,
+    /// Where the faces of the finished solid are in the plan
+    pub faces: Names,
 }
 
 /// Plans the steps of one body. All of its parameters have to be of the scope behind `sizes`
@@ -38,12 +40,14 @@ pub(super) fn body(root: &Recipe, name: Key, sizes: &mut Dimensions) -> Result<L
         blind_mouths: Vec::new(),
         omissions: Vec::new(),
     };
+    let mut names = Names::default();
     plan.reserve(root)?;
-    let body = plan.body(root, name, &mut Names::default())?;
+    let body = plan.body(root, name, &mut names)?;
     plan.check_mouths()?;
     Ok(Lowered {
         body,
         omissions: plan.omissions,
+        faces: names,
     })
 }
 
@@ -67,8 +71,9 @@ enum Binding {
     Omitted,
 }
 
+/// The steps of the plan by the names that the builder gave to them
 #[derive(Default)]
-struct Names(BTreeMap<String, Binding>);
+pub(super) struct Names(BTreeMap<String, Binding>);
 
 impl Names {
     fn merge(&mut self, other: Self) {
@@ -80,7 +85,8 @@ impl Names {
         }
     }
 
-    fn face(&self, face: &FaceName) -> Result<FaceName> {
+    /// The name that a face of the solid has in the model
+    pub fn face(&self, face: &FaceName) -> Result<FaceName> {
         let key = match self.0.get(face.feature_name()) {
             Some(Binding::Unique(key)) => key,
             Some(Binding::Multiple) => {

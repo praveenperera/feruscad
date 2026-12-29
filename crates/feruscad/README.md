@@ -61,15 +61,40 @@ let design = Design::new(&printer, vec![Part::new("plate", &plate)?], vec![], ve
 let capture = design.with_parameters(&scope)?.to_parametric()?;
 ```
 
-`Design::to_parametric()` puts the parameters, the parts with one body, their
-places, and the limits on size and volume into one model. Ranges and guards
-become requirements. `into_complete()` refuses a design with anything else, and
-`omissions()` lists it: fits, motions, weights, filaments, options for printing,
-split parts and parts with several bodies. Limits on a part with seams or a
-first-layer relief stay open, because it prints in another shape. An edit
-invalidates earlier results, and `rebuild()` measures again. Parameters of two
-scopes in one design are an error. `Solid::to_parametric_in(&name, &scope)`
+`Design::to_parametric()` puts the parameters, the parts with each of their
+bodies, their places, the mates between them, and the limits on size and volume
+into one model. Ranges and guards become requirements. `into_complete()` refuses a
+design with anything else, and `omissions()` lists it: fits, motions, weights,
+filaments, options for printing and split parts. A part is left out as a whole
+when one of its bodies has a step that the model cannot hold. Limits on a part
+with seams or a first-layer relief stay open, because it prints in another shape.
+An edit invalidates earlier results, and `rebuild()` measures again. Parameters of
+two scopes in one design are an error. `Solid::to_parametric_in(&name, &scope)`
 captures a single part.
+
+Mates place the parts again after an edit when their seats are faces with names
+and the design has the mates:
+
+```rust
+let gap = scope.declare("gap", mm(1.0), mm(0.5)..=mm(5.0))?;
+let top = Seat::named_face(&base, &FaceName::feature("base").end())?;
+let under = Seat::named_face(&lid, &FaceName::feature("lid").start())?;
+let mated = Assembly::group("box")?
+    .with(Assembly::of(&base)?)?
+    .with(Assembly::of(&lid)?)?
+    .mated(&["base"], &[Mate::distance_dim(&top, &under, &gap)?])?;
+let design = Design::new(&printer, mated.assembly().parts()?, vec![], vec![])?
+    .with_assembly(&mated)?
+    .with_parameters(&scope)?;
+```
+
+`Mate::distance_dim` and `Mate::angle_dim` take formulas. A literal gap or angle
+becomes a parameter of the model too. The model gets all mates of an assembly or
+none, since the others alone could put a part elsewhere. Without them every part
+stays at its solved place as a number, and `omissions()` says why for each mate.
+That happens with a seat from `Seat::face`, `edge`, `plane`, `axis` or `point`,
+a seat on a part of several bodies, a `RigidGroup` in the assembly, a part that
+goes along with a group or another part, and parts that earlier mates had placed.
 
 A blind hole needs a mouth with the same formula as the surface of the stock.
 Put a pocket or boss on a face before cuts, posts and holes beside its middle.

@@ -16,6 +16,7 @@ use crate::filament::Filament;
 use crate::joint::Seam;
 use crate::name::Name;
 use crate::operation::Transform;
+use crate::parametric::ScopeTag;
 use crate::place::Move;
 use crate::point::Point2;
 use crate::print::{MOST_PLATES, check_brim};
@@ -343,6 +344,17 @@ impl Digested for PartOptions {
 struct PartData {
     name: Name,
     stock: Stock,
+    placed_by: PlacedBy,
+}
+
+/// Who chose the place of a part
+///
+/// It is no part of a digest, which has the place itself
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlacedBy {
+    Author,
+    /// Mates of an [`Assembly`](crate::Assembly), which give another place after an edit
+    Mates,
 }
 
 /// A named part of a design, with the way it prints and what its checks allow
@@ -365,15 +377,32 @@ impl Part {
                 filament: None,
                 options: PartOptions::default(),
             }),
+            placed_by: PlacedBy::Author,
         })))
     }
 
-    /// A part of the same name
+    /// A part of the same name, which the same one placed
     fn of(&self, stock: Stock) -> Self {
         Self(Arc::new(PartData {
-            name: self.0.name.clone(),
             stock,
+            ..(*self.0).clone()
         }))
+    }
+
+    fn placed_by(&self, placed_by: PlacedBy) -> Self {
+        Self(Arc::new(PartData {
+            placed_by,
+            ..(*self.0).clone()
+        }))
+    }
+
+    /// The same part, whose place is no choice of the author but comes from mates
+    pub(crate) fn placed_by_mates(&self) -> Self {
+        self.placed_by(PlacedBy::Mates)
+    }
+
+    pub(crate) fn is_placed_by_mates(&self) -> bool {
+        self.0.placed_by == PlacedBy::Mates
     }
 
     /// A part of one body
@@ -515,7 +544,12 @@ impl Part {
 
     /// Moves it from where it was modeled to its place in the finished object
     pub fn with_place(&self, by: impl Into<Move>) -> Result<Self> {
-        let by = self.rigid(by.into())?;
+        Ok(self.carried_to(by.into())?.placed_by(PlacedBy::Author))
+    }
+
+    /// The same at a place that follows from the one who had placed it before
+    pub(crate) fn carried_to(&self, by: Move) -> Result<Self> {
+        let by = self.rigid(by)?;
         Ok(match self.stock() {
             Stock::Printed(own) => self.with(own, |o| o.place = by),
             Stock::Reference(own) => self.of(Stock::Reference(Hardware {
@@ -723,6 +757,12 @@ impl Part {
         }
     }
 
+    /// The scope behind the sizes of all its bodies
+    pub(crate) fn tag(&self) -> ScopeTag {
+        let bodies = self.bodies();
+        ScopeTag::all(bodies.iter().map(|body| body.solid().recipe().tag()))
+    }
+
     pub(crate) fn digest_checks(&self, d: &mut Digester) {
         self.name().digest_into(d);
         d.text(self.role().as_str());
@@ -801,7 +841,11 @@ impl Part {
 
 impl Digested for Part {
     fn digest_into(&self, d: &mut Digester) {
-        let PartData { name, stock } = &*self.0;
+        let PartData {
+            name,
+            stock,
+            placed_by: _,
+        } = &*self.0;
         name.digest_into(d);
         let Printing {
             make,

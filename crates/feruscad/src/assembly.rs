@@ -1,19 +1,27 @@
 //! Parts that go together, each placed against the others by mates
 
+mod mating;
+
+use std::fmt;
+use std::sync::Arc;
+
 use feruscad_kernel::{
-    self as kernel, AssemblyError, ClearanceError, MateError, MateFailure, MateGeometry, MatePair,
-    MateRule, Placement, PlacementError,
+    self as kernel, AssemblyError, ClearanceError, FaceName, MateError, MateFailure, MateGeometry,
+    MatePair, MateRule, Placement, PlacementError,
 };
 use feruscad_units::{Angle, Length};
 
+use crate::digest::{Digested, Digester};
 use crate::face::{Edge, Face};
-use crate::fault::{Fault, FaultCode, FaultPlace, Result};
+use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::group::RigidGroup;
 use crate::name::Name;
+use crate::parametric::{Dim, ScopeTag};
 use crate::part::Part;
 use crate::place::{Axis, Move, Plane};
 use crate::point::Point3;
 use crate::solid::Solid;
+pub(crate) use mating::{Mating, Motion};
 
 /// Parts and groups of parts in their places in the finished object
 ///
@@ -142,7 +150,7 @@ impl Assembly {
         self.tree
             .walk()
             .filter_map(|v| Some((named(v.node.name())?, v.world)))
-            .map(|(part, world)| part.with_place(Move(world.map())))
+            .map(|(part, world)| part.carried_to(Move(world.map())))
             .collect()
     }
 
@@ -164,27 +172,35 @@ impl Assembly {
     ///
     /// A [`RigidGroup`] goes as a whole. Mates that only hold with its parts in other places against
     /// each other are refused with [`FaultCode::Torn`]
+    ///
+    /// Give the result to [`Design::with_assembly`](crate::Design::with_assembly) as well as its parts
+    /// to a design. Then the mates place the parts again after an edit of the parametric model
     pub fn mated(&self, held: &[&str], mates: &[Mate]) -> Result<Mated> {
         let known = |e: MateError| match e {
             MateError::NoSuchNode { node } => self.unknown(&node),
             e => Fault::of_mate("mate", e),
         };
+        self.check_scopes(mates).step("mates")?;
         let mut system = self.tree.mates();
         for name in held {
             system = system.fix(name).map_err(known)?;
         }
         for m in mates {
-            system = system.mate(&m.stays, &m.moves, m.rule).map_err(known)?;
+            system = system
+                .mate(&m.stays.part, &m.moves.part, m.rule()?)
+                .map_err(known)?;
         }
         let solution = system.solve().map_err(Fault::of_mates)?;
         let tree = self.tree.clone().posed(&solution).map_err(Fault::of_tree)?;
+        let mating = Mating::new(self, held, mates);
         Ok(Mated {
             assembly: Self {
                 tree,
-                parts: self.parts.clone(),
+                parts: mating.parts_after(&self.parts),
                 rigid: self.rigid.clone(),
             },
             solution,
+            mating: Arc::new(mating),
         })
     }
 
@@ -329,12 +345,27 @@ pub(crate) fn placement_of(by: Move, name: &str) -> Result<Placement> {
 pub struct Mated {
     assembly: Assembly,
     solution: kernel::MateSolution,
+    mating: Arc<Mating>,
 }
 
 impl Mated {
     /// The parts in their new places
     pub fn assembly(&self) -> &Assembly {
         &self.assembly
+    }
+
+    /// The mates that put them there, in the order in which they were given
+    pub fn mates(&self) -> &[Mate] {
+        self.mating.mates()
+    }
+
+    /// The names of the parts and groups that were held
+    pub fn held(&self) -> &[String] {
+        self.mating.held()
+    }
+
+    pub(crate) fn mating(&self) -> &Arc<Mating> {
+        &self.mating
     }
 
     /// In how many independent ways the parts can still move, of six for each. A box on a table has
@@ -357,48 +388,116 @@ impl Mated {
 pub struct Seat {
     part: String,
     geometry: MateGeometry,
+    origin: SeatOrigin,
+}
+
+/// How somebody chose a seat, which decides whether a rebuild can find it again
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SeatOrigin {
+    Named(FaceName),
+    Face,
+    Edge,
+    Plane,
+    Axis,
+    Point,
+}
+
+impl fmt::Display for SeatOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Named(face) => write!(f, "the face {face}"),
+            Self::Face => f.write_str("a face without a name"),
+            Self::Edge => f.write_str("an edge"),
+            Self::Plane => f.write_str("a plane in numbers"),
+            Self::Axis => f.write_str("an axis in numbers"),
+            Self::Point => f.write_str("a point in numbers"),
+        }
+    }
 }
 
 impl Seat {
     /// A plane of a part or a group. It faces away from the material
     pub fn plane(of: &str, plane: Plane) -> Self {
-        Self::new(of, MateGeometry::Flat(plane.0))
+        Self::new(of, MateGeometry::Flat(plane.0), SeatOrigin::Plane)
     }
 
     /// An axis of a part or a group
     pub fn axis(of: &str, axis: impl Into<Axis>) -> Self {
-        Self::new(of, MateGeometry::Line(axis.into().into()))
+        Self::new(of, MateGeometry::Line(axis.into().into()), SeatOrigin::Axis)
     }
 
     /// A point of a part or a group
     pub fn point(of: &str, at: impl Into<Point3>) -> Self {
-        Self::new(of, MateGeometry::Point(at.into().into()))
+        Self::new(of, MateGeometry::Point(at.into().into()), SeatOrigin::Point)
+    }
+
+    /// The same as [`face`](Self::face) for a face by its name, which finds it again after an edit
+    ///
+    /// Only mates between two such seats go into a [parametric model](crate::Design::to_parametric). In
+    /// a part of several bodies the name has to belong to one of them
+    pub fn named_face(of: &Part, face: &FaceName) -> Result<Self> {
+        let subject = format!("part {}", of.name());
+        let bodies = of.bodies();
+        let mut found = Vec::new();
+        let mut lost = None;
+        for body in &bodies {
+            match body.solid().named_faces(face) {
+                Ok(faces) => found.push((body.solid().kernel(), faces)),
+                Err(fault) => lost = lost.or(Some(fault)),
+            }
+        }
+        let [(solid, faces)] = &found[..] else {
+            return Err(match lost {
+                Some(fault) if found.is_empty() => fault.about(subject),
+                _ => Fault::new(
+                    FaultCode::BadMate,
+                    subject,
+                    format!("{} of its bodies have the face {face}", found.len()),
+                )
+                .hint("give the features of each body names of their own"),
+            });
+        };
+        let geometry = solid.mate_faces(&faces.0);
+        let geometry = geometry.map_err(|e| Fault::of_mate(&subject, e))?;
+        let origin = SeatOrigin::Named(face.clone());
+        Ok(Self::new(of.name().as_str(), geometry, origin))
     }
 
     /// The plane of a flat face, or the axis of a round one, which runs to the positive side of the
     /// world axis that it follows most
     pub fn face(of: &Part, face: &Face) -> Result<Self> {
         let chosen = face.kernel().chosen();
-        Self::found(of, |s| s.mate_faces(&chosen))
+        Self::found(of, SeatOrigin::Face, |s| s.mate_faces(&chosen))
     }
 
     /// The line of a straight edge, or the axis of a round one, which runs to the positive side of
     /// the world axis that it follows most
     pub fn edge(of: &Part, edge: &Edge) -> Result<Self> {
         let chosen = edge.kernel().chosen();
-        Self::found(of, |s| s.mate_edges(&chosen))
+        Self::found(of, SeatOrigin::Edge, |s| s.mate_edges(&chosen))
     }
 
-    fn new(of: &str, geometry: MateGeometry) -> Self {
+    fn new(of: &str, geometry: MateGeometry, origin: SeatOrigin) -> Self {
         Self {
             part: of.into(),
             geometry,
+            origin,
         }
+    }
+
+    /// The name of its part or group
+    pub(crate) fn part(&self) -> &str {
+        &self.part
+    }
+
+    pub(crate) fn origin(&self) -> &SeatOrigin {
+        &self.origin
     }
 
     /// Looks at each body, since a face only fits the solid that it was found on
     fn found(
         of: &Part,
+        origin: SeatOrigin,
         read: impl Fn(&kernel::Solid) -> std::result::Result<MateGeometry, MateError>,
     ) -> Result<Self> {
         let is_foreign = |r: &std::result::Result<_, MateError>| matches!(r, Err(MateError::Shape(e)) if e.kind == kernel::ShapeErrorKind::WrongSolid);
@@ -412,60 +511,184 @@ impl Seat {
         };
         let name = of.name().as_str();
         let geometry = answer.map_err(|e| Fault::of_mate(&format!("part {name}"), e))?;
-        Ok(Self::new(name, geometry))
+        Ok(Self::new(name, geometry, origin))
     }
 }
 
 /// What holds between two parts of an assembly. The first one stays, and the second one goes to it
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mate {
-    stays: String,
-    moves: String,
-    rule: MateRule,
+    stays: Seat,
+    moves: Seat,
+    relation: Relation,
+}
+
+/// What a mate asks of its two seats
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Relation {
+    Coincident,
+    Concentric,
+    Distance(Dim<Length>),
+    Angle(Dim<Angle>),
 }
 
 impl Mate {
     /// Two planes lie in each other and face the same or opposite ways, whichever is nearer. Two
     /// axes run along each other, and a point lies on its partner
     pub fn coincident(stays: &Seat, moves: &Seat) -> Result<Self> {
-        let rule = MateRule::Coincident(pair_of(stays, moves)?);
-        Ok(Self::new(stays, moves, rule))
+        Self::new(stays, moves, Relation::Coincident)
     }
 
     /// The axis of the second part runs along that of the first one
     pub fn concentric(stays: &Seat, moves: &Seat) -> Result<Self> {
-        let MatePair::AxisAxis { stays: s, moves: m } = pair_of(stays, moves)? else {
-            return Err(not_a_pair(stays, moves, "is between two axes"));
-        };
-        let rule = MateRule::Concentric { stays: s, moves: m };
-        Ok(Self::new(stays, moves, rule))
+        Self::new(stays, moves, Relation::Concentric)
     }
 
     /// A gap between two seats, along the way that a plane faces. Behind a plane it is negative
     pub fn distance(stays: &Seat, moves: &Seat, gap: Length) -> Result<Self> {
-        let pair = pair_of(stays, moves)?;
-        let gap = gap.in_mm();
-        Ok(Self::new(stays, moves, MateRule::Distance { pair, gap }))
+        Self::distance_dim(stays, moves, gap)
+    }
+
+    /// The same with a gap that can be a formula
+    pub fn distance_dim(stays: &Seat, moves: &Seat, gap: impl Into<Dim<Length>>) -> Result<Self> {
+        Self::new(stays, moves, Relation::Distance(gap.into()))
     }
 
     /// The angle between the ways that two planes face
     pub fn angle(stays: &Seat, moves: &Seat, angle: Angle) -> Result<Self> {
-        let MatePair::PlanePlane { stays: s, moves: m } = pair_of(stays, moves)? else {
-            return Err(not_a_pair(stays, moves, "is between two planes"));
-        };
-        let rule = MateRule::Angle {
-            stays: s,
-            moves: m,
-            degrees: angle.in_degrees(),
-        };
-        Ok(Self::new(stays, moves, rule))
+        Self::angle_dim(stays, moves, angle)
     }
 
-    fn new(stays: &Seat, moves: &Seat, rule: MateRule) -> Self {
-        Self {
-            stays: stays.part.clone(),
-            moves: moves.part.clone(),
-            rule,
+    /// The same with an angle that can be a formula
+    pub fn angle_dim(stays: &Seat, moves: &Seat, angle: impl Into<Dim<Angle>>) -> Result<Self> {
+        Self::new(stays, moves, Relation::Angle(angle.into()))
+    }
+
+    fn new(stays: &Seat, moves: &Seat, relation: Relation) -> Result<Self> {
+        let made = Self {
+            stays: stays.clone(),
+            moves: moves.clone(),
+            relation,
+        };
+        made.tag().unmixed().step(&between(stays, moves))?;
+        made.rule()?;
+        Ok(made)
+    }
+
+    pub(crate) fn stays(&self) -> &Seat {
+        &self.stays
+    }
+
+    pub(crate) fn moves(&self) -> &Seat {
+        &self.moves
+    }
+
+    pub(crate) fn relation(&self) -> &Relation {
+        &self.relation
+    }
+
+    /// The scope of the parameters in its size
+    pub(crate) fn tag(&self) -> ScopeTag {
+        match &self.relation {
+            Relation::Coincident | Relation::Concentric => ScopeTag::Literal,
+            Relation::Distance(gap) => gap.tag(),
+            Relation::Angle(angle) => angle.tag(),
+        }
+    }
+
+    /// The same for the solver, with the sizes of now
+    fn rule(&self) -> Result<MateRule> {
+        let Self {
+            stays,
+            moves,
+            relation,
+        } = self;
+        let pair = pair_of(stays, moves)?;
+        Ok(match (relation, pair) {
+            (Relation::Coincident, pair) => MateRule::Coincident(pair),
+            (Relation::Concentric, MatePair::AxisAxis { stays, moves }) => {
+                MateRule::Concentric { stays, moves }
+            }
+            (Relation::Concentric, _) => {
+                return Err(not_a_pair(stays, moves, "is between two axes"));
+            }
+            (Relation::Distance(gap), pair) => MateRule::Distance {
+                pair,
+                gap: gap.value().in_mm(),
+            },
+            (Relation::Angle(angle), MatePair::PlanePlane { stays, moves }) => MateRule::Angle {
+                stays,
+                moves,
+                degrees: angle.value().in_degrees(),
+            },
+            (Relation::Angle(_), _) => {
+                return Err(not_a_pair(stays, moves, "is between two planes"));
+            }
+        })
+    }
+}
+
+impl Relation {
+    /// Its name in a parametric model
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Coincident => "coincident",
+            Self::Concentric => "concentric",
+            Self::Distance(_) => "distance",
+            Self::Angle(_) => "angle",
+        }
+    }
+}
+
+impl Digested for Seat {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self {
+            part,
+            geometry,
+            origin,
+        } = self;
+        d.text(part);
+        match geometry {
+            MateGeometry::Flat(plane) => {
+                d.text("flat");
+                Plane(*plane).digest_into(d);
+            }
+            MateGeometry::Line(axis) => {
+                d.text("line");
+                Axis::from(*axis).digest_into(d);
+            }
+            MateGeometry::Point(at) => {
+                d.text("point");
+                at.digest_into(d);
+            }
+        }
+        match origin {
+            SeatOrigin::Named(face) => {
+                d.text("named face");
+                d.text(&face.to_string());
+            }
+            SeatOrigin::Face => d.text("face"),
+            SeatOrigin::Edge => d.text("edge"),
+            SeatOrigin::Plane => d.text("plane"),
+            SeatOrigin::Axis => d.text("axis"),
+            SeatOrigin::Point => d.text("point"),
+        }
+    }
+}
+
+impl Digested for Mate {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self {
+            stays,
+            moves,
+            relation,
+        } = self;
+        d.all(&[stays, moves]);
+        d.text(relation.as_str());
+        match relation {
+            Relation::Coincident | Relation::Concentric => {}
+            Relation::Distance(gap) => gap.digest_into(d),
+            Relation::Angle(angle) => angle.digest_into(d),
         }
     }
 }

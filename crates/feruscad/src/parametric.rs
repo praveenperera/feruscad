@@ -3,6 +3,7 @@ mod design;
 mod expr;
 mod linear;
 mod lower;
+mod mates;
 mod recipe;
 mod sketch;
 

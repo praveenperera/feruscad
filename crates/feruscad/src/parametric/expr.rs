@@ -198,6 +198,22 @@ impl<Q: ScalarDim> Dim<Q> {
     }
 }
 
+/// The value, and the formula where a parameter gives it
+impl<Q: ScalarDim + Digested> Digested for Dim<Q> {
+    fn digest_into(&self, d: &mut Digester) {
+        let Self { value, expression } = self;
+        value.digest_into(d);
+        match expression {
+            Expression::Literal => d.text("literal"),
+            Expression::Scoped(_, formula) => {
+                d.text("formula");
+                d.text(&formula.to_string());
+            }
+            Expression::Conflict => d.text("conflict"),
+        }
+    }
+}
+
 impl Dim<Length> {
     /// The area of a square with this side
     #[must_use]
