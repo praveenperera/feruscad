@@ -30,9 +30,12 @@
     <details class="tools-menu">
       <summary>Tools <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m2 4.2 4 4 4-4"/></svg></summary>
       <div class="tools-list">
-        <a href="/convert/"><strong>CAD converter</strong><span>Convert STEP, STL, SOLIDWORKS, and Fusion</span></a>
+        <p class="tools-group">Design tools</p>
         <a href="/tools/organizer/"><strong>Drawer organizer</strong><span>Custom compartments split to fit your printer</span></a>
         <a href="/tools/drill-guide/"><strong>Cabinet pull drill guide</strong><span>Custom hole spacing and edge offset</span></a>
+        <a href="/tools/hose-adapter/"><strong>Vacuum hose adapter</strong><span>Two measured ends, inside or outside fit</span></a>
+        <p class="tools-group">Conversion tools</p>
+        <a href="/convert/"><strong>CAD converter</strong><span>Convert STEP, STL, SOLIDWORKS, and Fusion</span></a>
         <a class="tools-all" href="/tools/">All tools</a>
       </div>
     </details>
@@ -279,13 +282,57 @@
     </div>
   </section>
 
-  <section class="convert-strip">
-    <div class="bar wrap">
-      <div>
-        <h2>Convert CAD files in your browser</h2>
-        <p>Convert Fusion 360, Inventor, SOLIDWORKS, STEP, Parasolid, IGES, FreeCAD, 3MF, GLB, STL, OBJ, DXF, and SVG right in your browser. Your files stay on this device.</p>
+  <section id="tools" class="home-tools">
+    <div class="wrap">
+      <div class="bar">
+        <div>
+          <h2>Browser tools</h2>
+          <p class="home-tools-intro">Free design generators and a CAD file converter that run on your device.</p>
+        </div>
+        <a href="/tools/">Browse all tools →</a>
       </div>
-      <a class="button primary" href="/convert/">Open converter →</a>
+      <div class="home-tool-grid">
+        <article class="home-tool-card">
+          <div class="home-tool-art">
+            <img src="tools/organizer.webp" width="1280" height="720" loading="lazy" alt="A kitchen drawer organizer with a compartment for each utensil, split into four trays.">
+          </div>
+          <div class="home-tool-body">
+            <span class="home-tool-kind">Design tool</span>
+            <h3><a href="/tools/organizer/">Drawer organizer</a></h3>
+            <p>Enter your drawer size and objects to get fitted compartments split into printable trays.</p>
+          </div>
+        </article>
+        <article class="home-tool-card">
+          <div class="home-tool-art">
+            <img src="tools/drill-guide/render.webp" width="1600" height="1152" loading="lazy" alt="An L-shaped cabinet pull drill guide with two drill holes and center alignment notches.">
+          </div>
+          <div class="home-tool-body">
+            <span class="home-tool-kind">Design tool</span>
+            <h3><a href="/tools/drill-guide/">Cabinet pull drill guide</a></h3>
+            <p>Set knob or pull hole spacing, edge offset, and drill bit size for repeatable holes.</p>
+          </div>
+        </article>
+        <article class="home-tool-card">
+          <div class="home-tool-art">
+            <img src="tools/hose-adapter.webp" width="1280" height="720" loading="lazy" alt="A tapered 3D printable vacuum hose adapter connecting two pipe diameters.">
+          </div>
+          <div class="home-tool-body">
+            <span class="home-tool-kind">Design tool</span>
+            <h3><a href="/tools/hose-adapter/">Vacuum hose adapter</a></h3>
+            <p>Connect two measured diameters with independent inside or outside fit and clearance.</p>
+          </div>
+        </article>
+        <article class="home-tool-card">
+          <div class="home-tool-art">
+            <img src="tools/convert.webp" width="1280" height="720" loading="lazy" alt="A flanged part as a smooth CAD solid, and the same part as a triangle mesh.">
+          </div>
+          <div class="home-tool-body">
+            <span class="home-tool-kind">Conversion tool</span>
+            <h3><a href="/convert/">CAD converter</a></h3>
+            <p>Open SOLIDWORKS, Fusion, Inventor, FreeCAD, and STEP files, and save STEP, STL, or 3MF.</p>
+          </div>
+        </article>
+      </div>
     </div>
   </section>
   <section id="install" class="wrap">
@@ -325,6 +372,7 @@ feruscad export box.fcad width=80mm</code><button class="copy" type="button">Cop
   <a class="brand" href="./"><img src="icon.svg" width="28" height="28" alt="">FerusCAD</a>
   <nav aria-label="Footer">
     <a href="https://github.com/praveenperera/feruscad">GitHub</a>
+    <a href="/tools/">Tools</a>
     <a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Documentation</a>
     <a href="/agents/">AI agents</a>
     <a href="https://github.com/praveenperera/feruscad/blob/master/LICENSE">License</a>

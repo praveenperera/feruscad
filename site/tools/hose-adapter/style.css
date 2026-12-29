@@ -1,6 +1,5 @@
 .hose { padding-block: clamp(1.4rem, 2.4vw, 2.4rem) clamp(2.5rem, 4vw, 4rem); }
 .top { border-bottom: 1px solid var(--line); }
-.top nav a[aria-current] { color: var(--mark); }
 .hose-intro h1 { font-size: clamp(1.9rem, 3.1vw, 2.7rem); }
 .hose-intro h1 span { color: var(--orange); }
 .hose-intro p { max-width: 46rem; margin-top: .6rem; color: var(--soft); }
@@ -202,7 +201,6 @@
   .hose-dock-go { margin-left: auto; flex: none; font-weight: 620; }
 }
 @media (max-width: 49rem) {
-  .top a[href$="#install"], .top a[href="/convert/"], .top a[href*="quick.md"] { display: none; }
   .hose { padding-top: 1.2rem; }
   .hose-intro p { margin-top: .45rem; font-size: .98rem; line-height: 1.45; }
   .hose-presets { margin-top: .6rem; }

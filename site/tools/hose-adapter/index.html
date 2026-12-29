@@ -10,12 +10,14 @@
 <meta property="og:url" content="https://feruscad.com/tools/hose-adapter/">
 <meta property="og:title" content="Vacuum hose adapter generator for 3D printing">
 <meta property="og:description" content="Measure both diameters, choose how each end fits, and download an adapter for your 3D printer.">
+<meta property="og:image" content="https://feruscad.com/tools/hose-adapter.webp">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="../../icon.svg" type="image/svg+xml">
 <link rel="preload" href="../../fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../style.css">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
+<script type="module" src="../../nav.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -23,8 +25,18 @@
   <a class="brand" href="../../"><img src="../../icon.svg" width="34" height="34" alt="">FerusCAD</a>
   <nav aria-label="Main">
     <a href="../../#parts">Models</a>
-    <a href="/tools/" aria-current="page">Tools</a>
-    <a href="/convert/">Converter</a>
+    <details class="tools-menu">
+      <summary>Tools <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m2 4.2 4 4 4-4"/></svg></summary>
+      <div class="tools-list">
+        <p class="tools-group">Design tools</p>
+        <a href="/tools/organizer/"><strong>Drawer organizer</strong><span>Custom compartments split to fit your printer</span></a>
+        <a href="/tools/drill-guide/"><strong>Cabinet pull drill guide</strong><span>Custom hole spacing and edge offset</span></a>
+        <a href="/tools/hose-adapter/" aria-current="page"><strong>Vacuum hose adapter</strong><span>Two measured ends, inside or outside fit</span></a>
+        <p class="tools-group">Conversion tools</p>
+        <a href="/convert/"><strong>CAD converter</strong><span>Convert STEP, STL, SOLIDWORKS, and Fusion</span></a>
+        <a class="tools-all" href="/tools/">All tools</a>
+      </div>
+    </details>
     <a href="../../#install">Install</a>
     <a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Docs ↗</a>
     <a class="repo" href="https://github.com/praveenperera/feruscad" aria-label="GitHub">
@@ -184,6 +196,7 @@
   <a class="brand" href="../../"><img src="../../icon.svg" width="28" height="28" alt="">FerusCAD</a>
   <nav aria-label="Footer">
     <a href="https://github.com/praveenperera/feruscad">GitHub</a>
+    <a href="/tools/">Tools</a>
     <a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Documentation</a>
     <a href="/agents/">AI agents</a>
     <a href="https://github.com/praveenperera/feruscad/blob/master/LICENSE">License</a>

@@ -3,12 +3,17 @@
 .tools h1 { font-size: clamp(2.1rem, 4.4vw, 3.5rem); line-height: 1.03; }
 .tools h1 span { color: var(--orange); }
 .tools-intro { margin-top: 1rem; font-size: clamp(1.04rem, 1.45vw, 1.2rem); color: var(--soft); }
-.tool-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; margin-top: clamp(1.6rem, 3vw, 2.6rem); }
+.tools-section { margin-top: clamp(2rem, 3.8vw, 3rem); }
+.tools-section > h2 { font-size: clamp(1.45rem, 2.2vw, 1.9rem); margin-bottom: 1.1rem; }
+.tool-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
 .tool-card {
   position: relative; display: flex; flex-direction: column; overflow: hidden;
   background: var(--sheet); border: 1px solid var(--line); border-radius: 9px;
 }
 .tool-card:hover { border-color: var(--mark); }
+.tool-card-wide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.tool-card-wide .tool-art { border-bottom: 0; border-right: 1px solid var(--line); display: flex; flex-direction: column; justify-content: center; }
+.tool-card-wide .tool-text { justify-content: center; padding: 1.6rem 1.8rem; }
 .tool-art { position: relative; border-bottom: 1px solid var(--line); isolation: isolate; }
 .tool-art::before {
   content: ""; position: absolute; inset: 0; z-index: -1; opacity: .5;
@@ -21,13 +26,30 @@
   font: .8rem var(--mono); letter-spacing: .02em; color: var(--soft);
 }
 .tool-text { display: flex; flex: 1; flex-direction: column; align-items: flex-start; padding: 1.3rem 1.4rem 1.5rem; }
-.tool-text h2 { font-size: 1.55rem; }
+.tool-text h3 { font-size: 1.45rem; }
 .tool-text p { margin: .55rem 0 1.25rem; color: var(--soft); }
 .tool-text .button { margin-top: auto; }
 .tool-text .button::after { content: ""; position: absolute; inset: 0; }
+.tool-routes {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.4rem 2rem;
+  margin-top: 1.35rem; padding: 1.25rem 1.4rem;
+  background: var(--sheet); border: 1px solid var(--line); border-radius: 9px;
+}
+.tool-route-group h3 {
+  font: 600 .78rem/1.3 var(--mono); letter-spacing: .05em; text-transform: uppercase;
+  color: var(--soft); margin-bottom: .65rem;
+}
+.tool-route-group ul { list-style: none; display: grid; gap: .38rem; }
+.tool-route-group a { font-size: .95rem; font-weight: 540; text-decoration: none; }
+.tool-route-group a:hover { color: var(--mark); text-decoration: underline; }
 @media (max-width: 49rem) {
   .tool-cards { grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
+  .tool-card-wide { grid-template-columns: minmax(0, 1fr); }
+  .tool-card-wide .tool-art { border-right: 0; border-bottom: 1px solid var(--line); }
+  .tool-card-wide .tool-text { padding: 1.1rem 1.1rem 1.2rem; }
   .tool-text { padding: 1.1rem 1.1rem 1.2rem; }
   .tool-text .button { width: 100%; }
   .tool-art p { padding-inline: 1.1rem; }
+  .tool-routes { grid-template-columns: minmax(0, 1fr); gap: 1.2rem; padding: 1.1rem; }
+  .tool-route-group a { display: inline-flex; align-items: center; min-height: 32px; }
 }

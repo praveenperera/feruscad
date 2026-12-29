@@ -4,11 +4,11 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `tools/drill-guide/`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `tools/drill-guide/`, `tools/hose-adapter/`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
-| `tools/convert.webp`, `tools/organizer.webp` | Transparent renders, 1280 × 720, of meshes from `demos/feruscad_model.wasm`: a flange with smooth and with flat-sided round faces, and the kitchen preset of the drawer organizer |
+| `tools/convert.webp`, `tools/organizer.webp`, `tools/hose-adapter.webp`, `tools/drill-guide/render.webp` | Transparent renders of meshes from `demos/feruscad_model.wasm` used on `/tools/` and the homepage Tools section |
 | `demos/*/downloads/` | Verified multi-format CAD downloads (`downloads.json` + STEP/FCStd/F3D/SLDPRT/IPT/Parasolid/STL), made by `build-downloads.sh` (generated locally, excluded from Git) |
 | `convert/feruscad_wasm.wasm`, `convert/feruscad_wasm_cadmpeg.wasm` and their gzip archives | `build-convert.sh` (generated locally, excluded from Git) |
 | `fonts/` | Archivo and IBM Plex Mono, under the SIL Open Font License in `fonts/LICENSE.txt` |

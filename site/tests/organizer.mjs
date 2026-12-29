@@ -536,7 +536,7 @@ function assertPublicCopy(text, label) {
 async function assertFrame(page, viewport, label) {
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(wide, 0, `${label}: the page scrolls sideways`);
-  assert.deepEqual(await page.locator("footer nav a").allTextContents(), ["GitHub", "Documentation", "AI agents", "License"]);
+  assert.deepEqual(await page.locator("footer nav a").allTextContents(), ["GitHub", "Tools", "Documentation", "AI agents", "License"]);
   assert.equal(await page.locator("header nav [aria-current=page]").getAttribute("href"), "/tools/organizer/");
   assertPublicCopy(await page.evaluate(() => document.body.textContent), label);
   if (viewport.isPhone) {

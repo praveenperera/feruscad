@@ -3761,7 +3761,7 @@ fn build() -> Result<Design> {
   await Promise.all([...VIEWPORTS, SHORT_IPHONE_VIEWPORTS[0]].map(verifyViewerCamera));
 
   const verifyFooterAndAgents = async () => {
-    const expectedFooter = ["GitHub", "Documentation", "AI agents", "License"];
+    const expectedFooter = ["GitHub", "Tools", "Documentation", "AI agents", "License"];
     const rawLlms = await Promise.all([
       fetch(`${origin}/llms.txt`),
       fetch(`${origin}/llms-full.txt`),
@@ -3798,7 +3798,8 @@ fn build() -> Result<Design> {
             !footerLinks.some((l) => /llms(?:-full)?\.txt/i.test(l.text) || /llms(?:-full)?\.txt/i.test(l.href || "")),
             `${vp.name} ${colorScheme} ${path}: raw llms links must not appear in footer`
           );
-          assert.equal(footerLinks[2].href, "/agents/", `${path}: AI agents footer link must target /agents/`);
+          assert.equal(footerLinks[1].href, "/tools/", `${path}: Tools footer link must target /tools/`);
+          assert.equal(footerLinks[3].href, "/agents/", `${path}: AI agents footer link must target /agents/`);
           const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
           assert.ok(overflow <= 1, `${vp.name} ${colorScheme} ${path}: horizontal overflow ${overflow}px`);
         }

@@ -13,9 +13,25 @@ const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSH
 if (SCREENSHOT_DIR) mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
 const TOOLS = [
-  { path: "/convert/", name: "CAD converter", h1: "Convert CAD files" },
   { path: "/tools/organizer/", name: "Drawer organizer", h1: "Custom drawer organizer." },
   { path: "/tools/drill-guide/", name: "Cabinet pull drill guide", h1: "Cabinet pull drill guide." },
+  { path: "/tools/hose-adapter/", name: "Vacuum hose adapter", h1: "Vacuum hose adapter." },
+  { path: "/convert/", name: "CAD converter", h1: "Convert CAD files" },
+];
+const CONVERSION_ROUTES = [
+  "/convert/step-to-stl/",
+  "/convert/step-to-3mf/",
+  "/convert/fusion-to-stl/",
+  "/convert/solidworks-to-stl/",
+  "/convert/stl-to-3mf/",
+  "/convert/solidworks-to-step/",
+  "/convert/fusion-to-step/",
+  "/convert/inventor-to-step/",
+  "/convert/freecad-to-step/",
+  "/convert/parasolid-to-step/",
+  "/convert/iges-to-step/",
+  "/convert/dxf-to-svg/",
+  "/convert/svg-to-dxf/",
 ];
 const GALLERY = { path: "/tools/", name: "All tools", h1: "Tools for CAD and 3D\u00a0printing." };
 const MENU = [...TOOLS, GALLERY];
@@ -36,7 +52,7 @@ const sitePages = readdirSync(SITE_DIR, { recursive: true })
   .map((file) => ({ path: `/${dirname(file)}/`.replace("/./", "/"), html: readFileSync(join(SITE_DIR, file), "utf8") }))
   .filter(({ html }) => html.includes('<header class="top wrap">'));
 const pathsWithMenu = sitePages.map(({ path }) => path);
-for (const path of ["/", "/agents/", "/tools/organizer/", "/tools/drill-guide/", "/convert/", "/convert/step-to-stl/", "/tools/"]) assert.ok(pathsWithMenu.includes(path), path);
+for (const path of ["/", "/agents/", "/tools/organizer/", "/tools/drill-guide/", "/tools/hose-adapter/", "/convert/", "/convert/step-to-stl/", "/tools/"]) assert.ok(pathsWithMenu.includes(path), path);
 
 const menuOf = (html) => /<details class="tools-menu">[^]*?<\/details>/.exec(html)?.[0];
 const sharedMenu = menuOf(sitePages.find(({ path }) => path === "/agents/").html);
@@ -223,7 +239,7 @@ async function checkKeyboard() {
   await trigger(page).focus();
   await page.keyboard.press("Enter");
   await page.keyboard.press("Tab");
-  await Promise.all([page.waitForURL(`${ORIGIN}/convert/`), page.keyboard.press("Enter")]);
+  await Promise.all([page.waitForURL(`${ORIGIN}${MENU[0].path}`), page.keyboard.press("Enter")]);
   await close();
   passed("menu with the keyboard");
 }
@@ -273,11 +289,14 @@ async function checkGallery(viewport, colorScheme) {
     assert.ok(await page.locator(`meta[${attribute}="${name}"]`).getAttribute("content"), `${label}: ${name}`);
   }
   assert.equal(await page.locator("h1").textContent(), GALLERY.h1);
-  assert.deepEqual(await page.locator("footer nav a").allTextContents(), ["GitHub", "Documentation", "AI agents", "License"]);
+  assert.deepEqual(await page.locator(".tools-section > h2").allTextContents(), ["Design tools", "Conversion tools"]);
+  assert.deepEqual(await page.locator("footer nav a").allTextContents(), ["GitHub", "Tools", "Documentation", "AI agents", "License"]);
 
   const cards = page.locator(".tool-card");
-  assert.deepEqual(await cards.locator("h2").allTextContents(), TOOLS.map(({ name }) => name));
+  assert.deepEqual(await cards.locator("h3").allTextContents(), TOOLS.map(({ name }) => name));
   assert.deepEqual(await cards.locator("a").evaluateAll((links) => links.map((link) => link.getAttribute("href"))), TOOLS.map(({ path }) => path));
+  const routeLinks = await page.locator(".tool-routes a").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+  assert.deepEqual(routeLinks, CONVERSION_ROUTES, `${label}: all 13 conversion pages discoverable from /tools/`);
 
   const images = await page.locator("main img").evaluateAll((all) => Promise.all(all.map(async (image) => {
     await image.decode();
@@ -322,11 +341,33 @@ async function checkGallery(viewport, colorScheme) {
   passed(label);
 }
 
+async function checkHomepageTools(viewport, colorScheme) {
+  const label = `${viewport.name} ${colorScheme} homepage tools`;
+  const { page, close } = await openPage(viewport, { path: "/", colorScheme });
+  const section = page.locator("#tools");
+  await section.scrollIntoViewIfNeeded();
+  assert.ok(await section.isVisible(), `${label}: section visible`);
+  assert.deepEqual(
+    await section.locator(".home-tool-card h3 a").evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
+    TOOLS.map(({ path }) => path),
+  );
+  assert.equal(await section.locator('.bar a[href="/tools/"]').isVisible(), true, `${label}: Browse all tools link`);
+  assert.deepEqual(await page.locator("footer nav a").allTextContents(), ["GitHub", "Tools", "Documentation", "AI agents", "License"]);
+  assert.equal(await page.locator('footer nav a[href="/tools/"]').isVisible(), true, `${label}: footer Tools link`);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${label}: sideways scroll`);
+  if (SCREENSHOT_DIR && viewport.name !== "small-phone") {
+    await section.screenshot({ path: join(SCREENSHOT_DIR, `home-tools-${viewport.name}-${colorScheme}.png`), animations: "disabled" });
+  }
+  await close();
+  passed(label);
+}
+
 try {
   for (const viewport of VIEWPORTS) {
     for (const colorScheme of ["light", "dark"]) {
       await checkMenu(viewport, colorScheme);
       await checkGallery(viewport, colorScheme);
+      await checkHomepageTools(viewport, colorScheme);
     }
     await checkNavigation(viewport);
   }
