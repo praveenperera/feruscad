@@ -1,4 +1,5 @@
-//! Lower a checked, straight-line FerusCAD build into editable model steps.
+//! Lower a checked FerusCAD build into editable model steps.
+mod expand;
 mod sketch;
 mod solid;
 
@@ -157,7 +158,9 @@ fn capture_scope(source: &Source, name: Key, scope: Scope) -> Result<Capture, Er
             parts: ModelParts::default(),
             notes: vec![],
             calls: BTreeMap::new(),
+            active: Owner::Global,
             guards: vec![],
+            expansion: expand::Expansion::default(),
         };
         state.build()?;
         let notes: Vec<_> = state
@@ -185,8 +188,10 @@ struct Lower<'a> {
     formulas: Vec<(Span, Key, Formula)>,
     parts: ModelParts,
     notes: Vec<(Owner, Transfer)>,
-    calls: BTreeMap<Span, (&'static str, Owner)>,
+    active: Owner,
+    calls: BTreeMap<Site, (&'static str, Owner)>,
     guards: Vec<Guard>,
+    expansion: expand::Expansion,
 }
 
 struct Guard {
@@ -198,7 +203,7 @@ struct Guard {
 }
 
 impl Guard {
-    fn check(&self, captured: &BTreeMap<Span, Key>) -> Option<Check> {
+    fn check(&self, captured: &BTreeMap<Site, Key>) -> Option<Check> {
         let (of, measurement, limit, size) = match (&self.left.kind, &self.right.kind) {
             (Kind::Extent(of, axis), _) => (of, *axis, self.limit, self.right.scalar()?),
             (_, Kind::Extent(of, axis)) => {
@@ -233,15 +238,23 @@ impl Guard {
 // Keep resolved arguments shared. A let can be reused, including after a
 // different binding has shadowed one of the names it read.
 type Value = Rc<Node>;
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Site {
+    span: Span,
+    instance: usize,
+}
+
 struct Node {
+    instance: usize,
     span: Span,
     kind: Kind,
 }
 
 enum Kind {
     Whole(i64),
+    Truth(bool),
     Scalar(Formula),
-    Extent(Span, Measurement),
+    Extent(Site, Measurement),
     Text(String),
     Items(Vec<Value>),
     Call(&'static str, Vec<Option<Resolved>>),
@@ -260,6 +273,7 @@ impl Resolved {
         Self {
             written: span,
             value: Rc::new(Node {
+                instance: 0,
                 span,
                 kind: Kind::Unknown,
             }),
@@ -268,16 +282,26 @@ impl Resolved {
 }
 
 impl Node {
-    fn calls(&self, seen: &mut BTreeMap<Span, (&'static str, Owner)>, owner: &Owner) {
-        match &self.kind {
-            Kind::Call(call, args) if !seen.contains_key(&self.span) => {
-                seen.insert(self.span, (call, owner.clone()));
-                args.iter()
-                    .flatten()
-                    .for_each(|arg| arg.value.calls(seen, owner));
+    fn site(&self) -> Site {
+        Site {
+            span: self.span,
+            instance: self.instance,
+        }
+    }
+    fn calls(&self, seen: &mut BTreeMap<Site, (&'static str, Owner)>, owner: &Owner) {
+        let mut pending = vec![self];
+        let mut lists = BTreeSet::new();
+        while let Some(value) = pending.pop() {
+            match &value.kind {
+                Kind::Call(call, args) if !seen.contains_key(&value.site()) => {
+                    seen.insert(value.site(), (call, owner.clone()));
+                    pending.extend(args.iter().flatten().map(|arg| arg.value.as_ref()));
+                }
+                Kind::Items(items) if lists.insert(value.site()) => {
+                    pending.extend(items.iter().map(AsRef::as_ref));
+                }
+                _ => {}
             }
-            Kind::Items(items) => items.iter().for_each(|item| item.calls(seen, owner)),
-            _ => {}
         }
     }
 
@@ -329,6 +353,9 @@ impl Node {
         if let (Kind::Whole(a), Kind::Whole(b)) = (&self.kind, &other.kind)
             && op != Binary::Divide
         {
+            if let Some(value) = expand::compare(a, op, b) {
+                return Kind::Truth(value);
+            }
             return match op {
                 Binary::Add => a.checked_add(*b),
                 Binary::Subtract => a.checked_sub(*b),
@@ -338,19 +365,39 @@ impl Node {
             }
             .map_or(Kind::Unknown, Kind::Whole);
         }
+        if let (Kind::Truth(a), Kind::Truth(b)) = (&self.kind, &other.kind) {
+            return match op {
+                Binary::And => Kind::Truth(*a && *b),
+                Binary::Or => Kind::Truth(*a || *b),
+                _ => expand::compare(a, op, b).map_or(Kind::Unknown, Kind::Truth),
+            };
+        }
         match (self.scalar(), op, other.scalar()) {
             (Some(a), Binary::Add, Some(b)) => return Kind::Scalar(a + b),
             (Some(a), Binary::Subtract, Some(b)) => return Kind::Scalar(a - b),
             (Some(a), Binary::Multiply, Some(b)) => return Kind::Scalar(a * b),
             (Some(a), Binary::Divide, Some(b)) => return Kind::Scalar(a / b),
+            (Some(a), _, Some(b)) if a.is_fixed() && b.is_fixed() => {
+                let p = Parameters::default();
+                if let (Ok(a), Ok(b)) = (p.value_of(&a), p.value_of(&b))
+                    && a.dimension == b.dimension
+                    && let Some(value) = expand::compare(&a.value, op, &b.value)
+                {
+                    return Kind::Truth(value);
+                }
+            }
             _ => {}
         }
         let wrap = |coords: [Formula; 3]| {
+            if !coords.iter().all(expand::fits) {
+                return Kind::Unknown;
+            }
             Kind::Items(
                 coords
                     .into_iter()
                     .map(|f| {
                         Rc::new(Node {
+                            instance: 0,
                             span: self.span,
                             kind: Kind::Scalar(f),
                         })
@@ -646,6 +693,11 @@ impl Lower<'_> {
         // follow checked declaration sites even through expressions that failed to lower
         let mut pending = vec![body];
         while let Some(span) = pending.pop() {
+            for helper in self.syntax.helper_bodies(span) {
+                if reached.insert(helper) {
+                    pending.push(helper);
+                }
+            }
             for declaration in self.syntax.reads(span) {
                 if let Some(definition) = self.definitions.get(&declaration)
                     && reached.insert(definition.written)
@@ -682,14 +734,31 @@ impl Lower<'_> {
         ));
     }
 
-    fn expr(&self, expr: &Expr) -> Value {
+    fn expr(&mut self, expr: &Expr) -> Value {
         let e = bare(expr);
+        let syntax = self.syntax;
+        if !self.expansion.visit() {
+            return Resolved::unknown(e.span).value;
+        }
+        if let Some((helper, args)) = syntax.helper(e) {
+            return self
+                .inline(helper, args, e.span)
+                .unwrap_or_else(|| Resolved::unknown(e.span).value);
+        }
+        if let Some((name, args)) = syntax.builtin(e) {
+            let kind = self.builtin(name, &args).unwrap_or(Kind::Unknown);
+            return self.node(e.span, kind);
+        }
         let kind = match &e.kind {
             ExprKind::Name(n) => {
-                if let Some(declaration) = self.syntax.declaration(n.span)
-                    && let Some(definition) = self.definitions.get(&declaration)
-                {
-                    return definition.value.clone();
+                if let Some(declaration) = self.syntax.declaration(n.span) {
+                    if let Some(value) = self.expansion.local(declaration) {
+                        return value;
+                    }
+                    if let Some(definition) = self.definitions.get(&declaration) {
+                        return definition.value.clone();
+                    }
+                    return Resolved::unknown(e.span).value;
                 }
                 match n.text.as_ref() {
                     "X" => Kind::Direction(PlannedDirection::Cardinal(CardinalAxis::PosX)),
@@ -701,10 +770,40 @@ impl Lower<'_> {
                     _ => Kind::Unknown,
                 }
             }
+            ExprKind::Bool(b) => Kind::Truth(*b),
+            ExprKind::Unary(Unary::Not, x) => self
+                .expr(x)
+                .truth()
+                .map_or(Kind::Unknown, |v| Kind::Truth(!v)),
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let branch = match self.expr(condition).truth() {
+                    Some(true) => Some(then),
+                    Some(false) => otherwise.as_ref(),
+                    None => None,
+                };
+                return branch
+                    .and_then(|b| self.scoped(b))
+                    .unwrap_or_else(|| Resolved::unknown(e.span).value);
+            }
+            ExprKind::Block(block) => {
+                return self
+                    .scoped(block)
+                    .unwrap_or_else(|| Resolved::unknown(e.span).value);
+            }
+            ExprKind::For(step) => {
+                return self
+                    .unroll(step, e.span)
+                    .unwrap_or_else(|| Resolved::unknown(e.span).value);
+            }
             ExprKind::Real(q) => Kind::Scalar(Formula::fixed(*q)),
             ExprKind::Whole(0) => self
                 .syntax
                 .zero(e.span)
+                .filter(|q| q.dimension != feruscad_units::Dimension::NONE)
                 .map_or(Kind::Whole(0), |q| Kind::Scalar(Formula::fixed(q))),
             ExprKind::Whole(n) => Kind::Whole(*n),
             ExprKind::Text(parts) => match &parts[..] {
@@ -742,7 +841,7 @@ impl Lower<'_> {
                 axis.and_then(|i| v.component(i)).unwrap_or(Kind::Unknown)
             }
             _ => {
-                if let Some((name, slots)) = self.syntax.call(e) {
+                if let Some((name, slots)) = syntax.call(e) {
                     Kind::Call(
                         name,
                         slots
@@ -755,13 +854,13 @@ impl Lower<'_> {
                             })
                             .collect(),
                     )
-                } else if let Some(of) = self.syntax.absolute(e.span) {
+                } else if let Some(of) = syntax.absolute(e.span) {
                     let x = self.expr(of);
                     match x.kind {
                         Kind::Whole(n) => n.checked_abs().map_or(Kind::Unknown, Kind::Whole),
                         _ => x.scalar().map_or(Kind::Unknown, |x| Kind::Scalar(x.abs())),
                     }
-                } else if let Some(of) = self.syntax.squared(e.span) {
+                } else if let Some(of) = syntax.squared(e.span) {
                     self.expr(of)
                         .scalar()
                         .map_or(Kind::Unknown, |x| Kind::Scalar(x.squared()))
@@ -770,7 +869,19 @@ impl Lower<'_> {
                 }
             }
         };
-        Rc::new(Node { span: e.span, kind })
+        let node = self.node(e.span, kind);
+        match node.call() {
+            "part" | "part_of_bodies" => {
+                self.expansion.record_caller(node.site());
+                node
+            }
+            "join_all" | "cut_all" => self.boolean_list(&node).unwrap_or(node),
+            "polar" => self.polar(&node).unwrap_or(node),
+            "rounded_rectangle" if self.rounded_dimensions(&node).is_none() => {
+                Resolved::unknown(e.span).value
+            }
+            _ => node,
+        }
     }
 
     fn bind(&mut self, b: &Binding) {
@@ -792,7 +903,9 @@ impl Lower<'_> {
         } else {
             Owner::Binding(span)
         };
+        let previous = std::mem::replace(&mut self.active, owner.clone());
         let mut v = self.expr(&b.value);
+        self.active = previous;
         // an extent needs the finished solid, so it cannot be a parameter equation
         if self.syntax.real(&b.value) && !matches!(v.kind, Kind::Extent(..)) {
             if let (Ok(mut k), Some(f)) = (name.text.parse::<Key>(), v.scalar()) {
@@ -803,6 +916,7 @@ impl Lower<'_> {
                 }
                 self.formulas.push((span, k.clone(), f));
                 v = Rc::new(Node {
+                    instance: 0,
                     span: b.value.span,
                     kind: Kind::Scalar(Formula::of(&k)),
                 });
@@ -823,7 +937,7 @@ impl Lower<'_> {
         );
     }
 
-    fn discarded(&mut self, represented: &BTreeMap<Span, (&'static str, Owner)>) {
+    fn discarded(&mut self, represented: &BTreeMap<Site, (&'static str, Owner)>) {
         // a result can be discarded without a question mark. The SDK also checks
         // side indices immediately, before it returns the face name
         static FALLIBLE: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
@@ -835,8 +949,9 @@ impl Lower<'_> {
                 .chain(["side"])
                 .collect()
         });
-        for (span, (call, owner)) in std::mem::take(&mut self.calls) {
-            if !represented.contains_key(&span) && FALLIBLE.contains(call) {
+        for (site, (call, owner)) in std::mem::take(&mut self.calls) {
+            let span = site.span;
+            if !represented.contains_key(&site) && FALLIBLE.contains(call) {
                 let (owner, kind) = match call {
                     "mated" => (Owner::Global, IntentKind::Mates),
                     "verify" | "check_clearance" | "check_inter_group_clearance" => {
@@ -877,7 +992,7 @@ impl Lower<'_> {
         let text = reason
             .unwrap_or_else(|| self.source.slice(e.span))
             .to_string();
-        let comparison = || {
+        let mut comparison = || {
             let ExprKind::Binary {
                 left,
                 operator,
@@ -937,6 +1052,7 @@ impl Lower<'_> {
                 Resolved {
                     written: span,
                     value: Rc::new(Node {
+                        instance: 0,
                         span,
                         kind: Kind::Scalar(left.clone()),
                     }),

@@ -421,6 +421,30 @@ impl Checker<'_> {
         let own = &receiver.value;
         if let Some(ranges) = &mut self.ranges {
             use crate::ranges::scalar::Math;
+            if ranges.capture.is_some()
+                && matches!(
+                    function.does,
+                    Does::Sin
+                        | Does::Cos
+                        | Does::Tan
+                        | Does::Sqrt
+                        | Does::Min
+                        | Does::Max
+                        | Does::List(OfList::Flat | OfList::Concat)
+                )
+            {
+                let arguments = std::iter::once(receiver.expr.span)
+                    .chain(rest.iter().map(|e| e.span))
+                    .collect();
+                ranges.builtins.insert(
+                    span,
+                    crate::ranges::scalar::Builtin {
+                        name: function.name,
+                        signature: function.signature,
+                        arguments,
+                    },
+                );
+            }
             let math = match function.does {
                 Does::Abs => Some(Math::Abs),
                 Does::Squared => Some(Math::Squared),

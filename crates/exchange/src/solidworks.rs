@@ -417,6 +417,15 @@ pub fn write_solidworks(
             }
         }
     };
+    if planned.print.is_some() {
+        out.transfers.push(evidence(
+            key.as_str(),
+            "print",
+            Origin::Authored,
+            Outcome::Unsupported,
+            "print_orientation",
+        ));
+    }
     for (requirement, status) in model.requirements() {
         let mut item = evidence(
             requirement.name.as_str(),

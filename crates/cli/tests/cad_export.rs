@@ -249,7 +249,7 @@ fn partial_capture_uses_only_the_verified_part_and_explains_the_loss() {
         )
         .replace(
             "let top = rectangle(width: 10mm, height: 8mm, at: (30mm, 0mm))?.extrude(2mm)?",
-            "let top = base.moved((30mm, 0mm, 0mm))?",
+            "let top = base.moved(mirror(through: FRONT))?.moved((30mm, 12mm, 0mm))?",
         );
     let folder = Folder::new(
         "cad-partial",
@@ -995,7 +995,7 @@ fn omitted_drivers_and_unknown_design_changes_block_strict_history() {
             "line 2: 4mm * 90deg.radians()",
         ),
         (
-            "fn size_of_pin() -> Length { 5mm }",
+            "fn size_of_pin() -> Length { 5mm + 1mm * 0deg.radians() }",
             "let h = size_of_pin()",
             "size_of_pin()",
         ),
@@ -1506,9 +1506,44 @@ fn build() -> Result<Design> {
 }
 
 #[test]
+fn native_export_distinguishes_inlined_geometry_from_unsupported_motion() {
+    let model = r#"//! Pin and plate
+/// Pin height
+input tall: Length = 5mm in 3mm..=9mm
+fn size_of_pin() -> Length { tall + 1mm }
+fn build() -> Result<Design> {
+    let stock = rectangle(width: 6mm, height: 4mm, at: (3mm, 2mm))?.extrude(size_of_pin())?
+    let plate = stock.moved((30mm, 0mm, 0mm))?
+    design(parts: [part("pin", stock)?, part("plate", plate)?])
+}"#;
+    let folder = Folder::new("cad-inlined", &[("model.fcad", model)]);
+    let report = export(
+        &folder,
+        &[STRICT_PIN, &["--fcstd", "pin.FCStd", "--ipt", "pin.IPT"]].concat(),
+    );
+    assert_eq!(
+        report["export"]["fcstd_history"]["editability"],
+        "editable_history"
+    );
+    assert_eq!(
+        report["export"]["cad"][0]["editability"],
+        "editable_history"
+    );
+    assert!((reopen(&folder, "pin.IPT").volume() - 144.).abs() < 0.01);
+    let reason = refuse_part(
+        &folder,
+        "plate",
+        "--ipt",
+        "plate.IPT",
+        "rigid motion is unsupported",
+    );
+    assert!(!reason.contains("capture_omission"));
+}
+
+#[test]
 fn freecad_falls_back_only_for_the_requested_part_and_names_the_missing_driver() {
     let model = r#"//! Plate and pin
-fn size_of_pin() -> Length { 5mm }
+fn size_of_pin() -> Length { 5mm + 1mm * 0deg.radians() }
 fn build() -> Result<Design> {
     let plate = part("plate", rectangle(width: 10mm, height: 5mm, at: (30mm, 0mm))?.extrude(4mm)?)?
     let pin = part("pin", circle(radius: 3mm)?.extrude(size_of_pin())?)?

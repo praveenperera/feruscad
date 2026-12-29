@@ -22,6 +22,10 @@ fn every_formula_node_round_trips_through_the_public_view() {
             FormulaExpr::Parameter(name) => Formula::parameter(name.clone()),
             FormulaExpr::Negative(inner) => -rebuild(inner),
             FormulaExpr::Absolute(inner) => rebuild(inner).abs(),
+            FormulaExpr::Sin(inner) => rebuild(inner).sin(),
+            FormulaExpr::Cos(inner) => rebuild(inner).cos(),
+            FormulaExpr::Tan(inner) => rebuild(inner).tan(),
+            FormulaExpr::Sqrt(inner) => rebuild(inner).sqrt(),
             FormulaExpr::Squared(inner) => rebuild(inner).squared(),
             FormulaExpr::Both(left, op, right) => {
                 let left = rebuild(left);
@@ -31,6 +35,7 @@ fn every_formula_node_round_trips_through_the_public_view() {
                     FormulaOp::Minus => left - right,
                     FormulaOp::Times => left * right,
                     FormulaOp::Over => left / right,
+                    FormulaOp::Minimum => left.min(right),
                     FormulaOp::Maximum => left.max(right),
                 }
             }
@@ -41,8 +46,34 @@ fn every_formula_node_round_trips_through_the_public_view() {
     let gap = (-(width / 2. - Formula::mm(3.))).abs();
     let area = Formula::mm(4.) * Formula::mm(5.);
     let original = (gap + Formula::mm(1.)).squared().maximum(area);
+    let a = Formula::of(&key("angle"));
+    let original =
+        original.sqrt().min(Formula::mm(8.)) * (a.clone().sin() + a.clone().tan() - a.cos());
     let rebuilt = rebuild(original.view());
     assert_eq!(rebuilt, original);
+}
+
+#[test]
+fn roots_and_trig_check_units_and_domain() {
+    let p = Parameters::default();
+    for bad in [
+        Formula::number(-1.).sqrt(),
+        Formula::mm(1.).sqrt(),
+        Formula::mm(1.).sin(),
+        Formula::number(2.).cos(),
+        Formula::degrees(90.).tan(),
+        Formula::mm(1.).min(Formula::degrees(1.)),
+    ] {
+        assert!(p.value_of(&bad).is_err(), "{bad}");
+    }
+    for (expr, want) in [
+        (Formula::mm(4.).squared().sqrt(), Formula::mm(4.)),
+        (Formula::number(9.).sqrt(), Formula::number(3.)),
+        (Formula::degrees(90.).sin(), Formula::number(1.)),
+        (Formula::degrees(180.).cos(), Formula::number(-1.)),
+    ] {
+        assert_eq!(p.value_of(&expr).unwrap(), p.value_of(&want).unwrap());
+    }
 }
 
 fn measured(part: &str, size: Formula) -> Result<ParametricModel, ModelError> {
@@ -180,4 +211,24 @@ fn rebuilt_stages_expose_intermediate_solids() {
     assert!(second.volume() < first.volume() - 250.);
     assert_eq!(second.volume(), part.solid.volume());
     let _ = PlaneName::Xy;
+}
+
+#[test]
+fn rounded_corners_leave_room_for_straight_edges() {
+    use feruscad_files::parametric::PlannedLoop;
+    let mm = Formula::mm;
+    let p = Parameters::default();
+    let resolve = |w, h, r| PlannedLoop::rounded_dimensions(&p, &mm(w), &mm(h), &mm(r));
+    assert_eq!(resolve(8., 10., 0.).unwrap(), [8., 10., 0.]);
+    assert_eq!(resolve(8., 10., 3.).unwrap(), [8., 10., 3.]);
+    for (w, h, r) in [
+        (8., 10., 4.),
+        (8., 6., 3.),
+        (0., 2., 0.),
+        (2., -1., 0.),
+        (8., 8., -1.),
+    ] {
+        assert!(resolve(w, h, r).is_err());
+    }
+    assert!(PlannedLoop::rounded_dimensions(&p, &mm(8.), &mm(10.), &Formula::number(2.)).is_err());
 }

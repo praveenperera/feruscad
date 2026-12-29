@@ -449,8 +449,7 @@ fn build() -> Result<Design> {
 }
 
 #[test]
-fn frames_and_mirrors_need_live_transforms() {
-    shape_gap(3, ".moved(", &format!("{STOCK}.moved((1mm,2mm,3mm))?"));
+fn mirrors_still_need_live_transforms() {
     shape_gap(
         3,
         "mirror(",
@@ -458,41 +457,160 @@ fn frames_and_mirrors_need_live_transforms() {
     );
 }
 
+pub(super) fn moving_plate() -> Source {
+    let source = Source::new(
+        "moving.fcad",
+        r#"//! Drilled plate
+/// Pin height
+input rise: Length = 5mm in 4mm..=8mm
+/// Plate rotation
+input spin: Angle = 20deg in 10deg..=40deg
+fn build() -> Result<Design> {
+    let w = sqrt(rise * rise) + 30mm
+    let r = min(3mm, max(1mm, rise / 2))
+    let pos = polar(radius: 1mm, angle: spin)
+    let plate = rounded_rectangle(width: w, height: 20mm, radius: r, at: pos)?.extrude(3mm)?
+    let left = cylinder(radius: 2mm, height: rise, at: (-10mm, 0mm, 2mm))?
+    let right = cylinder(radius: 2mm, height: rise, at: (10mm, 0mm, 2mm))?
+    let rod = cylinder_along(radius: 1mm, from: (0mm, -1mm, -1mm), to: (1mm, 0mm, rise))?
+    let bore = cylinder(radius: 1mm, height: rise, at: (5mm, 0mm, -0.5mm))?
+    let tools = [[rod]].flat().concat([bore])
+    let drilled = join_all([plate,left])?.join_all([right])?.cut_all(tools)?
+    let by = turn(spin, around: Z).then((rise * cos(spin), rise * sin(spin), rise * tan(spin)))
+    design(parts: [part("sample", drilled.moved(by)?, print: turn(spin, around: X))?])
+}"#,
+    );
+    let initial = strict(&source, "sample");
+    assert_eq!(initial.parts()[0].single_body().unwrap().stage_count(), 6);
+    super::verify_edits(&source, &initial);
+    source
+}
+
 #[test]
-fn pattern_needs_a_seed_and_count() {
-    gap(
-        4,
-        &Source::new(
-            "pattern.fcad",
-            r#"//! Row of bores
+fn fixed_rows_expand_but_input_counts_and_guards_do_not() {
+    let source = Source::new(
+        "pattern.fcad",
+        r#"//! Row of bores
+/// Center spacing
+input apart: Length = 10mm in 8mm..=16mm
 fn build() -> Result<Design> {
     let stock = rectangle(width: 30mm, height: 20mm)?.extrude(6mm)?
-    let tools = for x in [-5mm, 5mm] { cylinder(radius: 2mm, height: 8mm, at: (x,0mm,-1mm))? }
+    let points: List<(Length, Int)> = [(-apart / 2, -1), (0mm, 0), (apart / 2, 1)]
+    let tools = for (x, i) in points if i.abs() == 1 {
+        cylinder(radius: 2mm, height: 8mm, at: (x,0mm,-1mm))?
+    }
     design(parts: [part("sample", stock.cut_all(tools)?)?])
 }"#,
+    );
+    let built = strict(&source, "sample");
+    assert_eq!(built.parts()[0].single_body().unwrap().stage_count(), 3);
+    check_edit(&source, &built, "apart", mm(14.).into());
+    for series in ["0..cols", "0..=2 if i < cols"] {
+        let source = Source::new(
+            "dynamic.fcad",
+            format!(
+                r#"//! Dynamic row
+/// Number of holes
+input cols: Int = 2 in 1..=3
+fn build() -> Result<Design> {{
+    let tools = for i in {series} {{ cylinder(radius: 1mm, height: 8mm, at: (4mm * i,0mm,-1mm))? }}
+    design(parts: [part("sample", {STOCK}.cut_all(tools)?)?])
+}}"#
+            ),
+        );
+        gap(4, &source, Gap::NoPart(IntentKind::Features), "for i in");
+    }
+}
+
+#[test]
+fn expansion_limits_and_discarded_helper_work_are_visible() {
+    let source = Source::new(
+        "large.fcad",
+        format!(
+            r#"//! Bounded expansion
+fn build() -> Result<Design> {{
+    let tools = for i in 0..2049 if i == 1 {{ cylinder(radius: 2mm, height: 8mm, at: (0mm,0mm,-1mm))? }}
+    design(parts: [part("sample", {STOCK}.cut_all(tools)?)?])
+}}"#
         ),
-        Gap::NoPart(IntentKind::Features),
-        "for x in",
+    );
+    gap(4, &source, Gap::NoPart(IntentKind::Features), "for i in");
+    let source = Source::new(
+        "discarded.fcad",
+        r#"//! Discarded tool
+fn slab() -> Result<Solid> {
+    let _ = circle(radius: 1mm)?
+    rectangle(width: 30mm, height: 20mm)?.extrude(6mm)
+}
+fn build() -> Result<Design> {
+    let stock=slab()?
+    design(parts: [part("sample", stock)?])
+}"#,
+    );
+    gap(
+        4,
+        &source,
+        Gap::Partial(IntentKind::Features),
+        "circle(radius:",
     );
 }
 
 #[test]
-fn helper_needs_a_scope() {
-    gap(
-        5,
-        &Source::new(
-            "helper.fcad",
-            r#"//! Local radius
-fn pin(r: Length) -> Result<Solid> {
-    cylinder(radius: r, height: 8mm, at: (0mm,0mm,0mm))
+fn helper_arguments_and_local_shadowing_stay_live() {
+    let source = Source::new(
+        "helper.fcad",
+        r#"//! Local radius
+/// Cylinder radius
+input r: Length = 3mm in 2mm..=4mm
+/// Base level
+input z: Length = 1mm in 0mm..=5mm
+fn level() -> Result<Plane> { plane(at: (0mm,0mm,z), facing: Z) }
+fn pin(height: Length, diameter: Length) -> Result<Solid> {
+    let r = diameter / 2
+    circle(radius: r)?.extrude(height, on: level()?)
 }
 fn build() -> Result<Design> {
-    design(parts: [part("sample", pin(3mm)?)?])
+    let first = pin(diameter: 2 * r, height: 8mm)?
+    let other = pin(height: 6mm, diameter: 4mm)?.moved((12mm,0mm,0mm))?
+    design(parts: [part("sample", first)?,part("other", other)?])
 }"#,
-        ),
-        Gap::NoPart(IntentKind::Sketches),
-        "pin(3mm)",
     );
+    let built = strict(&source, "sample");
+    assert_eq!(built.model().parameters().formulas().len(), 2);
+    super::verify_edits(&source, &built);
+    let other = strict(&source, "other");
+    assert!(other.model().parameters().value(&key("r")).is_err());
+    check_edit(&source, &other, "z", mm(4.).into());
+}
+
+#[test]
+fn signed_pads_keep_the_authored_caps_after_edits() {
+    let source = Source::new(
+        "negative.fcad",
+        r#"//! Downward stock
+/// Depth below the sketch
+input drop: Length = 5mm in 2mm..=10mm
+fn build() -> Result<Design> {
+    let body = rectangle(width: 10mm, height: 6mm)?.extrude(-drop)?.named("slab")?
+    design(parts: [part("sample",body)?])
+}"#,
+    );
+    let built = strict(&source, "sample");
+    let edited = check_edit(&source, &built, "drop", mm(9.).into());
+    for (plan, h) in [(&built, 5.), (&edited, 9.)] {
+        let solid = &plan.parts()[0].single_body().unwrap().solid;
+        assert_eq!((solid.bounds().low.z, solid.bounds().high.z), (-h, 0.));
+        assert!((solid.volume() - 60. * h).abs() < 1e-8);
+        let topology = solid.topology().unwrap();
+        let slab = FaceName::feature("slab");
+        for (cap, z, sign) in [(slab.start(), 0., 1.), (slab.end(), -h, -1.)] {
+            let face = topology.named_face(&cap).unwrap();
+            let feruscad_kernel::Surface::Flat { through, outward } = face.surface() else {
+                panic!("lost cap")
+            };
+            assert_eq!((through.z, outward.vector().z), (z, sign));
+        }
+    }
 }
 
 #[test]
@@ -588,6 +706,17 @@ fn build() -> Result<Design> {{
             lower(&source, key("model")),
             lower_part(&source, key("model"), key("sample")),
         ] {
+            if name == "print" {
+                let model = result.unwrap().into_complete().unwrap();
+                let Replay::Editable(plan) = replay(&model, design.parts()) else {
+                    panic!("fixed part")
+                };
+                assert_eq!(
+                    plan.parts()[0].print.unwrap().point(v3(1., 2., 3.)),
+                    v3(1., -2., -3.)
+                );
+                continue;
+            }
             let super::Fidelity::PartialEditableIr(losses) =
                 super::measure(&source, design.parts(), result)
             else {
@@ -1114,4 +1243,109 @@ fn a_siblings_placement_loss_cannot_hide_a_shifted_pin() {
     .rebuild()
     .unwrap();
     super::compare_retained(&source, design.parts(), &shifted, &notes);
+}
+
+#[test]
+fn real_ladder_models_rebuild_after_edits() {
+    for (path, text, part, input, value) in [
+        (
+            "electronics-box.fcad",
+            include_str!("../../../../models/ladder/electronics-box.fcad"),
+            "part",
+            "length",
+            90.,
+        ),
+        (
+            "ribbed-cover.fcad",
+            include_str!("../../../../models/ladder/ribbed-cover.fcad"),
+            "part",
+            "wall",
+            2.5,
+        ),
+        (
+            "sensor-housing.fcad",
+            include_str!("../../../../models/ladder/sensor-housing.fcad"),
+            "plate",
+            "length",
+            95.,
+        ),
+        (
+            "shelf-bracket.fcad",
+            include_str!("../../../../models/ladder/shelf-bracket.fcad"),
+            "part",
+            "height",
+            90.,
+        ),
+        (
+            "vent-grille.fcad",
+            include_str!("../../../../models/ladder/vent-grille.fcad"),
+            "part",
+            "thick",
+            5.,
+        ),
+    ] {
+        let source = Source::new(path, text);
+        let initial = strict(&source, part);
+        assert_eq!(
+            initial.parts()[0].print.is_some(),
+            matches!(path, "ribbed-cover.fcad" | "shelf-bracket.fcad")
+        );
+        let after = check_edit(&source, &initial, input, mm(value).into());
+        assert!(
+            after.parts()[0].single_body().unwrap().solid.volume()
+                > initial.parts()[0].single_body().unwrap().solid.volume(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn real_parts_keep_live_geometry_and_disclose_cross_part_checks() {
+    for (path, text, parts, input, value) in [
+        (
+            "starter.fcad",
+            include_str!("../../../../examples/starter.fcad"),
+            &["base"][..],
+            "width",
+            70.,
+        ),
+        (
+            "snap-cover.fcad",
+            include_str!("../../../../models/ladder/snap-cover.fcad"),
+            &["frame", "cover"][..],
+            "high",
+            12.,
+        ),
+        (
+            "plant-pot.fcad",
+            include_str!("../../../../site/demos/plant-pot/model.fcad"),
+            &["pot", "tray"][..],
+            "diameter",
+            105.,
+        ),
+    ] {
+        let source = Source::new(path, text);
+        for name in parts {
+            let Ok(Capture::Partial(partial)) = lower_part(&source, key("model"), key(name)) else {
+                panic!("{path} {name}")
+            };
+            assert!(!partial.omissions().is_empty());
+            assert!(
+                partial
+                    .omissions()
+                    .iter()
+                    .all(|t| t.what == IntentKind::Requirements),
+                "{path} {name} {:?}",
+                partial.omissions()
+            );
+            let initial = partial.into_partial_model().rebuild().unwrap();
+            compare(&initial, selected(&evaluate(&source, &[]), name));
+            let after = check_edit(&source, &initial, input, mm(value).into());
+            assert_ne!(
+                after.parts()[0].single_body().unwrap().solid.bounds(),
+                initial.parts()[0].single_body().unwrap().solid.bounds(),
+                "{path} {name}"
+            );
+        }
+    }
 }

@@ -138,6 +138,15 @@ impl Told<'_> {
             };
             self.say(what, of, Origin::Authored, outcome, why);
         }
+        for part in model.parts().iter().filter(|p| p.print.is_some()) {
+            self.say(
+                IntentKind::Requirements,
+                Some(ItemId::Model),
+                Origin::Authored,
+                Outcome::Unsupported,
+                &format!("print orientation of {} is not stored", part.name),
+            );
+        }
         for own in model.mates() {
             let of = model.mate_id(&own.name).map(ItemId::Mate);
             let why = "the parts are at the places that it gave, and nothing holds them there";

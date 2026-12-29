@@ -1462,3 +1462,30 @@ fn zero_offset_face_pocket_keeps_editable_history() {
         Err(FusionExportError::StrictHistoryRefused { .. })
     ));
 }
+
+#[test]
+fn downward_pads_refuse_unsigned_native_history() {
+    let first = pad(
+        "stock",
+        rectangle(of("width"), of("depth"), 0., 0.),
+        -of("thick"),
+    );
+    let built = model(first, vec![]).rebuild().unwrap();
+    let plate = key("plate");
+    assert_eq!(
+        built.parts()[0].single_body().unwrap().solid.bounds().low.z,
+        -10.
+    );
+    assert!(matches!(write_fusion(&built,&plate,HistoryMode::Strict),
+        Err(FusionExportError::StrictHistoryRefused { reasons,.. }) if reasons.iter().any(|r| r.outcome==Outcome::Unsupported)));
+    #[cfg(feature = "inventor")]
+    assert!(
+        matches!(feruscad_exchange::export_inventor(&built,&plate,HistoryMode::Strict),
+        Err(feruscad_exchange::InventorExportError::StrictHistoryRefused { reasons,.. }) if reasons.iter().any(|r| r.outcome==Outcome::Unsupported))
+    );
+    #[cfg(feature = "solidworks")]
+    assert!(
+        matches!(feruscad_exchange::write_solidworks(&built,&plate,HistoryMode::Strict),
+        Err(feruscad_exchange::SolidworksExportError::StrictHistoryRefused { reasons,.. }) if reasons.iter().any(|r| r.outcome==Outcome::Unsupported))
+    );
+}

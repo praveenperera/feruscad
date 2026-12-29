@@ -159,6 +159,7 @@ pub enum FeatureKind {
     Pocket,
     Fillet,
     Chamfer,
+    Move,
     /// Finished faces from a file
     Imported,
     /// Finished faces of a step without a description
@@ -198,6 +199,13 @@ pub struct GraphSketch {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[expect(missing_docs, reason = "the variants explain their fields")]
 pub enum GraphElement {
+    RoundedRectangle {
+        name: String,
+        center: [f64; 2],
+        width: f64,
+        height: f64,
+        radius: f64,
+    },
     Line {
         name: String,
         from: [f64; 2],

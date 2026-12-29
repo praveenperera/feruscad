@@ -271,6 +271,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn coincident_pairs_remove_two_directions_each_at_every_scale() {
+        use crate::{Sketch, SketchRule};
+        for scale in [1. / 1024., 1., 65536.] {
+            let mut sketch = Sketch::new();
+            let place = v2(-3., 5.) * scale;
+            let a = sketch.pin(place);
+            let b = sketch.pin(v2(2., -1.) * scale);
+            let c = sketch.pin(v2(-4., -4.) * scale);
+            for (pin, freedom) in [(b, 4), (c, 2)] {
+                sketch.require(SketchRule::Distance {
+                    a,
+                    b: pin,
+                    length: 0.,
+                });
+                assert_eq!(sketch.solve().unwrap().freedom(), freedom);
+            }
+            sketch.require(SketchRule::At { pin: a, place });
+            let solved = sketch.solve().unwrap();
+            assert_eq!(solved.freedom(), 0);
+            for pin in [a, b, c] {
+                assert_eq!(solved.place(pin).unwrap(), place);
+            }
+        }
+    }
+
+    #[test]
     fn nonlinear_slopes_accumulate_at_shared_pins() {
         let rules = [
             Condition::Distance([0, 1], 5.0),

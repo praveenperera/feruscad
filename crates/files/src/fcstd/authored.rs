@@ -27,6 +27,10 @@ fn expression(expr: &FormulaExpr, owner: &str) -> String {
         FormulaExpr::Parameter(key) => format!("{owner}.p_{key}"),
         FormulaExpr::Negative(e) => format!("(-{})", render(e)),
         FormulaExpr::Absolute(e) => format!("abs({})", render(e)),
+        FormulaExpr::Sin(e) => format!("sin({})", render(e)),
+        FormulaExpr::Cos(e) => format!("cos({})", render(e)),
+        FormulaExpr::Tan(e) => format!("tan({})", render(e)),
+        FormulaExpr::Sqrt(e) => format!("sqrt({})", render(e)),
         FormulaExpr::Squared(e) => format!("({} ^ 2)", render(e)),
         FormulaExpr::Both(a, op, b) => {
             let (a, b) = (render(a), render(b));
@@ -35,6 +39,7 @@ fn expression(expr: &FormulaExpr, owner: &str) -> String {
                 FormulaOp::Minus => "-",
                 FormulaOp::Times => "*",
                 FormulaOp::Over => "/",
+                FormulaOp::Minimum => return format!("min({a}; {b})"),
                 FormulaOp::Maximum => return format!("max({a}; {b})"),
             };
             format!("({a} {sign} {b})")
@@ -78,6 +83,7 @@ fn bind_plane(
             }
             Ok(())
         }
+        PlannedPlane::Axial { .. } => Err("cylinder axis cannot be bound in FreeCAD"),
         PlannedPlane::Facing(facing) => {
             if !facing.normal.is_fixed() || facing.x.as_ref().is_some_and(|dir| !dir.is_fixed()) {
                 return Err("parametric datum plane orientation cannot be bound in FreeCAD");
@@ -176,6 +182,7 @@ fn feature(
         (sketch, Some(on), None, Action::Pad(p.height), p)
     } else {
         match &plan.then[row - 1].work {
+            Work::Move(_) => return Err("rigid moves cannot be bound in FreeCAD"),
             Work::Boolean { op, .. } => return Err(op.extrusion_limit()),
             Work::Pad { on, sketch, height } => {
                 let Step::Join(all) = stage.history.step() else {
@@ -238,6 +245,9 @@ fn feature(
             }
         }
     };
+    if matches!(action, Action::Pad(h) if h < 0.) {
+        return Err("negative pad height cannot be bound in FreeCAD");
+    }
     let state = part
         .sketches
         .iter()
@@ -295,6 +305,7 @@ fn feature(
                 };
                 bind_along_normal(&mut rules, state, &offset);
             }
+            PlannedPlane::Axial { .. } => return Err("cylinder axis cannot be bound in FreeCAD"),
             PlannedPlane::Facing(facing) => {
                 if !facing.normal.is_fixed()
                     || facing.x.as_ref().is_some_and(|dir| !dir.is_fixed())

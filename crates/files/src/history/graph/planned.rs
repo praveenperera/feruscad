@@ -326,13 +326,17 @@ fn chain(
                 Work::Pad { .. } => FeatureKind::Pad,
                 Work::Pocket { .. } => FeatureKind::Pocket,
                 Work::Round { .. } => FeatureKind::Fillet,
+                Work::Move(_) => FeatureKind::Move,
                 Work::Chamfer { .. } => FeatureKind::Chamfer,
             },
             origin: Origin::from(own.origin).as_str(),
             needs,
             on: own.faces().into_iter().map(GraphFaceName::from).collect(),
             sizes: sizes(own.sizes(), known),
-            place: state.map(place_of),
+            place: match &own.work {
+                Work::Move(by) => by.resolve(known).ok().map(Placement::numbers),
+                _ => state.map(place_of),
+            },
             sketch: state.zip(own.sketch()).map(|(state, plan)| GraphSketch {
                 id: sketch_id(&own.name),
                 ..sketch(plan, state, known, own.origin.into())
@@ -370,6 +374,18 @@ fn sketch(
                     to: pair(places[b.as_str()]),
                 }));
             }
+            PlannedLoop::RoundedRectangle {
+                center,
+                width,
+                height,
+                radius,
+            } => elements.push(GraphElement::RoundedRectangle {
+                name: format!("around {center}"),
+                center: pair(places[center.as_str()]),
+                width: amount(known, width).0,
+                height: amount(known, height).0,
+                radius: amount(known, radius).0,
+            }),
             PlannedLoop::Circle { center, radius } => elements.push(GraphElement::Circle {
                 name: format!("around {center}"),
                 center: pair(places[center.as_str()]),
@@ -387,6 +403,12 @@ fn sketch(
         .into_iter()
         .chain(plan.holes())
         .filter_map(|own| match own {
+            PlannedLoop::RoundedRectangle { center, .. } => Some(GraphConstraint {
+                kind: "rounded_rectangle",
+                origin: origin.as_str(),
+                of: vec![format!("around {center}")],
+                sizes: sizes(own.sizes(), known),
+            }),
             PlannedLoop::Circle { center, .. } => Some(GraphConstraint {
                 kind: "radius",
                 origin: origin.as_str(),

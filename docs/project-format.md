@@ -100,7 +100,9 @@ A role has to fit its folder. The other roles are `ledger`, `verifications`, `im
 ```
 
 A value has its amount in the stored unit, which is mm, degrees, tonnes, seconds and kelvin, with the exponents of its unit such as
-`"length": 1`. The signs are `plus`, `minus`, `times`, `over`, `maximum`, `negative`, `absolute` and `squared`.
+`"length": 1`. The signs are `plus`, `minus`, `times`, `over`, `minimum`, `maximum`, `negative`, `absolute`, `squared`, `sin`, `cos`, `tan` and `sqrt`.
+The three trigonometric operations take an angle and return a number. A square root takes a
+nonnegative area or unitless number and returns a length or unitless number, respectively.
 Sketches keep their point definitions, constraints and loop orientation. Plane and face offsets are
 stored on the support itself (legacy `sketch.offset` fields are still accepted on read and migrated
 onto the plane or face support). A `pad` or `pocket` uses a sketch on a plane (`plane`), a flat face
@@ -110,6 +112,17 @@ Datum planes (`on`) use either a short canonical plane name (`"xy"`, `"xz"`, `"y
 `{"facing": {"origin": [x, y, z], "normal": ..., "x": ...}}` for a general parametric frame whose
 directions are `{"cardinal": "pos_x" | ...}` or `{"vector": [x, y, z]}`. Pockets keep the direction
 of a finite cut or an explicit through cut. Requirements can also measure the final size or volume.
+
+An `axial` plane stores the origin and a vector normal for a cylinder between two points.
+Pad and prism heights are signed. The start cap stays on the sketch plane. A negative
+height puts the end cap on the opposite side of the plane from its normal.
+A `rounded_rectangle` loop has a center point key and length formulas for width, height
+and radius. The radius must be nonnegative and its diameter less than both side lengths.
+
+A `move` step transforms the current solid. A part can also store an optional `print` transform
+that changes only its orientation and position for printing. Both use `translate` with three
+length formulas, `rotate_axis` with a signed cardinal axis and angle formula, or `compose`
+with a list of transforms applied in order.
 
 A single-body part whose body has the same name as the part writes its `first` step and ordered
 `then` list directly on the part. A multi-body part (or a single-body part whose body has a distinct

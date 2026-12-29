@@ -365,6 +365,9 @@ impl Plan<'_> {
         else {
             bail!("imported body has no construction steps")
         };
+        if self.sizes.source.value_of(height)?.value < 0. {
+            bail!("negative pad height is unsupported");
+        }
         require_unoffset_xy(on)?;
         let (drawing, region) = self.draw(&first.name, sketch)?;
         let h = self
@@ -512,6 +515,7 @@ impl Plan<'_> {
             topology.named_face(face)?;
         }
         match &step.work {
+            Work::Move(_) => bail!("rigid motion is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
             Work::Round {
                 edges,
@@ -559,6 +563,9 @@ impl Plan<'_> {
                 Ok(why)
             }
             Work::Pad { on, sketch, height } => {
+                if self.sizes.source.value_of(height)?.value < 0. {
+                    bail!("negative pad height is unsupported");
+                }
                 match on {
                     Support::Plane(plane) => require_unoffset_xy(plane)?,
                     Support::FaceOffset { .. } => bail!("offset sketch plane"),
@@ -985,6 +992,15 @@ pub fn export_inventor(
                 )
                 .detail("Not used by this part")
             });
+        }
+        if planned.print.is_some() {
+            transfers.push(note(
+                key,
+                "print",
+                Origin::Authored,
+                Outcome::Unsupported,
+                "print_orientation",
+            ));
         }
         for (requirement, status) in rebuilt.model().requirements() {
             transfers.push(

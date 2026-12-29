@@ -20,7 +20,14 @@ use crate::source::{Source, Span};
 use crate::syntax::{Binary, Binding, Expr, ExprKind, Function, Statement, Target, Unary};
 use crate::types::Type;
 
+pub(crate) struct Builtin {
+    pub name: &'static str,
+    pub signature: &'static str,
+    pub arguments: Vec<Span>,
+}
+
 pub(crate) struct ResolvedCall {
+    pub signature: String,
     pub name: &'static str,
     pub slots: Vec<Option<usize>>,
 }
@@ -30,6 +37,8 @@ pub(crate) struct ScalarSyntax {
     calls: BTreeMap<Span, Call>,
     // Capture uses the same overload and argument resolution as interval evaluation.
     pub capture: Option<BTreeMap<Span, ResolvedCall>>,
+    pub helpers: BTreeMap<Span, (Rc<Function>, Vec<usize>)>,
+    pub builtins: BTreeMap<Span, Builtin>,
     pub reads: BTreeMap<u32, Span>,
     pub rules: Vec<Expr>,
     pub zeros: BTreeMap<Span, feruscad_units::Quantity>,

@@ -33,7 +33,7 @@ pub use feature::{
     PlannedFeature, PlannedPart, StepOrigin, Support, Work,
 };
 pub use formula::{Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
-pub use frame::{CardinalAxis, FacingPlane, PlannedDirection, PlannedPlane};
+pub use frame::{CardinalAxis, FacingPlane, PlannedDirection, PlannedPlane, PlannedTransform};
 pub use intent::{Check, Checker, Limit, Measurement, PlannedRequirement, Purpose, Status};
 pub use key::{Key, KeyError};
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
@@ -238,6 +238,9 @@ impl ModelParts {
 
     fn check_part(&self, part: &PlannedPart) -> Result<(), ModelError> {
         unique(part.body_names())?;
+        if let Some(print) = &part.print {
+            self.check_sizes(part.name.as_str(), print.sizes())?;
+        }
         for body in part.bodies() {
             let owner = if part.is_multi_body() {
                 format!("{} of {}", body.name, part.name)

@@ -84,6 +84,21 @@ fn compare_shape(plan: &Rebuilt, expected: &Part) {
     let part = plan
         .part(&key(name))
         .unwrap_or_else(|| panic!("lost {name}"));
+    if let Some(print) = part.print {
+        use feruscad_kernel::{V3, v3};
+        let bed = expected.to_bed_frame().unwrap();
+        let mut lift = None;
+        for (x, y, z) in [(0., 0., 0.), (1., 0., 0.), (0., 1., 0.), (0., 0., 1.)] {
+            let p = Point3::new(mm(x), mm(y), mm(z));
+            let target = V3::from(bed.apply_point(PointIn::new(p)).point());
+            let delta = target - print.point(p.into());
+            let shift = lift.get_or_insert(v3(0., 0., delta.z));
+            assert!(
+                (delta - *shift).len() < 1e-6,
+                "{name}: print orientation changed"
+            );
+        }
+    }
     let stock = expected.bodies();
     assert_eq!(
         part.body_count(),
@@ -288,7 +303,8 @@ fn replay(model: &ParametricModel, expected: &[Part]) -> Replay {
                         check_authored_operand(tool);
                         editable = true;
                     }
-                    Work::Pad { .. }
+                    Work::Move(_)
+                    | Work::Pad { .. }
                     | Work::Pocket { .. }
                     | Work::Round { .. }
                     | Work::Chamfer { .. } => editable = true,

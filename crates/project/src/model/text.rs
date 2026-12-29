@@ -8,7 +8,7 @@ use feruscad_files::parametric::{
     OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PlannedBody,
     PlannedDirection, PlannedFeature, PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput,
     PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch,
-    Support, Work,
+    PlannedTransform, Support, Work,
 };
 use feruscad_kernel::{Affine, FaceName, FacePart, Placement, Solid, v2, v3};
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ struct BodyText {
 struct PartText {
     name: Name,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    print: Option<TransformText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     first: Option<FirstText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     then: Option<Vec<StepText>>,
@@ -82,6 +84,10 @@ enum DirectionText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum DetailedPlaneText {
+    Axial {
+        origin: [FormulaText; 3],
+        normal: DirectionText,
+    },
     Canonical {
         plane: PlaneWord,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,7 +130,41 @@ struct StepText {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum TransformText {
+    Translate([FormulaText; 3]),
+    RotateAxis { axis: AxisWord, angle: FormulaText },
+    Compose(Vec<Self>),
+}
+
+impl TransformText {
+    fn of(motion: &PlannedTransform) -> Written<Self> {
+        Ok(match motion {
+            PlannedTransform::Translate(by) => {
+                Self::Translate(triple(by.each_ref(), FormulaText::of)?)
+            }
+            PlannedTransform::RotateAxis { axis, angle } => Self::RotateAxis {
+                axis: (*axis).into(),
+                angle: FormulaText::of(angle)?,
+            },
+            PlannedTransform::Compose(parts) => Self::Compose(each(parts, Self::of)?),
+        })
+    }
+    fn motion(self) -> Read<PlannedTransform> {
+        Ok(match self {
+            Self::Translate(by) => PlannedTransform::Translate(triple(by, |f| f.formula())?),
+            Self::RotateAxis { axis, angle } => PlannedTransform::RotateAxis {
+                axis: axis.into(),
+                angle: angle.formula()?,
+            },
+            Self::Compose(parts) => PlannedTransform::Compose(each(parts, Self::motion)?),
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum WorkText {
+    Move(TransformText),
     Join(OperandText),
     Cut(OperandText),
     Common(OperandText),
@@ -199,7 +239,7 @@ struct SketchText {
     offset: Option<FormulaText>,
     points: Vec<PointText>,
     rules: Vec<RuleText>,
-    outline: LoopText,
+    outline: Box<LoopText>,
     holes: Vec<LoopText>,
 }
 
@@ -259,9 +299,18 @@ enum RuleText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum LoopText {
+    RoundedRectangle {
+        center: Name,
+        width: FormulaText,
+        height: FormulaText,
+        radius: FormulaText,
+    },
     Polygon(Vec<Name>),
     UnorientedPolygon(Vec<Name>),
-    Circle { center: Name, radius: FormulaText },
+    Circle {
+        center: Name,
+        radius: FormulaText,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -405,6 +454,12 @@ impl PlaneText {
                 plane: (*plane).into(),
                 offset: Some(FormulaText::of(offset)?),
             })),
+            PlannedPlane::Axial { origin, normal } => {
+                Self::Detailed(Box::new(DetailedPlaneText::Axial {
+                    origin: triple(origin.each_ref(), FormulaText::of)?,
+                    normal: DirectionText::of(normal)?,
+                }))
+            }
             PlannedPlane::Facing(facing) => Self::Detailed(Box::new(DetailedPlaneText::Facing {
                 origin: triple(facing.origin.each_ref(), FormulaText::of)?,
                 normal: DirectionText::of(&facing.normal)?,
@@ -438,6 +493,17 @@ impl PlaneText {
                     Ok(PlannedPlane::Canonical {
                         plane: plane.into(),
                         offset: offset.map(Box::new),
+                    })
+                }
+                DetailedPlaneText::Axial { origin, normal } => {
+                    if legacy_offset.is_some() {
+                        return Err(ModelReadError::Text(
+                            "axial plane cannot carry an offset".into(),
+                        ));
+                    }
+                    Ok(PlannedPlane::Axial {
+                        origin: Box::new(triple(origin, |f| f.formula())?),
+                        normal: Box::new(normal.direction()?),
                     })
                 }
                 DetailedPlaneText::Facing { origin, normal, x } => {
@@ -651,11 +717,13 @@ impl PartText {
         solids: &mut BTreeMap<(Key, Key), SolidText>,
         remaining: usize,
     ) -> Written<Self> {
+        let print = own.print.as_ref().map(TransformText::of).transpose()?;
         if let Some(body) = own.single_body()
             && body.name == own.name
         {
             let body = BodyText::of(body, Some(&own.name), solids, remaining)?;
             Ok(Self {
+                print,
                 name: body.name,
                 first: Some(body.first),
                 then: Some(body.then),
@@ -664,6 +732,7 @@ impl PartText {
         } else {
             Ok(Self {
                 name: (&own.name).into(),
+                print,
                 first: None,
                 then: None,
                 bodies: Some(each(own.bodies(), |body| {
@@ -678,7 +747,7 @@ impl PartText {
         solids: &BTreeMap<(Key, Key), Arc<Solid>>,
         remaining: usize,
     ) -> Read<PlannedPart> {
-        match (self.first, self.then, self.bodies) {
+        let mut part = match (self.first, self.then, self.bodies) {
             (Some(first), Some(then), None) => {
                 let name = self.name.0.clone();
                 let body = BodyText {
@@ -687,17 +756,21 @@ impl PartText {
                     then,
                 }
                 .body(Some(&name), solids, remaining)?;
-                Ok(PlannedPart::from_body(name, body))
+                PlannedPart::from_body(name, body)
             }
             (None, None, Some(bodies)) => {
                 let name = self.name.0;
                 let bodies = each(bodies, |body| body.body(Some(&name), solids, remaining))?;
-                Ok(PlannedPart::new_bodies(name, bodies)?)
+                PlannedPart::new_bodies(name, bodies)?
             }
-            _ => Err(ModelReadError::Text(
-                "part must specify either first/then or bodies".into(),
-            )),
-        }
+            _ => {
+                return Err(ModelReadError::Text(
+                    "part must specify either first/then or bodies".into(),
+                ));
+            }
+        };
+        part.print = self.print.map(TransformText::motion).transpose()?;
+        Ok(part)
     }
 }
 
@@ -705,6 +778,7 @@ impl StepText {
     fn of(own: &PlannedFeature, remaining: usize) -> Written<Self> {
         let edges = |all: &[EdgeName]| each(all, |own| pair(own.0.each_ref(), FaceText::of));
         let work = match &own.work {
+            Work::Move(by) => WorkText::Move(TransformText::of(by)?),
             Work::Boolean { op, tool } => {
                 let tool = match tool {
                     Operand::Prism { on, sketch, height } => OperandText::Prism {
@@ -762,6 +836,7 @@ impl StepText {
             all.map(|own| EdgeName(own.map(FaceText::face))).collect()
         };
         let work = match self.work {
+            WorkText::Move(by) => Work::Move(by.motion()?),
             WorkText::Join(tool) => tool.boolean(Boolean::Join, remaining)?,
             WorkText::Cut(tool) => tool.boolean(Boolean::Cut, remaining)?,
             WorkText::Common(tool) => tool.boolean(Boolean::Common, remaining)?,
@@ -892,7 +967,7 @@ impl SketchText {
             offset: None,
             points: own.points().iter().map(point).collect(),
             rules: each(own.rules(), RuleText::of)?,
-            outline: LoopText::of(own.outline())?,
+            outline: Box::new(LoopText::of(own.outline())?),
             holes: each(own.holes(), LoopText::of)?,
         })
     }
@@ -1007,6 +1082,17 @@ impl LoopText {
                 Self::UnorientedPolygon(points.iter().map(Name::from).collect())
             }
             PlannedLoop::Polygon(points) => Self::Polygon(points.iter().map(Name::from).collect()),
+            PlannedLoop::RoundedRectangle {
+                center,
+                width,
+                height,
+                radius,
+            } => Self::RoundedRectangle {
+                center: center.into(),
+                width: FormulaText::of(width)?,
+                height: FormulaText::of(height)?,
+                radius: FormulaText::of(radius)?,
+            },
             PlannedLoop::Circle { center, radius } => Self::Circle {
                 center: center.into(),
                 radius: FormulaText::of(radius)?,
@@ -1022,6 +1108,17 @@ impl LoopText {
             Self::Polygon(points) => {
                 PlannedLoop::Polygon(points.into_iter().map(|own| own.0).collect())
             }
+            Self::RoundedRectangle {
+                center,
+                width,
+                height,
+                radius,
+            } => PlannedLoop::RoundedRectangle {
+                center: center.0,
+                width: width.formula()?,
+                height: height.formula()?,
+                radius: radius.formula()?,
+            },
             Self::Circle { center, radius } => PlannedLoop::Circle {
                 center: center.0,
                 radius: radius.formula()?,

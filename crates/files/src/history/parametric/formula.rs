@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-use feruscad_units::{Dimension, Mismatch, Quantity, QuantityError};
+use feruscad_units::{Angle, Dimension, Mismatch, Quantity, QuantityError};
 use thiserror::Error;
 
 use super::Key;
@@ -22,6 +22,8 @@ pub enum FormulaOp {
     Over,
     /// Take the larger operand
     Maximum,
+    /// Take the smaller operand
+    Minimum,
 }
 
 /// A size that follows from numbers and parameters, such as `width / 2 - wall`
@@ -43,6 +45,14 @@ pub enum FormulaExpr {
     Absolute(Box<FormulaExpr>),
     /// The operand multiplied by itself
     Squared(Box<FormulaExpr>),
+    /// Sin of the operand
+    Sin(Box<FormulaExpr>),
+    /// Cos of the operand
+    Cos(Box<FormulaExpr>),
+    /// Tan of the operand
+    Tan(Box<FormulaExpr>),
+    /// Sqrt of the operand
+    Sqrt(Box<FormulaExpr>),
     /// The left operand, operation and right operand in that order
     Both(Box<FormulaExpr>, FormulaOp, Box<FormulaExpr>),
 }
@@ -202,6 +212,28 @@ impl Formula {
         Self(FormulaExpr::Squared(Box::new(self.0)))
     }
 
+    /// Sin of this quantity
+    pub fn sin(self) -> Self {
+        Self(FormulaExpr::Sin(Box::new(self.0)))
+    }
+    /// Cos of this quantity
+    pub fn cos(self) -> Self {
+        Self(FormulaExpr::Cos(Box::new(self.0)))
+    }
+    /// Tan of this quantity
+    pub fn tan(self) -> Self {
+        Self(FormulaExpr::Tan(Box::new(self.0)))
+    }
+    /// Sqrt of this quantity
+    pub fn sqrt(self) -> Self {
+        Self(FormulaExpr::Sqrt(Box::new(self.0)))
+    }
+
+    /// The smaller of two like quantities
+    pub fn min(self, other: Self) -> Self {
+        self.with(FormulaOp::Minimum, other)
+    }
+
     /// The larger of two quantities of the same dimension
     pub fn max(self, other: Self) -> Self {
         self.with(FormulaOp::Maximum, other)
@@ -248,7 +280,12 @@ impl FormulaExpr {
         match self {
             Self::Value(q) => q.value.is_finite(),
             Self::Parameter(_) => true,
-            Self::Negative(e) | Self::Absolute(e) | Self::Squared(e) => e.total(),
+            Self::Negative(e)
+            | Self::Absolute(e)
+            | Self::Squared(e)
+            | Self::Sin(e)
+            | Self::Cos(e) => e.total(),
+            Self::Sqrt(_) | Self::Tan(_) => false,
             Self::Both(a, FormulaOp::Over, b) => {
                 a.total()
                     && matches!(b.as_ref(), Self::Value(q) if q.value.is_finite() && q.value != 0.)
@@ -267,7 +304,13 @@ impl FormulaExpr {
             Self::Parameter(name) => {
                 found.insert(name.clone());
             }
-            Self::Negative(of) | Self::Absolute(of) | Self::Squared(of) => of.collect(found),
+            Self::Negative(of)
+            | Self::Absolute(of)
+            | Self::Squared(of)
+            | Self::Sin(of)
+            | Self::Cos(of)
+            | Self::Tan(of)
+            | Self::Sqrt(of) => of.collect(found),
             Self::Both(a, _, b) => {
                 a.collect(found);
                 b.collect(found);
@@ -282,6 +325,10 @@ impl FormulaExpr {
             Self::Value(_) | Self::Parameter(_) => self.clone(),
             Self::Negative(of) => Self::Negative(boxed(of)),
             Self::Absolute(of) => Self::Absolute(boxed(of)),
+            Self::Sin(of) => Self::Sin(boxed(of)),
+            Self::Cos(of) => Self::Cos(boxed(of)),
+            Self::Tan(of) => Self::Tan(boxed(of)),
+            Self::Sqrt(of) => Self::Sqrt(boxed(of)),
             Self::Squared(of) => Self::Squared(boxed(of)),
             Self::Both(a, sign, b) => Self::Both(boxed(a), *sign, boxed(b)),
         }
@@ -298,6 +345,50 @@ impl FormulaExpr {
             Self::Parameter(name) => {
                 let found = known.get(name).copied();
                 found.ok_or_else(|| FormulaError::Unknown { name: name.clone() })
+            }
+            Self::Sqrt(of) => {
+                let Worked { value, largest } = of.worked(known)?;
+                let dimension = if value.dimension == Dimension::NONE {
+                    Dimension::NONE
+                } else {
+                    value
+                        .expect(Dimension::AREA)
+                        .map_err(|e| refused(e.into()))?;
+                    Dimension::LENGTH
+                };
+                if value.value < 0. {
+                    return Err(refused(QuantityError::NotFinite));
+                }
+                let root = value.value.sqrt();
+                let scale = if root == 0. {
+                    largest.sqrt()
+                } else {
+                    largest / root
+                };
+                Ok(Worked::new(Quantity::new(root, dimension), scale))
+            }
+            Self::Sin(of) | Self::Cos(of) | Self::Tan(of) => {
+                let Worked { value, largest } = of.worked(known)?;
+                let angle = Angle::degrees(
+                    value
+                        .expect(Dimension::ANGLE)
+                        .map_err(|e| refused(e.into()))?,
+                );
+                let (result, slope) = match self {
+                    Self::Sin(_) => (angle.sin(), 1.),
+                    Self::Cos(_) => (angle.cos(), 1.),
+                    _ => {
+                        let t = angle.tan();
+                        (t, 1. + t * t)
+                    }
+                };
+                if !result.is_finite() {
+                    return Err(refused(QuantityError::NotFinite));
+                }
+                Ok(Worked::new(
+                    Quantity::number(result),
+                    largest.to_radians() * slope,
+                ))
             }
             Self::Squared(of) => {
                 let value = of.worked(known)?;
@@ -318,12 +409,19 @@ impl FormulaExpr {
             Self::Both(a, sign, b) => {
                 let (a, b) = (a.worked(known)?, b.worked(known)?);
                 let (own, largest) = match sign {
-                    FormulaOp::Maximum => {
+                    FormulaOp::Minimum | FormulaOp::Maximum => {
                         let other = b
                             .value
                             .expect(a.value.dimension)
                             .map_err(|e| refused(e.into()))?;
-                        let value = Quantity::new(a.value.value.max(other), a.value.dimension);
+                        let value = Quantity::new(
+                            if *sign == FormulaOp::Minimum {
+                                a.value.value.min(other)
+                            } else {
+                                a.value.value.max(other)
+                            },
+                            a.value.dimension,
+                        );
                         (Ok(value), a.largest.max(b.largest))
                     }
                     FormulaOp::Plus => (a.value.plus(b.value), a.largest.max(b.largest)),
@@ -348,7 +446,11 @@ impl FormulaExpr {
             | Self::Parameter(_)
             | Self::Absolute(_)
             | Self::Squared(_)
-            | Self::Both(_, FormulaOp::Maximum, _) => 3,
+            | Self::Sin(_)
+            | Self::Cos(_)
+            | Self::Tan(_)
+            | Self::Sqrt(_)
+            | Self::Both(_, FormulaOp::Maximum | FormulaOp::Minimum, _) => 3,
         }
     }
 }
@@ -365,6 +467,10 @@ impl fmt::Display for FormulaExpr {
         match self {
             Self::Value(own) => own.fmt(f),
             Self::Parameter(name) => name.fmt(f),
+            Self::Sin(of) => write!(f, "sin({of})"),
+            Self::Cos(of) => write!(f, "cos({of})"),
+            Self::Tan(of) => write!(f, "tan({of})"),
+            Self::Sqrt(of) => write!(f, "sqrt({of})"),
             Self::Squared(of) => write!(f, "squared({of})"),
             Self::Absolute(of) => write!(f, "abs({of})"),
             Self::Negative(of) => {
@@ -373,6 +479,7 @@ impl fmt::Display for FormulaExpr {
             }
             Self::Both(a, sign, b) => {
                 let (text, rank) = match sign {
+                    FormulaOp::Minimum => return write!(f, "min({a}, {b})"),
                     FormulaOp::Maximum => return write!(f, "max({a}, {b})"),
                     FormulaOp::Plus => ("+", 0),
                     FormulaOp::Minus => ("-", 0),

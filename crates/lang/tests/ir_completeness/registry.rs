@@ -17,6 +17,7 @@ enum Fixture {
     Mate,
     Washer,
     Square,
+    MovingPlate,
 }
 
 impl Fixture {
@@ -29,22 +30,8 @@ impl Fixture {
             Self::Mate => fixtures::mated(),
             Self::Washer => fixtures::washer(),
             Self::Square => fixtures::square(),
+            Self::MovingPlate => fixtures::moving_plate(),
         }
-    }
-}
-
-// the checker exposes the resolved name and full slot count. Never guess between
-// overloads with the same pair, even if one of them would have the right type
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Operation<'a> {
-    Call(&'a str, usize),
-    Constant(&'a str),
-}
-
-fn operation(signature: &str) -> Operation<'_> {
-    match signature.split_once('(') {
-        Some((name, parameters)) => Operation::Call(name, parameters.matches(": ").count()),
-        None => Operation::Constant(signature.split(':').next().unwrap()),
     }
 }
 
@@ -72,8 +59,8 @@ fn evidence(source: &Source, live: &[String]) -> BTreeSet<String> {
                 ExprKind::Name(name) => {
                     if let Some(value) = bindings.remove(name.text.as_ref()) {
                         todo.push(value);
-                    } else if name.text.as_ref() == "Z" {
-                        exercised.insert(Operation::Constant("Z"));
+                    } else if matches!(name.text.as_ref(), "X" | "Y" | "Z") {
+                        exercised.insert(format!("{}: Direction", name.text));
                     }
                 }
                 ExprKind::Try { value, .. } | ExprKind::Unary(_, value) => todo.push(value),
@@ -83,24 +70,19 @@ fn evidence(source: &Source, live: &[String]) -> BTreeSet<String> {
                     todo.push(right);
                 }
                 ExprKind::Call { .. } | ExprKind::Method { .. } => {
-                    let (name, args) = syntax.call(expr).expect("expected resolved SDK call");
-                    exercised.insert(Operation::Call(name, args.len()));
-                    todo.extend(args.into_iter().flatten());
+                    exercised.insert(syntax.signature(expr).expect("checked overload").to_owned());
+                    if let Some((_, args)) = syntax.call(expr) {
+                        todo.extend(args.into_iter().flatten());
+                    } else {
+                        todo.extend(syntax.builtin(expr).expect("checked built-in").1);
+                    }
                 }
                 ExprKind::Real(_) | ExprKind::Whole(_) | ExprKind::Text(_) => {}
                 _ => panic!("unsupported fixture expression {expr:?}"),
             }
         }
-        let mut signatures = BTreeSet::new();
-        for op in exercised {
-            let mut candidates = live.iter().filter(|signature| operation(signature) == op);
-            if let Some(unique) = candidates.next()
-                && candidates.next().is_none()
-            {
-                signatures.insert(unique.clone());
-            }
-        }
-        signatures
+        exercised.retain(|signature| live.contains(signature));
+        exercised
     })
     .unwrap()
 }
@@ -180,7 +162,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         "removed operations still classified: {table:#?}"
     );
     assert_eq!(counts, (1131, 12));
-    assert_eq!(verified.len(), 7);
+    assert_eq!(verified.len(), 8);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -189,6 +171,29 @@ use IrStatus::{Captured, PureOrMetadata, TrackedGap};
 
 // captured means a typed path exists. Restricted argument forms have separate gap fixtures
 const CLASSIFIED: &[(IrStatus, &[&str])] = &[
+    (
+        Captured(Fixture::MovingPlate),
+        &[
+            "X: Direction",
+            "concat(list: List<T>, more: List<T>) -> List<T>",
+            "cos(angle: Angle) -> Number",
+            "cut_all(solid: Solid, tools: List<Solid>) -> Result<Solid>",
+            "cylinder_along(radius: Length, from: Point3, to: Point3) -> Result<Solid>",
+            "flat(list: List<List<T>>) -> List<T>",
+            "join_all(solid: Solid, others: List<Solid>) -> Result<Solid>",
+            "join_all(solids: List<Solid>) -> Result<Solid>",
+            "max(a: Q, b: Q) -> Q",
+            "min(a: Q, b: Q) -> Q",
+            "moved(solid: Solid, by: Move) -> Result<Solid>",
+            "polar(radius: Length, angle: Angle) -> Point2",
+            "rounded_rectangle(width: Length, height: Length, radius: Length, at: Option<Point2>) -> Result<Loop>",
+            "sin(angle: Angle) -> Number",
+            "sqrt(x: Q^2) -> Q",
+            "tan(angle: Angle) -> Number",
+            "then(move: Move, next: Move) -> Move",
+            "turn(angle: Angle, around: Axis) -> Move",
+        ],
+    ),
     (
         Captured(Fixture::Pin),
         &["cylinder(radius: Length, height: Length, at: Point3) -> Result<Solid>"],
@@ -343,8 +348,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "common(shape: Implicit, other: Implicit) -> Result<Implicit>",
             "cone(bottom: Length, top: Length, height: Length, at: Point3) -> Result<Solid>",
             "cut(shape: Implicit, other: Implicit) -> Result<Implicit>",
-            "cut_all(solid: Solid, tools: List<Solid>) -> Result<Solid>",
-            "cylinder_along(radius: Length, from: Point3, to: Point3) -> Result<Solid>",
             "distance(shape: Implicit, from: Point3) -> Length",
             "extrude_to(drawing: Drawing, solid: Solid, into: Length, on: Option<Plane>) -> Result<Solid>",
             "graded_along(axis: Axis, from: Length, to: Length, first: Length, last: Length) -> Graded",
@@ -364,8 +367,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "infilled(solid: Solid, lattice: Implicit, wall: Length, cell: Option<Length>) -> Result<Solid>",
             "is_convex(solid: Solid) -> Bool",
             "join(shape: Implicit, other: Implicit) -> Result<Implicit>",
-            "join_all(solid: Solid, others: List<Solid>) -> Result<Solid>",
-            "join_all(solids: List<Solid>) -> Result<Solid>",
             "lattice(surface: LatticeSurface, period: Graded, wall: Graded) -> Result<Implicit>",
             "latticed(solid: Solid, lattice: Implicit, cell: Option<Length>) -> Result<Solid>",
             "moved(shape: Implicit, by: Move) -> Result<Implicit>",
@@ -410,7 +411,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
         &[
             "FRONT: Plane",
             "SIDE: Plane",
-            "X: Direction",
             "Y: Direction",
             "angle_to(direction: Direction, other: Direction) -> Angle",
             "at(axis: Axis, length: Length) -> Point3",
@@ -419,7 +419,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "direction(toward: Point3) -> Result<Direction>",
             "mirror(through: Plane) -> Move",
             "moved(plane: Plane, by: Move) -> Result<Plane>",
-            "moved(solid: Solid, by: Move) -> Result<Solid>",
             "normal(plane: Plane) -> Direction",
             "origin(plane: Plane) -> Point3",
             "plane(at: Point3, facing: Direction) -> Result<Plane>",
@@ -429,9 +428,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "stretch(x: Number, y: Number, z: Number, center: Point3) -> Move",
             "stretched(solid: Solid, at: Plane, by: Length) -> Result<Solid>",
             "stretched_at(solid: Solid, face: FaceChoice, by: Length) -> Result<Solid>",
-            "then(move: Move, next: Move) -> Move",
             "through(axis: Axis) -> Point3",
-            "turn(angle: Angle, around: Axis) -> Move",
             "with_x(plane: Plane, x: Direction) -> Result<Plane>",
             "x(direction: Direction) -> Number",
             "y(direction: Direction) -> Number",
@@ -444,9 +441,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             reason: "list operations need ordered seed dependencies",
         },
         &[
-            "concat(list: List<T>, more: List<T>) -> List<T>",
             "first(list: List<T>) -> Option<T>",
-            "flat(list: List<List<T>>) -> List<T>",
             "is_empty(list: List<T>) -> Bool",
             "last(list: List<T>) -> Option<T>",
             "len(list: List<T>) -> Int",
@@ -480,7 +475,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "capital_height(font: Font, size: Length) -> Result<Length>",
             "ceil(x: Number) -> Int",
             "clamp(x: Q, low: Q, high: Q) -> Q",
-            "cos(angle: Angle) -> Number",
             "cubed(x: Q) -> Q^3",
             "distance_to(from: Point2, to: Point2) -> Length",
             "distance_to(from: Point3, to: Point3) -> Length",
@@ -499,19 +493,13 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "least_stroke_on_bed(nozzle: Nozzle) -> Length",
             "line(nozzle: Nozzle) -> Length",
             "ln(x: Number) -> Number",
-            "max(a: Q, b: Q) -> Q",
             "measure(font: Font, text: Text, size: Length, line_spacing: Option<Number>, letter_spacing: Option<Length>) -> Result<TextRoom>",
-            "min(a: Q, b: Q) -> Q",
             "nozzle(line: Length, layer: Length) -> Result<Nozzle>",
-            "polar(radius: Length, angle: Angle) -> Point2",
             "pow(x: Number, exponent: Number) -> Number",
             "radians(angle: Angle) -> Number",
             "round(x: Number) -> Int",
-            "sin(angle: Angle) -> Number",
             "size_for_capitals(font: Font, height: Length) -> Result<Length>",
-            "sqrt(x: Q^2) -> Q",
             "svg_path(d: Text, unit: Length) -> Result<DrawingFile>",
-            "tan(angle: Angle) -> Number",
         ],
     ),
     (
@@ -789,7 +777,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "relief(heights: List<List<Length>>, width: Length, depth: Length, base: Length) -> Result<Solid>",
             "round(path: Path, radius: Length) -> Result<Path>",
             "rounded(drawing: Drawing, radius: Length) -> Result<Drawing>",
-            "rounded_rectangle(width: Length, height: Length, radius: Length, at: Option<Point2>) -> Result<Loop>",
             "rows(map: HeightMap) -> Int",
             "scaled(drawing: Drawing, times: Number) -> Result<Drawing>",
             "size(skin: FreeSkin) -> Point2",

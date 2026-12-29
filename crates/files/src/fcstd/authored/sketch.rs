@@ -23,6 +23,7 @@ pub(super) fn translate(
     let positions: BTreeMap<_, _> = state.places.iter().map(|(name, p)| (name, *p)).collect();
     for range in &drawn.loops {
         match outlines.next()? {
+            PlannedLoop::RoundedRectangle { .. } => return None,
             PlannedLoop::Circle { center, radius } => {
                 let i = range.start;
                 let Element::Circle {

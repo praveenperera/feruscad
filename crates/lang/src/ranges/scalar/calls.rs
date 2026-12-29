@@ -75,6 +75,7 @@ impl ScalarSyntax {
                 span,
                 super::ResolvedCall {
                     name: host.name,
+                    signature: host.signature(),
                     slots: slots.clone(),
                 },
             );

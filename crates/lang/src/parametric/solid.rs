@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Lower, Node, Owner, Scope, key};
+use super::{Kind, Lower, Node, Owner, Resolved, Scope, Site, Value, key};
 use crate::source::Span;
 use feruscad_files::parametric::{
     Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, IntentKind, Key, Limit, Measurement,
-    Occurrence, OccurrenceFace, Operand, Parameters, PlannedBody, PlannedFeature, PlannedMate,
-    PlannedMateRule, PlannedPart, StepOrigin, Support, Work,
+    Occurrence, OccurrenceFace, Operand, Parameters, PlannedBody, PlannedDirection, PlannedFeature,
+    PlannedMate, PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{FaceName, Placement};
 
@@ -44,6 +44,32 @@ impl FeatureNames {
 }
 
 impl Node {
+    fn motion(&self) -> Option<PlannedTransform> {
+        let mut pending = vec![self];
+        let mut steps = Vec::new();
+        let mut remaining = 4096usize;
+        while let Some(value) = pending.pop() {
+            remaining = remaining.checked_sub(1)?;
+            match value.call() {
+                "turn" => {
+                    let PlannedDirection::Cardinal(axis) = value.arg(1)?.direction()? else {
+                        return None;
+                    };
+                    steps.push(PlannedTransform::RotateAxis {
+                        axis,
+                        angle: value.arg(0)?.scalar()?,
+                    });
+                }
+                "then" => pending.extend([value.arg(1)?, value.arg(0)?]),
+                _ => steps.push(PlannedTransform::Translate(value.coords()?)),
+            }
+        }
+        if steps.len() == 1 {
+            steps.pop()
+        } else {
+            Some(PlannedTransform::Compose(steps))
+        }
+    }
     pub(super) fn index(&self) -> Option<usize> {
         let value = Parameters::default().value_of(&self.scalar()?).ok()?.value;
         (value >= 0. && value.fract() == 0.).then_some(value as usize)
@@ -70,7 +96,7 @@ impl Node {
         }
         let face = self.arg(0)?;
         let part = self.arg(1)?;
-        if face.call() != "named_face" || face.arg(0)?.span != part.arg(1)?.span {
+        if face.call() != "named_face" || face.arg(0)?.site() != part.arg(1)?.site() {
             return None;
         }
         Some(OccurrenceFace {
@@ -97,7 +123,7 @@ impl Node {
 
     fn steps(&self) -> impl Iterator<Item = &Node> {
         std::iter::successors(Some(self), |step| match step.call() {
-            "cut" | "join" | "common" | "drill" | "fillet" | "chamfer" => step.arg(0),
+            "moved" | "cut" | "join" | "common" | "drill" | "fillet" | "chamfer" => step.arg(0),
             _ => None,
         })
     }
@@ -161,6 +187,10 @@ impl Node {
         for (i, step) in steps.into_iter().rev().enumerate() {
             let (name, tool) = names.identify(step.tool()?, key(&format!("step_{}", i + 1)))?;
             let work = match step.call() {
+                "moved" => {
+                    top = None;
+                    Work::Move(step.arg(1)?.motion()?)
+                }
                 "drill" => {
                     let (on, sketch) = step.drill(top.as_ref()?)?;
                     Work::Pocket {
@@ -190,7 +220,9 @@ impl Node {
                 }
                 "fillet" | "chamfer" if !step.extra(3) => {
                     let choice = step.arg(1)?;
-                    if choice.call() != "named_edges" || choice.arg(0)?.span != step.arg(0)?.span {
+                    if choice.call() != "named_edges"
+                        || choice.arg(0)?.site() != step.arg(0)?.site()
+                    {
                         return None;
                     }
                     let stock = step.arg(0)?;
@@ -217,7 +249,53 @@ impl Node {
 }
 
 impl Lower<'_> {
-    pub(super) fn design_parts(&mut self, design: &Node) -> BTreeMap<Span, Key> {
+    pub(super) fn boolean_list(&mut self, call: &Node) -> Option<Value> {
+        let (mut body, tools) = if let Some(list) = call.arg(1) {
+            (call.argument(0)?.value.clone(), list.items()?)
+        } else {
+            let (first, rest) = call.arg(0)?.items()?.split_first()?;
+            (first.clone(), rest)
+        };
+        let op = if call.call() == "cut_all" {
+            "cut"
+        } else {
+            "join"
+        };
+        for tool in tools {
+            let arg = |value: Value| {
+                Some(Resolved {
+                    written: value.span,
+                    value,
+                })
+            };
+            body = self.node(
+                call.span,
+                Kind::Call(op, vec![arg(body), arg(tool.clone())]),
+            );
+        }
+        Some(body)
+    }
+
+    fn settings(&mut self, item: &Node, part: &mut PlannedPart, owner: &Owner) -> bool {
+        const PRINT: usize = 2;
+        const PLACE: usize = 4;
+        if let Some(print) = item.argument(PRINT) {
+            self.reach(print.written);
+            part.print = print.value.motion();
+        }
+        let placed = item.arg(PLACE).is_some();
+        if placed {
+            self.omitted(owner.clone(), IntentKind::Places, item.span);
+        }
+        if item.extra_except(PRINT + 1, PLACE)
+            || (item.arg(PRINT).is_some() && part.print.is_none())
+        {
+            self.omitted(owner.clone(), IntentKind::Requirements, item.span);
+        }
+        placed
+    }
+
+    pub(super) fn design_parts(&mut self, design: &Node) -> BTreeMap<Site, Key> {
         // Part names alone cannot distinguish an omitted body from a captured
         // one with the same name. Aliases retain the original call span.
         let mut captured = BTreeMap::new();
@@ -230,7 +308,7 @@ impl Lower<'_> {
     pub(super) fn design_requirements(
         &mut self,
         design: &Node,
-        captured: &BTreeMap<Span, Key>,
+        captured: &BTreeMap<Site, Key>,
         checks: &mut super::CheckParams,
     ) {
         for list in [design.arg(1), design.arg(2)].into_iter().flatten() {
@@ -249,10 +327,10 @@ impl Lower<'_> {
     fn measure(
         &mut self,
         item: &Node,
-        captured: &BTreeMap<Span, Key>,
+        captured: &BTreeMap<Site, Key>,
         checks: &mut super::CheckParams,
     ) -> Option<()> {
-        let part = captured.get(&item.arg(0)?.span)?;
+        let part = captured.get(&item.arg(0)?.site())?;
         let bound = item.arg(1)?;
         let mut record = |measurement, limit, size| {
             self.require(
@@ -306,7 +384,7 @@ impl Lower<'_> {
         }
     }
 
-    fn assembly(&mut self, design: &Node, captured: &mut BTreeMap<Span, Key>) -> Option<()> {
+    fn assembly(&mut self, design: &Node, captured: &mut BTreeMap<Site, Key>) -> Option<()> {
         let mut parts = design.arg(0)?;
         let mut held: Vec<(Key, &str, Span)> = vec![];
         let mut mates = None;
@@ -331,10 +409,13 @@ impl Lower<'_> {
             parts = assembly.arg(1)?;
         }
         let mut raw_parts: BTreeMap<Key, &str> = BTreeMap::new();
-        // `place` (slot 4 in part_call!) moves the assembly occurrence;
-        // other optional part settings (filament, supports, print, ...) do not
-        const PART_PLACE_ARG: usize = 4;
         for item in parts.items()? {
+            if let Some((_, name)) = item.any_part_raw_and_key()
+                && self.scope.includes(&Owner::Part(name))
+                && let Some(caller) = self.expansion.callers.get(&item.site())
+            {
+                self.reach(*caller);
+            }
             let mut owner = Owner::Global;
             if let Some((raw, name)) = item.part_raw_and_key() {
                 owner = Owner::Part(name.clone());
@@ -356,22 +437,14 @@ impl Lower<'_> {
                 let body = item.argument(1)?;
                 self.reach(body.written);
                 if let Some(planned_body) = body.value.body(name.clone()) {
-                    let part = PlannedPart::from_body(name, planned_body);
-                    let has_place = item.arg(PART_PLACE_ARG).is_some();
-                    let has_other_option = item.extra_except(2, PART_PLACE_ARG);
-                    if has_place {
-                        self.omitted(owner.clone(), IntentKind::Places, item.span);
-                    }
-                    if has_other_option {
-                        self.omitted(owner, IntentKind::Requirements, item.span);
-                    }
-                    if !has_place {
-                        captured.insert(item.span, part.name.clone());
+                    let mut part = PlannedPart::from_body(name, planned_body);
+                    if !self.settings(item, &mut part, &owner) {
+                        captured.insert(item.site(), part.name.clone());
                         let mut body = body.value.as_ref();
-                        captured.insert(body.span, part.name.clone());
+                        captured.insert(body.site(), part.name.clone());
                         while body.call() == "named" {
                             body = body.arg(0)?;
-                            captured.insert(body.span, part.name.clone());
+                            captured.insert(body.site(), part.name.clone());
                         }
                     }
                     let is_held = held
@@ -409,19 +482,11 @@ impl Lower<'_> {
                 }
                 let bodies_arg = item.argument(1)?;
                 self.reach(bodies_arg.written);
-                if let Some(part) =
+                if let Some(mut part) =
                     self.lower_multi_body_part(name, item, &bodies_arg.value, &owner)
                 {
-                    let has_place = item.arg(PART_PLACE_ARG).is_some();
-                    let has_other_option = item.extra_except(2, PART_PLACE_ARG);
-                    if has_place {
-                        self.omitted(owner.clone(), IntentKind::Places, item.span);
-                    }
-                    if has_other_option {
-                        self.omitted(owner, IntentKind::Requirements, item.span);
-                    }
-                    if !has_place {
-                        captured.insert(item.span, part.name.clone());
+                    if !self.settings(item, &mut part, &owner) {
+                        captured.insert(item.site(), part.name.clone());
                     }
                     let is_held = held
                         .iter()

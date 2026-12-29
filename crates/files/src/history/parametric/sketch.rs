@@ -48,6 +48,13 @@ pub enum PlannedLoop {
     UnorientedPolygon(Vec<Key>),
     /// A circle around a point
     Circle { center: Key, radius: Formula },
+    /// A centered rectangle with equal corner radii
+    RoundedRectangle {
+        center: Key,
+        width: Formula,
+        height: Formula,
+        radius: Formula,
+    },
 }
 
 /// A point of a sketch
@@ -66,7 +73,7 @@ pub struct PlannedPoint {
 pub struct PlannedSketch {
     points: Vec<PlannedPoint>,
     rules: Vec<PlannedRule>,
-    outline: PlannedLoop,
+    outline: Box<PlannedLoop>,
     holes: Vec<PlannedLoop>,
 }
 
@@ -121,7 +128,7 @@ impl<'a> Sized<'a> {
         }
     }
 
-    fn angle(label: &'static str, formula: &'a Formula) -> Self {
+    pub(super) fn angle(label: &'static str, formula: &'a Formula) -> Self {
         Self {
             label,
             formula,
@@ -230,17 +237,46 @@ impl PlannedRule {
 }
 
 impl PlannedLoop {
+    /// Resolve a rounded rectangle that retains four straight sides.
+    pub fn rounded_dimensions(
+        parameters: &Parameters,
+        width: &Formula,
+        height: &Formula,
+        radius: &Formula,
+    ) -> Result<[f64; 3], NoDrawing> {
+        let width = parameters.as_kind(width, Dimension::LENGTH)?;
+        let height = parameters.as_kind(height, Dimension::LENGTH)?;
+        let radius = parameters.as_kind(radius, Dimension::LENGTH)?;
+        if radius < 0. || 2. * radius >= width.min(height) {
+            return Err(NoDrawing::Shape(
+                "a corner radius must be nonnegative and smaller than half of both sides".into(),
+            ));
+        }
+
+        Ok([width, height, radius])
+    }
+
     /// The points that it goes through or around
     pub fn points(&self) -> Vec<&Key> {
         match self {
             Self::Polygon(points) | Self::UnorientedPolygon(points) => points.iter().collect(),
-            Self::Circle { center, .. } => vec![center],
+            Self::RoundedRectangle { center, .. } | Self::Circle { center, .. } => vec![center],
         }
     }
 
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
             Self::Polygon(_) | Self::UnorientedPolygon(_) => Vec::new(),
+            Self::RoundedRectangle {
+                width,
+                height,
+                radius,
+                ..
+            } => vec![
+                Sized::length("width", width),
+                Sized::length("height", height),
+                Sized::length("radius", radius),
+            ],
             Self::Circle { radius, .. } => vec![Sized::length("radius", radius)],
         }
     }
@@ -262,6 +298,22 @@ impl PlannedLoop {
                     }
                 }
                 Loop::polygon(&corners).map_err(NoDrawing::shape)
+            }
+            Self::RoundedRectangle {
+                center,
+                width,
+                height,
+                radius,
+            } => {
+                let [width, height, radius] =
+                    Self::rounded_dimensions(parameters, width, height, radius)?;
+                Loop::rounded_rectangle(
+                    width,
+                    height,
+                    radius,
+                    feruscad_kernel::RectanglePosition::Center(places[center]),
+                )
+                .map_err(NoDrawing::shape)
             }
             Self::Circle { center, radius } => {
                 let radius = parameters.as_kind(radius, Dimension::LENGTH)?;
@@ -328,7 +380,7 @@ impl PlannedSketch {
             PlannedLoop::Polygon(points) | PlannedLoop::UnorientedPolygon(points) => {
                 points.len() < 3
             }
-            PlannedLoop::Circle { .. } => false,
+            PlannedLoop::RoundedRectangle { .. } | PlannedLoop::Circle { .. } => false,
         };
         if loops().any(is_too_short) {
             return Err(SketchPlanError::TooFewPoints);
@@ -336,7 +388,7 @@ impl PlannedSketch {
         Ok(Self {
             points,
             rules,
-            outline,
+            outline: Box::new(outline),
             holes,
         })
     }
@@ -362,25 +414,32 @@ impl PlannedSketch {
     }
 
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
-        let loops = [&self.outline].into_iter().chain(&self.holes);
+        let loops = [self.outline.as_ref()].into_iter().chain(&self.holes);
         let rules = self.rules.iter().flat_map(PlannedRule::sizes);
         rules.chain(loops.flat_map(PlannedLoop::sizes)).collect()
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
-        let radii = [&mut self.outline].into_iter().chain(&mut self.holes);
-        let radii = radii.filter_map(|own| match own {
-            PlannedLoop::Polygon(_) | PlannedLoop::UnorientedPolygon(_) => None,
-            PlannedLoop::Circle { radius, .. } => Some(radius),
-        });
+        let dimensions = std::iter::once(self.outline.as_mut())
+            .chain(&mut self.holes)
+            .flat_map(|own| match own {
+                PlannedLoop::Polygon(_) | PlannedLoop::UnorientedPolygon(_) => vec![],
+                PlannedLoop::Circle { radius, .. } => vec![radius],
+                PlannedLoop::RoundedRectangle {
+                    width,
+                    height,
+                    radius,
+                    ..
+                } => vec![width, height, radius],
+            });
         let rules = self.rules.iter_mut().flat_map(PlannedRule::formulas_mut);
-        rules.chain(radii).collect()
+        rules.chain(dimensions).collect()
     }
 
     // each outline has its own solver history unless points or constraints link it to another
     fn groups(&self) -> Vec<Group<'_>> {
         let mut links: BTreeMap<&Key, Vec<&Key>> = BTreeMap::new();
-        let loops = [&self.outline].into_iter().chain(&self.holes);
+        let loops = [self.outline.as_ref()].into_iter().chain(&self.holes);
         for points in loops
             .map(PlannedLoop::points)
             .chain(self.rules.iter().map(PlannedRule::points))

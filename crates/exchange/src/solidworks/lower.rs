@@ -70,11 +70,12 @@ pub(super) fn lower(
             .map(AsRef::as_ref)
             .ok_or_eyre("missing rebuilt stage")
     };
-    let ([width, height, thickness], order) = if prefix > 0 {
-        let base = before(prefix - 1)?;
-        (checked_box(base)?, vec![Owner::Imported])
-    } else {
-        (|| -> Result<([Size; 3], Vec<Owner>)> {
+    let ([width, height, thickness], order) =
+        if prefix > 0 {
+            let base = before(prefix - 1)?;
+            (checked_box(base)?, vec![Owner::Imported])
+        } else {
+            (|| -> Result<([Size; 3], Vec<Owner>)> {
             let FirstWork::Pad {
                 on:
                     PlannedPlane::Canonical {
@@ -88,6 +89,7 @@ pub(super) fn lower(
             else {
                 bail!("needs an XY datum plane")
             };
+            ensure!(parameters.value_of(height)?.value > 0., "negative pad height is unsupported");
             ensure!(offset.is_none(), "offset pad");
             ensure!(
                 !matches!(sketch.outline(), PlannedLoop::Circle { .. }),
@@ -112,7 +114,7 @@ pub(super) fn lower(
             ))
         })()
         .wrap_err_with(|| part.first.name.to_string())?
-    };
+        };
     let mut target = Part {
         name: part.name.to_string(),
         parameters: vec![],
@@ -261,7 +263,8 @@ pub(super) fn lower(
                     features.insert(name.clone(), kind.owner());
                     Ok(1)
                 }
-                Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
+                Work::Move(_) => bail!("rigid motion is unsupported"),
+            Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
                 Work::Pad { .. } => bail!("additional boss is unsupported for {name}"),
             }
         })()
@@ -343,6 +346,7 @@ fn anchor(sketch: &PlannedSketch) -> Result<(&Shared, &Shared)> {
             );
             center
         }
+        PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
         _ => bail!("unoriented profile"),
     };
     pin(sketch, first).ok_or_eyre("no anchor")
@@ -514,12 +518,16 @@ impl Compiler<'_> {
                     Op::Minus => Operator::Minus,
                     Op::Times => Operator::Times,
                     Op::Over => Operator::Over,
+                    Op::Minimum => bail!("minimum is unsupported"),
                     Op::Maximum => bail!("maximum has no supported equation token"),
                 },
                 self.term(right)?,
             ),
             Expr::Negative(x) => {
                 Formula::from(Term::Number(-1.)).then(Operator::Times, self.term(x)?)
+            }
+            Expr::Sin(_) | Expr::Cos(_) | Expr::Tan(_) | Expr::Sqrt(_) => {
+                bail!("trigonometry and square roots are unsupported")
             }
             Expr::Absolute(_) => bail!("absolute value has no supported equation token"),
             Expr::Squared(x) => Formula::from(self.term(x)?).then(Operator::Times, self.term(x)?),

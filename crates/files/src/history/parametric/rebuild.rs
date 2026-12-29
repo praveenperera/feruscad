@@ -47,7 +47,7 @@ pub enum RebuildError {
         /// What is wrong
         why: FormulaError,
     },
-    /// A height, a depth or a radius that is not above zero
+    /// A depth or a radius that is not above zero
     #[error("{of}: {size} is {amount} mm, and it has to be more than 0")]
     NoSize {
         /// The step
@@ -162,6 +162,8 @@ impl RebuiltBody {
 pub struct RebuiltPart {
     /// Its name
     pub name: Key,
+    /// Resolved print placement, separate from the assembly
+    pub print: Option<Placement>,
     first_body: RebuiltBody,
     extra_bodies: Vec<RebuiltBody>,
 }
@@ -440,6 +442,15 @@ impl Growing {
     ) -> Result<(), RebuildError> {
         let before = Arc::clone(&self.solid);
         match work {
+            Work::Move(by) => {
+                let map = by.resolve(parameters).map_err(|e| step.frame(e))?.map();
+                let moved = Arc::new(before.moved(map).map_err(step.shape())?);
+                let by = crate::history::Similarity::new(map).ok_or_else(|| {
+                    step.shape()(feruscad_kernel::ShapeErrorKind::Singular.into())
+                })?;
+                self.history = self.history.moved(by, &moved);
+                self.solid = moved;
+            }
             Work::Boolean { op, tool } => {
                 let (solid, history) = match tool {
                     Operand::Prism { on, sketch, height } => {
@@ -472,7 +483,12 @@ impl Growing {
             }
             Work::Pad { on, sketch, height } => {
                 let plane = step.plane_on(&before, on, parameters)?;
-                let height = step.size(parameters, "height", height)?;
+                let height = parameters
+                    .as_kind(height, Dimension::LENGTH)
+                    .map_err(|why| RebuildError::Formula {
+                        of: step.to_string(),
+                        why,
+                    })?;
                 let solved = step.solved(parameters, sketch)?;
                 self.sketched(step.name, plane, &solved);
                 let (added, history) = step.prism(solved.drawing, plane, height)?;
@@ -592,7 +608,20 @@ impl PlannedPart {
         });
         let first_body = built_bodies.next().expect("PlannedPart is non-empty")?;
         let extra_bodies = built_bodies.collect::<Result<Vec<_>, _>>()?;
+        let print = self
+            .print
+            .as_ref()
+            .map(|motion| motion.resolve(parameters))
+            .transpose()
+            .map_err(|error| {
+                let of = format!("print orientation of {}", self.name);
+                match error {
+                    FrameError::Formula(why) => RebuildError::Formula { of, why },
+                    FrameError::Shape(why) => RebuildError::Shape { of, why },
+                }
+            })?;
         Ok(RebuiltPart {
+            print,
             name: self.name.clone(),
             first_body,
             extra_bodies,
@@ -608,7 +637,12 @@ fn first_pad(
     parameters: &Parameters,
 ) -> Result<Growing, RebuildError> {
     let plane = on.resolve(parameters).map_err(|e| step.frame(e))?;
-    let height = step.size(parameters, "height", height)?;
+    let height = parameters
+        .as_kind(height, Dimension::LENGTH)
+        .map_err(|why| RebuildError::Formula {
+            of: step.to_string(),
+            why,
+        })?;
     let solved = step.solved(parameters, sketch)?;
     let state = SketchState {
         feature: step.name.clone(),

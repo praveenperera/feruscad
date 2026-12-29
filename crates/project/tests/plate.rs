@@ -400,3 +400,51 @@ fn compound_tool_round_trips_with_independent_stages() {
     assert_eq!(pin.tool(&key("step_1")).unwrap().stage_count(), 2);
     assert!((pin.solid.volume() - 832.).abs() < 1e-5);
 }
+
+#[test]
+fn project_keeps_live_profiles_motion_and_print_orientation() {
+    let text = r#"//! Moving base
+/// Depth below sketch
+input drop: Length = 4mm in 2mm..=8mm
+/// Rotation
+input spin: Angle = 20deg in 0deg..=90deg
+fn build() -> Result<Design> {
+    let w = 20mm + sqrt(drop * drop)
+    let r = min(2mm, max(1mm, drop / 3))
+    let outline = rounded_rectangle(width: w, height: 16mm, radius: r, at: polar(radius: 1mm, angle: spin))?
+    let pin = cylinder_along(radius: 1mm, from: (0mm,0mm,-1mm), to: (1mm,0mm,drop))?
+    let body = outline.extrude(-drop)?.join(pin)?
+    let by = turn(spin, around: Z).then((drop * cos(spin), drop * sin(spin), drop * tan(spin)))
+    design(parts: [part("base", body.moved(by)?, print: turn(spin, around: X))?])
+}"#;
+    let model = lower(&Source::new("moving.fcad", text), key("moving"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let entry: FileName = "moving.fcad".parse().unwrap();
+    let saved = Project::new(ProjectParts {
+        sources: Sources::new(entry.clone(), [(entry, text.as_bytes().to_vec())]).unwrap(),
+        model,
+        imports: Default::default(),
+        metadata: Default::default(),
+    })
+    .unwrap();
+    let back = reopen(&saved);
+    let original = saved.model().rebuild().unwrap();
+    let edited = back
+        .model()
+        .with_parameter_renamed(&key("spin"), &key("angle"))
+        .unwrap()
+        .with_parameter(&key("angle"), Formula::degrees(45.))
+        .unwrap()
+        .with_parameter(&key("drop"), Formula::mm(6.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let part = &edited.parts()[0];
+    let direction = part.print.unwrap().point(v3(0., 1., 0.));
+    assert!((direction.z - 0.5_f64.sqrt()).abs() < 1e-12);
+    let solid = &part.single_body().unwrap().solid;
+    assert!(solid.volume() > original.parts()[0].single_body().unwrap().solid.volume());
+    assert!(solid.bounds().low.z.abs() < 1e-8);
+}

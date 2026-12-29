@@ -26,7 +26,7 @@ blocking early user feedback on 100% operation coverage. Immediate priorities fo
 
 1. **Core product polish and reliable common conversions** across STEP, STL, 3MF, GLB, FCStd,
    IPT, SLDPRT, F3D and the browser converter.
-2. **Shared IR and editable paths with explicit checked fallback**, guided by the 87-model
+2. **Shared IR and editable paths with explicit checked fallback**, guided by the 94-model
    regression harness and operation exhaustiveness gates so new features cannot silently lose
    intent.
 3. **Easy installation and agent onboarding** (`v0.3.0` prebuilt releases, `feruscad guide`,
@@ -165,7 +165,11 @@ inferred constraints and unresolved references. Use the same adapters for the CL
 ### Highest
 
 - **Complete Shared IR.** Extend edit and replay coverage to more stock and Boolean tools,
-  transformed sketches, patterns, helper functions, checks and manufacturing settings.
+  transformed sketches, patterns, checks and manufacturing settings. Capture now expands
+  pure helper calls and fixed loops with up to 2,048 iterations in total. The values in a
+  fixed list can still depend on inputs. An input that changes the number of steps or
+  selects a branch needs a live pattern or condition in the IR. Rigid moves, signed
+  extrusions, rounded rectangles and print orientation keep their parameter formulas.
   Track each format's losses separately.
 
 ### Very high

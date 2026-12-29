@@ -64,6 +64,7 @@ fn canonicalize_plane(
 
 fn plane_parts(plane: PlannedPlane) -> ([Formula; 3], PlannedDirection, Option<PlannedDirection>) {
     match plane {
+        PlannedPlane::Axial { origin, normal } => (*origin, *normal, None),
         PlannedPlane::Facing(facing) => (facing.origin, facing.normal, facing.x),
         PlannedPlane::Canonical { plane, offset } => {
             let axis = match plane {
@@ -196,6 +197,16 @@ impl Sketch {
             None => Some(origin()),
         };
         match shape.call() {
+            "rounded_rectangle" => Some(PlannedLoop::RoundedRectangle {
+                center: self.pin(at(3)?),
+                width: shape.arg(0)?.length()?,
+                height: shape.arg(1)?.length()?,
+                radius: shape.arg(2)?.length()?,
+            }),
+            "cylinder_along" => Some(PlannedLoop::Circle {
+                center: self.pin(origin()),
+                radius: shape.arg(0)?.length()?,
+            }),
             "circle" | "cylinder" => {
                 let xy = if shape.call() == "circle" {
                     at(1)?
@@ -261,6 +272,25 @@ impl Sketch {
             }
             _ => None,
         }
+    }
+}
+
+impl super::Lower<'_> {
+    pub(super) fn rounded_dimensions(&self, shape: &Node) -> Option<[f64; 3]> {
+        let parameters = Parameters::new(
+            self.formulas
+                .iter()
+                .map(|(_, k, f)| (k.clone(), f.clone()))
+                .collect(),
+        )
+        .ok()?;
+        PlannedLoop::rounded_dimensions(
+            &parameters,
+            &shape.arg(0)?.length()?,
+            &shape.arg(1)?.length()?,
+            &shape.arg(2)?.length()?,
+        )
+        .ok()
     }
 }
 
@@ -338,6 +368,21 @@ impl Node {
                 };
                 (plane, self, height)
             }
+            "cylinder_along" => {
+                let from = self.arg(1)?.coords::<3>()?;
+                let to = self.arg(2)?.coords::<3>()?;
+                let delta = std::array::from_fn(|i| to[i].clone() - from[i].clone());
+                let [x, y, z] = delta.clone();
+                let length = (x.squared() + y.squared() + z.squared()).sqrt();
+                (
+                    PlannedPlane::Axial {
+                        origin: Box::new(from),
+                        normal: Box::new(PlannedDirection::Vector(delta)),
+                    },
+                    self,
+                    length,
+                )
+            }
             "cylinder" => {
                 let [_, _, z] = self.arg(2)?.coords()?;
                 let plane = if is_zero(&z) {
@@ -371,7 +416,7 @@ impl Node {
                 target = target.arg(0)?;
             }
             let axis = [Measurement::SizeX, Measurement::SizeY, Measurement::SizeZ][axis];
-            return Some(Kind::Extent(target.span, axis));
+            return Some(Kind::Extent(target.site(), axis));
         }
         target.bound(self.call(), axis).map(Kind::Scalar)
     }
@@ -429,6 +474,10 @@ impl Node {
                 PlannedLoop::Circle { radius, .. } => {
                     Some((pos.clone() - radius.clone(), radius.clone() * 2.))
                 }
+                PlannedLoop::RoundedRectangle { width, height, .. } => {
+                    let size = if sketch_dim == 0 { width } else { height };
+                    Some((pos.clone() - size.clone() / 2., size.clone()))
+                }
                 PlannedLoop::UnorientedPolygon(_) => None,
                 PlannedLoop::Polygon(_) => {
                     if !matches!(body.call(), "box") && body.arg(0)?.call() != "rectangle" {
@@ -446,17 +495,18 @@ impl Node {
                 }
             }
         };
+        let travel = |start: Formula, h: Formula| (start + h.clone().min(Formula::mm(0.)), h.abs());
         let (low, size) = match (canonical, axis) {
             // Xy (GROUND): x->+X, y->+Y, normal->+Z
             (PlaneName::Xy, 0) => sketch_axis(0)?,
             (PlaneName::Xy, 1) => sketch_axis(1)?,
-            (PlaneName::Xy, 2) => (offset, height),
+            (PlaneName::Xy, 2) => travel(offset, height),
             // Xz (FRONT): x->+X, y->+Z, normal->-Y
             (PlaneName::Xz, 0) => sketch_axis(0)?,
-            (PlaneName::Xz, 1) => (-offset - height.clone(), height),
+            (PlaneName::Xz, 1) => travel(-offset, -height),
             (PlaneName::Xz, 2) => sketch_axis(1)?,
             // Yz (SIDE): x->+Y, y->+Z, normal->+X
-            (PlaneName::Yz, 0) => (offset, height),
+            (PlaneName::Yz, 0) => travel(offset, height),
             (PlaneName::Yz, 1) => sketch_axis(0)?,
             (PlaneName::Yz, 2) => sketch_axis(1)?,
             _ => return None,

@@ -37,6 +37,11 @@ enum Token {
     Absolute,
     Squared,
     Maximum,
+    Minimum,
+    Sin,
+    Cos,
+    Tan,
+    Sqrt,
     Plus,
     Minus,
     Times,
@@ -122,6 +127,22 @@ impl FormulaText {
                     child(a)?;
                     Token::Squared
                 }
+                FormulaExpr::Sin(a) => {
+                    child(a)?;
+                    Token::Sin
+                }
+                FormulaExpr::Cos(a) => {
+                    child(a)?;
+                    Token::Cos
+                }
+                FormulaExpr::Tan(a) => {
+                    child(a)?;
+                    Token::Tan
+                }
+                FormulaExpr::Sqrt(a) => {
+                    child(a)?;
+                    Token::Sqrt
+                }
                 FormulaExpr::Both(a, op, b) => {
                     child(a)?;
                     child(b)?;
@@ -130,6 +151,7 @@ impl FormulaText {
                         FormulaOp::Minus => Token::Minus,
                         FormulaOp::Times => Token::Times,
                         FormulaOp::Over => Token::Over,
+                        FormulaOp::Minimum => Token::Minimum,
                         FormulaOp::Maximum => Token::Maximum,
                     }
                 }
@@ -149,24 +171,40 @@ impl FormulaText {
             let made = match token {
                 Token::Value(own) => (Formula::fixed(own.quantity()?), 1),
                 Token::Parameter(own) => (Formula::of(&own.0), 1),
-                Token::Negative | Token::Absolute | Token::Squared => {
+                Token::Negative
+                | Token::Absolute
+                | Token::Squared
+                | Token::Sin
+                | Token::Cos
+                | Token::Tan
+                | Token::Sqrt => {
                     let (own, deep) = known.pop().ok_or(FormulaTextError::Loose)?;
                     (
                         match token {
                             Token::Absolute => own.abs(),
+                            Token::Sin => own.sin(),
+                            Token::Cos => own.cos(),
+                            Token::Tan => own.tan(),
+                            Token::Sqrt => own.sqrt(),
                             Token::Squared => own.squared(),
                             _ => -own,
                         },
                         deep + 1,
                     )
                 }
-                Token::Plus | Token::Minus | Token::Times | Token::Over | Token::Maximum => {
+                Token::Plus
+                | Token::Minus
+                | Token::Times
+                | Token::Over
+                | Token::Maximum
+                | Token::Minimum => {
                     let (b, below) = known.pop().ok_or(FormulaTextError::Loose)?;
                     let (a, above) = known.pop().ok_or(FormulaTextError::Loose)?;
                     let made = match token {
                         Token::Plus => a + b,
                         Token::Minus => a - b,
                         Token::Times => a * b,
+                        Token::Minimum => a.min(b),
                         Token::Maximum => a.maximum(b),
                         _ => a / b,
                     };
@@ -200,6 +238,10 @@ mod tests {
         let width = || Formula::of(&"width".parse().unwrap());
         let force = Dimension::FORCE.over(Dimension::AREA).unwrap();
         let all = [
+            width().squared().sqrt().min(Formula::mm(1.))
+                * (Formula::degrees(30.).sin()
+                    + Formula::degrees(45.).cos()
+                    + Formula::degrees(60.).tan()),
             Formula::mm(0.1 + 0.2),
             Formula::mm(-5.0),
             (-width()).abs().maximum(Formula::mm(2.)).squared(),

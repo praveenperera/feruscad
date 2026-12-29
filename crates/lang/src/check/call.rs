@@ -1316,6 +1316,20 @@ impl Checker<'_> {
         }
         if let (Some(ranges), Some(host)) = (&mut self.ranges, host) {
             ranges.call(span, host, receiver.is_some(), &places);
+        } else if let Some(ranges) = &mut self.ranges
+            && ranges.capture.is_some()
+            && let Some(helper) = self.functions.get(function)
+        {
+            let shift = usize::from(receiver.is_some());
+            let mut slots = vec![0; parameters.len()];
+            for (index, slot) in places.iter().enumerate() {
+                slots[slot.expect("checked argument")] = index + shift;
+            }
+            if slots.len() == places.len() + shift {
+                ranges
+                    .helpers
+                    .insert(span, (Rc::clone(&helper.syntax), slots));
+            }
         }
         let filled = codes
             .into_iter()

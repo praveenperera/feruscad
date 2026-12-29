@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use feruscad_kernel::{FaceName, Solid};
 
-use super::frame::PlannedPlane;
+use super::frame::{PlannedPlane, PlannedTransform};
 use super::sketch::Sized;
 use super::{Formula, Key, Parameters, PlannedSketch};
 use crate::history::Origin;
@@ -156,6 +156,8 @@ pub enum Operand {
 /// A later step of a body
 #[derive(Clone, Debug, PartialEq)]
 pub enum Work {
+    /// Move the solid made by the preceding steps
+    Move(PlannedTransform),
     /// Apply an independently built tool
     Boolean {
         /// Set operation
@@ -233,6 +235,8 @@ pub struct PlannedBody {
 pub struct PlannedPart {
     /// The name of the part
     pub name: Key,
+    /// Optional orientation for manufacturing, independent of assembly placement
+    pub print: Option<PlannedTransform>,
     first_body: PlannedBody,
     extra_bodies: Vec<PlannedBody>,
 }
@@ -241,6 +245,7 @@ impl PlannedPart {
     /// A single-body part whose sole body shares the part's name
     pub fn single(name: Key, first: FirstFeature, then: Vec<PlannedFeature>) -> Self {
         Self {
+            print: None,
             first_body: PlannedBody {
                 name: name.clone(),
                 first,
@@ -255,6 +260,7 @@ impl PlannedPart {
     pub fn from_body(name: Key, body: PlannedBody) -> Self {
         Self {
             name,
+            print: None,
             first_body: body,
             extra_bodies: Vec::new(),
         }
@@ -277,6 +283,7 @@ impl PlannedPart {
         }
         Ok(Self {
             name,
+            print: None,
             first_body,
             extra_bodies,
         })
@@ -332,8 +339,14 @@ impl PlannedPart {
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
-        self.bodies_mut()
-            .flat_map(PlannedBody::formulas_mut)
+        self.print
+            .iter_mut()
+            .flat_map(PlannedTransform::formulas_mut)
+            .chain(
+                std::iter::once(&mut self.first_body)
+                    .chain(&mut self.extra_bodies)
+                    .flat_map(PlannedBody::formulas_mut),
+            )
             .collect()
     }
 
@@ -420,6 +433,7 @@ impl PlannedFeature {
                 ));
                 all
             }
+            Work::Move(by) => by.formulas_mut(),
             Work::Round { radius: own, .. } | Work::Chamfer { size: own, .. } => vec![own],
         }
     }
@@ -436,7 +450,7 @@ impl PlannedFeature {
             }
             | Work::Pad { sketch, .. }
             | Work::Pocket { sketch, .. } => Some(sketch),
-            Work::Round { .. } | Work::Chamfer { .. } => None,
+            Work::Move(_) | Work::Round { .. } | Work::Chamfer { .. } => None,
         }
     }
 
@@ -475,6 +489,7 @@ impl PlannedFeature {
                 }
                 all
             }
+            Work::Move(by) => by.sizes(),
             Work::Round { radius, .. } => vec![Sized::length("radius", radius)],
             Work::Chamfer { size, .. } => vec![Sized::length("size", size)],
         }
@@ -483,7 +498,7 @@ impl PlannedFeature {
     /// The faces of earlier features that it needs
     pub fn faces(&self) -> Vec<&FaceName> {
         match &self.work {
-            Work::Boolean { .. } => Vec::new(),
+            Work::Move(_) | Work::Boolean { .. } => Vec::new(),
             Work::Pad { on, .. } | Work::Pocket { on, .. } => match on {
                 Support::Plane(_) => Vec::new(),
                 Support::Face(face) | Support::FaceOffset { face, .. } => vec![face],
@@ -542,6 +557,9 @@ impl PlannedBody {
                 tool: Operand::Prism { on, sketch, height },
             } = &step.work
             {
+                if parameters.value_of(height).is_ok_and(|q| q.value < 0.) {
+                    continue;
+                }
                 let mut plane = on.clone();
                 if plane.has_zero_offset(parameters) {
                     plane.clear_offset();

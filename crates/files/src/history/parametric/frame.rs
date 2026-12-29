@@ -1,6 +1,6 @@
 //! Parametric directions and datum planes for sketch supports
 
-use feruscad_kernel::{Direction, Plane, PlaneName, ShapeError, v3};
+use feruscad_kernel::{Affine, Axis, Direction, Placement, Plane, PlaneName, ShapeError, v3};
 use feruscad_units::Dimension;
 
 use super::formula::Parameters;
@@ -50,6 +50,68 @@ impl CardinalAxis {
             Self::PosZ => Self::NegZ,
             Self::NegZ => Self::PosZ,
         }
+    }
+}
+
+/// A rigid motion in part coordinates
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlannedTransform {
+    /// Shift by three signed lengths
+    Translate([Formula; 3]),
+    /// Turn around a world axis through the origin
+    RotateAxis {
+        /// Signed axis
+        axis: CardinalAxis,
+        /// Right-handed angle
+        angle: Formula,
+    },
+    /// Apply each motion in order
+    Compose(Vec<Self>),
+}
+
+impl PlannedTransform {
+    pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
+        match self {
+            Self::Translate([x, y, z]) => vec![
+                Sized::length("x", x),
+                Sized::length("y", y),
+                Sized::length("z", z),
+            ],
+            Self::RotateAxis { angle, .. } => vec![Sized::angle("angle", angle)],
+            Self::Compose(parts) => parts.iter().flat_map(Self::sizes).collect(),
+        }
+    }
+    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        match self {
+            Self::Translate([x, y, z]) => vec![x, y, z],
+            Self::RotateAxis { angle, .. } => vec![angle],
+            Self::Compose(parts) => parts.iter_mut().flat_map(Self::formulas_mut).collect(),
+        }
+    }
+    pub(crate) fn resolve(&self, p: &Parameters) -> Result<Placement, FrameError> {
+        let map = match self {
+            Self::Translate([x, y, z]) => Affine::shift(v3(
+                p.as_kind(x, Dimension::LENGTH)?,
+                p.as_kind(y, Dimension::LENGTH)?,
+                p.as_kind(z, Dimension::LENGTH)?,
+            )),
+            Self::RotateAxis { axis, angle } => Affine::turn(
+                p.as_kind(angle, Dimension::ANGLE)?,
+                Axis {
+                    direction: axis.direction(),
+                    ..Axis::default()
+                },
+            ),
+            Self::Compose(parts) => {
+                let mut result = Placement::STILL;
+                for part in parts {
+                    result = result.then(part.resolve(p)?);
+                }
+                result.map()
+            }
+        };
+        Placement::new(map)
+            .map_err(|_| FrameError::Shape(feruscad_kernel::ShapeErrorKind::OutOfReach.into()))
     }
 }
 
@@ -153,6 +215,13 @@ pub enum PlannedPlane {
     /// A plane through a parametric origin facing a direction, using the Z-up convention
     /// (`x = Z x normal`, or `+X` when level) unless overridden by `x`
     Facing(Box<FacingPlane>),
+    /// The seam follows the kernel cylinder axis convention
+    Axial {
+        /// Start of the cylinder
+        origin: Box<[Formula; 3]>,
+        /// Direction from start to end
+        normal: Box<PlannedDirection>,
+    },
 }
 
 impl From<PlaneName> for PlannedPlane {
@@ -200,6 +269,7 @@ impl PlannedPlane {
     /// The same plane with sketch x aligned along `x`
     pub fn with_x(self, x: PlannedDirection) -> Self {
         match self {
+            Self::Axial { origin, normal } => Self::facing(*origin, *normal).with_x(x),
             Self::Facing(mut facing) => {
                 facing.x = Some(x);
                 Self::Facing(facing)
@@ -229,7 +299,7 @@ impl PlannedPlane {
     pub fn canonical_plane(&self) -> Option<(PlaneName, Option<&Formula>)> {
         match self {
             Self::Canonical { plane, offset } => Some((*plane, offset.as_deref())),
-            Self::Facing(_) => None,
+            Self::Axial { .. } | Self::Facing(_) => None,
         }
     }
 
@@ -248,7 +318,7 @@ impl PlannedPlane {
     pub fn offset(&self) -> Option<&Formula> {
         match self {
             Self::Canonical { offset, .. } => offset.as_deref(),
-            Self::Facing(_) => None,
+            Self::Axial { .. } | Self::Facing(_) => None,
         }
     }
 
@@ -275,6 +345,16 @@ impl PlannedPlane {
                 .into_iter()
                 .map(|f| Sized::length("offset", f))
                 .collect(),
+            Self::Axial { origin, normal } => {
+                let [x, y, z] = origin.as_ref();
+                let mut all = vec![
+                    Sized::length("origin_x", x),
+                    Sized::length("origin_y", y),
+                    Sized::length("origin_z", z),
+                ];
+                all.extend(normal.sizes());
+                all
+            }
             Self::Facing(facing) => {
                 let mut all = vec![
                     Sized::length("origin_x", &facing.origin[0]),
@@ -293,6 +373,11 @@ impl PlannedPlane {
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match self {
             Self::Canonical { offset, .. } => offset.as_deref_mut().into_iter().collect(),
+            Self::Axial { origin, normal } => {
+                let mut all: Vec<_> = origin.iter_mut().collect();
+                all.extend(normal.formulas_mut());
+                all
+            }
             Self::Facing(facing) => {
                 let [ox, oy, oz] = &mut facing.origin;
                 let mut all = vec![ox, oy, oz];
@@ -313,6 +398,20 @@ impl PlannedPlane {
                     None => 0.0,
                 };
                 Ok(Plane::named(*plane, dist)?)
+            }
+            Self::Axial { origin, normal } => {
+                let [x, y, z] = origin.as_ref();
+                let at = v3(
+                    parameters.as_kind(x, Dimension::LENGTH)?,
+                    parameters.as_kind(y, Dimension::LENGTH)?,
+                    parameters.as_kind(z, Dimension::LENGTH)?,
+                );
+                let axis = normal.resolve(parameters)?;
+                Ok(if axis.vector().z == 1. {
+                    Plane::new(at, Direction::X, Direction::Z)?
+                } else {
+                    Plane::facing(at, axis)?
+                })
             }
             Self::Facing(facing) => {
                 let ox = parameters.as_kind(&facing.origin[0], Dimension::LENGTH)?;

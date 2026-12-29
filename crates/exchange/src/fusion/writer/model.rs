@@ -79,6 +79,7 @@ pub(super) fn preflight(
             Ok::<_, eyre::Report>(v2(at.x, at.y))
         };
         Ok(match path {
+            PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
             PlannedLoop::Circle { center, radius } => {
                 let r = model.parameters().value_of(radius)?.value;
                 Loop::from_curves(&[Edge::circle(point(center)?, r)?])?
@@ -125,6 +126,7 @@ pub(super) fn preflight(
     let mut later: Vec<Cut> = Vec::new();
     let check = |index, step: &PlannedFeature| -> Result<Option<Cut>> {
         let (on, sketch, depth) = match &step.work {
+            Work::Move(_) => bail!("rigid motion is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
             Work::Pad { .. } => bail!("additional pad requires stored geometry"),
             Work::Round { .. } | Work::Chamfer { .. } => return Ok(None),
@@ -436,12 +438,16 @@ impl<'a> Translation<'a> {
         height: &Formula,
         origin: StepOrigin,
     ) -> Result<Block<'a>> {
+        if self.model.parameters().value_of(height)?.value < 0. {
+            bail!("negative pad height is unsupported");
+        }
         let drawing = self.drawing(name, sketch, false)?;
         let corners = match sketch.outline() {
             PlannedLoop::Polygon(names) | PlannedLoop::UnorientedPolygon(names) => {
                 let corners = names.iter().map(|name| drawing.point(name));
                 corners.collect::<Result<_, _>>()?
             }
+            PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
             PlannedLoop::Circle { .. } => Vec::new(),
         };
         let drawn = self.recipe.sketch(drawing.sketch)?;
@@ -568,6 +574,7 @@ impl<'a> Translation<'a> {
         index: usize,
     ) -> Result<()> {
         match &step.work {
+            Work::Move(_) => bail!("rigid motion is unsupported"),
             Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
             Work::Pad { .. } => {
                 bail!("a later pad is not written, as no reference shows one");
@@ -678,6 +685,7 @@ impl<'a> Translation<'a> {
                     drawing.lines.push(([start, end], line));
                 }
             }
+            PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
             PlannedLoop::Circle { center, radius } => {
                 let center = drawing.point(center)?;
                 let size = self.size(radius, &format!("{step}_radius"))?;
@@ -917,11 +925,16 @@ impl Translation<'_> {
                 Expr::Size(self.recipe.add_size(k.as_str(), expr)?)
             }
             FormulaExpr::Negative(a) => Expr::Negative(Box::new(self.lower_expr(a)?)),
+            FormulaExpr::Sin(_)
+            | FormulaExpr::Cos(_)
+            | FormulaExpr::Tan(_)
+            | FormulaExpr::Sqrt(_) => bail!("trigonometry and square roots are unsupported"),
             FormulaExpr::Absolute(_) | FormulaExpr::Squared(_) => {
                 bail!("unsupported absolute value or square");
             }
             FormulaExpr::Both(left, op, right) => self.lower_expr(left)?.both(
                 match op {
+                    Op::Minimum => bail!("minimum is unsupported"),
                     Op::Maximum => bail!("unsupported maximum"),
                     Op::Plus => Sign::Plus,
                     Op::Minus => Sign::Minus,

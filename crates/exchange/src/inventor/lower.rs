@@ -101,11 +101,16 @@ impl<'a> Sizes<'a> {
                     FormulaOp::Minus => Operator::Minus,
                     FormulaOp::Times => Operator::Times,
                     FormulaOp::Over => Operator::Over,
+                    FormulaOp::Minimum => bail!("minimum is unsupported"),
                     FormulaOp::Maximum => bail!("maximum has no Inventor binding"),
                 };
                 Expression::pair(op, self.expression(a)?, self.expression(b)?)
             }
             FormulaExpr::Squared(_) => bail!("square has no Inventor binding"),
+            FormulaExpr::Sin(_)
+            | FormulaExpr::Cos(_)
+            | FormulaExpr::Tan(_)
+            | FormulaExpr::Sqrt(_) => bail!("trigonometry and square roots are unsupported"),
             FormulaExpr::Absolute(_) => bail!("absolute value has no Inventor binding"),
         })
     }
@@ -225,6 +230,7 @@ impl Drawing<'_, '_> {
 
     fn ring(&mut self, ring: &PlannedLoop) -> Result<Ring> {
         match ring {
+            PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
             PlannedLoop::Circle { center, radius } => {
                 let radius = self.size(&format!("{center}_radius"), radius, |it| it)?;
                 let center = self.point(center)?;

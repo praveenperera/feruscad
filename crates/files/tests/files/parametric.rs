@@ -1427,3 +1427,58 @@ fn multibody_graph_occurrences_and_step_ids_stay_linked_and_stable() {
         [expected_o1_b2.as_str(), expected_o2_b2.as_str()]
     );
 }
+
+#[test]
+fn signed_additions_keep_the_end_cap_below_the_support() {
+    use feruscad_files::parametric::{Boolean, Operand, OutputError};
+    let mm = Formula::mm;
+    let sketch = rectangle(mm(4.), mm(4.));
+    let on = PlannedPlane::xy_offset(mm(1.));
+    let height = -of("drop");
+    for work in [
+        Work::Pad {
+            on: Support::Plane(on.clone()),
+            sketch: sketch.clone(),
+            height: height.clone(),
+        },
+        Work::Boolean {
+            op: Boolean::Join,
+            tool: Operand::Prism { on, sketch, height },
+        },
+    ] {
+        let plan = ParametricModel::new(
+            key("signed"),
+            ModelParts {
+                parameters: Parameters::new(vec![(key("drop"), mm(5.))]).unwrap(),
+                parts: vec![PlannedPart::single(
+                    key("part"),
+                    pad("base", rectangle(mm(10.), mm(10.)), mm(2.)),
+                    vec![later("foot", work)],
+                )],
+                outputs: vec![PlannedOutput {
+                    name: key("editable"),
+                    format: OutputFormat::FreeCad,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for depth in [5., 9.] {
+            let built = plan
+                .with_parameter(&key("drop"), mm(depth))
+                .unwrap()
+                .rebuild()
+                .unwrap();
+            let solid = &built.parts()[0].single_body().unwrap().solid;
+            assert_near(solid.volume(), 200. + 16. * (depth - 1.), 1e-7);
+            assert_eq!(solid.bounds().low.z, 1. - depth);
+            let topology = solid.topology().unwrap();
+            let cap = topology.named_face(&face("foot").end()).unwrap();
+            assert!(matches!(cap.surface(), Surface::Flat{through,..} if through.z==1.-depth));
+            assert!(matches!(
+                built.write_with_history(&key("editable"), HistoryMode::Strict),
+                Err(OutputError::History(_))
+            ));
+        }
+    }
+}

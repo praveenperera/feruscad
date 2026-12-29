@@ -36,7 +36,7 @@ entry cannot lose intent. Edit the dimensions independently and compare the plan
 rules, including their references and formulas, before and after each edit. Test every optional
 `part` argument from the live registry. A working argument combination does not prove all
 optional arguments survive. Open gaps include extra arguments to pad construction, assembly
-names, file imports and print settings.
+names, file imports and print settings other than rigid print orientation.
 
 The SDK gate matches all 102 solid `OperationKind` values. SDK replay alone does not establish
 a shared IR path. It also matches mate geometry, pairs and rules, fit classes, gaps, sides,
@@ -55,10 +55,10 @@ and hardware parameters, joint swing and the dimensions and options of individua
 slides, latches, pockets and snaps, printer calibration fields, slicer internals and the
 internal geometry, solver and paint algorithms.
 
-The [baseline](crates/lang/tests/ir_completeness/baseline.md) covers 88 paths under `examples/`,
-`models/` and `site/demos/`. Evaluate each file with its own assets. Count all 178 selectable
-parts, including references, separately from the 88 whole designs. Of 16 files under `examples/`,
-14 are byte-identical to files under `models/`. This gives 74 distinct file contents and 156
+The [baseline](crates/lang/tests/ir_completeness/baseline.md) covers 94 paths under `examples/`,
+`models/` and `site/demos/`. Evaluate each file with its own assets. Count all 191 selectable
+parts, including references, separately from the 94 whole designs. Of 16 files under `examples/`,
+14 are byte-identical to files under `models/`. This gives 80 distinct file contents and 169
 distinct pairs of file contents and part name. The project fixture
 `crates/project/tests/fixtures/plate.fcad` is an additional edit control. A partial result has
 a plan and reported omissions. Partial captures verify default-size geometry equivalence of

@@ -131,20 +131,58 @@ impl Syntax<'_> {
         }
     }
 
+    pub(crate) fn helper<'a>(
+        &self,
+        expr: &'a Expr,
+    ) -> Option<(&crate::syntax::Function, Vec<&'a Expr>)> {
+        let (helper, slots) = self.syntax.helpers.get(&expr.span)?;
+        let written = written(expr)?;
+        Some((helper, slots.iter().map(|&i| written[i]).collect()))
+    }
+
+    pub(crate) fn helper_bodies(&self, span: Span) -> impl Iterator<Item = Span> {
+        self.syntax
+            .helpers
+            .range(
+                Span {
+                    start: span.start,
+                    end: 0,
+                }..Span {
+                    start: span.end,
+                    end: 0,
+                },
+            )
+            .map(|(_, (f, _))| f.body.span)
+    }
+
+    /// The exact overload selected by the checker for a captured SDK or built-in call.
+    pub fn signature(&self, expr: &Expr) -> Option<&str> {
+        self.syntax
+            .capture
+            .as_ref()?
+            .get(&expr.span)
+            .map(|c| c.signature.as_str())
+            .or_else(|| self.syntax.builtins.get(&expr.span).map(|c| c.signature))
+    }
+
+    /// Built-in arguments in declaration order.
+    pub fn builtin<'a>(&self, expr: &'a Expr) -> Option<(&'static str, Vec<&'a Expr>)> {
+        let builtin = self.syntax.builtins.get(&expr.span)?;
+        let written = written(expr)?;
+        Some((
+            builtin.name,
+            builtin
+                .arguments
+                .iter()
+                .map(|s| written.iter().copied().find(|e| e.span == *s))
+                .collect::<Option<_>>()?,
+        ))
+    }
+
     /// Resolved SDK name and arguments in declaration order, including omitted slots.
     pub fn call<'a>(&self, expr: &'a Expr) -> Option<(&'static str, Vec<Option<&'a Expr>>)> {
         let call = self.syntax.capture.as_ref()?.get(&expr.span)?;
-        let (receiver, arguments) = match &expr.kind {
-            ExprKind::Call { arguments, .. } => (None, arguments),
-            ExprKind::Method {
-                target, arguments, ..
-            } => (Some(target.as_ref()), arguments),
-            _ => return None,
-        };
-        let written: Vec<_> = receiver
-            .into_iter()
-            .chain(arguments.iter().map(|arg| &arg.value))
-            .collect();
+        let written = written(expr)?;
         Some((
             call.name,
             call.slots
@@ -153,4 +191,20 @@ impl Syntax<'_> {
                 .collect(),
         ))
     }
+}
+
+fn written(expr: &Expr) -> Option<Vec<&Expr>> {
+    let (receiver, arguments) = match &expr.kind {
+        ExprKind::Call { arguments, .. } => (None, arguments),
+        ExprKind::Method {
+            target, arguments, ..
+        } => (Some(target.as_ref()), arguments),
+        _ => return None,
+    };
+    Some(
+        receiver
+            .into_iter()
+            .chain(arguments.iter().map(|arg| &arg.value))
+            .collect(),
+    )
 }
