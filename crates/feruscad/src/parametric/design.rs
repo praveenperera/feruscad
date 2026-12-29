@@ -69,7 +69,7 @@ impl Design {
     ///
     /// The model also checks closest clearances, contact and straight insertions at the solved
     /// places. The turn of [`Part::with_print`] goes with its part. Other fits, motions,
-    /// filaments and other options for printing stay outside the model.
+    /// filaments and unsupported print options stay outside the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
     /// capture is only partial then. The [`Printer`](crate::Printer) stays with the design
     ///
@@ -330,7 +330,8 @@ impl Draft {
             }
         }
         let print = print_turn(part);
-        for why in lost_making(part, print.is_some()) {
+        let settings = super::mechanical::print_settings(part, &mut self.sizes);
+        for why in lost_making(part, print.is_some(), settings.as_ref()) {
             let of = match &lowered[..] {
                 [only] => about(only),
                 _ => About::Occurrence(name.clone()),
@@ -346,6 +347,7 @@ impl Draft {
         let (planned, faces) = lowered.into_iter().map(|own| (own.body, own.faces)).unzip();
         let mut planned = PlannedPart::new_bodies(name.clone(), planned)?;
         planned.print = print;
+        planned.print_settings = settings;
         self.parts.push(planned);
         self.faces.insert(name.clone(), faces);
         if let Some(unlike) = Unlike::of(part) {
@@ -721,7 +723,11 @@ fn print_turn(part: &Part) -> Option<PlannedTransform> {
 }
 
 /// What a part has beside its bodies, its place and a turn for the bed that the model has
-fn lost_making(part: &Part, has_print: bool) -> Vec<String> {
+fn lost_making(
+    part: &Part,
+    has_print: bool,
+    settings: Option<&feruscad_files::parametric::PlannedPrintSettings>,
+) -> Vec<String> {
     let mut lost = Vec::new();
     match part.stock() {
         Stock::Printed(own) => {
@@ -732,7 +738,9 @@ fn lost_making(part: &Part, has_print: bool) -> Vec<String> {
                 }
             }
             let options = own.options.chosen_for_printing();
-            let options = options.filter(|&name| !(has_print && name == "print"));
+            let options = options.filter(|&name| {
+                !(has_print && name == "print" || super::mechanical::represented(settings, name))
+            });
             lost.extend(options.map(|name| format!("the model has no option `{name}`")));
         }
         Stock::Reference(own) => {

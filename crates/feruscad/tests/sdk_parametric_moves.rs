@@ -1053,13 +1053,20 @@ fn bodies_of_a_part_move_on_their_own() {
         (design(vec![part]).with_parameters(&scope).unwrap(), scope)
     };
     let nominal = [2.0, 25.0];
-    let partial = make(nominal).0.to_parametric().unwrap();
-    let partial = partial.into_complete().unwrap_err();
-    let [pieces] = partial.omissions() else {
-        panic!("{:#?}", partial.omissions())
-    };
-    assert!(pieces.why.contains("`pieces`"), "{}", pieces.why);
-    let model = partial.into_partial_model();
+    let model = make(nominal)
+        .0
+        .to_parametric()
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert!(
+        model.parts()[0]
+            .print_settings
+            .as_ref()
+            .unwrap()
+            .pieces
+            .is_some()
+    );
     for sizes in [nominal, [-12.0, 25.0], [2.0, 200.0]] {
         let own = only(&edited(&model, &[("x", sizes[0]), ("turn", sizes[1])]));
         let fresh = make(sizes).0.parts()[0].bodies();
@@ -1302,7 +1309,7 @@ fn a_part_that_only_turns_for_the_bed_is_complete_and_other_options_are_named() 
         "{why:?}"
     );
     assert_eq!(print, None);
-    let (why, print) = lost(&turned.with_brim(feruscad::Brim::Off).unwrap());
+    let (why, print) = lost(&turned.with_brim(feruscad::Brim::Auto).unwrap());
     assert_eq!(why, ["part sample: the model has no option `brim`"]);
     assert!(print.is_some());
 

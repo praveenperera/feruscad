@@ -1364,22 +1364,30 @@ fn no_limit_passes_on_a_part_without_what_shapes_its_print() {
     let split = Part::split("sole", &block, vec![seam.unwrap()]).unwrap();
     let halves = design(vec![split.clone()], vec![], limits(&split));
     for (design, option, missing) in [
-        (
-            whole,
-            "no option `relief`",
-            "without its first-layer relief",
-        ),
+        (whole, None, "without its first-layer relief"),
         (
             halves,
-            "without the seams",
+            Some("without the seams"),
             "without the seams that split it",
         ),
     ] {
         let (lost, model) = losses(&design);
-        assert_eq!(lost.len(), 1 + names.len(), "{lost:#?}");
-        assert!(lost[0].why.contains(option), "{}", lost[0].why);
+        let start = usize::from(option.is_some());
+        assert_eq!(lost.len(), start + names.len(), "{lost:#?}");
+        if let Some(option) = option {
+            assert!(lost[0].why.contains(option), "{}", lost[0].why);
+        } else {
+            assert!(
+                model.parts()[0]
+                    .print_settings
+                    .as_ref()
+                    .unwrap()
+                    .first_layer_relief
+                    .is_some()
+            );
+        }
         let rebuilt = model.rebuild().unwrap();
-        for (own, name) in lost[1..].iter().zip(names) {
+        for (own, name) in lost[start..].iter().zip(names) {
             let id = model.requirement_id(&key(name)).unwrap();
             assert_eq!(own.of, ItemId::Requirement(id));
             assert!(own.why.contains(missing), "{}", own.why);

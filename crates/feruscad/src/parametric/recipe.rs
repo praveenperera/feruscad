@@ -268,6 +268,7 @@ impl Drop for RecipeNode {
                 | SolidRecipe::Punch { base, .. }
                 | SolidRecipe::Finish { base, .. } => Some(base),
                 SolidRecipe::Block { .. }
+                | SolidRecipe::Mechanical(_)
                 | SolidRecipe::Cylinder { .. }
                 | SolidRecipe::Extrude { .. }
                 | SolidRecipe::Imported(_)
@@ -284,6 +285,7 @@ pub(crate) enum SolidRecipe {
         pattern: Box<super::PatternRecipe>,
     },
     Imported(Arc<kernel::Solid>),
+    Mechanical(super::mechanical::Mechanical),
     Block {
         size: DimPoint3,
         center: DimPoint3,
@@ -382,6 +384,7 @@ impl SolidRecipe {
             | Self::Finish { base, .. }
             | Self::Named { base, .. } => Some(base),
             Self::Block { .. }
+            | Self::Mechanical(_)
             | Self::Cylinder { .. }
             | Self::Extrude { .. }
             | Self::Imported(_)
@@ -405,7 +408,11 @@ impl SolidRecipe {
         }
         matches!(
             own,
-            Self::Block { .. } | Self::Cylinder { .. } | Self::Extrude { .. } | Self::Imported(_)
+            Self::Block { .. }
+                | Self::Mechanical(_)
+                | Self::Cylinder { .. }
+                | Self::Extrude { .. }
+                | Self::Imported(_)
         )
     }
 
@@ -419,7 +426,10 @@ impl SolidRecipe {
                 }
                 !matches!(
                     **own,
-                    Self::Block { .. } | Self::Cylinder { .. } | Self::Extrude { .. }
+                    Self::Block { .. }
+                        | Self::Mechanical(_)
+                        | Self::Cylinder { .. }
+                        | Self::Extrude { .. }
                 )
             }
             Self::Turn { .. } | Self::Placed { .. } => true,
@@ -443,6 +453,7 @@ impl SolidRecipe {
     fn is_editable(&self) -> bool {
         match self {
             Self::Block { .. }
+            | Self::Mechanical(_)
             | Self::Cylinder { .. }
             | Self::Extrude { .. }
             | Self::Turn { .. }
@@ -556,6 +567,7 @@ impl SolidRecipe {
     fn own_tag(&self) -> ScopeTag {
         match self {
             Self::Pattern { pattern, .. } => pattern.tag(),
+            Self::Mechanical(_) => ScopeTag::Literal,
             Self::Block { size, center } => size.tag().with(center.tag()),
             Self::Cylinder {
                 radius,
@@ -609,6 +621,7 @@ impl SolidRecipe {
             !is_level(plane.normal(), normal) || !drawing.is_even()
         };
         match self {
+            Self::Mechanical(_) => true,
             Self::Block { size: _, center } => beside(center, normal),
             Self::Cylinder { at, axis, .. } => !is_level(*axis, normal) || beside(at, normal),
             Self::Drill { base: _, drill } => {

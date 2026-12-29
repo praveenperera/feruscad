@@ -185,11 +185,12 @@ impl TorsionSpring {
 
 /// A spring whose sizes fit together, with the lengths that it can have
 #[derive(Clone, Debug)]
-pub struct Spring(kernel::Spring);
+pub struct Spring(kernel::Spring, Option<CompressionSpring>);
 
 impl Spring {
     fn wound(step: &str, made: std::result::Result<kernel::Spring, SweepError>) -> Result<Self> {
-        made.map(Self).map_err(|e| Fault::of_sweep(step, e, None))
+        made.map(|spring| Self(spring, None))
+            .map_err(|e| Fault::of_sweep(step, e, None))
     }
 
     /// The length without a load, from end to end. For an extension spring it is between the insides
@@ -217,7 +218,10 @@ impl Spring {
 
     /// The spring as one body
     pub fn solid(&self) -> Result<Solid> {
-        self.0.solid().swept(Source::Spring)
+        self.0
+            .solid()
+            .swept(Source::Spring)
+            .map(|solid| solid.record_spring(self.1))
     }
 }
 
@@ -245,7 +249,9 @@ impl CompressionSpring {
             hand: self.hand,
             tolerance: Tolerance::STANDARD,
         };
-        Spring::wound("compression spring", kernel::compression_spring(&spec))
+        let mut spring = Spring::wound("compression spring", kernel::compression_spring(&spec))?;
+        spring.1 = Some(*self);
+        Ok(spring)
     }
 }
 

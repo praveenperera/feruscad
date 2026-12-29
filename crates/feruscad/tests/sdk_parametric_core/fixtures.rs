@@ -78,6 +78,48 @@ fn fixture(kind: OperationKind, size: f64) -> Solid {
                 .unwrap();
         }
         Cylinder => return cylinder(at, 8.),
+        ThreadedRod | ThreadCutter => {
+            let size = feruscad::ThreadSize {
+                diameter: mm(12.),
+                pitch: r,
+                length: mm(8.),
+                clearance: mm(0.2),
+            };
+            let build = if kind == ThreadedRod {
+                Solid::threaded_rod
+            } else {
+                Solid::thread_cutter
+            };
+            return build(size, &Default::default())
+                .unwrap()
+                .named("thread")
+                .unwrap();
+        }
+        Gear => {
+            return feruscad::Gear::external(
+                &feruscad::GearOptions::new(24, mm(1.5), mm(0.)),
+                r,
+                None,
+            )
+            .unwrap()
+            .solid()
+            .named("gear")
+            .unwrap();
+        }
+        Spring => {
+            return feruscad::CompressionSpring::new(
+                feruscad::SpringWire::Round(r),
+                mm(14.),
+                5.,
+                feruscad::SpringRise::Pitch(mm(4.)),
+            )
+            .wind()
+            .unwrap()
+            .solid()
+            .unwrap()
+            .named("spring")
+            .unwrap();
+        }
         Extrude => return drawing.extrude(mm(6.)).unwrap().named("pad").unwrap(),
         Join => return stock.join(&cylinder(Point3::ORIGIN, 8.)).unwrap(),
         Cut => return stock.cut(&cylinder(at, 12.)).unwrap(),

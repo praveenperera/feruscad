@@ -22,7 +22,10 @@ fn status(kind: OperationKind) -> SdkStatus {
     let (rank, reason) = match kind {
         Import => return SdkStatus::GenuineFixedInput,
         Block | Cylinder | Extrude | Join | Cut | Common | Drill | Pocket | Boss | Punch
-        | Fillet | Chamfer | Move | Row | Grid | Circle => return SdkStatus::ReplayableInSharedIr,
+        | Fillet | Chamfer | Move | Row | Grid | Circle | ThreadedRod | ThreadCutter | Gear
+        | Spring => {
+            return SdkStatus::ReplayableInSharedIr;
+        }
         Kernel | Cone | Sphere | Torus | Polyhedron | PointHull | VoxelRepair => {
             (2, "source stock lacks a shared parametric definition")
         }
@@ -37,8 +40,9 @@ fn status(kind: OperationKind) -> SdkStatus {
         }
         Raised | Engraved | Pierced | RaisedAlong | EngravedAlong | Texture | Inlay | Grip
         | Relief | ReliefCut => (8, "profile or surface detail lacks editable geometry"),
-        ThreadedRod | ThreadCutter | ThreadRidge | Gear | GearDrive | StepDrive
-        | PlanetaryGears | Spring => (9, "mechanical dimensions require a new source evaluation"),
+        ThreadRidge | GearDrive | StepDrive | PlanetaryGears => {
+            (9, "mechanical dimensions require a new source evaluation")
+        }
         Revolve | ShapedExtrude | BeveledExtrude | Loft | Sweep | Pipe | RoundedPipe
         | FreeSurface | Roof | Bar | Frame | Implicit | Shell | ShellAround | Hollow | Offset
         | Thicken | Draft | AnyShell | AnyHollow | AnyOffset | AnyShellAround | TrimFrame
@@ -79,7 +83,7 @@ fn every_registered_operation_has_a_shared_ir_disposition() {
     // Headed drills and rounded profiles extend Drill and Extrude. Fits and insertion
     // orders are requirements. None adds another solid operation kind.
     let fixed = seen.len() - replayable - gaps;
-    assert_eq!((seen.len(), replayable, gaps, fixed), (102, 16, 85, 1));
+    assert_eq!((seen.len(), replayable, gaps, fixed), (102, 20, 81, 1));
 }
 
 fn expect_construction(solid: &Solid, kind: OperationKind, class: ConstructionClass) {
@@ -252,13 +256,15 @@ fn non_solid_choices_require_explicit_shared_ir_dispositions() {
     let brim = Brim::Width(mm(2.));
     let relief = Relief::By(mm(0.1));
     let support_rule = match supports {
-        Supports::Everywhere | Supports::FromBed | Supports::Off => PRINT,
+        Supports::Everywhere | Supports::FromBed | Supports::Off => SdkStatus::ReplayableInSharedIr,
     };
     let brim_rule = match brim {
-        Brim::Auto | Brim::Width(_) | Brim::Off => PRINT,
+        Brim::Auto => PRINT,
+        Brim::Width(_) | Brim::Off => SdkStatus::ReplayableInSharedIr,
     };
     let relief_rule = match relief {
-        Relief::ByPrinter | Relief::By(_) => PRINT,
+        Relief::ByPrinter => PRINT,
+        Relief::By(_) => SdkStatus::ReplayableInSharedIr,
     };
     let filament = Filament::new(1, "Blue PLA", Color::rgb(12, 34, 56)).unwrap();
     let stock = Solid::block(mm(5.), mm(5.), mm(5.), Point3::ORIGIN).unwrap();
@@ -325,18 +331,10 @@ fn non_solid_choices_require_explicit_shared_ir_dispositions() {
     let material = match filament.material().unwrap() {
         Material::Pla | Material::Petg | Material::Abs | Material::Asa => PRINT,
     };
-    for status in [
-        geometry,
-        seats,
-        mate,
-        sides,
-        fit,
-        support_rule,
-        brim_rule,
-        relief_rule,
-        role_rule,
-        material,
-    ] {
+    for status in [support_rule, brim_rule, relief_rule] {
+        assert_eq!(status, SdkStatus::ReplayableInSharedIr);
+    }
+    for status in [geometry, seats, mate, sides, fit, role_rule, material] {
         assert!(matches!(status, SdkStatus::TrackedSdkGap {rank: 7, reason} if !reason.is_empty()));
     }
 }

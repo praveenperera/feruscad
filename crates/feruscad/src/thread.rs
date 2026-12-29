@@ -158,7 +158,9 @@ pub struct RidgeOptions {
 impl Solid {
     /// A threaded rod that stands on the origin
     pub fn threaded_rod(size: ThreadSize, options: &ThreadOptions) -> Result<Self> {
-        kernel::threaded_rod(size.into(), &options.into()).swept(Source::ThreadedRod)
+        kernel::threaded_rod(size.into(), &options.into())
+            .swept(Source::ThreadedRod)
+            .map(|solid| solid.record_thread(size, options, false))
     }
 
     /// The solid to cut from a part for a threaded hole, standing on the origin
@@ -166,7 +168,9 @@ impl Solid {
     /// It reaches 1% of the pitch past both ends, so that a cut through a part of the same height
     /// leaves no skin. With a lead-in the mouth of the hole is as wide as the thread is deep
     pub fn thread_cutter(size: ThreadSize, options: &ThreadOptions) -> Result<Self> {
-        kernel::thread_cutter(size.into(), &options.into()).swept(Source::ThreadCutter)
+        kernel::thread_cutter(size.into(), &options.into())
+            .swept(Source::ThreadCutter)
+            .map(|solid| solid.record_thread(size, options, true))
     }
 
     /// The ridge of a thread on a round wall of this radius

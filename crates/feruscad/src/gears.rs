@@ -278,7 +278,7 @@ impl Gear {
             tolerance: Tolerance::STANDARD,
         };
         let made = kernel::external_gear(options.spec(), thickness.in_mm(), how);
-        Self::of(made, options, thickness)
+        Self::of(made, options, thickness, None, bore)
     }
 
     /// A ring with teeth that point in. `rim` is the material behind the spaces between them
@@ -295,17 +295,21 @@ impl Gear {
             tolerance: Tolerance::STANDARD,
         };
         let made = kernel::internal_gear(options.spec(), thickness.in_mm(), how);
-        Self::of(made, options, thickness)
+        Self::of(made, options, thickness, Some(rim), None)
     }
 
     fn of(
         made: std::result::Result<kernel::Gear, kernel::GearError>,
         options: &GearOptions,
         thickness: Length,
+        rim: Option<Length>,
+        bore: Option<Length>,
     ) -> Result<Self> {
         let made = made.map_err(|e| Fault::of_gear("gear", e))?;
         Ok(Self {
-            solid: Source::Gear.make(made.solid),
+            solid: Source::Gear
+                .make(made.solid)
+                .record_gear(options, thickness, rim, bore),
             geometry: made.geometry,
             options: *options,
             thickness,

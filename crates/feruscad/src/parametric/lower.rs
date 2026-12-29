@@ -298,18 +298,19 @@ impl Plan<'_> {
                     let named_tool = !local.0.is_empty();
                     names.merge(local);
                     let (key, tool) = if plan.then.is_empty() && (label.is_none() || !named_tool) {
-                        let FirstWork::Pad {
-                            on, sketch, height, ..
-                        } = plan.first.work
-                        else {
-                            return Err(Error::unsupported("imported Boolean tool"));
+                        let tool = match plan.first.work {
+                            FirstWork::Pad {
+                                on, sketch, height, ..
+                            } => Operand::Prism { on, sketch, height },
+                            FirstWork::Mechanical(m) => Operand::Mechanical(m),
+                            _ => return Err(Error::unsupported("unsupported Boolean tool")),
                         };
                         let key = if label.is_some() {
                             self.step(label, names)?
                         } else {
                             plan.first.name
                         };
-                        (key, Operand::Prism { on, sketch, height })
+                        (key, tool)
                     } else {
                         (
                             self.step(label, names)?,
@@ -341,6 +342,10 @@ impl Plan<'_> {
         let sizes = &mut *self.sizes;
         let mut profile = Profile::default();
         let (on, sketch, height) = match recipe {
+            Recipe::Mechanical(m) => {
+                let on = shifts.plane(datum(Direction::Z)?.1, &Point2::ORIGIN.into(), sizes)?;
+                return Ok(FirstWork::Mechanical(m.lower(on, sizes)));
+            }
             Recipe::Imported(stock) => return Ok(FirstWork::Imported(stock.clone())),
             Recipe::Block { size, center: at } => {
                 let sides = sizes.sides(recipe, ["width", "depth"], [&size.x, &size.y]);
@@ -796,6 +801,7 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
                 ..
             } => {}
             Recipe::Pattern { .. }
+            | Recipe::Mechanical(_)
             | Recipe::Turn { .. }
             | Recipe::Placed { .. }
             | Recipe::Unsupported { .. } => {

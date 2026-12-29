@@ -4,6 +4,7 @@ mod expr;
 mod linear;
 mod lower;
 mod mates;
+mod mechanical;
 mod pattern;
 mod profiles2d;
 mod recipe;
