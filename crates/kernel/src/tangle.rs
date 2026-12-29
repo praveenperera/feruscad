@@ -47,7 +47,7 @@ impl Solid {
 
     /// Whether `t` and `u` have an edge in common
     #[inline]
-    fn are_neighbors(&self, t: Triangle, u: Triangle) -> bool {
+    pub(crate) fn are_neighbors(&self, t: Triangle, u: Triangle) -> bool {
         t.sides().iter().any(|&h| self.pair()[h].triangle() == u)
     }
 

@@ -1,8 +1,8 @@
 //! The largest round that fits on edges, and what limits it
 
-use feruscad_kernel::{EdgeError, FilletRoom, LargestEdge, NoEdgeRoom, Solid, V3, v3};
+use feruscad_kernel::{Affine, EdgeError, FilletRoom, LargestEdge, NoEdgeRoom, Solid, V3, v3};
 
-use super::support::{STANDARD, assert_near, assert_no_room, cornered, round, sound, stood};
+use super::support::{STANDARD, assert_near, assert_no_room, cornered, flat, round, sound, stood};
 use super::walls::sharp_prism;
 
 /// The largest round on some edges, and where it has no more room
@@ -34,6 +34,29 @@ fn the_room_for_a_round_on_one_edge_is_the_smaller_face_beside_it() {
     let edges = part.edges_at(&edge).unwrap();
     let room = part.fillet_room(&edges, 5.0, STANDARD).unwrap();
     assert_eq!(room, FilletRoom::Enough);
+}
+
+#[test]
+fn tools_can_share_a_cap_on_a_turned_face() {
+    for turn in [
+        Affine::turn_z(30.),
+        Affine::turn_z(45.),
+        Affine::turn_x(20.),
+        Affine::turn_x(20.).then(Affine::turn_z(30.)),
+    ] {
+        let part = stood(20., 2., 6.).moved(turn).unwrap();
+        let edges = [0., 2.].map(|y| turn.point(v3(10., y, 6.)));
+        let rounded = sound(round(&part, &edges, 1.));
+        assert_near(rounded.volume(), 231.32629, 1e-5);
+        let beveled = sound(flat(&part, &edges, 1.));
+        assert_near(beveled.volume(), 220., 1e-8);
+        assert_no_room(flat(&part, &edges, 1.01));
+
+        let wider = stood(20., 10., 6.).moved(turn).unwrap();
+        let edges = [0., 10.].map(|y| turn.point(v3(10., y, 6.)));
+        assert_eq!(limit_on(&wider, &edges, 5.5).0, 5.);
+        assert_no_room(round(&wider, &edges, 5.01));
+    }
 }
 
 #[test]

@@ -164,11 +164,54 @@ fn a_ray_through_a_corner_still_checks_the_face_below() {
 }
 
 #[test]
-fn two_opposing_faces_cannot_cover_the_same_place() {
+fn opposing_faces_of_separate_shells_can_touch_without_fusing() {
+    let block = cube(2., 0., 0., 0.);
+    let pair = Solid::gathered(&[block, cube(2., 0., 0., 2.)]);
+    let touching = pair.proven().unwrap();
+    assert_eq!(touching.shell_count(), 2);
+    assert_eq!(touching.volume(), 16.);
+    assert_eq!(touching.area(), 48.);
+}
+
+#[test]
+fn a_diagonal_on_a_touching_face_can_pass_through_the_lookout() {
     let block = cube(2., 0., 0., 0.);
     let top = block.triangles().find(|&t| block.normal(t).z > 0.).unwrap();
     let p = block.lookout(top);
-    let room = Bounds::point(p).grown(JOIN);
-    let pair = Solid::gathered(&[block, cube(2., 0., 0., 2.)]);
-    assert_eq!(pair.unlayered_in(room), Ok(Some(p)));
+    let peg = cube(1., p.x, p.y, 1.5);
+    let pair = Solid::gathered(&[block, peg]);
+    assert_eq!(pair.unlayered_in(Bounds::point(p).grown(JOIN)), Ok(None));
+    assert_eq!(pair.proven().unwrap().shell_count(), 2);
+}
+
+#[test]
+fn coincident_faces_facing_the_same_way_are_not_contact() {
+    let block = cube(2., 0., 0., 0.);
+    let top = block.triangles().find(|&t| block.normal(t).z > 0.).unwrap();
+    let p = block.lookout(top);
+    let doubled = Solid::gathered(&[block.clone(), block]);
+    assert_eq!(
+        doubled.unlayered_in(Bounds::point(p).grown(JOIN)),
+        Ok(Some(p))
+    );
+}
+
+#[test]
+fn a_single_shell_cannot_fold_its_floor_onto_the_ceiling() {
+    let block = cube(2., 0., 0., 0.);
+    let floor = block.triangles().find(|&t| block.normal(t).z < 0.).unwrap();
+    let corners = block.triangle(floor);
+    let points = block.points().map(|p| {
+        if corners.contains(p) {
+            v3(p.x * 0.8, p.y * 0.8, 1.)
+        } else {
+            *p
+        }
+    });
+    let pinched = Solid::from_sides(&points, block.weaving(), None);
+    let p = pinched.lookout(floor);
+    assert_eq!(
+        pinched.unlayered_in(Bounds::point(p).grown(JOIN)),
+        Ok(Some(p))
+    );
 }

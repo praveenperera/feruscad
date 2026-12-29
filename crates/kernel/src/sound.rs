@@ -1,6 +1,7 @@
 //! What a solid still has to prove after a step that the search for crossings alone would pass
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use crate::bounds::Bounds;
 use crate::budget::{Limit, step};
@@ -8,9 +9,9 @@ use crate::error::{ShapeError, ShapeErrorKind::Tangled};
 use crate::fold::{Spotted, fold_in_file, fold_of_new};
 use crate::ids::{Id, Table, Triangle};
 use crate::in_file::point_in_file;
-use crate::solid::Solid;
+use crate::solid::{Shells, Solid};
 use crate::threads::{both, in_parallel};
-use crate::tolerance::{JOIN, REACH, SPECK};
+use crate::tolerance::{JOIN, LEVEL, REACH, SPECK};
 use crate::tree::BoxTree;
 use crate::vector::{ORIGIN, V3, v3};
 
@@ -89,6 +90,7 @@ crate::ids::id! {
 /// A search for layers, with all triangles that its lines can meet
 struct Layers<'a> {
     s: &'a Solid,
+    shells: OnceLock<Shells>,
     chosen: Table<Met, Triangle>,
     normals: Table<Met, V3>,
     tree: BoxTree,
@@ -114,19 +116,11 @@ impl Solid {
     ///
     /// There must also be no material in front of any triangle, and exactly one layer behind it
     pub(crate) fn proven(self) -> Result<Self, ShapeError> {
-        self.check_surface()?;
-        Ok(self)
-    }
-
-    pub(crate) fn check_surface(&self) -> Result<(), ShapeError> {
         let place = match self.self_crossing()? {
             Some(place) => Some(place),
             None => self.unsound_place(|| self.fold_place(), self.bounds())?,
         };
-        match place {
-            Some(p) => Err(Tangled.at(p)),
-            None => Ok(()),
-        }
+        self.unless_tangled(place)
     }
 
     /// Passes on the result of a Boolean that changed `before` only inside of `room`
@@ -210,7 +204,10 @@ impl Solid {
     fn unlayered_in(&self, room: Bounds) -> Result<Option<V3>, Limit> {
         let size = self.bounds().size();
         // keep every triangle a tilted retry could meet, also for a local proof
-        let rooms = Along::ALL.map(|axis| axis.upward(room).grown(axis.part(size) * TILT + JOIN));
+        let rooms = Along::ALL.map(|axis| {
+            axis.upward(room)
+                .grown(axis.part(size) * TILT + LEVEL + JOIN)
+        });
         let chosen: Table<Met, Triangle> = self
             .triangles()
             .filter(|&t| {
@@ -221,6 +218,7 @@ impl Solid {
         let boxes = chosen.iter().map(|&t| Bounds::of(&self.triangle(t)));
         let layers = Layers {
             s: self,
+            shells: OnceLock::new(),
             normals: chosen.iter().map(|&t| self.normal(t).unit()).collect(),
             tree: BoxTree::new(boxes.collect()),
             chosen,
@@ -236,12 +234,22 @@ impl Solid {
                 }
                 let axis = Along::out_of(layers.normals[i], size);
                 let mut layered = false;
-                for ray in axis.rays() {
+                for (attempt, ray) in axis.rays().into_iter().enumerate() {
+                    // tilting alone cannot leave an edge right at the origin, such as a
+                    // diagonal on the other side of a contact. Stay inside the same triangle
+                    let from = if attempt == 0 {
+                        p
+                    } else {
+                        let toward = self.triangle(layers.chosen[i])[attempt] - p;
+                        p + toward * (LEVEL / toward.len().max(100.0 * LEVEL))
+                    };
                     found.clear();
-                    let far = Bounds::point(p).with(p + ray * axis.part(size)).grown(JOIN);
+                    let far = Bounds::point(from)
+                        .with(from + ray * axis.part(size))
+                        .grown(JOIN);
                     layers.tree.collect(far, &mut stack, &mut found);
                     step(LINE + found.len())?;
-                    if let Some(answer) = layers.is_layered(i, p, ray, &found) {
+                    if let Some(answer) = layers.is_layered(i, from, ray, &found) {
                         layered = answer;
                         break;
                     }
@@ -286,12 +294,29 @@ impl Layers<'_> {
                 continue;
             }
             if least <= JOIN {
+                // the lookout on a sliver can round onto a shared edge. If both triangles
+                // face the same way along the ray, their projections lie on opposite
+                // sides of that edge, even when the triangles are not coplanar
+                if up <= SPECK
+                    && m * ray.dot(self.normals[i]) > 0.0
+                    && self.s.are_neighbors(self.chosen[i], self.chosen[o])
+                {
+                    continue;
+                }
                 return None;
             }
-            // the lookout lies inside its own triangle. Sharing a boundary cannot put it
-            // inside another triangle at the same place, even when they share a vertex
             if up <= JOIN {
-                return Some(false);
+                // separate shells may meet face to face. Count the contact only when
+                // the ray enters the other shell, so its exit balances that entry
+                let shells = self.shells.get_or_init(|| self.s.shells());
+                if shells.of[self.chosen[i]] == shells.of[self.chosen[o]]
+                    || n.dot(self.normals[i]) > -1.0 + JOIN
+                {
+                    return Some(false);
+                }
+                if m > 0.0 {
+                    continue;
+                }
             }
             depth += if m > 0.0 { 1 } else { -1 };
         }

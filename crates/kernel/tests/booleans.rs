@@ -582,6 +582,18 @@ fn a_file_refuses_what_its_numbers_cannot_hold() {
 }
 
 #[test]
+fn nearly_flush_boxes_join_as_one_closed_body() {
+    let a = stood(1., 1., 2., v3(3.000021, 1.000021, 1.));
+    let b = stood(3., 1., 2., v3(1.00001, 2., 2.));
+    let joined = Solid::join_all(&[&a, &b]).unwrap();
+    assert_sound(&joined);
+    assert_eq!(joined.shell_count(), 1);
+    assert_near(joined.volume(), 7.99997, 1e-5);
+    let read = joined.to_mesh().to_solid().unwrap();
+    assert_near(read.volume(), joined.volume(), 1e-12);
+}
+
+#[test]
 fn many_solids_join_and_cut_in_one_step() {
     let spread = |count: u32, step: f64| -> Vec<Solid> {
         (0..count)

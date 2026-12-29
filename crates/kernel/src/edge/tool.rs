@@ -16,7 +16,6 @@ use crate::solid::Solid;
 use crate::surface::Surface;
 use crate::sweep::Soup;
 use crate::tolerance::{JOIN, LEVEL, SPECK};
-use crate::tree::BoxTree;
 use crate::vector::{ORIGIN, V2, V3, v2};
 
 id! {
@@ -95,8 +94,8 @@ impl Soup {
 }
 
 impl Solid {
-    /// Where the ball just fits, rings can meet at a point and the caps of separate tools
-    /// can cover each other. Remove the short edges and join touching bodies before use
+    /// Where the ball just fits, rings can meet at a point. Remove the short edges before
+    /// checking the tool, keeping separate caps that touch face to face
     fn proven_tool(self) -> Result<Self, ShapeError> {
         let tool = if self
             .corners()
@@ -107,25 +106,7 @@ impl Solid {
         } else {
             self
         };
-        match tool.check_surface() {
-            Ok(()) => Ok(tool),
-            Err(e) if e.kind == Tangled && tool.shell_count() > 1 => {
-                let parts = tool.bodies()?;
-                // caps may coincide, but a union of overlapping tools would let a radius
-                // larger than half the width of a face pass the fit check
-                let tree = BoxTree::new(parts.iter().map(Self::bounds).collect());
-                if parts.len() < 2
-                    || tree.any_meeting(|i, j| Ok(!tree.boxes[i].only_touches(tree.boxes[j])))?
-                {
-                    return Err(e);
-                }
-                for part in &parts {
-                    part.check_surface()?;
-                }
-                Self::join_all(&parts.iter().collect::<Vec<_>>())
-            }
-            Err(e) => Err(e),
-        }
+        tool.proven()
     }
 
     /// A tool whose triangles know the surfaces that it leaves, none of them unknown
