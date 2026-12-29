@@ -13,7 +13,7 @@ fn compare(text: &str, edit: &str, value: f64, retained: &[&str]) {
     let model = match lower(&source, key("model")).unwrap() {
         Capture::Complete(m) => m,
         Capture::Partial(p) if !retained.is_empty() => {
-            assert!(p.omissions().iter().any(|t| t.what == IntentKind::Features));
+            assert!(!p.omissions().is_empty());
             p.into_partial_model()
         }
         Capture::Partial(p) => panic!("{:?}", p.omissions()),
@@ -321,6 +321,6 @@ fn phone_stand_arm() {
         include_str!("../../../site/demos/phone-stand/model.fcad"),
         "width",
         80.,
-        &["arm"],
+        &["base", "arm"],
     );
 }

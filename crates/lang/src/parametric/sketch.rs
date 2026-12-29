@@ -2,7 +2,6 @@ use super::{Kind, Node, axis_step, key};
 use feruscad_files::parametric::{
     CardinalAxis, FacingPlane, Formula, Key, Measurement, Parameters, PlannedDirection,
     PlannedLoop, PlannedPlane, PlannedPoint, PlannedProfile2d, PlannedRule, PlannedSketch,
-    ProfileBoolOp,
 };
 use feruscad_kernel::{PlaneName, v2};
 

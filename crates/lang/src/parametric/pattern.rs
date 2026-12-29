@@ -791,33 +791,3 @@ impl Lower<'_> {
         }))
     }
 }
-
-// A regular tool such as the hub's nut pocket has a fixed number of
-// corners. Keep both the across-flats equation and the authored rotation.
-pub(super) fn regular(shape: &Node) -> Option<Vec<[Formula; 2]>> {
-    let (profile, angle) = if shape.call() == "turned" {
-        (shape.arg(0)?, shape.arg(1)?.scalar()?)
-    } else {
-        (shape, Formula::degrees(0.))
-    };
-    if profile.call() != "regular" || profile.extra(2) {
-        return None;
-    }
-    let sides = profile.arg(0)?.index()?;
-    if !(3..=MAX_PATTERN_INSTANCES).contains(&sides) {
-        return None;
-    }
-    let half = 180. / sides as f64;
-    let radius = profile.arg(1)?.length()?.positive_length() / 2. / Formula::degrees(half).cos();
-    Some(
-        (0..sides)
-            .map(|i| {
-                let theta = angle.clone() + Formula::degrees((2 * i + 1) as f64 * half - 90.);
-                [
-                    radius.clone() * theta.clone().cos(),
-                    radius.clone() * theta.sin(),
-                ]
-            })
-            .collect(),
-    )
-}

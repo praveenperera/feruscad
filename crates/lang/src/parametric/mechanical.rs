@@ -1,7 +1,7 @@
 //! Mechanical solids and the printing instructions shared by part constructors.
-use super::{Node, sketch::is_zero};
+use super::{Kind, Lower, Node, sketch::is_zero};
 use feruscad_files::parametric::{
-    Formula, PlannedMechanical, PlannedPlane, PlannedPrintSettings, PlannedSupports,
+    Formula, PlannedMechanical, PlannedPart, PlannedPlane, PlannedPrintSettings, PlannedSupports,
 };
 
 impl Node {

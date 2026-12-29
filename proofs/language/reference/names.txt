@@ -1,3 +1,18 @@
+arc_to(path: Path, through: Point2, to: Point2) -> Result<Path> :: 1 through
+arc_to(path: Path, through: Point2, to: Point2) -> Result<Path> :: 2 to
+slot(from: Point2, to: Point2, width: Length) -> Result<Loop> :: 0 from
+slot(from: Point2, to: Point2, width: Length) -> Result<Loop> :: 1 to
+slot(from: Point2, to: Point2, width: Length) -> Result<Loop> :: 2 width
+regular_polygon(sides: Int, radius: Length, rotation: Option<Angle>, center: Option<Point2>) -> Result<Loop> :: 0 sides
+regular_polygon(sides: Int, radius: Length, rotation: Option<Angle>, center: Option<Point2>) -> Result<Loop> :: 1 radius
+row(solid: Solid, count: Int, step: Point3, centered: Option<Bool>) -> Result<Solid> :: 1 count
+row(solid: Solid, count: Int, step: Point3, centered: Option<Bool>) -> Result<Solid> :: 2 step
+grid(solid: Solid, cols: Int, rows: Int, step_x: Point3, step_y: Point3, centered: Option<Bool>, row_stagger: Option<Length>) -> Result<Solid> :: 1 cols
+grid(solid: Solid, cols: Int, rows: Int, step_x: Point3, step_y: Point3, centered: Option<Bool>, row_stagger: Option<Length>) -> Result<Solid> :: 2 rows
+grid(solid: Solid, cols: Int, rows: Int, step_x: Point3, step_y: Point3, centered: Option<Bool>, row_stagger: Option<Length>) -> Result<Solid> :: 3 step_x
+grid(solid: Solid, cols: Int, rows: Int, step_x: Point3, step_y: Point3, centered: Option<Bool>, row_stagger: Option<Length>) -> Result<Solid> :: 4 step_y
+circle(solid: Solid, count: Int, around: Axis, start_angle: Option<Angle>, step_angle: Option<Angle>) -> Result<Solid> :: 1 count
+circle(solid: Solid, count: Int, around: Axis, start_angle: Option<Angle>, step_angle: Option<Angle>) -> Result<Solid> :: 2 around
 arc(path: Path, through: Point2, to: Point2) -> Result<Path> :: 1 through
 arc(path: Path, through: Point2, to: Point2) -> Result<Path> :: 2 to
 curve(path: Path, leave: Point2, arrive: Point2, to: Point2) -> Result<Path> :: 1 leave

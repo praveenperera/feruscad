@@ -134,6 +134,10 @@ reason(fault: Fault) -> Text
 polar(radius: Length, angle: Angle) -> Point2
 distance_to(from: Point2, to: Point2) -> Length
 distance_to(from: Point3, to: Point3) -> Length
+line_to(path: Path, to: Point2) -> Result<Path>
+arc_to(path: Path, through: Point2, to: Point2) -> Result<Path>
+slot(from: Point2, to: Point2, width: Length) -> Result<Loop>
+regular_polygon(sides: Int, radius: Length, rotation: Option<Angle>, center: Option<Point2>) -> Result<Loop>
 path(from: Point2) -> Result<Path>
 line(path: Path, to: Point2) -> Result<Path>
 arc(path: Path, through: Point2, to: Point2) -> Result<Path>
@@ -169,7 +173,7 @@ join_all(drawing: Drawing, others: List<Drawing>) -> Result<Drawing>
 cut_all(drawing: Drawing, others: List<Drawing>) -> Result<Drawing>
 with_holes(drawing: Drawing, holes: List<Drawing>) -> Result<Drawing>
 common(drawing: Drawing, other: Drawing) -> Result<Drawing>
-offset(drawing: Drawing, distance: Length) -> Result<Drawing>
+offset(drawing: Drawing, distance: Length, join: Option<CornerJoin>) -> Result<Drawing>
 rounded(drawing: Drawing, radius: Length) -> Result<Drawing>
 beveled(drawing: Drawing, radius: Length) -> Result<Drawing>
 extrude(drawing: Drawing, height: Length, on: Option<Plane>) -> Result<Solid>
@@ -206,6 +210,9 @@ low(bounds: Bounds3) -> Point3
 high(bounds: Bounds3) -> Point3
 center(bounds: Bounds3) -> Point3
 size(bounds: Bounds3) -> Point3
+row(solid: Solid, count: Int, step: Point3, centered: Option<Bool>) -> Result<Solid>
+grid(solid: Solid, cols: Int, rows: Int, step_x: Point3, step_y: Point3, centered: Option<Bool>, row_stagger: Option<Length>) -> Result<Solid>
+circle(solid: Solid, count: Int, around: Axis, start_angle: Option<Angle>, step_angle: Option<Angle>) -> Result<Solid>
 reversed(direction: Direction) -> Direction
 step(direction: Direction, length: Length) -> Point3
 angle_to(direction: Direction, other: Direction) -> Angle
@@ -822,6 +829,9 @@ with_face_color(shape: Painted, faces: FaceChoice, color: Color) -> Result<Paint
 moved(shape: Painted, by: Move) -> Result<Painted>
 solid(shape: Painted) -> Solid
 painted_body(name: Text, shape: Painted, filaments: List<Filament>) -> Result<Body>
+CornerJoin.Round
+CornerJoin.Miter
+CornerJoin.Bevel
 TextAlign.Left
 TextAlign.Center
 TextAlign.Right
