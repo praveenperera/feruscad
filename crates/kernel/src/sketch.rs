@@ -184,7 +184,7 @@ impl Sketch {
         if !errors.iter().map(|e| e * e).sum::<f64>().is_finite() {
             return Err(SketchError::OutOfReach);
         }
-        let places = moved_until_met(&conditions, guesses)?;
+        let places = moved_until_met(&conditions, &rules, guesses)?;
         if !places.iter().all(|p| p.is_in_reach()) {
             return Err(SketchError::OutOfReach);
         }

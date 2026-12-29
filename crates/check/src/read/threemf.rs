@@ -194,6 +194,8 @@ type Materials = FxHashMap<(Rc<str>, u32), Vec<Material>>;
 
 /// All that a 3MF file says, with its numbers still in place of what they name
 struct Loaded {
+    /// Actual bytes unpacked from the archive, including settings and relationships
+    unpacked: u64,
     objects: Objects,
     items: Vec<Reference>,
     settings: SlicerSettings,
@@ -233,6 +235,7 @@ impl Loaded {
             return Err(ThreeMfError::NoMesh);
         };
         Ok(Self {
+            unpacked: archive.most - archive.left,
             objects,
             items,
             settings,
@@ -265,9 +268,10 @@ impl Loaded {
 }
 
 /// Reads the placed meshes of a 3MF file
-pub(super) fn read(data: &[u8], limits: &Limits) -> Result<Vec<Placement>> {
-    let all = Loaded::read(data, limits)?;
-    let placed = all.placed(Which::Material, limits)?;
+pub(super) fn read(data: &[u8], left: &mut Limits) -> Result<Vec<Placement>> {
+    let all = Loaded::read(data, left)?;
+    left.bytes -= all.unpacked;
+    let placed = all.placed(Which::Material, left)?;
     Ok(placed
         .into_iter()
         .map(|p| Placement {

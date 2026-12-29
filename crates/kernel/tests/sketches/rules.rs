@@ -294,6 +294,62 @@ fn symmetric_points_solve_from_collapsed_and_collinear_guesses() {
 }
 
 #[test]
+fn equal_collapsed_segments_leave_a_coincident_pair_free_to_move() {
+    let mut sketch = Sketch::new();
+    let a = sketch.pin(v2(1.0, 0.0));
+    let b = sketch.pin(v2(1.0, 0.0));
+    let place = v2(2.0, 0.0);
+    let c = sketch.pin(place);
+    let d = sketch.pin(place);
+    for pin in [c, d] {
+        sketch.require(SketchRule::At { pin, place });
+    }
+    sketch.require(SketchRule::Horizontal { a, b });
+    sketch.require(SketchRule::Vertical { a, b });
+    sketch.require(SketchRule::EqualLength { a, b, c, d });
+    assert_eq!(sketch.solve().unwrap().freedom(), 2);
+}
+
+#[test]
+fn short_symmetric_legs_must_meet_the_angle_tolerance() {
+    for length in [0.001, 0.005] {
+        let mut sketch = Sketch::new();
+        let a = sketch.pin(v2(0.0, 0.0));
+        let b = sketch.pin(v2(length, 0.0));
+        // the midpoint is within the distance tolerance but still misses the angle
+        let center = sketch.pin(v2(length / 2.0, 3e-12));
+        sketch.require(SketchRule::At {
+            pin: a,
+            place: v2(0.0, 0.0),
+        });
+        sketch.require(SketchRule::At {
+            pin: b,
+            place: v2(length, 0.0),
+        });
+        sketch.require(SketchRule::EqualLength {
+            a: center,
+            b: a,
+            c: center,
+            d: b,
+        });
+        sketch.require(SketchRule::Angle {
+            a: center,
+            b: a,
+            c: center,
+            d: b,
+            degrees: 180.0,
+        });
+        let solved = sketch.solve().unwrap();
+        assert_eq!(solved.place(center).unwrap(), v2(length / 2.0, 0.0));
+
+        // a redundant rule sends the same sketch through the damped solver
+        sketch.require(SketchRule::Horizontal { a, b });
+        let solved = sketch.solve().unwrap();
+        assert!((solved.place(center).unwrap() - v2(length / 2.0, 0.0)).len() < 1e-14);
+    }
+}
+
+#[test]
 fn a_collapsed_reference_line_cannot_contain_a_point() {
     for length in [0.0, 1e-6] {
         let mut sketch = Sketch::new();

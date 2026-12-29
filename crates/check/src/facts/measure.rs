@@ -321,7 +321,7 @@ impl Shape<'_> {
                 let n = t.cross();
                 let slope = f.way.dot(n);
                 // for a coplanar axis the edge search already found the nearest point
-                if slope.abs() > 1e-12 {
+                if slope.abs() > 1e-12 * n.len() {
                     best = Some((0.0, f.at.along(f.way, (t.at[0] - f.at).dot(n) / slope)));
                 }
             }
@@ -661,6 +661,19 @@ mod tests {
     use crate::mesh::Mesh;
     use crate::overlap::{Owner, Solid};
 
+    fn nearest_to_z(triangle: [Point; 3], height: f64) -> Reached {
+        let solid = Solid::new(Mesh::new(&[triangle]).unwrap(), Owner::Nobody);
+        let shape = Shape::new(vec![&solid]);
+        let line = Line {
+            frame: Axis::Z.frame(),
+            ranges: vec![crate::facts::asked::Range {
+                from: -height,
+                to: height,
+            }],
+        };
+        shape.farthest(&line, -height, height, false).unwrap()
+    }
+
     #[test]
     fn a_triangle_in_the_axis_plane_meets_it_at_a_finite_edge_point() {
         // both crossings of the diagonal project to a turn of pi
@@ -669,18 +682,27 @@ mod tests {
             Point::new(1.0, 1.0, 0.0),
             Point::new(1.0, 1.0, 2.0),
         ];
-        let solid = Solid::new(Mesh::new(&[triangle]).unwrap(), Owner::Nobody);
-        let shape = Shape::new(vec![&solid]);
-        let line = Line {
-            frame: Axis::Z.frame(),
-            ranges: vec![crate::facts::asked::Range {
-                from: -1.0,
-                to: 3.0,
-            }],
-        };
+        assert_eq!(nearest_to_z(triangle, 3.0), (0.0, Point::ORIGIN));
+    }
+
+    #[test]
+    fn the_axis_intersection_depends_on_direction_and_not_triangle_area() {
+        let tiny = [
+            Point::new(-1e-7, -1e-7, 0.0),
+            Point::new(1e-7, -1e-7, 0.0),
+            Point::new(0.0, 1e-7, 0.0),
+        ];
+        assert_eq!(nearest_to_z(tiny, 1.0), (0.0, Point::ORIGIN));
+
+        // the long face is nearly parallel to the axis, so use the edge
+        let long = [
+            Point::new(-1e6, -1e-7, -1e6),
+            Point::new(1e6, -1e-7, -1e6),
+            Point::new(0.0, 1e-7, 1e6),
+        ];
         assert_eq!(
-            shape.farthest(&line, -1.0, 3.0, false),
-            Some((0.0, Point::ORIGIN))
+            nearest_to_z(long, 1e6),
+            (1e-7, Point::new(0.0, -1e-7, -1e6))
         );
     }
 }
