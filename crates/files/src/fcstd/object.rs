@@ -250,12 +250,15 @@ impl Datum {
 
 /// The objects of a document in an order where each one comes after all that it is made from
 #[derive(Clone, Debug, Default)]
-pub(super) struct Objects(Vec<Object>);
+pub(super) struct Objects {
+    entries: Vec<Object>,
+    pub(super) comment: String,
+}
 
 impl Objects {
     pub(super) fn add(&mut self, object: Object) -> Id {
-        self.0.push(object);
-        Id(self.0.len() - 1)
+        self.entries.push(object);
+        Id(self.entries.len() - 1)
     }
 
     /// An object that only another one uses, at the origin
@@ -282,50 +285,50 @@ impl Objects {
     }
 
     pub(super) fn cache(&mut self, id: Id, surface: super::brep::Surface) {
-        self.0[id.row()].cache = Some(surface);
+        self.entries[id.row()].cache = Some(surface);
     }
 
     pub(super) fn bind(&mut self, id: Id, expressions: Vec<(String, String)>) {
-        self.0[id.row()].expressions = expressions;
+        self.entries[id.row()].expressions = expressions;
     }
 
     pub(super) fn name(&mut self, id: Id, label: String) {
-        self.0[id.0].label = Some(label);
+        self.entries[id.0].label = Some(label);
     }
 
     pub(super) fn show(&mut self, id: Id) {
-        self.0[id.0].is_shown = true;
+        self.entries[id.0].is_shown = true;
     }
 
     pub(super) fn paint(&mut self, id: Id, color: Color) {
-        self.0[id.0].color = Some(color);
+        self.entries[id.0].color = Some(color);
     }
 
     pub(super) fn all(&self) -> impl ExactSizeIterator<Item = (Id, &Object)> {
-        self.0.iter().enumerate().map(|(i, own)| (Id(i), own))
+        self.entries.iter().enumerate().map(|(i, own)| (Id(i), own))
     }
 
     pub(super) fn get(&self, id: Id) -> &Object {
-        &self.0[id.0]
+        &self.entries[id.0]
     }
 
     /// All from the one with this number on
     pub(super) fn from(&self, first: usize) -> impl Iterator<Item = Id> {
-        (first..self.0.len()).map(Id)
+        (first..self.entries.len()).map(Id)
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.entries.len()
     }
 
     /// Takes everything from the object with this number on away again
     pub(super) fn truncate(&mut self, len: usize) {
-        self.0.truncate(len);
+        self.entries.truncate(len);
     }
 
     /// Those that a person can change, without the frames around them
     pub(super) fn features_from(&self, first: usize) -> usize {
-        self.0[first..]
+        self.entries[first..]
             .iter()
             .filter(|own| own.is_feature())
             .count()
@@ -337,14 +340,16 @@ impl Objects {
             let through = Depth::Through { is_inferred: true };
             matches!(own.kind, Kind::Pocket { depth, .. } if depth == through)
         };
-        self.0[first..].iter().filter(is_inferred).count()
+        self.entries[first..].iter().filter(is_inferred).count()
     }
 
     pub(super) fn sketches_from(&self, first: usize) -> impl Iterator<Item = &Sketched> {
-        self.0[first..].iter().filter_map(|own| match &own.kind {
-            Kind::Sketch { drawn, .. } => Some(drawn),
-            _ => None,
-        })
+        self.entries[first..]
+            .iter()
+            .filter_map(|own| match &own.kind {
+                Kind::Sketch { drawn, .. } => Some(drawn),
+                _ => None,
+            })
     }
 }
 

@@ -111,26 +111,95 @@ fn bind_plane(
     }
 }
 
+// The shared transfer list covers printer profiles and requirement IDs.
+// Keep the selection and the limits of the exported equations visible in
+// FreeCAD too, even for documents without numeric parameters.
+fn export_comment(built: &Rebuilt) -> String {
+    let model = built.model();
+    let parameters = model.parameters();
+    let mut notes = Vec::new();
+    for (key, _, selected) in parameters.choices() {
+        notes.push(format!(
+            "Choice {key} = {selected:?} at export. Change in FerusCAD and re-export."
+        ));
+    }
+    for (name, _) in parameters.formulas() {
+        if let Some((choice, arms)) = parameters.choice_rule(name) {
+            let rule = if arms.is_some() {
+                "lookup"
+            } else {
+                "calibrated fit gap"
+            };
+            notes.push(format!(
+                "p_{name} uses only the selected {rule} for {choice}."
+            ));
+        }
+    }
+    for part in model.parts() {
+        let m = &part.manufacturing;
+        let fields = [
+            ("auto_supports", m.auto_supports),
+            ("auto_brim", m.auto_brim),
+            ("brim", m.brim.is_some()),
+            ("plate", m.plate.is_some()),
+            ("spot", m.spot.is_some()),
+            ("most_overhang", m.most_overhang.is_some()),
+            ("least_contact", m.least_contact.is_some()),
+            ("most_reach", m.most_reach.is_some()),
+            ("body_gap", m.body_gap.is_some()),
+        ];
+        let omitted: Vec<_> = fields
+            .into_iter()
+            .filter_map(|(field, set)| set.then_some(field))
+            .collect();
+        if !omitted.is_empty() {
+            notes.push(format!(
+                "Manufacturing settings omitted for {} ({}).",
+                part.name,
+                omitted.join(", ")
+            ));
+        }
+    }
+    for (req, _) in model.requirements() {
+        let kind = if parameters.is_fit_of(&req.name) {
+            "fit_of"
+        } else if parameters.is_keeps_clear(&req.name) {
+            "keeps_clear"
+        } else {
+            continue;
+        };
+        notes.push(format!(
+            "FreeCAD does not enforce {kind} {}. Recheck after editing.",
+            req.name
+        ));
+    }
+    notes.join(" ")
+}
+
 fn variables(objects: &mut Objects, built: &Rebuilt) -> Result<(), OutputError> {
     let model = built.model();
     let parameters = model.parameters();
+    objects.comment = export_comment(built);
     if parameters.formulas().is_empty() {
         return Ok(());
     }
-    // Existing pad-only documents expose a VarSet to FreeCAD scripts.
-    let sheet = model.printer().is_some()
-        || model
-            .parts()
-            .iter()
-            .flat_map(|part| part.bodies())
-            .any(|body| {
-                body.uses_freecad_spreadsheet()
-                    || body.members().iter().filter_map(|m| m.sketch).any(|s| {
-                        std::iter::once(s.outline())
-                            .chain(s.holes())
-                            .any(|l| matches!(l, PlannedLoop::Profile2d(_)))
-                    })
-            });
+    // A choice has already been lowered to its active formula. Keep its
+    // numeric dependencies together in a VarSet, including printer rules.
+    // Preserve the spreadsheet API of existing non-choice documents.
+    let sheet = parameters.choices().next().is_none()
+        && (model.printer().is_some()
+            || model
+                .parts()
+                .iter()
+                .flat_map(|part| part.bodies())
+                .any(|body| {
+                    body.uses_freecad_spreadsheet()
+                        || body.members().iter().filter_map(|m| m.sketch).any(|s| {
+                            std::iter::once(s.outline())
+                                .chain(s.holes())
+                                .any(|l| matches!(l, PlannedLoop::Profile2d(_)))
+                        })
+                }));
     if sheet {
         let mut cells = Vec::new();
         for (key, f) in parameters.formulas() {
@@ -600,6 +669,13 @@ impl Body {
                         Some(checked(&part.steps[row].solid).ok_or(
                             "native feature cache failed boundary representation readback",
                         )?);
+                } else if row + 1 == part.steps.len()
+                    && parameters.choices().next().is_some()
+                    && matches!(feature, Feature::Sweep { .. })
+                {
+                    // Snapshot the selected branch for offline readers. A missing
+                    // cache must never demote an editable pad or pocket.
+                    cache = checked(&part.steps[row].solid);
                 }
                 Ok(feature)
             });

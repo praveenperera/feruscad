@@ -885,8 +885,18 @@ fn document(
         "<Document SchemaVersion=\"4\" ProgramVersion=\"{PROGRAM}\" FileVersion=\"1\">"
     );
     let name = name.to_string();
-    xml.line("<Properties Count=\"1\" TransientCount=\"0\">");
-    xml.property(&with("Label", Value::Text(&name)));
+    let mut metadata = vec![with("Label", Value::Text(&name))];
+    if !objects.comment.is_empty() {
+        metadata.push(with("Comment", Value::Text(&objects.comment)));
+    }
+    let _ = writeln!(
+        xml.out,
+        r#"<Properties Count="{}" TransientCount="0">"#,
+        metadata.len()
+    );
+    for property in metadata {
+        xml.property(&property);
+    }
     xml.line("</Properties>");
     let count = objects.len();
     let _ = writeln!(xml.out, "<Objects Count=\"{count}\" Dependencies=\"1\">");
