@@ -1451,3 +1451,47 @@ fn every_input_with_the_name_of_a_parameter_has_its_value() {
     let own = own.with_inputs(vec![input("a", 10.0), input("c", 1.0), input("a", 12.0)]);
     assert_eq!(shown(&own), ["a=10mm", "c=1mm"]);
 }
+
+#[test]
+fn a_boss_on_a_diagonal_chamfer_face_is_refused_when_parameters_can_move_it() {
+    let add_bevel_boss = |block: Solid| -> Solid {
+        let block = block.named("plate").unwrap();
+        let edge = block
+            .named_edges(
+                &FaceName::feature("plate").side(0, 4),
+                &FaceName::feature("plate").end(),
+            )
+            .unwrap();
+        let beveled = block
+            .chamfer(&edge, mm(4.0))
+            .unwrap()
+            .with_new_faces_named("bevel", &block)
+            .unwrap();
+        let face = beveled.named_faces(&FaceName::feature("bevel")).unwrap();
+        let round = Loop::circle(mm(1.0)).unwrap().drawing();
+        beveled.boss(face, &round, mm(2.0)).unwrap()
+    };
+
+    let mut shift_scope = ParamScope::new();
+    let y_pos = shift_scope
+        .declare("y_pos", mm(10.0), mm(10.0)..=mm(30.0))
+        .unwrap();
+    let shifted =
+        Solid::block_dim(mm(20.0), mm(20.0), mm(20.0), (ZERO, &y_pos, mm(-10.0))).unwrap();
+    refused(
+        &add_bevel_boss(shifted),
+        &shift_scope,
+        "a parameter could move the middle of the face",
+    );
+
+    let mut depth_scope = ParamScope::new();
+    let depth = depth_scope
+        .declare("depth", mm(20.0), mm(20.0)..=mm(40.0))
+        .unwrap();
+    let sized = Solid::block_dim(mm(20.0), &depth, mm(20.0), (ZERO, mm(10.0), mm(-10.0))).unwrap();
+    refused(
+        &add_bevel_boss(sized),
+        &depth_scope,
+        "a parameter could move the middle of the face",
+    );
+}

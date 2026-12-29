@@ -341,7 +341,7 @@ impl SolidRecipe {
     pub fn wanders_across(&self, normal: kernel::Direction) -> bool {
         self.tag() != ScopeTag::Literal
             && !self.is_fixed_across(normal)
-            && self.steps(|step| step.is_uneven(normal)).any(|own| own)
+            && (!is_principal(normal) || self.steps(|step| step.is_uneven(normal)).any(|own| own))
     }
 
     /// Whether it is nothing but a prism whose parameters only move or stretch it along `normal`
@@ -449,8 +449,20 @@ fn is_level(way: kernel::Direction, normal: kernel::Direction) -> bool {
     way == normal || way.reversed() == normal
 }
 
+fn is_principal(normal: kernel::Direction) -> bool {
+    let normal = normal.vector();
+    [normal.x, normal.y, normal.z]
+        .into_iter()
+        .filter(|&along| along == 0.)
+        .count()
+        == 2
+}
+
 /// Whether a place is not on the line along a principal axis through the origin, or could leave it
 fn beside(at: &DimPoint3, normal: kernel::Direction) -> bool {
+    if !is_principal(normal) {
+        return true;
+    }
     let normal = normal.vector();
     [(&at.x, normal.x), (&at.y, normal.y), (&at.z, normal.z)]
         .into_iter()
