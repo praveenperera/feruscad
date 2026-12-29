@@ -11,7 +11,7 @@ import { gunzipSync } from "node:zlib";
 import { loadModelWasm } from "../demos/model-worker.js";
 import { planBox } from "../tools/project-box/box.js";
 import { readChecks } from "../tools/project-box/checks.js";
-import { FITS, LENGTHS, PRESETS, SCREWS, UNITS, newForm, parseConfig, units, withPreset, withText, withUnit } from "../tools/project-box/config.js";
+import { FITS, LENGTHS, PRESETS, SCREWS, UNITS, mm, newForm, parseConfig, units, withPreset, withText, withUnit } from "../tools/project-box/config.js";
 import { fcadSource } from "../tools/project-box/fcad.js";
 
 const SITE_DIR = resolve("site");
@@ -96,7 +96,7 @@ passed("millimeters and inches");
   const tight = planOf(typed(form, { clearance: 0.5, corner: 12, holeX: 60, holeY: 40 }));
   assert.equal(tight.corner, units(3));
   assert.deepEqual(tight.notes, ["Corner radius reduced from 12 mm to 3 mm to clear the board and standoffs."]);
-  assert.match(planOf({ ...form, bed: "180" }).notes[0], /arranged for a 256 mm bed/);
+  assert.deepEqual(planOf({ ...form, bed: "180" }).notes, []);
 }
 passed("problems and notes");
 
@@ -105,7 +105,8 @@ passed("problems and notes");
 const engine = hasEngine ? await loadModelWasm(gunzipSync(readFileSync(ENGINE))) : null;
 
 function tryBuild(plan) {
-  const preview = engine.preview({ name: "project-box" }, fcadSource(plan));
+  const side = Number(mm(plan.bed));
+  const preview = engine.preview({ name: "project-box", bed_mm: [side, side, side] }, fcadSource(plan));
   return preview.ok ? engine.finish(preview.build) : { ok: false, summary: preview.summary };
 }
 
@@ -337,7 +338,8 @@ async function assertFilesMatch(page, name, label) {
   assert.equal(threemf.bytes.subarray(0, 2).toString(), "PK");
   const model = modelOf(threemf.bytes);
   assert.equal((model.match(/<item\b/g) ?? []).length, 2, `${label}: box and lid`);
-  const again = engine.finish(engine.preview({ name: "project-box" }, shown).build);
+  const side = Number(await page.locator('input[name="bed"]:checked').inputValue());
+  const again = engine.finish(engine.preview({ name: "project-box", bed_mm: [side, side, side] }, shown).build);
   assert.equal(modelOf(Buffer.from(again.threemfBytes)), model, `${label}: the .3mf holds the shape of the .fcad`);
   return shown;
 }

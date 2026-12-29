@@ -164,7 +164,17 @@ export function createModelClient(options = {}) {
     });
   }
 
-  function rebuild({ name = "design", source = "", overrides = {}, include3mf = true, includeViewer = true, limits, onPreview = null } = {}) {
+  function rebuild({
+    name = "design",
+    source = "",
+    overrides = {},
+    include3mf = true,
+    includeStep = false,
+    includeViewer = true,
+    bedMm = null,
+    limits,
+    onPreview = null,
+  } = {}) {
     return new Promise((resolve, reject) => {
       if (queuedRebuild) {
         queuedRebuild.reject(new SupersededError());
@@ -179,7 +189,9 @@ export function createModelClient(options = {}) {
           name,
           overrides,
           include_3mf: include3mf,
+          include_step: includeStep,
           include_viewer: includeViewer,
+          bed_mm: bedMm ?? undefined,
           limits,
         },
         resolve,

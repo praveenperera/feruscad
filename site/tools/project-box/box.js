@@ -12,7 +12,6 @@ const BESIDE_NOTCH = units(1);
 const LEAST_INNER_CORNER = units(0.5);
 const CORNER_STEP = units(0.1);
 const BETWEEN_PARTS = units(5);
-const ARRANGED_FOR = units(256);
 
 const innerCorner = (corner, wall) => Math.max(corner - wall, LEAST_INNER_CORNER);
 
@@ -114,11 +113,7 @@ export function planBox(config, text) {
   if (problems.length === 0 && corner < config.corner) {
     notes.push(`Corner radius reduced from ${text(config.corner)} to ${text(corner)} to clear the board and standoffs.`);
   }
-  if (problems.length === 0 && bed < ARRANGED_FOR) {
-    notes.push(isSideBySide
-      ? `The .3mf is arranged for a ${text(ARRANGED_FOR)} bed. Arrange the parts again in your slicer for the ${text(bed)} bed.`
-      : `The box and lid do not fit side by side on the ${text(bed)} bed. Print them one at a time.`);
-  } else if (problems.length === 0 && !isSideBySide) {
+  if (problems.length === 0 && !isSideBySide) {
     notes.push("The box and lid do not fit side by side on the bed. The .3mf puts them on two plates.");
   }
 

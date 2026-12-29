@@ -12,7 +12,7 @@ import { loadModelWasm } from "../demos/model-worker.js";
 import { readChecks } from "../tools/organizer/checks.js";
 import { BEDS, LIMITS, MAX_OBJECTS, PRESETS, cleanName, parseConfig, units } from "../tools/organizer/config.js";
 import { fcadSource } from "../tools/organizer/fcad.js";
-import { GRID_HEIGHT_STEP, GRID_PITCH, LARGEST_PART, planLayout } from "../tools/organizer/layout.js";
+import { GRID_HEIGHT_STEP, GRID_PITCH, planLayout } from "../tools/organizer/layout.js";
 
 const SITE_DIR = resolve("site");
 const ENGINE = join(SITE_DIR, "demos", "feruscad_model.wasm.gz");
@@ -58,7 +58,7 @@ function assertSoundPlan({ config, layout }, label) {
     assert.ok(part.left >= 0 && part.front >= 0, `${label}: ${part.name} starts outside of the drawer`);
     assert.ok(part.left + part.width <= drawer.width && part.front + part.depth <= drawer.depth, `${label}: ${part.name} leaves the drawer`);
     const [x, y] = part.isTurned ? [part.depth, part.width] : [part.width, part.depth];
-    assert.ok(x <= Math.min(bed.width, LARGEST_PART) && y <= Math.min(bed.depth, LARGEST_PART), `${label}: ${part.name} is larger than the bed`);
+    assert.ok(x <= bed.width && y <= bed.depth, `${label}: ${part.name} is larger than the bed`);
     for (const other of plan.parts.slice(at + 1)) assert.ok(apart(part, other, 50), `${label}: ${part.name} meets ${other.name}`);
     for (const [i, pocket] of part.pockets.entries()) {
       assert.ok(
@@ -76,7 +76,7 @@ function assertSoundPlan({ config, layout }, label) {
       assert.ok(holds(own.length, own.width) || (own.canTurn && holds(own.width, own.length)), `${label}: ${own.name} has too little room`);
     }
   }
-  assert.ok(plan.height <= Math.min(drawer.height, bed.height, LARGEST_PART), `${label}: the trays are too high`);
+  assert.ok(plan.height <= Math.min(drawer.height, bed.height), `${label}: the trays are too high`);
   if (layout.fits) {
     for (const own of config.objects) assert.equal(counts.get(own.id), own.quantity, `${label}: compartments of ${own.name}`);
   }
@@ -218,14 +218,12 @@ passed("42 mm grid, 41.5 mm bins and 7 mm height steps");
   const odd = layOut({ drawer: [541.99, 100, 50], bed: "a1-mini", objects: [object("Clip", 40, 40, 10)] });
   assertSoundPlan(odd, "an uneven share");
   assert.deepEqual(odd.layout.plan.parts.map((part) => part.width), [units(180), units(180), units(179.99)]);
-  assert.equal(odd.layout.notes.at(-1).message, "The .3mf is laid out for a 256 × 256 mm bed. Arrange the trays again in your slicer for the 180 × 180 mm bed.");
-  for (const bed of ["x1c", "large-300"]) {
+  for (const bed of ["a1-mini", "ender-3", "mk4s", "x1c", "large-300"]) {
     const { notes } = layOut({ drawer: [541.99, 100, 50], bed, objects: [object("Clip", 40, 40, 10)] }).layout;
-    assert.ok(notes.every((own) => own.code !== "arrange"), `${bed} holds the plates as they are`);
+    assert.ok(notes.every((own) => own.code !== "arrange"), `${bed} lays out plates natively`);
   }
   const large = layOut({ drawer: [290, 200, 60], bed: "large-300", objects: [object("Card", 90, 60, 30)] }).layout;
-  assert.equal(large.plan.parts.length, 2, "no tray is larger than what the checks accept");
-  assert.match(large.notes[0].message, /larger than the 256 mm limit for one tray/);
+  assert.equal(large.plan.parts.length, 1, "a 290 mm drawer fits one tray on a 300 mm bed");
   const turned = layOut({ drawer: [200, 245, 40], bed: "mk4s", objects: [object("Ruler", 30, 238, 5, 1, false)] });
   assertSoundPlan(turned, "turned tray");
   assert.ok(turned.layout.fits && turned.layout.plan.parts[0].isTurned, "a tray may lie turned on a bed that is not square");
@@ -278,10 +276,12 @@ function modelOf(threemf) {
 
 function assertCleanBuild(plan, label) {
   const source = fcadSource(plan);
-  const preview = engine.preview({ name: "drawer-organizer" }, source);
+  const bedMm = [plan.bed.width / 100, plan.bed.depth / 100, plan.bed.height / 100];
+  const preview = engine.preview({ name: "drawer-organizer", bed_mm: bedMm }, source);
   assert.ok(preview.ok, `${label}: ${preview.summary.errors}\n${source}`);
   const { ok, summary, threemfBytes } = engine.finish(preview.build);
   assert.ok(ok, `${label}: ${summary.check_text}`);
+  assert.match(summary.check_text, /^printer with custom bed:/, label);
   assert.deepEqual(summary.warnings, [], `${label}: warnings\n${source}`);
   assert.doesNotMatch(summary.check_text, /^(?:warns|warning)/m, label);
   assert.equal(summary.parts.length, plan.parts.length, label);
@@ -357,7 +357,7 @@ if (engine) {
   assert.match(assertCleanBuild(turned.plan, "turned trays"), /on_bed: 90deg/);
   const { plan: crowd, notes } = layOut({ drawer: [1200, 1200, 60], bed: "a1-mini", objects: [object("Pen", 90, 60, 20)] }).layout;
   assert.ok(notes.some((own) => own.message === "48 of 49 trays have only spare compartments."));
-  const refused = engine.finish(engine.preview({ name: "drawer-organizer" }, fcadSource(crowd)).build);
+  const refused = engine.finish(engine.preview({ name: "drawer-organizer", bed_mm: [180, 180, 180] }, fcadSource(crowd)).build);
   assert.equal(refused.ok, false);
   assert.deepEqual(readChecks(refused.summary, crowd).problems, ["This takes 49 print plates, and one file holds up to 36. Use a larger printer or a smaller drawer."]);
   const { wall, floor, clearance } = LIMITS;
@@ -518,7 +518,16 @@ async function assertFilesMatch(page, label) {
   const parts = await page.locator("#plan [data-part]").count();
   assert.equal((model.match(/<item\b/g) ?? []).length, parts, `${label}: parts in the .3mf`);
 
-  const preview = engine.preview({ name: "drawer-organizer" }, shown);
+  const bedId = await page.inputValue("#bed-id");
+  const presetBed = BEDS.find((own) => own.id === bedId);
+  const bedMm = presetBed
+    ? [presetBed.width, presetBed.depth, presetBed.height]
+    : [
+      Number(await page.inputValue("#bed-width")),
+      Number(await page.inputValue("#bed-depth")),
+      Number(await page.inputValue("#bed-height")),
+    ];
+  const preview = engine.preview({ name: "drawer-organizer", bed_mm: bedMm }, shown);
   const again = engine.finish(preview.build);
   assert.ok(again.ok, label);
   assert.deepEqual(again.summary.warnings, [], label);

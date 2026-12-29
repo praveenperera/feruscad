@@ -170,8 +170,12 @@ for (const hasNotch of [true, false]) {
 }
 CASES.push(["small bed", { pull: "128", bed: "180" }]);
 
-function buildInEngine(source, label) {
-  const preview = engine.preview({ name: "pull-drill-guide" }, source);
+function buildInEngine(source, label, bed = null) {
+  const side = bed ? Number(mm(bed)) : null;
+  const preview = engine.preview(
+    side ? { name: "pull-drill-guide", bed_mm: [side, side, side] } : { name: "pull-drill-guide" },
+    source,
+  );
   assert.ok(preview.ok, `${label}: ${preview.summary.errors}\n${source}`);
   const result = engine.finish(preview.build);
   assert.ok(result.ok, `${label}: ${result.summary.check_text}`);
@@ -187,7 +191,7 @@ for (const [label, changes] of CASES) {
   assert.ok(source.includes(`input center_notch: Bool = ${plan.hasNotch}`), label);
   assert.ok(source.includes(`input edge_offset: Length = ${mm(plan.offset)}mm in 15mm..=120mm`), label);
   if (!engine) continue;
-  const { summary, threemfBytes } = buildInEngine(source, label);
+  const { summary, threemfBytes } = buildInEngine(source, label, plan.bed);
   assert.equal(assertHoles(modelOf(threemfBytes), plan, label), changes.pull === "knob" ? 1 : 2);
   const checks = readChecks(summary, plan);
   assert.deepEqual([checks.problems, checks.warnings, checks.facts.length], [[], [], 5], label);
@@ -485,7 +489,7 @@ async function assertFilesMatch(page, changes, name) {
   assert.equal(threemf.name, `${name}.3mf`);
   const model = modelOf(threemf.bytes);
   assertHoles(model, plan, name);
-  assert.equal(modelOf(Buffer.from(buildInEngine(shown, name).threemfBytes)), model, `${name}: the .3mf holds the shape of the .fcad`);
+  assert.equal(modelOf(Buffer.from(buildInEngine(shown, name, plan.bed).threemfBytes)), model, `${name}: the .3mf holds the shape of the .fcad`);
 }
 
 check("edits, units and problems", async () => {
@@ -542,7 +546,7 @@ check("edits, units and problems", async () => {
   await assertDiagram(page, "too large");
   await choose(page, "pull", "160");
   assert.equal(await page.locator("#fit-word").textContent(), "Fits a 180 mm bed diagonally");
-  assert.match(await page.locator("#fit-notes").innerText(), /Move the guide to the middle of your 180 mm bed/);
+  assert.equal(await page.locator("#fit-notes li").count(), 0);
   await choose(page, "bed", "256");
   assert.equal(await page.locator("#fit-word").textContent(), "Fits a 256 mm bed");
   assert.equal(await page.locator("#fit-notes li").count(), 0);

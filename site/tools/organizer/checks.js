@@ -23,7 +23,10 @@ function inWords({ kind, part, detail }, plan) {
     const { bed } = plan;
     return `${name} is ${measured ? `${rounded(Number(measured))} mm` : "too large"} along one side, more than the ${mm(bed.width)} × ${mm(bed.depth)} × ${mm(bed.height)} mm print area.`;
   }
-  if (kind === "bed") return `${name} reaches past the 256 × 256 × 256 mm limit for one part.`;
+  if (kind === "bed") {
+    const { bed } = plan;
+    return `${name} does not fit on the ${mm(bed.width)} × ${mm(bed.depth)} × ${mm(bed.height)} mm bed.`;
+  }
   if (kind === "bodies") return `${name} comes apart into separate pieces. Use thicker walls or a thicker floor.`;
   const plates = /uses (\d+) plates.* up to (\d+)/.exec(detail);
   if (plates) return `This takes ${plates[1]} print plates, and one file holds up to ${plates[2]}. Use a larger printer or a smaller drawer.`;

@@ -1,7 +1,5 @@
 import { LIMITS, mm, units } from "./config.js";
 
-/** The largest part that the preview and its checks accept, along each axis */
-export const LARGEST_PART = units(256);
 /** Free on each side, so the organizer can go into the drawer */
 export const DRAWER_GAP = units(0.5);
 /** Between two trays that lie side by side */
@@ -299,9 +297,9 @@ function sparesIn(free, tray, wall) {
 
 function bedFor(config) {
   return {
-    w: Math.min(config.bed.width, LARGEST_PART),
-    d: Math.min(config.bed.depth, LARGEST_PART),
-    h: Math.min(config.bed.height, LARGEST_PART),
+    w: config.bed.width,
+    d: config.bed.depth,
+    h: config.bed.height,
   };
 }
 
@@ -428,10 +426,7 @@ function sizeProblem(object, config) {
 }
 
 function printableInWords(bed) {
-  const isCut = bed.width > LARGEST_PART || bed.depth > LARGEST_PART;
-  return isCut
-    ? `the ${text(LARGEST_PART)} limit for one tray`
-    : `the ${mm(bed.width)} × ${text(bed.depth)} bed (${bed.label})`;
+  return `the ${mm(bed.width)} × ${text(bed.depth)} bed (${bed.label})`;
 }
 
 function tooTall(objects, { drawer, floor }) {
@@ -457,7 +452,7 @@ function heightProblems(config) {
   const tallest = bedFor(config).h;
   if (height.value > drawer.height) over(drawer.height, `the ${text(drawer.height)} drawer height`);
   else if (height.value > tallest) {
-    over(tallest, tallest < bed.height ? `the ${text(tallest)} limit for one tray` : `the ${text(tallest)} print height (${bed.label})`);
+    over(tallest, `the ${text(tallest)} print height (${bed.label})`);
   }
   if (height.value < floor + units(1)) {
     problems.push({
@@ -514,16 +509,6 @@ function splitNote(config, layout) {
 }
 
 export const partTitle = (name) => name.replace("-", " ").replace(/^./, (first) => first.toUpperCase());
-
-/** The .3mf comes from a build that knows only a bed of `LARGEST_PART` */
-function arrangeNote({ bed, mode }) {
-  if (bed.width >= LARGEST_PART && bed.depth >= LARGEST_PART) return null;
-  const side = mm(LARGEST_PART);
-  return {
-    code: "arrange",
-    message: `The .3mf is laid out for a ${side} × ${side} mm bed. Arrange the ${mode === "grid" ? "bins" : "trays"} again in your slicer for the ${mm(bed.width)} × ${text(bed.depth)} bed.`,
-  };
-}
 
 function emptyNote(parts) {
   const empty = parts.filter((part) => part.pockets.every((pocket) => !pocket.object)).map((part) => partTitle(part.name));
@@ -632,8 +617,6 @@ export function planLayout(config) {
   if (split) notes.unshift(split);
   const empty = emptyNote(layout.parts);
   if (empty) notes.push(empty);
-  const arrange = arrangeNote(config);
-  if (arrange) notes.push(arrange);
   const plan = {
     mode: config.mode,
     drawer: config.drawer,

@@ -1,12 +1,12 @@
 import { mm, units } from "./config.js";
-import { GRID_GAP, GRID_HEIGHT_STEP, GRID_PITCH, LARGEST_PART } from "./layout.js";
+import { GRID_GAP, GRID_HEIGHT_STEP, GRID_PITCH } from "./layout.js";
 
 const len = (length) => `${mm(length)}mm`;
 
 function inputs({ height, floor, corner, drawer, bed, parts, mode }) {
   const floorMost = Math.max(floor, Math.min(units(4), Math.floor(height / 2)));
   const heightLeast = floorMost + Math.min(units(1), Math.floor((height - floorMost) / 2));
-  const heightMost = Math.min(drawer.height, bed.height, LARGEST_PART);
+  const heightMost = Math.min(drawer.height, bed.height);
   const narrowest = Math.min(...parts.flatMap((part) => part.pockets.flatMap((own) => [own.width, own.depth])));
   const cornerMost = Math.max(corner, Math.min(units(6), Math.floor(narrowest / 2) - units(0.5)));
   const steps = mode === "grid" ? `, in steps of ${mm(GRID_HEIGHT_STEP)} mm` : "";

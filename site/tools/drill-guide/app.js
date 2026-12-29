@@ -187,9 +187,14 @@ function filesOf(result, source, own) {
   };
 }
 
-function accept(result, source, viewerHtml, own) {
+function bedMmOf(own) {
+  const side = Number(mm(own.bed));
+  return [side, side, side];
+}
+
+function accept(result, source, viewerHtml, own, bedKey) {
   if (checked) Object.values(checked.files).forEach((file) => URL.revokeObjectURL(file.url));
-  checked = { source, viewerHtml, files: filesOf(result, source, own), summary: result.summary, plan: own };
+  checked = { source, bedKey, viewerHtml, files: filesOf(result, source, own), summary: result.summary, plan: own };
   viewer.accept();
   build = { kind: "ready" };
   drawBuild();
@@ -203,13 +208,14 @@ function fail(messages, log) {
   drawChecks();
 }
 
-async function runBuild(source, ownPlan) {
+async function runBuild(source, ownPlan, bedMm, bedKey) {
   const own = request;
   let viewerHtml = "";
   try {
     const result = await client.rebuild({
       name: "pull-drill-guide",
       source,
+      bedMm,
       onPreview: (preview) => {
         if (own !== request) return;
         viewerHtml = preview.viewerHtml;
@@ -219,7 +225,7 @@ async function runBuild(source, ownPlan) {
       },
     });
     if (own !== request) return;
-    if (result.ok) accept(result, source, viewerHtml, ownPlan);
+    if (result.ok) accept(result, source, viewerHtml, ownPlan, bedKey);
     else fail(readChecks(result.summary, ownPlan).problems, result.summary.check_text);
   } catch (error) {
     if (error instanceof SupersededError || own !== request) return;
@@ -238,8 +244,10 @@ function startBuild() {
     return;
   }
   const source = fcadSource(plan);
+  const bedMm = bedMmOf(plan);
+  const bedKey = bedMm.join(",");
   drawCode(source);
-  if (checked?.source === source) {
+  if (checked?.source === source && checked?.bedKey === bedKey) {
     build = { kind: "ready" };
     drawBuild();
     drawChecks();
@@ -248,7 +256,7 @@ function startBuild() {
   build = { kind: "building", hasPreview: false };
   drawBuild();
   const own = plan;
-  buildTimer = setTimeout(() => void runBuild(source, own), BUILD_DELAY_MS);
+  buildTimer = setTimeout(() => void runBuild(source, own, bedMm, bedKey), BUILD_DELAY_MS);
 }
 
 /* ---- results */
@@ -285,7 +293,7 @@ function outcome() {
       notes: [],
     };
   }
-  const notes = mm(bed) === "256" ? [] : [`The .3mf is placed for a 256 mm bed. Move the guide to the middle of your ${bedName} in the slicer.`];
+  const notes = [];
   if (build.kind === "failed") return { word: "Not ready to print", size, problems: build.messages, notes };
   return { word: `Fits a ${bedName}${placement === "diagonal" ? " diagonally" : ""}`, size, problems: [], notes };
 }

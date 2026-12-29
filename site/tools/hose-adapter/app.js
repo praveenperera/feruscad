@@ -78,7 +78,6 @@ function drawChoices() {
   check("taper", form.taper);
   check("bed", form.bed);
   byId("stops").checked = form.hasStops;
-  byId("bed-note").hidden = form.bed === BEDS[0].id;
   byId("transition").dataset.auto = String(form.transitionMode === "auto");
   for (const word of document.querySelectorAll(".unit-word")) word.textContent = form.unit === "in" ? "inches" : "mm";
   byId("taper-note").textContent = form.taper === 0
@@ -156,6 +155,7 @@ function drawBuild() {
   byId("results").dataset.build = build.kind;
   byId("results").setAttribute("aria-busy", String(isBuilding));
   setLink(byId("get-3mf"), build.kind === "ready" ? checked.files.threemf : null);
+  setLink(byId("get-step"), build.kind === "ready" ? checked.files.step : null);
   setLink(byId("get-fcad"), build.kind === "ready" ? checked.files.fcad : null);
 
   if (!isBuilding) {
@@ -205,17 +205,25 @@ function publicError(error) {
   return "The adapter could not be built. Check your connection, then try again or reload the page.";
 }
 
+function bedMmOf(own) {
+  const side = Number(mm(own.bed));
+  return [side, side, side];
+}
+
 function filesOf(result, source, own) {
   const name = `hose-adapter-${mm(own.a.measured)}mm-to-${mm(own.b.measured)}mm`;
   return {
     threemf: { name: `${name}.3mf`, url: URL.createObjectURL(new Blob([result.threemfBytes], { type: "model/3mf" })) },
+    step: result.stepBytes?.length
+      ? { name: `${name}.step`, url: URL.createObjectURL(new Blob([result.stepBytes], { type: "application/step" })) }
+      : null,
     fcad: { name: `${name}.fcad`, url: URL.createObjectURL(new Blob([source], { type: "text/plain;charset=utf-8" })) },
   };
 }
 
-function accept(result, source, viewerHtml, own) {
-  if (checked) Object.values(checked.files).forEach(({ url }) => URL.revokeObjectURL(url));
-  checked = { source, viewerHtml, files: filesOf(result, source, own), summary: result.summary, shape: own };
+function accept(result, source, viewerHtml, own, bedKey) {
+  if (checked) Object.values(checked.files).forEach((file) => file && URL.revokeObjectURL(file.url));
+  checked = { source, bedKey, viewerHtml, files: filesOf(result, source, own), summary: result.summary, shape: own };
   viewer.accept();
   build = { kind: "ready" };
   drawBuild();
@@ -229,13 +237,15 @@ function fail(messages, log) {
   drawChecks();
 }
 
-async function runBuild(source, ownShape) {
+async function runBuild(source, ownShape, bedMm, bedKey) {
   const own = request;
   let viewerHtml = "";
   try {
     const result = await client.rebuild({
       name: "hose-adapter",
       source,
+      includeStep: true,
+      bedMm,
       onPreview: (preview) => {
         if (own !== request) return;
         viewerHtml = preview.viewerHtml;
@@ -245,7 +255,7 @@ async function runBuild(source, ownShape) {
       },
     });
     if (own !== request) return;
-    if (result.ok) accept(result, source, viewerHtml, ownShape);
+    if (result.ok) accept(result, source, viewerHtml, ownShape, bedKey);
     else fail(readChecks(result.summary, ownShape, form.unit).problems, result.summary.check_text);
   } catch (error) {
     if (error instanceof SupersededError || own !== request) return;
@@ -263,8 +273,10 @@ function startBuild() {
     return;
   }
   const source = fcadSource(shape);
+  const bedMm = bedMmOf(shape);
+  const bedKey = bedMm.join(",");
   drawCode(source);
-  if (checked?.source === source) {
+  if (checked?.source === source && checked?.bedKey === bedKey) {
     build = { kind: "ready" };
     drawBuild();
     drawChecks();
@@ -273,7 +285,7 @@ function startBuild() {
   build = { kind: "building", hasPreview: false };
   drawBuild();
   const own = shape;
-  buildTimer = setTimeout(() => void runBuild(source, own), BUILD_DELAY_MS);
+  buildTimer = setTimeout(() => void runBuild(source, own, bedMm, bedKey), BUILD_DELAY_MS);
 }
 
 /* ---- results */

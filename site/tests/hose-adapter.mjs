@@ -148,9 +148,10 @@ function assertCleanBuild(raw, label) {
   const shape = shapeFrom(raw);
   assert.deepEqual(shape.problems, [], label);
   const source = fcadSource(shape);
-  const preview = engine.preview({ name: "hose-adapter" }, source);
+  const side = Number(mm(shape.bed));
+  const preview = engine.preview({ name: "hose-adapter", include_step: true, bed_mm: [side, side, side] }, source);
   assert.ok(preview.ok, `${label}: ${preview.summary.errors}\n${source}`);
-  const { ok, summary, threemfBytes } = engine.finish(preview.build);
+  const { ok, summary, threemfBytes, stepBytes } = engine.finish(preview.build);
   assert.ok(ok, `${label}: ${summary.check_text}`);
   assert.deepEqual(summary.warnings, [], `${label}: warnings`);
   assert.doesNotMatch(summary.check_text, /^(?:warns|warning)/m, label);
@@ -159,6 +160,11 @@ function assertCleanBuild(raw, label) {
   [shape.width, shape.width, shape.height].forEach((side, at) => assert.ok(Math.abs(sides[at] - side) < 3, `${label}: built ${sides[at]}, not ${side}`));
   assert.ok(Math.abs(part.volume_mm3 / (shape.volume / 1e6) - 1) < 0.003, `${label}: the drawing and the model have the same volume`);
   assert.ok(threemfBytes.length > 1000, label);
+  const stepText = new TextDecoder().decode(stepBytes);
+  assert.match(stepText, /^ISO-10303-21;/, `${label}: STEP header`);
+  assert.match(stepText, /MANIFOLD_SOLID_BREP\(/, `${label}: solid BREP in STEP`);
+  assert.match(stepText, shape.taper === 0 ? /CYLINDRICAL_SURFACE\(/ : /CONICAL_SURFACE\(/, `${label}: exact STEP surfaces`);
+  assert.doesNotMatch(stepText, /B_SPLINE|TRIANGULATED|FACETED/, `${label}: exact analytical STEP surfaces only`);
   const checks = readChecks(summary, shape, "mm");
   assert.deepEqual([checks.problems.length, checks.warnings.length], [0, shape.isSteep ? 1 : 0], label);
   assert.equal(checks.parts[0].size.includes(`ID ${mm(shape.a.innerDiameter)} mm`), true, label);
@@ -329,7 +335,7 @@ async function download(page, id) {
 }
 
 async function assertDownloads(page, isEnabled, label) {
-  for (const id of ["get-3mf", "get-fcad"]) {
+  for (const id of ["get-3mf", "get-step", "get-fcad"]) {
     assert.equal(await page.locator(`#${id}`).getAttribute("aria-disabled"), isEnabled ? null : "true", `${label}: ${id}`);
     assert.equal(Boolean(await page.locator(`#${id}`).getAttribute("href")), isEnabled, `${label}: ${id} link`);
   }
@@ -346,8 +352,17 @@ async function assertFilesMatch(page, name) {
   const threemf = await download(page, "get-3mf");
   assert.equal(threemf.name, `${name}.3mf`);
   assert.equal(threemf.bytes.subarray(0, 2).toString(), "PK");
-  const again = engine.finish(engine.preview({ name: "hose-adapter" }, shown).build);
+  const step = await download(page, "get-step");
+  assert.equal(step.name, `${name}.step`);
+  const stepText = step.bytes.toString("utf8");
+  assert.match(stepText, /^ISO-10303-21;/, `${name}: valid STEP header`);
+  assert.match(stepText, /MANIFOLD_SOLID_BREP\(/, `${name}: solid BREP in STEP`);
+  assert.match(stepText, /(?:CYLINDRICAL_SURFACE|CONICAL_SURFACE)\(/, `${name}: exact analytical surfaces in STEP`);
+  assert.doesNotMatch(stepText, /B_SPLINE|TRIANGULATED|FACETED/, `${name}: no approximated STEP surfaces`);
+  const side = Number(await page.locator('input[name="bed"]:checked').inputValue());
+  const again = engine.finish(engine.preview({ name: "hose-adapter", include_step: true, bed_mm: [side, side, side] }, shown).build);
   assert.deepEqual([again.ok, again.summary.warnings], [true, []], name);
+  assert.deepEqual(Buffer.from(again.stepBytes), step.bytes, `${name}: downloaded STEP matches engine output`);
   assert.equal(modelOf(Buffer.from(again.threemfBytes)), modelOf(threemf.bytes), `${name}: the .3mf holds the shape of the .fcad`);
   return shown;
 }
@@ -514,9 +529,7 @@ check("transition, taper, ridges and bed", async () => {
   for (const id of ["a-collar", "b-collar"]) await page.fill(`#${id}`, "60");
   await page.fill("#transition", "70");
   assert.equal(await page.locator("#fit").getAttribute("data-state"), "fits");
-  assert.equal(await page.locator("#bed-note").isVisible(), false);
   await choose(page, "bed", "180");
-  assert.equal(await page.locator("#bed-note").isVisible(), true, "a smaller bed needs the adapter centered again");
   assert.equal(await textOf(page, "fit-word"), "Too tall for the bed");
   assert.match(await textOf(page, "fit-problems"), /195\.5 mm tall, 15\.5 mm over the 180 mm print height/);
   await assertDownloads(page, false, "too tall");
@@ -578,9 +591,9 @@ if (engine) check("files of every preset", async () => {
       const input = document.getElementById("b-measured");
       input.value = value;
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      return ["get-3mf", "get-fcad"].map((id) => document.getElementById(id).getAttribute("href"));
+      return ["get-3mf", "get-step", "get-fcad"].map((id) => document.getElementById(id).getAttribute("href"));
     }, size);
-    assert.deepEqual(links, [null, null], "an edit takes the old files away at once");
+    assert.deepEqual(links, [null, null, null], "an edit takes the old files away at once");
     await page.waitForTimeout(150);
   }
   await assertFilesMatch(page, "hose-adapter-100mm-to-62.5mm");

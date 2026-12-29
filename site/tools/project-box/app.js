@@ -166,9 +166,14 @@ function filesOf(result, source) {
   };
 }
 
-function accept(result, source, viewerHtml, own) {
+function bedMmOf(own) {
+  const side = Number(mm(own.bed));
+  return [side, side, side];
+}
+
+function accept(result, source, viewerHtml, own, bedKey) {
   if (checked) Object.values(checked.files).forEach((url) => URL.revokeObjectURL(url));
-  checked = { source, viewerHtml, files: filesOf(result, source), summary: result.summary, plan: own };
+  checked = { source, bedKey, viewerHtml, files: filesOf(result, source), summary: result.summary, plan: own };
   viewer.accept();
   build = { kind: "ready" };
   drawBuild();
@@ -182,13 +187,14 @@ function fail(messages, log) {
   drawChecks();
 }
 
-async function runBuild(source, plan) {
+async function runBuild(source, plan, bedMm, bedKey) {
   const own = request;
   let viewerHtml = "";
   try {
     const result = await client.rebuild({
       name: FILE_NAME,
       source,
+      bedMm,
       onPreview: (preview) => {
         if (own !== request) return;
         viewerHtml = preview.viewerHtml;
@@ -198,7 +204,7 @@ async function runBuild(source, plan) {
       },
     });
     if (own !== request) return;
-    if (result.ok) accept(result, source, viewerHtml, plan);
+    if (result.ok) accept(result, source, viewerHtml, plan, bedKey);
     else fail(readChecks(result.summary, plan, words).problems, result.summary.check_text);
   } catch (error) {
     if (error instanceof SupersededError || own !== request) return;
@@ -217,8 +223,10 @@ function startBuild() {
   }
   const own = plan;
   const source = fcadSource(own);
+  const bedMm = bedMmOf(own);
+  const bedKey = bedMm.join(",");
   drawCode(source);
-  if (checked?.source === source) {
+  if (checked?.source === source && checked?.bedKey === bedKey) {
     build = { kind: "ready" };
     drawBuild();
     drawChecks();
@@ -226,7 +234,7 @@ function startBuild() {
   }
   build = { kind: "building", hasPreview: false };
   drawBuild();
-  buildTimer = setTimeout(() => void runBuild(source, own), BUILD_DELAY_MS);
+  buildTimer = setTimeout(() => void runBuild(source, own, bedMm, bedKey), BUILD_DELAY_MS);
 }
 
 /* ---- results */

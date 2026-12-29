@@ -68,7 +68,6 @@
 .hose-sizes > div:not(.is-fit) { border-left: 1px solid var(--line); }
 
 .hose-more { display: grid; gap: .95rem; }
-#bed-note { margin-top: -.4rem; }
 .hose-more legend { margin-bottom: 0; }
 .hose-more .hose-fields .hose-segments span { min-height: 32px; }
 .hose-row { display: grid; gap: .3rem; }
@@ -152,7 +151,7 @@
 .hose-code pre { height: 100%; padding: .9rem 1rem; overflow: auto; scrollbar-width: thin; font-size: 13px; line-height: 21px; }
 .hose-code .wb-btn { position: absolute; top: .55rem; right: .8rem; z-index: 1; }
 
-.hose-downloads { flex-wrap: nowrap; gap: .55rem; }
+.hose-downloads { flex-wrap: wrap; gap: .55rem; justify-content: flex-end; }
 .hose-downloads .button { padding: .6rem .85rem; font-size: .93rem; line-height: 1.2; white-space: nowrap; }
 .hose-downloads small { display: block; font-size: .78rem; font-weight: 480; }
 .hose-dock { display: none; }
@@ -188,7 +187,7 @@
   .hose-results[data-view=diagram] #diagram-panel { visibility: visible; }
   .hose-diagram { display: grid; align-items: center; border-top: 0; border-radius: 0 0 9px 9px; }
   .hose-results > :nth-child(n) { grid-column: 1 / -1; }
-  .hose-downloads { order: 1; }
+  .hose-downloads { order: 1; justify-content: stretch; }
   .hose-downloads .button { flex: 1 1 0; }
   .hose-stage, .hose-checks, .hose-code { height: 0; min-height: max(100%, 21rem); }
   .hose-dock {
@@ -220,7 +219,9 @@
   .hose-diagram { padding: .6rem; }
   .diagram .size { font-size: 11px; }
   .diagram text { font-size: 11.5px; }
+  .hose-downloads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hose-downloads .button { padding-inline: .4rem; min-height: 48px; }
+  .hose-downloads .button.primary { grid-column: 1 / -1; }
   .hose-stage .shield span { bottom: 34%; }
   .hose-guide-grid { grid-template-columns: minmax(0, 1fr); }
 }

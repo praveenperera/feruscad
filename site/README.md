@@ -136,9 +136,8 @@ the downloads do not.
   printer, with 0.5 mm between two trays.
 - **42 mm grid** makes one flat-bottomed bin for each group of equal objects. A bin is 42 mm per unit less 0.5 mm, in 7 mm height
   steps. It has no Gridfinity base profile, magnet holes or stacking lip, and the page has to say so.
-- No tray is larger than 256 mm, also for a larger printer, because the checks use a 256 mm print volume.
-- The module lays the `.3mf` out for a 256 mm bed, whichever printer is chosen. For a smaller bed the page says to arrange the
-  trays again in the slicer. Each tray fits the chosen bed by itself.
+- Each generator passes the chosen printer bed (`bed_mm`) directly to `feruscad_model.wasm.gz`, so `.3mf` plate layout and bed checks match the selected printer without needing a slicer Arrange pass.
+- `/tools/hose-adapter/` requests verified analytical `.step` output via `include_step` alongside `.3mf` and `.fcad`.
 - The downloads are for the plan on screen and only work after its checks pass. The `.fcad` checks each tray against the
   chosen printer with `fits_in`.
 

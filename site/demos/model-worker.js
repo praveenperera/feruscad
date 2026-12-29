@@ -65,8 +65,12 @@ export async function loadModelWasm(bytes) {
     return JSON.parse(decoder.decode(readSpan(0)));
   }
 
-  function sendRequest({ name = "design", overrides = {}, include_3mf = true, include_viewer = true, limits } = {}, source = "") {
-    const payload = { name, overrides, include_3mf, include_viewer };
+  function sendRequest(
+    { name = "design", overrides = {}, include_3mf = true, include_step = false, include_viewer = true, bed_mm, limits } = {},
+    source = "",
+  ) {
+    const payload = { name, overrides, include_3mf, include_step, include_viewer };
+    if (bed_mm) payload.bed_mm = bed_mm;
     if (limits) payload.limits = limits;
     const reqBytes = encoder.encode(JSON.stringify(payload));
     const srcBytes = encoder.encode(source);
@@ -88,6 +92,7 @@ export async function loadModelWasm(bytes) {
       build: reply.build,
       viewerHtml: decoder.decode(readSpan(1)),
       threemfBytes: readSpan(2).slice(),
+      stepBytes: readSpan(3).slice(),
       patchedSource: reply.patched_source ?? "",
       summary: reply.summary,
     };
@@ -161,7 +166,10 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
         const result = op === "finish"
           ? engine.finish(data.build)
           : engine[op](data.request, data.source ?? "");
-        self.postMessage({ protocol, id, op, result }, [result.threemfBytes.buffer]);
+        self.postMessage(
+          { protocol, id, op, result },
+          [result.threemfBytes.buffer, result.stepBytes.buffer],
+        );
         return;
       }
       throw new Error("Could not update the model. Reload the page and try again.");
