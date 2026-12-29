@@ -4,7 +4,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `organizer/`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
@@ -100,6 +100,36 @@ cannot replace the view of the last checked model.
 
 Viewer pages from an older template have neither side of this and open with the default view. After a change
 of the template, rebuild `demos/*/viewer.html` and `demos/feruscad_model.wasm.gz` and deploy them together.
+
+## Drawer organizer
+
+`/organizer/` turns a drawer and a list of objects into a program, and builds it with the same module and worker
+as the homepage. It needs `demos/feruscad_model.wasm.gz`. Without the module the plan still works, but the 3D view and
+the downloads do not.
+
+| File in `organizer/` | What it does |
+| --- | --- |
+| `config.js` | Presets, printers and limits. `parseConfig` reads the form once and gives lengths in hundredths of a millimeter |
+| `layout.js` | `planLayout` places the compartments and splits the trays. The same input gives the same plan |
+| `fcad.js` | Writes the `.fcad` for a plan |
+| `plan.js`, `viewer.js`, `checks.js` | The drawn plan, the 3D view and the check summary |
+| `app.js` | The form, and the state of the build |
+
+- **Exact fit** fills the drawer less 0.5 mm on each side. The organizer splits into trays where it is larger than the
+  printer, with 0.5 mm between two trays.
+- **42 mm grid** makes one flat-bottomed bin for each group of equal objects. A bin is 42 mm per unit less 0.5 mm, in 7 mm height
+  steps. It has no Gridfinity base profile, magnet holes or stacking lip, and the page has to say so.
+- No tray is larger than 256 mm, also for a larger printer, because the checks use a 256 mm print volume.
+- The downloads are for the plan on screen and only work after its checks pass. The `.fcad` checks each tray against the
+  chosen printer with `fits_in`.
+
+```sh
+node site/tests/organizer.mjs
+```
+
+The test checks the layout, and the page in Chromium at five window sizes. With the module present it also builds the models and compares
+the downloads with the code on screen. `CHROMIUM` and `SCREENSHOT_DIR` work as for the homepage test below. Set
+`FERUSCAD_BIN` to also run `fmt --check`, `test` and `check --ends` on the generated files.
 
 ## Rebuild the demos and the docs
 

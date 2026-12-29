@@ -133,6 +133,8 @@ figcaption a:hover { border-color: currentColor; }
   border-color: var(--orange); box-shadow: inset 0 0 0 1px var(--orange); color: var(--ink);
 }
 #demo-about { margin-block: 1.6rem 1rem; color: var(--soft); }
+.organizer-link { display: none; margin: -.6rem 0 1rem; font-weight: 560; }
+#demo[aria-labelledby="d-drawer-organizer"] .organizer-link { display: block; }
 .bench, .install { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .stage { position: relative; background: var(--sheet); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; overscroll-behavior: contain; }
 .stage iframe { display: block; width: 1px; min-width: 100%; max-width: 100%; height: 100%; border: 0; overscroll-behavior: none; }
@@ -669,7 +671,7 @@ footer nav { flex-wrap: wrap; font-size: .93rem; }
   .top nav { gap: 1.15rem; font-size: .95rem; }
   .brand { font-size: 1.18rem; gap: .45rem; }
   .brand img { width: 28px; height: 28px; }
-  .top a[href="/convert/"], .top a[href="#install"], .repo span { display: none; }
+  .top a[href="/organizer/"]:not([aria-current]), .top a[href="/convert/"], .top a[href="#install"], .repo span { display: none; }
   .repo { padding: .6rem 0; border: 0; }
   .hero .wrap { display: block; padding-block: 2.8rem 1.6rem; }
   .hero::before { mask-image: linear-gradient(transparent 37%, black); }
