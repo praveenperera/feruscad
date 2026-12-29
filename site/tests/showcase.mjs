@@ -4057,6 +4057,233 @@ fn build() -> Result<Design> {
   };
   await verifySteadyEditUi();
 
+  const verifyFullScreenModelPicker = async () => {
+    const checkStandalonePicker = async (viewerPage, expectedSlug, vpLabel, isMobile) => {
+      await viewerPage.waitForFunction(
+        (slug) => {
+          const select = document.getElementById("fcad-model-select");
+          return Boolean(
+            select &&
+            select.value === slug &&
+            document.getElementById("axesSvg")?.childElementCount > 0,
+          );
+        },
+        expectedSlug,
+        { timeout: 15000 },
+      );
+      const info = await viewerPage.evaluate(() => {
+        const select = document.getElementById("fcad-model-select");
+        const rawTitle = document.getElementById("title");
+        const chevron = document.querySelector(".fcad-picker-chevron");
+        const titleCard = document.querySelector(".hud.top-left .title-card");
+        const topRight = document.querySelector(".hud.top-right");
+        const modeBar = document.getElementById("modeBar");
+        const rectOf = (el) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+        };
+        const overlaps = (a, b) => {
+          if (!a || !b || a.width <= 0 || b.width <= 0) return false;
+          return a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
+        };
+        const tRect = rectOf(titleCard);
+        const rRect = rectOf(topRight);
+        const mRect = modeBar && getComputedStyle(modeBar).display !== "none" ? rectOf(modeBar) : null;
+        const cRect = rectOf(chevron);
+        const cStyle = chevron ? getComputedStyle(chevron) : null;
+        return {
+          title: document.title,
+          rawTitleHidden: getComputedStyle(rawTitle).display === "none",
+          selectedValue: select.value,
+          selectedText: select.options[select.selectedIndex]?.textContent.trim() || "",
+          groups: Array.from(select.querySelectorAll("optgroup"), (g) => Array.from(g.children, (o) => o.value)),
+          optionValues: [...select.options].map((o) => o.value),
+          optionLabels: [...select.options].map((o) => o.textContent.trim()),
+          fontSize: parseFloat(getComputedStyle(select).fontSize),
+          chevronVisible: Boolean(cRect && cRect.width >= 10 && cRect.height >= 10 && cStyle && cStyle.display !== "none" && parseFloat(cStyle.opacity) > 0.3),
+          titleOverlapsRight: overlaps(tRect, rRect),
+          titleOverlapsMode: overlaps(tRect, mRect),
+          modeOverlapsRight: overlaps(mRect, rRect),
+          cutActive: document.getElementById("btnCut")?.classList.contains("active") || false,
+          hash: location.hash,
+        };
+      });
+      assert.equal(info.rawTitleHidden, true, `${vpLabel} (${expectedSlug}): raw slug #title must be hidden`);
+      assert.equal(info.selectedValue, expectedSlug, `${vpLabel} (${expectedSlug}): dropdown value mismatch`);
+      assert.equal(info.selectedText, EXPECTED_TITLES[expectedSlug], `${vpLabel} (${expectedSlug}): friendly title mismatch`);
+      assert.equal(info.title, `${EXPECTED_TITLES[expectedSlug]} · FerusCAD`, `${vpLabel} (${expectedSlug}): page title must be friendly`);
+      assert.deepEqual(info.groups, [FEATURED_SLUGS, MORE_SLUGS], `${vpLabel}: standalone groups mismatch`);
+      assert.deepEqual(info.optionValues, DEMOS.map((d) => d.slug), `${vpLabel}: standalone picker must list all 10 models`);
+      assert.ok(
+        info.optionLabels.every((lbl, idx) => lbl === EXPECTED_TITLES[info.optionValues[idx]]),
+        `${vpLabel}: standalone labels must all be friendly`,
+      );
+      assert.equal(info.chevronVisible, true, `${vpLabel} (${expectedSlug}): dropdown arrow must be visible`);
+      if (isMobile) {
+        assert.ok(info.fontSize >= 16, `${vpLabel} (${expectedSlug}): mobile select font-size must be >= 16px, got ${info.fontSize}`);
+      }
+      assert.equal(info.titleOverlapsRight, false, `${vpLabel} (${expectedSlug}): title-card overlaps top-right HUD`);
+      assert.equal(info.titleOverlapsMode, false, `${vpLabel} (${expectedSlug}): title-card overlaps modeBar`);
+      assert.equal(info.modeOverlapsRight, false, `${vpLabel} (${expectedSlug}): modeBar overlaps top-right HUD`);
+      return info;
+    };
+
+    const fullScreenViewports = [
+      { name: "desktop-fullscreen", width: 1440, height: 900, isMobile: false, hasTouch: false },
+      { name: "mobile-touch-fullscreen", width: 390, height: 844, isMobile: true, hasTouch: true },
+      { name: "mobile-short-fullscreen", width: 390, height: 664, isMobile: true, hasTouch: true },
+    ];
+
+    const batteryHtml = readFileSync(join(SITE_DIR, "demos", "battery-tray", "viewer.html"), "utf8");
+
+    for (const vp of fullScreenViewports) {
+      const context = await browser.newContext({
+        viewport: { width: vp.width, height: vp.height },
+        isMobile: vp.isMobile,
+        hasTouch: vp.hasTouch,
+      });
+      const errors = [];
+      const watchPage = (p) => {
+        p.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+        p.on("console", (msg) => {
+          if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+        });
+      };
+
+      // 1) Direct standalone full-screen route + switching with Cross-section active
+      const standalone = await context.newPage();
+      watchPage(standalone);
+      await standalone.goto(`${origin}/demos/battery-tray/viewer.html`, { waitUntil: "networkidle" });
+      await checkStandalonePicker(standalone, "battery-tray", `${vp.name} standalone`, vp.isMobile);
+
+      // Turn on Cross-section (tap on touch viewports, click on desktop) and wait for #cut= hash
+      if (vp.hasTouch) {
+        await standalone.locator("#btnCut").tap();
+      } else {
+        await standalone.locator("#btnCut").click();
+      }
+      await standalone.waitForFunction(() => (
+        document.getElementById("btnCut")?.classList.contains("active") &&
+        location.hash.includes("cut=")
+      ), null, { timeout: 5000 });
+      await checkStandalonePicker(standalone, "battery-tray", `${vp.name} standalone+cut`, vp.isMobile);
+      if (SCREENSHOT_DIR && vp.name === "mobile-touch-fullscreen") {
+        mkdirSync(SCREENSHOT_DIR, { recursive: true });
+        await standalone.screenshot({ path: join(SCREENSHOT_DIR, "fullscreen-battery-tray-cut-mobile.png") });
+      }
+
+      // Switch models while Cross-section is active without leaving full screen
+      await Promise.all([
+        standalone.waitForURL((u) => u.pathname.endsWith("/demos/cable-organizer/viewer.html"), { timeout: 15000 }),
+        standalone.locator("#fcad-model-select").selectOption("cable-organizer"),
+      ]);
+      const afterCutSwitch = await checkStandalonePicker(standalone, "cable-organizer", `${vp.name} switched-from-cut`, vp.isMobile);
+      assert.equal(afterCutSwitch.cutActive, false, `${vp.name}: switching models from cross-section must start clean`);
+      assert.equal(afterCutSwitch.hash, "", `${vp.name}: switching models must clear stale #cut hash`);
+      if (SCREENSHOT_DIR && vp.name === "mobile-touch-fullscreen") {
+        await standalone.screenshot({ path: join(SCREENSHOT_DIR, "fullscreen-cable-organizer-mobile.png") });
+      }
+
+      // Switch to a multi-part animated model too
+      await Promise.all([
+        standalone.waitForURL((u) => u.pathname.endsWith("/demos/planetary-gearbox/viewer.html"), { timeout: 15000 }),
+        standalone.locator("#fcad-model-select").selectOption("planetary-gearbox"),
+      ]);
+      await checkStandalonePicker(standalone, "planetary-gearbox", `${vp.name} switched-gearbox`, vp.isMobile);
+      await standalone.close();
+
+      // 2) Main page -> Full screen ↗ -> cross-section -> switch model -> return syncs main page
+      const mainPage = await context.newPage();
+      watchPage(mainPage);
+      await mainPage.goto(`${origin}/`, { waitUntil: "networkidle" });
+      await mainPage.click("#d-battery-tray");
+      await mainPage.waitForFunction(() => (
+        document.getElementById("demo-view")?.contentWindow?.location?.pathname?.endsWith("/demos/battery-tray/viewer.html") &&
+        document.getElementById("demo-open")?.getAttribute("href") === "demos/battery-tray/viewer.html"
+      ));
+
+      const [fsPage] = await Promise.all([
+        context.waitForEvent("page"),
+        mainPage.locator("#demo-open").click(),
+      ]);
+      watchPage(fsPage);
+      await fsPage.waitForLoadState("networkidle");
+      await checkStandalonePicker(fsPage, "battery-tray", `${vp.name} from-main`, vp.isMobile);
+
+      // Turn on cross-section in full screen and switch to plant-pot
+      await fsPage.locator("#btnCut").click();
+      await fsPage.waitForFunction(() => document.getElementById("btnCut")?.classList.contains("active") && location.hash.includes("cut="));
+      await Promise.all([
+        fsPage.waitForURL((u) => u.pathname.endsWith("/demos/plant-pot/viewer.html"), { timeout: 15000 }),
+        fsPage.locator("#fcad-model-select").selectOption("plant-pot"),
+      ]);
+      const plantInfo = await checkStandalonePicker(fsPage, "plant-pot", `${vp.name} fs-to-plant-pot`, vp.isMobile);
+      assert.equal(plantInfo.cutActive, false, `${vp.name}: plant-pot after cut switch must reset cross-section`);
+
+      // Close full-screen tab and return to main page -> selection must be synced
+      await fsPage.close();
+      await mainPage.bringToFront();
+      await mainPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await mainPage.waitForFunction(() => (
+        document.getElementById("d-plant-pot")?.getAttribute("aria-selected") === "true" &&
+        document.getElementById("demo-view")?.contentWindow?.location?.pathname?.endsWith("/demos/plant-pot/viewer.html") &&
+        document.getElementById("demo-view")?.contentDocument?.getElementById("fcad-model-select")?.value === "plant-pot" &&
+        document.getElementById("demo-open")?.getAttribute("href") === "demos/plant-pot/viewer.html"
+      ), null, { timeout: 15000 });
+
+      // 3) Customized blob: full-screen viewer also gets picker and switches cleanly + syncs main page
+      await mainPage.click("#d-battery-tray");
+      await mainPage.waitForFunction(() => document.getElementById("demo-view")?.contentWindow?.location?.pathname?.endsWith("/demos/battery-tray/viewer.html"));
+      await mainPage.evaluate((html) => {
+        const api = window.FERUSCAD_SHOWCASE;
+        api.setViewerHtml("battery-tray", html, api.getSelectionToken());
+      }, batteryHtml);
+      await mainPage.waitForFunction(() => (document.getElementById("demo-open")?.getAttribute("href") || "").startsWith("blob:"));
+
+      const [blobFsPage] = await Promise.all([
+        context.waitForEvent("page"),
+        mainPage.locator("#demo-open").click(),
+      ]);
+      watchPage(blobFsPage);
+      await blobFsPage.waitForLoadState("load");
+      await checkStandalonePicker(blobFsPage, "battery-tray", `${vp.name} blob-fs`, vp.isMobile);
+      await blobFsPage.locator("#btnCut").click();
+      await blobFsPage.waitForFunction(() => document.getElementById("btnCut")?.classList.contains("active"));
+      await Promise.all([
+        blobFsPage.waitForURL((u) => u.pathname.endsWith("/demos/wall-bracket/viewer.html"), { timeout: 15000 }),
+        blobFsPage.locator("#fcad-model-select").selectOption("wall-bracket"),
+      ]);
+      await checkStandalonePicker(blobFsPage, "wall-bracket", `${vp.name} blob-fs-switched`, vp.isMobile);
+      await blobFsPage.close();
+      await mainPage.bringToFront();
+      await mainPage.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await mainPage.waitForFunction(() => (
+        document.getElementById("d-wall-bracket")?.getAttribute("aria-selected") === "true" &&
+        document.getElementById("demo-view")?.contentWindow?.location?.pathname?.endsWith("/demos/wall-bracket/viewer.html")
+      ), null, { timeout: 15000 });
+
+      // 4) Same-tab navigation to standalone full-screen route -> switch -> Back syncs main page
+      await mainPage.goto(`${origin}/demos/battery-tray/viewer.html`, { waitUntil: "networkidle" });
+      await checkStandalonePicker(mainPage, "battery-tray", `${vp.name} same-tab`, vp.isMobile);
+      await Promise.all([
+        mainPage.waitForURL((u) => u.pathname.endsWith("/demos/barrel-hinge/viewer.html"), { timeout: 15000 }),
+        mainPage.locator("#fcad-model-select").selectOption("barrel-hinge"),
+      ]);
+      await checkStandalonePicker(mainPage, "barrel-hinge", `${vp.name} same-tab-switched`, vp.isMobile);
+      await mainPage.goBack({ waitUntil: "networkidle" });
+      await mainPage.waitForFunction(() => (
+        document.getElementById("d-barrel-hinge")?.getAttribute("aria-selected") === "true" &&
+        document.getElementById("demo-view")?.contentWindow?.location?.pathname?.endsWith("/demos/barrel-hinge/viewer.html")
+      ), null, { timeout: 15000 });
+
+      assert.deepEqual(errors, [], `${vp.name} full-screen picker errors: ${errors.join("; ")}`);
+      await context.close();
+      console.log(`PASS ${vp.name}: full-screen model picker, cross-section switch, blob switch, and return sync`);
+    }
+  };
+  await verifyFullScreenModelPicker();
+
   await verifyFooterAndAgents();
 
   assert.deepEqual(notFound, [], `404 requests: ${notFound.join(", ")}`);

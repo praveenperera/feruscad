@@ -4,7 +4,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/model-client.js`, `demos/model-worker.js`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
@@ -49,8 +49,9 @@ The four featured models are **Drawer organizer** (selected on load), **Cable or
 **Battery tray**, and **Plant pot & tray**. **More examples** lists **Adjustable phone stand**,
 **Snap enclosure**, **Planetary gearbox**, **Wall bracket**, **Barrel hinge**, and **Spur gears**.
 Use the arrow keys on the model tabs or the dropdown in the top left of the 3D view.
-The dropdown uses the same two groups in the same order. On mobile the viewer stays
-above the controls until you scroll past the model.
+The dropdown uses the same two groups in the same order in both the embedded and full-screen viewers,
+letting you switch among all ten models without leaving full screen and keeping the main page in sync when you return.
+On mobile the viewer stays above the controls until you scroll past the model.
 
 Zoom, pan and orbit stay while you change sliders, run code or return to the example. The build plate,
 the cross-section and the rest of the view stay too. **Reset** in the viewer or `R` frames the model again,
