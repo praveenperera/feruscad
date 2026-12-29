@@ -365,11 +365,8 @@ fn unsupported_checks_remain_open() {
         "clearance(a,b,gap: wanted,round_hole: true)",
         "clearance(a,b,gap: wanted,along: X)",
         "clearance(a,b,gap: wanted,around: Y)",
-        "clearance(a,b,gap: wanted,pulled: (printer.hole(space),0mm,0mm))",
-        "rests_on(a,b,within: printer.hole(space))",
         "rests_on(body_at(a,(0mm,0mm,1mm))?,b)",
         "rests_on(a,part(\"block-b\",solid)?)",
-        "assembly_order(base: [a], steps: [insert_step(b,-Z,printer.hole(space))?])",
     ] {
         let list = if call.starts_with("assembly_order") {
             "requirements"
@@ -396,21 +393,40 @@ fn unsupported_checks_remain_open() {
 }
 
 #[test]
-fn printer_dependent_holes_and_mirrors_are_omitted() {
-    for (option, why) in [
-        ("part(\"block-a\",solid,print: mirror(GROUND))?", "mirror"),
-        (
-            "part(\"block-a\",solid.drill(at: (0mm,0mm,4mm),way: -Z,radius: 1mm,head: .Countersink(printer.hole(space),90deg))?)?",
-            "printer.hole",
-        ),
+fn printer_dependent_checks_and_holes_follow_edits() {
+    for call in [
+        "clearance(a,b,gap: space,pulled: (0mm,0mm,printer.hole(space)))",
+        "rests_on(b,a,down: -X,within: printer.hole(space))",
+        "assembly_order(base: [a], steps: [insert_step(b,-Z,printer.hole(space))?])",
     ] {
-        let text = pair("fits: []").replace("part(\"block-a\", solid)?", option);
-        let partial = lower(&Source::new("options.fcad", text), key("model"))
-            .unwrap()
-            .into_complete()
-            .unwrap_err();
-        assert!(partial.omissions().iter().any(|n| n.why.contains(why)));
+        let list = if call.starts_with("assembly_order") {
+            "requirements"
+        } else {
+            "fits"
+        };
+        let text = pair(&format!("{list}: [{call}?]"));
+        let case = Case::new(&text);
+        case.compare(&[("space", 1.5)], &[]);
     }
+    let drilled = r#"part("block-a",solid.drill(
+        at: (0mm,0mm,4mm),way: -Z,radius: 1mm,head: .Countersink(printer.hole(space),90deg))?)?"#;
+    let text = pair("fits: []")
+        .replace("part(\"block-a\", solid)?", drilled)
+        .replace("space: Length = 1mm", "space: Length = 1.5mm");
+    Case::new(&text).compare(&[("space", 1.75)], &[]);
+}
+
+#[test]
+fn mirrored_print_is_omitted() {
+    let text = pair("fits: []").replace(
+        "part(\"block-a\", solid)?",
+        "part(\"block-a\",solid,print: mirror(GROUND))?",
+    );
+    let partial = lower(&Source::new("options.fcad", text), key("model"))
+        .unwrap()
+        .into_complete()
+        .unwrap_err();
+    assert!(partial.omissions().iter().any(|n| n.why.contains("mirror")));
 }
 
 #[test]

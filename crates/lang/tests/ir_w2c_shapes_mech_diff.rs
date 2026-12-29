@@ -124,6 +124,13 @@ fn compare_print(part: &Part, rebuilt: &Rebuilt) {
             actual = actual.with_relief(Relief::By(mm(number(f)))).unwrap();
         }
     }
+    if let Some(area) = &planned.manufacturing.most_overhang {
+        actual = actual
+            .with_most_overhang(feruscad::Area::mm2(
+                model.parameters().value_of(area).unwrap().value,
+            ))
+            .unwrap();
+    }
     let digest = |p| {
         Design::new(&Printer::unmeasured(), vec![p], vec![], vec![])
             .unwrap()
@@ -199,22 +206,30 @@ fn calibrated_bracket() {
 
 #[test]
 fn unsupported_real_constructions_are_disclosed() {
-    // Surface lofts, adjacent-face filters and nonzero
-    // backlash each need more than the solid primitives in this lane.
-    for (name, text) in [
-        (
-            "duct",
-            include_str!("../../../models/ladder/duct-transition.fcad"),
-        ),
-        (
-            "vent",
-            include_str!("../../../models/ladder/vented-shell.fcad"),
-        ),
-        (
-            "gears",
-            include_str!("../../../site/demos/spur-gears/model.fcad"),
-        ),
-    ] {
+    compare(
+        include_str!("../../../models/ladder/vented-shell.fcad"),
+        "length",
+        104.,
+        &[],
+    );
+    let gears = include_str!("../../../site/demos/spur-gears/model.fcad");
+    let source = Source::new("gears", gears);
+    let partial = lower(&source, part_key("model").unwrap())
+        .unwrap()
+        .into_complete()
+        .unwrap_err();
+    assert!(
+        partial
+            .omissions()
+            .iter()
+            .all(|o| o.what == IntentKind::Requirements),
+        "{:?}",
+        partial.omissions()
+    );
+    compare(gears, "teeth", 35., &["pinion", "wheel", "frame"]);
+    {
+        let name = "duct";
+        let text = include_str!("../../../models/ladder/duct-transition.fcad");
         let source = Source::new(name, text);
         let losses = match lower(&source, part_key("model").unwrap()) {
             Err(Error::Model(ModelError::Empty, losses)) => losses,
@@ -233,7 +248,7 @@ fn unsupported_real_constructions_are_disclosed() {
 #[test]
 fn unsupported_options_do_not_silently_use_defaults() {
     for expression in [
-        "gear(teeth: 24, module: 1mm, backlash: 0.1mm, thickness: 5mm)?.solid()",
+        "gear(teeth: 24, module: 1mm, backlash: 0.1mm, thickness: 5mm, shift: 0.1)?.solid()",
         "compression_spring(wire: 1mm, coil: 10mm, turns: 4, rise: .Pitch(4mm), hand: .Left)?.solid()?",
         "circle(radius: 2mm, at: (1mm, 0mm))?.sweep(path, wall: .Inside(0.5mm))?",
         "pipe([pipe_arm(path, bore: 4mm),pipe_arm(path, bore: 3mm)], wall: 1mm)?",
@@ -316,7 +331,7 @@ fn spring_button() {
         include_str!("../../../models/ladder/spring-button.fcad"),
         "stop",
         15.,
-        &["base", "housing"],
+        &[],
     );
 }
 

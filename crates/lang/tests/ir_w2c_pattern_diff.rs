@@ -275,7 +275,18 @@ fn omitted(source: &str) {
 
 #[test]
 fn unsupported_repetitions() {
-    omitted(include_str!("../../../models/ladder/honeycomb-grille.fcad"));
+    let grille = include_str!("../../../models/ladder/honeycomb-grille.fcad");
+    let source = Source::new("grille", grille);
+    let plan = lower(&source, key("model"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    Case {
+        source,
+        model: plan.rebuild().unwrap().model().clone(),
+    }
+    .compare(&[("rings", 2.)]);
+    omitted(&grille.replace("1..=3", "1..=1000"));
     for body in [
         "seed.moved((pitch * (i * i), 0mm, 0mm))?",
         "seed.moved((pitch * (i % 2), 0mm, 0mm))?",

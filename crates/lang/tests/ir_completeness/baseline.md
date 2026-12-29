@@ -2,8 +2,8 @@
 
 | Scope | Total | Complete | Partial | Fixed only | Failed |
 |---|---:|---:|---:|---:|---:|
-| Whole models | 94 | 36 | 14 | 0 | 44 |
-| Part selections | 191 | 27 | 50 | 0 | 114 |
+| Whole models | 94 | 50 | 12 | 0 | 32 |
+| Part selections | 191 | 36 | 66 | 0 | 89 |
 
 14 of 16 files under `examples/` are byte-identical to files under `models/`. The 94 paths and 191 selections cover 80 distinct file contents and 169 distinct content and part pairs.
 
@@ -12,10 +12,10 @@ Each case counts once per missing intent kind. Categories overlap.
 | Missing intent | Models | Selections |
 |---|---:|---:|
 | places | 1 | 1 |
-| features | 57 | 119 |
-| sketches | 55 | 117 |
-| equations | 21 | 22 |
-| requirements | 29 | 127 |
+| features | 41 | 97 |
+| sketches | 39 | 95 |
+| equations | 19 | 17 |
+| requirements | 23 | 127 |
 
 Omission numbers refer to the list for each file below. Repeated numbers retain multiplicity.
 
@@ -77,19 +77,19 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/benchmarks/filter-wheel.fcad | light | CaptureFailed (Empty) | 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 9, 10, 10, 10, 10, 11, 11, 11, 11, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 |
 | models/benchmarks/filter-wheel.fcad | shaft | CaptureFailed (Empty) | 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 10, 10, 10, 10, 11, 11, 11, 11, 12, 13, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 |
 | models/benchmarks/filter-wheel.fcad | wheel | PartialEditableIr | 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 10, 10, 10, 10, 11, 11, 11, 11, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 |
-| models/benchmarks/geared-drive-housing.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | bolt-0 | CaptureFailed (Empty) | 2, 3, 8, 15, 16, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | bolt-1 | CaptureFailed (Empty) | 2, 3, 8, 15, 16, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | cover | CaptureFailed (Empty) | 1, 2, 3, 4, 8, 15, 16, 18, 19, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | cover-bolt-0 | CaptureFailed (Empty) | 2, 3, 8, 15, 16, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | cover-bolt-1 | CaptureFailed (Empty) | 2, 3, 8, 15, 16, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | cover-bolt-2 | CaptureFailed (Empty) | 2, 3, 8, 15, 16, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | cover-bolt-3 | CaptureFailed (Empty) | 2, 3, 8, 15, 16, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | housing | CaptureFailed (Empty) | 1, 2, 3, 4, 8, 11, 12, 15, 16, 17, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | motor | CaptureFailed (Empty) | 2, 3, 8, 15, 16, 22, 24, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | output | CaptureFailed (Empty) | 1, 2, 3, 4, 6, 7, 8, 10, 15, 16, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | pinion | CaptureFailed (Empty) | 2, 3, 5, 8, 9, 15, 16, 22, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
-| models/benchmarks/geared-drive-housing.fcad | shuttle | CaptureFailed (Empty) | 1, 2, 3, 4, 8, 15, 16, 20, 21, 22, 23, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 30, 30, 31, 31, 31, 31, 32, 32, 32, 32, 33, 33, 33, 33, 34, 34, 34, 34, 35, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53 |
+| models/benchmarks/geared-drive-housing.fcad | (whole) | PartialEditableIr | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 28, 29, 30, 31, 32, 33, 34, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | bolt-0 | CaptureFailed (Empty) | 1, 2, 5, 9, 10, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | bolt-1 | CaptureFailed (Empty) | 1, 2, 5, 9, 10, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | cover | PartialEditableIr | 1, 2, 5, 9, 10, 12, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | cover-bolt-0 | CaptureFailed (Empty) | 1, 2, 5, 9, 10, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | cover-bolt-1 | CaptureFailed (Empty) | 1, 2, 5, 9, 10, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | cover-bolt-2 | CaptureFailed (Empty) | 1, 2, 5, 9, 10, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | cover-bolt-3 | CaptureFailed (Empty) | 1, 2, 5, 9, 10, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | housing | PartialEditableIr | 1, 2, 5, 9, 10, 11, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | motor | CaptureFailed (Empty) | 1, 2, 5, 9, 10, 13, 15, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | output | CaptureFailed (Empty) | 1, 2, 4, 5, 7, 9, 10, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | pinion | CaptureFailed (Empty) | 1, 2, 3, 5, 6, 9, 10, 13, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
+| models/benchmarks/geared-drive-housing.fcad | shuttle | PartialEditableIr | 1, 2, 5, 9, 10, 13, 14, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43 |
 | models/benchmarks/gusseted-motor-bracket.fcad | (whole) | PartialEditableIr | 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 24, 25 |
 | models/benchmarks/gusseted-motor-bracket.fcad | bolt-0 | CaptureFailed (Empty) | 1, 2, 3, 7, 9, 14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 24, 25 |
 | models/benchmarks/gusseted-motor-bracket.fcad | bolt-1 | CaptureFailed (Empty) | 1, 2, 3, 7, 9, 14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 24, 25 |
@@ -101,9 +101,9 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/benchmarks/gusseted-motor-bracket.fcad | foot-bolt-3 | CaptureFailed (Empty) | 1, 2, 3, 7, 9, 14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 24, 25 |
 | models/benchmarks/gusseted-motor-bracket.fcad | motor | CaptureFailed (Empty) | 1, 2, 3, 7, 9, 11, 12, 14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 24, 25 |
 | models/benchmarks/gusseted-motor-bracket.fcad | mount | PartialEditableIr | 7, 9, 10, 14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 24, 25 |
-| models/benchmarks/screw-lid-bin.fcad | (whole) | PartialEditableIr | 1, 2, 3, 4, 5, 6, 7 |
-| models/benchmarks/screw-lid-bin.fcad | bin | PartialEditableIr | 2, 4, 5, 6, 7 |
-| models/benchmarks/screw-lid-bin.fcad | lid | CaptureFailed (Empty) | 1, 3, 4, 5, 6, 7 |
+| models/benchmarks/screw-lid-bin.fcad | (whole) | PartialEditableIr | 1, 2, 5, 6 |
+| models/benchmarks/screw-lid-bin.fcad | bin | PartialEditableIr | 1, 3, 4, 5, 6 |
+| models/benchmarks/screw-lid-bin.fcad | lid | PartialEditableIr | 2, 3, 4, 5, 6 |
 | models/bracket.fcad | (whole) | CompleteEditableIr |  |
 | models/bracket.fcad | bracket | CompleteEditableIr |  |
 | models/calibration.fcad | (whole) | PartialEditableIr | 1, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10 |
@@ -134,17 +134,17 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/label.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 |
 | models/label.fcad | label-engraved | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 11, 12 |
 | models/label.fcad | label-raised | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 9, 10 |
-| models/ladder/ball-mount.fcad | (whole) | PartialEditableIr | 1, 2, 3, 5 |
-| models/ladder/ball-mount.fcad | ball | PartialEditableIr | 3, 4, 5 |
-| models/ladder/ball-mount.fcad | base | PartialEditableIr | 3, 4, 5 |
-| models/ladder/ball-mount.fcad | ring | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
+| models/ladder/ball-mount.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/ball-mount.fcad | ball | PartialEditableIr | 1, 2, 3 |
+| models/ladder/ball-mount.fcad | base | PartialEditableIr | 1, 2, 3 |
+| models/ladder/ball-mount.fcad | ring | PartialEditableIr | 1, 2, 3 |
 | models/ladder/bike-fender.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8 |
 | models/ladder/bike-fender.fcad | front | CaptureFailed (Empty) | 1, 3, 7, 8 |
 | models/ladder/bike-fender.fcad | middle | CaptureFailed (Empty) | 4, 5, 7, 8 |
 | models/ladder/bike-fender.fcad | rear | CaptureFailed (Empty) | 2, 6, 7, 8 |
-| models/ladder/blower.fcad | (whole) | PartialEditableIr | 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14, 15, 16, 16, 16, 16, 17, 18, 18, 18, 18, 18 |
+| models/ladder/blower.fcad | (whole) | PartialEditableIr | 1, 2, 4, 5 |
 | models/ladder/blower.fcad | cover | PartialEditableIr | 3, 4, 5 |
-| models/ladder/blower.fcad | housing | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14, 15, 16, 16, 16, 16, 17, 18, 18, 18, 18, 18 |
+| models/ladder/blower.fcad | housing | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
 | models/ladder/blower.fcad | wheel | PartialEditableIr | 3, 4, 5 |
 | models/ladder/crank-slider.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/crank-slider.fcad | base | PartialEditableIr | 1, 2, 3, 4 |
@@ -157,27 +157,27 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/ladder/duct-transition.fcad | part | CaptureFailed (Empty) | 1, 2 |
 | models/ladder/electronics-box.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/electronics-box.fcad | part | CompleteEditableIr |  |
-| models/ladder/fish-jar.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 7, 8, 8 |
-| models/ladder/fish-jar.fcad | jar | CaptureFailed (Empty) | 1, 2, 4, 6, 7, 8 |
-| models/ladder/fish-jar.fcad | lid | CaptureFailed (Empty) | 3, 5, 6, 7, 8 |
+| models/ladder/fish-jar.fcad | (whole) | PartialEditableIr | 1, 2, 3, 4 |
+| models/ladder/fish-jar.fcad | jar | CaptureFailed (Empty) | 1, 2, 3, 4 |
+| models/ladder/fish-jar.fcad | lid | PartialEditableIr | 4 |
 | models/ladder/flanged-hub.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/flanged-hub.fcad | part | CompleteEditableIr |  |
-| models/ladder/gear-pair.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
-| models/ladder/gear-pair.fcad | large | CaptureFailed (Empty) | 1, 2, 4 |
-| models/ladder/gear-pair.fcad | small | CaptureFailed (Empty) | 3, 5 |
-| models/ladder/honeycomb-grille.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3 |
-| models/ladder/honeycomb-grille.fcad | part | CaptureFailed (Empty) | 1, 2, 3 |
-| models/ladder/hose-adapter.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
-| models/ladder/hose-adapter.fcad | part | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
+| models/ladder/gear-pair.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/gear-pair.fcad | large | CompleteEditableIr |  |
+| models/ladder/gear-pair.fcad | small | CompleteEditableIr |  |
+| models/ladder/honeycomb-grille.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/honeycomb-grille.fcad | part | CompleteEditableIr |  |
+| models/ladder/hose-adapter.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/hose-adapter.fcad | part | CompleteEditableIr |  |
 | models/ladder/hose-elbow.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/hose-elbow.fcad | part | CompleteEditableIr |  |
-| models/ladder/lattice-panel.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3 |
-| models/ladder/lattice-panel.fcad | part | CaptureFailed (Empty) | 1, 2, 3 |
+| models/ladder/lattice-panel.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/lattice-panel.fcad | part | CompleteEditableIr |  |
 | models/ladder/lidded-box.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/lidded-box.fcad | box | PartialEditableIr | 1 |
 | models/ladder/lidded-box.fcad | lid | PartialEditableIr | 1 |
-| models/ladder/lock-clamp.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9 |
-| models/ladder/lock-clamp.fcad | part | CaptureFailed (Empty) | 1, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9 |
+| models/ladder/lock-clamp.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/lock-clamp.fcad | part | CompleteEditableIr |  |
 | models/ladder/marble-track.fcad | (whole) | PartialEditableIr | 1, 2, 3, 4 |
 | models/ladder/marble-track.fcad | lower | CaptureFailed (Empty) | 2, 4 |
 | models/ladder/marble-track.fcad | pin | CompleteEditableIr |  |
@@ -199,8 +199,8 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/ladder/pipe-saddle.fcad | part | CompleteEditableIr |  |
 | models/ladder/planetary-gearbox.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 |
 | models/ladder/planetary-gearbox.fcad | part | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 |
-| models/ladder/printed-chain.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
-| models/ladder/printed-chain.fcad | part | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
+| models/ladder/printed-chain.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/printed-chain.fcad | part | CompleteEditableIr |  |
 | models/ladder/printed-hinge.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/printed-hinge.fcad | part | CompleteEditableIr |  |
 | models/ladder/pull-handle.fcad | (whole) | CompleteEditableIr |  |
@@ -209,8 +209,8 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/ladder/ribbed-cover.fcad | part | CompleteEditableIr |  |
 | models/ladder/rounded-corner.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/rounded-corner.fcad | part | CompleteEditableIr |  |
-| models/ladder/scale-ring.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 13, 14, 14 |
-| models/ladder/scale-ring.fcad | part | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 13, 14, 14 |
+| models/ladder/scale-ring.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 11, 11, 11, 11, 12, 13, 14, 15, 16, 17, 17, 17, 17, 18, 18 |
+| models/ladder/scale-ring.fcad | part | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 11, 11, 11, 11, 12, 13, 14, 15, 16, 17, 17, 17, 17, 18, 18 |
 | models/ladder/scalloped-knob.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/scalloped-knob.fcad | part | CompleteEditableIr |  |
 | models/ladder/scraper-handle.fcad | (whole) | CaptureFailed (Empty) | 1, 2 |
@@ -218,31 +218,31 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/ladder/screw-jar.fcad | (whole) | PartialEditableIr | 1, 2, 3 |
 | models/ladder/screw-jar.fcad | jar | PartialEditableIr | 3 |
 | models/ladder/screw-jar.fcad | lid | CaptureFailed (Empty) | 1, 2, 3 |
-| models/ladder/sensor-housing.fcad | (whole) | PartialEditableIr | 1, 2 |
-| models/ladder/sensor-housing.fcad | housing | CaptureFailed (Empty) | 1, 2 |
+| models/ladder/sensor-housing.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/sensor-housing.fcad | housing | CompleteEditableIr |  |
 | models/ladder/sensor-housing.fcad | plate | CompleteEditableIr |  |
 | models/ladder/shelf-bracket.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/shelf-bracket.fcad | part | CompleteEditableIr |  |
 | models/ladder/snap-cover.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/snap-cover.fcad | cover | PartialEditableIr | 1 |
 | models/ladder/snap-cover.fcad | frame | PartialEditableIr | 1 |
-| models/ladder/split-wrist-rest.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
-| models/ladder/split-wrist-rest.fcad | left | CaptureFailed (Empty) | 1, 2, 5 |
-| models/ladder/split-wrist-rest.fcad | right | CaptureFailed (Empty) | 3, 4, 5 |
-| models/ladder/spring-button.fcad | (whole) | PartialEditableIr | 1, 2, 3, 6 |
-| models/ladder/spring-button.fcad | base | PartialEditableIr | 2, 3, 4, 5 |
-| models/ladder/spring-button.fcad | button | PartialEditableIr | 2, 3, 4, 5 |
-| models/ladder/spring-button.fcad | housing | PartialEditableIr | 2, 3, 4, 5 |
-| models/ladder/spring-button.fcad | spring | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6 |
-| models/ladder/step-drive.fcad | (whole) | PartialEditableIr | 1, 2, 4, 6 |
-| models/ladder/step-drive.fcad | base | PartialEditableIr | 2, 3, 4, 5 |
-| models/ladder/step-drive.fcad | cover | PartialEditableIr | 2, 3, 4, 5 |
-| models/ladder/step-drive.fcad | crank | PartialEditableIr | 2, 3, 4, 5 |
-| models/ladder/step-drive.fcad | wheel | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6 |
+| models/ladder/split-wrist-rest.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/split-wrist-rest.fcad | left | PartialEditableIr | 1 |
+| models/ladder/split-wrist-rest.fcad | right | PartialEditableIr | 1 |
+| models/ladder/spring-button.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/spring-button.fcad | base | PartialEditableIr | 1, 2, 3, 4 |
+| models/ladder/spring-button.fcad | button | PartialEditableIr | 1, 2, 3, 4 |
+| models/ladder/spring-button.fcad | housing | PartialEditableIr | 1, 2, 3, 4 |
+| models/ladder/spring-button.fcad | spring | PartialEditableIr | 1, 2, 3, 4 |
+| models/ladder/step-drive.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/step-drive.fcad | base | PartialEditableIr | 1, 2, 3, 4 |
+| models/ladder/step-drive.fcad | cover | PartialEditableIr | 1, 2, 3, 4 |
+| models/ladder/step-drive.fcad | crank | PartialEditableIr | 1, 2, 3, 4 |
+| models/ladder/step-drive.fcad | wheel | PartialEditableIr | 1, 2, 3, 4 |
 | models/ladder/t-grip.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/t-grip.fcad | part | CompleteEditableIr |  |
-| models/ladder/tool-grip.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 |
-| models/ladder/tool-grip.fcad | grip | CaptureFailed (Empty) | 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 |
+| models/ladder/tool-grip.fcad | (whole) | CaptureFailed (Empty) | 1, 2 |
+| models/ladder/tool-grip.fcad | grip | CaptureFailed (Empty) | 1, 2 |
 | models/ladder/tube-holder.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 |
 | models/ladder/tube-holder.fcad | cap | CaptureFailed (Empty) | 1, 4, 5, 6, 7, 14, 20, 21 |
 | models/ladder/tube-holder.fcad | holder | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 11, 11, 12, 13, 15, 16, 17, 18, 19, 21 |
@@ -250,8 +250,8 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/ladder/twisted-impeller.fcad | part | CaptureFailed (Empty) | 1, 2 |
 | models/ladder/vent-grille.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/vent-grille.fcad | part | CompleteEditableIr |  |
-| models/ladder/vented-shell.fcad | (whole) | CaptureFailed (Empty) | 1, 2 |
-| models/ladder/vented-shell.fcad | part | CaptureFailed (Empty) | 1, 2 |
+| models/ladder/vented-shell.fcad | (whole) | CompleteEditableIr |  |
+| models/ladder/vented-shell.fcad | part | CompleteEditableIr |  |
 | models/ladder/wall-plate.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/wall-plate.fcad | part | CompleteEditableIr |  |
 | models/ladder/worm-box.fcad | (whole) | PartialEditableIr | 1, 2, 3, 4, 5, 6, 7 |
@@ -271,9 +271,9 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/starter.fcad | (whole) | CompleteEditableIr |  |
 | models/starter.fcad | base | PartialEditableIr | 1 |
 | models/starter.fcad | lid | PartialEditableIr | 1 |
-| models/tube-clamp.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7 |
-| models/tube-clamp.fcad | base | CaptureFailed (Empty) | 1, 2, 3, 5, 6 |
-| models/tube-clamp.fcad | cap | CaptureFailed (Empty) | 4, 5, 7 |
+| models/tube-clamp.fcad | (whole) | CompleteEditableIr |  |
+| models/tube-clamp.fcad | base | PartialEditableIr | 1 |
+| models/tube-clamp.fcad | cap | PartialEditableIr | 1 |
 | models/vase.fcad | (whole) | CaptureFailed (Empty) | 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 |
 | models/vase.fcad | vase | CaptureFailed (Empty) | 1, 6 |
 | site/demos/barrel-hinge/model.fcad | (whole) | CompleteEditableIr |  |
@@ -297,13 +297,13 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | site/demos/plant-pot/model.fcad | (whole) | CompleteEditableIr |  |
 | site/demos/plant-pot/model.fcad | pot | PartialEditableIr | 1, 2, 3 |
 | site/demos/plant-pot/model.fcad | tray | PartialEditableIr | 1, 2, 3 |
-| site/demos/sensor-enclosure/model.fcad | (whole) | PartialEditableIr | 1, 2, 3 |
-| site/demos/sensor-enclosure/model.fcad | base | CaptureFailed (Empty) | 1, 2, 3 |
-| site/demos/sensor-enclosure/model.fcad | lid | PartialEditableIr | 3 |
-| site/demos/spur-gears/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 |
-| site/demos/spur-gears/model.fcad | frame | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 13, 14, 15, 16 |
-| site/demos/spur-gears/model.fcad | pinion | CaptureFailed (Empty) | 8, 9, 13, 14, 15, 16 |
-| site/demos/spur-gears/model.fcad | wheel | CaptureFailed (Empty) | 1, 10, 11, 13, 14, 15, 16 |
+| site/demos/sensor-enclosure/model.fcad | (whole) | CompleteEditableIr |  |
+| site/demos/sensor-enclosure/model.fcad | base | PartialEditableIr | 1 |
+| site/demos/sensor-enclosure/model.fcad | lid | PartialEditableIr | 1 |
+| site/demos/spur-gears/model.fcad | (whole) | PartialEditableIr | 4 |
+| site/demos/spur-gears/model.fcad | frame | PartialEditableIr | 1, 2, 3, 4 |
+| site/demos/spur-gears/model.fcad | pinion | PartialEditableIr | 1, 2, 3, 4 |
+| site/demos/spur-gears/model.fcad | wheel | PartialEditableIr | 1, 2, 3, 4 |
 | site/demos/wall-bracket/model.fcad | (whole) | CompleteEditableIr |  |
 | site/demos/wall-bracket/model.fcad | bracket | CompleteEditableIr |  |
 
@@ -538,59 +538,49 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ### `models/benchmarks/geared-drive-housing.fcad`
 
 ```text
-1  L18  features  unsupported  "driver.mesh(driven)"
-2  L19  requirements  unsupported  "mesh.contact >= 1.2"
-3  L19  requirements  unsupported  "mesh.gap >= 0.15mm"
-4  L20  equations  unsupported  "mesh.center_distance"
-5  L22  sketches  unsupported  "driver.solid().moved((0mm, 0mm, lift))?.cut(bore)"
-6  L24  features  unsupported  "center + throw"
-7  L25  sketches  unsupported  "wheel.join(pin)"
-8  L26  requirements  unsupported  "every_tooth_drives(pinion: small, output: rotor, center)?"
-9  L27  features  unsupported  "part(\"pinion\", small, least_width: 0.5mm, most_overhang: 1mm2)"
-10  L28  features  unsupported  "part(\"output\", rotor, least_width: 0.5mm, most_overhang: 1mm2)"
-11  L30  features  unsupported  "tray(center)?"
-12  L30  sketches  unsupported  "tray(center)"
-13  L32  features  unsupported  "center"
-14  L32  features  unsupported  "cylinder(radius: 2.9mm, height: lift - floor + 6mm, at: (center, 0mm, floor - 1mm))"
-15  L33  requirements  unsupported  "shell.common(journal)?.volume() >= journal.volume() - 0.01mm3"
-16  L35  requirements  unsupported  "for y in [-25.5mm, 25.5mm] {\n        let ledge = box(width: 2 * throw + 16mm, depth: 1.4mm, height: rail - floor - 1mm, center: (center, y, (floor + rail - 3mm) / 2))?\n        ensure(shell.common(ledge)?.volume() >= ledge.volume() - 0.01mm3, \"both ends of the shuttle need a ledge for the full stroke\")?\n    }"
-17  L39  features  unsupported  "part(\"housing\", shell, least_width: 1.6mm, most_overhang: 1mm2)"
-18  L40  features  unsupported  "part(\"cover\", cover(center)?, print: turn(180deg, around: X), least_width: 1.6mm, most_overhang: 1mm2)"
-19  L40  sketches  unsupported  "cover(center)"
-20  L41  features  unsupported  "yoke(center + throw)?"
-21  L41  sketches  unsupported  "yoke(center + throw)"
-22  L42  requirements  unsupported  "rotor.bounds().high().z - bar.bounds().low().z >= 3mm"
-23  L43  features  unsupported  "part(\"shuttle\", bar, least_width: 2mm, most_overhang: 1mm2)"
-24  L46  features  unsupported  "reference(\"motor\", drive_motor()?)"
-25  L46  sketches  unsupported  "reference(\"motor\", drive_motor()?)"
-26  L50  features  unsupported  "reference(\"bolt-{i}\", bolt.solid()?.moved(bolt.place(at: bolt_seats[i], into: -Z)?)?)"
-27  L50  sketches  unsupported  "reference(\"bolt-{i}\", bolt.solid()?.moved(bolt.place(at: bolt_seats[i], into: -Z)?)?)"
-28  L52  requirements  unsupported  "screw.seats(base)"
-29  L53  requirements  unsupported  "motor.press(screw, overlap: 0.25mm)"
-30  L59  features  unsupported  "reference(\"cover-bolt-{i}\", cover_screw.solid()?.moved(cover_screw.place(at: corners[i], into: -Z)?)?)"
-31  L59  sketches  unsupported  "reference(\"cover-bolt-{i}\", cover_screw.solid()?.moved(cover_screw.place(at: corners[i], into: -Z)?)?)"
-32  L61  requirements  unsupported  "screw.seats(cover)"
-33  L62  requirements  unsupported  "base.press(screw, overlap: 0.2mm)"
-34  L64  requirements  unsupported  "check_fastener(cover_screw, at: corners[i], into: -Z, under: cover, last: base, medium: .Plastic, without: [cover_screws[i]])"
-35  L68  requirements  unsupported  "check_fastener(bolt, at: bolt_seats[i], into: -Z, under: base, last: motor, medium: .Metal, thread: 3mm, without: [screws[i], pinion, output, slide, cover])"
-36  L73  features  unsupported  "center"
-37  L85  requirements  unsupported  "cover.rests_on(base)"
-38  L86  requirements  unsupported  "motor.seats(base)"
-39  L87  requirements  unsupported  "clearance(motor, pinion, gap: shaft_gap)"
-40  L88  requirements  unsupported  "clearance(cover, pinion, gap: 0.5mm)"
-41  L89  requirements  unsupported  "clearance(base, pinion, gap: 0.5mm)"
-42  L90  requirements  unsupported  "clearance(base, output, gap: 0.3mm)"
-43  L91  requirements  unsupported  "clearance(pinion, output, gap: mesh.gap, within: 0.04mm)"
-44  L92  requirements  unsupported  "clearance(output, slide, gap: 0.3mm)"
-45  L93  requirements  unsupported  "clearance(cover, slide, gap: 0.4mm)"
-46  L94  requirements  unsupported  "clearance(base, slide, gap: 0.4mm)"
-47  L97  requirements  unsupported  "gears.keeps_clear(0.2mm)"
-48  L99  requirements  unsupported  "part_play(pinion, around: Z, locked: 5deg, without: [output])"
-49  L100  requirements  unsupported  "part_play(pinion, along: Z, locked: 0.55mm)"
-50  L101  requirements  unsupported  "stroke.keeps_clear(0.3mm)"
-51  L102  requirements  unsupported  "pin_travel.keeps_clear(0.28mm)"
-52  L103  requirements  unsupported  "slide.stops_at(0.5mm, along: -X)"
-53  L104  requirements  unsupported  "slide.stops_at(0.45mm, along: -Z, without: [output])"
+1  L19  requirements  unsupported  "mesh.contact >= 1.2"
+2  L19  requirements  unsupported  "mesh.gap >= 0.15mm"
+3  L22  sketches  unsupported  "driver.solid().moved((0mm, 0mm, lift))?.cut(bore)"
+4  L25  sketches  unsupported  "wheel.join(pin)"
+5  L26  requirements  unsupported  "every_tooth_drives(pinion: small, output: rotor, center)?"
+6  L27  features  unsupported  "part(\"pinion\", small, least_width: 0.5mm, most_overhang: 1mm2)"
+7  L28  features  unsupported  "part(\"output\", rotor, least_width: 0.5mm, most_overhang: 1mm2)"
+8  L32  features  unsupported  "cylinder(radius: 2.9mm, height: lift - floor + 6mm, at: (center, 0mm, floor - 1mm))"
+9  L33  requirements  unsupported  "shell.common(journal)?.volume() >= journal.volume() - 0.01mm3"
+10  L35  requirements  unsupported  "for y in [-25.5mm, 25.5mm] {\n        let ledge = box(width: 2 * throw + 16mm, depth: 1.4mm, height: rail - floor - 1mm, center: (center, y, (floor + rail - 3mm) / 2))?\n        ensure(shell.common(ledge)?.volume() >= ledge.volume() - 0.01mm3, \"both ends of the shuttle need a ledge for the full stroke\")?\n    }"
+11  L39  requirements  unsupported  "part(\"housing\", shell, least_width: 1.6mm, most_overhang: 1mm2)"
+12  L40  requirements  unsupported  "part(\"cover\", cover(center)?, print: turn(180deg, around: X), least_width: 1.6mm, most_overhang: 1mm2)"
+13  L42  requirements  unsupported  "rotor.bounds().high().z - bar.bounds().low().z >= 3mm"
+14  L43  requirements  unsupported  "part(\"shuttle\", bar, least_width: 2mm, most_overhang: 1mm2)"
+15  L46  features  unsupported  "reference(\"motor\", drive_motor()?)"
+16  L46  sketches  unsupported  "reference(\"motor\", drive_motor()?)"
+17  L50  features  unsupported  "reference(\"bolt-{i}\", bolt.solid()?.moved(bolt.place(at: bolt_seats[i], into: -Z)?)?)"
+18  L50  sketches  unsupported  "reference(\"bolt-{i}\", bolt.solid()?.moved(bolt.place(at: bolt_seats[i], into: -Z)?)?)"
+19  L52  requirements  unsupported  "screw.seats(base)"
+20  L53  requirements  unsupported  "motor.press(screw, overlap: 0.25mm)"
+21  L59  features  unsupported  "reference(\"cover-bolt-{i}\", cover_screw.solid()?.moved(cover_screw.place(at: corners[i], into: -Z)?)?)"
+22  L59  sketches  unsupported  "reference(\"cover-bolt-{i}\", cover_screw.solid()?.moved(cover_screw.place(at: corners[i], into: -Z)?)?)"
+23  L61  requirements  unsupported  "screw.seats(cover)"
+24  L62  requirements  unsupported  "base.press(screw, overlap: 0.2mm)"
+25  L64  requirements  unsupported  "check_fastener(cover_screw, at: corners[i], into: -Z, under: cover, last: base, medium: .Plastic, without: [cover_screws[i]])"
+26  L68  requirements  unsupported  "check_fastener(bolt, at: bolt_seats[i], into: -Z, under: base, last: motor, medium: .Metal, thread: 3mm, without: [screws[i], pinion, output, slide, cover])"
+27  L85  requirements  unsupported  "cover.rests_on(base)"
+28  L86  requirements  unsupported  "motor.seats(base)"
+29  L87  requirements  unsupported  "clearance(motor, pinion, gap: shaft_gap)"
+30  L88  requirements  unsupported  "clearance(cover, pinion, gap: 0.5mm)"
+31  L89  requirements  unsupported  "clearance(base, pinion, gap: 0.5mm)"
+32  L90  requirements  unsupported  "clearance(base, output, gap: 0.3mm)"
+33  L91  requirements  unsupported  "clearance(pinion, output, gap: mesh.gap, within: 0.04mm)"
+34  L92  requirements  unsupported  "clearance(output, slide, gap: 0.3mm)"
+35  L93  requirements  unsupported  "clearance(cover, slide, gap: 0.4mm)"
+36  L94  requirements  unsupported  "clearance(base, slide, gap: 0.4mm)"
+37  L97  requirements  unsupported  "gears.keeps_clear(0.2mm)"
+38  L99  requirements  unsupported  "part_play(pinion, around: Z, locked: 5deg, without: [output])"
+39  L100  requirements  unsupported  "part_play(pinion, along: Z, locked: 0.55mm)"
+40  L101  requirements  unsupported  "stroke.keeps_clear(0.3mm)"
+41  L102  requirements  unsupported  "pin_travel.keeps_clear(0.28mm)"
+42  L103  requirements  unsupported  "slide.stops_at(0.5mm, along: -X)"
+43  L104  requirements  unsupported  "slide.stops_at(0.45mm, along: -Z, without: [output])"
 ```
 
 ### `models/benchmarks/gusseted-motor-bracket.fcad`
@@ -626,13 +616,12 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ### `models/benchmarks/screw-lid-bin.fcad`
 
 ```text
-1  L30  sketches  unsupported  "blank.cut(recess)?.join(inside)?.join_all(ribs)"
-2  L31  requirements  unsupported  "part(\"bin\", body, least_width: 1.6mm, most_overhang: 1mm2)"
-3  L32  features  unsupported  "part(\"lid\", cap, print: turn(180deg, around: X), least_width: 1.6mm, most_overhang: 1mm2)"
-4  L40  requirements  unsupported  "clearance(bin, lid, gap: play, pulled: Z * play, within: 0.03mm)"
-5  L40  requirements  unsupported  "lid.rests_on(bin)"
-6  L41  requirements  unsupported  "lid.stops_at(1.2mm, along: Z)"
-7  L41  requirements  unsupported  "opening.keeps_clear(0mm)"
+1  L31  requirements  unsupported  "part(\"bin\", body, least_width: 1.6mm, most_overhang: 1mm2)"
+2  L32  requirements  unsupported  "part(\"lid\", cap, print: turn(180deg, around: X), least_width: 1.6mm, most_overhang: 1mm2)"
+3  L40  requirements  unsupported  "clearance(bin, lid, gap: play, pulled: Z * play, within: 0.03mm)"
+4  L40  requirements  unsupported  "lid.rests_on(bin)"
+5  L41  requirements  unsupported  "lid.stops_at(1.2mm, along: Z)"
+6  L41  requirements  unsupported  "opening.keeps_clear(0mm)"
 ```
 
 ### `models/calibration.fcad`
@@ -732,11 +721,9 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ### `models/ladder/ball-mount.fcad`
 
 ```text
-1  L31  sketches  unsupported  "ring.join(ridge(bore, inward: true)?.moved(turn(180deg, around: Z))?)"
-2  L35  features  unsupported  "part(\"ring\", ring, print: turn(180deg, around: X))"
-3  L38  requirements  unsupported  "clearance(ball, ring, gap: 0.3mm)"
-4  L38  requirements  unsupported  "clearance(base, ball, gap: 0.2mm)"
-5  L38  requirements  unsupported  "clearance(base, ring, gap: 0.29mm)"
+1  L38  requirements  unsupported  "clearance(ball, ring, gap: 0.3mm)"
+2  L38  requirements  unsupported  "clearance(base, ball, gap: 0.2mm)"
+3  L38  requirements  unsupported  "clearance(base, ring, gap: 0.29mm)"
 ```
 
 ### `models/ladder/bike-fender.fcad`
@@ -760,19 +747,6 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 3  L34  requirements  unsupported  "clearance(wheel, cover, gap: 2mm)"
 4  L34  requirements  unsupported  "clearance(wheel, housing, gap: 1mm)"
 5  L34  requirements  unsupported  "rests_on(cover, housing)"
-6  L61  features  unsupported  "circle(radius: half)"
-7  L63  features  unsupported  "polygon([(-half, 0mm), (half, 0mm), (0mm, 25mm)])"
-8  L64  features  unsupported  "plane(at: (34mm, out, 13.4mm - half), facing: Z)"
-9  L64  features  unsupported  "side.extrude(wide, on: plane(at: (34mm, out, 13.4mm - half), facing: Z)?)"
-10  L65  features  unsupported  "upright.moved(turn(90deg, around: axis(through: (34mm, out, 13.4mm), along: Y)))"
-11  L66  features  unsupported  "end.on(across(out + 25mm)?)"
-12  L66  features  unsupported  "loft([end.on(across(out + 25mm)?)], end: .Point((34mm + x, out, 13.4mm + z)))"
-13  L66  features  unsupported  "loft([end.on(across(out + 25mm)?)], end: .Point((34mm + x, out, 13.4mm + z)))?.filled()"
-14  L67  features  unsupported  "end.extrude(20mm + more, on: across(out + 25mm)?)"
-15  L68  features  unsupported  "upright.join(level)"
-16  L68  features  unsupported  "upright.join(level)?.join_all(corners)"
-17  L68  features  unsupported  "upright.join(level)?.join_all(corners)?.join(behind)"
-18  L71  features  unsupported  "plane(at: (34mm, y, 13.4mm), facing: Y)"
 ```
 
 ### `models/ladder/crank-slider.fcad`
@@ -796,68 +770,14 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ```text
 1  L4  equations  unsupported  "drawing"
 2  L38  sketches  unsupported  "jar.cut(inside)?.join_all(ridges(22mm, low: 75.6mm, inward: false)?)"
-3  L45  sketches  unsupported  "lid.join_all(ridges(23.5mm, low: 73.6mm, inward: true)?)"
-4  L47  features  unsupported  "part(\"jar\", jar)"
-5  L48  features  unsupported  "part(\"lid\", lid, supports: .Everywhere)"
-6  L49  requirements  unsupported  "clearance(jar, lid, gap: 0.2mm)"
-7  L54  features  unsupported  "thread_ridge(radius: wall, pitch: 8mm, height: 8mm, depth: 1.2mm, half_width: 1.6mm, crest: 0.4mm, inward: inward)"
-8  L54  features  unsupported  "thread_ridge(radius: wall, pitch: 8mm, height: 8mm, depth: 1.2mm, half_width: 1.6mm, crest: 0.4mm, inward: inward)?.moved((0mm, 0mm, low))"
-```
-
-### `models/ladder/gear-pair.fcad`
-
-```text
-1  L10  features  unsupported  "small.mesh(large)"
-2  L11  features  unsupported  "part(\"large\", large.solid().moved(pair.place)?)"
-3  L11  features  unsupported  "part(\"small\", small.solid())"
-4  L11  sketches  unsupported  "large.solid().moved(pair.place)"
-5  L11  sketches  unsupported  "small.solid()"
-```
-
-### `models/ladder/honeycomb-grille.fcad`
-
-```text
-1  L13  features  unsupported  "for row in -rings..=rings {\n        let count = 2 * rings + 1 - row.abs()\n        for i in 0..count { hexagon(at: ((i - (count - 1) / 2) * pitch, row * pitch * cos(30deg)))? }\n    }"
-2  L18  features  unsupported  "part(\"part\", grille.extrude(3mm)?)"
-3  L18  sketches  unsupported  "grille.extrude(3mm)"
-```
-
-### `models/ladder/hose-adapter.fcad`
-
-```text
-1  L10  features  unsupported  "for i in 0..barbs { [(9.5mm, 8mm * i), (10.5mm, 8mm * i + 8mm)] }"
-2  L11  features  unsupported  "for i in 0..barbs { [(7.5mm, second + 8mm * i), (6.5mm, second + 8mm * i + 8mm)] }"
-3  L15  features  unsupported  "[(7.5mm, 0mm)].concat(below.flat()).concat(collar).concat(above.flat()).concat(bore)"
-4  L16  features  unsupported  "part(\"part\", polygon(corners)?.revolve(around: Z, on: FRONT)?)"
-5  L16  sketches  unsupported  "polygon(corners)?.revolve(around: Z, on: FRONT)"
-```
-
-### `models/ladder/lattice-panel.fcad`
-
-```text
-1  L13  features  unsupported  "for i in 0..cells {\n        for j in 0..cells {\n            for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {\n                let low = (cell * (i + a), cell * (j + b), skin)\n                let up = (cell * (i + 1 - a), cell * (j + 1 - b), high - skin)\n                bar(from: low, to: up, radius: 1.2mm)\n            }\n        }.flat()\n    }.flat()"
-2  L24  features  unsupported  "part(\"part\", core.join(join_all(skins)?)?)"
-3  L24  sketches  unsupported  "core.join(join_all(skins)?)"
+3  L47  features  unsupported  "part(\"jar\", jar)"
+4  L49  requirements  unsupported  "clearance(jar, lid, gap: 0.2mm)"
 ```
 
 ### `models/ladder/lidded-box.fcad`
 
 ```text
 1  L17  requirements  unsupported  "clearance(base, lid, gap: 0.2mm, pulled: (0mm, 0mm, 1mm))"
-```
-
-### `models/ladder/lock-clamp.fcad`
-
-```text
-1  L33  features  unsupported  "part(\"part\", join_all([base, link, arm, lever])?, pieces: 4)"
-2  L33  sketches  unsupported  "join_all([base, link, arm, lever])"
-3  L77  features  unsupported  "from.distance_to(to)"
-4  L78  features  unsupported  "-along.y * (width / 2 / long)"
-5  L78  features  unsupported  "along.x * (width / 2 / long)"
-6  L79  features  unsupported  "from + aside"
-7  L79  features  unsupported  "from - aside"
-8  L79  features  unsupported  "to + aside"
-9  L79  features  unsupported  "to - aside"
 ```
 
 ### `models/ladder/marble-track.fcad`
@@ -933,20 +853,6 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 11  L34  sketches  unsupported  "join_all(planets.concat([sun, ring]))"
 ```
 
-### `models/ladder/printed-chain.fcad`
-
-```text
-1  L10  features  unsupported  "rounded_rectangle(width: 32mm, height: 20mm, radius: 10mm)"
-2  L11  features  unsupported  "rounded_rectangle(width: 24mm, height: 12mm, radius: 6mm)"
-3  L12  features  unsupported  "GROUND.moved((0mm, 0mm, -2mm))"
-4  L12  features  unsupported  "outside.cut(inside)"
-5  L12  features  unsupported  "outside.cut(inside)?.extrude(4mm, on: GROUND.moved((0mm, 0mm, -2mm))?)"
-6  L13  features  unsupported  "box(width: 40mm, depth: 40mm, height: 10mm, center: (0mm, 0mm, -5mm))"
-7  L14  features  unsupported  "for i in 0..links {\n        // the first one leans with its upper side toward +y\n        let lean = if i % 2 == 0 { 45deg } else { -45deg }\n        let link = flat.moved(turn(lean, around: X))?.moved((0mm, 0mm, middle))?.cut(bed)?\n        link.moved((22.5mm * (i - (links - 1) / 2), 0mm, 0mm))?\n    }"
-8  L20  features  unsupported  "part(\"part\", join_all(all)?, pieces: links)"
-9  L20  sketches  unsupported  "join_all(all)"
-```
-
 ### `models/ladder/scale-ring.fcad`
 
 ```text
@@ -960,10 +866,14 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 8  L11  features  unsupported  "path(from: (25mm, 0mm))?\n        .line((30mm, 0mm))?\n        .arc(through: (33mm, 15mm), to: (30mm, 30mm))?\n        .line((27mm, 30mm))?\n        .line((27mm, 4mm))?\n        .line((25mm, 4mm))?\n        .close()?\n        .revolve(around: Z, on: FRONT)"
 9  L19  features  unsupported  "for i in 0..36 with body = ring {\n        let low = if i % 3 == 0 { 18mm } else { 20mm }\n        let mark = rectangle(width: 0.8mm, height: 25mm - low, at: (0mm, (25mm + low) / 2))?\n        let drawing = if i % 3 == 0 { for stroke in number(10 * i)? with all = mark.drawing() { all.join(stroke)? } } else { mark }\n        let turn = 10deg * i\n        let out = direction(toward: (cos(turn) * 1mm, sin(turn) * 1mm, 0mm))?\n        let from = plane(at: (40mm * cos(turn), 40mm * sin(turn), 0mm), facing: out)?\n        // an inlay is equally deep everywhere, also where the surface leans\n        body.inlaid_along(drawing, from: from, depth: deep)?.body\n    }"
 10  L21  features  unsupported  "rectangle(width: 0.8mm, height: 25mm - low, at: (0mm, (25mm + low) / 2))"
-11  L31  features  unsupported  "part(\"part\", marked.cut_all(grooves)?)"
-12  L31  sketches  unsupported  "marked.cut_all(grooves)"
-13  L59  features  unsupported  "rectangle(width: 0.8mm, height: 2.5mm, at: at)"
-14  L59  features  unsupported  "rectangle(width: 3mm, height: 0.8mm, at: at)"
+11  L22  features  unsupported  "all.join(stroke)"
+12  L22  features  unsupported  "mark.drawing()"
+13  L24  features  unsupported  "direction(toward: (cos(turn) * 1mm, sin(turn) * 1mm, 0mm))"
+14  L25  features  unsupported  "plane(at: (40mm * cos(turn), 40mm * sin(turn), 0mm), facing: out)"
+15  L31  features  unsupported  "part(\"part\", marked.cut_all(grooves)?)"
+16  L31  sketches  unsupported  "marked.cut_all(grooves)"
+17  L59  features  unsupported  "rectangle(width: 0.8mm, height: 2.5mm, at: at)"
+18  L59  features  unsupported  "rectangle(width: 3mm, height: 0.8mm, at: at)"
 ```
 
 ### `models/ladder/scraper-handle.fcad`
@@ -981,13 +891,6 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 3  L26  requirements  unsupported  "clearance(jar, lid, gap: 0.4mm)"
 ```
 
-### `models/ladder/sensor-housing.fcad`
-
-```text
-1  L20  sketches  unsupported  "outside.cut(inside)?.join_all(posts)?.cut_all(screws)?.cut_all(slots)?.cut_all(windows)"
-2  L28  features  unsupported  "part(\"housing\", housing, supports: .Everywhere)"
-```
-
 ### `models/ladder/snap-cover.fcad`
 
 ```text
@@ -997,33 +900,25 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ### `models/ladder/split-wrist-rest.fcad`
 
 ```text
-1  L17  features  unsupported  "part(\"left\", left.join(join_all(keys)?)?)"
-2  L17  sketches  unsupported  "left.join(join_all(keys)?)"
-3  L18  features  unsupported  "part(\"right\", right.cut_all(pockets)?)"
-4  L18  sketches  unsupported  "right.cut_all(pockets)"
-5  L19  requirements  unsupported  "clearance(left, right, gap: gap)"
+1  L19  requirements  unsupported  "clearance(left, right, gap: gap)"
 ```
 
 ### `models/ladder/spring-button.fcad`
 
 ```text
-1  L27  features  unsupported  "part(\"spring\", spring()?, supports: .Everywhere, most_overhang: 1000mm2)"
-2  L33  requirements  unsupported  "clearance(base, spring, gap: 0.1mm)"
-3  L34  requirements  unsupported  "clearance(spring, button, gap: 0.1mm)"
-4  L35  requirements  unsupported  "clearance(button, housing, gap: 0.2mm)"
-5  L36  requirements  unsupported  "clearance(base, button, gap: 22mm - stop)"
-6  L50  sketches  unsupported  "wire.common(cylinder(radius: 20mm, height: 21.2mm, at: (0mm, 0mm, 4.1mm))?)"
+1  L33  requirements  unsupported  "clearance(base, spring, gap: 0.1mm)"
+2  L34  requirements  unsupported  "clearance(spring, button, gap: 0.1mm)"
+3  L35  requirements  unsupported  "clearance(button, housing, gap: 0.2mm)"
+4  L36  requirements  unsupported  "clearance(base, button, gap: 22mm - stop)"
 ```
 
 ### `models/ladder/step-drive.fcad`
 
 ```text
-1  L10  features  unsupported  "part(\"wheel\", wheel()?)"
-2  L16  requirements  unsupported  "clearance(base, wheel, gap: 0.2mm)"
-3  L17  requirements  unsupported  "clearance(base, crank, gap: 0.2mm)"
-4  L18  requirements  unsupported  "clearance(wheel, crank, gap: 0.4mm)"
-5  L19  requirements  unsupported  "clearance(crank, cover, gap: 0.4mm)"
-6  L57  sketches  unsupported  "upright(shape, low: 4.4mm, high: 10.4mm)?.cut_all(dots.flat())?.moved((apart, 0mm, 0mm))"
+1  L16  requirements  unsupported  "clearance(base, wheel, gap: 0.2mm)"
+2  L17  requirements  unsupported  "clearance(base, crank, gap: 0.2mm)"
+3  L18  requirements  unsupported  "clearance(wheel, crank, gap: 0.4mm)"
+4  L19  requirements  unsupported  "clearance(crank, cover, gap: 0.4mm)"
 ```
 
 ### `models/ladder/tool-grip.fcad`
@@ -1031,7 +926,6 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ```text
 1  L19  sketches  unsupported  "whole.cut(pad)?.cut(hole)"
 2  L21  features  unsupported  "part_of_bodies(\"grip\", [handle, pad])"
-3  L29  features  unsupported  "bow(ends: 0mm, halfway: 5mm, z)?"
 ```
 
 ### `models/ladder/tube-holder.fcad`
@@ -1065,13 +959,6 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ```text
 1  L17  features  unsupported  "part(\"part\", plate.join(hub)?.join_all(all)?.cut(bore)?)"
 2  L17  sketches  unsupported  "plate.join(hub)?.join_all(all)?.cut(bore)"
-```
-
-### `models/ladder/vented-shell.fcad`
-
-```text
-1  L15  features  unsupported  "part(\"part\", outside.cut(inside)?.cut_all(slots)?)"
-2  L15  sketches  unsupported  "outside.cut(inside)?.cut_all(slots)"
 ```
 
 ### `models/ladder/worm-box.fcad`
@@ -1144,13 +1031,7 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ### `models/tube-clamp.fcad`
 
 ```text
-1  L24  features  unsupported  "half(base_side()?)?"
-2  L24  sketches  unsupported  "half(base_side()?)"
-3  L27  features  unsupported  "part(\"base\", base, print: turn(90deg, around: X))"
-4  L28  features  unsupported  "part(\"cap\", cap, print: turn(90deg, around: X))"
-5  L29  requirements  unsupported  "clearance(base, cap, squeeze)"
-6  L35  features  unsupported  "rounded_rectangle(width: 2 * end, height: top, radius: 2mm, at: (0mm, top / 2))"
-7  L57  sketches  unsupported  "solid.cut(room)?.cut_all(holes)"
+1  L29  requirements  unsupported  "clearance(base, cap, squeeze)"
 ```
 
 ### `models/vase.fcad`
@@ -1213,28 +1094,14 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ### `site/demos/sensor-enclosure/model.fcad`
 
 ```text
-1  L36  features  unsupported  "part(\"base\", shell.join_all(posts)?.cut_all([plug, windows])?)"
-2  L36  sketches  unsupported  "shell.join_all(posts)?.cut_all([plug, windows])"
-3  L42  requirements  unsupported  "clearance(base, lid, gap)"
+1  L42  requirements  unsupported  "clearance(base, lid, gap)"
 ```
 
 ### `site/demos/spur-gears/model.fcad`
 
 ```text
-1  L18  features  unsupported  "small.mesh(large)"
-2  L19  equations  unsupported  "mesh.center_distance"
-3  L23  features  unsupported  "far"
-4  L24  features  unsupported  "x"
-5  L27  features  unsupported  "far / 2"
-6  L28  features  unsupported  "part(\"frame\", frame.join_all(pins)?)"
-7  L28  sketches  unsupported  "frame.join_all(pins)"
-8  L36  features  unsupported  "part(\"pinion\", small.solid().moved(up)?)"
-9  L36  sketches  unsupported  "small.solid().moved(up)"
-10  L37  features  unsupported  "part(\"wheel\", wheel.moved(up)?)"
-11  L37  sketches  unsupported  "wheel.moved(up)"
-12  L38  features  unsupported  "far"
-13  L45  requirements  unsupported  "assembly_order(\n        base: [frame],\n        steps: [\n            insert_step(pinion, -Z, thickness + 15mm)?,\n            insert_step(wheel, -Z, thickness + 15mm)?,\n        ],\n    )"
-14  L54  requirements  unsupported  "rests_on(pinion, frame)"
-15  L54  requirements  unsupported  "rests_on(wheel, frame)"
-16  L55  requirements  unsupported  "spin.keeps_clear(0.05mm)"
+1  L45  requirements  unsupported  "assembly_order(\n        base: [frame],\n        steps: [\n            insert_step(pinion, -Z, thickness + 15mm)?,\n            insert_step(wheel, -Z, thickness + 15mm)?,\n        ],\n    )"
+2  L54  requirements  unsupported  "rests_on(pinion, frame)"
+3  L54  requirements  unsupported  "rests_on(wheel, frame)"
+4  L55  requirements  unsupported  "spin.keeps_clear(0.05mm)"
 ```

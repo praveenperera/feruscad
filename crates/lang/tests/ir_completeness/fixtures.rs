@@ -1031,7 +1031,7 @@ fn gears_threads_and_hardware_need_mechanical_parameters() {
     shape_gap(
         9,
         "gear(",
-        "gear(teeth: 18, module: 2mm, backlash: 0.15mm, thickness: 10mm, bore: 6mm)?.solid()",
+        "gear(teeth: 18, module: 2mm, backlash: 0.15mm, thickness: 10mm, bore: 6mm, shift: 0.2)?.solid()",
     );
     shape_gap(
         9,

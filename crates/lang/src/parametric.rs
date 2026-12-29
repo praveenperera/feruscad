@@ -2,6 +2,9 @@
 mod advanced;
 mod choices;
 mod expand;
+mod gears;
+mod lattice;
+mod lists;
 mod mechanical;
 pub(crate) mod pattern;
 mod printer;
@@ -329,6 +332,7 @@ enum Kind {
     Text(String),
     Font(Vec<u8>),
     Items(Vec<Value>),
+    Lists(lists::Lists),
     Call(&'static str, Vec<Option<Resolved>>),
     Direction(PlannedDirection),
     Unknown,
@@ -374,6 +378,9 @@ impl Node {
                 }
                 Kind::Record(fields) if lists.insert(value.site()) => {
                     pending.extend(fields.values().map(AsRef::as_ref));
+                }
+                Kind::Lists(rows) if lists.insert(value.site()) => {
+                    pending.extend(rows.cases.iter().flatten().map(AsRef::as_ref));
                 }
                 Kind::Items(items) if lists.insert(value.site()) => {
                     pending.extend(items.iter().map(AsRef::as_ref));
@@ -422,6 +429,23 @@ impl Node {
         match &self.kind {
             Kind::Whole(n) if n.unsigned_abs() <= 1 << 53 => Some(Formula::number(*n as f64)),
             Kind::Integer(f, _) | Kind::Scalar(f) => Some(f.clone()),
+            Kind::Call("mesh_distance", _) => self.arg(0)?.mesh_distance(),
+            Kind::Call("distance_to", _) => {
+                let a = self.arg(0)?.items()?;
+                let b = self.arg(1)?.items()?;
+                if !matches!(a.len(), 2 | 3) || a.len() != b.len() {
+                    return None;
+                }
+                Some(
+                    a.iter()
+                        .zip(b)
+                        .map(|(x, y)| Some((x.length()? - y.length()?).squared()))
+                        .collect::<Option<Vec<_>>>()?
+                        .into_iter()
+                        .reduce(|x, y| x + y)?
+                        .sqrt(),
+                )
+            }
             Kind::Call("box_gap", _) => self.box_gap(),
             Kind::Call("volume", _) => self.arg(0)?.volume(),
             _ => None,
@@ -899,6 +923,11 @@ impl Lower<'_> {
                 self.omitted(self.active.clone(), IntentKind::Equations, e.span);
                 Kind::Unknown
             }
+            ExprKind::Call { name, arguments }
+                if name.text.as_ref() == "Ok" && arguments.len() == 1 =>
+            {
+                return self.expr(&arguments[0].value);
+            }
             ExprKind::Call { arguments, .. } if syntax.record_fields(e.span).is_some() => {
                 Kind::Record(
                     syntax
@@ -1021,6 +1050,23 @@ impl Lower<'_> {
                     self.omitted(self.active.clone(), IntentKind::Equations, e.span);
                     return Resolved::unknown(e.span).value;
                 }
+                if v.call() == "mesh" && matches!(name.text.as_ref(), "center_distance" | "place") {
+                    let field = if name.text.as_ref() == "place" {
+                        "mesh_place"
+                    } else {
+                        "mesh_distance"
+                    };
+                    return self.node(
+                        e.span,
+                        Kind::Call(
+                            field,
+                            vec![Some(Resolved {
+                                written: target.span,
+                                value: v,
+                            })],
+                        ),
+                    );
+                }
                 if v.call() == "halved" && matches!(name.text.as_ref(), "front" | "back") {
                     let side = if name.text.as_ref() == "front" {
                         "front"
@@ -1077,6 +1123,27 @@ impl Lower<'_> {
         };
         let node = self.node(e.span, kind);
         match node.call() {
+            "shell"
+                if node.arg(1).and_then(Node::cap_direction).is_some()
+                    && node.arg(0).is_some_and(|s| s.call() == "extrude")
+                    && !node
+                        .arg(0)
+                        .and_then(|s| s.arg(1))
+                        .and_then(Node::length)
+                        .and_then(|f| self.linear_min(f))
+                        .is_some_and(|h| h > 0.) =>
+            {
+                Resolved::unknown(e.span).value
+            }
+            "rounded" => self.rounded_cross(&node).unwrap_or(node),
+            "frame" => self.lattice(&node).unwrap_or(node),
+            "thread_ridge" if node.arg(7).and_then(Node::truth) == Some(true) => {
+                self.inward(&node).unwrap_or(node)
+            }
+            "distance_to" => node
+                .scalar()
+                .map(|f| self.node(e.span, Kind::Scalar(f)))
+                .unwrap_or(node),
             "hole" | "gap" | "hole_compensation"
                 if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) =>
             {

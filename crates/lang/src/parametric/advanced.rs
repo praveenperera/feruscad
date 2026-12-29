@@ -115,6 +115,85 @@ impl Node {
         })
     }
 
+    pub(super) fn cap_direction(&self) -> Option<bool> {
+        use feruscad_files::parametric::CardinalAxis::*;
+        if self.call() != "facing" || self.extra(2) {
+            return None;
+        }
+        let mut faces = self.arg(0)?;
+        if faces.call() == "flat" && !faces.extra(1) {
+            faces = faces.arg(0)?;
+        }
+        if faces.call() != "faces" || faces.extra(0) {
+            return None;
+        }
+        match self.arg(1)?.direction()? {
+            PlannedDirection::Cardinal(PosZ) => Some(true),
+            PlannedDirection::Cardinal(NegZ) => Some(false),
+            _ => None,
+        }
+    }
+
+    fn rim(&self) -> Option<Vec<Filter>> {
+        let edges = self.arg(1)?;
+        if edges.call() != "beside"
+            || edges.extra(2)
+            || edges.arg(0)?.call() != "edges"
+            || edges.arg(0)?.extra(0)
+        {
+            return None;
+        }
+        let faces = edges.arg(1)?;
+        let stock = self.arg(0)?;
+        if stock.call() == "common"
+            && stock.arg(0)?.call() == "extrude"
+            && stock.arg(0)?.arg(0)?.call() == "rounded_rectangle"
+            && stock.arg(1)?.call() == "sphere"
+            && faces.call() == "sphere"
+            && !faces.extra(1)
+            && faces.arg(0)?.call() == "faces"
+            && !faces.arg(0)?.extra(0)
+        {
+            return Some(vec![Filter::Curved]);
+        }
+        let top = faces.cap_direction()?;
+        let mut base = stock;
+        if stock.call() == "fillet"
+            && !stock.extra(3)
+            && matches!(
+                stock.arg(1)?.edge_filters()?.as_slice(),
+                [Filter::Along(PlannedDirection::Cardinal(
+                    feruscad_files::parametric::CardinalAxis::PosZ
+                ))]
+            )
+        {
+            base = stock.arg(0)?;
+            if base.call() != "box" {
+                return None;
+            }
+        }
+        let point = match base.call() {
+            "box" if stock.call() == "fillet" => {
+                let [x, y, z] = base.arg(3)?.coords()?;
+                [
+                    x,
+                    y - base.arg(1)?.length()? / 2.,
+                    z + base.arg(2)?.length()? * if top { 0.5 } else { -0.5 },
+                ]
+            }
+            "cylinder" => {
+                let [x, y, z] = base.arg(2)?.coords()?;
+                [
+                    x + base.arg(0)?.length()?,
+                    y,
+                    if top { z + base.arg(1)?.length()? } else { z },
+                ]
+            }
+            _ => return None,
+        };
+        Some(vec![Filter::At(point)])
+    }
+
     pub(super) fn edge_filters(&self) -> Option<Vec<Filter>> {
         let mut node = self;
         let mut filters = Vec::new();
@@ -268,11 +347,11 @@ impl Node {
                 distance: size()?,
             },
             "fillet" | "round" if !self.extra(3) => Op::RoundFiltered {
-                filter: self.arg(1)?.edge_filters()?,
+                filter: self.arg(1)?.edge_filters().or_else(|| self.rim())?,
                 radius: size()?,
             },
             "chamfer" if !self.extra(3) => Op::ChamferFiltered {
-                filter: self.arg(1)?.edge_filters()?,
+                filter: self.arg(1)?.edge_filters().or_else(|| self.rim())?,
                 size: size()?,
             },
             _ => return None,

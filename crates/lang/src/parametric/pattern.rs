@@ -258,7 +258,7 @@ fn explicit(node: &Node) -> Option<PatternLayout> {
     })
 }
 
-fn call(name: &'static str, values: impl IntoIterator<Item = Value>) -> Kind {
+pub(super) fn call(name: &'static str, values: impl IntoIterator<Item = Value>) -> Kind {
     Kind::Call(
         name,
         values
@@ -274,7 +274,7 @@ fn call(name: &'static str, values: impl IntoIterator<Item = Value>) -> Kind {
 }
 
 impl Lower<'_> {
-    fn array(
+    pub(super) fn array(
         &mut self,
         span: Span,
         name: &'static str,
@@ -294,6 +294,18 @@ impl Lower<'_> {
     }
     pub(super) fn pattern_list(&mut self, node: &Node) -> Option<Value> {
         let list = node.arg(1).or_else(|| node.arg(0))?;
+        if list.call() == "alternating" && node.call() == "join_all" && node.arg(1).is_none() {
+            return Some(self.node(
+                node.span,
+                call(
+                    "join",
+                    [
+                        list.argument(0)?.value.clone(),
+                        list.argument(1)?.value.clone(),
+                    ],
+                ),
+            ));
+        }
         if list.call() != "copies" {
             return None;
         }
@@ -410,6 +422,18 @@ fn directed(dir: &Node, len: &Node) -> Option<Kind> {
 }
 
 pub(super) fn binary(a: &Node, op: Binary, b: &Node) -> Option<Kind> {
+    if op == Binary::Remainder
+        && b.integer() == Some(2)
+        && let Kind::Affine(index) = &a.kind
+        && index.bounds.is_some()
+        && index.delta == [Some(Formula::number(2.)), None]
+    {
+        for i in 0..=1 {
+            if index.base == Formula::number(i as f64) {
+                return Some(Kind::Whole(i));
+            }
+        }
+    }
     if op == Binary::Multiply {
         if let Some(dir) = directed(a, b).or_else(|| directed(b, a)) {
             return Some(dir);
@@ -459,6 +483,7 @@ pub(super) fn builtin(name: &str, arg: &Node) -> Option<Kind> {
     }
 }
 
+#[derive(Clone)]
 struct Range {
     start: Formula,
     bounds: Bounds,
@@ -511,6 +536,17 @@ impl Lower<'_> {
     fn pure(&self, e: &Expr) -> bool {
         let e = bare(e);
         match &e.kind {
+            ExprKind::If {
+                condition,
+                then,
+                otherwise: Some(other),
+            } => {
+                self.pure(condition)
+                    && [then, other].iter().all(|block| {
+                        block.statements.is_empty()
+                            && block.result.as_ref().is_some_and(|v| self.pure(v))
+                    })
+            }
             ExprKind::Name(_) | ExprKind::Real(_) | ExprKind::Whole(_) => true,
             ExprKind::Tuple(v) | ExprKind::List(v) => v.iter().all(|e| self.pure(e)),
             ExprKind::Unary(_, a) | ExprKind::Field { target: a, .. } => self.pure(a),
@@ -558,6 +594,40 @@ impl Lower<'_> {
         };
         if step.guard.is_some() {
             return None;
+        }
+        let branches = step.body.statements.iter().any(|stmt| {
+            matches!(stmt, Statement::Let(b) if matches!(bare(&b.value).kind, ExprKind::If { .. }))
+        });
+        if branches
+            && step.state.is_none()
+            && start.integer() == Some(0)
+            && !inclusive
+            && end.bounds()?[0] >= 2
+        {
+            let mut pair = vec![];
+            let odd =
+                (Formula::number(1.) - (Formula::degrees(180.) * outer.count.clone()).cos()) / 2.;
+            for i in 0..=1 {
+                let value = self.node(
+                    index.span,
+                    Kind::Affine(Box::new(Affine {
+                        base: Formula::number(i as f64),
+                        delta: [Some(Formula::number(2.)), None],
+                        bounds: Some(outer.bounds),
+                    })),
+                );
+                let range = Range {
+                    count: (outer.count.clone() + odd.clone() * if i == 0 { 1. } else { -1. }) / 2.,
+                    ..outer.clone()
+                };
+                let (seed, layout, None, false) =
+                    self.with_local(index.span, value, |s| s.loop_body(step, &range, None))?
+                else {
+                    return None;
+                };
+                pair.push(self.array(span, "pattern", seed, layout));
+            }
+            return Some(self.node(span, call("alternating", pair)));
         }
         let initial = step.state.as_ref().map(|(_, init)| self.expr(init));
         let value = outer.index(self, index.span, 0);
@@ -878,7 +948,7 @@ impl Lower<'_> {
         self.replace_arg(shape, slot, value)
     }
 
-    fn point(&mut self, span: Span, coords: Vec<Formula>) -> Value {
+    pub(super) fn point(&mut self, span: Span, coords: Vec<Formula>) -> Value {
         let items = coords
             .into_iter()
             .map(|f| self.node(span, Kind::Scalar(f)))

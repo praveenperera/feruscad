@@ -6,7 +6,7 @@ use crate::syntax::{For, Function};
 use feruscad_files::parametric::{Formula, FormulaExpr};
 
 const MAX_ROUNDS: usize = 2048;
-const MAX_ITEMS: usize = 8192;
+pub(super) const MAX_ITEMS: usize = 8192;
 
 struct Frame {
     expression: Span,
@@ -414,25 +414,8 @@ impl Lower<'_> {
                     _ => Kind::Scalar(Formula::degrees(value)),
                 }
             }
-            "concat" => {
-                let b = self.expr(args.get(1)?);
-                let (left, right) = (a.items()?, b.items()?);
-                if left.len() + right.len() > MAX_ITEMS {
-                    return None;
-                }
-                Kind::Items(left.iter().chain(right).cloned().collect())
-            }
-            "flat" => {
-                let mut flat = Vec::new();
-                for group in a.items()? {
-                    let items = group.items()?;
-                    if flat.len() + items.len() > MAX_ITEMS {
-                        return None;
-                    }
-                    flat.extend_from_slice(items);
-                }
-                Kind::Items(flat)
-            }
+            "concat" => super::lists::combine(&a, Some(&self.expr(args.get(1)?)))?,
+            "flat" => super::lists::combine(&a, None)?,
             _ => return None,
         })
     }
@@ -521,7 +504,9 @@ impl Lower<'_> {
                 let end = self.expr(to);
                 if matches!(start.kind, Kind::Integer(..)) || matches!(end.kind, Kind::Integer(..))
                 {
-                    return self.lift(step, span, &start, &end, *with_end);
+                    return self
+                        .lift(step, span, &start, &end, *with_end)
+                        .or_else(|| self.list_cases(step, span, to, &end));
                 }
                 let start = start.integer()?;
                 let end = end.integer()?.checked_add(i64::from(*with_end))?;
@@ -583,5 +568,58 @@ impl Lower<'_> {
             }
         }
         Some(state.unwrap_or_else(|| self.node(span, Kind::Items(items))))
+    }
+}
+
+impl Lower<'_> {
+    pub(super) fn linear_min(&self, size: Formula) -> Option<f64> {
+        use feruscad_files::parametric::{FormulaOp::*, Key};
+        fn terms(
+            e: &FormulaExpr,
+            scale: f64,
+            coefficients: &mut BTreeMap<Key, f64>,
+        ) -> Option<f64> {
+            use FormulaExpr::*;
+            Some(match e {
+                Value(q) => scale * q.value,
+                Parameter(k) => {
+                    *coefficients.entry(k.clone()).or_default() += scale;
+                    0.
+                }
+                Negative(a) => terms(a, -scale, coefficients)?,
+                Both(a, Plus, b) => terms(a, scale, coefficients)? + terms(b, scale, coefficients)?,
+                Both(a, Minus, b) => {
+                    terms(a, scale, coefficients)? + terms(b, -scale, coefficients)?
+                }
+                Both(a, Times, b) => match (a.as_ref(), b.as_ref()) {
+                    (Value(k), other) | (other, Value(k)) => {
+                        terms(other, k.value * scale, coefficients)?
+                    }
+                    _ => return None,
+                },
+                Both(a, Over, b) => {
+                    let Value(k) = b.as_ref() else { return None };
+                    terms(a, scale / k.value, coefficients)?
+                }
+                _ => return None,
+            })
+        }
+        let mut coefficients = BTreeMap::new();
+        let mut min = terms(size.view(), 1., &mut coefficients)?;
+        for (span, key, formula) in self.formulas.iter().rev() {
+            let Some(k) = coefficients.remove(key) else {
+                continue;
+            };
+            if self.rules.contains_key(key) || self.choices.contains_key(key) {
+                return None;
+            }
+            if let Some((_, _, domain)) = self.syntax.inputs().find(|(_, s, _)| s == span) {
+                let [_, lo, hi] = domain?;
+                min += k * if k < 0. { hi.value } else { lo.value };
+            } else {
+                min += terms(formula.view(), k, &mut coefficients)?;
+            }
+        }
+        (coefficients.is_empty() && min.is_finite()).then_some(min)
     }
 }

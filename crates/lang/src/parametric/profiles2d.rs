@@ -47,9 +47,67 @@ fn tangent(pen: &Node) -> Option<Segment> {
         .then_some(Segment::ArcTo { through, x, y })
 }
 
+fn line_end(segment: &Segment) -> Option<[Formula; 2]> {
+    let Segment::LineTo { x, y } = segment else {
+        return None;
+    };
+    Some([x.clone(), y.clone()])
+}
+
+fn round_corner(start: &[Formula; 2], segments: &mut Vec<Segment>, radius: Formula) -> Option<()> {
+    let last = segments.pop()?;
+    let end = line_end(&last)?;
+    let corner = line_end(&segments.pop()?)?;
+    let before = match segments.last() {
+        None => start.clone(),
+        Some(Segment::ArcTo { x, y, .. }) => [x.clone(), y.clone()],
+        Some(s) => line_end(s)?,
+    };
+    let unit = |point: [Formula; 2]| {
+        let [x, y] = std::array::from_fn(|i| point[i].clone() - corner[i].clone());
+        let length = (x.clone().squared() + y.clone().squared()).sqrt();
+        [x / length.clone(), y / length]
+    };
+    let a = unit(before);
+    let b = unit(end);
+    let dot = a[0].clone() * b[0].clone() + a[1].clone() * b[1].clone();
+    let cross = (a[0].clone() * b[1].clone() - a[1].clone() * b[0].clone()).abs();
+    let distance = radius.clone() * (Formula::number(1.) + dot.clone()) / cross;
+    let tangent = |v: [Formula; 2]| {
+        std::array::from_fn(|i| corner[i].clone() + v[i].clone() * distance.clone())
+    };
+    let [x, y] = tangent(a.clone());
+    let scale = radius.clone() / (Formula::number(1.) - dot.clone())
+        - radius / ((Formula::number(1.) + dot) * 2.).sqrt();
+    let through =
+        std::array::from_fn(|i| corner[i].clone() + (a[i].clone() + b[i].clone()) * scale.clone());
+    if !through.iter().all(super::expand::fits) {
+        return None;
+    }
+    segments.push(Segment::LineTo { x, y });
+    let [x, y] = tangent(b);
+    segments.push(Segment::ArcTo { through, x, y });
+    segments.push(last);
+    Some(())
+}
+
 fn path(mut pen: &Node) -> Option<Profile> {
-    let mut segments = vec![];
+    let mut actions = vec![];
     while pen.call() != "path" {
+        actions.push(pen);
+        pen = pen.arg(0)?;
+    }
+    let start = pen.arg(0)?.coords()?;
+    let mut segments = vec![];
+    for pen in actions.into_iter().rev() {
+        if pen.call() == "round" {
+            round_corner(
+                &start,
+                &mut segments,
+                pen.arg(1)?.length()?.positive_length(),
+            )?;
+            continue;
+        }
         segments.push(match pen.call() {
             "tangent_arc" => tangent(pen)?,
             "line" | "line_to" => {
@@ -66,11 +124,9 @@ fn path(mut pen: &Node) -> Option<Profile> {
             }
             _ => return None,
         });
-        pen = pen.arg(0)?;
     }
-    segments.reverse();
     Some(Profile::Path {
-        start: pen.arg(0)?.coords()?,
+        start,
         segments,
         closed: true,
     })
@@ -166,6 +222,67 @@ impl Sketch {
         self.lower_profile(shape, 0, &mut 1024)
     }
 
+    fn rotated(
+        &mut self,
+        shape: &Node,
+        angle: Formula,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Option<PlannedLoop> {
+        *remaining = remaining.checked_sub(1)?;
+        if depth >= 32 {
+            return None;
+        }
+        let rotate = |[x, y]: [Formula; 2]| {
+            [
+                x.clone() * angle.clone().cos() - y.clone() * angle.clone().sin(),
+                x * angle.clone().sin() + y * angle.clone().cos(),
+            ]
+        };
+        Some(match shape.call() {
+            "circle" => PlannedLoop::Circle {
+                center: self.pin(rotate(point(shape, 1)?)),
+                radius: shape.arg(0)?.length()?,
+            },
+            "rectangle" => {
+                let [x, y] = point(shape, 2)?;
+                let dx = shape.arg(0)?.length()?.positive_length() / 2.;
+                let dy = shape.arg(1)?.length()?.positive_length() / 2.;
+                PlannedLoop::Polygon(
+                    [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
+                        .into_iter()
+                        .map(|(i, j)| {
+                            self.pin(rotate([
+                                x.clone() + dx.clone() * i,
+                                y.clone() + dy.clone() * j,
+                            ]))
+                        })
+                        .collect(),
+                )
+            }
+            "join" | "cut" | "common" => {
+                let mut operand = |i| {
+                    Some(Box::new(Profile::Loop(Box::new(self.rotated(
+                        shape.arg(i)?,
+                        angle.clone(),
+                        depth + 1,
+                        remaining,
+                    )?))))
+                };
+                PlannedLoop::Profile2d(Box::new(Profile::Boolean {
+                    op: match shape.call() {
+                        "join" => ProfileBoolOp::Union,
+                        "cut" => ProfileBoolOp::Difference,
+                        _ => ProfileBoolOp::Intersection,
+                    },
+                    left: operand(0)?,
+                    right: operand(1)?,
+                }))
+            }
+            _ => return None,
+        })
+    }
+
     fn lower_profile(
         &mut self,
         shape: &Node,
@@ -190,6 +307,14 @@ impl Sketch {
                 if base.call() == "drawing" {
                     base = base.arg(0)?;
                 }
+                if base.call() == "offset" && base.arg(0)?.call() == "polygon" && !base.extra(2) {
+                    let polygon = self.primitive(base.arg(0)?, Some(shape.arg(1)?.coords()?))?;
+                    return Some(PlannedLoop::Profile2d(Box::new(Profile::Offset {
+                        base: Box::new(Profile::Loop(Box::new(polygon))),
+                        distance: base.arg(1)?.length()?,
+                        join: PlannedCornerJoin::Round,
+                    })));
+                }
                 if !matches!(
                     base.call(),
                     "rectangle" | "rounded_rectangle" | "circle" | "ellipse"
@@ -200,6 +325,12 @@ impl Sketch {
             }
             "turned" => {
                 let base = shape.arg(0)?;
+                if matches!(
+                    base.call(),
+                    "circle" | "rectangle" | "join" | "cut" | "common"
+                ) {
+                    return self.rotated(base, shape.arg(1)?.scalar()?, depth, remaining);
+                }
                 if !matches!(base.call(), "regular" | "regular_polygon") {
                     return None;
                 }
@@ -225,6 +356,31 @@ impl Sketch {
                 Some(profile) => profile,
                 None => return self.primitive(shape, None),
             },
+            "rounded_cross" => {
+                let circle = shape.arg(0)?;
+                let rect = shape.arg(1)?;
+                let center = point(circle, 1)?;
+                let at = point(rect, 2)?;
+                let r = shape.arg(2)?.length()?.positive_length();
+                let expanded = Profile::Boolean {
+                    op: ProfileBoolOp::Union,
+                    left: Box::new(Profile::Loop(Box::new(PlannedLoop::Circle {
+                        center: self.pin(center),
+                        radius: circle.arg(0)?.length()?.positive_length() + r.clone(),
+                    }))),
+                    right: Box::new(Profile::Loop(Box::new(PlannedLoop::RoundedRectangle {
+                        center: self.pin(at),
+                        width: rect.arg(0)?.length()?.positive_length() + r.clone() * 2.,
+                        height: rect.arg(1)?.length()?.positive_length() + r.clone() * 2.,
+                        radius: r.clone() * 2.,
+                    }))),
+                };
+                Profile::Offset {
+                    base: Box::new(expanded),
+                    distance: -r,
+                    join: PlannedCornerJoin::Round,
+                }
+            }
             "close" => path(shape.arg(0)?)?,
             "slot" => Profile::Slot {
                 from: shape.arg(0)?.coords()?,
@@ -306,5 +462,61 @@ impl super::Lower<'_> {
             Kind::Call("extrude", vec![arg(drawing), arg(height), arg(plane)]),
         );
         Some(self.node(span, Kind::Call(op, vec![arg(stock), arg(tool)])))
+    }
+}
+
+impl super::Lower<'_> {
+    pub(super) fn rounded_cross(&mut self, shape: &super::Value) -> Option<super::Value> {
+        let union = shape.arg(0)?;
+        let unwrap = |n| {
+            let d = &union.argument(n)?.value;
+            if d.call() == "drawing" {
+                Some(&d.argument(0)?.value)
+            } else {
+                Some(d)
+            }
+        };
+        let (circle, rect) = (unwrap(0)?, unwrap(1)?);
+        if union.call() != "join"
+            || circle.call() != "circle"
+            || rect.call() != "rectangle"
+            || shape.extra(2)
+        {
+            return None;
+        }
+        let center = point(circle, 1)?;
+        let at = point(rect, 2)?;
+        if center[0] != at[0] {
+            return None;
+        }
+        let r = shape.arg(1)?.length()?;
+
+        let height = rect.arg(1)?.length()? / 2.;
+        let width = rect.arg(0)?.length()? / 2.;
+        let radius = circle.arg(0)?.length()?;
+        let dy = center[1].clone() - at[1].clone();
+        for margin in [
+            width - radius.clone() - r.clone() * 2.,
+            height.clone() - r.clone(),
+            r,
+            radius.clone() - height.clone() + dy.clone(),
+            radius - height - dy,
+        ] {
+            if self.linear_min(margin)? <= 1e-6 {
+                return None;
+            }
+        }
+        Some(self.node(
+            shape.span,
+            super::pattern::call(
+                "rounded_cross",
+                [
+                    circle.clone(),
+                    rect.clone(),
+                    shape.argument(1)?.value.clone(),
+                    shape.clone(),
+                ],
+            ),
+        ))
     }
 }

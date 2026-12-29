@@ -88,7 +88,11 @@ pub(super) fn plane_parts(
 }
 
 impl Sketch {
-    fn pin(&mut self, [x, y]: [Formula; 2]) -> Key {
+    pub(super) fn finish(self, outline: PlannedLoop) -> Option<PlannedSketch> {
+        PlannedSketch::new(self.points, self.rules, outline, vec![]).ok()
+    }
+
+    pub(super) fn pin(&mut self, [x, y]: [Formula; 2]) -> Key {
         let point = key(&format!("p{}", self.points.len()));
         self.points.push(PlannedPoint {
             name: point.clone(),
@@ -295,10 +299,22 @@ impl Sketch {
             }
             "sketch_polygon" => self.constrained(shape),
             "polygon" => {
+                if let Kind::Lists(rows) = &shape.arg(0)?.kind {
+                    if shift.is_some() {
+                        return None;
+                    }
+                    return rows.polygon(self);
+                }
                 let points = shape.arg(0)?.items()?;
                 let corners = points
                     .iter()
-                    .map(|p| Some(self.pin(p.coords()?)))
+                    .map(|p| {
+                        let [x, y] = p.coords()?;
+                        Some(self.pin(match &shift {
+                            Some([dx, dy]) => [x + dx.clone(), y + dy.clone()],
+                            None => [x, y],
+                        }))
+                    })
                     .collect::<Option<_>>()?;
                 Some(PlannedLoop::UnorientedPolygon(corners))
             }
@@ -372,7 +388,7 @@ impl Node {
                 PlannedPlane::xy_offset(z)
             };
             (plane, [x, y])
-        } else if self.arg(5).is_some() {
+        } else if self.arg(4).is_some() || self.arg(5).is_some() {
             // A head starts at the authored mouth even when the stock moves.
             // The drill travels opposite the normal and PR-S1 checks the lip.
             (

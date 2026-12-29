@@ -1724,14 +1724,23 @@ fn build() -> Result<Design> {
     let plain = rectangle(width: 10mm, height: 10mm)?.extrude(4mm)?
     design(parts: [part("wall", drilled)?, part("plain", plain)?])
 }"#;
-    let partial = capture(non_xy_drill).into_complete().unwrap_err();
-    assert!(
-        partial
-            .omissions()
-            .iter()
-            .any(|t| t.what == IntentKind::Features && t.why.contains("wall"))
-    );
-    let kept = partial.into_partial_model();
-    assert_eq!(kept.parts().len(), 1);
-    assert_eq!(kept.parts()[0].name, k("plain"));
+    let plan = model(non_xy_drill);
+    let wall = plan.part(&k("wall")).unwrap().single_body().unwrap();
+    assert!(matches!(
+        wall.then[0].work,
+        Work::Pocket {
+            on: Support::Plane(PlannedPlane::Facing(_)),
+            ..
+        }
+    ));
+    let built = plan.rebuild().unwrap();
+    let expected = interpreted_with(non_xy_drill, &[]);
+    for part in expected.parts() {
+        assert!(
+            built
+                .part(&k(part.name().as_str()))
+                .unwrap()
+                .matches_solid(part.bodies()[0].solid().kernel())
+        );
+    }
 }

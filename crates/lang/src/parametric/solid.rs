@@ -4,9 +4,10 @@ use super::{Kind, Lower, Node, Owner, Resolved, Scope, Site, Value, key};
 use crate::source::Span;
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind,
-    Key, Limit, Measurement, Occurrence, OccurrenceFace, Parameters, PatternOp, PlannedBody,
-    PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep, PlannedMate,
-    PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin, Support, Work,
+    Key, Limit, Measurement, Occurrence, OccurrenceFace, Operand, Parameters, PatternOp,
+    PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
+    PlannedMate, PlannedMateRule, PlannedPart, PlannedPlane, PlannedTransform, StepOrigin, Support,
+    Work,
 };
 use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, v3};
 
@@ -82,6 +83,7 @@ impl Node {
         while let Some(value) = pending.pop() {
             remaining = remaining.checked_sub(1)?;
             match value.call() {
+                "mesh_place" => steps.extend(value.arg(0)?.mesh_place()?),
                 "turn" => value.turn(&mut steps)?,
                 "then" => pending.extend([value.arg(1)?, value.arg(0)?]),
                 _ => steps.push(PlannedTransform::Translate(value.coords()?)),
@@ -283,7 +285,37 @@ impl Node {
         let (first, base) = names.identify(steps.pop()?, key("base"))?;
         let origin = StepOrigin::Authored;
         let mut end_z = None;
-        let work = if let Some((on, sketch, height)) = base.pad() {
+        let mut then = vec![];
+        let work = if base.call() == "extrude"
+            && base.arg(0)?.call() == "with_holes"
+            && let Kind::Lists(rows) = &base.arg(0)?.arg(1)?.kind
+        {
+            let on = match base.arg(2) {
+                Some(p) => p.plane()?,
+                None => PlannedPlane::xy(),
+            };
+            let height = base.arg(1)?.length()?;
+            for sketch in rows.holes()? {
+                then.push(PlannedFeature {
+                    name: names.identify(base, key("hole"))?.0,
+                    origin,
+                    work: Work::Boolean {
+                        op: Boolean::Cut,
+                        tool: Operand::Prism {
+                            on: on.clone(),
+                            sketch,
+                            height: height.clone(),
+                        },
+                    },
+                });
+            }
+            FirstWork::Pad {
+                on,
+                sketch: base.arg(0)?.arg(0)?.profile_sketch()?,
+                height,
+                origin,
+            }
+        } else if let Some((on, sketch, height)) = base.pad() {
             end_z = on.is_canonical_xy().then(|| height.clone());
             FirstWork::Pad {
                 on,
@@ -293,6 +325,8 @@ impl Node {
             }
         } else if let Some(m) = base.mechanical() {
             FirstWork::Mechanical(m)
+        } else if base.call() == "solid" && matches!(base.arg(0)?.call(), "gear" | "mate") {
+            base.arg(0)?.spur(names, &mut then)?
         } else if let Some(shape) = base.advanced_shape() {
             FirstWork::Advanced(shape)
         } else {
@@ -301,7 +335,7 @@ impl Node {
         let mut body = PlannedBody {
             name,
             first: FirstFeature { name: first, work },
-            then: vec![],
+            then,
         };
         if base.call() == "pipe" {
             body.then
@@ -316,7 +350,7 @@ impl Node {
                 }
                 "shell" | "hollow" | "offset" | "resized" => {
                     end_z = None;
-                    Work::ShapeOp(step.shape_op()?)
+                    Work::ShapeOp(step.shape_op(&body.first.name)?)
                 }
                 "moved" => {
                     end_z = None;

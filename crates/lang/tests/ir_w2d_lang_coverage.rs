@@ -279,16 +279,16 @@ fn build() -> Result<Design> {
 }
 
 #[test]
-fn sensor_lid() {
-    use IntentKind::*;
+fn sensor_enclosure() {
     let model = compare(
         include_str!("../../../site/demos/sensor-enclosure/model.fcad"),
         "board_x",
         60.,
-        &[Features, Sketches, Requirements],
+        &[],
     );
-    assert_eq!(model.parts().len(), 1);
-    assert_eq!(model.parts()[0].name.as_str(), "lid");
+    assert_eq!(model.parts().len(), 2);
+    assert_eq!(model.parts()[0].name.as_str(), "base");
+    assert_eq!(model.parts()[1].name.as_str(), "lid");
 }
 
 #[test]
@@ -324,15 +324,16 @@ fn build() -> Result<Design> {
 }
 
 #[test]
-fn sensor_housing_retains_plate() {
+fn sensor_housing_and_plate() {
     let model = compare(
         include_str!("../../../models/ladder/sensor-housing.fcad"),
         "length",
         94.,
-        &[IntentKind::Features, IntentKind::Sketches],
+        &[],
     );
-    assert_eq!(model.parts().len(), 1);
-    assert_eq!(model.parts()[0].name.as_str(), "plate");
+    assert_eq!(model.parts().len(), 2);
+    assert_eq!(model.parts()[0].name.as_str(), "housing");
+    assert_eq!(model.parts()[1].name.as_str(), "plate");
 }
 
 #[test]
@@ -389,8 +390,7 @@ fn crank() {
 #[test]
 fn blower_cover_and_wheel() {
     use IntentKind::*;
-    let mut losses = vec![Sketches, Requirements, Requirements];
-    losses.extend([Features; 30]);
+    let losses = [Features, Sketches, Requirements, Requirements];
     let model = compare(
         include_str!("../../../models/ladder/blower.fcad"),
         "blades",
