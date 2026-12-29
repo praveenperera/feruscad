@@ -58,7 +58,13 @@ fn projects_on_disk() {
 
     let mut rustc = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
     rustc
-        .args(["--edition=2024", "tests/ir_integrated_unit.rs", "-o"])
+        .args([
+            "--edition=2024",
+            "-C",
+            "strip=debuginfo",
+            "tests/ir_integrated_unit.rs",
+            "-o",
+        ])
         .env("FERUSCAD_ROOT", env!("FERUSCAD_ROOT"))
         .arg(&exe);
     for line in String::from_utf8(build).unwrap().lines() {
@@ -79,26 +85,34 @@ fn projects_on_disk() {
         }
     }
     run(&mut rustc);
-    run(Command::new(exe).current_dir(dir.path()));
+    run(Command::new(exe)
+        .env("RAYON_NUM_THREADS", "1")
+        .current_dir(dir.path()));
 }
 
 #[cfg(not(test))]
 fn main() {
-    check_recovery();
-    sdk_patterns();
-    sdk_profiles();
-    sdk_shapes();
-    sdk_mechanical();
-    wave_2c_corpus();
-    wave_2c_fcad_features();
-    partial_corpus();
-    complete_fcad_corpus();
-    range_check_is_invalidated();
-    snap_cover_is_complete_with_live_clearance();
-    explicit_omission_survives_edits_and_reopen();
-    starter_box_and_lid();
-    mated_plates();
-    moved_and_printed_part();
+    std::thread::scope(|scope| {
+        scope.spawn(wave_2c_corpus);
+        scope.spawn(wave_2c_fcad_features);
+        scope.spawn(complete_fcad_corpus);
+        scope.spawn(sdk_mechanical);
+        scope.spawn(wave_2f_and_2h_fcad_corpus);
+        sdk_wave2e_2f_2h_roundtrip();
+        incremental_rebuild_and_selective_checks_on_disk();
+        choice_and_printer_calibration_survive_project_io();
+        check_recovery();
+        sdk_patterns();
+        sdk_profiles();
+        sdk_shapes();
+        partial_corpus();
+        range_check_is_invalidated();
+        snap_cover_is_complete_with_live_clearance();
+        explicit_omission_survives_edits_and_reopen();
+        starter_box_and_lid();
+        mated_plates();
+        moved_and_printed_part();
+    });
 }
 
 #[cfg(not(test))]
@@ -114,7 +128,8 @@ fn reopen(model: &ParametricModel, source: &Source) -> feruscad_project::Project
         metadata: Default::default(),
     })
     .unwrap();
-    let path = std::path::Path::new("design.fcadproj");
+    let archive = format!("design-{:?}.fcadproj", std::thread::current().id());
+    let path = std::path::Path::new(&archive);
     let digest = save_project(&project, path).unwrap();
     let back = open_project(path).unwrap();
     assert!(back.report.is_clean(), "{:?}", back.report);
@@ -127,6 +142,7 @@ fn reopen(model: &ParametricModel, source: &Source) -> feruscad_project::Project
     for (before, after) in model.parts().iter().zip(opened.parts()) {
         assert_eq!(before.name, after.name);
         assert_eq!(before.print_settings, after.print_settings);
+        assert_eq!(before.manufacturing, after.manufacturing);
     }
     assert_eq!(model.requirements().len(), opened.requirements().len());
     for ((before, _), (after, _)) in model.requirements().zip(opened.requirements()) {
@@ -220,7 +236,11 @@ fn assert_geometry(built: &Rebuilt, fresh: &Design) {
         let place = occurrence.place;
         let print = part.print.unwrap_or(Placement::STILL);
         let bed = expected.to_bed_frame().unwrap();
-        let lift = -actual.moved(print.map()).unwrap().bounds().low.z;
+        let lift = if print == Placement::STILL {
+            -actual.bounds().low.z
+        } else {
+            -actual.moved(print.map()).unwrap().bounds().low.z
+        };
         for point in [
             v3(0., 0., 0.),
             v3(1., 0., 0.),
@@ -249,10 +269,18 @@ fn evaluate(source: &Source, model: &ParametricModel, edits: Edits<'_>) -> ferus
             (name.to_owned(), amount.to_string())
         })
         .collect::<Vec<_>>();
+    evaluate_with_printer(source, &sizes, Printer::unmeasured())
+}
+
+fn evaluate_with_printer(
+    source: &Source,
+    sizes: &[(String, String)],
+    printer: Printer,
+) -> feruscad_lang::Outcome {
     capture::run(&Job {
         source,
-        sizes: &sizes,
-        printer: Printer::unmeasured(),
+        sizes,
+        printer,
         limits: Default::default(),
         read: &|_| unreachable!(),
     })
@@ -754,7 +782,6 @@ fn wave_2c_corpus() {
     for (path, input, value) in [
         ("examples/funnel.fcad", "width", 90.),
         ("examples/screw.fcad", "diameter", 10.),
-        ("examples/starter.fcad", "width", 72.),
         ("models/ladder/crank-slider.fcad", "throw", 12.),
         ("models/ladder/flanged-hub.fcad", "screws", 4.),
         ("models/ladder/lidded-box.fcad", "height", 50.),
@@ -781,7 +808,7 @@ fn sdk_design(parts: Vec<Part>) -> Design {
     Design::new(&Printer::unmeasured(), parts, vec![], vec![]).unwrap()
 }
 
-fn sdk_initial(design: Design) -> Rebuilt {
+fn sdk_initial(design: &Design) -> Rebuilt {
     let model = design.to_parametric().unwrap().into_complete().unwrap();
     assert!(model.transfers().is_empty());
     nominal(
@@ -799,8 +826,9 @@ fn sdk_features<const N: usize>(
     changes: [f64; N],
     make: impl Fn([f64; N]) -> feruscad::Result<Design>,
 ) {
-    let initial = sdk_initial(make(defaults).unwrap());
-    assert_geometry(&initial, &make(defaults).unwrap());
+    let fresh = make(defaults).unwrap();
+    let initial = sdk_initial(&fresh);
+    assert_geometry(&initial, &fresh);
     let edits: Vec<_> = names.into_iter().zip(changes).collect();
     let after = edited(initial.model(), &edits).rebuild().unwrap();
     assert_eq!(after.model().open_requirements().count(), 0);
@@ -961,7 +989,8 @@ fn sdk_mechanical() {
                 .with_relief(Relief::By(mm(width / 50.)))?;
             Ok(sdk_design(vec![part]))
         };
-        let initial = sdk_initial(make(5.).unwrap());
+        let fresh = make(5.).unwrap();
+        let initial = sdk_initial(&fresh);
         let mut model = initial.model().clone();
         for (label, value) in [(dimension, 6.), ("brim", 6.), ("first_layer_relief", 0.12)] {
             let mut keys = model.parameters().formulas().iter().filter(|(k, _)| {
@@ -974,10 +1003,10 @@ fn sdk_mechanical() {
             model = model.with_parameter(input, Formula::mm(value)).unwrap();
         }
         let after = model.rebuild().unwrap();
-        for (built, width) in [(&initial, 5.), (&after, 6.)] {
-            assert_geometry(built, &make(width).unwrap());
-            assert_print(built, name, width);
-        }
+        assert_geometry(&initial, &fresh);
+        assert_print(&initial, name, 5.);
+        assert_geometry(&after, &make(6.).unwrap());
+        assert_print(&after, name, 6.);
     }
 }
 
@@ -1015,7 +1044,7 @@ fn check_recovery() {
     .unwrap()
     .with_parameters(&scope)
     .unwrap();
-    let initial = sdk_initial(design);
+    let initial = sdk_initial(&design);
     let model = initial.model();
     assert_eq!(model.open_requirements().count(), 0);
     let mut exercised = 0;
@@ -1060,4 +1089,407 @@ fn check_recovery() {
         exercised += 1;
     }
     assert_eq!(exercised, 5);
+}
+
+#[cfg_attr(test, test)]
+fn wave_2f_and_2h_fcad_corpus() {
+    std::thread::scope(|scope| {
+        for (path, input, value) in [
+            ("crates/lang/tests/ir_completeness/wave2e.fcad", "h", 9.),
+            (
+                "crates/lang/tests/ir_completeness/wave2f.fcad",
+                "extra",
+                0.1,
+            ),
+            ("examples/starter.fcad", "width", 72.),
+            ("models/ladder/vented-shell.fcad", "length", 110.),
+            ("models/ladder/step-drive.fcad", "thick", 4.),
+            ("models/ladder/lock-clamp.fcad", "handle", 65.),
+            ("models/ladder/ball-mount.fcad", "stem", 36.),
+        ] {
+            scope.spawn(move || replay_fcad(path, &[(input, value)], &[]));
+        }
+        let panel = include_str!("../../../models/ladder/lattice-panel.fcad")
+            .replace("cells: Int = 4 in 2..=6", "cells: Int = 2 in 2..=3");
+        let source = Source::new("lattice-panel.fcad", panel);
+        assert_fcad_integrated_roundtrip(&source, &[&[("cells", 3.)]], &[]);
+    });
+}
+
+#[cfg_attr(test, test)]
+fn choice_and_printer_calibration_survive_project_io() {
+    use feruscad_lang::parametric::lower_with_context;
+
+    let source = Source::new(
+        "fit.fcad",
+        r#"//! Calibrated block pair
+/// Hole diameter
+input diameter: Length = 6mm in 4mm..=10mm
+/// Running fit
+input fit: Fit = .Sliding
+fn build() -> Result<Design> {
+    let height = printer.hole(diameter)
+    let depth = 8mm + printer.gap(fit)
+    let left = part("left", box(width: 10mm, depth, height, center: (0mm,0mm,0mm))?,
+        brim: .Auto, plate: 1, spot: (diameter, -diameter), supports: .FromBed, most_reach: diameter)?
+    let right = part("right", box(width: 10mm, depth, height, center: (10.27mm,0mm,0mm))?)?
+    design(parts: [left, right], fits: [fit_of(left, right, fit, pulled: Z * 1mm)?])
+}"#,
+    );
+    let printer = Printer::unmeasured()
+        .with_gap(Fit::Sliding, mm(0.27))
+        .unwrap()
+        .with_gap(Fit::Loose, mm(0.55))
+        .unwrap()
+        .with_hole_allowance(mm(0.4))
+        .unwrap();
+    let model = lower_with_context(&source, key("pair"), &printer, &|_| unreachable!())
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let initial = nominal(model, &source);
+    let profile = initial.model().printer().unwrap();
+    assert_eq!(
+        (profile.sliding, profile.loose, profile.hole_compensation),
+        (0.27, 0.55, 0.4)
+    );
+    let fit = key("fit");
+    let loose = initial
+        .model()
+        .with_choice(&fit, "Loose")
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    let larger = loose
+        .model()
+        .with_parameter(&key("diameter"), Formula::mm(8.))
+        .unwrap()
+        .rebuild()
+        .unwrap();
+    for (built, selected, diameter, passes) in [
+        (&initial, "Sliding", 6., true),
+        (&loose, "Loose", 6., false),
+        (&larger, "Loose", 8., false),
+    ] {
+        let model = built.model();
+        assert_eq!(model.parameters().selected(&fit), Some(selected));
+        let part = &model.parts()[0];
+        let limits = &part.manufacturing;
+        let value = |f: &Formula| model.parameters().value_of(f).unwrap().value;
+        assert!(limits.auto_brim);
+        assert_eq!(limits.plate, Some(1));
+        assert_eq!(
+            limits.spot.as_ref().unwrap().each_ref().map(value),
+            [diameter, -diameter]
+        );
+        assert_eq!(value(limits.most_reach.as_ref().unwrap()), diameter);
+        assert_eq!(
+            part.print_settings.as_ref().unwrap().supports,
+            Some(feruscad_files::parametric::PlannedSupports::FromBed)
+        );
+        let sizes = [
+            ("fit".to_owned(), selected.to_owned()),
+            ("diameter".to_owned(), format!("{diameter}mm")),
+        ];
+        let mut outcome = evaluate_with_printer(&source, &sizes, printer.clone());
+        let fresh = match outcome.take_result() {
+            BuildOutcome::Design(design) => design,
+            other => panic!("{other:?}"),
+        };
+        assert_geometry(built, &fresh);
+        let report = match fresh.verify(&Exceptions::none()) {
+            Ok(ok) => ok.report().clone(),
+            Err(err) => err.report,
+        };
+        let mut answers = report
+            .answers
+            .iter()
+            .filter(|a| a.subject == Subject::Clearance);
+        let verdict = answers.next().unwrap().verdict;
+        assert!(answers.next().is_none());
+        let (req, status) = model
+            .requirements()
+            .find(|(r, _)| matches!(r.check, Check::Clearance { .. }))
+            .unwrap();
+        assert!(model.parameters().is_fit_of(&req.name));
+        assert!(
+            matches!(
+                (passes, verdict, status),
+                (true, Verdict::Holds(_), Status::Measured)
+                    | (false, Verdict::Fails(_), Status::Failed { .. })
+            ),
+            "{selected}: {verdict:?} vs {status:?}"
+        );
+        assert_eq!(model.open_requirements().count(), usize::from(!passes));
+    }
+}
+
+#[cfg_attr(test, test)]
+fn incremental_rebuild_and_selective_checks_on_disk() {
+    let make = |width| {
+        let mut scope = ParamScope::new();
+        let mut parts = Vec::new();
+        let mut checks = Vec::new();
+        for (driver, name, value) in [("a", "left", width), ("b", "right", 7.)] {
+            let w = scope.declare(driver, mm(value), mm(4.)..=mm(16.)).unwrap();
+            let solid = Solid::block_dim(&w, mm(5.), mm(4.), Point3::ORIGIN).unwrap();
+            let part = Part::new(name, &solid).unwrap();
+            checks.push(Requirement::volume_at_most(&part, Volume::mm3(200.)).unwrap());
+            parts.push(part);
+        }
+        Design::new(&Printer::unmeasured(), parts, vec![], checks)
+            .unwrap()
+            .with_parameters(&scope)
+            .unwrap()
+    };
+    let model = make(8.).to_parametric().unwrap().into_complete().unwrap();
+    #[cfg(not(test))]
+    let mut project = reopen(
+        model.rebuild().unwrap().model(),
+        &Source::new(
+            "ir_integrated_unit.rs",
+            include_str!("ir_integrated_unit.rs"),
+        ),
+    );
+    #[cfg(not(test))]
+    let model = project.model();
+    let mut previous = model.rebuild().unwrap();
+    assert_eq!(previous.model().open_requirements().count(), 0);
+    let left = key("left_volume_at_most");
+    let right = key("right_volume_at_most");
+    for (width, was_valid) in [(12., true), (9., false)] {
+        let changed = previous
+            .model()
+            .with_parameter(&key("a"), Formula::mm(width))
+            .unwrap();
+        assert!(matches!(
+            changed.status(&left),
+            Ok(Status::Invalidated {
+                held_before,
+                ..
+            }) if *held_before == was_valid
+        ));
+        #[cfg(test)]
+        let (built, report) = changed.rebuild_from(&previous).unwrap();
+        #[cfg(not(test))]
+        let (built, report) = {
+            let edited = project.with_model(changed, Default::default()).unwrap();
+            let full = edited.clone().rechecked().unwrap();
+            let (current, built, report) = edited.rechecked_from(&previous).unwrap();
+            assert_eq!(current.verifications().len(), 6);
+            assert!(current.verifications().all(|(_, s)| s.is_current()));
+            assert!(current.verifications().eq(full.verifications()));
+            project = current;
+            (built, report)
+        };
+        assert_eq!(report.rebuilt_parts, [key("left")]);
+        assert_eq!(report.reused_parts, [key("right")]);
+        assert_eq!(
+            report.rechecked_requirements,
+            [key("a_min"), key("a_max"), left.clone()]
+        );
+        assert_eq!(
+            report.reused_requirements,
+            [key("b_min"), key("b_max"), right.clone()]
+        );
+        for (name, reused) in [("left", false), ("right", true)] {
+            let body = |build: &Rebuilt| {
+                build
+                    .part(&key(name))
+                    .unwrap()
+                    .single_body()
+                    .unwrap()
+                    .solid
+                    .clone()
+            };
+            assert_eq!(
+                std::sync::Arc::ptr_eq(&body(&previous), &body(&built)),
+                reused
+            );
+        }
+        assert_geometry(&built, &make(width));
+        assert_eq!(*built.model().status(&right).unwrap(), Status::Measured);
+        if width > 10. {
+            assert!(matches!(
+                built.model().status(&left).unwrap(),
+                Status::Failed { .. }
+            ));
+            assert_eq!(built.model().open_requirements().count(), 1);
+        } else {
+            assert_eq!(*built.model().status(&left).unwrap(), Status::Measured);
+            assert_eq!(built.model().open_requirements().count(), 0);
+        }
+        previous = built;
+    }
+}
+
+#[cfg_attr(test, test)]
+fn sdk_wave2e_2f_2h_roundtrip() {
+    use feruscad::{
+        Font, Implicit, LatticeSurface, Loop,
+        OperationKind::{
+            Bar, BeveledExtrude, Draft, Engraved, FilletEach, Frame, Raised, Roof, Split, Stretch,
+            Sweep, Thicken, ThreadRidge,
+        },
+        Plane, RidgeOptions, Sampling, Wire, edges,
+    };
+
+    let origin = Point3::ORIGIN;
+    let at = |x, y, z| Point3::new(mm(x), mm(y), mm(z));
+    let stock = Solid::block(mm(30.), mm(20.), mm(10.), origin)
+        .unwrap()
+        .named("plate")
+        .unwrap();
+    let face = FaceName::feature("plate");
+    let font = Font::parse(include_bytes!("../../../fonts/inter/Inter-Bold-subset.ttf")).unwrap();
+    for kind in [
+        Sweep,
+        BeveledExtrude,
+        ThreadRidge,
+        Thicken,
+        Draft,
+        Stretch,
+        Bar,
+        Frame,
+        Roof,
+        Split,
+        FilletEach,
+        Raised,
+        Engraved,
+    ] {
+        eprintln!("{kind:?}");
+        let make = |size| -> feruscad::Result<Design> {
+            let r = mm(size);
+            let b = at(10., 0., 0.);
+            let solid = match kind {
+                Sweep => Loop::circle(r)?.drawing().sweep(
+                    &Wire::lines(&[at(0., 0., -6.), origin])?,
+                    &Default::default(),
+                )?,
+                BeveledExtrude => Loop::rectangle(mm(12.), mm(8.))?
+                    .drawing()
+                    .extrude_beveled(Plane::ground(), mm(6.), r)?,
+                ThreadRidge => Solid::thread_ridge(
+                    mm(4.),
+                    r,
+                    mm(6.),
+                    &RidgeOptions {
+                        half_width: Some(mm(0.25)),
+                        ..Default::default()
+                    },
+                )?,
+                Thicken => stock.thicken(stock.named_faces(&face.end())?, r)?,
+                Draft => stock.draft(
+                    stock.named_faces(&face.side(0, 4))?,
+                    Plane::level(mm(-5.))?,
+                    degrees(size),
+                )?,
+                Stretch => stock.stretched(Plane::ground(), r)?,
+                Bar => feruscad::Bar::new(origin, b, r).solid()?,
+                Frame => Solid::frame(
+                    &[
+                        feruscad::Bar::new(origin, b, r),
+                        feruscad::Bar::new(b, at(10., 12., 0.), r),
+                    ],
+                    &Default::default(),
+                )?,
+                Roof => Loop::rectangle(mm(12.), mm(10.))?
+                    .drawing()
+                    .roof(degrees(size))?,
+                Split => stock.halved(Plane::level(r)?)?.front.unwrap(),
+                FilletEach => stock.fillet_each(&[
+                    (stock.find_edges(&edges().at(at(0., -10., 5.)))?, r),
+                    (stock.find_edges(&edges().at(at(0., 10., 5.)))?, mm(0.8)),
+                ])?,
+                Raised | Engraved => {
+                    let skin = stock.skin_at(at(-4., -4., 5.), Direction::Y)?;
+                    let text = font.draw("H", r)?;
+                    if kind == Raised {
+                        stock.raised(&text, &skin, mm(1.))?
+                    } else {
+                        stock.engraved(&text, &skin, mm(1.))?
+                    }
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(solid.construction().operation(), Some(kind));
+            Ok(sdk_design(vec![Part::new("sample", &solid)?]))
+        };
+        let size = match kind {
+            Roof => 40.,
+            Raised | Engraved => 6.,
+            _ => 1.25,
+        };
+        let formula = if matches!(kind, Draft | Roof) {
+            Formula::degrees
+        } else {
+            Formula::mm
+        };
+        let design = make(size).unwrap();
+        let initial = sdk_initial(&design);
+        assert_geometry(&initial, &design);
+        let mut drivers = initial
+            .model()
+            .parameters()
+            .formulas()
+            .iter()
+            .filter(|(_, f)| *f == formula(size));
+        let driver = &drivers.next().unwrap().0;
+        assert!(drivers.next().is_none(), "{kind:?}");
+        let next = size * 1.2;
+        let edited = initial
+            .model()
+            .with_parameter(driver, formula(next))
+            .unwrap()
+            .rebuild()
+            .unwrap();
+        assert_geometry(&edited, &make(next).unwrap());
+        assert_ne!(
+            initial.parts()[0].single_body().unwrap().solid.volume(),
+            edited.parts()[0].single_body().unwrap().solid.volume(),
+            "{kind:?}"
+        );
+    }
+
+    sdk_features(["width"], [6.], [7.], |[width]| {
+        let mut scope = ParamScope::new();
+        let w = scope.declare("width", mm(width), mm(5.)..=mm(8.))?;
+        let points = [origin, at(6., 0., 0.), at(0., 6., 0.), at(0., 0., 5.)];
+        let faces = [vec![0, 2, 1], vec![0, 1, 3], vec![1, 2, 3], vec![2, 0, 3]];
+        let heights = [vec![mm(0.), mm(1.)], vec![mm(0.5), mm(0.)]];
+        let section = |solid: Solid| -> feruscad::Result<Solid> {
+            Ok(solid
+                .halved_dim(Plane::level_dim(&w / 10.)?)?
+                .front
+                .unwrap())
+        };
+        let stock = Solid::block_dim(&w, mm(6.), mm(6.), origin)?.named("stock")?;
+        let tool = Solid::block_dim(mm(5.), mm(4.), &w / 2., at(2., 0., 0.))?;
+        let top = stock.named_faces(&FaceName::feature("stock").end())?;
+        let grid = Sampling::across(12)?.padded(3)?;
+        let cells = Sampling::cell(mm(0.5))?.padded(2)?;
+        let lattice = Implicit::lattice(LatticeSurface::Gyroid, mm(8.), mm(1.2))?;
+        sdk_design(vec![
+            Part::new("polyhedron", &section(Solid::polyhedron(&points, &faces)?)?)?,
+            Part::new("point-hull", &section(Solid::hull_of_points(&points)?)?)?,
+            Part::new(
+                "relief",
+                &section(Solid::relief(&heights, mm(3.), mm(4.), mm(1.))?)?,
+            )?,
+            Part::new("voxel-join", &stock.voxel_join(&tool, grid)?)?,
+            Part::new("voxel-cut", &stock.voxel_cut(&tool, cells)?)?,
+            Part::new("lattice", &stock.latticed(&lattice, cells)?)?,
+            Part::new("infill", &stock.infilled(&lattice, mm(1.25), cells)?)?,
+            Part::new(
+                "any-shell",
+                &stock.any_shell(top, mm(1.), Some(mm(0.25)))?.solid,
+            )?,
+            Part::new(
+                "any-offset",
+                &stock.any_offset(mm(-0.5), Some(mm(0.2)))?.solid,
+            )?,
+            Part::new("simplify", &stock.simplified()?)?,
+        ])
+        .with_parameters(&scope)
+    });
 }
