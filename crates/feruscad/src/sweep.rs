@@ -6,8 +6,10 @@ use feruscad_kernel as kernel;
 use feruscad_units::{Angle, Length};
 
 use crate::drawing::Drawing;
+use crate::fault::InStep;
 use crate::fault::{Fault, FaultCode, Result};
 use crate::operation::Source;
+use crate::parametric::{AdvancedShape, Dim, ScopeTag, ShapeRecipe};
 use crate::place::Direction;
 use crate::solid::Solid;
 use crate::wire::Wire;
@@ -273,6 +275,16 @@ impl From<SweepChange> for kernel::SweepChange {
     }
 }
 
+impl SweepOptions {
+    fn replayable(&self) -> bool {
+        *self
+            == Self {
+                up: self.up,
+                ..Default::default()
+            }
+    }
+}
+
 impl From<&SweepOptions> for kernel::SweepOptions {
     fn from(options: &SweepOptions) -> Self {
         Self {
@@ -314,7 +326,16 @@ impl Drawing {
     /// and which radius works
     pub fn sweep(&self, path: &Wire, options: &SweepOptions) -> Result<Solid> {
         let step = "sweep";
-        kernel::sweep(self.only_area(step)?, &path.0, &options.into()).along(step, &path.0)
+        let made =
+            kernel::sweep(self.only_area(step)?, &path.0, &options.into()).along(step, &path.0)?;
+        if !options.replayable() {
+            return Ok(made);
+        }
+        Ok(made.with_shape(ShapeRecipe::advanced(AdvancedShape::Sweep {
+            drawing: self.1.clone(),
+            path: path.clone(),
+            up: options.up,
+        })))
     }
 }
 
@@ -330,18 +351,55 @@ impl Solid {
         change: SweepChange,
         options: &SweepOptions,
     ) -> Result<Self> {
-        let step = "sweep between drawings";
         let stops = stops
             .iter()
-            .map(|stop| stop.in_kernel(step))
+            .map(|stop| (Dim::fixed(stop.part), stop.drawing.clone()))
+            .collect::<Vec<_>>();
+        Self::sweep_between_dim(&stops, path, change, options)
+    }
+
+    /// Sweep through drawings at formula-driven shares of the path.
+    pub fn sweep_between_dim(
+        stops: &[(Dim<f64>, Drawing)],
+        path: &Wire,
+        change: SweepChange,
+        options: &SweepOptions,
+    ) -> Result<Self> {
+        let step = "sweep between drawings";
+        ScopeTag::all(stops.iter().map(|(share, d)| share.tag().with(d.1.tag())))
+            .unmixed()
+            .step(step)?;
+        let sections = stops
+            .iter()
+            .map(|(share, d)| {
+                Ok(kernel::SweepStop {
+                    at: share.value(),
+                    profile: d.only_area(step)?.clone(),
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
-        let made = kernel::sweep_between(&stops, &path.0, change.into(), &options.into());
+        let made = kernel::sweep_between(&sections, &path.0, change.into(), &options.into());
         made.map_err(|e| match (e, change) {
             (kernel::SweepError::Bulges { by, .. }, SweepChange::Smooth { bulge }) => {
                 Fault::of_sweep(step, e, Some(&path.0)).measured(Length::mm(by), bulge)
             }
             (e, _) => Fault::of_sweep(step, e, Some(&path.0)),
         })
-        .map(|s| Source::Sweep.make(s))
+        .map(|s| {
+            let made = Source::Sweep.make(s);
+            let straight = change == SweepChange::Straight;
+            if !options.replayable() || !(straight || change == SweepChange::default()) {
+                return made;
+            }
+            made.with_shape(ShapeRecipe::advanced(AdvancedShape::SweepBetween {
+                stops: stops
+                    .iter()
+                    .map(|(at, d)| (at.clone(), d.1.clone()))
+                    .collect(),
+                path: path.clone(),
+                straight,
+                up: options.up,
+            }))
+        })
     }
 }

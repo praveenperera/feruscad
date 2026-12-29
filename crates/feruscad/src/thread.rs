@@ -3,8 +3,9 @@
 use feruscad_kernel::{self as kernel, Hand, Tolerance};
 use feruscad_units::{Angle, Length};
 
-use crate::fault::{Fault, FaultCode, Result};
+use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::Source;
+use crate::parametric::{AdvancedShape, Dim, ScopeTag, ShapeRecipe};
 use crate::solid::Solid;
 use crate::sweep::SweptStep;
 
@@ -183,8 +184,22 @@ impl Solid {
         height: Length,
         options: &RidgeOptions,
     ) -> Result<Self> {
+        Self::thread_ridge_dim(radius, pitch, height, options)
+    }
+
+    /// A thread ridge whose wall radius, pitch and height may be formulas.
+    pub fn thread_ridge_dim(
+        radius: impl Into<Dim<Length>>,
+        pitch: impl Into<Dim<Length>>,
+        height: impl Into<Dim<Length>>,
+        options: &RidgeOptions,
+    ) -> Result<Self> {
+        let (radius, pitch, height) = (radius.into(), pitch.into(), height.into());
+        ScopeTag::all([radius.tag(), pitch.tag(), height.tag()])
+            .unmixed()
+            .step("thread ridge")?;
         let mm = Length::in_mm;
-        let options = kernel::RidgeOptions {
+        let how = kernel::RidgeOptions {
             depth: options.depth.map(mm),
             half_width: options.half_width.map(mm),
             crest: mm(options.crest),
@@ -192,7 +207,26 @@ impl Solid {
             inward: options.inward,
             tolerance: Tolerance::STANDARD,
         };
-        kernel::thread_ridge(mm(radius), mm(pitch), mm(height), &options).swept(Source::ThreadRidge)
+        let made = kernel::thread_ridge(
+            mm(radius.value()),
+            mm(pitch.value()),
+            mm(height.value()),
+            &how,
+        )
+        .swept(Source::ThreadRidge)?;
+        if options.hand != Hand::Right || options.inward {
+            return Ok(made);
+        }
+        Ok(
+            made.with_shape(ShapeRecipe::advanced(AdvancedShape::ThreadRidge {
+                radius,
+                pitch,
+                height,
+                depth: options.depth.map(Dim::fixed),
+                half_width: options.half_width.map(Dim::fixed),
+                crest: options.crest.into(),
+            })),
+        )
     }
 }
 

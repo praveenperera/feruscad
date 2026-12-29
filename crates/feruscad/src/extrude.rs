@@ -9,7 +9,7 @@ use feruscad_units::{Angle, Length};
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::{Source, SourceShape, Transform};
-use crate::parametric::{Dim, ScopeTag, ShapeRecipe, SolidRecipe};
+use crate::parametric::{AdvancedShape, Dim, ScopeTag, ShapeRecipe, SolidRecipe};
 use crate::place::Plane;
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -126,10 +126,39 @@ impl Drawing {
     /// The solid from a plane up to a height, with a flat bevel of 45 degrees along all edges of
     /// both ends
     pub fn extrude_beveled(&self, plane: Plane, height: Length, bevel: Length) -> Result<Solid> {
+        self.extrude_beveled_dim(plane, height, bevel)
+    }
+
+    /// Bevel both ends with editable height and bevel size.
+    pub fn extrude_beveled_dim(
+        &self,
+        plane: Plane,
+        height: impl Into<Dim<Length>>,
+        bevel: impl Into<Dim<Length>>,
+    ) -> Result<Solid> {
+        let (height, bevel) = (height.into(), bevel.into());
+        self.1
+            .tag()
+            .with(height.tag())
+            .with(bevel.tag())
+            .unmixed()
+            .step("beveled extrude")?;
         let sheet = (*self.0).clone().on(plane.0);
-        sheet
-            .extrude_beveled(height.in_mm(), bevel.in_mm(), Tolerance::STANDARD)
-            .swept(Source::BeveledExtrude)
+        let made = sheet
+            .extrude_beveled(
+                height.value().in_mm(),
+                bevel.value().in_mm(),
+                Tolerance::STANDARD,
+            )
+            .swept(Source::BeveledExtrude)?;
+        Ok(
+            made.with_shape(ShapeRecipe::advanced(AdvancedShape::BeveledExtrude {
+                drawing: self.1.clone(),
+                plane,
+                height,
+                bevel,
+            })),
+        )
     }
 
     /// The solid from a plane to wherever its walls meet another solid, such as a post under a

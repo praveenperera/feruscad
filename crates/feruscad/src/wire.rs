@@ -4,15 +4,39 @@ use feruscad_kernel::{self as kernel, Hand, ShapeError, Tolerance, TurnOptions, 
 use feruscad_units::Length;
 
 use crate::fault::{Fault, InStep, Result};
+use crate::parametric::{DimPoint3, ScopeTag};
 use crate::place::{Axis, Direction, Move};
 use crate::point::Point3;
+
+#[derive(Clone, Debug)]
+pub(crate) enum WireRecipe {
+    Literal,
+    Lines(Vec<DimPoint3>),
+    Arc(Box<[DimPoint3; 3]>),
+    Unsupported,
+}
+
+impl WireRecipe {
+    pub(crate) fn tag(&self) -> ScopeTag {
+        let points: &[_] = match self {
+            Self::Lines(points) => points,
+            Self::Arc(points) => &points[..],
+            _ => &[],
+        };
+        ScopeTag::all(points.iter().map(DimPoint3::tag))
+    }
+
+    fn can_evaluate(&self) -> bool {
+        !matches!(self, Self::Unsupported) && self.tag() == ScopeTag::Literal
+    }
+}
 
 /// A chain of lines and curves in space, open or closed, such as the outline of a sail or a rib
 /// that a surface follows, or the path of a sweep
 ///
 /// [`Path::on`](crate::Path::on) and [`Loop::on`](crate::Loop::on) lay a drawing on a plane
 #[derive(Clone, Debug)]
-pub struct Wire(pub(crate) kernel::Wire, pub(crate) Option<V3>);
+pub struct Wire(pub(crate) kernel::Wire, pub(crate) WireRecipe);
 
 impl PartialEq for Wire {
     fn eq(&self, other: &Self) -> bool {
@@ -22,7 +46,7 @@ impl PartialEq for Wire {
 
 impl Wire {
     pub(crate) fn of_kernel(wire: kernel::Wire) -> Self {
-        Self(wire, None)
+        Self(wire, WireRecipe::Literal)
     }
 
     fn made(made: std::result::Result<kernel::Wire, ShapeError>, step: &str) -> Result<Self> {
@@ -34,16 +58,37 @@ impl Wire {
         Self::made(kernel::Wire::lines(&in_mm(points)), "lines")
     }
 
+    /// Straight lines through points with formula-driven coordinates.
+    pub fn lines_dim(points: &[DimPoint3]) -> Result<Self> {
+        let recipe = WireRecipe::Lines(points.to_vec());
+        recipe.tag().unmixed().step("lines")?;
+        let points = points.iter().map(|p| p.value().into()).collect::<Vec<_>>();
+        Ok(Self(kernel::Wire::lines(&points).step("lines")?, recipe))
+    }
+
     /// An arc of a circle through a point on its way to another
     pub fn arc(
         from: impl Into<Point3>,
         through: impl Into<Point3>,
         to: impl Into<Point3>,
     ) -> Result<Self> {
-        let [from, through, to] = [from.into(), through.into(), to.into()].map(V3::from);
-        // The kernel stores a circular turn. Keep the authored point for edits.
-        let wire = kernel::Wire::arc_through(from, through, to).step("arc")?;
-        Ok(Self(wire, Some(through)))
+        Self::arc_dim(from.into(), through.into(), to.into())
+    }
+
+    /// A circular arc with three formula-driven points.
+    pub fn arc_dim(
+        from: impl Into<DimPoint3>,
+        through: impl Into<DimPoint3>,
+        to: impl Into<DimPoint3>,
+    ) -> Result<Self> {
+        let points = [from.into(), through.into(), to.into()];
+        let [a, b, c] = points.each_ref().map(|p| p.value().into());
+        let recipe = WireRecipe::Arc(Box::new(points));
+        recipe.tag().unmixed().step("arc")?;
+        Ok(Self(
+            kernel::Wire::arc_through(a, b, c).step("arc")?,
+            recipe,
+        ))
     }
 
     /// A full circle. The axis goes through its center
@@ -128,15 +173,23 @@ impl Wire {
 
     /// One wire from several that meet end to end, in any order
     pub fn joined(wires: &[Self]) -> Result<Self> {
-        Self::made(
+        let mut wire = Self::made(
             kernel::Wire::joined(wires.iter().map(|w| &w.0)),
             "joined wires",
-        )
+        )?;
+        if !wires.iter().all(|w| w.1.can_evaluate()) {
+            wire.1 = WireRecipe::Unsupported;
+        }
+        Ok(wire)
     }
 
     /// Moves, turns, mirrors or stretches it
     pub fn moved(&self, by: impl Into<Move>) -> Result<Self> {
-        Self::made(self.0.moved(by.into().0), "move")
+        let mut wire = Self::made(self.0.moved(by.into().0), "move")?;
+        if !self.1.can_evaluate() {
+            wire.1 = WireRecipe::Unsupported;
+        }
+        Ok(wire)
     }
 
     /// Whether it ends where it starts
@@ -168,7 +221,13 @@ impl Wire {
     /// The same from its end to its start
     #[must_use]
     pub fn reversed(&self) -> Self {
-        Self(self.0.reversed(), self.1)
+        let mut recipe = self.1.clone();
+        match &mut recipe {
+            WireRecipe::Lines(points) => points.reverse(),
+            WireRecipe::Arc(points) => points.reverse(),
+            _ => {}
+        }
+        Self(self.0.reversed(), recipe)
     }
 
     /// Its length along all curves

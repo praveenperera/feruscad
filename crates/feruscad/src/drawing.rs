@@ -135,10 +135,16 @@ impl Loop {
 
     /// An ellipse around the origin with its radii along x and y
     pub fn ellipse(x: Length, y: Length) -> Result<Self> {
-        Self::of_kernel(
-            kernel::Loop::ellipse(x.in_mm(), y.in_mm()).step("ellipse")?,
-            "ellipse",
-        )
+        Self::ellipse_dim(x, y)
+    }
+
+    /// An ellipse with formula-driven semi-axes. Use `moved_dim` to set its center.
+    pub fn ellipse_dim(x: impl Into<Dim<Length>>, y: impl Into<Dim<Length>>) -> Result<Self> {
+        let (x, y) = (x.into(), y.into());
+        let step = "ellipse";
+        x.tag().with(y.tag()).unmixed().step(step)?;
+        let made = kernel::Loop::ellipse(x.value().in_mm(), y.value().in_mm()).step(step)?;
+        Ok(Self::of_kernel(made, step)?.authored(ProfileRecipe::Ellipse(x, y).outline()))
     }
 
     /// Equal sides at equal angles around the origin, with a flat side below. `across` is the size
@@ -190,7 +196,11 @@ impl Loop {
 
     /// Lays it on a plane in space, as an outline of a loft or the loop of a patch
     pub fn on(&self, plane: Plane) -> Wire {
-        Wire::of_kernel(self.0.loops()[0].on(plane.0))
+        let mut wire = Wire::of_kernel(self.0.loops()[0].on(plane.0));
+        if self.1.tag() != ScopeTag::Literal || matches!(*self.1.outline, Outline::Unsupported) {
+            wire.1 = crate::wire::WireRecipe::Unsupported;
+        }
+        wire
     }
 
     /// The area inside as a drawing

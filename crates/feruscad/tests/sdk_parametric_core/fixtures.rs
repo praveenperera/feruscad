@@ -150,6 +150,64 @@ fn fixture(kind: OperationKind, size: f64) -> Solid {
                 .named("loft")
                 .unwrap();
         }
+        Sweep => {
+            let path = Wire::lines(&[at, Point3::ORIGIN]).unwrap();
+            return drawing
+                .sweep(&path, &Default::default())
+                .unwrap()
+                .named("swept")
+                .unwrap();
+        }
+        BeveledExtrude => {
+            return Loop::rectangle(mm(12.), mm(8.))
+                .unwrap()
+                .drawing()
+                .extrude_beveled(Plane::ground(), mm(6.), r)
+                .unwrap()
+                .named("bevel")
+                .unwrap();
+        }
+        ThreadRidge => {
+            return Solid::thread_ridge(
+                mm(4.),
+                r,
+                mm(6.),
+                &feruscad::RidgeOptions {
+                    half_width: Some(mm(0.25)),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .named("ridge")
+            .unwrap();
+        }
+        Blend => {
+            let rib = Solid::block(mm(8.), mm(4.), mm(10.), Point3::new(mm(0.), mm(0.), mm(7.)))
+                .unwrap()
+                .named("rib")
+                .unwrap();
+            let how = feruscad::Blend::of(r).on_cells(mm(0.25));
+            return stock.blend(&rib, &how).unwrap().named("joined").unwrap();
+        }
+        ShellAround => return stock.shell_around(&top, r).unwrap().named("case").unwrap(),
+        Thicken => return stock.thicken(&top, r).unwrap().named("skin").unwrap(),
+        Draft => {
+            let side = stock.named_faces(&face.side(0, 4)).unwrap();
+            return stock
+                .draft(side, Plane::level(mm(-5.)).unwrap(), degrees(size))
+                .unwrap()
+                .named("tilted")
+                .unwrap();
+        }
+        Stretch => {
+            return stock
+                .stretched(Plane::ground(), r)
+                .unwrap()
+                .named("longer")
+                .unwrap();
+        }
+        MoveFaces => return stock.move_faces(&top, r).unwrap().named("raised").unwrap(),
+        PushFaces => return stock.push_faces(&top, r).unwrap().named("pushed").unwrap(),
         Pipe => {
             let path = Wire::lines(&[at, Point3::ORIGIN]).unwrap();
             return Solid::pipe_along(&path, r).unwrap().named("pipe").unwrap();
@@ -214,6 +272,73 @@ fn fixture(kind: OperationKind, size: f64) -> Solid {
     made.with_new_faces_named("detail", &stock).unwrap()
 }
 
+// Build the edited feature independently of the SDK capture path.
+fn advanced_kernel(kind: OperationKind, size: f64) -> Option<feruscad_kernel::Solid> {
+    use OperationKind::*;
+    use feruscad_kernel as k;
+
+    let plate = plate();
+    let stock = plate.kernel();
+    let face = FaceName::feature("plate");
+    let top = || stock.choose_named(&face.end()).unwrap();
+    let ground = || k::Plane::named(k::PlaneName::Xy, 0.).unwrap();
+    let tolerance = k::Tolerance::STANDARD;
+    Some(match kind {
+        Sweep => {
+            let path = k::Wire::lines(&[k::v3(0., 0., -6.), k::ORIGIN]).unwrap();
+            let section = k::Profile::new(k::Loop::circle(size).unwrap()).unwrap();
+            k::sweep(&section, &path, &Default::default()).unwrap()
+        }
+        BeveledExtrude => {
+            let rectangle = k::Loop::rectangle(12., 8., Default::default()).unwrap();
+            let drawing: k::Drawing = k::Profile::new(rectangle).unwrap().into();
+            drawing
+                .on(ground())
+                .extrude_beveled(6., size, tolerance)
+                .unwrap()
+        }
+        ThreadRidge => k::thread_ridge(
+            4.,
+            size,
+            6.,
+            &k::RidgeOptions {
+                half_width: Some(0.25),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+        Blend => {
+            let rib = k::block(
+                k::v3(8., 4., 10.),
+                k::BoxPosition::Center(k::v3(0., 0., 7.)),
+            )
+            .unwrap();
+            stock
+                .blend(
+                    &rib,
+                    k::Blend {
+                        cell: Some(0.25),
+                        ..k::Blend::of(size)
+                    },
+                )
+                .unwrap()
+        }
+        ShellAround => stock.shell_around(&top(), size, tolerance).unwrap(),
+        Thicken => stock.thicken(&top(), size, tolerance).unwrap(),
+        Draft => stock
+            .draft(
+                &stock.choose_named(&face.side(0, 4)).unwrap(),
+                k::Plane::named(k::PlaneName::Xy, -5.).unwrap(),
+                size,
+            )
+            .unwrap(),
+        Stretch => stock.stretched(ground(), size).unwrap(),
+        MoveFaces => stock.move_faces(&top(), size, 0.).unwrap(),
+        PushFaces => stock.push_faces(&top(), size).unwrap(),
+        _ => return None,
+    })
+}
+
 pub fn edit_and_replay(kind: OperationKind) {
     let solid = fixture(kind, 1.);
     assert_eq!(solid.construction().operation(), Some(kind));
@@ -227,6 +352,8 @@ pub fn edit_and_replay(kind: OperationKind) {
     let value = |size: f64| {
         if pattern {
             Formula::number(size + 2.)
+        } else if kind == OperationKind::Draft {
+            Formula::degrees(size)
         } else if kind == OperationKind::Resize {
             Formula::number(size)
         } else {
@@ -253,6 +380,25 @@ pub fn edit_and_replay(kind: OperationKind) {
     }
     equivalent(&expected, &edited);
     let body = part.single_body().unwrap();
+    if let Some(direct) = advanced_kernel(kind, 2.) {
+        assert!(
+            body.first.work.advanced().is_some()
+                || body
+                    .then
+                    .last()
+                    .is_some_and(|step| step.work.advanced().is_some())
+        );
+        let rebuilt = edited.rebuild().unwrap();
+        let actual = &rebuilt.parts()[0].single_body().unwrap().solid;
+        assert_eq!(actual.volume(), direct.volume(), "{kind:?}");
+        assert_eq!(actual.bounds(), direct.bounds(), "{kind:?}");
+        assert_eq!(actual.centroid(), direct.centroid(), "{kind:?}");
+        assert_eq!(
+            actual.topology().unwrap().faces().len(),
+            direct.topology().unwrap().faces().len(),
+            "{kind:?}"
+        );
+    }
     let id = model.body_id(&part.name, &body.name).unwrap();
     assert_eq!(edited.body_id(&part.name, &body.name), Some(id));
     for step in body.members() {

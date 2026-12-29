@@ -597,9 +597,13 @@ impl Solid {
             return Err(nothing_fits(step, finder.to_string(), near));
         }
         let picked = t.0.pick_faces(found.as_slice().iter().copied());
-        picked
-            .asked(step)
-            .map(|f| Faces(Arc::new(f), FaceOrigin::Geometric))
+        picked.asked(step).map(|f| {
+            let origin = match finder.1.as_deref() {
+                Some([rule]) => rule.clone(),
+                _ => FaceOrigin::Geometric,
+            };
+            Faces(Arc::new(f), origin)
+        })
     }
 
     /// The edges that fit a description, at least one, for a step that works on them
@@ -612,9 +616,13 @@ impl Solid {
             return Err(nothing_fits(step, finder.to_string(), near));
         }
         let picked = t.0.pick_edges(found.as_slice().iter().copied());
-        picked
-            .asked(step)
-            .map(|e| Edges(Arc::new(e), EdgeOrigin::Geometric, self.0.clone()))
+        picked.asked(step).map(|e| {
+            let origin = finder
+                .1
+                .clone()
+                .map_or(EdgeOrigin::Geometric, EdgeOrigin::Filter);
+            Edges(Arc::new(e), origin, self.0.clone())
+        })
     }
 
     /// Its holes, bosses, slots, pockets, rounded edges and the like

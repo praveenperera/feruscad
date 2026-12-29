@@ -8,7 +8,7 @@ use crate::fault::{InStep, Result};
 use crate::parametric::{DimPoint2, PathRecipe, ProfileRecipe};
 use crate::place::Plane;
 use crate::point::Point2;
-use crate::wire::Wire;
+use crate::wire::{Wire, WireRecipe};
 
 /// An open row of lines and curves. [`Path::close`] makes a [`Loop`] of it, which can become a
 /// solid
@@ -130,10 +130,20 @@ impl Path {
 
     /// Lays it on a plane in space
     pub fn on(&self, plane: Plane) -> Result<Wire> {
-        self.0
-            .on(plane.0)
-            .step("path on a plane")
-            .map(Wire::of_kernel)
+        let wire = self.0.on(plane.0).step("path on a plane")?;
+        let Some(path) = &self.1 else {
+            return Ok(Wire(wire, WireRecipe::Unsupported));
+        };
+        let point = |p: &DimPoint2| crate::DimPoint3::from(plane.origin()) + p.on(plane.0);
+        let recipe = match &path.segments[..] {
+            [(Some(via), to)] => WireRecipe::Arc(Box::new([&path.start, via, to].map(point))),
+            segments if segments.iter().all(|(via, _)| via.is_none()) => {
+                let points = std::iter::once(&path.start).chain(segments.iter().map(|(_, to)| to));
+                WireRecipe::Lines(points.map(point).collect())
+            }
+            _ => WireRecipe::Unsupported,
+        };
+        Ok(Wire(wire, recipe))
     }
 
     /// Goes back to the start in a straight line, unless the pen is there already

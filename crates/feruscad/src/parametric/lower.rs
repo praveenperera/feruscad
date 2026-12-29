@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use feruscad_files::parametric::{
-    Boolean, Depth, EdgeName, FirstFeature, FirstWork, Formula, Key, Operand, PlannedBody,
-    PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedPlane, PlannedTransform, StepOrigin,
-    Support, Work,
+    Boolean, Depth, EdgeName, FirstFeature, FirstWork, Formula, Key, Operand, PlannedAdvancedOp,
+    PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedPlane,
+    PlannedTransform, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, FacePart, Placement, Plane, PlaneName, V3, v2};
 use feruscad_units::Length;
@@ -177,7 +177,8 @@ impl Plan<'_> {
                     }
                 }
                 Recipe::Pattern { pattern, .. } => pattern.check_limit()?,
-                Recipe::Hull(tools) | Recipe::Boolean { tools, .. } => {
+                Recipe::Blend { .. } | Recipe::Hull(_) | Recipe::Boolean { .. } => {
+                    let tools = recipe.tools();
                     if tools.len() > 1000 - count {
                         return Err(Error::unsupported("too many Boolean tools or hull inputs"));
                     }
@@ -248,7 +249,7 @@ impl Plan<'_> {
                         NameScope::New(before) => {
                             // Shape operations name the entire result or retain the old
                             // names. Neither can name just the newly created faces.
-                            !matches!(**base, Recipe::ShapeOp { .. })
+                            !matches!(**base, Recipe::ShapeOp { .. } | Recipe::Blend { .. })
                                 && base.base().is_some_and(|own| Arc::ptr_eq(own, before))
                         }
                         NameScope::Selected(_) => false,
@@ -279,12 +280,34 @@ impl Plan<'_> {
                     NameScope::Selected(FaceOrigin::Named(face)) => {
                         format!("{name}: the model has no separate alias for {face}")
                     }
-                    NameScope::Selected(FaceOrigin::Geometric) => {
+                    NameScope::Selected(FaceOrigin::Geometric | FaceOrigin::Flat) => {
                         format!("{name}: a geometric face selection has no persistent reference")
                     }
                     NameScope::Whole | NameScope::New(_) => {
                         format!("{name}: the named faces are not one feature")
                     }
+                });
+            } else if let Recipe::Blend {
+                other,
+                radius,
+                cell,
+                ..
+            } = recipe
+            {
+                let tool = self.body(other, name.clone(), &mut Names::default())?;
+                let radius = self.sizes.size(recipe, "radius", radius);
+                let cell = cell.as_ref().map_or_else(
+                    || radius.clone() / 10.,
+                    |d| self.sizes.size(recipe, "cell", d),
+                );
+                then.push(PlannedFeature {
+                    name: self.step(label, names)?,
+                    origin: StepOrigin::Authored,
+                    work: Work::Advanced(PlannedAdvancedOp::Blend {
+                        other: Box::new(Operand::Construction(Box::new(tool))),
+                        radius,
+                        cell,
+                    }),
                 });
             } else if let Recipe::Boolean { op, tools, .. } = recipe {
                 if label.is_some() && tools.len() != 1 {
@@ -563,6 +586,19 @@ impl Plan<'_> {
                 }
             }
             Recipe::Finish { edges, finish, .. } => {
+                if let EdgeOrigin::Filter(rules) = &edges.1 {
+                    let filter = rules.iter().map(super::EdgeFilter::lower).collect();
+                    return Ok(Work::Advanced(match finish {
+                        FinishRecipe::Round(radius) => PlannedAdvancedOp::RoundFiltered {
+                            filter,
+                            radius: sizes.size(recipe, "radius", radius),
+                        },
+                        FinishRecipe::Chamfer(size) => PlannedAdvancedOp::ChamferFiltered {
+                            filter,
+                            size: sizes.size(recipe, "size", size),
+                        },
+                    }));
+                }
                 let EdgeOrigin::Named(edges) = &edges.1 else {
                     return Err(Error::unsupported(
                         "geometric edge selection has no persistent EdgeName",
@@ -846,6 +882,7 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
             | Recipe::Mechanical(_)
             | Recipe::Shape(_)
             | Recipe::Hull(_)
+            | Recipe::Blend { .. }
             | Recipe::ShapeOp { .. }
             | Recipe::Turn { .. }
             | Recipe::Placed { .. }

@@ -31,6 +31,7 @@ impl PathRecipe {
 
 #[derive(Debug)]
 pub(crate) enum ProfileRecipe {
+    Ellipse(Dim<Length>, Dim<Length>),
     Path(PathRecipe),
     Slot(DimPoint2, DimPoint2, Dim<Length>),
     Regular(Dim<f64>, Dim<Length>),
@@ -45,6 +46,7 @@ impl ProfileRecipe {
 
     pub fn tag(&self) -> ScopeTag {
         match self {
+            Self::Ellipse(x, y) => x.tag().with(y.tag()),
             Self::Path(p) => p.tag(),
             Self::Slot(a, b, w) => a.tag().with(b.tag()).with(w.tag()),
             Self::Regular(n, w) => n.tag().with(w.tag()),
@@ -84,6 +86,11 @@ impl ProfileRecipe {
             })
         };
         Ok(Box::new(match self {
+            Self::Ellipse(x, y) => Plan::Ellipse {
+                center: [exact(&shift.x), exact(&shift.y)],
+                radius_x: sizes.size(self, "radius_x", x),
+                radius_y: sizes.size(self, "radius_y", y),
+            },
             Self::Path(path) => Plan::Path {
                 start: point(&path.start),
                 closed: true,

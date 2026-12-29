@@ -9,16 +9,19 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{Axis, FaceName, Plane, SpaceCurve, V3};
 use feruscad_units::{Angle, Length};
 
+use super::advanced::{AdvancedOp, AdvancedShape};
 use super::design::direction;
 use super::lower::Names;
 use super::sketch::{Dimensions, exact};
 use super::{Dim, DimPoint3, DrawingRecipe, ParametricError as Error, ScopeTag, SolidRecipe};
+use crate::wire::WireRecipe;
 use crate::{Direction, PipeArm, Solid, Wire};
 
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug)]
 pub(crate) enum ShapeRecipe {
+    Advanced(Box<AdvancedShape>),
     Cone {
         bottom: Dim<Length>,
         top: Dim<Length>,
@@ -54,6 +57,7 @@ pub(crate) enum ShapeRecipe {
 
 #[derive(Debug)]
 pub(crate) enum ShapeOpRecipe {
+    Advanced(Box<AdvancedOp>),
     Mirror {
         normal: Direction,
         offset: Dim<Length>,
@@ -80,7 +84,10 @@ impl Solid {
     // through the ends. Branches need the kernel's junction construction.
     pub(crate) fn with_pipe(self, arms: &[PipeArm], wall: Dim<Length>) -> Self {
         let [arm] = arms else { return self };
-        if !matches!(arm.path.0.curves(), [SpaceCurve::Line { .. }]) {
+        if !matches!(arm.path.0.curves(), [SpaceCurve::Line { .. }])
+            || arm.path.1.tag() != ScopeTag::Literal
+            || matches!(arm.path.1, WireRecipe::Unsupported)
+        {
             return self;
         }
         let arm = Arc::new(arm.clone());
@@ -120,7 +127,7 @@ fn upright(at: &DimPoint3) -> PlannedPlane {
 
 // A solved outline can carry a translation on the frame. The axis of a
 // revolution must be expressed relative to that same translated origin.
-fn section(
+pub(super) fn section(
     drawing: &DrawingRecipe,
     plane: &Plane,
     sizes: &mut Dimensions,
@@ -154,28 +161,35 @@ fn section(
     ))
 }
 
-fn centerline(path: &Wire, sizes: &mut Dimensions) -> Result<PlannedPath3D> {
-    let mut coordinate = |i: usize, p: V3| {
-        [("x", p.x), ("y", p.y), ("z", p.z)].map(|(axis, v)| {
-            sizes.size(
-                path,
-                &format!("path_{i}_{axis}"),
-                &Dim::fixed(Length::mm(v)),
-            )
-        })
+pub(super) fn centerline(path: &Wire, sizes: &mut Dimensions) -> Result<PlannedPath3D> {
+    let mut coordinate = |i: usize, p: &DimPoint3| {
+        [("x", &p.x), ("y", &p.y), ("z", &p.z)]
+            .map(|(axis, v)| sizes.size(path, &format!("path_{i}_{axis}"), v))
     };
-    if let Some(through) = path.1 {
-        return Ok(PlannedPath3D::Arc(Box::new([
-            coordinate(0, path.0.first_place()),
-            coordinate(1, through),
-            coordinate(2, path.0.last_place()),
-        ])));
+    match &path.1 {
+        WireRecipe::Arc(points) => {
+            return Ok(PlannedPath3D::Arc(Box::new(
+                [0, 1, 2].map(|i| coordinate(i, &points[i])),
+            )));
+        }
+        WireRecipe::Lines(points) => {
+            return Ok(PlannedPath3D::Polyline(
+                points
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| coordinate(i, p))
+                    .collect(),
+            ));
+        }
+        WireRecipe::Unsupported => return Err(Error::unsupported("the wire has no editable path")),
+        WireRecipe::Literal => {}
     }
+    let mut coordinate = |i, p: V3| coordinate(i, &crate::Point3::from(p).into());
     let mut points = vec![coordinate(0, path.0.first_place())];
     for curve in path.0.curves() {
         let SpaceCurve::Line { to, .. } = curve else {
             return Err(Error::unsupported(
-                "pipe needs a polyline or three-point arc",
+                "a pipe or sweep needs a polyline or three-point arc",
             ));
         };
         points.push(coordinate(points.len(), *to));
@@ -184,8 +198,13 @@ fn centerline(path: &Wire, sizes: &mut Dimensions) -> Result<PlannedPath3D> {
 }
 
 impl ShapeRecipe {
+    pub(crate) fn advanced(recipe: AdvancedShape) -> Self {
+        Self::Advanced(Box::new(recipe))
+    }
+
     pub(super) fn tag(&self) -> ScopeTag {
         match self {
+            Self::Advanced(a) => a.tag(),
             Self::Cone {
                 bottom,
                 top,
@@ -199,12 +218,13 @@ impl ShapeRecipe {
             Self::Revolve { drawing, angle, .. } => drawing.tag().with(angle.tag()),
             Self::Loft(sections) => ScopeTag::all(sections.iter().map(|(d, _)| d.tag())),
             Self::Tube { wall, .. } => wall.tag(),
-            Self::Pipe { radius, .. } => radius.tag(),
+            Self::Pipe { radius, path } => radius.tag().with(path.1.tag()),
         }
     }
 
     pub(super) fn lower(&self, sizes: &mut Dimensions) -> Result<PlannedShape> {
         Ok(match self {
+            Self::Advanced(a) => PlannedShape::Advanced(Box::new(a.lower(sizes)?)),
             Self::Cone {
                 bottom,
                 top,
@@ -319,6 +339,10 @@ pub(super) fn hull(
 }
 
 impl ShapeOpRecipe {
+    pub(crate) fn advanced(recipe: AdvancedOp) -> Self {
+        Self::Advanced(Box::new(recipe))
+    }
+
     pub(crate) fn mirror(plane: crate::Plane) -> Self {
         let offset = plane.0.origin().dot(plane.0.normal().vector());
         Self::Mirror {
@@ -336,6 +360,7 @@ impl ShapeOpRecipe {
 
     pub(crate) fn tag(&self) -> ScopeTag {
         match self {
+            Self::Advanced(a) => a.tag(),
             Self::Mirror { offset, .. }
             | Self::Shell {
                 thickness: offset, ..
@@ -359,6 +384,7 @@ impl ShapeOpRecipe {
         names: &Names,
     ) -> Result<PlannedShapeOp> {
         Ok(match self {
+            Self::Advanced(a) => PlannedShapeOp::Advanced(Box::new(a.lower(sizes, names)?)),
             Self::Mirror { normal, offset } => {
                 let distance = sizes.size(self, "mirror_offset", offset);
                 let origin = [normal.x(), normal.y(), normal.z()].map(|v| distance.clone() * v);

@@ -4,9 +4,10 @@ use feruscad_kernel::{InspectError, StretchError, StretchErrorKind};
 use feruscad_units::Length;
 
 use crate::face::Faces;
-use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
+use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::operation::Transform;
-use crate::place::Plane;
+use crate::parametric::{AdvancedOp, Dim, ShapeOpRecipe};
+use crate::place::{Direction, Plane};
 use crate::solid::Solid;
 
 impl Solid {
@@ -17,15 +18,45 @@ impl Solid {
     /// run straight there. A plane in the open air between two bodies is refused for both, as
     /// nothing would get longer or shorter. Faces keep their names
     pub fn stretched(&self, at: Plane, by: Length) -> Result<Self> {
-        let made = self.0.stretched(at.0, by.in_mm());
-        made.map(|s| {
-            Transform::Stretch
-                .on(self, [])
-                .with(&at)
-                .with(&by)
-                .finish(s)
-        })
-        .map_err(|e| of_stretch(e, by))
+        self.stretched_dim(at, by)
+    }
+
+    /// Stretch at a plane by a formula-driven distance.
+    pub fn stretched_dim(&self, at: Plane, by: impl Into<Dim<Length>>) -> Result<Self> {
+        let offset = Length::mm(at.0.origin().dot(at.0.normal().vector()));
+        self.stretch_plane(at, offset.into(), by.into())
+    }
+
+    /// Stretch across a section at a signed distance along the axis.
+    pub fn stretch_dim(
+        &self,
+        axis: Direction,
+        at: impl Into<Dim<Length>>,
+        delta: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let at = at.into();
+        let plane = Plane(
+            feruscad_kernel::Plane::facing(axis.0.vector() * at.value().in_mm(), axis.0)
+                .step(STEP)?,
+        );
+        self.stretch_plane(plane, at, delta.into())
+    }
+
+    fn stretch_plane(&self, plane: Plane, at: Dim<Length>, by: Dim<Length>) -> Result<Self> {
+        at.tag().with(by.tag()).unmixed().step(STEP)?;
+        let made = self
+            .0
+            .stretched(plane.0, by.value().in_mm())
+            .map_err(|e| of_stretch(e, by.value()))?;
+        let solid = Transform::Stretch
+            .on(self, [])
+            .with(&plane)
+            .with(&by.value())
+            .finish(made);
+        Ok(solid.with_shape_op(
+            self,
+            ShapeOpRecipe::advanced(AdvancedOp::Stretch(plane.normal(), at, by)),
+        ))
     }
 
     /// Moves a flat face along the way it looks, together with the rounds and holes beside it, up

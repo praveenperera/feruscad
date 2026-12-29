@@ -17,12 +17,14 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum FaceOrigin {
     Named(FaceName),
+    Flat,
     Geometric,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum EdgeOrigin {
     Named(Vec<EdgeName>),
+    Filter(Vec<super::EdgeFilter>),
     Geometric,
 }
 
@@ -253,6 +255,10 @@ impl Drop for RecipeNode {
                     pending.extend(tools);
                     None
                 }
+                SolidRecipe::Blend { base, other, .. } => {
+                    pending.push(other);
+                    Some(base)
+                }
                 SolidRecipe::Boolean { base, tools, .. } => {
                     pending.extend(tools);
                     Some(base)
@@ -287,6 +293,12 @@ impl Drop for RecipeNode {
 
 #[derive(Debug)]
 pub(crate) enum SolidRecipe {
+    Blend {
+        base: Arc<Self>,
+        other: Arc<Self>,
+        radius: Dim<Length>,
+        cell: Option<Dim<Length>>,
+    },
     Pattern {
         base: Arc<Self>,
         pattern: Box<super::PatternRecipe>,
@@ -391,6 +403,7 @@ impl SolidRecipe {
 
     pub fn tools(&self) -> &[Arc<Self>] {
         match self {
+            Self::Blend { other, .. } => std::slice::from_ref(other),
             Self::Hull(tools) | Self::Boolean { tools, .. } => tools,
             _ => &[],
         }
@@ -399,6 +412,7 @@ impl SolidRecipe {
     pub fn base(&self) -> Option<&Arc<Self>> {
         match self {
             Self::ShapeOp { base, .. }
+            | Self::Blend { base, .. }
             | Self::Shift { base, .. }
             | Self::Turn { base, .. }
             | Self::Placed { base, .. }
@@ -444,6 +458,7 @@ impl SolidRecipe {
             Self::Shape(_)
                 | Self::Hull(_)
                 | Self::ShapeOp { .. }
+                | Self::Blend { .. }
                 | Self::Block { .. }
                 | Self::Mechanical(_)
                 | Self::CylinderBetween { .. }
@@ -504,7 +519,7 @@ impl SolidRecipe {
             | Self::Punch { .. }
             | Self::Pattern { .. }
             | Self::Finish { .. } => true,
-            Self::ShapeOp { .. } => true,
+            Self::ShapeOp { .. } | Self::Blend { .. } => true,
             Self::Shift { by, .. } => *by != Point3::ORIGIN.into(),
             Self::Imported(_)
             | Self::Placed { .. }
@@ -609,6 +624,9 @@ impl SolidRecipe {
             Self::Mechanical(m) => m.tag(),
             Self::Shape(shape) => shape.tag(),
             Self::ShapeOp { op, .. } => op.tag(),
+            Self::Blend { radius, cell, .. } => radius
+                .tag()
+                .with(cell.as_ref().map_or(ScopeTag::Literal, Dim::tag)),
             Self::Hull(_) => ScopeTag::Literal,
             Self::Block { size, center } => size.tag().with(center.tag()),
             Self::CylinderBetween { radius, from, to } => {
@@ -647,11 +665,17 @@ impl SolidRecipe {
             } => drawing
                 .tag()
                 .with(depth.as_ref().map_or(ScopeTag::Literal, Dim::tag)),
-            Self::Finish {
-                base: _,
-                edges: _,
-                finish,
-            } => finish.size().tag(),
+            Self::Finish { edges, finish, .. } => {
+                let mut tag = finish.size().tag();
+                if let EdgeOrigin::Filter(filter) = &edges.1 {
+                    for rule in filter {
+                        if let super::EdgeFilter::At(p) = rule {
+                            tag = tag.with(p.tag());
+                        }
+                    }
+                }
+                tag
+            }
             Self::Imported(_)
             | Self::Placed { .. }
             | Self::Boolean { .. }
@@ -688,12 +712,15 @@ impl SolidRecipe {
                 !is_around(*around, middle)
             }
             Self::Placed { base: _, by } => rigid::beside(by.map().origin, normal).len() > BESIDE,
-            Self::Finish { edges, .. } => !lie_evenly(edges, normal),
+            Self::Finish { edges, .. } => {
+                matches!(edges.1, EdgeOrigin::Filter(_)) || !lie_evenly(edges, normal)
+            }
             // nothing tells how it is made
             Self::Pattern { .. }
             | Self::Shape(_)
             | Self::Hull(_)
             | Self::ShapeOp { .. }
+            | Self::Blend { .. }
             | Self::Imported(_)
             | Self::Unsupported { .. } => true,
             Self::Boolean { .. } | Self::Named { .. } => false,

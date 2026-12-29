@@ -10,7 +10,7 @@ use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::field::InGridStep;
 use crate::operation::{Dependencies, Transform};
-use crate::parametric::{Dim, FaceOrigin, ShapeOpRecipe};
+use crate::parametric::{AdvancedOp, Dim, FaceOrigin, ShapeOpRecipe};
 use crate::place::Plane;
 use crate::solid::Solid;
 
@@ -62,7 +62,7 @@ impl Solid {
         let open = open.into();
         let names = match &open.1 {
             FaceOrigin::Named(face) => Some(vec![face.clone()]),
-            FaceOrigin::Geometric => None,
+            FaceOrigin::Geometric | FaceOrigin::Flat => None,
         };
         self.shelled(open, names, thickness.into())
     }
@@ -128,11 +128,26 @@ impl Solid {
     ///
     /// The `open` faces get no wall, and the wall ends in line with them
     pub fn shell_around(&self, open: impl Into<Faces>, thickness: Length) -> Result<Self> {
+        self.shell_around_dim(open, thickness)
+    }
+
+    /// The same with a thickness that can be a formula.
+    pub fn shell_around_dim(
+        &self,
+        open: impl Into<Faces>,
+        thickness: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
         let open = open.into();
+        let thickness = thickness.into();
+        thickness.tag().unmixed().step("shell_around")?;
         let made = self
             .0
-            .shell_around(&open.0, thickness.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::ShellAround, Some(&open), thickness)
+            .shell_around(&open.0, thickness.value().in_mm(), Tolerance::STANDARD);
+        let solid = made.on_faces(self, Transform::ShellAround, Some(&open), thickness.value())?;
+        Ok(solid.with_shape_op(
+            self,
+            ShapeOpRecipe::advanced(AdvancedOp::ShellAround(open.1, thickness)),
+        ))
     }
 
     /// Moves the whole surface outward, or inward for a distance below zero
@@ -156,11 +171,26 @@ impl Solid {
     ///
     /// The plate is a part of its own
     pub fn thicken(&self, faces: impl Into<Faces>, thickness: Length) -> Result<Self> {
+        self.thicken_dim(faces, thickness)
+    }
+
+    /// The same with a thickness that can be a formula.
+    pub fn thicken_dim(
+        &self,
+        faces: impl Into<Faces>,
+        thickness: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
         let faces = faces.into();
+        let thickness = thickness.into();
+        thickness.tag().unmixed().step("thicken")?;
         let made = self
             .0
-            .thicken(&faces.0, thickness.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::Thicken, Some(&faces), thickness)
+            .thicken(&faces.0, thickness.value().in_mm(), Tolerance::STANDARD);
+        let solid = made.on_faces(self, Transform::Thicken, Some(&faces), thickness.value())?;
+        Ok(solid.with_shape_op(
+            self,
+            ShapeOpRecipe::advanced(AdvancedOp::Thicken(faces.1, thickness)),
+        ))
     }
 
     /// Moves faces outward, or inward for a distance below zero
@@ -168,7 +198,16 @@ impl Solid {
     /// The faces around them grow or shrink to meet them, and edges stay sharp. What goes on
     /// without an edge from a chosen face moves with it. For more room in a hole, or a taller boss
     pub fn move_faces(&self, faces: impl Into<Faces>, distance: Length) -> Result<Self> {
-        self.move_all_faces(faces, distance, Length::ZERO)
+        self.move_faces_dim(faces, distance)
+    }
+
+    /// Move the selected faces by an editable distance.
+    pub fn move_faces_dim(
+        &self,
+        faces: impl Into<Faces>,
+        distance: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        self.move_all_faces_dim(faces, distance, Length::ZERO)
     }
 
     /// Moves faces by one distance and all others by another one, outward or for a distance below
@@ -179,11 +218,36 @@ impl Solid {
         distance: Length,
         others: Length,
     ) -> Result<Self> {
+        self.move_all_faces_dim(faces, distance, others)
+    }
+
+    /// Move the selected and remaining faces by independent formulas.
+    pub fn move_all_faces_dim(
+        &self,
+        faces: impl Into<Faces>,
+        distance: impl Into<Dim<Length>>,
+        others: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
         let faces = faces.into();
+        let (distance, others) = (distance.into(), others.into());
+        distance
+            .tag()
+            .with(others.tag())
+            .unmixed()
+            .step("move faces")?;
         let made = self
             .0
-            .move_faces(&faces.0, distance.in_mm(), others.in_mm());
-        made.on_faces(self, Transform::MoveFaces, Some(&faces), (distance, others))
+            .move_faces(&faces.0, distance.value().in_mm(), others.value().in_mm());
+        let solid = made.on_faces(
+            self,
+            Transform::MoveFaces,
+            Some(&faces),
+            (distance.value(), others.value()),
+        )?;
+        Ok(solid.with_shape_op(
+            self,
+            ShapeOpRecipe::advanced(AdvancedOp::MoveFaces(faces.1, distance, others)),
+        ))
     }
 
     /// Tilts faces for a mold, around the line where each of them meets the neutral plane
@@ -192,9 +256,32 @@ impl Solid {
     /// narrower in that direction. Round faces turn into cones, and the faces keep their names.
     /// Faces square to the direction cannot tilt and are refused
     pub fn draft(&self, faces: impl Into<Faces>, neutral: Plane, angle: Angle) -> Result<Self> {
+        self.draft_dim(faces, neutral, angle)
+    }
+
+    /// Tilt the selected faces by a formula-driven angle.
+    pub fn draft_dim(
+        &self,
+        faces: impl Into<Faces>,
+        neutral: Plane,
+        angle: impl Into<Dim<Angle>>,
+    ) -> Result<Self> {
         let faces = faces.into();
-        let made = self.0.draft(&faces.0, neutral.0, angle.in_degrees());
-        made.on_faces(self, Transform::Draft, Some(&faces), (neutral, angle))
+        let angle = angle.into();
+        angle.tag().unmixed().step("draft")?;
+        let made = self
+            .0
+            .draft(&faces.0, neutral.0, angle.value().in_degrees());
+        let solid = made.on_faces(
+            self,
+            Transform::Draft,
+            Some(&faces),
+            (neutral, angle.value()),
+        )?;
+        Ok(solid.with_shape_op(
+            self,
+            ShapeOpRecipe::advanced(AdvancedOp::Draft(faces.1, neutral, angle)),
+        ))
     }
 
     /// Hollows any part out, also where [`shell`](Self::shell) refuses

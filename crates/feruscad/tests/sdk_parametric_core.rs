@@ -581,7 +581,13 @@ fn named_edges_merge_and_geometric_selections_cannot_claim_names() {
         matches!(&model.parts()[0].single_body().unwrap().then[0].work, Work::Round { edges, .. } if edges.len() == 2)
     );
     let geometric = stock.find_edges(&edges().convex()).unwrap();
-    refused(&stock.fillet(&geometric, mm(1.)).unwrap(), "EdgeName");
+    let filtered = capture(&stock.fillet(&geometric, mm(1.)).unwrap());
+    assert!(matches!(
+        filtered.parts()[0].single_body().unwrap().then[0]
+            .work
+            .advanced(),
+        Some(feruscad_files::parametric::PlannedAdvancedOp::RoundFiltered { .. })
+    ));
     refused(
         &stock
             .chamfer(&front.and(&geometric).unwrap(), mm(1.))
@@ -597,10 +603,8 @@ fn named_edges_merge_and_geometric_selections_cannot_claim_names() {
 #[test]
 fn unsupported_authored_operations_and_face_frames_are_explicit_losses() {
     let stock = plate();
-    let top = stock
-        .named_faces(&FaceName::feature("plate").end())
-        .unwrap();
-    refused(&stock.push_faces(top, mm(1.)).unwrap(), "push");
+    let top = stock.find_faces(&faces().facing(Direction::Z)).unwrap();
+    refused(&stock.push_faces(top, mm(1.)).unwrap(), "FaceName");
     let drawing = Loop::circle(mm(2.)).unwrap().drawing();
     let sections = [
         (drawing.clone(), Plane::ground()),

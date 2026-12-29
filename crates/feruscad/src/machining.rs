@@ -16,7 +16,9 @@ use crate::face::Faces;
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::feature::Feature;
 use crate::operation::{Source, Transform};
-use crate::parametric::{Dim, DimPoint3, FaceWork, ScopeTag, SolidRecipe};
+use crate::parametric::{
+    AdvancedOp, Dim, DimPoint3, FaceWork, ScopeTag, ShapeOpRecipe, SolidRecipe,
+};
 use crate::place::{Axis, Direction, Plane};
 use crate::point::Point3;
 use crate::solid::{Solid, cone};
@@ -522,9 +524,25 @@ impl Solid {
     /// their size and follow. So a plate gets thicker, a boss longer or a pocket wider, whatever is
     /// in it. [`stretched_at`](Self::stretched_at) also takes along what lies in front
     pub fn push_faces(&self, faces: impl Into<Faces>, distance: Length) -> Result<Self> {
+        self.push_faces_dim(faces, distance)
+    }
+
+    /// Push a named region by a distance that can be a formula.
+    pub fn push_faces_dim(
+        &self,
+        faces: impl Into<Faces>,
+        distance: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
         let faces = faces.into();
-        let pushed = self.0.push_faces(&faces.0, distance.in_mm());
-        self.edited(DirectEdit::Push(faces, distance), pushed)
+        let distance = distance.into();
+        distance.tag().unmixed().step("push faces")?;
+        let origin = faces.1.clone();
+        let pushed = self.0.push_faces(&faces.0, distance.value().in_mm());
+        let solid = self.edited(DirectEdit::Push(faces, distance.value()), pushed)?;
+        Ok(solid.with_shape_op(
+            self,
+            ShapeOpRecipe::advanced(AdvancedOp::PushFaces(origin, distance)),
+        ))
     }
 
     /// Moves a hole, slot, pocket, boss or post, with the rounds and chamfers beside it

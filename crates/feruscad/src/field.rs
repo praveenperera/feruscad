@@ -10,9 +10,10 @@ use feruscad_units::Length;
 
 use crate::digest::{Digested, Digester};
 use crate::face::Faces;
-use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
+use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::implicit::{Implicit, endless};
 use crate::operation::{Source, Transform};
+use crate::parametric::{Dim, SolidRecipe};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -72,16 +73,16 @@ impl Sampling {
 /// How the seam between two solids is filled
 #[derive(Clone, Debug)]
 pub struct Blend {
-    radius: Length,
-    cell: Option<Length>,
+    radius: Dim<Length>,
+    cell: Option<Dim<Length>>,
     flat: Option<Faces>,
 }
 
 impl Blend {
     /// Fills the seam as a ball of this radius would leave it, on cells of a tenth of the radius
-    pub fn of(radius: Length) -> Self {
+    pub fn of(radius: impl Into<Dim<Length>>) -> Self {
         Self {
-            radius,
+            radius: radius.into(),
             cell: None,
             flat: None,
         }
@@ -89,9 +90,9 @@ impl Blend {
 
     /// The same on cells of another size, up to a quarter of the radius
     #[must_use]
-    pub fn on_cells(self, size: Length) -> Self {
+    pub fn on_cells(self, size: impl Into<Dim<Length>>) -> Self {
         Self {
-            cell: Some(size),
+            cell: Some(size.into()),
             ..self
         }
     }
@@ -193,24 +194,38 @@ impl Solid {
     /// Joins two solids and fills the seam between them round. Everything away from the seam stays
     /// as exact as it was
     pub fn blend(&self, other: &Self, how: &Blend) -> Result<Self> {
+        let radius = how.radius.value();
+        let cell = how.cell.as_ref().map(Dim::value);
+        how.radius
+            .tag()
+            .with(
+                how.cell
+                    .as_ref()
+                    .map_or(crate::parametric::ScopeTag::Literal, Dim::tag),
+            )
+            .unmixed()
+            .step("blend")?;
         let options = kernel::Blend {
-            radius: how.radius.in_mm(),
-            cell: how.cell.map(Length::in_mm),
+            radius: radius.in_mm(),
+            cell: cell.map(Length::in_mm),
             flat: how.flat.as_ref().map(|f| &*f.0),
         };
         let made = self.0.blend(&other.0, options);
         made.on_grid("blend").map(|s| {
-            let mut op = Transform::Blend
-                .on(self, [other])
-                .with(&how.radius)
-                .with(&how.cell);
+            let mut op = Transform::Blend.on(self, [other]).with(&radius).with(&cell);
             if let Some(faces) = &how.flat {
                 let first = faces.0.triangles_on(self.kernel()).is_ok();
                 op = op
                     .with(&first)
                     .faces(if first { self } else { other }, faces);
+                return op.finish(s);
             }
-            op.finish(s)
+            op.finish(s).with_recipe(SolidRecipe::Blend {
+                base: self.recipe().clone(),
+                other: other.recipe().clone(),
+                radius: how.radius.clone(),
+                cell: how.cell.clone(),
+            })
         })
     }
 

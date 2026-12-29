@@ -1,3 +1,4 @@
+mod advanced;
 mod capture;
 mod design;
 mod expr;
@@ -11,11 +12,12 @@ mod recipe;
 mod rigid;
 mod shapes;
 mod sketch;
-pub(crate) use shapes::{ShapeOpRecipe, ShapeRecipe};
 
+pub(crate) use advanced::{AdvancedOp, AdvancedShape, EdgeFilter};
 pub use capture::{ParametricCapture, ParametricError, PartialParametricCapture};
 pub use expr::{Dim, DimPoint2, DimPoint3, Param, ParamScope, ScalarDim, ScopeError};
 pub(crate) use expr::{Scope, ScopeTag};
 pub(crate) use pattern::PatternRecipe;
 pub(crate) use profiles2d::{PathRecipe, ProfileRecipe};
 pub(crate) use recipe::*;
+pub(crate) use shapes::{ShapeOpRecipe, ShapeRecipe};
