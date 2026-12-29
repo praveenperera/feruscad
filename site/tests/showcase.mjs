@@ -2356,9 +2356,199 @@ try {
       );
     }
 
+    // verify mobile slider touch ergonomics on narrow iPhone layouts (drawer-organizer)
+    {
+      await page.click("#d-drawer-organizer");
+      await page.waitForFunction(
+        () => document.getElementById("d-drawer-organizer")?.getAttribute("aria-selected") === "true" &&
+          document.querySelectorAll("#demo-params input.param-range").length >= 4,
+      );
+      await page.evaluate(() => {
+        const bench = document.querySelector(".bench");
+        const benchTop = bench.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({ top: benchTop + 80, behavior: "instant" });
+      });
+
+      const geometry = await page.evaluate(() => {
+        const stage = document.querySelector(".bench > .stage").getBoundingClientRect();
+        const fields = [...document.querySelectorAll("#demo-params .param-field")];
+        const rows = fields.map((field) => {
+          const range = field.querySelector("input.param-range");
+          const row = field.querySelector(".param-row");
+          const bounds = field.querySelector(".param-bounds");
+          const cs = getComputedStyle(range);
+          const rr = range.getBoundingClientRect();
+          const rowRect = row.getBoundingClientRect();
+          const boundsRect = bounds.getBoundingClientRect();
+          return {
+            name: field.dataset.param,
+            rangeTop: rr.top,
+            rangeBottom: rr.bottom,
+            rangeHeight: rr.height,
+            rowBottom: rowRect.bottom,
+            boundsTop: boundsRect.top,
+            thumbPx: parseFloat(cs.getPropertyValue("--thumb")),
+            trackPx: parseFloat(cs.getPropertyValue("--track-h")),
+            touchAction: cs.touchAction,
+          };
+        });
+        return {
+          stageTop: stage.top,
+          stageBottom: stage.bottom,
+          rows,
+        };
+      });
+      assert.ok(geometry.stageTop >= -1 && geometry.stageTop <= 4, `${vp.name}: sticky preview must stay visible during slider check`);
+      for (let i = 0; i < geometry.rows.length; i += 1) {
+        const cur = geometry.rows[i];
+        assert.ok(cur.rangeHeight >= 44, `${vp.name}: ${cur.name} slider height ${cur.rangeHeight}px < 44px`);
+        assert.ok(cur.thumbPx >= 26, `${vp.name}: ${cur.name} mobile thumb ${cur.thumbPx}px too small`);
+        assert.ok(cur.trackPx > 0 && cur.trackPx <= 6, `${vp.name}: ${cur.name} track ${cur.trackPx}px must stay slim`);
+        assert.equal(cur.touchAction, "pan-y", `${vp.name}: ${cur.name} must allow vertical pan-y scrolling`);
+        assert.ok(cur.rangeTop >= cur.rowBottom - 0.5, `${vp.name}: ${cur.name} label row overlaps slider touch area`);
+        assert.ok(cur.boundsTop >= cur.rangeBottom - 0.5, `${vp.name}: ${cur.name} bounds overlap slider touch area`);
+        if (i > 0) {
+          const prev = geometry.rows[i - 1];
+          const separation = cur.rangeTop - prev.rangeBottom;
+          assert.ok(separation >= 40, `${vp.name}: sliders ${prev.name} and ${cur.name} separated by only ${separation.toFixed(1)}px`);
+        }
+      }
+
+      const cdp = await context.newCDPSession(page);
+      const touchDrag = async (points) => {
+        const [first, ...rest] = points;
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [{ x: Math.round(first.x), y: Math.round(first.y), id: 1 }],
+        });
+        for (const pt of rest) {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: Math.round(pt.x), y: Math.round(pt.y), id: 1 }],
+          });
+        }
+        const last = points[points.length - 1];
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+          changedTouches: [{ x: Math.round(last.x), y: Math.round(last.y), id: 1 }],
+        });
+      };
+
+      const readAllSliderValues = () =>
+        page.evaluate(() =>
+          Object.fromEntries(
+            [...document.querySelectorAll("#demo-params input.param-range")].map((el) => [el.dataset.param, Number(el.value)]),
+          ),
+        );
+
+      const getRect = (name) =>
+        page.locator(`#demo-params input.param-range[data-param="${name}"]`).evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+        });
+
+      const hasWasm = existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"));
+      const before = await readAllSliderValues();
+
+      // 1) Touch starts 16px ABOVE the slim track center on "depth" (middle slider) and drags right -> only "depth" changes
+      const depthRect = await getRect("depth");
+      const depthMidY = (depthRect.top + depthRect.bottom) / 2;
+      await touchDrag([
+        { x: depthRect.left + depthRect.width * 0.25, y: depthMidY - 16 },
+        { x: depthRect.left + depthRect.width * 0.55, y: depthMidY - 16 },
+        { x: depthRect.left + depthRect.width * 0.72, y: depthMidY - 15 },
+      ]);
+      const afterAbove = await readAllSliderValues();
+      assert.ok(afterAbove.depth > before.depth, `${vp.name}: touch 16px above track must move depth (${before.depth} -> ${afterAbove.depth})`);
+      assert.equal(afterAbove.width, before.width, `${vp.name}: touch above depth must not change adjacent width slider`);
+      assert.equal(afterAbove.height, before.height, `${vp.name}: touch above depth must not change adjacent height slider`);
+
+      // 2) Touch starts 16px BELOW the slim track center on "depth" and drags left -> only "depth" changes
+      await touchDrag([
+        { x: depthRect.left + depthRect.width * 0.72, y: depthMidY + 16 },
+        { x: depthRect.left + depthRect.width * 0.45, y: depthMidY + 16 },
+        { x: depthRect.left + depthRect.width * 0.22, y: depthMidY + 15 },
+      ]);
+      const afterBelow = await readAllSliderValues();
+      assert.ok(afterBelow.depth < afterAbove.depth, `${vp.name}: touch 16px below track must move depth (${afterAbove.depth} -> ${afterBelow.depth})`);
+      assert.equal(afterBelow.width, before.width, `${vp.name}: touch below depth must not change adjacent width slider`);
+      assert.equal(afterBelow.height, before.height, `${vp.name}: touch below depth must not change adjacent height slider`);
+
+      // 3) Drag near BOTH ends on "width" (min=80, max=220) -> reaches exact ends without moving adjacent sliders
+      const widthRect = await getRect("width");
+      const widthMidY = (widthRect.top + widthRect.bottom) / 2;
+      await touchDrag([
+        { x: widthRect.left + widthRect.width * 0.35, y: widthMidY - 12 },
+        { x: widthRect.left + 8, y: widthMidY - 12 },
+        { x: widthRect.left - 8, y: widthMidY - 12 },
+      ]);
+      const afterMin = await readAllSliderValues();
+      assert.equal(afterMin.width, 80, `${vp.name}: dragging to left end must reach min (80), got ${afterMin.width}`);
+      assert.equal(afterMin.depth, afterBelow.depth, `${vp.name}: left-end drag on width must not change adjacent depth slider`);
+
+      await touchDrag([
+        { x: widthRect.left + widthRect.width * 0.65, y: widthMidY + 12 },
+        { x: widthRect.right - 8, y: widthMidY + 12 },
+        { x: widthRect.right + 8, y: widthMidY + 12 },
+      ]);
+      const afterMax = await readAllSliderValues();
+      assert.equal(afterMax.width, 220, `${vp.name}: dragging to right end must reach max (220), got ${afterMax.width}`);
+      assert.equal(afterMax.depth, afterBelow.depth, `${vp.name}: right-end drag on width must not change adjacent depth slider`);
+
+      // 4) Vertical swipe starting right on top of a slider must scroll the page WITHOUT changing any slider
+      const scrollBefore = await page.evaluate(() => window.scrollY);
+      const valuesBeforeScroll = await readAllSliderValues();
+      const scrollRect = await getRect("depth");
+      const scrollX = scrollRect.left + scrollRect.width * 0.85;
+      const scrollY0 = (scrollRect.top + scrollRect.bottom) / 2;
+      await touchDrag([
+        { x: scrollX, y: scrollY0 },
+        { x: scrollX + 1, y: scrollY0 - 24 },
+        { x: scrollX + 2, y: scrollY0 - 64 },
+        { x: scrollX + 2, y: scrollY0 - 110 },
+        { x: scrollX + 1, y: scrollY0 - 150 },
+      ]);
+      await page.waitForTimeout(120);
+      const scrollAfter = await page.evaluate(() => window.scrollY);
+      const valuesAfterScroll = await readAllSliderValues();
+      assert.ok(
+        scrollAfter > scrollBefore + 30,
+        `${vp.name}: vertical swipe over slider must scroll page (${scrollBefore} -> ${scrollAfter})`,
+      );
+      assert.deepEqual(
+        valuesAfterScroll,
+        valuesBeforeScroll,
+        `${vp.name}: vertical scroll over slider must not change any slider value`,
+      );
+
+      if (SCREENSHOT_DIR) {
+        await page.evaluate(() => {
+          const bench = document.querySelector(".bench");
+          const benchTop = bench.getBoundingClientRect().top + window.scrollY;
+          window.scrollTo({ top: benchTop + 80, behavior: "instant" });
+        });
+        await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-mobile-sliders-touch.png`), fullPage: false });
+      }
+
+      if (hasWasm) {
+        await page.click("#playground-reset");
+        await page.waitForFunction(() => document.getElementById("playground-status")?.dataset.state === "idle");
+      } else {
+        // restore defaults before fast debounce fires on clean checkout
+        for (const [param, val] of Object.entries(before)) {
+          await page.locator(`#demo-params input.param-range[data-param="${param}"]`).evaluate((el, v) => {
+            el.value = String(v);
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          }, val);
+        }
+      }
+      await cdp.detach();
+    }
+
     assert.deepEqual(errors, [], `${vp.name} browser/network errors: ${errors.join("; ")}`);
     await context.close();
-    console.log(`PASS ${vp.name} (${vp.width}x${vp.height}): sticky preview, last-slider visibility, unstick & dropdown verified`);
+    console.log(`PASS ${vp.name} (${vp.width}x${vp.height}): sticky preview, last-slider visibility, touch sliders, unstick & dropdown verified`);
   }
 
   // Regression (P2 #1): delayed model.fcad fetch after a slider change must NOT overwrite newer Code edits or downloads

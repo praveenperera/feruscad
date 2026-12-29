@@ -79,6 +79,152 @@ function isAtDefault(value, param) {
   return Math.abs(value - param.defaultValue) < 1e-9;
 }
 
+function syncRangeFill(input, value, param) {
+  const span = param.max - param.min;
+  const frac = span > 0 ? Math.min(1, Math.max(0, (value - param.min) / span)) : 0;
+  input.style.setProperty("--range-pct", frac.toFixed(6));
+}
+
+function valueFromClientX(input, param, clientX) {
+  const rect = input.getBoundingClientRect();
+  if (!(rect.width > 0)) return normalizeValue(input.value, param);
+  const thumbPx = parseFloat(getComputedStyle(input).getPropertyValue("--thumb")) || 28;
+  const half = Math.min(thumbPx / 2, rect.width / 2);
+  const usable = Math.max(1, rect.width - 2 * half);
+  const frac = Math.min(1, Math.max(0, (clientX - (rect.left + half)) / usable));
+  if (frac <= 0) return normalizeValue(param.min, param);
+  if (frac >= 1) return normalizeValue(param.max, param);
+  const raw = param.min + frac * (param.max - param.min);
+  const numericStep = param.step === "any" ? NaN : Number(param.step ?? 1);
+  if (Number.isFinite(numericStep) && numericStep > 0) {
+    const steps = Math.round((raw - param.min) / numericStep);
+    return normalizeValue(param.min + steps * numericStep, param);
+  }
+  return normalizeValue(raw, param);
+}
+
+function attachTouchSlider(input, param) {
+  let touch = null;
+  let synthetic = false;
+
+  const findTouch = (list, id) => {
+    for (let i = 0; i < list.length; i += 1) {
+      if (list[i].identifier === id) return list[i];
+    }
+    return null;
+  };
+
+  const applyClientX = (clientX) => {
+    const next = valueFromClientX(input, param, clientX);
+    const nextText = formatNumber(next, param);
+    if (input.value === nextText) return false;
+    input.value = nextText;
+    synthetic = true;
+    try {
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    } finally {
+      synthetic = false;
+    }
+    return true;
+  };
+
+  const suppressNativeTouchEvent = (event) => {
+    if (!touch || synthetic) return;
+    if (touch.intent !== "drag" && input.value !== touch.startValue) {
+      input.value = touch.startValue;
+    }
+    event.stopImmediatePropagation();
+  };
+
+  input.addEventListener("input", suppressNativeTouchEvent);
+  input.addEventListener("change", suppressNativeTouchEvent);
+
+  input.addEventListener("touchstart", (event) => {
+    if (event.touches.length !== 1) {
+      if (touch && touch.intent !== "drag" && input.value !== touch.startValue) {
+        input.value = touch.startValue;
+      }
+      touch = null;
+      delete input.dataset.dragging;
+      return;
+    }
+    const point = event.touches[0];
+    touch = {
+      id: point.identifier,
+      startX: point.clientX,
+      startY: point.clientY,
+      startValue: input.value,
+      intent: null,
+      changed: false,
+    };
+  }, { passive: true });
+
+  input.addEventListener("touchmove", (event) => {
+    if (!touch) return;
+    if (event.touches.length !== 1) {
+      if (touch.intent !== "drag" && input.value !== touch.startValue) {
+        input.value = touch.startValue;
+      }
+      touch = null;
+      delete input.dataset.dragging;
+      return;
+    }
+    const point = findTouch(event.touches, touch.id);
+    if (!point) return;
+
+    const dx = point.clientX - touch.startX;
+    const dy = point.clientY - touch.startY;
+    if (touch.intent === null) {
+      if (Math.hypot(dx, dy) < 5) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        touch.intent = "scroll";
+        if (input.value !== touch.startValue) input.value = touch.startValue;
+        return;
+      }
+      touch.intent = "drag";
+      input.dataset.dragging = "true";
+    }
+    if (touch.intent !== "drag") {
+      if (input.value !== touch.startValue) input.value = touch.startValue;
+      return;
+    }
+    event.preventDefault();
+    if (applyClientX(point.clientX)) touch.changed = true;
+  }, { passive: false });
+
+  input.addEventListener("touchend", (event) => {
+    if (!touch) return;
+    const point = findTouch(event.changedTouches, touch.id);
+    const current = touch;
+    touch = null;
+    delete input.dataset.dragging;
+    if (!point || current.intent === "scroll") {
+      if (input.value !== current.startValue) input.value = current.startValue;
+      return;
+    }
+
+    event.preventDefault();
+    if (applyClientX(point.clientX)) current.changed = true;
+    if (current.changed || input.value !== current.startValue) {
+      synthetic = true;
+      try {
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      } finally {
+        synthetic = false;
+      }
+    }
+  }, { passive: false });
+
+  input.addEventListener("touchcancel", () => {
+    const current = touch;
+    touch = null;
+    delete input.dataset.dragging;
+    if (current && current.intent !== "drag" && input.value !== current.startValue) {
+      input.value = current.startValue;
+    }
+  }, { passive: true });
+}
+
 function humanizeName(name) {
   const words = String(name || "").replace(/_/g, " ").trim();
   return words ? words[0].toUpperCase() + words.slice(1) : "";
@@ -893,6 +1039,8 @@ function mountPlayground(api) {
       input.step = String(param.step ?? 1);
       input.value = formatNumber(initial, param);
       input.dataset.param = param.name;
+      syncRangeFill(input, initial, param);
+      attachTouchSlider(input, param);
 
       const bounds = document.createElement("div");
       bounds.className = "param-bounds";
@@ -937,6 +1085,7 @@ function mountPlayground(api) {
       const setValue = (value) => {
         const numText = formatNumber(value, param);
         if (input.value !== numText) input.value = numText;
+        syncRangeFill(input, value, param);
         output.textContent = formatDisplay(value, param);
       };
       state.controls.set(param.name, { field, setValue });

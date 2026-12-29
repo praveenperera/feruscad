@@ -396,12 +396,95 @@ pre code { font: inherit; }
 .param-choices button[aria-pressed=true] { color: var(--on-mark); background: var(--mark); }
 .param-choices button:focus-visible { outline-offset: 1px; }
 .param-range {
-  width: 100%; margin: .15rem 0; accent-color: var(--orange);
-  cursor: pointer; background: transparent;
+  --range-h: 32px;
+  --thumb: 18px;
+  --track-h: 4px;
+  --range-pct: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: var(--range-h);
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
+}
+.param-range::-webkit-slider-runnable-track {
+  width: 100%;
+  height: var(--range-h);
+  border: 0;
+  background:
+    linear-gradient(var(--orange), var(--orange)) left center /
+      calc(var(--range-pct) * (100% - var(--thumb)) + var(--thumb) / 2) var(--track-h) no-repeat,
+    linear-gradient(var(--line), var(--line)) center / 100% var(--track-h) no-repeat;
+}
+.param-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--thumb);
+  height: var(--thumb);
+  margin-top: calc((var(--range-h) - var(--thumb)) / 2);
+  border-radius: 50%;
+  background: var(--orange);
+  border: 2.5px solid var(--sheet);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .34), 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent);
+  transition: transform .1s ease, box-shadow .1s ease;
+}
+.param-range:hover::-webkit-slider-thumb {
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .38), 0 0 0 3px color-mix(in srgb, var(--orange) 24%, transparent);
+}
+.param-range:active::-webkit-slider-thumb,
+.param-range[data-dragging="true"]::-webkit-slider-thumb {
+  transform: scale(1.08);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .42), 0 0 0 5px color-mix(in srgb, var(--orange) 28%, transparent);
+}
+.param-range::-moz-range-track {
+  width: 100%;
+  height: var(--range-h);
+  border: 0;
+  background:
+    linear-gradient(var(--orange), var(--orange)) left center /
+      calc(var(--range-pct) * (100% - var(--thumb)) + var(--thumb) / 2) var(--track-h) no-repeat,
+    linear-gradient(var(--line), var(--line)) center / 100% var(--track-h) no-repeat;
+}
+.param-range::-moz-range-thumb {
+  width: var(--thumb);
+  height: var(--thumb);
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--orange);
+  border: 2.5px solid var(--sheet);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .34), 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent);
+  transition: transform .1s ease, box-shadow .1s ease;
+}
+.param-range:hover::-moz-range-thumb {
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .38), 0 0 0 3px color-mix(in srgb, var(--orange) 24%, transparent);
+}
+.param-range:active::-moz-range-thumb,
+.param-range[data-dragging="true"]::-moz-range-thumb {
+  transform: scale(1.08);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .42), 0 0 0 5px color-mix(in srgb, var(--orange) 28%, transparent);
+}
+.param-range:focus-visible { outline: none; }
+.param-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px var(--sheet), 0 0 0 4px var(--mark);
+}
+.param-range:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 2px var(--sheet), 0 0 0 4px var(--mark);
+}
+@media (pointer: coarse) {
+  .param-range {
+    --range-h: 48px;
+    --thumb: 28px;
+  }
 }
 .param-bounds {
   display: flex; justify-content: space-between; gap: .5rem;
   font: .73rem/1.2 var(--mono); color: var(--soft);
+  pointer-events: none;
 }
 .ps-inline {
   margin-top: .95rem; padding: .6rem .75rem; border-radius: 7px;
@@ -605,10 +688,10 @@ footer nav { flex-wrap: wrap; font-size: .93rem; }
   .wb-error-jump { min-height: 44px; padding: .4rem .75rem; }
   .wb-customize { padding: .8rem .85rem .9rem; }
   .params-grid,
-  .params-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); gap: .9rem; }
-  .param-bounds { margin-top: -.35rem; }
-  .param-field { gap: .05rem; scroll-margin-top: 260px; }
-  .param-range { min-height: 44px; margin: 0; }
+  .params-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); gap: 1.15rem; }
+  .param-bounds { margin-top: 0; }
+  .param-field { gap: .15rem; scroll-margin-top: 260px; }
+  .param-range { --range-h: 48px; --thumb: 28px; min-height: 48px; margin: 0; }
   .ps-guide { padding: .9rem .95rem; }
   .ps-inline-link { min-height: 44px; display: inline-flex; align-items: center; }
   #parts .bar > a { font-size: .86rem; }
