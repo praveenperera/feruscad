@@ -263,13 +263,21 @@ fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, wri
     ir.finalize();
     let (bytes, losses) = archive::library_file(&ir)?;
     let mut package = Package::read(&bytes)?;
-    for folder in ["Design", "Browser"] {
+    for (folder, migrators) in [
+        ("Design", write::DESIGN_MIGRATORS),
+        ("Browser", write::BROWSER_MIGRATORS),
+    ] {
         let (path, mut segment) = Segment::of(&package, folder)?;
         if folder == "Design" {
             neutral_assets(&mut segment)?;
         }
         plain::rewrite(&mut segment, folder)?;
+        segment.ensure_migrators(migrators)?;
         segment.put(&mut package, &path)?;
+    }
+    if let Ok((path, mut act)) = Segment::of(&package, "ACT") {
+        act.ensure_migrators(write::ACT_MIGRATORS)?;
+        act.put(&mut package, &path)?;
     }
     write::sign(&mut package)?;
     Ok((

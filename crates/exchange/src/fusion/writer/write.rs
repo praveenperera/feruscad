@@ -162,10 +162,16 @@ pub(super) fn encode(recipe: &Recipe, shapes: &[Vec<Shape>]) -> Result<Written> 
     names::fill(&mut segment)?;
     super::neutral_assets(&mut segment)?;
     plain::rewrite(&mut segment, "Design")?;
+    segment.ensure_migrators(DESIGN_MIGRATORS)?;
     segment.put(&mut package, &path)?;
     let (path, mut browser) = Segment::of(&package, "Browser")?;
     plain::rewrite(&mut browser, "Browser")?;
+    browser.ensure_migrators(BROWSER_MIGRATORS)?;
     browser.put(&mut package, &path)?;
+    if let Ok((path, mut act)) = Segment::of(&package, "ACT") {
+        act.ensure_migrators(ACT_MIGRATORS)?;
+        act.put(&mut package, &path)?;
+    }
     sign(&mut package)?;
     Ok(Written {
         bytes: package.write()?,
@@ -173,11 +179,17 @@ pub(super) fn encode(recipe: &Recipe, shapes: &[Vec<Shape>]) -> Result<Written> 
     })
 }
 
-/// Names this program in every stream of solids, where the format library names another one
+pub(super) const DESIGN_MIGRATORS: &[(&str, u32)] =
+    &[("Application", 9), ("Server", 7), ("VolField", 7)];
+pub(super) const BROWSER_MIGRATORS: &[(&str, u32)] = &[("Application", 2), ("Server", 2)];
+pub(super) const ACT_MIGRATORS: &[(&str, u32)] = &[("Application", 1), ("Server", 1)];
+
+/// Normalizes ASM records and signs every stream of solids before packing
 pub(super) fn sign(package: &mut Package) -> Result<()> {
     for ending in [".smb", ".smbh"] {
         let name = one(package, ending)?.to_owned();
         let mut stream = Stream::read(package.get(&name)?)?;
+        stream.normalize_for_fusion();
         plain::sign(&mut stream.head);
         package.set(&name, stream.write()?)?;
     }
