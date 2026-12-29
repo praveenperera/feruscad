@@ -9,8 +9,8 @@ use crate::overlap::{Owner, ROUNDING, SHARED, Solid, clashes, clashes_beyond, to
 use crate::place::Place;
 use crate::point::{Bounds, Point};
 use crate::read::{
-    Corner, Files, Limits, PartFile, PartList, ReadError, Role, Told, digest, listed_bytes,
-    listed_corners, rigid,
+    Corner, Files, Limits, PartFile, PartList, ReadBudget, ReadError, Role, Told, digest,
+    listed_bytes, listed_corners, rigid,
 };
 use crate::report::{Fault, InsideOut, Verdict};
 use crate::text::{fixed, plain, spot_fixed};
@@ -111,8 +111,8 @@ struct MayOverlap {
 ///
 /// An error means that a file cannot be read at all, and nothing is known then
 pub fn check_parts(folder: &Path, limits: &Limits) -> Result<PartsReport, ReadError> {
-    let mut left = *limits;
-    let list = PartList::read(folder, &mut left)?;
+    let mut budget = limits.budget();
+    let list = PartList::read(folder, &mut budget)?;
     let mut out = PartsReport {
         notes: Vec::new(),
         faults: Vec::new(),
@@ -133,14 +133,14 @@ pub fn check_parts(folder: &Path, limits: &Limits) -> Result<PartsReport, ReadEr
         if !names.insert(&part.id) {
             out.faults.push(format!("{} is listed twice", part.id));
         }
-        placed.extend(out.part(folder, part, &mut left)?);
+        placed.extend(out.part(folder, part, &mut budget)?);
     }
     if !out.is_sound() {
         return Ok(out);
     }
     // plates repeat the same triangles, but their files still cost bytes
-    left.triangles = limits.triangles;
-    out.plates(folder, &list, &placed, left)?;
+    budget.left.triangles = limits.triangles;
+    out.plates(folder, &list, &placed, budget)?;
     let overlaps = out.overlaps(&list, &placed);
     out.assembly(&placed, &overlaps);
     Ok(out)
@@ -152,7 +152,7 @@ impl PartsReport {
         &mut self,
         folder: &Path,
         part: &'a PartFile,
-        left: &mut Limits,
+        budget: &mut ReadBudget,
     ) -> Result<Option<Placed<'a>>, ReadError> {
         let id = &part.id;
         let is_printed = part.role == Role::Printed;
@@ -199,15 +199,15 @@ impl PartsReport {
             if !ids.insert(&b.id) {
                 self.faults.push(format!("{name} is listed twice"));
             }
-            let data = listed_bytes(folder, &b.mesh, left)?;
+            let data = listed_bytes(folder, &b.mesh, budget)?;
             if digest(&data) != b.sha256 {
                 self.faults.push(format!(
                     "{} is not the file that parts.json describes",
                     b.mesh
                 ));
             }
-            let corners = listed_corners(&data, &b.mesh, left)?;
-            left.triangles -= corners.len();
+            let corners = listed_corners(&data, &b.mesh, &budget.left)?;
+            budget.left.triangles -= corners.len();
             let mesh = Mesh::new(&corners).ok_or_else(|| ReadError::NoArea(b.mesh.clone()))?;
             let r = mesh.report();
             // the pieces of such a body can be counted, and what is wrong with them is told below
@@ -323,7 +323,7 @@ impl PartsReport {
         folder: &Path,
         list: &PartList,
         parts: &[Placed],
-        mut left: Limits,
+        mut budget: ReadBudget,
     ) -> Result<(), ReadError> {
         let mut seen: FxHashSet<&str> = FxHashSet::default();
         for plate in &list.plates {
@@ -398,7 +398,7 @@ impl PartsReport {
                     plain(told)
                 ));
             }
-            self.printed_plate(folder, &plate.name, &together, &mut left)?;
+            self.printed_plate(folder, &plate.name, &together, &mut budget)?;
             self.notes.push(format!(
                 "plate {number}: {}, smallest margin {} mm",
                 plate.parts.join(", "),
@@ -418,18 +418,18 @@ impl PartsReport {
         folder: &Path,
         name: &str,
         together: &[Solid],
-        left: &mut Limits,
+        budget: &mut ReadBudget,
     ) -> Result<(), ReadError> {
         let file = format!("print/{name}.stl");
-        let data = match listed_bytes(folder, &file, left) {
+        let data = match listed_bytes(folder, &file, budget) {
             Err(ReadError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(());
             }
             data => data?,
         };
         let no_area = || ReadError::NoArea(file.clone());
-        let corners = listed_corners(&data, &file, left)?;
-        left.triangles -= corners.len();
+        let corners = listed_corners(&data, &file, &budget.left)?;
+        budget.left.triangles -= corners.len();
         let other = Mesh::new(&corners).ok_or_else(no_area)?;
         let bed: Vec<[Point; 3]> = together.iter().flat_map(|s| s.mesh.faces()).collect();
         let bed = Mesh::new(&bed).ok_or_else(no_area)?;

@@ -3,7 +3,7 @@
 use std::fs::{metadata, read_dir};
 use std::path::Path;
 
-use super::{Limits, ReadError, corners_of, file_name, has_ending, stem, threemf};
+use super::{Limits, ReadBudget, ReadError, corners_of, file_name, has_ending, stem, threemf};
 use crate::mesh::Mesh;
 use crate::point::{Point, axis};
 
@@ -52,15 +52,15 @@ pub(crate) fn alone(name: String, corners: Vec<[Point; 3]>) -> Listed {
 
 /// The parts of an STL file, a 3MF file, a folder with `parts.json`, or a folder with one of these for each part
 pub(crate) fn load(path: &Path, limits: &Limits) -> Result<Vec<Listed>, ReadError> {
-    let mut left = *limits;
+    let mut budget = limits.budget();
     let io = |source| ReadError::Io {
         path: path.to_owned(),
         source,
     };
     if !metadata(path).map_err(io)?.is_dir() {
-        return load_file(path, &mut left);
+        return load_file(path, &mut budget);
     }
-    if let Some(all) = Listed::read_all(path, &mut left)? {
+    if let Some(all) = Listed::read_all(path, &mut budget)? {
         return Ok(all);
     }
     let mut names = Vec::new();
@@ -80,19 +80,21 @@ pub(crate) fn load(path: &Path, limits: &Limits) -> Result<Vec<Listed>, ReadErro
         .ok_or_else(|| ReadError::EmptyFolder(path.to_owned()))?;
     let all: Result<Vec<Vec<Listed>>, ReadError> = own
         .into_iter()
-        .map(|n| load_file(&path.join(n), &mut left))
+        .map(|n| load_file(&path.join(n), &mut budget))
         .collect();
     Ok(all?.into_iter().flatten().collect())
 }
 
 /// The parts of one file. What it takes of the limit is gone for the next one
-fn load_file(path: &Path, left: &mut Limits) -> Result<Vec<Listed>, ReadError> {
-    let data = left.read(path)?;
+fn load_file(path: &Path, budget: &mut ReadBudget) -> Result<Vec<Listed>, ReadError> {
     let name = file_name(path);
     let stem = stem(&name).to_owned();
     let out = if has_ending(&name, ".3mf") {
         // each placed mesh is a part. An object with several of them has a name for all
-        threemf::read(&data, left)?
+        budget
+            .read_as(path, |data, left| {
+                threemf::read(data, left).map_err(ReadError::from)
+            })?
             .into_iter()
             .map(|p| {
                 alone(
@@ -106,13 +108,14 @@ fn load_file(path: &Path, left: &mut Limits) -> Result<Vec<Listed>, ReadError> {
             })
             .collect()
     } else {
-        vec![alone(stem, corners_of(&data, &name, left)?)]
+        let corners = budget.read_as(path, |data, left| corners_of(data, &name, left))?;
+        vec![alone(stem, corners)]
     };
     let taken: usize = out
         .iter()
         .flat_map(|l| &l.bodies)
         .map(|(_, corners)| corners.len())
         .sum();
-    left.triangles = left.triangles.saturating_sub(taken);
+    budget.left.triangles = budget.left.triangles.saturating_sub(taken);
     Ok(out)
 }

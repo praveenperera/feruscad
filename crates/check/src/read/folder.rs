@@ -7,7 +7,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::listed::Listed;
-use super::{Limits, ReadError, StlError, binary_corners};
+use super::{Limits, ReadBudget, ReadError, StlError, binary_corners};
 use crate::place::Place;
 use crate::point::Point;
 
@@ -184,8 +184,8 @@ impl PartFile {
 }
 
 impl PartList {
-    pub(crate) fn read(folder: &Path, left: &mut Limits) -> Result<Self, ReadError> {
-        let data = left.read(&folder.join("parts.json"))?;
+    pub(crate) fn read(folder: &Path, budget: &mut ReadBudget) -> Result<Self, ReadError> {
+        let data = budget.read(&folder.join("parts.json"))?;
         let text = str::from_utf8(&data).map_err(|_| PartsError::NoText)?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         Ok(serde_json::from_str(text).map_err(|e| PartsError::Unfit {
@@ -213,7 +213,7 @@ fn byte_of(text: &str, e: &serde_json::Error) -> usize {
 pub(crate) fn listed_bytes(
     folder: &Path,
     name: &str,
-    left: &mut Limits,
+    budget: &mut ReadBudget,
 ) -> Result<Vec<u8>, ReadError> {
     let is_inside = Path::new(name)
         .components()
@@ -221,7 +221,7 @@ pub(crate) fn listed_bytes(
     if !is_inside || name.is_empty() {
         return Err(PartsError::Outside(name.to_owned()).into());
     }
-    left.read(&folder.join(name))
+    budget.read(&folder.join(name))
 }
 
 /// Twelve numbers as a place, when it only turns and moves
@@ -258,7 +258,7 @@ impl Listed {
     /// All parts of a folder with a `parts.json`, or nothing when there is none
     pub(crate) fn read_all(
         folder: &Path,
-        left: &mut Limits,
+        budget: &mut ReadBudget,
     ) -> Result<Option<Vec<Self>>, ReadError> {
         let list = folder.join("parts.json");
         if !exists(&list).map_err(|source| ReadError::Io {
@@ -267,7 +267,7 @@ impl Listed {
         })? {
             return Ok(None);
         }
-        let list = PartList::read(folder, left)?;
+        let list = PartList::read(folder, budget)?;
         if !list.is_known() {
             return Err(PartsError::Format.into());
         }
@@ -276,12 +276,12 @@ impl Listed {
         }
         list.parts
             .iter()
-            .map(|p| Self::read(folder, p, left))
+            .map(|p| Self::read(folder, p, budget))
             .collect::<Result<_, _>>()
             .map(Some)
     }
 
-    fn read(folder: &Path, part: &PartFile, left: &mut Limits) -> Result<Self, ReadError> {
+    fn read(folder: &Path, part: &PartFile, budget: &mut ReadBudget) -> Result<Self, ReadError> {
         let files = part
             .files()
             .ok_or_else(|| PartsError::NoBodies(part.id.clone()))?;
@@ -289,12 +289,12 @@ impl Listed {
             .ok_or_else(|| PartsError::Transform(part.id.clone()))?;
         let mut bodies = Vec::new();
         for b in files.all() {
-            let data = listed_bytes(folder, &b.mesh, left)?;
+            let data = listed_bytes(folder, &b.mesh, budget)?;
             if digest(&data) != b.sha256 {
                 return Err(PartsError::Changed(b.mesh.clone()).into());
             }
-            let corners = listed_corners(&data, &b.mesh, left)?;
-            left.triangles -= corners.len();
+            let corners = listed_corners(&data, &b.mesh, &budget.left)?;
+            budget.left.triangles -= corners.len();
             bodies.push((
                 b.id.clone(),
                 corners.iter().map(|t| t.map(|p| place.point(p))).collect(),

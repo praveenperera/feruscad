@@ -298,17 +298,6 @@ impl Condition {
         equations
     }
 
-    /// The points that can change whether it is met
-    fn rows(&self) -> impl Iterator<Item = usize> {
-        let (first, rest): (Option<usize>, &[usize]) = match self {
-            Self::At(pin, _) => (Some(*pin), &[]),
-            Self::Horizontal(ends) | Self::Vertical(ends) | Self::Distance(ends, _) => (None, ends),
-            Self::OnLine(pin, ends) | Self::Midpoint(pin, ends) => (Some(*pin), ends),
-            Self::EqualLength(all) | Self::Angle(all, _) => (None, all),
-        };
-        first.into_iter().chain(rest.iter().copied())
-    }
-
     /// How far the places are from meeting it
     fn errors(&self, at: &[V2]) -> impl Iterator<Item = f64> + use<> {
         let way = |a: usize, b: usize| at[b] - at[a];
@@ -335,9 +324,8 @@ impl Condition {
             Self::EqualLength([a, b, c, d]) => (way(a, b).len() - way(c, d).len(), None),
             Self::Angle([a, b, c, d], degrees) => {
                 let (u, v) = (way(a, b), way(c, d));
-                // a collapsed leg has no direction; keeping this below SPECK avoids a step jump
-                // inside the finite-difference window of any accepted solution
-                let err = if u.len() <= 2.0 * solve::NUDGE || v.len() <= 2.0 * solve::NUDGE {
+                // other rules can separate collapsed legs during the solve
+                let err = if !has_angle(u, v) {
                     PI
                 } else {
                     let (sin, cos) = sin_cos_degrees(degrees);
@@ -364,4 +352,9 @@ impl Condition {
         }
         self.errors(at).map(f64::abs).fold(0.0, larger)
     }
+}
+
+/// Short legs can guide a step before they reach the final minimum length
+fn has_angle(u: V2, v: V2) -> bool {
+    u.len() > SPECK / 10.0 && v.len() > SPECK / 10.0
 }

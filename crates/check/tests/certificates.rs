@@ -384,7 +384,7 @@ fn certificate_list_and_meshes_share_one_byte_limit() {
     limits.bytes -= 1;
     assert!(matches!(case.check_with(&limits),
         Err(CertificateError::Read(ReadError::TooLarge { path, limit }))
-            if path.ends_with("b.stl") && limit == case.meshes[1].len() as u64 - 1));
+            if path.ends_with("b.stl") && limit == limits.bytes));
 }
 
 #[test]

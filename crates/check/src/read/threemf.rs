@@ -33,8 +33,8 @@ pub enum ThreeMfError {
     /// A file in the archive cannot be unpacked
     #[error("{0} in the 3MF file is damaged")]
     Damaged(String),
-    /// The archive unpacks to more than the limit
-    #[error("the 3MF file unpacks to more than {0} bytes, the most that is read")]
+    /// Unpacking the archive would exceed the total byte limit
+    #[error("unpacking the 3MF file exceeds the total read limit of {0} bytes")]
     TooLarge(u64),
     /// The file places more triangles than the limit
     #[error("the 3MF file has more than {0} triangles, the most that is read")]

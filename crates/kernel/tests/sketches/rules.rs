@@ -295,19 +295,42 @@ fn symmetric_points_solve_from_collapsed_and_collinear_guesses() {
 
 #[test]
 fn equal_collapsed_segments_leave_a_coincident_pair_free_to_move() {
-    let mut sketch = Sketch::new();
-    let a = sketch.pin(v2(1.0, 0.0));
-    let b = sketch.pin(v2(1.0, 0.0));
-    let place = v2(2.0, 0.0);
-    let c = sketch.pin(place);
-    let d = sketch.pin(place);
-    for pin in [c, d] {
-        sketch.require(SketchRule::At { pin, place });
+    for (x, fixed) in [(1.0, 2.0), (32.0, 39.0), (1024.0, 1031.0)] {
+        let mut sketch = Sketch::new();
+        let a = sketch.pin(v2(x, 0.0));
+        let b = sketch.pin(v2(x, 0.0));
+        let place = v2(fixed, 0.0);
+        let c = sketch.pin(place);
+        let d = sketch.pin(place);
+        for pin in [c, d] {
+            sketch.require(SketchRule::At { pin, place });
+        }
+        sketch.require(SketchRule::Horizontal { a, b });
+        sketch.require(SketchRule::Vertical { a, b });
+        sketch.require(SketchRule::EqualLength { a, b, c, d });
+        assert_eq!(sketch.solve().unwrap().freedom(), 2, "x = {x}");
     }
-    sketch.require(SketchRule::Horizontal { a, b });
-    sketch.require(SketchRule::Vertical { a, b });
-    sketch.require(SketchRule::EqualLength { a, b, c, d });
-    assert_eq!(sketch.solve().unwrap().freedom(), 2);
+}
+
+#[test]
+fn the_third_angle_of_a_large_triangle_is_redundant() {
+    for length in [30_000.0, 100_000.0, 900_000.0] {
+        let mut sketch = Sketch::new();
+        let a = sketch.pin(v2(0.0, 0.0));
+        let b = sketch.pin(v2(0.8, 0.6) * length);
+        let c = sketch.pin(v2(-0.6, 0.8) * length);
+        for (corner, from, to, degrees) in [(a, b, c, 90.0), (b, c, a, 45.0), (c, a, b, 45.0)] {
+            sketch.require(SketchRule::Angle {
+                a: corner,
+                b: from,
+                c: corner,
+                d: to,
+                degrees,
+            });
+        }
+        // translation, rotation and uniform scaling remain free
+        assert_eq!(sketch.solve().unwrap().freedom(), 4, "length = {length}");
+    }
 }
 
 #[test]

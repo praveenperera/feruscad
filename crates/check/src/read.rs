@@ -20,7 +20,7 @@ pub use threemf::{Body, Item, Material, Plate, Project, Settings, ThreeMfError};
 
 use crate::mesh::Mesh;
 
-/// How much of a file is read, so that no file can fill the memory or keep the program busy for ever
+/// How much work is allowed to read a file or a folder
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Maximum total bytes read, including lists, certificates and repeated files
@@ -39,7 +39,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// 1.5 GB and 30 million triangles, which is all that such a binary STL file holds
+    /// 1.5 GB across all files and unpacked 3MF contents, and 30 million triangles
     pub const USUAL: Self = Self {
         bytes: 1_500_000_000,
         triangles: 30_000_000,
@@ -47,11 +47,41 @@ impl Limits {
         nesting: 256,
     };
 
+    pub(crate) fn budget(self) -> ReadBudget {
+        ReadBudget {
+            total_bytes: self.bytes,
+            left: self,
+        }
+    }
+}
+
+/// A single load keeps its original byte limit for errors as the allowance shrinks
+pub(crate) struct ReadBudget {
+    total_bytes: u64,
+    pub(crate) left: Limits,
+}
+
+impl ReadBudget {
     /// Charge the bytes actually read, even when a file changed size during the read
     pub(crate) fn read(&mut self, path: &Path) -> Result<Vec<u8>, ReadError> {
         let data = bytes(path, self)?;
-        self.bytes = self.bytes.saturating_sub(data.len() as u64);
+        self.left.bytes = self.left.bytes.saturating_sub(data.len() as u64);
         Ok(data)
+    }
+
+    /// Archive readers see only the remaining bytes, but the caller set a limit for the whole load
+    fn read_as<T>(
+        &mut self,
+        path: &Path,
+        parse: impl FnOnce(&[u8], &mut Limits) -> Result<T, ReadError>,
+    ) -> Result<T, ReadError> {
+        let data = self.read(path)?;
+        parse(&data, &mut self.left).map_err(|why| match why {
+            ReadError::ThreeMf(ThreeMfError::TooLarge(_)) => {
+                ThreeMfError::TooLarge(self.total_bytes).into()
+            }
+            other => other,
+        })
     }
 }
 
@@ -66,12 +96,12 @@ pub enum ReadError {
         /// What the system says
         source: std::io::Error,
     },
-    /// The file is larger than the limit
-    #[error("{} has more than {limit} bytes, the most that is read", path.display())]
+    /// Reading the file would exceed the total byte limit
+    #[error("reading {} exceeds the total read limit of {limit} bytes", path.display())]
     TooLarge {
         /// The file
         path: PathBuf,
-        /// The limit in bytes
+        /// The total limit in bytes for this load
         limit: u64,
     },
     /// An STL file that does not hold a mesh
@@ -109,10 +139,10 @@ pub struct NamedMesh {
 
 /// Reads an STL file in either form, or the placed meshes of a 3MF file
 pub fn read_file(path: &Path, limits: &Limits) -> Result<Vec<NamedMesh>, ReadError> {
-    let mut left = *limits;
-    let data = left.read(path)?;
     let name = file_name(path);
-    read_bytes(&data, &name, &left)
+    limits
+        .budget()
+        .read_as(path, |data, left| read_bytes(data, &name, left))
 }
 
 /// Reads the bytes of a file with this name. Its ending tells a 3MF file from an STL file
@@ -153,8 +183,9 @@ pub fn read_bytes(data: &[u8], name: &str, limits: &Limits) -> Result<Vec<NamedM
 
 /// Reads all that a slicer finds in a 3MF file, supports and modifiers included
 pub fn read_project(path: &Path, limits: &Limits) -> Result<Project, ReadError> {
-    let mut left = *limits;
-    threemf::read_project(&left.read(path)?, &left)
+    limits
+        .budget()
+        .read_as(path, |data, left| threemf::read_project(data, left))
 }
 
 /// The corners of each triangle of an STL file in either form
@@ -178,27 +209,27 @@ pub(crate) fn binary_corners(
 }
 
 /// All bytes of a file that is no larger than the limit
-fn bytes(path: &Path, limits: &Limits) -> Result<Vec<u8>, ReadError> {
+fn bytes(path: &Path, budget: &ReadBudget) -> Result<Vec<u8>, ReadError> {
     let io = |source| ReadError::Io {
         path: path.to_owned(),
         source,
     };
     let too_large = || ReadError::TooLarge {
         path: path.to_owned(),
-        limit: limits.bytes,
+        limit: budget.total_bytes,
     };
     let about = metadata(path).map_err(io)?;
-    if about.len() > limits.bytes {
+    if about.len() > budget.left.bytes {
         return Err(too_large());
     }
     let mut out = Vec::with_capacity(usize::try_from(about.len()).unwrap_or(0));
     // a pipe or a file that grows tells no length beforehand
     File::open(path)
         .map_err(io)?
-        .take(limits.bytes.saturating_add(1))
+        .take(budget.left.bytes.saturating_add(1))
         .read_to_end(&mut out)
         .map_err(io)?;
-    if out.len() as u64 > limits.bytes {
+    if out.len() as u64 > budget.left.bytes {
         Err(too_large())
     } else {
         Ok(out)
