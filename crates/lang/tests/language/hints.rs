@@ -9,7 +9,7 @@ use feruscad::{Budget, FaultCode, Point3, Solid, mm};
 use feruscad_lang::{calls, hint_of, said_here};
 
 /// Names in advice about steps that the language does not have yet, or in a panic about the engine itself
-const NOT_REACHED: [&str; 9] = [
+const NOT_REACHED: [&str; 11] = [
     "solid()",
     "faces_colored",
     "new",
@@ -19,6 +19,8 @@ const NOT_REACHED: [&str; 9] = [
     "with_group",
     "without_group",
     "with",
+    "ParamScope",
+    "Design::with_parameters",
 ];
 
 fn sources(folder: &Path, found: &mut Vec<(String, String)>) {

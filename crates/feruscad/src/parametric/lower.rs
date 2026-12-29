@@ -367,7 +367,7 @@ impl Plan<'_> {
         Ok(FirstWork::Pad {
             on,
             sketch,
-            height,
+            height: height.positive_length(),
             origin: StepOrigin::Authored,
         })
     }
@@ -449,7 +449,7 @@ impl Plan<'_> {
                     FaceWork::Boss(h) => Work::Pad {
                         on,
                         sketch,
-                        height: sizes.size(recipe, "height", h),
+                        height: sizes.size(recipe, "height", h).positive_length(),
                     },
                 }
             }

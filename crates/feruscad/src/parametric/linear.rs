@@ -106,9 +106,14 @@ impl<'a> Equations<'a> {
                 Some(by) if by != 0. => self.sum(a).times(1. / by),
                 _ => whole(formula),
             },
-            FormulaExpr::Both(_, FormulaOp::Maximum, _)
+            FormulaExpr::PositiveLength(of) => self.sum(of),
+            FormulaExpr::Both(_, FormulaOp::Maximum | FormulaOp::Minimum, _)
             | FormulaExpr::Absolute(_)
-            | FormulaExpr::Squared(_) => whole(formula),
+            | FormulaExpr::Squared(_)
+            | FormulaExpr::Sin(_)
+            | FormulaExpr::Cos(_)
+            | FormulaExpr::Tan(_)
+            | FormulaExpr::Sqrt(_) => whole(formula),
         }
     }
 

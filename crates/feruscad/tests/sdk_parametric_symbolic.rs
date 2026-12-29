@@ -1080,8 +1080,11 @@ fn a_size_below_zero_never_rebuilds() {
         );
         for allowance in [6.0, 8.0] {
             assert!(make(&shrinking(allowance).1).is_err(), "{what} in the SDK");
-            let rebuilt = edited(&model, &[("allowance", allowance)]).rebuild();
-            assert!(rebuilt.is_err(), "{what} at {allowance}");
+            let refused = match model.with_parameter(&key("allowance"), Formula::mm(allowance)) {
+                Ok(edited) => edited.rebuild().is_err(),
+                Err(_) => true,
+            };
+            assert!(refused, "{what} at {allowance}");
         }
     }
 }

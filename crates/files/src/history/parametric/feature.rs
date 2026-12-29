@@ -615,6 +615,12 @@ impl PlannedBody {
                     Boolean::Common => continue,
                 };
             }
+            if let Work::Pad { height, .. } = &step.work
+                && matches!(height.view(), super::FormulaExpr::PositiveLength(_))
+                && let Work::Pad { height, .. } = &mut plan.to_mut().then[i].work
+            {
+                *height = height.travel();
+            }
             if let Work::Pad { on, .. } | Work::Pocket { on, .. } = &step.work
                 && on.has_zero_offset(parameters)
                 && let Work::Pad { on, .. } | Work::Pocket { on, .. } =
