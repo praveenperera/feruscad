@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use feruscad_files::parametric::{
     Boolean, Depth, EdgeName, FirstFeature, FirstWork, Formula, Key, Operand, PlannedBody,
-    PlannedDirection, PlannedFeature, PlannedPlane, PlannedTransform, StepOrigin, Support, Work,
+    PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedPlane, PlannedTransform, StepOrigin,
+    Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, FacePart, Placement, Plane, PlaneName, V3, v2};
 use feruscad_units::Length;
@@ -402,7 +403,10 @@ impl Plan<'_> {
                 let (offset, depth) = match &drill.depth {
                     depth if is_moved => (
                         exact(&drill.at.along(plane.normal())),
-                        Depth::Drill(depth.as_ref().map(|deep| sizes.size(recipe, "depth", deep))),
+                        Depth::Drill {
+                            depth: depth.as_ref().map(|deep| sizes.size(recipe, "depth", deep)),
+                            head: PlannedDrillHead::Plain,
+                        },
                     ),
                     None => (
                         stock_entry(base, plane.normal(), sizes).ok_or_else(|| {

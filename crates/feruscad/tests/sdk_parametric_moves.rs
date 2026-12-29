@@ -465,7 +465,7 @@ fn holes_after_a_move_go_where_the_program_drills_them() {
         matches!(
             own.work,
             Work::Pocket {
-                depth: Depth::Drill(_),
+                depth: Depth::Drill { .. },
                 ..
             }
         )
