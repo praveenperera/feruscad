@@ -1,0 +1,64 @@
+//! Four-to-one reduction with a fixed ring and three planets on a rotating carrier
+
+/// Tooth size
+input module: Length = 1.6mm in 1.5mm..=2mm
+/// Gear face width
+input thickness: Length = 8mm in 6mm..=12mm
+/// Backlash at the pitch circle
+input backlash: Length = 0.3mm in 0.25mm..=0.4mm
+
+// equal sun and planet counts give a 54-tooth ring and put a space at each pin
+let teeth = 18
+let bore = 8mm
+let plate = 4mm
+
+fn build() -> Result<Design> {
+    let train = planetary_gears(sun_teeth: teeth, planet_teeth: teeth, planets: 3, module, backlash, thickness, rim: 4mm, sun_bore: bore, planet_bore: bore)?
+    require train.gap() > 0.05mm, "leave running clearance on both gear meshes"
+    let radius = train.center_distance()
+    let pins = for i in 0..3 {
+        cylinder(radius: bore / 2 - 0.3mm, height: thickness + 1mm, at: center(radius, 120deg * i, -1mm))?
+    }
+    let disk = cylinder(radius: radius + 6mm, height: plate, at: (0mm, 0mm, -plate))?
+    let windows = for i in 0..3 {
+        cylinder(radius: radius / 4, height: plate + 2mm, at: center(radius: radius * 0.7, 60deg + i * 120deg, z: -plate - 1mm))?
+    }
+    let shaft = cylinder(radius: 4.5mm, height: plate + 2mm, at: (0mm, 0mm, -plate - 1mm))?
+    let carrier = part("carrier", disk.cut(shaft)?.cut_all(windows)?.join_all(pins)?)?
+    let sun = part("sun", train.sun().solid())?
+    let ring = part("ring", train.ring().solid(), place: train.ring_place())?
+    let places = train.planet_places()
+    let planet = train.planet().solid()
+    let a = part("planet-a", planet, place: places[0])?
+    let b = part("planet-b", planet, place: places[1])?
+    let c = part("planet-c", planet, place: places[2])?
+
+    // four input turns return every pin and tooth to its starting position
+    let orbit = 1 / train.reduction()
+    let run = motion(0deg, 1440deg)?.with_fixed(ring)?.with_part(sun, [turn_around(Z)])?
+        .with_part(carrier, [turn_around(Z, ratio: orbit)])?
+        .with_part(a, spin(radius, 0deg, orbit))?
+        .with_part(b, spin(radius, 120deg, orbit))?
+        .with_part(c, spin(radius, 240deg, orbit))?
+    let order = assembly_order(base: [carrier], steps: [
+        insert_step(ring, -Z, 30mm)?, insert_step(sun, -Z, 30mm)?, insert_step(a, -Z, 30mm)?,
+        insert_step(b, -Z, 30mm)?, insert_step(c, -Z, 30mm)?,
+    ])?
+    let support = run.stays_down(held: [carrier, ring], ways: [way_up("upright", up: Z)], climb: 0.1mm)?
+    design(parts: [carrier, ring, sun, a, b, c], requirements: [support, order])
+}
+
+fn center(radius: Length, angle: Angle, z: Length) -> Point3 { (radius * cos(angle), radius * sin(angle), z) }
+
+/// Equal pitch radii reverse the sun's motion in the carrier frame
+fn spin(radius: Length, angle: Angle, orbit: Number) -> List<TurnMove> {
+    let pin = axis(through: center(radius, angle, 0mm), along: Z)
+    [turn_around(pin, ratio: orbit - 1), turn_around(Z, ratio: orbit)]
+}
+
+test "three planets" {
+    holds
+    part count is 6
+    size x of "ring" between 98mm and 99mm
+    has part "planet-c"
+}

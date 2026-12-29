@@ -1,0 +1,22 @@
+{
+  "title": "Custom drawer organizer",
+  "slug": "drawer-organizer",
+  "summary": "Size the tray to your drawer and choose up to twelve equal compartments with rounded corners.",
+  "category": "featured",
+  "order": 4,
+  "sample_prompt": "Sample prompt (reconstructed) — Make a drawer tray 140 mm wide, 100 mm deep and 40 mm high with three columns and two rows. Round the corners and let me change the dimensions and wall thickness.",
+  "sliders": [
+    {"name":"width","label":"Width","unit":"mm","min":80,"max":220,"step":1,"default":140},
+    {"name":"depth","label":"Depth","unit":"mm","min":80,"max":220,"step":1,"default":100},
+    {"name":"height","label":"Height","unit":"mm","min":25,"max":65,"step":1,"default":40},
+    {"name":"cols","label":"Columns","unit":"","min":1,"max":4,"step":1,"default":3},
+    {"name":"rows","label":"Rows","unit":"","min":1,"max":3,"step":1,"default":2},
+    {"name":"wall","label":"Wall and floor thickness","unit":"mm","min":2,"max":4,"step":0.2,"default":2.4}
+  ],
+  "print_guide": {
+    "material": "PLA shrinks little as it cools, which helps the wide base stay flat.",
+    "orientation": {"tray":"Print with the floor flat on the bed and the compartments open at the top."},
+    "constraints": "Leave clearance around the tray and check the usable print area. Keep the first layer clean and even to limit corner lift. Use PETG if the drawer gets warm.",
+    "physical_testing_status": "Not yet physically printed or verified"
+  }
+}

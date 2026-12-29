@@ -1,0 +1,57 @@
+//! Phone stand with a clamping hinge and an open charging slot
+
+/// Overall width
+input width: Length = 76mm in 65mm..=95mm
+/// Backrest angle above the desk
+input angle: Angle = 60deg in 45deg..=75deg
+/// Base and backrest thickness
+input thickness: Length = 4mm in 3mm..=5mm
+/// Phone stop above the deck
+input lip: Length = 13mm in 10mm..=18mm
+
+let pivot = thickness + 8mm
+let cheek = 8mm
+let span = width - 2 * cheek - 1mm
+
+fn build() -> Result<Design> {
+    let deck = rounded_rectangle(width, height: 118mm, radius: 7mm, at: (0mm, 25mm))?.extrude(thickness)?
+    let rail = rounded_rectangle(width: width - 10mm, height: 5mm, radius: 2.5mm, at: (0mm, -30mm))?.extrude(thickness + lip)?
+    let slot = rounded_rectangle(width: 22mm, height: 44mm, radius: 6mm, at: (0mm, -21mm))?.extrude(26mm)?.moved(-Z * 1mm)?
+    let opening = rounded_rectangle(width: width - 24mm, height: 58mm, radius: 10mm, at: (0mm, 44mm))?.extrude(8mm)?.moved(-Z * 1mm)?
+    let ears = for side in [-1, 1] {
+        let x = side * (width - cheek) / 2
+        let block = box(width: cheek, depth: 12mm, height: pivot, center: (x, 0mm, pivot / 2))?
+        block.join(barrel(cheek)?.moved((x, 0mm, pivot))?)?
+    }
+    let deck = deck.join(rail)?.cut_all([slot, opening])?.join_all(ears)?
+    let base = part("base", deck.cut(bore()?.moved(Z * pivot)?)?)?
+
+    // the face and barrel share a flat bed when the backrest prints face down
+    let panel = rounded_rectangle(width: span, height: 94mm, radius: 8mm, at: (0mm, 47mm))?.extrude(thickness)?.moved(Z * (6mm - thickness))?
+    let window = rounded_rectangle(width: span - 22mm, height: 61mm, radius: 9mm, at: (0mm, 46mm))?.extrude(10mm)?
+    let arm = panel.cut(window)?.join(barrel(span)?)?.cut(bore()?)?
+    let place = turn(angle, around: X).then(Z * pivot)
+    let arm = part("arm", arm, print: turn(180deg, around: X), place)?
+    let axis = axis(through: (0mm, 0mm, pivot), along: X)
+    let bolt = cylinder_along(radius: 3mm, from: (-width / 2, 0mm, pivot), to: (width / 2, 0mm, pivot))?
+    let tilt = motion(45deg - angle, 75deg - angle)?.with_fixed(base)?.with_fixed(not_in_design("M6", bolt))?
+        .with_part(arm, [turn_around(axis)])?
+    let order = assembly_order(base: [base], steps: [insert_step(arm, -Z, 110mm)?])?
+    design(parts: [base, arm], requirements: [tilt.keeps_clear(0.2mm)?, order])
+}
+
+fn barrel(length: Length) -> Result<Solid> {
+    regular(sides: 8, across: 12mm)?.extrude(length, on: SIDE.moved(-X * (length / 2))?)
+}
+
+/// Flat ceiling for a short bridge over the bolt
+fn bore() -> Result<Solid> {
+    regular(sides: 8, across: 6.6mm)?.extrude(width + 2mm, on: SIDE.moved(-X * (width / 2 + 1mm))?)
+}
+
+test "desk angle" {
+    holds
+    part count is 2
+    size x of "base" between 75.99mm and 76.01mm
+    gap between "base" and "arm" between 0.49mm and 0.51mm
+}

@@ -220,7 +220,7 @@ fn report(models: &[Model]) -> String {
     );
     whole.row(&mut md, "Whole models");
     parts.row(&mut md, "Part selections");
-    md.push_str("\n14 of 16 files under `examples/` are byte-identical to files under `models/`. The 88 paths and 178 selections cover 74 distinct file contents and 156 distinct content and part pairs.\n");
+    md.push_str("\n14 of 16 files under `examples/` are byte-identical to files under `models/`. The 91 paths and 187 selections cover 77 distinct file contents and 165 distinct content and part pairs.\n");
     md.push_str("\nEach case counts once per missing intent kind. Categories overlap.\n\n| Missing intent | Models | Selections |\n|---|---:|---:|\n");
     for kind in whole
         .gaps
@@ -299,7 +299,7 @@ fn report(models: &[Model]) -> String {
         fs::write(path, format!("{json}\n")).unwrap();
         fs::write(path.with_extension("md"), &md).unwrap();
     }
-    assert_eq!((whole.total(), parts.total()), (88, 178));
+    assert_eq!((whole.total(), parts.total()), (91, 187));
     md
 }
 
@@ -349,7 +349,7 @@ fn every_model_and_selection_matches_the_reviewed_baseline() {
             duplicates += 1;
         }
     }
-    assert_eq!((unique.len(), selections.len(), duplicates), (74, 156, 14));
+    assert_eq!((unique.len(), selections.len(), duplicates), (77, 165, 14));
     let actual = report(&models);
     let expected = include_str!("baseline.md");
     if actual != expected {

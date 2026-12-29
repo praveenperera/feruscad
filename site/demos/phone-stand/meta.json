@@ -1,0 +1,21 @@
+{
+  "title": "Adjustable phone stand",
+  "slug": "phone-stand",
+  "summary": "Tilt the backrest from 45° to 75°. The two front stops leave room for a charging cable.",
+  "category": "featured",
+  "order": 1,
+  "sample_prompt": "Sample prompt (reconstructed) — Make a 76 mm wide desk stand for my phone. Give it an adjustable backrest, a split front lip and space for a charging cable. Use an M6 bolt for the hinge.",
+  "sliders": [
+    {"name":"width","label":"Width","unit":"mm","min":65,"max":95,"step":1,"default":76},
+    {"name":"angle","label":"Backrest angle","unit":"deg","min":45,"max":75,"step":1,"default":60},
+    {"name":"thickness","label":"Plate thickness","unit":"mm","min":3,"max":5,"step":0.5,"default":4},
+    {"name":"lip","label":"Lip height","unit":"mm","min":10,"max":18,"step":1,"default":13}
+  ],
+  "print_guide": {
+    "material": "PETG can flex slightly when you tighten the hinge.",
+    "orientation": {"base":"Put the flat underside on the bed, with the stops up.","arm":"Put the flat face that touches the phone on the bed."},
+    "assembly": "Fit a 0.5 mm friction washer on each side of the arm. Pass an M6 bolt through the hinge and add flat washers and a locknut. Choose a bolt long enough for the stand width and the hardware. Adjust the tension until the arm holds its angle.",
+    "constraints": "Check that the printer can bridge the bolt holes. Clear loose strands before assembly. Too much tension can crack the hinge. Check the fit with your phone and case.",
+    "physical_testing_status": "Not yet physically printed or verified"
+  }
+}

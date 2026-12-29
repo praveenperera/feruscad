@@ -2,19 +2,19 @@
 
 | Scope | Total | Complete | Partial | Fixed only | Failed |
 |---|---:|---:|---:|---:|---:|
-| Whole models | 88 | 1 | 1 | 0 | 86 |
-| Part selections | 178 | 2 | 0 | 0 | 176 |
+| Whole models | 91 | 1 | 1 | 0 | 89 |
+| Part selections | 187 | 2 | 0 | 0 | 185 |
 
-14 of 16 files under `examples/` are byte-identical to files under `models/`. The 88 paths and 178 selections cover 74 distinct file contents and 156 distinct content and part pairs.
+14 of 16 files under `examples/` are byte-identical to files under `models/`. The 91 paths and 187 selections cover 77 distinct file contents and 165 distinct content and part pairs.
 
 Each case counts once per missing intent kind. Categories overlap.
 
 | Missing intent | Models | Selections |
 |---|---:|---:|
-| features | 87 | 176 |
-| sketches | 83 | 134 |
-| equations | 44 | 35 |
-| requirements | 39 | 119 |
+| features | 90 | 185 |
+| sketches | 86 | 143 |
+| equations | 46 | 37 |
+| requirements | 41 | 127 |
 
 Omission numbers refer to the list for each file below. Repeated numbers retain multiplicity.
 
@@ -277,6 +277,18 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/vase.fcad | vase | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8 |
 | site/demos/barrel-hinge/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6 |
 | site/demos/barrel-hinge/model.fcad | hinge | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6 |
+| site/demos/drawer-organizer/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8 |
+| site/demos/drawer-organizer/model.fcad | tray | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8 |
+| site/demos/phone-stand/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7 |
+| site/demos/phone-stand/model.fcad | arm | CaptureFailed (Empty) | 4, 5, 6, 7 |
+| site/demos/phone-stand/model.fcad | base | CaptureFailed (Empty) | 1, 2, 3, 6, 7 |
+| site/demos/planetary-gearbox/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 11, 12, 13, 14, 15, 16, 17 |
+| site/demos/planetary-gearbox/model.fcad | carrier | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 16, 17 |
+| site/demos/planetary-gearbox/model.fcad | planet-a | CaptureFailed (Empty) | 1, 11, 12, 16, 17 |
+| site/demos/planetary-gearbox/model.fcad | planet-b | CaptureFailed (Empty) | 1, 11, 13, 16, 17 |
+| site/demos/planetary-gearbox/model.fcad | planet-c | CaptureFailed (Empty) | 1, 11, 14, 16, 17 |
+| site/demos/planetary-gearbox/model.fcad | ring | CaptureFailed (Empty) | 1, 9, 10, 16, 17 |
+| site/demos/planetary-gearbox/model.fcad | sun | CaptureFailed (Empty) | 1, 7, 8, 16, 17 |
 | site/demos/sensor-enclosure/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | site/demos/sensor-enclosure/model.fcad | base | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 9 |
 | site/demos/sensor-enclosure/model.fcad | lid | CaptureFailed (Empty) | 1, 6, 7, 8, 9 |
@@ -1516,6 +1528,53 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 4  L18  features  unsupported  "for i in [1, 3] { [cone_at(start(i), up: true)?, cone_at(start(i) + section, up: false)?] }"
 5  L22  features  unsupported  "part(\"hinge\", left.join(right)?, pieces: 2, body_gap: 0.35mm)"
 6  L22  sketches  unsupported  "left.join(right)"
+```
+
+### `site/demos/drawer-organizer/model.fcad`
+
+```text
+1  L10  equations  unsupported  "cols"
+2  L12  equations  unsupported  "rows"
+3  L18  equations  unsupported  "(width - wall) / cols"
+4  L19  equations  unsupported  "(depth - wall) / rows"
+5  L21  features  unsupported  "plane(at: (0mm, 0mm, wall), facing: Z)"
+6  L22  features  unsupported  "for col in 0..cols {\n        for row in 0..rows {\n            let at = (dx * (2 * col + 1 - cols) / 2, dy * (2 * row + 1 - rows) / 2)\n            rounded_rectangle(width: dx - wall, height: dy - wall, radius: 4mm, at)?.extrude(height, on: floor)?\n        }\n    }"
+7  L28  features  unsupported  "part(\"tray\", blank.cut_all(pockets.flat())?)"
+8  L28  sketches  unsupported  "blank.cut_all(pockets.flat())"
+```
+
+### `site/demos/phone-stand/model.fcad`
+
+```text
+1  L21  features  unsupported  "for side in [-1, 1] {\n        let x = side * (width - cheek) / 2\n        let block = box(width: cheek, depth: 12mm, height: pivot, center: (x, 0mm, pivot / 2))?\n        block.join(barrel(cheek)?.moved((x, 0mm, pivot))?)?\n    }"
+2  L27  features  unsupported  "part(\"base\", deck.cut(bore()?.moved(Z * pivot)?)?)"
+3  L27  sketches  unsupported  "deck.cut(bore()?.moved(Z * pivot)?)"
+4  L32  sketches  unsupported  "panel.cut(window)?.join(barrel(span)?)?.cut(bore()?)"
+5  L34  features  unsupported  "part(\"arm\", arm, print: turn(180deg, around: X), place)"
+6  L39  requirements  unsupported  "assembly_order(base: [base], steps: [insert_step(arm, -Z, 110mm)?])"
+7  L40  requirements  unsupported  "tilt.keeps_clear(0.2mm)"
+```
+
+### `site/demos/planetary-gearbox/model.fcad`
+
+```text
+1  L17  requirements  unsupported  "train.gap() > 0.05mm"
+2  L18  equations  unsupported  "train.center_distance()"
+3  L19  features  unsupported  "for i in 0..3 {\n        cylinder(radius: bore / 2 - 0.3mm, height: thickness + 1mm, at: center(radius, 120deg * i, -1mm))?\n    }"
+4  L23  features  unsupported  "for i in 0..3 {\n        cylinder(radius: radius / 4, height: plate + 2mm, at: center(radius: radius * 0.7, 60deg + i * 120deg, z: -plate - 1mm))?\n    }"
+5  L27  features  unsupported  "part(\"carrier\", disk.cut(shaft)?.cut_all(windows)?.join_all(pins)?)"
+6  L27  sketches  unsupported  "disk.cut(shaft)?.cut_all(windows)?.join_all(pins)"
+7  L28  features  unsupported  "part(\"sun\", train.sun().solid())"
+8  L28  sketches  unsupported  "train.sun().solid()"
+9  L29  features  unsupported  "part(\"ring\", train.ring().solid(), place: train.ring_place())"
+10  L29  sketches  unsupported  "train.ring().solid()"
+11  L31  sketches  unsupported  "train.planet().solid()"
+12  L32  features  unsupported  "part(\"planet-a\", planet, place: places[0])"
+13  L33  features  unsupported  "part(\"planet-b\", planet, place: places[1])"
+14  L34  features  unsupported  "part(\"planet-c\", planet, place: places[2])"
+15  L37  equations  unsupported  "1 / train.reduction()"
+16  L43  requirements  unsupported  "assembly_order(base: [carrier], steps: [\n        insert_step(ring, -Z, 30mm)?, insert_step(sun, -Z, 30mm)?, insert_step(a, -Z, 30mm)?,\n        insert_step(b, -Z, 30mm)?, insert_step(c, -Z, 30mm)?,\n    ])"
+17  L47  requirements  unsupported  "run.stays_down(held: [carrier, ring], ways: [way_up(\"upright\", up: Z)], climb: 0.1mm)"
 ```
 
 ### `site/demos/sensor-enclosure/model.fcad`

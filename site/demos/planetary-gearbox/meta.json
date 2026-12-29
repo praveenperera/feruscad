@@ -1,0 +1,20 @@
+{
+  "title": "Planetary gearbox",
+  "slug": "planetary-gearbox",
+  "summary": "Hold the outer ring still and turn the sun gear. The carrier makes one turn for every four turns of the sun.",
+  "category": "featured",
+  "order": 3,
+  "sample_prompt": "Sample prompt (reconstructed) — Build a 4 to 1 planetary gearbox with three planets on a carrier. Show the planets turning as they travel around the sun. Let me adjust the tooth size, gear thickness and backlash.",
+  "sliders": [
+    {"name":"module","label":"Gear module","unit":"mm","min":1.5,"max":2,"step":0.1,"default":1.6},
+    {"name":"thickness","label":"Gear thickness","unit":"mm","min":6,"max":12,"step":1,"default":8},
+    {"name":"backlash","label":"Backlash","unit":"mm","min":0.25,"max":0.4,"step":0.05,"default":0.3}
+  ],
+  "print_guide": {
+    "material": "PLA holds fine tooth detail and works well for a hand-driven demonstration.",
+    "orientation": {"carrier":"Print with the pins up.","ring":"Lay the ring flat.","sun":"Lay the gear flat with its bore vertical.","planet-a":"Lay the gear flat with its bore vertical.","planet-b":"Lay the gear flat with its bore vertical.","planet-c":"Lay the gear flat with its bore vertical."},
+    "assembly": "Hold the 54-tooth ring concentric with the carrier, 4 mm above the desk. Center the 18-tooth sun on a separate shaft through the carrier. Slide the three 18-tooth planets onto the pins. Turn the sun by hand while you hold the ring still.",
+    "constraints": "Use an external support for the ring and shaft. Check for excess material at the tooth edges and in the bores. PLA can soften under friction. Keep the gears upright and use light loads.",
+    "physical_testing_status": "Not yet physically printed or verified"
+  }
+}

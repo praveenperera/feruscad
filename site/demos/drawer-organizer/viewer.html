@@ -1,0 +1,2306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>drawer-organizer</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: var(--fcad-bg, #f4f6f9);
+  --surface: var(--fcad-surface, rgba(255, 255, 255, 0.88));
+  --surface-solid: var(--fcad-surface-solid, #ffffff);
+  --surface-hover: var(--fcad-surface-hover, rgba(15, 23, 42, 0.06));
+  --border: var(--fcad-border, rgba(15, 23, 42, 0.12));
+  --text: var(--fcad-text, #111827);
+  --muted: var(--fcad-muted, #5b6472);
+  --accent: var(--fcad-accent, #2563eb);
+  --accent-fg: var(--fcad-accent-fg, #ffffff);
+  --shadow: 0 4px 18px rgba(15, 23, 42, 0.09);
+  --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: var(--fcad-bg, #12161c);
+    --surface: var(--fcad-surface, rgba(24, 29, 37, 0.88));
+    --surface-solid: var(--fcad-surface-solid, #181d25);
+    --surface-hover: var(--fcad-surface-hover, rgba(255, 255, 255, 0.08));
+    --border: var(--fcad-border, rgba(255, 255, 255, 0.12));
+    --text: var(--fcad-text, #eef2f6);
+    --muted: var(--fcad-muted, #9aa4b2);
+    --accent: var(--fcad-accent, #3b82f6);
+    --accent-fg: var(--fcad-accent-fg, #ffffff);
+    --shadow: 0 6px 22px rgba(0, 0, 0, 0.38);
+  }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  overscroll-behavior: none; touch-action: none;
+  background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 13px; line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+}
+#app { position: relative; width: 100%; height: 100%; overflow: hidden; touch-action: none; --controls: 48px; }
+#canvas {
+  display: block; width: 100%; height: 100%;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  cursor: grab;
+}
+#canvas:active { cursor: grabbing; }
+.hud {
+  position: absolute; z-index: 10; pointer-events: none;
+}
+.panel {
+  pointer-events: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.top-left {
+  top: 12px; left: 12px; right: 120px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.title-card {
+  padding: 7px 11px; display: flex; align-items: baseline; gap: 8px;
+  max-width: 100%;
+}
+.title-card h1 {
+  font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;
+}
+.dims {
+  font-size: 11.5px; color: var(--muted); white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.seg {
+  display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: 3px; gap: 2px;
+}
+button {
+  appearance: none; border: none; background: transparent; color: var(--text);
+  font: inherit; font-weight: 500; cursor: pointer;
+  padding: 5px 10px; border-radius: 7px;
+  transition: background 0.12s, color 0.12s;
+  white-space: nowrap;
+}
+button:hover { background: var(--surface-hover); }
+button.active { background: var(--accent); color: var(--accent-fg); }
+button:disabled { opacity: 0.4; cursor: default; }
+button:disabled:hover { background: transparent; }
+.top-right {
+  top: 12px; right: 12px; z-index: 22;
+  display: flex; gap: 6px; align-items: center;
+}
+.top-right .panel { padding: 3px; display: flex; gap: 2px; }
+.legend {
+  position: absolute; top: 56px; right: 12px; z-index: 20;
+  width: 262px; max-width: calc(100% - 24px);
+  max-height: calc(100% - 56px - var(--controls) - 32px);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.legend.collapsed { display: none; }
+.legend-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 10px; border-bottom: 1px solid var(--border);
+  font-size: 11.5px; font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.04em;
+}
+.legend-head button {
+  padding: 2px 7px; font-size: 11px; text-transform: none; letter-spacing: 0;
+  color: var(--accent);
+}
+.legend-list { overflow-y: auto; padding: 4px; touch-action: pan-y; overscroll-behavior: contain; }
+.part-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 7px; cursor: pointer;
+  user-select: none; -webkit-user-select: none;
+  transition: background 0.1s, opacity 0.12s;
+}
+.part-row:hover { background: var(--surface-hover); }
+.part-row.hidden { opacity: 0.42; }
+.part-row.hidden .part-name { text-decoration: line-through; }
+.swatch {
+  width: 13px; height: 13px; border-radius: 4px; flex: 0 0 13px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+.swatch.reference {
+  border-radius: 50%; border: 2px solid var(--muted);
+}
+.legend-section {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 4px; padding: 7px 4px 5px 8px; border-top: 1px solid var(--border);
+  font-size: 11.5px; font-weight: 600; color: var(--muted);
+}
+.legend-section button {
+  padding: 2px 7px; font-size: 11px; color: var(--accent);
+}
+.role-badge {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid var(--border); font-size: 10px; color: var(--muted);
+}
+.part-info { flex: 1; min-width: 0; }
+.part-name {
+  font-weight: 500; font-size: 12.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.part-dims {
+  font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.part-solo {
+  padding: 2px 6px; font-size: 10.5px; color: var(--muted); border-radius: 5px;
+  flex: 0 0 auto;
+}
+.part-solo:hover { color: var(--text); }
+.part-row.ghost .swatch { opacity: 0.45; border-style: dashed; border-color: var(--muted); }
+.bottom {
+  bottom: 12px; left: 12px; right: 12px;
+  display: flex; justify-content: center;
+}
+.controls {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 8px 14px; padding: 7px 12px; max-width: 100%;
+}
+.ctrl-group {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 6px 7px; max-width: 100%;
+}
+.ctrl-label {
+  font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap;
+}
+.ctrl-val {
+  font-size: 11.5px; color: var(--muted); min-width: 52px; text-align: right;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+input[type="range"] {
+  -webkit-appearance: none; appearance: none;
+  width: 116px; height: 22px; background: transparent; cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px; background: var(--border);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 15px; height: 15px; border-radius: 50%;
+  background: var(--accent); border: 2px solid var(--surface-solid);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  margin-top: -5.5px;
+}
+input[type="range"]::-moz-range-track {
+  height: 4px; border-radius: 2px; background: var(--border);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 15px; height: 15px; border-radius: 50%;
+  background: var(--accent); border: 2px solid var(--surface-solid);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+#explodeVal { min-width: 34px; }
+.play { flex-basis: 100%; }
+.play input[type="range"] { flex: 1 1 140px; width: auto; min-width: 90px; max-width: 420px; }
+.play .ctrl-val { min-width: 74px; text-align: left; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+.play button { min-width: 48px; }
+#btnAssemble { border: 1px solid transparent; }
+#btnAssemble:not(:disabled) { border-color: var(--border); }
+select {
+  font: inherit; font-weight: 500; color: var(--text); background: var(--surface-solid);
+  border: 1px solid var(--border); border-radius: 7px; padding: 4px 6px; max-width: 210px;
+}
+.axis-pills { display: inline-flex; gap: 2px; }
+.axis-pills button { padding: 3px 7px; font-size: 11.5px; }
+.sep { width: 1px; height: 18px; background: var(--border); }
+.axes-badge {
+  position: absolute; bottom: calc(var(--controls) + 24px); left: 12px; z-index: 9;
+  pointer-events: none; width: 52px; height: 52px;
+}
+.fallback {
+  position: absolute; inset: 0; z-index: 30;
+  display: none; align-items: center; justify-content: center;
+  padding: 20px; background: var(--bg);
+}
+.fallback.show { display: flex; }
+.fallback-card {
+  max-width: 440px; width: 100%; padding: 20px;
+  background: var(--surface-solid); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: var(--shadow);
+}
+.fallback-card h2 { font-size: 16px; margin-bottom: 6px; }
+.fallback-card p { color: var(--muted); margin-bottom: 12px; }
+.fallback-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.fallback-list li { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.hint {
+  position: absolute; bottom: calc(var(--controls) + 18px); right: 12px; z-index: 8;
+  pointer-events: none; font-size: 11px; color: var(--muted);
+  opacity: 0.72;
+}
+@media (max-width: 639px) {
+  .top-left { right: 138px; }
+  .title-card h1 { max-width: 140px; }
+  .dims { display: none; }
+  .hint { display: none; }
+  .legend {
+    top: 54px;
+    background: var(--surface-solid);
+  }
+  input[type="range"] { width: 88px; }
+  .controls { gap: 5px 8px; padding: 6px 8px; }
+  .controls button { padding: 4px 7px; font-size: 12px; }
+  .controls select { max-width: 132px; font-size: 12px; padding: 3px 5px; }
+  .play button { min-width: auto; }
+  .play input[type="range"] { flex: 1 1 80px; min-width: 64px; }
+  .play .ctrl-val { min-width: 52px; max-width: 110px; }
+  .sep { display: none !important; }
+}
+/* a page that shows this in a low frame still needs to see the part */
+@media (max-height: 380px) {
+  .hint, .axes-badge { display: none; }
+  .controls {
+    flex-wrap: nowrap; justify-content: flex-start; gap: 4px 8px; padding: 4px 8px;
+    overflow-x: auto; scrollbar-width: none; touch-action: pan-x; overscroll-behavior-x: contain;
+  }
+  .controls .ctrl-group { flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-start; max-width: none; }
+  .play input[type="range"] { flex: 0 0 120px; }
+  .bottom { bottom: 6px; }
+  .top-left, .top-right { top: 6px; }
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="canvas" aria-label="Interactive 3D CAD viewer"></canvas>
+  <svg id="axesSvg" class="axes-badge" viewBox="-26 -26 52 52" aria-hidden="true"></svg>
+
+  <div class="hud top-left">
+    <div class="panel title-card">
+      <h1 id="title">drawer-organizer</h1>
+      <span id="overallDims" class="dims"></span>
+    </div>
+    <div id="modeBar" class="panel seg" style="display:none">
+      <button id="btnAssembled" class="active" type="button">Assembled</button>
+      <button id="btnPlate" type="button">Build Plate</button>
+    </div>
+    <div id="plateBar" class="panel seg" style="display:none"></div>
+  </div>
+
+  <div class="hud top-right">
+    <div class="panel">
+      <button id="btnUp" type="button" aria-label="Which axis points up" title="Which axis points up: Z for a part on the bed, Y for one on a wall">Z up</button>
+      <button id="btnReset" type="button" title="Reset view (R)">Reset</button>
+      <button id="btnHardware" type="button" title="Hide or show reference hardware, which is not printed (H)" style="display:none">Hardware</button>
+      <button id="btnLegend" type="button" title="Toggle parts list">Parts</button>
+    </div>
+  </div>
+
+  <aside id="legend" class="panel legend">
+    <div class="legend-head">
+      <span id="legendTitle">Parts</span>
+      <button id="btnShowAll" type="button" style="display:none">Show all</button>
+    </div>
+    <div id="legendList" class="legend-list"></div>
+  </aside>
+
+  <div class="hud bottom">
+    <div id="controls" class="panel controls">
+      <div id="playGroup" class="ctrl-group play" style="display:none">
+        <select id="trackSelect" aria-label="What to play"></select>
+        <button id="btnPlay" type="button" title="Play or pause (Space)">Play</button>
+        <input id="playRange" type="range" min="0" max="1000" value="0" aria-label="Playback position">
+        <span id="playVal" class="ctrl-val"></span>
+        <button id="btnSpeed" type="button" aria-label="Playback speed" title="Playback speed">1×</button>
+        <button id="btnRewind" type="button" aria-label="Reset playback" title="Back to the assembled place">Reset</button>
+      </div>
+      <div id="explodeGroup" class="ctrl-group" style="display:none">
+        <span class="ctrl-label">Explode</span>
+        <input id="explodeRange" type="range" min="0" max="100" value="0" aria-label="Explode assembly">
+        <span id="explodeVal" class="ctrl-val">0%</span>
+        <button id="btnAssemble" type="button" aria-label="Reassemble all parts" title="Return all parts to their assembled positions" disabled>Reassemble</button>
+      </div>
+      <div id="ctrlSep" class="sep" style="display:none"></div>
+      <div class="ctrl-group">
+        <button id="btnCut" type="button">Cross-section</button>
+        <div id="cutAxes" class="axis-pills" style="display:none">
+          <button data-axis="0" type="button">X</button>
+          <button data-axis="1" class="active" type="button">Y</button>
+          <button data-axis="2" type="button">Z</button>
+          <button id="btnFlip" type="button" title="Flip cut side">Flip</button>
+        </div>
+        <input id="cutRange" type="range" min="0" max="1000" value="500" style="display:none" aria-label="Cross-section plane position">
+        <span id="cutVal" class="ctrl-val" style="display:none"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="hint">Drag to orbit · Scroll / pinch to zoom · Right-drag / 2-finger to pan</div>
+
+  <div id="fallback" class="fallback" role="alert">
+    <div class="fallback-card">
+      <h2>3D Preview Unavailable</h2>
+      <p id="fallbackMsg">WebGL is not available in this browser or webview. Open this file in a WebGL-capable browser to inspect the 3D model interactively.</p>
+      <ul id="fallbackList" class="fallback-list"></ul>
+    </div>
+  </div>
+  <noscript>
+    <div class="fallback show">
+      <div class="fallback-card">
+        <h2>JavaScript Required</h2>
+        <p>Enable JavaScript in a WebGL-capable browser to view drawer-organizer in 3D.</p>
+      </div>
+    </div>
+  </noscript>
+</div>
+<script>
+(function () {
+  "use strict";
+
+  var DATA = {"title":"drawer-organizer","bed":[256.0,256.0],"plates":[{"number":1,"bounds":[-128.0,-128.0,0.0,128.0,128.0,40.0],"partBounds":[-70.0,-50.0,0.0,70.0,50.0,40.0]}],"assembledBounds":[-70.0,-50.0,0.0,70.0,50.0,40.0],"parts":[{"name":"tray","role":"printed","color":"#a6beda","size":[140.0,100.0,40.0],"assembledBounds":[-70.0,-50.0,0.0,70.0,50.0,40.0],"explode":[0.0,0.0,0.0],"assembledMat":[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0],"plate":1,"plateMat":[1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0],"chunks":[{"c":[166,190,218],"po":0,"vc":1508,"io":18096,"ic":4512,"no":27120}]}],"tracks":[]};
+  var BIN_B64 = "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0iCGws3MTMAAACBC0iCGws3MTMAAACBCTpeGwkLVakAAACBCTpeGwkLVakAAACBCTpeGwkLVasAAACBCTpeGwkLVasAAACBCa+2GwmtFhcAAACBCa+2GwmtFhcAAACBCriGHwlGxlcAAACBCriGHwlGxlcAAACBCW9uEwra2OcIAACBCW9uEwra2OcIAACBC/YuFwuMjOMIAACBC/YuFwuMjOMIAACBC0iCGwmZmNsIAACBC0iCGwmZmNsIAACBCTpeGwt+FNMIAACBCTpeGwt+FNMIAACBCa+2GwoaKMsIAACBCa+2GwoaKMsIAACBCriGHwgl9MMIAACBCriGHwgl9MMIAACBCMzOHwmZmLsIAACBCMzOHwmZmLsIAACBCMzOHwmZmpsAAACBCMzOHwmZmpsAAACBCn1+LQpNPNkIAACBCn1+LQpNPNkIAACBCDe6LQnATMUIAACBCDe6LQnATMUIAACBCZbiLQvi4M0IAACBCZbiLQvi4M0IAACBCteSKQv3POEIAACBCteSKQv3POEIAACBC/kiKQjMzO0IAACBC/kiKQjMzO0IAACBCMI6JQoJyPUIAACBCMI6JQoJyPUIAACBCVraIQp2HP0IAACBCVraIQp2HP0IAACBCz8OHQq1sQUIAACBCz8OHQq1sQUIAACBCQbmGQmAcQ0IAACBCQbmGQmAcQ0IAACBCmpmFQvyRREIAACBCmpmFQvyRREIAACBC/2eEQmnJRUIAACBC/2eEQmnJRUIAACBCySeDQj6/RkIAACBCySeDQj6/RkIAACBCfNyBQspwR0IAACBCfNyBQspwR0IAACBC8EKCQpwuPUIAACBC8EKCQpwuPUIAACBCMzODQqRBPEIAACBCMzODQqRBPEIAACBC8EKCQt2SwD8AACBC8EKCQt2SwD8AACBCQ0WBQsULqz8AACBCQ0WBQsULqz8AACBC8EKCQt2SwL8AACBC8EKCQt2SwL8AACBCMzODQusx3r8AACBCMzODQusx3r8AACBCMzODQusx3j8AACBCMzODQusx3j8AACBC8hGEQpizAcAAACBC8hGEQpizAcAAACBC8hGEQvoXO0IAACBC8hGEQvoXO0IAACBC8hGEQpizAUAAACBC8hGEQpizAUAAACBCW9uEQtrHF8AAACBCW9uEQtrHF8AAACBCW9uEQtrHF0AAACBCW9uEQtrHF0AAACBC/YuFQgP1MMAAACBC/YuFQgP1MMAAACBC/YuFQgP1MEAAACBC/YuFQgP1MEAAACBC0iCGQs3MTMAAACBC0iCGQs3MTMAAACBC0iCGQs3MTEAAACBC0iCGQs3MTEAAACBCTpeGQkLVasAAACBCTpeGQkLVasAAACBCTpeGQkLVakAAACBCTpeGQkLVakAAACBCa+2GQmtFhUAAACBCa+2GQmtFhUAAACBCriGHQlGxlUAAACBCriGHQlGxlUAAACBCW9uEQra2OUIAACBCW9uEQra2OUIAACBC/YuFQuMjOEIAACBC/YuFQuMjOEIAACBC0iCGQmZmNkIAACBC0iCGQmZmNkIAACBCTpeGQt+FNEIAACBCTpeGQt+FNEIAACBCa+2GQoaKMkIAACBCa+2GQoaKMkIAACBCriGHQgl9MEIAACBCriGHQgl9MEIAACBCMzOHQmZmLkIAACBCMzOHQmZmLkIAACBCMzOHQmZmpkAAACBCMzOHQmZmpkAAACBCZmZ+QgAASEIAACBCZmZ+QgAASEIAACBCuImAQhncR0IAACBCuImAQhncR0IAACBCZmZ+wgAASEIAACBCZmZ+wgAASEIAACBCuImAwhncR0IAACBCuImAwhncR0IAACBCZmZ+wgAASMIAACBCZmZ+wgAASMIAACBCuImAwhncR8IAACBCuImAwhncR8IAACBCZmZ+QgAASMIAACBCZmZ+QgAASMIAACBCuImAQhncR8IAACBCuImAQhncR8IAACBCZmZ+QmZmPsIAACBCZmZ+QmZmPsIAACBChT6AQlxDPsIAACBChT6AQlxDPsIAACBChT6AQvD6nT8AACBChT6AQvD6nT8AACBCQ0WBQsULq78AACBCQ0WBQsULq78AACBCQ0WBQtXaPUIAACBCQ0WBQtXaPUIAACBChT6AQlxDPkIAACBChT6AQlxDPkIAACBCZmZ+QmZmPkIAACBCZmZ+QmZmPkIAACBCERHBQWZmpkAAACBCERHBQWZmpkAAACBCERHBQWZmLkIAACBCERHBQWZmLkIAACBC3t2tQWZmpkAAACBC3t2tQWZmpkAAACBC3t2NQZqZmT8AACBC3t2NQZqZmT8AACBC3t2NwZqZmT8AACBC3t2NwZqZmT8AACBC3t2NQZqZmb8AACBC3t2NQZqZmb8AACBC3t2twWZmLsIAACBC3t2twWZmLsIAACBC3t2twWZmpsAAACBC3t2twWZmpsAAACBCERHBwWZmLsIAACBCERHBwWZmLsIAACBCZmZ+wmZmPsIAACBCZmZ+wmZmPsIAACBCERHhQWZmPsIAACBCERHhQWZmPsIAACBCZmZ+QpqZmT8AACBCZmZ+QpqZmT8AACBCyJetQVGxlUAAACBCyJetQVGxlUAAACBCJlfBQVGxlUAAACBCJlfBQVGxlUAAACBCJlfBwQl9MMIAACBCJlfBwQl9MMIAACBCyJetwQl9MMIAACBCyJetwQl9MMIAACBCIwuSQfD6nb8AACBCIwuSQfD6nb8AACBCIwuSQfD6nT8AACBCIwuSQfD6nT8AACBCHSaWQcULq78AACBCHSaWQcULq78AACBCNCjCwYaKMsIAACBCNCjCwYaKMsIAACBCu8asQWtFhUAAACBCu8asQWtFhUAAACBCu8aswYaKMsIAACBCu8aswYaKMsIAACBCHSaWQcULqz8AACBCHSaWQcULqz8AACBCNCjCQWtFhUAAACBCNCjCQWtFhUAAACBCpYDDwd+FNMIAACBCpYDDwd+FNMIAACBCSm6rQULVakAAACBCSm6rQULVakAAACBCzxyaQd2SwL8AACBCzxyaQd2SwL8AACBCSm6rwd+FNMIAACBCSm6rwd+FNMIAACBCpYDDQULVakAAACBCpYDDQULVakAAACBCzxyaQd2SwD8AACBCzxyaQd2SwD8AACBCWZSpQc3MTEAAACBCWZSpQc3MTEAAACBC3t2dQesx3r8AACBC3t2dQesx3r8AACBCllrFwWZmNsIAACBCllrFwWZmNsIAACBCllrFQc3MTEAAACBCllrFQc3MTEAAACBC3t2dQesx3j8AACBC3t2dQesx3j8AACBCWZSpwWZmNsIAACBCWZSpwWZmNsIAACBC663HweMjOMIAACBC663HweMjOMIAACBCBEGnQQP1MEAAACBCBEGnQQP1MEAAACBC11ihQZizAcAAACBC11ihQZizAcAAACBCBEGnweMjOMIAACBCBEGnweMjOMIAACBC663HQQP1MEAAACBC663HQQP1MEAAACBC11ihQZizAUAAACBC11ihQZizAUAAACBCfH6kQdrHF8AAACBCfH6kQdrHF8AAACBCfH6kQdrHF0AAACBCfH6kQdrHF0AAACBCc3DKwba2OcIAACBCc3DKwba2OcIAACBCfH6kwba2OcIAACBCfH6kwba2OcIAACBCc3DKQdrHF0AAACBCc3DKQdrHF0AAACBCBEGnQQP1MMAAACBCBEGnQQP1MMAAACBCGJbNQZizAUAAACBCGJbNQZizAUAAACBCWZSpQc3MTMAAACBCWZSpQc3MTMAAACBChT6AQvD6nb8AACBChT6AQvD6nb8AACBCERHhQZqZmT8AACBCERHhQZqZmT8AACBCERHRQesx3j8AACBCERHRQesx3j8AACBCGJbNwfoXO8IAACBCGJbNwfoXO8IAACBCSm6rQULVasAAACBCSm6rQULVasAAACBCINLUQd2SwD8AACBCINLUQd2SwD8AACBCu8asQWtFhcAAACBCu8asQWtFhcAAACBC11ihwfoXO8IAACBC11ihwfoXO8IAACBC0sjYQcULqz8AACBC0sjYQcULqz8AACBCyJetQVGxlcAAACBCyJetQVGxlcAAACBCzOPcQfD6nT8AACBCzOPcQfD6nT8AACBCERHRwaRBPMIAACBCERHRwaRBPMIAACBC3t2tQWZmpsAAACBC3t2tQWZmpsAAACBC3t2dwaRBPMIAACBC3t2dwaRBPMIAACBCINLUwZwuPcIAACBCINLUwZwuPcIAACBCzxyawZwuPcIAACBCzxyawZwuPcIAACBC0sjYwdXaPcIAACBC0sjYwdXaPcIAACBCHSaWwdXaPcIAACBCHSaWwdXaPcIAACBCzOPcwVxDPsIAACBCzOPcwVxDPsIAACBCIwuSwVxDPsIAACBCIwuSwVxDPsIAACBCERHhwWZmPsIAACBCERHhwWZmPsIAACBC3t2NwWZmPsIAACBC3t2NwWZmPsIAACBC3t2NQWZmPsIAACBC3t2NQWZmPsIAACBCIwuSQVxDPsIAACBCIwuSQVxDPsIAACBCHSaWQdXaPcIAACBCHSaWQdXaPcIAACBCzxyaQZwuPcIAACBCzxyaQZwuPcIAACBC3t2dQaRBPMIAACBC3t2dQaRBPMIAACBCzOPcQVxDPsIAACBCzOPcQVxDPsIAACBC11ihQfoXO8IAACBC11ihQfoXO8IAACBCfH6kQba2OcIAACBCfH6kQba2OcIAACBC0sjYQdXaPcIAACBC0sjYQdXaPcIAACBCBEGnQeMjOMIAACBCBEGnQeMjOMIAACBCWZSpQWZmNsIAACBCWZSpQWZmNsIAACBCINLUQZwuPcIAACBCINLUQZwuPcIAACBCSm6rQd+FNMIAACBCSm6rQd+FNMIAACBCERHRQaRBPMIAACBCERHRQaRBPMIAACBCu8asQYaKMsIAACBCu8asQYaKMsIAACBCyJetQQl9MMIAACBCyJetQQl9MMIAACBCGJbNQfoXO8IAACBCGJbNQfoXO8IAACBC3t2tQWZmLsIAACBC3t2tQWZmLsIAACBCc3DKQba2OcIAACBCc3DKQba2OcIAACBC663HQeMjOMIAACBC663HQeMjOMIAACBCllrFQWZmNsIAACBCllrFQWZmNsIAACBCpYDDQd+FNMIAACBCpYDDQd+FNMIAACBCNCjCQYaKMsIAACBCNCjCQYaKMsIAACBCJlfBQQl9MMIAACBCJlfBQQl9MMIAACBC3t2tQcUg8MAAACBC3t2tQcUg8MAAACBCZmZ+QpqZmb8AACBCZmZ+QpqZmb8AACBCERHhQZqZmb8AACBCERHhQZqZmb8AACBCzOPcQfD6nb8AACBCzOPcQfD6nb8AACBC0sjYQcULq78AACBC0sjYQcULq78AACBCINLUQd2SwL8AACBCINLUQd2SwL8AACBCERHRQesx3r8AACBCERHRQesx3r8AACBCGJbNQZizAcAAACBCGJbNQZizAcAAACBCc3DKQdrHF8AAACBCc3DKQdrHF8AAACBC663HQQP1MMAAACBC663HQQP1MMAAACBCllrFQc3MTMAAACBCllrFQc3MTMAAACBCpYDDQULVasAAACBCpYDDQULVasAAACBCNCjCQWtFhcAAACBCNCjCQWtFhcAAACBCJlfBQVGxlcAAACBCJlfBQVGxlcAAACBCERHBQWZmpsAAACBCERHBQWZmpsAAACBCERHBQWZmLsIAACBCERHBQWZmLsIAACBCZmZ+wmZmPkIAACBCZmZ+wmZmPkIAACBChT6AwlxDPkIAACBChT6AwlxDPkIAACBChT6AwvD6nb8AACBChT6AwvD6nb8AACBCQ0WBwsULqz8AACBCQ0WBwsULqz8AACBCQ0WBwtXaPcIAACBCQ0WBwtXaPcIAACBChT6AwlxDPsIAACBChT6AwlxDPsIAACBCERHBwWZmpsAAACBCERHBwWZmpsAAACBC3t2NwZqZmb8AACBC3t2NwZqZmb8AACBC3t2tQWZmLkIAACBC3t2tQWZmLkIAACBCERHhwWZmPkIAACBCERHhwWZmPkIAACBCZmZ+wpqZmb8AACBCZmZ+wpqZmb8AACBCyJetwVGxlcAAACBCyJetwVGxlcAAACBCJlfBwVGxlcAAACBCJlfBwVGxlcAAACBCJlfBQQl9MEIAACBCJlfBQQl9MEIAACBCyJetQQl9MEIAACBCyJetQQl9MEIAACBCIwuSwfD6nT8AACBCIwuSwfD6nT8AACBCIwuSwfD6nb8AACBCIwuSwfD6nb8AACBCHSaWwcULqz8AACBCHSaWwcULqz8AACBCNCjCQYaKMkIAACBCNCjCQYaKMkIAACBCu8aswWtFhcAAACBCu8aswWtFhcAAACBCu8asQYaKMkIAACBCu8asQYaKMkIAACBCHSaWwcULq78AACBCHSaWwcULq78AACBCNCjCwWtFhcAAACBCNCjCwWtFhcAAACBCpYDDQd+FNEIAACBCpYDDQd+FNEIAACBCSm6rwULVasAAACBCSm6rwULVasAAACBCzxyawd2SwD8AACBCzxyawd2SwD8AACBCSm6rQd+FNEIAACBCSm6rQd+FNEIAACBCpYDDwULVasAAACBCpYDDwULVasAAACBCzxyawd2SwL8AACBCzxyawd2SwL8AACBCWZSpwc3MTMAAACBCWZSpwc3MTMAAACBC3t2dwesx3j8AACBC3t2dwesx3j8AACBCllrFQWZmNkIAACBCllrFQWZmNkIAACBCllrFwc3MTMAAACBCllrFwc3MTMAAACBC3t2dwesx3r8AACBC3t2dwesx3r8AACBCWZSpQWZmNkIAACBCWZSpQWZmNkIAACBC663HQeMjOEIAACBC663HQeMjOEIAACBCBEGnwQP1MMAAACBCBEGnwQP1MMAAACBC11ihwZizAUAAACBC11ihwZizAUAAACBCBEGnQeMjOEIAACBCBEGnQeMjOEIAACBC663HwQP1MMAAACBC663HwQP1MMAAACBC11ihwZizAcAAACBC11ihwZizAcAAACBCfH6kwdrHF0AAACBCfH6kwdrHF0AAACBCfH6kwdrHF8AAACBCfH6kwdrHF8AAACBCc3DKQba2OUIAACBCc3DKQba2OUIAACBCfH6kQba2OUIAACBCfH6kQba2OUIAACBCc3DKwdrHF8AAACBCc3DKwdrHF8AAACBCBEGnwQP1MEAAACBCBEGnwQP1MEAAACBCGJbNwZizAcAAACBCGJbNwZizAcAAACBCWZSpwc3MTEAAACBCWZSpwc3MTEAAACBChT6AwvD6nT8AACBChT6AwvD6nT8AACBCERHhwZqZmb8AACBCERHhwZqZmb8AACBCERHRwesx3r8AACBCERHRwesx3r8AACBCGJbNQfoXO0IAACBCGJbNQfoXO0IAACBCSm6rwULVakAAACBCSm6rwULVakAAACBCINLUwd2SwL8AACBCINLUwd2SwL8AACBCu8aswWtFhUAAACBCu8aswWtFhUAAACBC11ihQfoXO0IAACBC11ihQfoXO0IAACBC0sjYwcULq78AACBC0sjYwcULq78AACBCyJetwVGxlUAAACBCyJetwVGxlUAAACBCzOPcwfD6nb8AACBCzOPcwfD6nb8AACBCERHRQaRBPEIAACBCERHRQaRBPEIAACBC3t2twWZmpkAAACBC3t2twWZmpkAAACBC3t2dQaRBPEIAACBC3t2dQaRBPEIAACBCINLUQZwuPUIAACBCINLUQZwuPUIAACBCzxyaQZwuPUIAACBCzxyaQZwuPUIAACBC0sjYQdXaPUIAACBC0sjYQdXaPUIAACBCHSaWQdXaPUIAACBCHSaWQdXaPUIAACBCzOPcQVxDPkIAACBCzOPcQVxDPkIAACBCIwuSQVxDPkIAACBCIwuSQVxDPkIAACBCERHhQWZmPkIAACBCERHhQWZmPkIAACBC3t2NQWZmPkIAACBC3t2NQWZmPkIAACBC3t2NwWZmPkIAACBC3t2NwWZmPkIAACBCIwuSwVxDPkIAACBCIwuSwVxDPkIAACBCHSaWwdXaPUIAACBCHSaWwdXaPUIAACBCzxyawZwuPUIAACBCzxyawZwuPUIAACBC3t2dwaRBPEIAACBC3t2dwaRBPEIAACBCzOPcwVxDPkIAACBCzOPcwVxDPkIAACBC11ihwfoXO0IAACBC11ihwfoXO0IAACBCfH6kwba2OUIAACBCfH6kwba2OUIAACBC0sjYwdXaPUIAACBC0sjYwdXaPUIAACBCBEGnweMjOEIAACBCBEGnweMjOEIAACBCWZSpwWZmNkIAACBCWZSpwWZmNkIAACBCINLUwZwuPUIAACBCINLUwZwuPUIAACBCSm6rwd+FNEIAACBCSm6rwd+FNEIAACBCERHRwaRBPEIAACBCERHRwaRBPEIAACBCu8aswYaKMkIAACBCu8aswYaKMkIAACBCyJetwQl9MEIAACBCyJetwQl9MEIAACBCGJbNwfoXO0IAACBCGJbNwfoXO0IAACBC3t2twWZmLkIAACBC3t2twWZmLkIAACBCc3DKwba2OUIAACBCc3DKwba2OUIAACBC663HweMjOEIAACBC663HweMjOEIAACBCllrFwWZmNkIAACBCllrFwWZmNkIAACBCpYDDwd+FNEIAACBCpYDDwd+FNEIAACBCNCjCwYaKMkIAACBCNCjCwYaKMkIAACBCJlfBwQl9MEIAACBCJlfBwQl9MEIAACBC3t2twcUg8EAAACBC3t2twcUg8EAAACBCZmZ+wpqZmT8AACBCZmZ+wpqZmT8AACBCERHhwZqZmT8AACBCERHhwZqZmT8AACBCzOPcwfD6nT8AACBCzOPcwfD6nT8AACBC0sjYwcULqz8AACBC0sjYwcULqz8AACBCINLUwd2SwD8AACBCINLUwd2SwD8AACBCERHRwesx3j8AACBCERHRwesx3j8AACBCGJbNwZizAUAAACBCGJbNwZizAUAAACBCc3DKwdrHF0AAACBCc3DKwdrHF0AAACBC663HwQP1MEAAACBC663HwQP1MEAAACBCllrFwc3MTEAAACBCllrFwc3MTEAAACBCpYDDwULVakAAACBCpYDDwULVakAAACBCNCjCwWtFhUAAACBCNCjCwWtFhUAAACBCJlfBwVGxlUAAACBCJlfBwVGxlUAAACBCERHBwWZmpkAAACBCERHBwWZmpkAAACBCERHBwWZmLkIAACBCERHBwWZmLkIAACBC8hGEwvoXO8KamRlA8hGEwvoXO8KamRlAMzODwqRBPMKamRlAMzODwqRBPMKamRlA8EKCwpwuPcKamRlA8EKCwpwuPcKamRlAW9uEwra2OcKamRlAW9uEwra2OcKamRlA/YuFwuMjOMKamRlA/YuFwuMjOMKamRlA0iCGwmZmNsKamRlA0iCGwmZmNsKamRlATpeGwt+FNMKamRlATpeGwt+FNMKamRlAa+2GwoaKMsKamRlAa+2GwoaKMsKamRlAriGHwgl9MMKamRlAriGHwgl9MMKamRlAMzOHwmZmLsKamRlAMzOHwmZmLsKamRlAQ0WBwtXaPcKamRlAQ0WBwtXaPcKamRlAMzOHwmZmpsCamRlAMzOHwmZmpsCamRlAINLUwZwuPcKamRlAINLUwZwuPcKamRlAERHRwaRBPMKamRlAERHRwaRBPMKamRlAGJbNwfoXO8KamRlAGJbNwfoXO8KamRlA0sjYwdXaPcKamRlA0sjYwdXaPcKamRlAc3DKwba2OcKamRlAc3DKwba2OcKamRlA663HweMjOMKamRlA663HweMjOMKamRlAllrFwWZmNsKamRlAllrFwWZmNsKamRlApYDDwd+FNMKamRlApYDDwd+FNMKamRlANCjCwYaKMsKamRlANCjCwYaKMsKamRlAJlfBwQl9MMKamRlAJlfBwQl9MMKamRlAzOPcwVxDPsKamRlAzOPcwVxDPsKamRlAERHhwWZmPsKamRlAERHhwWZmPsKamRlAZmZ+wmZmPsKamRlAZmZ+wmZmPsKamRlA0iCGws3MTMCamRlA0iCGws3MTMCamRlATpeGwkLVasCamRlATpeGwkLVasCamRlAa+2GwmtFhcCamRlAa+2GwmtFhcCamRlA/YuFwgP1MMCamRlA/YuFwgP1MMCamRlAriGHwlGxlcCamRlAriGHwlGxlcCamRlAW9uEwtrHF8CamRlAW9uEwtrHF8CamRlA8hGEwpizAcCamRlA8hGEwpizAcCamRlAMzODwusx3r+amRlAMzODwusx3r+amRlA8EKCwt2SwL+amRlA8EKCwt2SwL+amRlAQ0WBwsULq7+amRlAQ0WBwsULq7+amRlAhT6AwlxDPsKamRlAhT6AwlxDPsKamRlAJlfBwVGxlcCamRlAJlfBwVGxlcCamRlANCjCwWtFhcCamRlANCjCwWtFhcCamRlApYDDwULVasCamRlApYDDwULVasCamRlAllrFwc3MTMCamRlAllrFwc3MTMCamRlA663HwQP1MMCamRlA663HwQP1MMCamRlAERHBwWZmpsCamRlAERHBwWZmpsCamRlAc3DKwdrHF8CamRlAc3DKwdrHF8CamRlAGJbNwZizAcCamRlAGJbNwZizAcCamRlAERHRwesx3r+amRlAERHRwesx3r+amRlAINLUwd2SwL+amRlAINLUwd2SwL+amRlA0sjYwcULq7+amRlA0sjYwcULq7+amRlAERHBwWZmLsKamRlAERHBwWZmLsKamRlAzOPcwfD6nb+amRlAzOPcwfD6nb+amRlAERHhwZqZmb+amRlAERHhwZqZmb+amRlAZmZ+wpqZmb+amRlAZmZ+wpqZmb+amRlAhT6AwvD6nb+amRlAhT6AwvD6nb+amRlA0iCGwmZmNkKamRlA0iCGwmZmNkKamRlATpeGwt+FNEKamRlATpeGwt+FNEKamRlAa+2GwoaKMkKamRlAa+2GwoaKMkKamRlA/YuFwuMjOEKamRlA/YuFwuMjOEKamRlAriGHwgl9MEKamRlAriGHwgl9MEKamRlAMzOHwmZmLkKamRlAMzOHwmZmLkKamRlAW9uEwra2OUKamRlAW9uEwra2OUKamRlA8hGEwvoXO0KamRlA8hGEwvoXO0KamRlAMzODwqRBPEKamRlAMzODwqRBPEKamRlA8EKCwpwuPUKamRlA8EKCwpwuPUKamRlAQ0WBwtXaPUKamRlAQ0WBwtXaPUKamRlAMzOHwmZmpkCamRlAMzOHwmZmpkCamRlAGJbNwfoXO0KamRlAGJbNwfoXO0KamRlAERHRwaRBPEKamRlAERHRwaRBPEKamRlAINLUwZwuPUKamRlAINLUwZwuPUKamRlA0sjYwdXaPUKamRlA0sjYwdXaPUKamRlAc3DKwba2OUKamRlAc3DKwba2OUKamRlA663HweMjOEKamRlA663HweMjOEKamRlAllrFwWZmNkKamRlAllrFwWZmNkKamRlApYDDwd+FNEKamRlApYDDwd+FNEKamRlANCjCwYaKMkKamRlANCjCwYaKMkKamRlAJlfBwQl9MEKamRlAJlfBwQl9MEKamRlAERHBwWZmLkKamRlAERHBwWZmLkKamRlAERHBwWZmpkCamRlAERHBwWZmpkCamRlAa+2GwmtFhUCamRlAa+2GwmtFhUCamRlATpeGwkLVakCamRlATpeGwkLVakCamRlA0iCGws3MTECamRlA0iCGws3MTECamRlA/YuFwgP1MECamRlA/YuFwgP1MECamRlAriGHwlGxlUCamRlAriGHwlGxlUCamRlAW9uEwtrHF0CamRlAW9uEwtrHF0CamRlA8hGEwpizAUCamRlA8hGEwpizAUCamRlAMzODwusx3j+amRlAMzODwusx3j+amRlA8EKCwt2SwD+amRlA8EKCwt2SwD+amRlAQ0WBwsULqz+amRlAQ0WBwsULqz+amRlAzOPcwVxDPkKamRlAzOPcwVxDPkKamRlAERHhwWZmPkKamRlAERHhwWZmPkKamRlAZmZ+wmZmPkKamRlAZmZ+wmZmPkKamRlAhT6AwlxDPkKamRlAhT6AwlxDPkKamRlAGJbNwZizAUCamRlAGJbNwZizAUCamRlAc3DKwdrHF0CamRlAc3DKwdrHF0CamRlA663HwQP1MECamRlA663HwQP1MECamRlAllrFwc3MTECamRlAllrFwc3MTECamRlAERHRwesx3j+amRlAERHRwesx3j+amRlAINLUwd2SwD+amRlAINLUwd2SwD+amRlA0sjYwcULqz+amRlA0sjYwcULqz+amRlAzOPcwfD6nT+amRlAzOPcwfD6nT+amRlApYDDwULVakCamRlApYDDwULVakCamRlANCjCwWtFhUCamRlANCjCwWtFhUCamRlAJlfBwVGxlUCamRlAJlfBwVGxlUCamRlAhT6AwvD6nT+amRlAhT6AwvD6nT+amRlAZmZ+wpqZmT+amRlAZmZ+wpqZmT+amRlAERHhwZqZmT+amRlAERHhwZqZmT+amRlAzxyaQZwuPcKamRlAzxyaQZwuPcKamRlA3t2dQaRBPMKamRlA3t2dQaRBPMKamRlA11ihQfoXO8KamRlA11ihQfoXO8KamRlAHSaWQdXaPcKamRlAHSaWQdXaPcKamRlAfH6kQba2OcKamRlAfH6kQba2OcKamRlABEGnQeMjOMKamRlABEGnQeMjOMKamRlAWZSpQWZmNsKamRlAWZSpQWZmNsKamRlASm6rQd+FNMKamRlASm6rQd+FNMKamRlAu8asQYaKMsKamRlAu8asQYaKMsKamRlAyJetQQl9MMKamRlAyJetQQl9MMKamRlAIwuSQVxDPsKamRlAIwuSQVxDPsKamRlA3t2NQWZmPsKamRlA3t2NQWZmPsKamRlA3t2NwWZmPsKamRlA3t2NwWZmPsKamRlA11ihwfoXO8KamRlA11ihwfoXO8KamRlA3t2dwaRBPMKamRlA3t2dwaRBPMKamRlAzxyawZwuPcKamRlAzxyawZwuPcKamRlAHSaWwdXaPcKamRlAHSaWwdXaPcKamRlAfH6kwba2OcKamRlAfH6kwba2OcKamRlABEGnweMjOMKamRlABEGnweMjOMKamRlAWZSpwWZmNsKamRlAWZSpwWZmNsKamRlASm6rwd+FNMKamRlASm6rwd+FNMKamRlAu8aswYaKMsKamRlAu8aswYaKMsKamRlAyJetwQl9MMKamRlAyJetwQl9MMKamRlA3t2twWZmLsKamRlA3t2twWZmLsKamRlA3t2twWZmpsCamRlA3t2twWZmpsCamRlAIwuSwVxDPsKamRlAIwuSwVxDPsKamRlA11ihwZizAcCamRlA11ihwZizAcCamRlAfH6kwdrHF8CamRlAfH6kwdrHF8CamRlABEGnwQP1MMCamRlABEGnwQP1MMCamRlAWZSpwc3MTMCamRlAWZSpwc3MTMCamRlA3t2dwesx3r+amRlA3t2dwesx3r+amRlAzxyawd2SwL+amRlAzxyawd2SwL+amRlAHSaWwcULq7+amRlAHSaWwcULq7+amRlAIwuSwfD6nb+amRlAIwuSwfD6nb+amRlASm6rwULVasCamRlASm6rwULVasCamRlAu8aswWtFhcCamRlAu8aswWtFhcCamRlAyJetwVGxlcCamRlAyJetwVGxlcCamRlAyJetQVGxlcCamRlAyJetQVGxlcCamRlAu8asQWtFhcCamRlAu8asQWtFhcCamRlASm6rQULVasCamRlASm6rQULVasCamRlAWZSpQc3MTMCamRlAWZSpQc3MTMCamRlABEGnQQP1MMCamRlABEGnQQP1MMCamRlA3t2tQWZmpsCamRlA3t2tQWZmpsCamRlAfH6kQdrHF8CamRlAfH6kQdrHF8CamRlA11ihQZizAcCamRlA11ihQZizAcCamRlA3t2dQesx3r+amRlA3t2dQesx3r+amRlAzxyaQd2SwL+amRlAzxyaQd2SwL+amRlAHSaWQcULq7+amRlAHSaWQcULq7+amRlA3t2tQWZmLsKamRlA3t2tQWZmLsKamRlAIwuSQfD6nb+amRlAIwuSQfD6nb+amRlA3t2NQZqZmb+amRlA3t2NQZqZmb+amRlA3t2NwZqZmb+amRlA3t2NwZqZmb+amRlA11ihQfoXO0KamRlA11ihQfoXO0KamRlA3t2dQaRBPEKamRlA3t2dQaRBPEKamRlAzxyaQZwuPUKamRlAzxyaQZwuPUKamRlAHSaWQdXaPUKamRlAHSaWQdXaPUKamRlAfH6kQba2OUKamRlAfH6kQba2OUKamRlABEGnQeMjOEKamRlABEGnQeMjOEKamRlAWZSpQWZmNkKamRlAWZSpQWZmNkKamRlASm6rQd+FNEKamRlASm6rQd+FNEKamRlAu8asQYaKMkKamRlAu8asQYaKMkKamRlAyJetQQl9MEKamRlAyJetQQl9MEKamRlA3t2tQWZmLkKamRlA3t2tQWZmLkKamRlA3t2tQWZmpkCamRlA3t2tQWZmpkCamRlAzxyawZwuPUKamRlAzxyawZwuPUKamRlA3t2dwaRBPEKamRlA3t2dwaRBPEKamRlA11ihwfoXO0KamRlA11ihwfoXO0KamRlAHSaWwdXaPUKamRlAHSaWwdXaPUKamRlAfH6kwba2OUKamRlAfH6kwba2OUKamRlABEGnweMjOEKamRlABEGnweMjOEKamRlAWZSpwWZmNkKamRlAWZSpwWZmNkKamRlASm6rwd+FNEKamRlASm6rwd+FNEKamRlAu8aswYaKMkKamRlAu8aswYaKMkKamRlAyJetwQl9MEKamRlAyJetwQl9MEKamRlAIwuSwVxDPkKamRlAIwuSwVxDPkKamRlA3t2NwWZmPkKamRlA3t2NwWZmPkKamRlA3t2NQWZmPkKamRlA3t2NQWZmPkKamRlAIwuSQVxDPkKamRlAIwuSQVxDPkKamRlA11ihQZizAUCamRlA11ihQZizAUCamRlAfH6kQdrHF0CamRlAfH6kQdrHF0CamRlABEGnQQP1MECamRlABEGnQQP1MECamRlAWZSpQc3MTECamRlAWZSpQc3MTECamRlA3t2dQesx3j+amRlA3t2dQesx3j+amRlAzxyaQd2SwD+amRlAzxyaQd2SwD+amRlAHSaWQcULqz+amRlAHSaWQcULqz+amRlAIwuSQfD6nT+amRlAIwuSQfD6nT+amRlASm6rQULVakCamRlASm6rQULVakCamRlAu8asQWtFhUCamRlAu8asQWtFhUCamRlAyJetQVGxlUCamRlAyJetQVGxlUCamRlAyJetwVGxlUCamRlAyJetwVGxlUCamRlAu8aswWtFhUCamRlAu8aswWtFhUCamRlASm6rwULVakCamRlASm6rwULVakCamRlAWZSpwc3MTECamRlAWZSpwc3MTECamRlABEGnwQP1MECamRlABEGnwQP1MECamRlA3t2twWZmpkCamRlA3t2twWZmpkCamRlAfH6kwdrHF0CamRlAfH6kwdrHF0CamRlA11ihwZizAUCamRlA11ihwZizAUCamRlA3t2dwesx3j+amRlA3t2dwesx3j+amRlAzxyawd2SwD+amRlAzxyawd2SwD+amRlAHSaWwcULqz+amRlAHSaWwcULqz+amRlA3t2twWZmLkKamRlA3t2twWZmLkKamRlAIwuSwfD6nT+amRlAIwuSwfD6nT+amRlA3t2NwZqZmT+amRlA3t2NwZqZmT+amRlA3t2NQZqZmT+amRlA3t2NQZqZmT+amRlAa+2GQoaKMsKamRlAa+2GQoaKMsKamRlA0iCGQmZmNsKamRlA0iCGQmZmNsKamRlATpeGQt+FNMKamRlATpeGQt+FNMKamRlA/YuFQuMjOMKamRlA/YuFQuMjOMKamRlAriGHQgl9MMKamRlAriGHQgl9MMKamRlAMzOHQmZmLsKamRlAMzOHQmZmLsKamRlAW9uEQra2OcKamRlAW9uEQra2OcKamRlA8hGEQvoXO8KamRlA8hGEQvoXO8KamRlAMzODQqRBPMKamRlAMzODQqRBPMKamRlA8EKCQpwuPcKamRlA8EKCQpwuPcKamRlAQ0WBQtXaPcKamRlAQ0WBQtXaPcKamRlAMzOHQmZmpsCamRlAMzOHQmZmpsCamRlAINLUQZwuPcKamRlAINLUQZwuPcKamRlAGJbNQfoXO8KamRlAGJbNQfoXO8KamRlAERHRQaRBPMKamRlAERHRQaRBPMKamRlA0sjYQdXaPcKamRlA0sjYQdXaPcKamRlAc3DKQba2OcKamRlAc3DKQba2OcKamRlA663HQeMjOMKamRlA663HQeMjOMKamRlAllrFQWZmNsKamRlAllrFQWZmNsKamRlApYDDQd+FNMKamRlApYDDQd+FNMKamRlANCjCQYaKMsKamRlANCjCQYaKMsKamRlAJlfBQQl9MMKamRlAJlfBQQl9MMKamRlAERHBQWZmLsKamRlAERHBQWZmLsKamRlAERHBQWZmpsCamRlAERHBQWZmpsCamRlA0iCGQs3MTMCamRlA0iCGQs3MTMCamRlAa+2GQmtFhcCamRlAa+2GQmtFhcCamRlATpeGQkLVasCamRlATpeGQkLVasCamRlA/YuFQgP1MMCamRlA/YuFQgP1MMCamRlAriGHQlGxlcCamRlAriGHQlGxlcCamRlAW9uEQtrHF8CamRlAW9uEQtrHF8CamRlA8hGEQpizAcCamRlA8hGEQpizAcCamRlAMzODQusx3r+amRlAMzODQusx3r+amRlA8EKCQt2SwL+amRlA8EKCQt2SwL+amRlAQ0WBQsULq7+amRlAQ0WBQsULq7+amRlAzOPcQVxDPsKamRlAzOPcQVxDPsKamRlAERHhQWZmPsKamRlAERHhQWZmPsKamRlAZmZ+QmZmPsKamRlAZmZ+QmZmPsKamRlAhT6AQlxDPsKamRlAhT6AQlxDPsKamRlA663HQQP1MMCamRlA663HQQP1MMCamRlAGJbNQZizAcCamRlAGJbNQZizAcCamRlAc3DKQdrHF8CamRlAc3DKQdrHF8CamRlAllrFQc3MTMCamRlAllrFQc3MTMCamRlAERHRQesx3r+amRlAERHRQesx3r+amRlAINLUQd2SwL+amRlAINLUQd2SwL+amRlA0sjYQcULq7+amRlA0sjYQcULq7+amRlAzOPcQfD6nb+amRlAzOPcQfD6nb+amRlApYDDQULVasCamRlApYDDQULVasCamRlANCjCQWtFhcCamRlANCjCQWtFhcCamRlAJlfBQVGxlcCamRlAJlfBQVGxlcCamRlAhT6AQvD6nb+amRlAhT6AQvD6nb+amRlAZmZ+QpqZmb+amRlAZmZ+QpqZmb+amRlAERHhQZqZmb+amRlAERHhQZqZmb+amRlA8EKCQpwuPUKamRlA8EKCQpwuPUKamRlA8hGEQvoXO0KamRlA8hGEQvoXO0KamRlAMzODQqRBPEKamRlAMzODQqRBPEKamRlAW9uEQra2OUKamRlAW9uEQra2OUKamRlA/YuFQuMjOEKamRlA/YuFQuMjOEKamRlA0iCGQmZmNkKamRlA0iCGQmZmNkKamRlATpeGQt+FNEKamRlATpeGQt+FNEKamRlAa+2GQoaKMkKamRlAa+2GQoaKMkKamRlAriGHQgl9MEKamRlAriGHQgl9MEKamRlAMzOHQmZmLkKamRlAMzOHQmZmLkKamRlAQ0WBQtXaPUKamRlAQ0WBQtXaPUKamRlAMzOHQmZmpkCamRlAMzOHQmZmpkCamRlAGJbNQfoXO0KamRlAGJbNQfoXO0KamRlAINLUQZwuPUKamRlAINLUQZwuPUKamRlAERHRQaRBPEKamRlAERHRQaRBPEKamRlA0sjYQdXaPUKamRlA0sjYQdXaPUKamRlAc3DKQba2OUKamRlAc3DKQba2OUKamRlA663HQeMjOEKamRlA663HQeMjOEKamRlAllrFQWZmNkKamRlAllrFQWZmNkKamRlApYDDQd+FNEKamRlApYDDQd+FNEKamRlANCjCQYaKMkKamRlANCjCQYaKMkKamRlAJlfBQQl9MEKamRlAJlfBQQl9MEKamRlAzOPcQVxDPkKamRlAzOPcQVxDPkKamRlAERHhQWZmPkKamRlAERHhQWZmPkKamRlAZmZ+QmZmPkKamRlAZmZ+QmZmPkKamRlAa+2GQmtFhUCamRlAa+2GQmtFhUCamRlA0iCGQs3MTECamRlA0iCGQs3MTECamRlATpeGQkLVakCamRlATpeGQkLVakCamRlA/YuFQgP1MECamRlA/YuFQgP1MECamRlAriGHQlGxlUCamRlAriGHQlGxlUCamRlAW9uEQtrHF0CamRlAW9uEQtrHF0CamRlA8hGEQpizAUCamRlA8hGEQpizAUCamRlAMzODQusx3j+amRlAMzODQusx3j+amRlA8EKCQt2SwD+amRlA8EKCQt2SwD+amRlAQ0WBQsULqz+amRlAQ0WBQsULqz+amRlAhT6AQlxDPkKamRlAhT6AQlxDPkKamRlApYDDQULVakCamRlApYDDQULVakCamRlAJlfBQVGxlUCamRlAJlfBQVGxlUCamRlANCjCQWtFhUCamRlANCjCQWtFhUCamRlAllrFQc3MTECamRlAllrFQc3MTECamRlA663HQQP1MECamRlA663HQQP1MECamRlAERHBQWZmpkCamRlAERHBQWZmpkCamRlAc3DKQdrHF0CamRlAc3DKQdrHF0CamRlAGJbNQZizAUCamRlAGJbNQZizAUCamRlAERHRQesx3j+amRlAERHRQesx3j+amRlAINLUQd2SwD+amRlAINLUQd2SwD+amRlA0sjYQcULqz+amRlA0sjYQcULqz+amRlAERHBQWZmLkKamRlAERHBQWZmLkKamRlAzOPcQfD6nT+amRlAzOPcQfD6nT+amRlAERHhQZqZmT+amRlAERHhQZqZmT+amRlAZmZ+QpqZmT+amRlAZmZ+QpqZmT+amRlAhT6AQvD6nT+amRlAhT6AQvD6nT+amRlAAAACAAQABgACAAAACAACAAYACgACAAgADAACAAoADgACAAwAEAAOAAwAEgAQAAwAFAASAAwAFgAUAAwAGAAWAAwAGgAWABgAHAAWABoAHgAgACIAJAAgAB4AJgAgACQAKAAgACYAKgAgACgALAAgACoALgAsACoAMAAuACoAMgAwACoANAAyACoANgA0ACoAOAA0ADYAOgA0ADgAPAA+AEAAQgA+ADwAOgBCADwARABCADoARgBEADoASABGADoASgBIADoATABKADoATgBMADoAUABOADoAUgBQADoAVABSADoAVAA6ADgAVgBYAFoAXABYAFYAHABcAFYAXgBcABwAYABeABwAYgBgABwAZABiABwAZgBkABwAaABmABwAagBoABwAbABqABwAbgBsABwAbgAcABoAbgBwAHIAdAA4AHYAVAB4AHoAfAAaAH4AfABuABoAeABuAHwAdABUADgAcABUAHQAcAB4AFQAeABwAG4AgACCAIQAhgCCAIAAiACGAIAAigCIAIAAjACKAIAAjgCMAIAAkACMAI4AkgCMAJAAlACMAJIAlgCMAJQAmACMAJYAmgCYAJYAnACeAJoAoACcAJoAogCgAJoAogCaAJYApACiAJYApgCkAJYAqACmAJYAqgCoAJYArACqAJYArgCsAJYAsACuAJYAsACWALIAtACwALIAsgC2ALgAtACyALgAugC8AL4AwAC8ALoAwgDAALoAxADCALoAxgDEALoAyADGALoAygDGAMgAzADGAMoAzgDGAMwA0ADGAM4A0gDGANAA1ADSANAA1gDYANQA2gDWANQA3ADaANQA3ADUANAA3gDcANAA4ADeANAA4gDgANAA5ADiANAA5gDkANAA6ADmANAA6gDoANAA6gDQAOwA7gDqAOwA7ADwAPIA7gDsAPIA9AD2APgA+gD2APQA+gDsAPYA/ADsAPoA/gDsAPwAAAHsAP4AAgHsAAABBAHsAAIBBgHsAAQBCAHsAAYBCgHsAAgBDAHsAAoBDAEOARABEgEUARYBEgEWARgBGgESARgBGgEYARwBDAEQAR4B7AAMAR4BIAEaARwBIAEcASIBJAEgASIBJAEiASYBKAEkASYBKAEmASoBLAEoASoBLAEqAS4BMAEsAS4BMAEuAfAAMgEwAfAANAEyAfAA7AAeATYB7AA2ATgB7AA4AToB7AA6ATwB7AA8AT4B7AA+AUAB7ABAAUIB7ABCAUQB8ADsAEQBNAHwAEQBRgFIAUoBTAFIAUYBTAGyAEgBTgGyAEwBUAGyAE4BUgGyAFABVAGyAFIBVgGyAFQBWAGyAFYBWgGyAFgBXAGyAFoBXgGyAFwBXgFgAWIBZAFmAWgBZAFoAWoBbAFkAWoBbAFqAW4BXgFiAXABsgBeAXABcgFsAW4BcgFuAXQBdgFyAXQBdgF0AXgBegF2AXgBegF4AXwBfgF6AXwBfgF8AYABggF+AYABggGAAbYAhAGCAbYAhgGEAbYAsgBwAYgBsgCIAYoBsgCKAYwBsgCMAY4BsgCOAZABsgCQAZIBsgCSAZQBsgCUAZYBtgCyAJYBhgG2AJYBmAFeAZoB1ACcAZ4BoAEMAaIBmgCkAaYBqAGkAZoAmgCeAKoBqAGaAKoBZgGsAa4BaAFmAa4BsAFgAV4BsgGwAV4BtAGyAV4BtgG4AboBvAG+AcABwgHEAcYByAGgAaQBpAGoAcoBrgGsAcwBtgG6Ac4B0AG2Ac4BwgHGAdIB1AHCAdIBvAHAAdYB2AG8AdYB2AHWAdoB1AHSAdwB0AHOAd4B4AHUAdwB4gHYAdoB5AHQAd4B4AHcAeYB5AHeAegB4gHaAeoB7AHgAeYB7gHkAegB8AHiAeoB7gHoAfIB8AHqAfQB7AHmAfYB+AHuAfIB+gHwAfQB/AHsAfYB/AH2Af4B+AHyAQAC+gH0AQICBAL8Af4BBgL4AQACCAL6AQICCAICAgoCBgIAAgwCBAL+AQ4CDAIIAgoCBgIMAgoCEAIEAg4CEgIGAgoCEgIKAhQCFgISAhQCFgIUAhgCGgKuAcwBGgLMARwCHgIWAhgCEAIOAiACHgIYAiICJAIeAiICJAIiAiYCKAIQAiACKgIkAiYCKgImAiwCLgIqAiwCKAIgAjACLgIsAjICNAIoAjACHAIuAjICNAIwAjYCOAI0AjYCOAI2AjoCPAI4AjoCPAI6Aj4CQAI8Aj4CQgLIAaQBQAI+AkICRAJAAkICRAJCAqQBRgJEAqQBRgKkAcoBSAJGAsoBSgJIAsoBTAJKAsoBTgJMAsoBTgLKAVACUgJOAlACVAJSAlACVAJQAlYCWAJUAlYCWgJYAlYCWgJWAlwCXgJaAlwCXgJcAmACYgJeAmACZAJiAmACZAJgAmYCaAJkAmYCaAJmAmoCaAJqAmwCaAJsAm4CaAJuAnACaAJwAnICaAJyAnQCdgJoAnQCeAIaAhwCegJ4AhwCfAJ6AhwCfgJ8AhwCgAJ+AhwCggKAAhwChAKCAhwChAIcAjIChgKEAjICiAKGAjICiAIyAnYCigKIAnYCjAKKAnYCjgKMAnYCkAKOAnYCkgKQAnYClAKSAnYCdAKUAnYClgKcAdQA1ADYAJgClgLUAJgCFAGaApwCFgEUAZwCngIOAQwBoAKeAgwByAGgAgwBogLGAcQBpALAAb4BpgK6AbgBtAGYAZwBnAGWAqgCnAKaAqoCogLEAawCrgKiAqwCpgK4AbACsgKmArACpAK+AbQCtgKkArQCtgK0ArgCsgKwAroCrgKsArwCvgKyAroCwAK2ArgCwgKuArwCvgK6AsQCwgK8AsYCwAK4AsgCygK+AsQCzALCAsYCzgLAAsgCzALGAtACzgLIAtICygLEAtQC1gLMAtAC2ALOAtIC2gLKAtQC2gLUAtwC1gLQAt4C2ALSAuAC4gLaAtwC5ALWAt4C5gLYAuAC5gLgAugC5ALeAuoC4gLcAuwC6gLmAugC5ALqAugC7gLiAuwC8ALkAugC8ALoAvIC9ALwAvIC9ALyAvYC+AKcAqoC+AKqAvoC/AL0AvYC7gLsAv4C/AL2AgADAgP8AgADAgMAAwQDBgPuAv4CCAMCAwQDCAMEAwoDDAMIAwoDBgP+Ag4DDAMKAxADEgMGAw4D+gIMAxADEgMOAxQDFgMSAxQDFgMUAxgDGgMWAxgDGgMYAxwDHgMaAxwDIAO0AZwBHgMcAyADIgMeAyADIgMgA5wBJAMiA5wBJAOcAagCJgMkA6gCKAMmA6gCKgMoA6gCLAMqA6gCLAOoAi4DMAMsAy4DMgMwAy4DMgMuAzQDNgMyAzQDOAM2AzQDOAM0AzoDPAM4AzoDPAM6Az4DQAM8Az4DQgNAAz4DQgM+A0QDRgNCA0QDRgNEA0gDRgNIA0oDRgNKA0wDRgNMA04DRgNOA1ADRgNQA1IDVANGA1IDVgP4AvoCWANWA/oCWgNYA/oCXANaA/oCXgNcA/oCYANeA/oCYgNgA/oCYgP6AhADZANiAxADZgNkAxADZgMQA1QDaANmA1QDagNoA1QDbANqA1QDbgNsA1QDcANuA1QDcgNwA1QDUgNyA1QDyAEMAaABtAFeAZgBpQF5AH0AeQClAaEBpwF9AH8AfQCnAaUBmwB/ABsAmwCnAX8AmQAbABkAmQCbABsAjQAZAA0AjQCZABkAiwANAAsAiwCNAA0AiQALAAkAiQCLAAsAhwAJAAcAhwCJAAkAgwAHAAEAgwCHAAcAhQABAAUAAQCFAIMAgQAFAAMABQCBAIUAjwADAA8AAwCPAIEAkQAPABEADwCRAI8AkwARABMAEQCTAJEAlQATABUAEwCVAJMAlwAVABcAFQCXAJUAswAXAB0AFwCzAJcASQEdAFcAHQBJAbMASwFXAFsAVwBLAUkBRwFbAFkAWwBHAUsBTQFZAF0AWQBNAUcBTwFdAF8AXQBPAU0BUQFfAGEAXwBRAU8BUwFhAGMAYQBTAVEBVQFjAGUAYwBVAVMBVwFlAGcAZQBXAVUBWQFnAGkAZwBZAVcBWwFpAGsAaQBbAVkBXQFrAG0AawBdAVsBXwFtAG8AbQBfAV0BmwFvAHMAbwCbAV8BmQFzAHEAcwCZAZsBnQFxAHUAcQCdAZkBnwF1AHcAdQCfAZ0B1QB3ADkA1QCfAXcA0wA5ADcA0wDVADkAxwA3ACsAxwDTADcAxQArACkAxQDHACsAwwApACcAwwDFACkAwQAnACUAwQDDACcAvQAlAB8AvQDBACUAvwAfACMAHwC/AL0AuwAjACEAIwC7AL8AyQAhAC0AIQDJALsAywAtAC8ALQDLAMkAzQAvADEALwDNAMsAzwAxADMAMQDPAM0A0QAzADUAMwDRAM8A7QA1ADsANQDtANEA9wA7AD0AOwD3AO0A+QA9AEEAPQD5APcA9QBBAD8AQQD1APkA+wA/AEMAPwD7APUA/QBDAEUAQwD9APsA/wBFAEcARQD/AP0AAQFHAEkARwABAf8AAwFJAEsASQADAQEBBQFLAE0ASwAFAQMBBwFNAE8ATQAHAQUBCQFPAFEATwAJAQcBCwFRAFMAUQALAQkBDQFTAFUAUwANAQsBowFVAHsAVQCjAQ0BoQF7AHkAewChAaMBdAN2A3gDegN0A3gDfAN6A3gDfgN8A3gDgAN+A3gDggOAA3gDhAOCA3gDhgOEA3gDiAOGA3gDigOGA4gDjAOOA5ADkgOMA5ADlAOSA5ADlgOSA5QDmAOSA5YDmgOSA5gDnAOSA5oDngOSA5wDoAOSA54DogOgA54DpAOiA54DpgOoA6oDrAOmA6oDrgOsA6oDigOsA64DsAOsA4oDsgOwA4oDtAOyA4oDtgO0A4oDuAO2A4oDuAOKA4gDugOkA4gDvAO+A8ADwgO8A8ADxAO8A8IDxgO8A8QDyAPGA8QDygPGA8gDzAPGA8oDzgPGA8wD0APGA84D0gPGA9AD1APWA9AD2APaA7gD0gPQA9YD2APSA9YD2AO4A4gDiAPSA9gD0gOkA54D0gOIA6QDowOlA8kBQwKjA8kBoQOjA0MCPwKhA0MCkwOhAz8COwKTAz8CjQOTAzsCNwKNAzsCjwONAzcCMQKPAzcCkQOPAzECIQKRAzEClQORAyECDwKVAyEClwOVAw8C/wGXAw8CmQOXA/8B9wGZA/8BmwOZA/cB5wGbA/cBnQObA+cB3QGdA+cBnwOdA90B0wGfA90B0wOfA9MBxwHTA9MBxwPTA8cBowLHA8cBvQPHA6MCrwK9A6MCvwO9A68CwwK/A68CwQO/A8MCzQLBA8MCwwPBA80C1wLDA80CxQPDA9cC5QLFA9cCyQPFA+UC8QLJA+UCywPJA/EC9QLLA/ECzQPLA/UC/QLNA/UCzwPNA/0CAwPPA/0C0QPPAwMDCQPRAwMD1QPRAwkDDQPVAwkD1wPVAw0D+wLXAw0D2QPXA6sCqwLXA/sC2wPZA6sCmwLbA6sCuQPbA5sCFQG5A5sCtwO5AxUBEwG3AxUBtQO3AxMBGwG1AxMBswO1AxsBIQGzAxsBsQOzAyEBJQGxAyEBrQOxAyUBKQGtAyUBpwOtAykBLQGnAykBqQOnAy0BMQGpAy0BqwOpAzEBMwGrAzEBrwOrAzMBNQGvAzMBiwOvAzUBRQGLAzUBhwOLA0UBQwGHA0UBhQOHA0MBQQGFA0MBgwOFA0EBPwGDA0EBgQODAz8BPQGBAz8BfwOBAz0BOwF/Az0BfQN/AzsBOQF9AzsBewN9AzkBNwF7AzkBdQN7AzcBHwF1AzcBdwN1Ax8BEQF3Ax8BeQN3AxEBDwF5AxEBiQN5Aw8BnwKJAw8BuwOJA58CoQK7A58CpQO7A6ECyQGlA6EC3APeA+AD4gPcA+AD5APiA+AD5gPiA+QD6APiA+YD6gPoA+YD7APqA+YD7gPsA+YD8APuA+YD8gPwA+YD9AP2A/gD+gP0A/gD/AP0A/oD/gP8A/oDAAT+A/oDAgQABPoDBAQCBPoDBgQEBPoDCAQGBPoDCgQIBPoDDAQOBBAEEgQMBBAEFAQMBBIEFAQSBPIDFgTyAxIEGATyAxYEGgTyAxgEHATyAxoEHgTyAxwEHgTwA/IDIAQiBPoDJAQmBPADKAQqBCwELgQoBCwEMAQoBC4EMgQwBC4ENAQyBC4ENgQ0BC4EOAQ2BC4EOgQ2BDgEPAQ2BDoECgQ2BDwENgQKBPoDPgRABB4EQATwAx4EQgTwA0AENgT6AyIEJAQ2BCIEJATwA0IENgQkBEIEQwRBBFcDWQNDBFcDNwRDBFkDWwM3BFkDNQQ3BFsDXQM1BFsDMwQ1BF0DXwMzBF0DMQQzBF8DYQMxBF8DKQQxBGEDYwMpBGEDKwQpBGMDZQMrBGMDLQQrBGUDZwMtBGUDLwQtBGcDaQMvBGcDOQQvBGkDawM5BGkDOwQ5BGsDbQM7BGsDPQQ7BG0DbwM9BG0DCwQ9BG8DcQMLBG8DCQQLBHEDcwMJBHEDBwQJBHMDUwMHBHMDBQQHBFMDUQMFBFMDAwQFBFEDTwMDBFEDAQQDBE8DTQMBBE8D/wMBBE0DSwP/A00D/QP/A0sDSQP9A0sD9QP9A0kDRQP1A0kD9wP1A0UDPwP3A0UD+QP3Az8DOwP5Az8D+wP5AzsDNQP7AzsDIQT7AzUDLwMhBDUDIwQhBC8DqQIjBC8DJQQjBKkClwIlBKkCJwQlBJcCmQInBJcC8QMnBJkC2QDxA5kC7wPxA9kA1wDvA9kA7QPvA9cA2wDtA9cA6wPtA9sA3QDrA9sA6QPrA90A3wDpA90A4wPpA98A4QDjA98A3QPjA+EA4wDdA+EA3wPdA+MA5QDfA+MA4QPfA+UA5wDhA+UA5QPhA+cA6QDlA+cA5wPlA+kA6wDnA+kA8wPnA+sA7wDzA+sAFQTzA+8A8wAVBO8ADQQVBPMA8QANBPMADwQNBPEALwEPBPEAEQQPBC8BKwERBC8BEwQRBCsBJwETBCsBFwQTBCcBIwEXBCcBGQQXBCMBHQEZBCMBGwQZBB0BGQEbBB0BHQQbBBkBFwEdBBkBHwQdBBcBnQIfBBcBPwQfBJ0C+QI/BJ0CQQQ/BPkCVwNBBPkCRARGBEgESgREBEgETARKBEgETgRKBEwEUARKBE4EUgRKBFAEVARKBFIEVgRKBFQEWARKBFYEWgRYBFYEXARaBFYEXgRgBGIEZAReBGIEZgReBGQEaARmBGQEagRoBGQEbARqBGQEbgRsBGQEcARuBGQEcgRwBGQEdARyBGQEZAR2BFwEeAR6BHwEfgR4BHwEgAR4BH4EggSABH4EhASCBH4EhgSEBH4EiASGBH4EigSGBIgEjASGBIoEdASGBIwEhgR0BGQEjgSQBJIElASOBJIElgSOBJQEmASOBJYEmgSYBJYEnASYBJoEngSYBJwEoASYBJ4EogSYBKAEpASYBKIEpgSoBKIEpASiBKgEqgSkBKgEhgRkBFwEhgRcBFYEhgSkBKoEpASGBFYEWwRdBEUCRwJbBEUCWQRbBEcCSQJZBEcCSwRZBEkCSwJLBEkCRQRLBEsCTQJFBEsCRwRFBE0CTwJHBE0CSQRHBE8CUwJJBE8CTQRJBFMCVQJNBFMCTwRNBFUCWQJPBFUCUQRPBFkCWwJRBFkCUwRRBFsCXwJTBFsCVQRTBF8CYwJVBF8CVwRVBGMCZQJXBGMCpQRXBGUCaQKlBGUCmQSlBHcCMwKZBHcCdwKlBGkCjwSZBDMCLQKPBDMCkQSPBC0CJwKRBC0CkwSRBCcCIwKTBCcClQSTBCMCGQKVBCMClwSVBBkCFQKXBBkCmwSXBBUCCwKbBBUCnQSbBAsCAwKdBAsCnwSdBAMC9QGfBAMCoQSfBPUB6wGhBPUBowShBOsB2wGjBOsBpwSjBNsB1wGnBNsBqQSnBNcBwQGpBNcBqwSpBMEBpQKrBMEBhwSrBKUCtwKHBKUChQSHBLcCwQKFBLcCgwSFBMECzwKDBMECgQSDBM8C2QKBBM8CeQSBBNkC5wJ5BNkCewR5BOcC6wJ7BOcCfQR7BOsC3wJ9BOsCfwR9BN8C0QJ/BN8CiQR/BNECxwKJBNECiwSJBMcCvQKLBMcCjQSLBL0CrQKNBL0CdQSNBK0CxQF1BK0CcwR1BMUBwwFzBMUBcQRzBMMB1QFxBMMBbwRxBNUB4QFvBNUBbQRvBOEB7QFtBOEBawRtBO0B/QFrBO0BaQRrBP0BBQJpBP0BZwRpBAUCEQJnBAUCXwRnBBECKQJfBBECYQRfBCkCNQJhBCkCYwRhBDUCOQJjBDUCZQRjBDkCPQJlBDkCdwRlBD0CQQJ3BD0CXQR3BEECRQJdBEECrASuBLAEsgSsBLAEtASsBLIEtgS0BLIEuAS2BLIEugS4BLIEvAS6BLIEvgS8BLIEwAS+BLIEwgTABLIExATGBMgEygTEBMgEzATKBMgEzgTKBMwE0ATKBM4E0gTKBNAE1ATKBNIE1gTKBNQE2ATKBNYE2gTYBNYE3ATaBNYE3gTcBLIE4ATiBOQE5gTgBOQE6ATgBOYE6gToBOYE7ATqBOYE7gTsBOYE8ATuBOYE8gTuBPAE9ATuBPIEwgTuBPQE7gTCBLIE9gT4BPoE/AT2BPoE/gT2BPwEAAX2BP4EAgUABf4EBAUABQIFBgUABQQFCAUABQYFCgUABQgFDAUABQoFDgUQBQoFDAUKBRAFEgUMBRAF7gSyBNwE7gTcBNYE7gQMBRIFDAXuBNYEEwURBb8BvQETBb8B7wQTBb0B2QHvBL0B7QTvBNkB4wHtBNkB6wTtBOMB8QHrBOMB6QTrBPEB+wHpBPEB4QTpBPsBCQLhBPsB4wThBAkCDQLjBAkC5QTjBA0CAQLlBA0C5wTlBAEC8wHnBAEC8QTnBPMB6QHxBPMB8wTxBOkB3wHzBOkB9QTzBN8BzwH1BN8BwwT1BM8BuwHDBM8BwQTDBLsBpwLBBLsBvwTBBKcCswK/BKcCvQS/BLMCvwK9BLMCuwS9BL8CywK7BL8CuQS7BMsC2wK5BMsCtwS5BNsC4wK3BNsCtQS3BOMC7wK1BOMCrQS1BO8CBwOtBO8CrwStBAcDEwOvBAcDsQSvBBMDFwOxBBMDswSxBBcDGwOzBBcD3wSzBBsDHwPfBBsD3QTfBB8DIwPdBB8D2wTdBCMDJQPbBCMD2QTbBCUDJwPZBCUDywTZBCcDKQPLBCcDxQTLBCkDKwPFBCkDxwTFBCsDLQPHBCsDyQTHBC0DMQPJBC0DzQTJBDEDMwPNBDEDzwTNBDMDNwPPBDMD0QTPBDcDOQPRBDcD0wTRBDkDPQPTBDkD1QTTBD0DQQPVBD0D1wTVBEEDQwPXBEEDDQXXBEMDRwMNBUMDAQUNBVUDEQMBBVUDVQMNBUcD9wQBBREDCwP3BBED+QT3BAsDBQP5BAsD+wT5BAUDAQP7BAUD/QT7BAED9wL9BAED/wT9BPcC8wL/BPcCAwX/BPMC6QIDBfMCBQUDBekC4QIFBekCBwUFBeEC0wIHBeECCQUHBdMCyQIJBdMCCwUJBckCuQILBckCDwULBbkCtQIPBbkCEQUPBbUCvwERBbUCFAUWBRgFGgUWBRQFHAUaBRQFHgUaBRwFIAUaBR4FIgUgBR4FJAUiBR4FJgUkBR4FKAUmBR4FKgUoBR4FLAUuBTAFMgUuBSwFNAUuBTIFNgU0BTIFOAU2BTIFOgU4BTIFPAU6BTIFPgU8BTIFQAU+BTIFQgVABTIFRAVGBUgFSgVGBUQFTAVGBUoFTAVKBSoFTgUqBUoFUAUqBU4FUgUqBVAFVAUqBVIFVgUqBVQFVgUoBSoFWAVaBTIFXAVeBSgFYAViBWQFZgViBWAFaAViBWYFagVoBWYFbAVqBWYFbgVsBWYFcAVuBWYFcgVuBXAFdAVuBXIFQgVuBXQFbgVCBTIFdgV4BVYFeAUoBVYFegUoBXgFbgUyBVoFXAVuBVoFXAUoBXoFbgVcBXoFXQVbBcsBqQFdBcsBXwVdBakBqwFfBakBKQVfBasBnwApBasBJwUpBZ8AnQAnBZ8AJQUnBZ0AoQAlBZ0AIwUlBaEAowAjBaEAIQUjBaMApQAhBaMAGwUhBaUApwAbBaUAFwUbBacAqQAXBacAGQUXBakAqwAZBakAFQUZBasArQAVBasAHQUVBa0ArwAdBa0AHwUdBa8AsQAfBa8AKwUfBbEAtQArBbEATQUrBbUAuQBNBbUARwVNBbkAtwBHBbkASQVHBbcAgQFJBbcARQVJBYEBfQFFBYEBSwVFBX0BeQFLBX0BTwVLBXkBdQFPBXkBUQVPBXUBbwFRBXUBUwVRBW8BawFTBW8BVQVTBWsBaQFVBWsBVwVVBWkBrwFXBWkBdwVXBa8BGwJ3Ba8BeQV3BRsCeQJ5BRsCewV5BXkCewJ7BXkCbwV7BXsCfQJvBXsCbQVvBX0CfwJtBX0CawVtBX8CgQJrBX8CaQVrBYECgwJpBYECYwVpBYMChQJjBYMCZQVjBYUChwJlBYUCYQVlBYcCiQJhBYcCZwVhBYkCiwJnBYkCcQVnBYsCjQJxBYsCcwVxBY0CjwJzBY0CdQVzBY8CkQJ1BY8CQwV1BZECkwJDBZECQQVDBZMClQJBBZMCPwVBBZUCdQI/BZUCPQU/BXUCcwI9BXUCOwU9BXMCcQI7BXMCOQU7BXECbwI5BXECNwU5BW8CbQI3BW8CNQU3BW0CawI1BW0CLwU1BWsCZwIvBWsCMQUvBWcCYQIxBWcCLQUxBWECXQItBWECMwUtBV0CVwIzBV0CWQUzBVcCUQJZBVcCWwVZBVECywFbBVECfAV+BYAFggV+BXwFhAWCBXwFhgWEBXwFiAWGBXwFigWIBXwFjAWKBXwFjgWMBXwFkAWOBXwFkgWOBZAFlAWWBZgFmgWWBZQFnAWaBZQFngWaBZwFoAWaBZ4FogWaBaAFpAWaBaIFpgWaBaQFqAWaBaYFqgWoBaYFrAWqBaYFrgWwBbIFtAWwBa4FtgW0Ba4FkgW0BbYFuAW0BZIFugW4BZIFvAW6BZIFvgW8BZIFwAW+BZIFwAWSBZAFwgWsBZAFxAXGBcgFygXGBcQFzAXGBcoFzgXGBcwF0AXOBcwF0gXOBdAF1AXOBdIF1gXOBdQF2AXOBdYF2gXOBdgF3AXeBdgF4AXiBcAF2gXYBd4F4AXaBd4F4AXABZAFkAXaBeAF2gWsBaYF2gWQBawF4QXfBc0BHQLNAd8F4wXhBc0BrQHjBc0BwQXjBa0BZwHBBa0BvwXBBWcBZQG/BWcBvQW/BWUBbQG9BWUBuwW9BW0BcwG7BW0BuQW7BXMBdwG5BXMBtQW5BXcBewG1BXcBsQW1BXsBfwGxBXsBswWxBX8BgwGzBX8BrwWzBYMBhQGvBYMBtwWvBYUBhwG3BYUBkwW3BYcBlwGTBYcBjwWTBZcBlQGPBZcBjQWPBZUBkwGNBZUBiwWNBZMBkQGLBZMBiQWLBZEBjwGJBZEBhwWJBY8BjQGHBY8BhQWHBY0BiwGFBY0BgwWFBYsBiQGDBYsBfwWDBYkBcQF/BYkBgQV/BXEBYwGBBXEBfQWBBWMBYQF9BWMBkQV9BWEBsQGRBWEBwwWRBbEBswHDBbEBrQXDBbMBtQGtBbMBqwWtBbUBIQOrBbUBqQWrBSEDHQOpBSEDmwWpBR0DGQObBR0DlwWbBRkDFQOXBRkDmQWXBRUDDwOZBRUDlQWZBQ8D/wKVBQ8DnQWVBf8C7QKdBf8CnwWdBe0C3QKfBe0CoQWfBd0C1QKhBd0CowWhBdUCxQKjBdUCpQWjBcUCuwKlBcUCpwWlBbsCsQKnBbsC2wWnBbECuQHbBbECzwXbBbkBtwHPBbkBxwXPBbcB0QHHBbcByQXHBdEB5QHJBdEBxQXJBeUB7wHFBeUBywXFBe8B+QHLBe8BzQXLBfkBBwLNBfkB0QXNBQcCEwLRBQcC0wXRBRMCFwLTBRMC1QXTBRcCHwLVBRcC1wXVBR8CJQLXBR8C2QXXBSUCKwLZBSUC3QXZBSsCLwLdBSsC3wXdBS8CHQLfBS8CAACBYK0AAACBb8IAAACBaLcAAACBV6MAAACBTJsAAACBQZMAAACBNo0AAACBdc4AAACBedsAAACBfegAAACBf/UAAACBfwAAAACBKYgAAACBHYQAAACBfwAAAACBoFMAAACBkT4AAACBmEkAAACBqV0AAACBtGUAAACBv20AAACBynMAAACBizIAAACBhyUAAACBgxgAAACBgQsAAACBgQAAAACB13gAAACB43wAAACBgQAAAACBgvEAAACBiNcAAACBhOMAAACBjcoAAACBk78AAACBm7QAAACBo6kAAACBraAAAACBt5gAAACBwpEAAACBzosAAACB24cAAACB6IMAAACBfg8AAACBeCkAAACBfB0AAACBczYAAACBbUEAAACBZUwAAACBXVcAAACBU2AAAACBSWgAAACBPm8AAACBMnUAAACBJXkAAACBGH0AAACBAH8AAACBC38AAACBAH8AAACB8X4AAACBAIEAAACB9YEAAACBAIEAAACBD4IAAAB/bb8AAAB/XakAAAB/ZbQAAAB/U6AAAAB/SZgAAAB/PpEAAAB/MosAAAB/c8oAAAB/eNcAAAB/fOMAAAB/fvEAAAB/fwAAAAB/JYcAAAB/GIMAAAB/zXQAAAB/3HoAAAB/vm0AAAB/sWMAAAB/pFgAAAB/mksAAAB/kT0AAAB/ii4AAAB/hR4AAAB/gg4AAAB/gQAAAAB/fwAAAAB/gQAAAAB/htwAAAB/gu0AAAB/k0EAAAB/o1cAAAB/m0wAAAB/rWAAAAB/t2gAAAB/wm8AAAB/znUAAAB/jTYAAAB/iCkAAAB/hB0AAAB/gg8AAAB/gQAAAAB/23kAAAB/6H0AAAB/M4wAAAB/JIYAAAB/QpMAAAB/T50AAAB/XKgAAAB/ZrUAAAB/b8MAAAB/dtIAAAB/e+IAAAB/fvIAAAB/fwAAAAB/gQAAAAB/fwAAAAB/eiQAAAB/fhMAAAB/h9sAAAB/gfUAAAB/g+gAAAB/i84AAAB/kcIAAAB/mLcAAAB/oK0AAAB/qaMAAAB/tJsAAAB/v5MAAAB/yo0AAAB/14gAAAB/44QAAAB/LnYAAAB/PW8AAAB/M4wAAAB/JIYAAAB/LnYAAAB/PW8AAAB/QpMAAAB/S2YAAAB/S2YAAAB/T50AAAB/WFwAAAB/XKgAAAB/Y08AAAB/ZrUAAAB/bUIAAAB/b8MAAAB/dDMAAAB/dtIAAAB/e+IAAAB/fvIAAAB/WFwAAAB/Y08AAAB/bUIAAAB/dDMAAAB/eiQAAAB/fhMAAAB/fwAAAAB/fwAAAAB/eSUAAAB/fwsAAAB/fRgAAAB/dTIAAAB/bz4AAAB/aEkAAAB/YFMAAAB/V10AAAB/TGUAAAB/QW0AAAB/NnMAAAB/KXgAAAB/HXwAAAB/0ooAAAB/w5EAAAB/zXQAAAB/3HoAAAB/0ooAAAB/w5EAAAB/vm0AAAB/tZoAAAB/tZoAAAB/sWMAAAB/qKQAAAB/pFgAAAB/nbEAAAB/mksAAAB/k74AAAB/kT0AAAB/jM0AAAB/ii4AAAB/hR4AAAB/gg4AAAB/qKQAAAB/nbEAAAB/k74AAAB/jM0AAAB/htwAAAB/gu0AAAB/gQAAAAB/gQAAAAB/AH8AAAB/D34AAAB/AH8AAAB/9X8AAAB/AIEAAAB/8YIAAAB/AIEAAAB/C4EAAAB/AH8AAAB/7X4AAAB/7X4AAAB/4oUAAAB/4oUAAAB/8oIAAAB/AIEAAAB/fwAAAAB/fwAAAAB/gQAAAAB/AH8AAAB/AH8AAAB/AIEAAAB/fwAAAAB/fwAAAAB/gQAAAAB/AH8AAAB/AH8AAAB/AH8AAAB/gg4AAAB/fhMAAAB/gg4AAAB/fhMAAAB/8oIAAAB/7X4AAAB/4oUAAAB/hR4AAAB/hR4AAAB/eiQAAAB/3HoAAAB/eiQAAAB/ii4AAAB/ii4AAAB/0ooAAAB/dDMAAAB/dDMAAAB/zXQAAAB/kT0AAAB/w5EAAAB/kT0AAAB/bUIAAAB/vm0AAAB/bUIAAAB/mksAAAB/mksAAAB/tZoAAAB/Y08AAAB/Y08AAAB/sWMAAAB/qKQAAAB/pFgAAAB/pFgAAAB/WFwAAAB/WFwAAAB/nbEAAAB/S2YAAAB/k74AAAB/8oIAAAB/AH8AAAB/PW8AAAB/sWMAAAB/jM0AAAB/LnYAAAB/htwAAAB/S2YAAAB/HnsAAAB/gu0AAAB/Dn4AAAB/vm0AAAB/gf0AAAB/PW8AAAB/zXQAAAB/LnYAAAB/3HoAAAB/HnsAAAB/7X4AAAB/Dn4AAAB/AH8AAAB/AH8AAAB/AH8AAAB/7X4AAAB/3HoAAAB/zXQAAAB/vm0AAAB/Dn4AAAB/sWMAAAB/pFgAAAB/HnsAAAB/mksAAAB/kT0AAAB/LnYAAAB/ii4AAAB/PW8AAAB/hR4AAAB/gg4AAAB/S2YAAAB/gQAAAAB/WFwAAAB/Y08AAAB/bUIAAAB/dDMAAAB/eiQAAAB/fhMAAAB/gQAAAAB/AIEAAAB/AIEAAAB/E4IAAAB/JIYAAAB/M4wAAAB/QpMAAAB/T50AAAB/XKgAAAB/ZrUAAAB/b8MAAAB/dtIAAAB/e+IAAAB/fvIAAAB/fwAAAAB/fwAAAAB/AIEAAAB/E4IAAAB/E4IAAAB/HnsAAAB/HnsAAAB/Dn4AAAB/gQAAAAB/AIEAAAB/gQAAAAB/AIEAAAB/AIEAAAB/fvIAAAB/gu0AAAB/fvIAAAB/gu0AAAB/Dn4AAAB/E4IAAAB/HnsAAAB/e+IAAAB/e+IAAAB/htwAAAB/JIYAAAB/htwAAAB/dtIAAAB/dtIAAAB/LnYAAAB/jM0AAAB/jM0AAAB/M4wAAAB/b8MAAAB/PW8AAAB/b8MAAAB/k74AAAB/QpMAAAB/k74AAAB/ZrUAAAB/ZrUAAAB/S2YAAAB/nbEAAAB/nbEAAAB/T50AAAB/WFwAAAB/XKgAAAB/XKgAAAB/qKQAAAB/qKQAAAB/Y08AAAB/tZoAAAB/bUIAAAB/Dn4AAAB/AIEAAAB/w5EAAAB/T50AAAB/dDMAAAB/0ooAAAB/eiQAAAB/tZoAAAB/4oUAAAB/fhMAAAB/8oIAAAB/QpMAAAB/fwMAAAB/w5EAAAB/M4wAAAB/0ooAAAB/JIYAAAB/4oUAAAB/E4IAAAB/8oIAAAB/AIEAAAB/AIEAAAB/AIEAAAB/E4IAAAB/JIYAAAB/M4wAAAB/QpMAAAB/8oIAAAB/T50AAAB/XKgAAAB/4oUAAAB/ZrUAAAB/b8MAAAB/0ooAAAB/dtIAAAB/w5EAAAB/e+IAAAB/fvIAAAB/tZoAAAB/fwAAAAB/qKQAAAB/nbEAAAB/k74AAAB/jM0AAAB/htwAAAB/gu0AAAB/fwAAAAB/AH8AAAB/AH8AAAB/7X4AAAB/3HoAAAB/zXQAAAB/vm0AAAB/sWMAAAB/pFgAAAB/mksAAAB/kT0AAAB/ii4AAAB/hR4AAAB/gg4AAAB/gQAAAAB/gQAAAAB/T2MAAAB/Qm0AAAB/M3QAAAB/XFgAAAB/ZksAAAB/bz0AAAB/di4AAAB/ex4AAAB/fg4AAAB/fwAAAAB/JHoAAAB/fwAAAAB/0nYAAAB/w28AAAB/tWYAAAB/4nsAAAB/qFwAAAB/nU8AAAB/k0IAAAB/jDMAAAB/hiQAAAB/ghMAAAB/8n4AAAB/AH8AAAB/AH8AAAB/bb4AAAB/dM0AAAB/etwAAAB/Y7EAAAB/fu0AAAB/WKQAAAB/S5oAAAB/PZEAAAB/LooAAAB/HoUAAAB/E34AAAB/gvIAAAB/heIAAAB/itIAAAB/kcMAAAB/mrUAAAB/gQAAAAB/pKgAAAB/sZ0AAAB/vpMAAAB/zYwAAAB/3IYAAAB/gQAAAAB/7YIAAAB/AIEAAAB/AIEAAAB/DoIAAAB/bb4AAAB/dM0AAAB/etwAAAB/Y7EAAAB/fu0AAAB/fwAAAAB/WKQAAAB/S5oAAAB/PZEAAAB/LooAAAB/HoUAAAB/fwAAAAB/sZ0AAAB/vpMAAAB/zYwAAAB/3IYAAAB/pKgAAAB/mrUAAAB/kcMAAAB/itIAAAB/heIAAAB/gvIAAAB/gQAAAAB/gQAAAAB/ex4AAAB/di4AAAB/bz0AAAB/ZksAAAB/fg4AAAB/XFgAAAB/T2MAAAB/Qm0AAAB/M3QAAAB/JHoAAAB/7YIAAAB/AIEAAAB/AIEAAAB/DoIAAAB/tWYAAAB/qFwAAAB/nU8AAAB/k0IAAAB/w28AAAB/0nYAAAB/4nsAAAB/8n4AAAB/jDMAAAB/hiQAAAB/ghMAAAB/E34AAAB/AH8AAAB/AH8AAAB/0nYAAAB/w28AAAB/tWYAAAB/4nsAAAB/qFwAAAB/nU8AAAB/k0IAAAB/jDMAAAB/hiQAAAB/ghMAAAB/8n4AAAB/AH8AAAB/AH8AAAB/T2MAAAB/Qm0AAAB/M3QAAAB/JHoAAAB/XFgAAAB/ZksAAAB/bz0AAAB/di4AAAB/ex4AAAB/fg4AAAB/fwAAAAB/fwAAAAB/E34AAAB/S5oAAAB/WKQAAAB/Y7EAAAB/bb4AAAB/PZEAAAB/LooAAAB/HoUAAAB/DoIAAAB/dM0AAAB/etwAAAB/fu0AAAB/gvIAAAB/heIAAAB/itIAAAB/kcMAAAB/mrUAAAB/gQAAAAB/pKgAAAB/sZ0AAAB/vpMAAAB/zYwAAAB/3IYAAAB/gQAAAAB/7YIAAAB/AIEAAAB/AIEAAAB/sZ0AAAB/vpMAAAB/zYwAAAB/3IYAAAB/pKgAAAB/mrUAAAB/kcMAAAB/itIAAAB/heIAAAB/gvIAAAB/gQAAAAB/gQAAAAB/LooAAAB/PZEAAAB/S5oAAAB/HoUAAAB/WKQAAAB/Y7EAAAB/bb4AAAB/dM0AAAB/etwAAAB/fu0AAAB/DoIAAAB/AIEAAAB/AIEAAAB/7YIAAAB/tWYAAAB/qFwAAAB/nU8AAAB/k0IAAAB/w28AAAB/0nYAAAB/4nsAAAB/8n4AAAB/jDMAAAB/hiQAAAB/ghMAAAB/fg4AAAB/ex4AAAB/di4AAAB/bz0AAAB/ZksAAAB/fwAAAAB/XFgAAAB/T2MAAAB/Qm0AAAB/M3QAAAB/JHoAAAB/fwAAAAB/E34AAAB/AH8AAAB/AH8AAAB/hiQAAAB/k0IAAAB/jDMAAAB/nU8AAAB/ghMAAAB/gQAAAAB/qFwAAAB/tWYAAAB/w28AAAB/0nYAAAB/4nsAAAB/gQAAAAB/M3QAAAB/T2MAAAB/Qm0AAAB/JHoAAAB/XFgAAAB/ZksAAAB/bz0AAAB/di4AAAB/ex4AAAB/fg4AAAB/fwAAAAB/fwAAAAB/kcMAAAB/heIAAAB/itIAAAB/mrUAAAB/gvIAAAB/pKgAAAB/sZ0AAAB/vpMAAAB/zYwAAAB/3IYAAAB/E34AAAB/AH8AAAB/AH8AAAB/8n4AAAB/Y7EAAAB/S5oAAAB/WKQAAAB/bb4AAAB/PZEAAAB/LooAAAB/HoUAAAB/DoIAAAB/dM0AAAB/etwAAAB/fu0AAAB/7YIAAAB/AIEAAAB/AIEAAAB/zYwAAAB/sZ0AAAB/vpMAAAB/pKgAAAB/mrUAAAB/kcMAAAB/itIAAAB/heIAAAB/gvIAAAB/gQAAAAB/3IYAAAB/gQAAAAB/S5oAAAB/LooAAAB/PZEAAAB/HoUAAAB/WKQAAAB/Y7EAAAB/bb4AAAB/dM0AAAB/etwAAAB/fu0AAAB/DoIAAAB/AIEAAAB/AIEAAAB/hiQAAAB/k0IAAAB/jDMAAAB/nU8AAAB/ghMAAAB/qFwAAAB/tWYAAAB/w28AAAB/0nYAAAB/4nsAAAB/7YIAAAB/di4AAAB/fg4AAAB/ex4AAAB/bz0AAAB/ZksAAAB/fwAAAAB/XFgAAAB/T2MAAAB/Qm0AAAB/M3QAAAB/JHoAAAB/fwAAAAB/E34AAAB/AH8AAAB/AH8AAAB/8n4A";
+
+  // <hash-state>
+  // What the page computes without a screen, so that a test can run it by itself. Nothing in here touches the document
+  var FCAD = (function () {
+    "use strict";
+
+    var AXES = "xyz";
+
+    function clamp(value, low, high) {
+      return Math.max(low, Math.min(high, value));
+    }
+
+    // ---- the state behind the # of an address
+
+    function decoded(text) {
+      // a stray % is no reason to lose the rest
+      try { return decodeURIComponent(text); } catch (e) { return text; }
+    }
+
+    // names go apart at the commas between them first, so an encoded comma inside of one stays in it
+    function namesOf(text) {
+      return text.split(",").filter(function (own) { return own !== ""; }).map(decoded);
+    }
+
+    function numberOf(text) {
+      return Number.isFinite(Number(text)) && /^[+-]?(\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : null;
+    }
+
+    var LOOKS = ["iso", "front", "back", "left", "right", "top", "bottom"];
+
+    function readHash(hash) {
+      var out = {};
+      hash.replace(/^#/, "").split("&").forEach(function (pair) {
+        var cut = pair.indexOf("=");
+        if (cut < 0) return;
+        var key = decoded(pair.slice(0, cut)).toLowerCase(), text = pair.slice(cut + 1);
+        if (key === "hide" || key === "ghost") {
+          var names = namesOf(text);
+          if (names.length) out[key] = (out[key] || []).concat(names);
+        } else if (key === "view") {
+          namesOf(text).forEach(function (own) {
+            own = own.trim().toLowerCase();
+            var plate = /^plate(?:-(\d+))?$/.exec(own);
+            if (own === "assembled") out.mode = "assembled";
+            else if (plate) {
+              out.mode = "plate";
+              if (plate[1]) out.plate = Number(plate[1]);
+            } else if (LOOKS.indexOf(own) >= 0) out.look = own;
+          });
+        } else if (key === "cut") {
+          var parts = /^([+-]?)([xyz])(?::(.+))?$/.exec(decoded(text).trim().toLowerCase());
+          if (!parts) return;
+          // unsigned cuts in old links are coordinates in millimeters
+          if (!parts[1] && parts[3] && !parts[3].endsWith("%")) {
+            var position = numberOf(parts[3].replace(/mm$/, ""));
+            if (position !== null) out.cut = { axis: AXES.indexOf(parts[2]), at: position };
+            return;
+          }
+          var share = parts[3] === undefined ? 50 : numberOf(parts[3].replace(/%$/, ""));
+          if (share === null) return;
+          out.cut = {
+            axis: AXES.indexOf(parts[2]),
+            // the side that stays. Without one it is the side behind the plane, as somebody sees it
+            keeps: parts[1] || null,
+            percent: clamp(share, 0, 100)
+          };
+        } else if (key === "explode") {
+          var value = decoded(text);
+          var percent = numberOf(value.replace(/%$/, ""));
+          if (percent !== null && percent >= 0) {
+            out.explode = !value.endsWith("%") && percent <= 1 ? percent * 100 : Math.min(percent, 100);
+          }
+        } else if (key === "up") {
+          if (text === "y" || text === "z") out.up = text;
+        } else if (key === "track") {
+          var track = /^(\d+)(?::(.+))?$/.exec(decoded(text));
+          var at = track && track[2] !== undefined ? numberOf(track[2]) : 0;
+          if (track && Number(track[1]) > 0 && at !== null) {
+            out.track = { number: Number(track[1]), percent: clamp(at, 0, 100) };
+          }
+        }
+      });
+      return out;
+    }
+
+    function short(number) {
+      return String(Math.round(number * 10) / 10);
+    }
+
+    // the shortest text that `readHash` reads back. What is as it always starts stays out
+    function writeHash(own) {
+      var out = [];
+      var view = [];
+      if (own.mode === "plate") view.push(own.plate ? "plate-" + own.plate : "plate");
+      if (own.look && own.look !== "iso") view.push(own.look);
+      if (view.length) out.push("view=" + view.join(","));
+      if (own.up === "y") out.push("up=y");
+      if (own.cut) {
+        var position = own.cut.at === undefined ? short(own.cut.percent) + (own.cut.keeps ? "" : "%") : own.cut.at + "mm";
+        out.push("cut=" + (own.cut.keeps || "") + AXES[own.cut.axis] + ":" + position);
+      }
+      if (own.explode > 0) out.push("explode=" + short(own.explode) + "%");
+      if (own.track) out.push("track=" + own.track.number + ":" + short(own.track.percent));
+      ["hide", "ghost"].forEach(function (key) {
+        if (own[key] && own[key].length) out.push(key + "=" + own[key].map(encodeURIComponent).join(","));
+      });
+      return out.length ? "#" + out.join("&") : "";
+    }
+
+    // ---- places as WebGL has them, by columns
+
+    function identity() {
+      return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    }
+
+    function shift(by) {
+      var out = identity();
+      out[12] = by[0]; out[13] = by[1]; out[14] = by[2];
+      return out;
+    }
+
+    // `next` after `first`
+    function then(first, next) {
+      var out = new Array(16);
+      for (var column = 0; column < 4; column++) {
+        for (var row = 0; row < 4; row++) {
+          var sum = 0;
+          for (var k = 0; k < 4; k++) sum += next[k * 4 + row] * first[column * 4 + k];
+          out[column * 4 + row] = sum;
+        }
+      }
+      return out;
+    }
+
+    function pointAt(mat, p) {
+      return [0, 1, 2].map(function (row) {
+        return mat[row] * p[0] + mat[4 + row] * p[1] + mat[8 + row] * p[2] + mat[12 + row];
+      });
+    }
+
+    // counterclockwise as seen from the tip of the axis
+    function turn(through, axis, degrees) {
+      var angle = degrees * Math.PI / 180;
+      var c = Math.cos(angle), s = Math.sin(angle), t = 1 - c;
+      var x = axis[0], y = axis[1], z = axis[2];
+      var out = [
+        t * x * x + c, t * x * y + s * z, t * x * z - s * y, 0,
+        t * x * y - s * z, t * y * y + c, t * y * z + s * x, 0,
+        t * x * z + s * y, t * y * z - s * x, t * z * z + c, 0,
+        0, 0, 0, 1
+      ];
+      var moved = pointAt(out, through);
+      for (var i = 0; i < 3; i++) out[12 + i] = through[i] - moved[i];
+      return out;
+    }
+
+    function scaled(v, by) {
+      return [v[0] * by, v[1] * by, v[2] * by];
+    }
+
+    function unit(v) {
+      return scaled(v, 1 / (Math.hypot(v[0], v[1], v[2]) || 1));
+    }
+
+    // between two places that lie close to each other: the middle goes straight, and the rest turns around it
+    function between(one, other, share, middle) {
+      var column = function (at) {
+        return [0, 1, 2].map(function (i) {
+          return one[at + i] + (other[at + i] - one[at + i]) * share;
+        });
+      };
+      var x = unit(column(0)), y = column(4);
+      var along = x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+      y = unit([y[0] - along * x[0], y[1] - along * x[1], y[2] - along * x[2]]);
+      var z = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+      var out = [x[0], x[1], x[2], 0, y[0], y[1], y[2], 0, z[0], z[1], z[2], 0, 0, 0, 0, 1];
+      var from = pointAt(one, middle), to = pointAt(other, middle), here = pointAt(out, middle);
+      for (var i = 0; i < 3; i++) out[12 + i] = from[i] + (to[i] - from[i]) * share - here[i];
+      return out;
+    }
+
+    // ---- tracks
+
+    // the end of the time of a track: 1 for a motion, and the count of its steps for an assembly
+    function lengthOf(track) {
+      return track.kind === "assembly" ? track.steps.length : 1;
+    }
+
+    // the time at which everything is where the assembled view has it, or null if a motion never gets there
+    function homeOf(track) {
+      if (track.kind === "assembly") return track.steps.length;
+      // a drive that goes nowhere is always where it starts
+      if (track.to === track.from) return track.from === 0 ? 0 : null;
+      var share = -track.from / (track.to - track.from);
+      return share >= 0 && share <= 1 ? share : null;
+    }
+
+    // where the drive of a motion is
+    function driveAt(track, time) {
+      return track.from + (track.to - track.from) * time;
+    }
+
+    function sameMatrix(a, b) {
+      if (!a || !b || a.length !== b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (Math.abs(a[i] - b[i]) > 1e-5) return false;
+      }
+      return true;
+    }
+
+    // a drive that ends where every moving part began goes on, and any other one comes back
+    function goesAround(track) {
+      var turns = Math.abs(track.to - track.from) / 360;
+      if (!(track.kind === "motion" && track.unit === "deg" && turns > 0 && Math.abs(turns - Math.round(turns)) < 1e-9)) {
+        return false;
+      }
+      var start = placesAt(track, 0);
+      var end = placesAt(track, 1);
+      for (var part in start) {
+        if (!sameMatrix(start[part], end[part])) return false;
+      }
+      return true;
+    }
+
+    function moverAt(mover, value) {
+      if (mover.moves) {
+        return mover.moves.reduce(function (sum, own) {
+          var next = own.turn
+            ? turn(own.turn.through, own.turn.axis, own.turn.ratio * value)
+            : shift(scaled(own.slide.along, own.slide.ratio * value));
+          return then(sum, next);
+        }, identity());
+      }
+      var places = mover.path.places;
+      if (places.length < 2) return places.length ? places[0].mat : identity();
+      var isDown = places[places.length - 1].at < places[0].at;
+      var next = 1;
+      while (next < places.length - 1 && (isDown ? places[next].at > value : places[next].at < value)) next++;
+      var one = places[next - 1], other = places[next];
+      // two places at one value have nothing between them
+      var span = other.at - one.at;
+      var share = span === 0 ? 0 : clamp((value - one.at) / span, 0, 1);
+      return between(one.mat, other.mat, share, mover.path.middle);
+    }
+
+    // how far a part of a step still has to go. Those that wait longer stand farther out along the same way, so that they show apart
+    function leftAt(step, index, time) {
+      var waits = Math.max(0, index - time);
+      return step.distance * (clamp(index + 1 - time, 0, 1) + 0.6 * waits);
+    }
+
+    // the place of each part that a track moves, on top of the one that it has in the assembled view
+    function placesAt(track, time) {
+      var out = {};
+      if (track.kind === "assembly") {
+        track.steps.forEach(function (step, index) {
+          var mat = shift(scaled(step.toward, -leftAt(step, index, time)));
+          step.parts.forEach(function (part) { out[part] = mat; });
+        });
+      } else {
+        track.movers.forEach(function (mover) {
+          var mat = moverAt(mover, driveAt(track, time));
+          mover.parts.forEach(function (part) { out[part] = mat; });
+        });
+      }
+      return out;
+    }
+
+    // what a person reads beside the slider
+    function toldAt(track, time) {
+      if (track.kind === "assembly") {
+        var count = track.steps.length;
+        if (time >= count) return "Assembled";
+        var index = Math.floor(time);
+        return "Step " + (index + 1) + "/" + count + " · " + track.steps[index].name;
+      }
+      var value = Math.round(driveAt(track, time) * 10) / 10 + 0;
+      return value + (track.unit === "deg" ? "°" : " mm");
+    }
+
+    // the time a little later, and which way it goes on. An assembly ends once all parts are in
+    function advance(track, time, way, seconds) {
+      var end = lengthOf(track);
+      var next = time + way * seconds / (track.kind === "assembly" ? 1.4 : 4);
+      if (track.kind === "assembly") {
+        return next >= end ? { time: end, way: 1, ends: true } : { time: next, way: 1, ends: false };
+      }
+      if (goesAround(track)) return { time: next - Math.floor(next), way: 1, ends: false };
+      if (next > 1) return { time: Math.max(0, 2 - next), way: -1, ends: false };
+      if (next < 0) return { time: Math.min(1, -next), way: 1, ends: false };
+      return { time: next, way: way, ends: false };
+    }
+
+    // the box around a box in another place
+    function movedBounds(b, mat) {
+      var out = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (var corner = 0; corner < 8; corner++) {
+        var p = pointAt(mat, [b[corner & 1 ? 3 : 0], b[corner & 2 ? 4 : 1], b[corner & 4 ? 5 : 2]]);
+        for (var i = 0; i < 3; i++) {
+          out[i] = Math.min(out[i], p[i]);
+          out[i + 3] = Math.max(out[i + 3], p[i]);
+        }
+      }
+      return out;
+    }
+
+    // a direction as somebody has it who sees Z up, where Y is up instead
+    function oriented(v, up) {
+      return up === "y" ? [v[0], v[2], -v[1]] : v;
+    }
+
+    // the edges of triangles that only one of them has, two corners for each. Corners along a crease are there twice, so these are
+    // the edges that a person would draw
+    function creases(corners) {
+      var seen = {};
+      for (var t = 0; t < corners.length; t += 3) {
+        for (var i = 0; i < 3; i++) {
+          var a = corners[t + i], b = corners[t + (i + 1) % 3];
+          var key = a < b ? a * 65536 + b : b * 65536 + a;
+          seen[key] = (seen[key] || 0) + 1;
+        }
+      }
+      var out = [];
+      for (var key2 in seen) {
+        if (seen[key2] === 1) out.push(Math.floor(key2 / 65536), key2 % 65536);
+      }
+      return out;
+    }
+
+    function clampExplode(percent) {
+      var n = Number(percent);
+      return Number.isFinite(n) ? clamp(n, 0, 100) : 0;
+    }
+
+    // copy of hash state with a new explode percentage; 0 clears explode from the hash
+    function withExplode(own, percent) {
+      var next = {};
+      for (var key in own) {
+        if (Object.prototype.hasOwnProperty.call(own, key)) next[key] = own[key];
+      }
+      var clamped = clampExplode(percent);
+      if (clamped > 0) next.explode = clamped;
+      else delete next.explode;
+      return next;
+    }
+
+    // copy of hash state returned to the assembled position: clears both explode and active track
+    function reassembled(own) {
+      var next = withExplode(own, 0);
+      delete next.track;
+      return next;
+    }
+
+    return {
+      readHash: readHash, writeHash: writeHash,
+      clampExplode: clampExplode, withExplode: withExplode, reassembled: reassembled,
+      identity: identity, then: then, pointAt: pointAt, movedBounds: movedBounds, oriented: oriented,
+      lengthOf: lengthOf, homeOf: homeOf, placesAt: placesAt, toldAt: toldAt, advance: advance,
+      creases: creases
+    };
+  })();
+
+  // </hash-state>
+
+  var app = document.getElementById("app");
+  var canvas = document.getElementById("canvas");
+  var axesSvg = document.getElementById("axesSvg");
+  var overallDims = document.getElementById("overallDims");
+  var modeBar = document.getElementById("modeBar");
+  var plateBar = document.getElementById("plateBar");
+  var btnAssembled = document.getElementById("btnAssembled");
+  var btnPlate = document.getElementById("btnPlate");
+  var btnUp = document.getElementById("btnUp");
+  var btnReset = document.getElementById("btnReset");
+  var btnHardware = document.getElementById("btnHardware");
+  var btnLegend = document.getElementById("btnLegend");
+  var legend = document.getElementById("legend");
+  var legendTitle = document.getElementById("legendTitle");
+  var legendList = document.getElementById("legendList");
+  var btnShowAll = document.getElementById("btnShowAll");
+  var controls = document.getElementById("controls");
+  var playGroup = document.getElementById("playGroup");
+  var trackSelect = document.getElementById("trackSelect");
+  var btnPlay = document.getElementById("btnPlay");
+  var playRange = document.getElementById("playRange");
+  var playVal = document.getElementById("playVal");
+  var btnSpeed = document.getElementById("btnSpeed");
+  var btnRewind = document.getElementById("btnRewind");
+  var explodeGroup = document.getElementById("explodeGroup");
+  var ctrlSep = document.getElementById("ctrlSep");
+  var explodeRange = document.getElementById("explodeRange");
+  var explodeVal = document.getElementById("explodeVal");
+  var btnAssemble = document.getElementById("btnAssemble");
+  var btnCut = document.getElementById("btnCut");
+  var cutAxes = document.getElementById("cutAxes");
+  var btnFlip = document.getElementById("btnFlip");
+  var cutRange = document.getElementById("cutRange");
+  var cutVal = document.getElementById("cutVal");
+  var fallback = document.getElementById("fallback");
+  var fallbackMsg = document.getElementById("fallbackMsg");
+  var fallbackList = document.getElementById("fallbackList");
+
+  function fmt(v) {
+    var r = Math.round(v * 10) / 10;
+    return Object.is(r, -0) ? "0" : (r % 1 === 0 ? r.toFixed(0) : r.toFixed(1));
+  }
+
+  function showFallback(reason) {
+    if (reason) fallbackMsg.textContent = reason;
+    fallbackList.textContent = "";
+    for (var i = 0; i < DATA.parts.length; i++) {
+      var p = DATA.parts[i];
+      var li = document.createElement("li");
+      var sw = document.createElement("span");
+      sw.className = p.role === "reference" ? "swatch reference" : "swatch";
+      sw.style.background = p.color;
+      var txt = document.createElement("span");
+      txt.textContent = p.name + " — " + fmt(p.size[0]) + " × " + fmt(p.size[1]) + " × " + fmt(p.size[2]) + " mm" +
+        (p.role === "reference" ? " (reference, not printed)" : "");
+      li.appendChild(sw);
+      li.appendChild(txt);
+      fallbackList.appendChild(li);
+    }
+    fallback.classList.add("show");
+  }
+
+  var gl = canvas.getContext("webgl", { antialias: true, alpha: false, preserveDrawingBuffer: false })
+        || canvas.getContext("experimental-webgl", { antialias: true, alpha: false });
+  if (!gl) {
+    showFallback();
+    return;
+  }
+
+  function decodeBase64(b64) {
+    var raw = atob(b64);
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out.buffer;
+  }
+
+  var binBuf;
+  try {
+    binBuf = decodeBase64(BIN_B64);
+  } catch (e) {
+    showFallback("Could not decode embedded geometry.");
+    return;
+  }
+
+  function compileShader(type, src) {
+    var s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(s) || "shader compile failed");
+    }
+    return s;
+  }
+
+  function linkProgram(vsSrc, fsSrc) {
+    var p = gl.createProgram();
+    gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p) || "program link failed");
+    }
+    return p;
+  }
+
+  var meshVS = [
+    "attribute vec3 aPos;",
+    "attribute vec3 aNorm;",
+    "uniform mat4 uProj;",
+    "uniform mat4 uView;",
+    "uniform mat4 uModel;",
+    "varying vec3 vWorldPos;",
+    "varying vec3 vWorldNorm;",
+    "void main() {",
+    "  vec4 wp = uModel * vec4(aPos, 1.0);",
+    "  vWorldPos = wp.xyz;",
+    "  vWorldNorm = normalize(mat3(uModel) * aNorm);",
+    "  gl_Position = uProj * uView * wp;",
+    "}"
+  ].join("\n");
+
+  var meshFS = [
+    "precision highp float;",
+    "uniform vec3 uColor;",
+    "uniform vec3 uCamPos;",
+    "uniform vec3 uKeyDir;",
+    "uniform vec3 uFillDir;",
+    "uniform int uClipOn;",
+    "uniform vec4 uClipPlane;",
+    "uniform float uDark;",
+    "uniform vec3 uUp;",
+    "uniform float uAlpha;",
+    "uniform float uHatch;",
+    "varying vec3 vWorldPos;",
+    "varying vec3 vWorldNorm;",
+    "void main() {",
+    "  if (uClipOn == 1 && dot(vWorldPos, uClipPlane.xyz) + uClipPlane.w > 0.0) discard;",
+    "  vec3 N = normalize(vWorldNorm);",
+    "  vec3 V = normalize(uCamPos - vWorldPos);",
+    "  if (!gl_FrontFacing) {",
+    "    N = -N;",
+    "    float ndl = max(dot(N, uKeyDir), 0.0) * 0.55 + max(dot(N, uFillDir), 0.0) * 0.25;",
+    "    vec3 cutTint = mix(uColor * 0.58, vec3(0.84, 0.45, 0.28), 0.36);",
+    "    vec3 col = cutTint * (0.42 + ndl);",
+    "    gl_FragColor = vec4(col, uAlpha);",
+    "    return;",
+    "  }",
+    "  float key = max(dot(N, uKeyDir), 0.0);",
+    "  float fill = max(dot(N, uFillDir), 0.0);",
+    "  float hemi = dot(N, uUp) * 0.5 + 0.5;",
+    "  vec3 ambLow = mix(vec3(0.24, 0.26, 0.30), vec3(0.16, 0.18, 0.22), uDark);",
+    "  vec3 ambHigh = mix(vec3(0.42, 0.44, 0.48), vec3(0.34, 0.37, 0.42), uDark);",
+    "  vec3 amb = mix(ambLow, ambHigh, hemi);",
+    "  vec3 H = normalize(uKeyDir + V);",
+    "  float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.18;",
+    "  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.08;",
+    "  vec3 col = uColor * (amb + key * 0.62 + fill * 0.22) + vec3(spec + rim);",
+    // fine slanted lines mark reference hardware, whatever its color is
+    "  if (uHatch > 0.0 && mod(gl_FragCoord.x + gl_FragCoord.y, uHatch) < uHatch * 0.2) col *= 0.8;",
+    "  gl_FragColor = vec4(min(col, vec3(1.0)), uAlpha);",
+    "}"
+  ].join("\n");
+
+  var lineVS = [
+    "attribute vec3 aPos;",
+    "uniform mat4 uProj;",
+    "uniform mat4 uView;",
+    "uniform mat4 uModel;",
+    "varying vec3 vWorldPos;",
+    "void main() {",
+    "  vec4 wp = uModel * vec4(aPos, 1.0);",
+    "  vWorldPos = wp.xyz;",
+    "  gl_Position = uProj * uView * wp;",
+    "}"
+  ].join("\n");
+
+  var lineFS = [
+    "precision highp float;",
+    "uniform vec4 uColor;",
+    "uniform int uClipOn;",
+    "uniform vec4 uClipPlane;",
+    "varying vec3 vWorldPos;",
+    "void main() {",
+    "  if (uClipOn == 1 && dot(vWorldPos, uClipPlane.xyz) + uClipPlane.w > 0.0) discard;",
+    "  gl_FragColor = uColor;",
+    "}"
+  ].join("\n");
+
+  var gpuParts = DATA.parts.map(function (p, idx) {
+    return {
+      index: idx,
+      name: p.name,
+      isReference: p.role === "reference",
+      color: p.color,
+      size: p.size,
+      assembledBounds: p.assembledBounds || DATA.assembledBounds,
+      explode: p.explode,
+      assembledMat: new Float32Array(p.assembledMat),
+      plate: p.plate,
+      plateMat: p.plateMat ? new Float32Array(p.plateMat) : null,
+      visible: true,
+      ghost: false,
+      rawChunks: p.chunks,
+      chunks: []
+    };
+  });
+
+  var meshProg = null, lineProg = null;
+  var mLoc = null, lLoc = null;
+  var lineBuf = null, bedBuf = null;
+  var contextLost = false;
+
+  function initGL() {
+    try {
+      meshProg = linkProgram(meshVS, meshFS);
+      lineProg = linkProgram(lineVS, lineFS);
+    } catch (e) {
+      return false;
+    }
+
+    mLoc = {
+      aPos: gl.getAttribLocation(meshProg, "aPos"),
+      aNorm: gl.getAttribLocation(meshProg, "aNorm"),
+      uProj: gl.getUniformLocation(meshProg, "uProj"),
+      uView: gl.getUniformLocation(meshProg, "uView"),
+      uModel: gl.getUniformLocation(meshProg, "uModel"),
+      uColor: gl.getUniformLocation(meshProg, "uColor"),
+      uCamPos: gl.getUniformLocation(meshProg, "uCamPos"),
+      uKeyDir: gl.getUniformLocation(meshProg, "uKeyDir"),
+      uFillDir: gl.getUniformLocation(meshProg, "uFillDir"),
+      uClipOn: gl.getUniformLocation(meshProg, "uClipOn"),
+      uClipPlane: gl.getUniformLocation(meshProg, "uClipPlane"),
+      uDark: gl.getUniformLocation(meshProg, "uDark"),
+      uUp: gl.getUniformLocation(meshProg, "uUp"),
+      uAlpha: gl.getUniformLocation(meshProg, "uAlpha"),
+      uHatch: gl.getUniformLocation(meshProg, "uHatch")
+    };
+
+    lLoc = {
+      aPos: gl.getAttribLocation(lineProg, "aPos"),
+      uProj: gl.getUniformLocation(lineProg, "uProj"),
+      uView: gl.getUniformLocation(lineProg, "uView"),
+      uModel: gl.getUniformLocation(lineProg, "uModel"),
+      uColor: gl.getUniformLocation(lineProg, "uColor"),
+      uClipOn: gl.getUniformLocation(lineProg, "uClipOn"),
+      uClipPlane: gl.getUniformLocation(lineProg, "uClipPlane")
+    };
+
+    // Upload all part chunks to GPU buffers (rebuilt on context restore)
+    for (var i = 0; i < gpuParts.length; i++) {
+      gpuParts[i].chunks = gpuParts[i].rawChunks.map(function (ch) {
+        var posBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(binBuf, ch.po, ch.vc * 3), gl.STATIC_DRAW);
+
+        var normBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Int8Array(binBuf, ch.no, ch.vc * 3), gl.STATIC_DRAW);
+
+        var idxBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(binBuf, ch.io, ch.ic), gl.STATIC_DRAW);
+
+        return {
+          color: [ch.c[0] / 255, ch.c[1] / 255, ch.c[2] / 255],
+          posBuf: posBuf,
+          normBuf: normBuf,
+          idxBuf: idxBuf,
+          ic: ch.ic,
+          raw: ch,
+          edgeBuf: null,
+          ec: 0
+        };
+      });
+    }
+
+    lineBuf = gl.createBuffer();
+    bedBuf = gl.createBuffer();
+    return true;
+  }
+
+  if (!initGL()) {
+    showFallback("WebGL shader setup failed.");
+    return;
+  }
+
+  canvas.addEventListener("webglcontextlost", function (ev) {
+    ev.preventDefault();
+    contextLost = true;
+    showFallback("The 3D graphics context was lost. Restoring automatically when available...");
+  }, false);
+
+  canvas.addEventListener("webglcontextrestored", function () {
+    contextLost = false;
+    if (initGL()) {
+      fallback.classList.remove("show");
+      state.dirty = true;
+    } else {
+      showFallback("Could not restore the 3D graphics context.");
+    }
+  }, false);
+
+  // Index existing plates by number (supports sparse or large plate numbers without empty gaps)
+  var plateList = Array.isArray(DATA.plates) ? DATA.plates : [];
+  var plateByNumber = {};
+  for (var pi = 0; pi < plateList.length; pi++) {
+    plateByNumber[String(plateList[pi].number)] = plateList[pi];
+  }
+
+  // Camera math (Z-up, and turned as a whole where Y is up)
+  var FOV = 40 * Math.PI / 180;
+  var LOOKS = {
+    iso: [0.62, 0.46], front: [0, 0], back: [Math.PI, 0], right: [Math.PI / 2, 0], left: [-Math.PI / 2, 0],
+    top: [0, 1.54], bottom: [0, -1.54]
+  };
+
+  // What the model says can be played: motions that it proves, and the order in which its parts go together
+  var tracks = Array.isArray(DATA.tracks) ? DATA.tracks : [];
+  var SPEEDS = [1, 2, 0.25, 0.5];
+
+  // Application state
+  var state = {
+    mode: "assembled",
+    plate: plateList.length > 0 ? plateList[0].number : null,
+    explode: 0,
+    cutOn: false,
+    cutAxis: 1,
+    cutFrac: 0.5,
+    cutFlip: true,
+    track: 0,
+    trackOn: false,
+    time: 0,
+    way: 1,
+    playing: false,
+    speed: 1,
+    up: "z",
+    look: "iso",
+    moved: false,
+    yaw: LOOKS.iso[0],
+    pitch: LOOKS.iso[1],
+    dist: 100,
+    target: [0, 0, 0],
+    dark: window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches,
+    dirty: true
+  };
+
+  var hasPlates = plateList.length > 0 && gpuParts.some(function (p) { return p.plate !== null; });
+  var isMultiPart = gpuParts.length > 1;
+
+  function activePlateEntry() {
+    if (state.mode !== "plate" || state.plate === null) return null;
+    return plateByNumber[String(state.plate)] || null;
+  }
+
+  function activeBounds() {
+    var entry = activePlateEntry();
+    return entry ? entry.bounds : DATA.assembledBounds;
+  }
+
+  function activePartBounds() {
+    var entry = activePlateEntry();
+    return entry ? entry.partBounds : DATA.assembledBounds;
+  }
+
+  function explodeOffset(idx) {
+    if (state.mode !== "assembled" || state.explode <= 0 || !isMultiPart) return [0, 0, 0];
+    var d = gpuParts[idx].explode;
+    return [d[0] * state.explode, d[1] * state.explode, d[2] * state.explode];
+  }
+
+  function isPlayed() {
+    return state.mode === "assembled" && state.trackOn && tracks.length > 0;
+  }
+
+  // The box that each part stays in over all of a track, so that neither the floor nor a cut moves while it plays
+  var sweptBoxes = {};
+  function sweptBounds(number) {
+    if (sweptBoxes[number]) return sweptBoxes[number];
+    var track = tracks[number];
+    var end = FCAD.lengthOf(track);
+    var looks = track.kind === "assembly" ? end : 48;
+    var boxes = gpuParts.map(function () { return [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]; });
+    for (var k = 0; k <= looks; k++) {
+      var places = FCAD.placesAt(track, end * k / looks);
+      for (var i = 0; i < gpuParts.length; i++) {
+        var own = gpuParts[i].assembledBounds;
+        var b = places[i] ? FCAD.movedBounds(own, places[i]) : own;
+        for (var j = 0; j < 3; j++) {
+          boxes[i][j] = Math.min(boxes[i][j], b[j]);
+          boxes[i][j + 3] = Math.max(boxes[i][j + 3], b[j + 3]);
+        }
+      }
+    }
+    sweptBoxes[number] = boxes;
+    return boxes;
+  }
+
+  function activeCutBounds() {
+    var isExploded = state.mode === "assembled" && state.explode > 0 && isMultiPart;
+    if (!isExploded && !isPlayed()) {
+      return activePartBounds();
+    }
+    var swept = isPlayed() ? sweptBounds(state.track) : null;
+    var lo0 = Infinity, lo1 = Infinity, lo2 = Infinity;
+    var hi0 = -Infinity, hi1 = -Infinity, hi2 = -Infinity;
+    for (var i = 0; i < gpuParts.length; i++) {
+      var pb = swept ? swept[i] : gpuParts[i].assembledBounds;
+      var d = explodeOffset(i);
+      if (pb[0] + d[0] < lo0) lo0 = pb[0] + d[0];
+      if (pb[1] + d[1] < lo1) lo1 = pb[1] + d[1];
+      if (pb[2] + d[2] < lo2) lo2 = pb[2] + d[2];
+      if (pb[3] + d[0] > hi0) hi0 = pb[3] + d[0];
+      if (pb[4] + d[1] > hi1) hi1 = pb[4] + d[1];
+      if (pb[5] + d[2] > hi2) hi2 = pb[5] + d[2];
+    }
+    return isFinite(lo0) ? [lo0, lo1, lo2, hi0, hi1, hi2] : DATA.assembledBounds;
+  }
+
+  // The box that the camera looks at, with all places to which parts go
+  function framedBounds() {
+    return state.mode === "assembled" ? activeCutBounds() : activeBounds();
+  }
+
+  function radiusOf(b) {
+    return Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.5 || 10;
+  }
+
+  // A build plate always lies under its parts
+  function upAxis() {
+    return state.mode === "plate" ? "z" : state.up;
+  }
+
+  // The slider goes a little past the parts on both sides
+  function cutSpan(b) {
+    var lo = b[state.cutAxis], hi = b[state.cutAxis + 3];
+    var pad = Math.max((hi - lo) * 0.002, 0.05);
+    return [lo - pad, hi - lo + pad * 2];
+  }
+
+  function cutPosition(b) {
+    var span = cutSpan(b);
+    return span[0] + span[1] * state.cutFrac;
+  }
+
+  // The place on the slider for a place in mm, which is an end of it for one beside the parts
+  function cutFraction(b, at) {
+    var span = cutSpan(b);
+    return Math.max(0, Math.min(1, (at - span[0]) / span[1]));
+  }
+
+  // The side toward the viewer goes away. Edge on, rounding of the camera must not decide
+  function defaultCutFlipForAxis(axis) {
+    return cameraBasis().back[axis] < -1e-9;
+  }
+
+  // What the bars above and below leave free: its share of the height, and how far its middle is above that of the canvas
+  function freeRoom() {
+    var height = canvas.clientHeight || 600;
+    var above = 52 / height, below = (controls.offsetHeight + 20) / height;
+    // too low a frame keeps half of its height, behind the bars
+    var share = Math.max(0.5, 1 - above - below);
+    return { share: share, up: Math.min(below, 0.5) - Math.min(above, 0.5) };
+  }
+
+  function fitDistance(r) {
+    var cw = canvas.clientWidth || app.clientWidth || 800;
+    var ch = canvas.clientHeight || app.clientHeight || 600;
+    var aspect = Math.max(0.2, cw / Math.max(1, ch));
+    var vHalf = Math.atan(Math.tan(FOV * 0.5) * freeRoom().share);
+    var hHalf = Math.atan(Math.tan(vHalf) * aspect);
+    var minHalf = Math.min(vHalf, hHalf);
+    var margin = cw < 640 ? 1.24 : 1.18;
+    return (r / Math.sin(minHalf)) * margin;
+  }
+
+  // Brings all parts into view from where the camera is
+  function fitCamera() {
+    var b = framedBounds();
+    state.target = [(b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, (b[2] + b[5]) * 0.5];
+    state.dist = fitDistance(radiusOf(b));
+    state.moved = false;
+    state.dirty = true;
+  }
+
+  function lookFrom(name) {
+    state.look = name;
+    state.yaw = LOOKS[name][0];
+    state.pitch = LOOKS[name][1];
+    fitCamera();
+  }
+
+  function resetCamera() {
+    lookFrom("iso");
+  }
+  function updateHeaderDims() {
+    var b = activePartBounds();
+    var sx = b[3] - b[0], sy = b[4] - b[1], sz = b[5] - b[2];
+    var text = fmt(sx) + " × " + fmt(sy) + " × " + fmt(sz) + " mm";
+    if (state.mode === "plate" && DATA.bed) {
+      text += " · Bed " + fmt(DATA.bed[0]) + " × " + fmt(DATA.bed[1]) + " mm";
+    }
+    overallDims.textContent = text;
+  }
+
+  function updateCutUI() {
+    btnCut.classList.toggle("active", state.cutOn);
+    cutAxes.style.display = state.cutOn ? "inline-flex" : "none";
+    cutRange.style.display = state.cutOn ? "block" : "none";
+    cutVal.style.display = state.cutOn ? "inline-block" : "none";
+    btnFlip.classList.toggle("active", state.cutFlip);
+    var axisBtns = cutAxes.querySelectorAll("button[data-axis]");
+    for (var i = 0; i < axisBtns.length; i++) {
+      axisBtns[i].classList.toggle("active", Number(axisBtns[i].getAttribute("data-axis")) === state.cutAxis);
+    }
+    if (state.cutOn) {
+      var b = activeCutBounds();
+      var pos = cutPosition(b);
+      var names = ["X", "Y", "Z"];
+      cutVal.textContent = names[state.cutAxis] + " " + fmt(pos) + " mm";
+    }
+  }
+
+  function updateModeUI() {
+    if (hasPlates) {
+      modeBar.style.display = "inline-flex";
+      btnAssembled.classList.toggle("active", state.mode === "assembled");
+      btnPlate.classList.toggle("active", state.mode === "plate");
+    }
+    if (hasPlates && state.mode === "plate" && plateList.length > 1) {
+      plateBar.style.display = "inline-flex";
+      var pBtns = plateBar.querySelectorAll("button");
+      for (var i = 0; i < pBtns.length; i++) {
+        pBtns[i].classList.toggle("active", Number(pBtns[i].getAttribute("data-plate")) === state.plate);
+      }
+    } else {
+      plateBar.style.display = "none";
+    }
+    var showExplode = isMultiPart && state.mode === "assembled";
+    explodeGroup.style.display = showExplode ? "flex" : "none";
+    ctrlSep.style.display = showExplode ? "block" : "none";
+    playGroup.style.display = tracks.length > 0 && state.mode === "assembled" ? "flex" : "none";
+    btnUp.disabled = state.mode === "plate";
+    btnUp.textContent = upAxis() === "y" ? "Y up" : "Z up";
+    btnUp.classList.toggle("active", upAxis() === "y");
+    updateAssembleButton();
+    updateHeaderDims();
+    updateCutUI();
+    renderLegend();
+  }
+
+  var hardware = gpuParts.filter(function (p) { return p.isReference; });
+
+  function isHardwareShown() {
+    return hardware.some(function (p) { return p.visible; });
+  }
+
+  // Hide all reference hardware while any of it shows, and show all of it otherwise
+  function toggleHardware() {
+    if (hardware.length === 0 || state.mode !== "assembled") return;
+    var show = !isHardwareShown();
+    hardware.forEach(function (p) { p.visible = show; });
+    renderLegend();
+    changed();
+  }
+
+  function hardwareSection() {
+    var head = document.createElement("div");
+    head.className = "legend-section";
+    var title = document.createElement("span");
+    title.textContent = "Reference hardware (" + hardware.length + ")";
+    var flip = document.createElement("button");
+    flip.type = "button";
+    flip.textContent = isHardwareShown() ? "Hide" : "Show";
+    flip.title = "Hide or show all parts that are not printed";
+    flip.addEventListener("click", toggleHardware);
+    head.appendChild(title);
+    head.appendChild(flip);
+    return head;
+  }
+
+  function renderLegend() {
+    legendList.textContent = "";
+    var visibleCount = 0;
+    var anyHidden = false;
+    var activeParts = gpuParts.filter(function (p) {
+      return state.mode === "assembled" || p.plate === state.plate;
+    });
+    // printed parts come first, and reference hardware has a section of its own below them
+    var printed = activeParts.filter(function (p) { return !p.isReference; });
+    activeParts = printed.concat(activeParts.filter(function (p) { return p.isReference; }));
+    var hasHardware = activeParts.length > printed.length;
+    btnHardware.style.display = hasHardware ? "inline-block" : "none";
+    btnHardware.classList.toggle("active", isHardwareShown());
+    for (var i = 0; i < activeParts.length; i++) {
+      if (activeParts[i].visible) visibleCount++;
+      if (!activeParts[i].visible || activeParts[i].ghost) anyHidden = true;
+    }
+    legendTitle.textContent = printed.length === 1 ? "1 Part" : printed.length + " Parts";
+    btnShowAll.style.display = anyHidden ? "inline-block" : "none";
+
+    for (var j = 0; j < activeParts.length; j++) {
+      if (hasHardware && j === printed.length) legendList.appendChild(hardwareSection());
+      (function (part) {
+        var row = document.createElement("div");
+        row.className = "part-row" + (part.visible ? "" : " hidden") + (part.ghost ? " ghost" : "");
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+        row.title = "Click to hide or show " + part.name;
+
+        var sw = document.createElement("span");
+        sw.className = part.isReference ? "swatch reference" : "swatch";
+        sw.style.background = part.color;
+
+        var info = document.createElement("div");
+        info.className = "part-info";
+        var nm = document.createElement("div");
+        nm.className = "part-name";
+        nm.textContent = part.name;
+        var dm = document.createElement("div");
+        dm.className = "part-dims";
+        dm.textContent = fmt(part.size[0]) + " × " + fmt(part.size[1]) + " × " + fmt(part.size[2]) + " mm";
+        info.appendChild(nm);
+        info.appendChild(dm);
+
+        row.appendChild(sw);
+        row.appendChild(info);
+        if (part.isReference) {
+          var badge = document.createElement("span");
+          badge.className = "role-badge";
+          badge.textContent = "Ref";
+          badge.title = "Reference hardware, which is bought or there already and not printed";
+          row.appendChild(badge);
+        }
+
+        var ghost = document.createElement("button");
+        ghost.type = "button";
+        ghost.className = "part-solo" + (part.ghost ? " active" : "");
+        ghost.textContent = "Ghost";
+        ghost.title = "X-ray: see through " + part.name;
+        ghost.setAttribute("aria-pressed", part.ghost ? "true" : "false");
+        ghost.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          part.ghost = !part.ghost;
+          if (part.ghost) part.visible = true;
+          renderLegend();
+          changed();
+        });
+        row.appendChild(ghost);
+
+        if (activeParts.length > 1) {
+          var solo = document.createElement("button");
+          solo.type = "button";
+          solo.className = "part-solo";
+          solo.textContent = "Only";
+          solo.title = "Show only " + part.name;
+          solo.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            var alreadySolo = part.visible && visibleCount === 1;
+            for (var k = 0; k < activeParts.length; k++) {
+              activeParts[k].visible = alreadySolo ? true : activeParts[k] === part;
+            }
+            renderLegend();
+            changed();
+          });
+          row.appendChild(solo);
+        }
+
+        function toggle() {
+          part.visible = !part.visible;
+          renderLegend();
+          changed();
+        }
+        row.addEventListener("click", toggle);
+        row.addEventListener("keydown", function (ev) {
+          if (ev.target === row && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); toggle(); }
+        });
+        legendList.appendChild(row);
+      })(activeParts[j]);
+    }
+  }
+
+  // Build multi-plate selector pills for existing plates only
+  if (hasPlates && plateList.length > 1) {
+    for (var pn = 0; pn < plateList.length; pn++) {
+      (function (num) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.textContent = "Plate " + num;
+        b.setAttribute("data-plate", String(num));
+        b.addEventListener("click", function () {
+          state.plate = num;
+          resetCamera();
+          updateModeUI();
+          changed();
+        });
+        plateBar.appendChild(b);
+      })(plateList[pn].number);
+    }
+  }
+
+  // Collapse legend by default on narrow or low screens
+  if (app.clientWidth < 640 || app.clientHeight < 380) {
+    legend.classList.add("collapsed");
+  }
+  btnLegend.classList.toggle("active", !legend.classList.contains("collapsed"));
+
+  // Wire UI events
+  btnAssembled.addEventListener("click", function () {
+    if (state.mode === "assembled") return;
+    state.mode = "assembled";
+    if (state.playing) pause();
+    resetCamera();
+    updateModeUI();
+    changed();
+  });
+  btnPlate.addEventListener("click", function () {
+    if (state.mode === "plate") return;
+    state.mode = "plate";
+    if (state.playing) pause();
+    resetCamera();
+    updateModeUI();
+    changed();
+  });
+  btnReset.addEventListener("click", function () {
+    resetCamera();
+    changed();
+  });
+  btnUp.addEventListener("click", function () {
+    state.up = state.up === "y" ? "z" : "y";
+    resetCamera();
+    updateModeUI();
+    changed();
+  });
+  btnLegend.addEventListener("click", function () {
+    var collapsed = legend.classList.toggle("collapsed");
+    btnLegend.classList.toggle("active", !collapsed);
+  });
+  btnHardware.addEventListener("click", toggleHardware);
+  btnShowAll.addEventListener("click", function () {
+    for (var i = 0; i < gpuParts.length; i++) {
+      gpuParts[i].visible = true;
+      gpuParts[i].ghost = false;
+    }
+    renderLegend();
+    changed();
+  });
+  function isTrackAway() {
+    if (!tracks.length) return false;
+    var home = FCAD.homeOf(tracks[state.track]);
+    var atHome = home !== null && Math.abs(state.time - home) < 1e-6;
+    return state.playing || (state.trackOn && !atHome);
+  }
+
+  function updateAssembleButton() {
+    var needsReassemble = state.explode > 0 || isTrackAway();
+    var hadFocus = document.activeElement === btnAssemble;
+    btnAssemble.disabled = !needsReassemble;
+    if (hadFocus && btnAssemble.disabled) {
+      if (explodeGroup.style.display !== "none") explodeRange.focus();
+      else btnReset.focus();
+    }
+  }
+
+  function setExplode(pct) {
+    var clamped = Math.round(FCAD.clampExplode(pct));
+    state.explode = clamped / 100;
+    explodeRange.value = String(clamped);
+    explodeVal.textContent = fmt(clamped) + "%";
+    updateAssembleButton();
+    updateCutUI();
+  }
+
+  function reassembleAll() {
+    if (state.mode !== "assembled") {
+      state.mode = "assembled";
+      resetCamera();
+      updateModeUI();
+    }
+    setExplode(0);
+    if (tracks.length > 0 && (state.playing || state.trackOn)) {
+      rewind();
+    }
+    changed();
+  }
+
+  explodeRange.addEventListener("input", function () {
+    setExplode(Number(explodeRange.value));
+    changed();
+  });
+  btnAssemble.addEventListener("click", function () {
+    if (btnAssemble.disabled) return;
+    reassembleAll();
+  });
+  btnCut.addEventListener("click", function () {
+    state.cutOn = !state.cutOn;
+    if (state.cutOn) {
+      state.cutFlip = defaultCutFlipForAxis(state.cutAxis);
+    }
+    updateCutUI();
+    changed();
+  });
+  btnFlip.addEventListener("click", function () {
+    state.cutFlip = !state.cutFlip;
+    updateCutUI();
+    changed();
+  });
+  cutAxes.addEventListener("click", function (ev) {
+    var ax = ev.target && ev.target.getAttribute && ev.target.getAttribute("data-axis");
+    if (ax === null || ax === undefined) return;
+    state.cutAxis = Number(ax);
+    state.cutFlip = defaultCutFlipForAxis(state.cutAxis);
+    updateCutUI();
+    changed();
+  });
+  cutRange.addEventListener("input", function () {
+    state.cutFrac = Number(cutRange.value) / 1000;
+    updateCutUI();
+    changed();
+  });
+
+  // What has the focus takes the key first, such as a button. The page itself may have it, which is no element
+  function isIn(target, selector) {
+    return !!(target && target.closest && target.closest(selector));
+  }
+
+  window.addEventListener("keydown", function (ev) {
+    if (isIn(ev.target, "input, button, select")) return;
+    if (ev.key === "r" || ev.key === "R") {
+      resetCamera();
+      changed();
+    } else if (ev.key === " " && tracks.length > 0 && state.mode === "assembled") {
+      if (isIn(ev.target, ".part-row")) return;
+      ev.preventDefault();
+      togglePlay();
+    } else if (ev.key === "h" || ev.key === "H") {
+      toggleHardware();
+    }
+  });
+
+  // Playback. Nothing moves until somebody plays or scrubs, so the first look is the finished object
+  function updatePlayUI() {
+    if (!tracks.length) return;
+    var track = tracks[state.track];
+    playRange.value = String(Math.round(1000 * state.time / FCAD.lengthOf(track)));
+    var told = state.trackOn ? FCAD.toldAt(track, state.time) : "Assembled";
+    playVal.textContent = told;
+    playVal.title = told;
+    btnPlay.textContent = state.playing ? "Pause" : "Play";
+    btnPlay.classList.toggle("active", state.playing);
+    btnSpeed.textContent = state.speed + "×";
+    trackSelect.value = String(state.track);
+    updateAssembleButton();
+  }
+
+  function startTrack() {
+    if (state.trackOn) return;
+    state.trackOn = true;
+    if (!state.moved) fitCamera();
+    updateCutUI();
+  }
+
+  // Everything back to where the finished object has it
+  function rewind() {
+    state.playing = false;
+    state.trackOn = false;
+    state.way = 1;
+    var home = tracks.length ? FCAD.homeOf(tracks[state.track]) : null;
+    state.time = home === null ? 0 : home;
+    if (!state.moved) fitCamera();
+    updatePlayUI();
+    updateCutUI();
+  }
+
+  function pause() {
+    state.playing = false;
+    updatePlayUI();
+  }
+
+  function togglePlay() {
+    if (state.playing) {
+      pause();
+    } else {
+      var track = tracks[state.track];
+      // one that is all together starts again with its first step
+      if (track.kind === "assembly" && state.time >= FCAD.lengthOf(track)) state.time = 0;
+      startTrack();
+      state.playing = true;
+      updatePlayUI();
+    }
+    changed();
+  }
+
+  tracks.forEach(function (track, number) {
+    var option = document.createElement("option");
+    option.value = String(number);
+    option.textContent = track.name;
+    trackSelect.appendChild(option);
+  });
+  trackSelect.addEventListener("change", function () {
+    state.track = Number(trackSelect.value);
+    rewind();
+    changed();
+  });
+  btnPlay.addEventListener("click", togglePlay);
+  playRange.addEventListener("input", function () {
+    state.playing = false;
+    state.time = FCAD.lengthOf(tracks[state.track]) * Number(playRange.value) / 1000;
+    startTrack();
+    updatePlayUI();
+    changed();
+  });
+  btnSpeed.addEventListener("click", function () {
+    state.speed = SPEEDS[(SPEEDS.indexOf(state.speed) + 1) % SPEEDS.length];
+    updatePlayUI();
+  });
+  btnRewind.addEventListener("click", function () {
+    rewind();
+    changed();
+  });
+
+  // The state behind the # of the address, so that a link shows what somebody saw
+  function namesWhere(is) {
+    return gpuParts.filter(is).map(function (p) { return p.name; });
+  }
+
+  function hashNow() {
+    var own = FCAD.withExplode({
+      mode: state.mode,
+      plate: state.plate,
+      look: state.look,
+      up: state.up,
+      cut: state.cutOn ? { axis: state.cutAxis, keeps: state.cutFlip ? "+" : "-", percent: state.cutFrac * 100 } : null,
+      track: state.trackOn
+        ? { number: state.track + 1, percent: 100 * state.time / FCAD.lengthOf(tracks[state.track]) } : null,
+      hide: namesWhere(function (p) { return !p.visible; }),
+      ghost: namesWhere(function (p) { return p.ghost; })
+    }, state.explode * 100);
+    return FCAD.writeHash(own);
+  }
+
+  var hashTimer = null;
+  function changed() {
+    state.dirty = true;
+    clearTimeout(hashTimer);
+    hashTimer = setTimeout(function () {
+      // a frame without an address of its own has nowhere to keep it
+      try {
+        history.replaceState(null, "", hashNow() || location.pathname + location.search);
+      } catch (e) { return; }
+    }, 200);
+  }
+
+  function applyHash() {
+    var want = FCAD.readHash(location.hash);
+    var hide = want.hide || [], ghost = want.ghost || [];
+    gpuParts.forEach(function (p) {
+      p.visible = hide.indexOf(p.name) < 0;
+      p.ghost = ghost.indexOf(p.name) >= 0;
+    });
+    state.mode = want.mode === "plate" && hasPlates ? "plate" : "assembled";
+    if (want.plate && plateByNumber[String(want.plate)]) state.plate = want.plate;
+    state.up = want.up || "z";
+    state.moved = false;
+    if (tracks.length) {
+      var number = want.track ? want.track.number - 1 : 0;
+      state.track = number < tracks.length ? number : 0;
+      rewind();
+      if (want.track && number < tracks.length) {
+        state.trackOn = true;
+        state.time = FCAD.lengthOf(tracks[number]) * want.track.percent / 100;
+        updatePlayUI();
+      }
+    }
+    setExplode(want.explode || 0);
+    lookFrom(want.look || "iso");
+    state.cutOn = !!want.cut;
+    if (want.cut) {
+      state.cutAxis = want.cut.axis;
+      state.cutFrac = want.cut.at === undefined ? want.cut.percent / 100 : cutFraction(activeCutBounds(), want.cut.at);
+      cutRange.value = String(Math.round(state.cutFrac * 1000));
+    }
+    state.cutFlip = want.cut && want.cut.keeps ? want.cut.keeps === "+" : defaultCutFlipForAxis(state.cutAxis);
+    updateModeUI();
+    state.dirty = true;
+  }
+  window.addEventListener("hashchange", applyHash);
+
+  // safe same-origin hook for an embedding page to trigger viewer controls
+  window.addEventListener("message", function (ev) {
+    if (!ev.origin || ev.origin === "null" || ev.origin !== window.location.origin) return;
+    var msg = ev.data;
+    if (!msg || msg.type !== "fcad:viewer") return;
+    if (msg.action === "assemble") {
+      reassembleAll();
+    } else if (msg.action === "explode") {
+      if (!isMultiPart) return;
+      if (state.mode !== "assembled") {
+        state.mode = "assembled";
+        resetCamera();
+        updateModeUI();
+      }
+      setExplode(msg.percent === undefined ? 60 : msg.percent);
+      changed();
+    } else if (msg.action === "play" && tracks.length > 0 && state.mode === "assembled") {
+      if (!state.playing) togglePlay();
+    } else if (msg.action === "pause" && state.playing) {
+      pause();
+      changed();
+    } else if (msg.action === "rewind" && tracks.length > 0) {
+      rewind();
+      changed();
+    }
+  });
+
+  if (window.matchMedia) {
+    var mq = window.matchMedia("(prefers-color-scheme: dark)");
+    var onTheme = function (e) { state.dark = e.matches; state.dirty = true; };
+    if (mq.addEventListener) mq.addEventListener("change", onTheme);
+    else if (mq.addListener) mq.addListener(onTheme);
+  }
+
+  function cameraBasis() {
+    var cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+    var sy = Math.sin(state.yaw), cy = Math.cos(state.yaw);
+    // from the angles alone, so that right stays level straight above and below
+    var zx = cp * sy, zy = -cp * cy, zz = sp;
+    var xx = cy, xy = sy, xz = 0;
+    // up = cross(z, right)
+    var yx = zy * xz - zz * xy;
+    var yy = zz * xx - zx * xz;
+    var yz = zx * xy - zy * xx;
+    // where Y is up, all of that turns by a quarter around X
+    var axis = upAxis();
+    var right = FCAD.oriented([xx, xy, xz], axis);
+    var up = FCAD.oriented([yx, yy, yz], axis);
+    var back = FCAD.oriented([zx, zy, zz], axis);
+    var eye = [
+      state.target[0] + state.dist * back[0],
+      state.target[1] + state.dist * back[1],
+      state.target[2] + state.dist * back[2]
+    ];
+    return { eye: eye, right: right, up: up, back: back };
+  }
+
+  function mat4Perspective(fovy, aspect, near, far) {
+    var f = 1.0 / Math.tan(fovy * 0.5);
+    var nf = 1.0 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, 2 * far * near * nf, 0
+    ]);
+  }
+
+  function mat4View(cam) {
+    var x = cam.right, y = cam.up, z = cam.back, e = cam.eye;
+    return new Float32Array([
+      x[0], y[0], z[0], 0,
+      x[1], y[1], z[1], 0,
+      x[2], y[2], z[2], 0,
+      -(x[0] * e[0] + x[1] * e[1] + x[2] * e[2]),
+      -(y[0] * e[0] + y[1] * e[1] + y[2] * e[2]),
+      -(z[0] * e[0] + z[1] * e[1] + z[2] * e[2]),
+      1
+    ]);
+  }
+
+  function clampZoom(dist) {
+    var r = radiusOf(framedBounds());
+    var maxDist = Math.max(r * 14, fitDistance(r) * 4.5);
+    return Math.max(r * 0.2, Math.min(maxDist, dist));
+  }
+
+  function panBy(dx, dy) {
+    var cam = cameraBasis();
+    var h = canvas.clientHeight || 600;
+    var scale = (2 * state.dist * Math.tan(FOV * 0.5)) / h;
+    state.target[0] += (-cam.right[0] * dx + cam.up[0] * dy) * scale;
+    state.target[1] += (-cam.right[1] * dx + cam.up[1] * dy) * scale;
+    state.target[2] += (-cam.right[2] * dx + cam.up[2] * dy) * scale;
+    state.moved = true;
+    state.dirty = true;
+  }
+
+  function orbitBy(dx, dy) {
+    state.yaw -= dx * 0.007;
+    state.pitch = Math.max(-1.54, Math.min(1.54, state.pitch + dy * 0.007));
+    state.look = null;
+    state.moved = true;
+    state.dirty = true;
+  }
+
+  // Mouse controls
+  var mouseMode = null;
+  var lastX = 0, lastY = 0;
+
+  canvas.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
+  canvas.addEventListener("dblclick", function (ev) {
+    ev.preventDefault();
+    resetCamera();
+    changed();
+  });
+  canvas.addEventListener("mousedown", function (ev) {
+    if (ev.button === 2 || ev.button === 1 || (ev.button === 0 && ev.shiftKey)) {
+      mouseMode = "pan";
+    } else if (ev.button === 0) {
+      mouseMode = "orbit";
+    } else {
+      return;
+    }
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    ev.preventDefault();
+  });
+  window.addEventListener("mousemove", function (ev) {
+    if (!mouseMode) return;
+    var dx = ev.clientX - lastX;
+    var dy = ev.clientY - lastY;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    if (mouseMode === "orbit") orbitBy(dx, dy);
+    else panBy(dx, dy);
+  });
+  window.addEventListener("mouseup", function () { mouseMode = null; });
+  canvas.addEventListener("wheel", function (ev) {
+    ev.preventDefault();
+    var factor = Math.pow(1.0014, Math.max(-240, Math.min(240, ev.deltaY)));
+    state.dist = clampZoom(state.dist * factor);
+    state.moved = true;
+    state.dirty = true;
+  }, { passive: false });
+
+  // Touch controls: 1-finger orbit, 2-finger pinch-zoom + pan
+  var touchState = { count: 0, x: 0, y: 0, dist: 0 };
+
+  function readTouches(touches) {
+    if (touches.length === 1) {
+      return { count: 1, x: touches[0].clientX, y: touches[0].clientY, dist: 0 };
+    }
+    if (touches.length >= 2) {
+      var ax = touches[0].clientX, ay = touches[0].clientY;
+      var bx = touches[1].clientX, by = touches[1].clientY;
+      return {
+        count: 2,
+        x: (ax + bx) * 0.5,
+        y: (ay + by) * 0.5,
+        dist: Math.hypot(bx - ax, by - ay) || 1
+      };
+    }
+    return { count: 0, x: 0, y: 0, dist: 0 };
+  }
+
+  canvas.addEventListener("touchstart", function (ev) {
+    ev.preventDefault();
+    touchState = readTouches(ev.touches);
+  }, { passive: false });
+
+  canvas.addEventListener("touchmove", function (ev) {
+    ev.preventDefault();
+    var next = readTouches(ev.touches);
+    if (next.count !== touchState.count) {
+      touchState = next;
+      return;
+    }
+    if (next.count === 1) {
+      orbitBy(next.x - touchState.x, next.y - touchState.y);
+    } else if (next.count === 2) {
+      panBy(next.x - touchState.x, next.y - touchState.y);
+      if (touchState.dist > 1 && next.dist > 1) {
+        state.dist = clampZoom(state.dist * (touchState.dist / next.dist));
+        state.moved = true;
+        state.dirty = true;
+      }
+    }
+    touchState = next;
+  }, { passive: false });
+
+  canvas.addEventListener("touchend", function (ev) {
+    ev.preventDefault();
+    touchState = readTouches(ev.touches);
+  }, { passive: false });
+
+  canvas.addEventListener("touchcancel", function (ev) {
+    ev.preventDefault();
+    touchState = { count: 0, x: 0, y: 0, dist: 0 };
+  }, { passive: false });
+
+  // Prevent iOS Safari pinch-zoom gestures from scaling the host page around an embedded viewer
+  function blockGesture(ev) {
+    ev.preventDefault();
+  }
+  document.addEventListener("gesturestart", blockGesture, { passive: false });
+  document.addEventListener("gesturechange", blockGesture, { passive: false });
+  document.addEventListener("gestureend", blockGesture, { passive: false });
+
+  // Grid builders
+  function buildBedLines(w, d) {
+    var hw = w * 0.5, hd = d * 0.5;
+    var minor = [], major = [], border = [];
+    var step = 10, big = 50;
+    var nx = Math.floor(hw / step), ny = Math.floor(hd / step);
+    for (var ix = -nx; ix <= nx; ix++) {
+      var x = ix * step;
+      if (Math.abs(x) >= hw - 0.01) continue;
+      var arr = (ix % (big / step) === 0) ? major : minor;
+      arr.push(x, -hd, -0.02, x, hd, -0.02);
+    }
+    for (var iy = -ny; iy <= ny; iy++) {
+      var y = iy * step;
+      if (Math.abs(y) >= hd - 0.01) continue;
+      var arr2 = (iy % (big / step) === 0) ? major : minor;
+      arr2.push(-hw, y, -0.02, hw, y, -0.02);
+    }
+    border.push(
+      -hw, -hd, -0.01, hw, -hd, -0.01,
+      hw, -hd, -0.01, hw, hd, -0.01,
+      hw, hd, -0.01, -hw, hd, -0.01,
+      -hw, hd, -0.01, -hw, -hd, -0.01
+    );
+    var quad = new Float32Array([
+      -hw, -hd, -0.06, hw, -hd, -0.06, hw, hd, -0.06,
+      -hw, -hd, -0.06, hw, hd, -0.06, -hw, hd, -0.06
+    ]);
+    return {
+      minor: new Float32Array(minor),
+      major: new Float32Array(major),
+      border: new Float32Array(border),
+      quad: quad
+    };
+  }
+
+  // Level lines under the parts. Where Y is up, the floor goes along X and Z
+  function buildFloorLines(b, up) {
+    var side = up === "y" ? 2 : 1, height = up === "y" ? 1 : 2;
+    var cx = (b[0] + b[3]) * 0.5, cy = (b[side] + b[side + 3]) * 0.5;
+    var span = Math.max(b[3] - b[0], b[side + 3] - b[side], 40) * 0.85;
+    var step = span > 200 ? 25 : (span > 80 ? 10 : 5);
+    var n = Math.min(20, Math.max(4, Math.ceil(span / step)));
+    var half = n * step;
+    var z = b[height] - 0.03;
+    var pts = [];
+    var add = function (x, y) {
+      if (up === "y") pts.push(x, z, y);
+      else pts.push(x, y, z);
+    };
+    for (var i = -n; i <= n; i++) {
+      var d = i * step;
+      add(cx + d, cy - half);
+      add(cx + d, cy + half);
+      add(cx - half, cy + d);
+      add(cx + half, cy + d);
+    }
+    return new Float32Array(pts);
+  }
+
+  function buildCutFrame(b, axis, pos) {
+    var pad = Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.08 + 2;
+    var x0 = b[0] - pad, x1 = b[3] + pad;
+    var y0 = b[1] - pad, y1 = b[4] + pad;
+    var z0 = b[2] - pad, z1 = b[5] + pad;
+    var c;
+    if (axis === 0) {
+      c = [[pos, y0, z0], [pos, y1, z0], [pos, y1, z1], [pos, y0, z1]];
+    } else if (axis === 1) {
+      c = [[x0, pos, z0], [x1, pos, z0], [x1, pos, z1], [x0, pos, z1]];
+    } else {
+      c = [[x0, y0, pos], [x1, y0, pos], [x1, y1, pos], [x0, y1, pos]];
+    }
+    return new Float32Array([
+      c[0][0], c[0][1], c[0][2], c[1][0], c[1][1], c[1][2],
+      c[1][0], c[1][1], c[1][2], c[2][0], c[2][1], c[2][2],
+      c[2][0], c[2][1], c[2][2], c[3][0], c[3][1], c[3][2],
+      c[3][0], c[3][1], c[3][2], c[0][0], c[0][1], c[0][2]
+    ]);
+  }
+
+  var bedGrid = DATA.bed ? buildBedLines(DATA.bed[0], DATA.bed[1]) : null;
+  var floorLines = {
+    y: buildFloorLines(DATA.assembledBounds, "y"),
+    z: buildFloorLines(DATA.assembledBounds, "z")
+  };
+
+  var IDENTITY = new Float32Array(FCAD.identity());
+
+  function useLines(color, proj, view, model) {
+    gl.useProgram(lineProg);
+    gl.uniformMatrix4fv(lLoc.uProj, false, proj);
+    gl.uniformMatrix4fv(lLoc.uView, false, view);
+    gl.uniformMatrix4fv(lLoc.uModel, false, model || IDENTITY);
+    gl.uniform4fv(lLoc.uColor, color);
+    gl.uniform1i(lLoc.uClipOn, 0);
+  }
+
+  function drawLines(verts, color, proj, view, offset) {
+    if (!verts || verts.length === 0) return;
+    var model = null;
+    if (offset) {
+      model = new Float32Array(IDENTITY);
+      model.set(offset, 12);
+    }
+    useLines(color, proj, view, model);
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(lLoc.aPos);
+    gl.vertexAttribPointer(lLoc.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.LINES, 0, verts.length / 3);
+  }
+
+  function drawQuad(verts, color, proj, view) {
+    useLines(color, proj, view);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bedBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(lLoc.aPos);
+    gl.vertexAttribPointer(lLoc.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  function updateAxesGizmo(cam) {
+    var axes = [
+      { v: [1, 0, 0], c: "#e03e36", l: "X" },
+      { v: [0, 1, 0], c: "#26a641", l: "Y" },
+      { v: [0, 0, 1], c: "#3b82f6", l: "Z" }
+    ];
+    var projected = axes.map(function (a) {
+      var px = a.v[0] * cam.right[0] + a.v[1] * cam.right[1] + a.v[2] * cam.right[2];
+      var py = a.v[0] * cam.up[0] + a.v[1] * cam.up[1] + a.v[2] * cam.up[2];
+      var pz = a.v[0] * cam.back[0] + a.v[1] * cam.back[1] + a.v[2] * cam.back[2];
+      return { x: px * 17, y: -py * 17, z: pz, c: a.c, l: a.l };
+    });
+    projected.sort(function (a, b) { return a.z - b.z; });
+    var svg = "";
+    for (var i = 0; i < projected.length; i++) {
+      var p = projected[i];
+      svg += '<line x1="0" y1="0" x2="' + p.x.toFixed(1) + '" y2="' + p.y.toFixed(1) +
+        '" stroke="' + p.c + '" stroke-width="2" stroke-linecap="round"/>';
+      var lx = p.x * 1.28, ly = p.y * 1.28 + 3;
+      svg += '<text x="' + lx.toFixed(1) + '" y="' + ly.toFixed(1) + '" fill="' + p.c +
+        '" font-size="8.5" font-weight="700" text-anchor="middle">' + p.l + "</text>";
+    }
+    axesSvg.innerHTML = svg;
+  }
+
+  function resize() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+    var h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      state.dirty = true;
+    }
+  }
+
+  window.addEventListener("resize", resize);
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(function () {
+      resize();
+      if (!state.moved) fitCamera();
+    }).observe(canvas);
+    // what lies above the controls makes room for them, however many rows they take
+    new ResizeObserver(function () {
+      app.style.setProperty("--controls", controls.offsetHeight + "px");
+      if (!state.moved) fitCamera();
+    }).observe(controls);
+  }
+
+  var workMat = new Float32Array(16);
+
+  // Where a part is now, or null for one that is not on this plate. `places` has what a track moves
+  function modelMatrix(i, places) {
+    var part = gpuParts[i];
+    if (state.mode === "plate") {
+      if (part.plate !== state.plate || !part.plateMat) return null;
+      workMat.set(part.plateMat);
+      return workMat;
+    }
+    workMat.set(places && places[i] ? FCAD.then(part.assembledMat, places[i]) : part.assembledMat);
+    var d = explodeOffset(i);
+    workMat[12] += d[0];
+    workMat[13] += d[1];
+    workMat[14] += d[2];
+    return workMat;
+  }
+
+  function drawChunks(part) {
+    for (var c = 0; c < part.chunks.length; c++) {
+      var ch = part.chunks[c];
+      gl.uniform3fv(mLoc.uColor, ch.color);
+      gl.bindBuffer(gl.ARRAY_BUFFER, ch.posBuf);
+      gl.enableVertexAttribArray(mLoc.aPos);
+      gl.vertexAttribPointer(mLoc.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, ch.normBuf);
+      gl.enableVertexAttribArray(mLoc.aNorm);
+      gl.vertexAttribPointer(mLoc.aNorm, 3, gl.BYTE, true, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ch.idxBuf);
+      gl.drawElements(gl.TRIANGLES, ch.ic, gl.UNSIGNED_SHORT, 0);
+    }
+  }
+
+  // The edges of a ghost, which are looked for when somebody asks for the first time
+  function drawEdges(part) {
+    for (var c = 0; c < part.chunks.length; c++) {
+      var ch = part.chunks[c];
+      if (!ch.edgeBuf) {
+        var edges = new Uint16Array(FCAD.creases(new Uint16Array(binBuf, ch.raw.io, ch.raw.ic)));
+        ch.edgeBuf = gl.createBuffer();
+        ch.ec = edges.length;
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ch.edgeBuf);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, edges, gl.STATIC_DRAW);
+      }
+      if (!ch.ec) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, ch.posBuf);
+      gl.enableVertexAttribArray(lLoc.aPos);
+      gl.vertexAttribPointer(lLoc.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ch.edgeBuf);
+      gl.drawElements(gl.LINES, ch.ec, gl.UNSIGNED_SHORT, 0);
+    }
+  }
+
+  function render() {
+    if (contextLost || gl.isContextLost()) return;
+    resize();
+    if (!state.dirty) return;
+    state.dirty = false;
+
+    var w = canvas.width, h = canvas.height;
+    gl.viewport(0, 0, w, h);
+
+    if (state.dark) gl.clearColor(0.071, 0.086, 0.110, 1.0);
+    else gl.clearColor(0.957, 0.965, 0.976, 1.0);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    var cutB = activeCutBounds();
+    var r = radiusOf(framedBounds());
+    var near = Math.max(state.dist * 0.004, r * 0.001);
+    var far = Math.max(state.dist + r * 16, r * 28);
+    var proj = mat4Perspective(FOV, w / h, near, far);
+    // moves the picture up into the room that the controls leave free, without a change of its shape
+    proj[9] = -freeRoom().up;
+    var cam = cameraBasis();
+    var view = mat4View(cam);
+
+    // Draw reference bed or subtle floor grid (lower floor with exploded parts so none sink through)
+    gl.disable(gl.CULL_FACE);
+    if (state.mode === "plate" && bedGrid) {
+      var bedFill = state.dark ? [0.14, 0.17, 0.21, 0.85] : [0.89, 0.91, 0.94, 0.85];
+      var minorC = state.dark ? [1, 1, 1, 0.07] : [0.06, 0.09, 0.16, 0.08];
+      var majorC = state.dark ? [1, 1, 1, 0.16] : [0.06, 0.09, 0.16, 0.18];
+      var borderC = state.dark ? [0.45, 0.65, 0.95, 0.55] : [0.22, 0.38, 0.68, 0.45];
+      drawQuad(bedGrid.quad, bedFill, proj, view);
+      drawLines(bedGrid.minor, minorC, proj, view);
+      drawLines(bedGrid.major, majorC, proj, view);
+      drawLines(bedGrid.border, borderC, proj, view);
+    } else {
+      var floorC = state.dark ? [1, 1, 1, 0.07] : [0.06, 0.09, 0.16, 0.07];
+      var upAt = upAxis() === "y" ? 1 : 2;
+      var floorShift = [0, 0, 0];
+      floorShift[upAt] = Math.min(0, cutB[upAt] - DATA.assembledBounds[upAt]);
+      drawLines(floorLines[upAxis()], floorC, proj, view, floorShift);
+    }
+
+    // Clipping plane uniform (aligned with exploded bounds when Explode > 0)
+    var clipPlane = [0, 0, 0, 0];
+    var cutPos = 0;
+    if (state.cutOn) {
+      cutPos = cutPosition(cutB);
+      var sign = state.cutFlip ? -1 : 1;
+      clipPlane[state.cutAxis] = sign;
+      clipPlane[3] = -sign * cutPos;
+    }
+
+    // View-anchored 3-point lighting
+    var kx = cam.right[0] * 0.48 + cam.up[0] * 0.68 + cam.back[0] * 0.55;
+    var ky = cam.right[1] * 0.48 + cam.up[1] * 0.68 + cam.back[1] * 0.55;
+    var kz = cam.right[2] * 0.48 + cam.up[2] * 0.68 + cam.back[2] * 0.55;
+    var kl = Math.hypot(kx, ky, kz) || 1;
+    var fx = -cam.right[0] * 0.65 - cam.up[0] * 0.20 + cam.back[0] * 0.40;
+    var fy = -cam.right[1] * 0.65 - cam.up[1] * 0.20 + cam.back[1] * 0.40;
+    var fz = -cam.right[2] * 0.65 - cam.up[2] * 0.20 + cam.back[2] * 0.40;
+    var fl = Math.hypot(fx, fy, fz) || 1;
+
+    gl.useProgram(meshProg);
+    gl.uniformMatrix4fv(mLoc.uProj, false, proj);
+    gl.uniformMatrix4fv(mLoc.uView, false, view);
+    gl.uniform3fv(mLoc.uCamPos, cam.eye);
+    gl.uniform3f(mLoc.uKeyDir, kx / kl, ky / kl, kz / kl);
+    gl.uniform3f(mLoc.uFillDir, fx / fl, fy / fl, fz / fl);
+    gl.uniform1i(mLoc.uClipOn, state.cutOn ? 1 : 0);
+    gl.uniform4fv(mLoc.uClipPlane, clipPlane);
+    gl.uniform1f(mLoc.uDark, state.dark ? 1.0 : 0.0);
+    gl.uniform3fv(mLoc.uUp, FCAD.oriented([0, 0, 1], upAxis()));
+    gl.uniform1f(mLoc.uAlpha, 1.0);
+
+    // Disable face culling when cross-section is active so backfaces render with distinct interior shading
+    if (state.cutOn) {
+      gl.disable(gl.CULL_FACE);
+    } else {
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+    }
+
+    var places = isPlayed() ? FCAD.placesAt(tracks[state.track], state.time) : null;
+    var ghosts = [];
+    for (var i = 0; i < gpuParts.length; i++) {
+      if (!gpuParts[i].visible) continue;
+      if (gpuParts[i].ghost) {
+        ghosts.push(i);
+        continue;
+      }
+      var model = modelMatrix(i, places);
+      if (!model) continue;
+      gl.uniformMatrix4fv(mLoc.uModel, false, model);
+      gl.uniform1f(mLoc.uHatch, gpuParts[i].isReference ? 7 * w / Math.max(1, canvas.clientWidth) : 0);
+      drawChunks(gpuParts[i]);
+    }
+
+    // Ghosts come last and hide nothing: a faint skin, and the edges as a wireframe
+    if (ghosts.length) {
+      gl.depthMask(false);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      gl.uniform1f(mLoc.uAlpha, 0.14);
+      ghosts.forEach(function (i) {
+        var model = modelMatrix(i, places);
+        if (!model) return;
+        gl.uniformMatrix4fv(mLoc.uModel, false, model);
+        gl.uniform1f(mLoc.uHatch, gpuParts[i].isReference ? 7 * w / Math.max(1, canvas.clientWidth) : 0);
+        drawChunks(gpuParts[i]);
+      });
+      var edgeColor = state.dark ? [0.82, 0.88, 0.96, 0.42] : [0.16, 0.22, 0.32, 0.42];
+      ghosts.forEach(function (i) {
+        var model = modelMatrix(i, places);
+        if (!model) return;
+        useLines(edgeColor, proj, view, model);
+        gl.uniform1i(lLoc.uClipOn, state.cutOn ? 1 : 0);
+        gl.uniform4fv(lLoc.uClipPlane, clipPlane);
+        drawEdges(gpuParts[i]);
+      });
+      gl.depthMask(true);
+    }
+
+    // Draw cutting plane guide frame
+    if (state.cutOn) {
+      var frameColor = state.dark ? [0.96, 0.62, 0.26, 0.72] : [0.85, 0.42, 0.12, 0.72];
+      drawLines(buildCutFrame(cutB, state.cutAxis, cutPos), frameColor, proj, view);
+    }
+
+    updateAxesGizmo(cam);
+  }
+
+  var lastFrame = 0;
+  function frame(now) {
+    // a page that slept goes on where it was
+    var seconds = Math.min(0.1, Math.max(0, (now - lastFrame) / 1000));
+    lastFrame = now;
+    if (state.playing) {
+      var next = FCAD.advance(tracks[state.track], state.time, state.way, seconds * state.speed);
+      state.time = next.time;
+      state.way = next.way;
+      state.dirty = true;
+      if (next.ends) {
+        state.playing = false;
+        changed();
+      }
+      updatePlayUI();
+    }
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  applyHash();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
