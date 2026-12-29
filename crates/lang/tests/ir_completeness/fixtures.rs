@@ -493,7 +493,7 @@ fn build() -> Result<Design> {
 }
 
 #[test]
-fn fixed_rows_expand_but_input_counts_and_guards_do_not() {
+fn fixed_rows_expand_and_bounded_rows_lift_without_guards() {
     let source = Source::new(
         "pattern.fcad",
         r#"//! Row of bores
@@ -524,7 +524,16 @@ fn build() -> Result<Design> {{
 }}"#
             ),
         );
-        gap(4, &source, Gap::NoPart(IntentKind::Features), "for i in");
+        if series == "0..cols" {
+            let plan = strict(&source, "sample");
+            assert!(matches!(
+                plan.model().parts()[0].single_body().unwrap().then[0].work,
+                Work::Pattern(_)
+            ));
+            check_edit(&source, &plan, "cols", feruscad_units::Quantity::number(3.));
+        } else {
+            gap(4, &source, Gap::NoPart(IntentKind::Features), "for i in");
+        }
     }
 }
 
@@ -641,7 +650,12 @@ fn build() -> Result<Design> {{
 }}"#
             ),
         );
-        gap(6, &source, Gap::NoPart(IntentKind::Equations), name);
+        if name == "teeth" {
+            let plan = strict(&source, "sample");
+            check_edit(&source, &plan, name, feruscad_units::Quantity::number(12.));
+        } else {
+            gap(6, &source, Gap::NoPart(IntentKind::Equations), name);
+        }
     }
     shape_gap(
         6,

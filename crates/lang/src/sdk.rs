@@ -547,6 +547,7 @@ pub fn registry() -> Registry {
     drawings(&mut all);
     text(&mut all);
     solids(&mut all);
+    crate::parametric::pattern::register(&mut all);
     places(&mut all);
     names(&mut all);
     descriptions(&mut all);

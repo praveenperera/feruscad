@@ -4,9 +4,9 @@ use super::{Kind, Lower, Node, Owner, Resolved, Scope, Site, Value, key};
 use crate::source::Span;
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind,
-    Key, Limit, Measurement, Occurrence, OccurrenceFace, Operand, Parameters, PlannedBody,
-    PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep, PlannedMate,
-    PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin, Support, Work,
+    Key, Limit, Measurement, Occurrence, OccurrenceFace, Operand, Parameters, PatternOp,
+    PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
+    PlannedMate, PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, Placement, v3};
 
@@ -185,13 +185,16 @@ impl Node {
 
     fn steps(&self) -> impl Iterator<Item = &Node> {
         std::iter::successors(Some(self), |step| match step.call() {
-            "moved" | "cut" | "join" | "common" | "drill" | "fillet" | "chamfer" => step.arg(0),
+            "pattern" | "moved" | "cut" | "join" | "common" | "drill" | "fillet" | "chamfer" => {
+                step.arg(0)
+            }
             _ => None,
         })
     }
 
     fn tool(&self) -> Option<&Node> {
         match self.call() {
+            "cut" | "join" if self.arg(1)?.call() == "pattern" => self.arg(1)?.arg(0),
             "cut" | "join" | "common" => self.arg(1),
             _ => Some(self),
         }
@@ -255,6 +258,10 @@ impl Node {
         for (i, step) in steps.into_iter().rev().enumerate() {
             let (name, tool) = names.identify(step.tool()?, key(&format!("step_{}", i + 1)))?;
             let work = match step.call() {
+                "pattern" => {
+                    end_z = None;
+                    step.pattern_work(PatternOp::Body)?
+                }
                 "moved" => {
                     end_z = None;
                     Work::Move(step.arg(1)?.motion()?)
@@ -291,7 +298,7 @@ impl Node {
                     } else {
                         Operand::Construction(Box::new(tool.chain(name.clone(), names)?))
                     };
-                    Work::Boolean { op, tool }
+                    step.arg(1)?.boolean_work(op, tool)?
                 }
                 "fillet" | "chamfer" if !step.extra(3) => {
                     let choice = step.arg(1)?;

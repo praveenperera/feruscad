@@ -1,5 +1,6 @@
 //! Lower a checked FerusCAD build into editable model steps.
 mod expand;
+pub(crate) mod pattern;
 mod sketch;
 mod solid;
 
@@ -262,6 +263,10 @@ struct Node {
 
 enum Kind {
     Whole(i64),
+    Integer(Formula, [i64; 2]),
+    Affine(Box<pattern::Affine>),
+    Wave(bool, Box<pattern::Affine>, Option<Formula>),
+    Layout(Box<feruscad_files::parametric::PatternLayout>),
     Truth(bool),
     Scalar(Formula),
     Extent(Site, Measurement),
@@ -353,7 +358,7 @@ impl Node {
     fn scalar(&self) -> Option<Formula> {
         match &self.kind {
             Kind::Whole(n) if n.unsigned_abs() <= 1 << 53 => Some(Formula::number(*n as f64)),
-            Kind::Scalar(f) => Some(f.clone()),
+            Kind::Integer(f, _) | Kind::Scalar(f) => Some(f.clone()),
             Kind::Call("box_gap", _) => self.box_gap(),
             Kind::Call("volume", _) => self.arg(0)?.volume(),
             _ => None,
@@ -381,6 +386,9 @@ impl Node {
                 Binary::Or => Kind::Truth(*a || *b),
                 _ => expand::compare(a, op, b).map_or(Kind::Unknown, Kind::Truth),
             };
+        }
+        if let Some(kind) = pattern::binary(self, op, other) {
+            return kind;
         }
         match (self.scalar(), op, other.scalar()) {
             (Some(a), Binary::Add, Some(b)) => return Kind::Scalar(a + b),
@@ -845,6 +853,8 @@ impl Lower<'_> {
                 let x = self.expr(x);
                 if let Some(dir) = x.direction() {
                     Kind::Direction(dir.reversed())
+                } else if let Some(kind) = pattern::negate(&x) {
+                    kind
                 } else {
                     match x.kind {
                         Kind::Whole(n) => n.checked_neg().map_or(Kind::Unknown, Kind::Whole),
@@ -903,7 +913,13 @@ impl Lower<'_> {
                 self.expansion.record_part(node.site(), &self.active);
                 node
             }
-            "join_all" | "cut_all" => self.boolean_list(&node).unwrap_or(node),
+            "row" | "grid" | "circle" if node.arg(2).is_some() => self
+                .explicit_pattern(&node)
+                .unwrap_or_else(|| Resolved::unknown(e.span).value),
+            "join_all" | "cut_all" => self
+                .pattern_list(&node)
+                .or_else(|| self.boolean_list(&node))
+                .unwrap_or(node),
             "polar" => self.polar(&node).unwrap_or(node),
             "rounded_rectangle" if self.rounded_dimensions(&node).is_none() => {
                 Resolved::unknown(e.span).value
@@ -1044,12 +1060,15 @@ impl Lower<'_> {
         let syntax = self.syntax;
         let mut bounds = vec![];
         let mut input_keys = BTreeSet::new();
-        for (name, span, values) in syntax.inputs() {
+        let mut integers = pattern::Integers::default();
+        for (input, (name, span, values)) in syntax.inputs.iter().zip(syntax.inputs()) {
             // an override must never address a local that shadows an unsupported input
             let key = name.parse::<Key>();
             if let Ok(k) = &key {
                 self.parameter_names.insert(k.clone());
             }
+            let integer = key.as_ref().ok().and_then(|k| integers.input(input, k));
+            let values = values.or(integer);
             let (Ok(k), Some([value, lo, hi])) = (key, values) else {
                 self.omitted(Owner::Binding(span), IntentKind::Equations, span);
                 self.definitions.insert(span, Resolved::unknown(span));
@@ -1065,7 +1084,11 @@ impl Lower<'_> {
                     value: Rc::new(Node {
                         instance: 0,
                         span,
-                        kind: Kind::Scalar(left.clone()),
+                        kind: if integer.is_some() {
+                            Kind::Integer(left.clone(), [lo.value as i64, hi.value as i64])
+                        } else {
+                            Kind::Scalar(left.clone())
+                        },
                     }),
                 },
             );
@@ -1193,7 +1216,9 @@ impl Lower<'_> {
                 self.require(reason, check);
             }
         }
-        self.parts.parameters = Parameters::new(formulas).map_err(Error::Formula)?;
+        self.parts.parameters = Parameters::new(formulas)
+            .and_then(|p| integers.parameters(p))
+            .map_err(Error::Formula)?;
         Ok(())
     }
 }
@@ -1207,7 +1232,7 @@ fn discarded_omission(call: &str, owner: &Owner) -> Option<(Owner, IntentKind)> 
             .iter()
             .filter(|f| f.result.must_use().is_some())
             .map(|f| f.name)
-            .chain(["side"])
+            .chain(["side", "pattern"])
             .collect()
     });
     if !FALLIBLE.contains(call) {

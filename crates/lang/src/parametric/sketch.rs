@@ -261,6 +261,13 @@ impl Sketch {
                 ]);
                 Some(PlannedLoop::Polygon(corners.into()))
             }
+            "turned" | "regular" => {
+                let corners = super::pattern::regular(shape)?
+                    .into_iter()
+                    .map(|p| self.pin(p))
+                    .collect();
+                Some(PlannedLoop::UnorientedPolygon(corners))
+            }
             "sketch_polygon" => self.constrained(shape),
             "polygon" => {
                 let points = shape.arg(0)?.items()?;

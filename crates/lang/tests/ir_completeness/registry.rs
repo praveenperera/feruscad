@@ -18,6 +18,7 @@ enum Fixture {
     Washer,
     Square,
     MovingPlate,
+    Patterns,
     Cover,
 }
 
@@ -31,6 +32,18 @@ impl Fixture {
             Self::Mate => fixtures::mated(),
             Self::Washer => fixtures::washer(),
             Self::Square => fixtures::square(),
+            Self::Patterns => {
+                let source = Source::new("patterns.fcad", include_str!("patterns.fcad"));
+                let plan = fixtures::strict(&source, "plate");
+                super::check_edit(&source, &plan, "pitch", feruscad::mm(7.).into());
+                super::check_edit(
+                    &source,
+                    &plan,
+                    "count",
+                    feruscad_units::Quantity::number(8.),
+                );
+                source
+            }
             Self::MovingPlate => fixtures::moving_plate(),
             Self::Cover => fixtures::cover(),
         }
@@ -85,7 +98,7 @@ fn evidence(source: &Source, live: &[String]) -> BTreeSet<String> {
                         todo.extend(syntax.builtin(expr).expect("checked built-in").1);
                     }
                 }
-                ExprKind::Real(_) | ExprKind::Whole(_) | ExprKind::Text(_) => {}
+                ExprKind::Bool(_) | ExprKind::Real(_) | ExprKind::Whole(_) | ExprKind::Text(_) => {}
                 _ => panic!("unsupported fixture expression {expr:?}"),
             }
         }
@@ -169,8 +182,8 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1131, 12));
-    assert_eq!(verified.len(), 9);
+    assert_eq!(counts, (1134, 12));
+    assert_eq!(verified.len(), 10);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -179,6 +192,16 @@ use IrStatus::{Captured, PureOrMetadata, TrackedGap};
 
 // captured means a typed path exists. Restricted argument forms have separate gap fixtures
 const CLASSIFIED: &[(IrStatus, &[&str])] = &[
+    (
+        Captured(Fixture::Patterns),
+        &[
+            "row(solid: Solid, count: Int, step: Point3, centered: Option<Bool>) -> Result<Solid>",
+            "grid(solid: Solid, cols: Int, rows: Int, step_x: Point3, step_y: Point3, centered: Option<Bool>, row_stagger: Option<Length>) -> Result<Solid>",
+            "circle(solid: Solid, count: Int, around: Axis, start_angle: Option<Angle>, step_angle: Option<Angle>) -> Result<Solid>",
+            "regular(sides: Int, across: Length, at: Option<Point2>) -> Result<Loop>",
+            "turned(outline: Loop, angle: Angle) -> Result<Loop>",
+        ],
+    ),
     (
         Captured(Fixture::Cover),
         &[
@@ -788,7 +811,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "raised_along(solid: Solid, drawing: Drawing, from: Plane, height: Length, stretch: Option<Number>) -> Result<Projected>",
             "raised_free_texture(solid: Solid, map: HeightMap, on: FreeSkin, span: TextureSpan, height: Length, relief: Option<Length>, cell: Option<Length>, fade: Option<Length>, most_triangles: Option<Int>) -> Result<Textured>",
             "raised_texture(solid: Solid, map: HeightMap, on: Skin, span: TextureSpan, height: Length, relief: Option<Length>, cell: Option<Length>, fade: Option<Length>, most_triangles: Option<Int>) -> Result<Textured>",
-            "regular(sides: Int, across: Length, at: Option<Point2>) -> Result<Loop>",
             "relief(heights: List<List<Length>>, width: Length, depth: Length, base: Length) -> Result<Solid>",
             "round(path: Path, radius: Length) -> Result<Path>",
             "rounded(drawing: Drawing, radius: Length) -> Result<Drawing>",
@@ -804,7 +826,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "tangent_arc(path: Path, to: Point2) -> Result<Path>",
             "turn_length(skin: Skin) -> Option<Length>",
             "turned(drawing: Drawing, angle: Angle) -> Result<Drawing>",
-            "turned(outline: Loop, angle: Angle) -> Result<Loop>",
             "unrolled_at(solid: Solid, at: Point3, up: Direction) -> Result<Unrolled>",
             "whole_skin(surface: FreeSurface, height: Length) -> Result<FreeSkin>",
             "whole_skin_at(solid: Solid, at: Point3, up: Direction) -> Result<WholeSkin>",

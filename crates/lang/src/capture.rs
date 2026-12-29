@@ -12,7 +12,7 @@ pub use crate::syntax::{Binary, Binding, Expr, ExprKind, Piece, Statement, Targe
 /// A checked model, borrowed for the duration of lowering.
 pub struct Syntax<'a> {
     syntax: &'a ScalarSyntax,
-    inputs: &'a [crate::check::ProgramInput],
+    pub(crate) inputs: &'a [crate::check::ProgramInput],
     rules: &'a [crate::check::ProgramRule],
 }
 

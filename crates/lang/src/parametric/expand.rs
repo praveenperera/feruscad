@@ -171,7 +171,7 @@ impl Lower<'_> {
     pub(super) fn node(&mut self, span: Span, kind: Kind) -> Value {
         self.expansion.instance += 1;
         let kind = match kind {
-            Kind::Scalar(ref f) if !fits(f) => Kind::Unknown,
+            Kind::Scalar(ref f) | Kind::Integer(ref f, _) if !fits(f) => Kind::Unknown,
             Kind::Items(ref items) if items.len() > MAX_ITEMS => Kind::Unknown,
             other => other,
         };
@@ -192,6 +192,9 @@ impl Lower<'_> {
 
     pub(super) fn builtin(&mut self, name: &str, args: &[&Expr]) -> Option<Kind> {
         let a = self.expr(args.first()?);
+        if let Some(kind) = super::pattern::builtin(name, &a) {
+            return Some(kind);
+        }
         Some(match name {
             "sin" => Kind::Scalar(a.scalar()?.sin()),
             "cos" => Kind::Scalar(a.scalar()?.cos()),
@@ -269,6 +272,11 @@ impl Lower<'_> {
     }
 
     fn block_value(&mut self, block: &Block) -> Option<Value> {
+        self.bind_locals(block)?;
+        Some(self.expr(block.result.as_ref()?))
+    }
+
+    pub(super) fn bind_locals(&mut self, block: &Block) -> Option<()> {
         for stmt in &block.statements {
             let Statement::Let(binding) = stmt else {
                 return None;
@@ -280,14 +288,32 @@ impl Lower<'_> {
             value.calls(&mut self.calls, &self.active);
             bind(self.expansion.frames.last_mut()?, &binding.target, value)?;
         }
-        Some(self.expr(block.result.as_ref()?))
+        Some(())
+    }
+
+    pub(super) fn with_local<T>(
+        &mut self,
+        name: Span,
+        value: Value,
+        f: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        let mut frame = Frame::new(name);
+        frame.locals.insert(name, value);
+        self.expansion.frames.push(frame);
+        let result = f(self);
+        self.expansion.frames.pop();
+        result
     }
 
     pub(super) fn unroll(&mut self, step: &For, span: Span) -> Option<Value> {
         let values = match &step.source {
             Series::Range { from, to, with_end } => {
                 let start = self.expr(from).integer()?;
-                let end = self.expr(to).integer()?.checked_add(i64::from(*with_end))?;
+                let end = self.expr(to);
+                if start == 0 && !with_end && matches!(end.kind, Kind::Integer(..)) {
+                    return self.lift(step, span, &end);
+                }
+                let end = end.integer()?.checked_add(i64::from(*with_end))?;
                 let count = usize::try_from(end.checked_sub(start)?.max(0)).ok()?;
                 if count > MAX_ROUNDS - self.expansion.rounds {
                     return None;
