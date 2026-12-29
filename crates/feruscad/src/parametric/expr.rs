@@ -514,9 +514,9 @@ impl From<ScopeError> for Fault {
         let fault = Self::new(code, "parameters", e.to_string());
         match e {
             ScopeError::Mixed | ScopeError::Foreign => {
-                fault.hint("declare all parameters of a design in one `ParamScope`")
+                fault.hint("declare all parameters of a design in one ParamScope")
             }
-            ScopeError::Unattached => fault.hint("attach it with `Design::with_parameters`"),
+            ScopeError::Unattached => fault.hint("attach it with Design::with_parameters"),
             _ => fault,
         }
     }

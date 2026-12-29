@@ -1,17 +1,52 @@
 //! How the mates of an assembly were asked for, so that others can solve them again
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use feruscad_kernel::Placement;
 
 use super::{Assembly, Mate};
 use crate::digest::{Digested, Digester};
+use crate::group::RigidGroup;
 use crate::name::Name;
 use crate::parametric::{ScopeError, ScopeTag};
 use crate::part::Part;
 use crate::place::Move;
 
+/// One solution of the mates of an assembly. No two of a process have the same
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MatingId(u64);
+
+impl MatingId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// Who chose the place of a part or a rigid group
+///
+/// It is no part of a digest, which has the place itself
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlacedBy {
+    Author,
+    /// These mates, which give another place after an edit
+    Mates(MatingId),
+}
+
+impl PlacedBy {
+    /// The same for something in a group that `above` placed. Mates that move the group come last
+    pub(crate) fn under(self, above: Self) -> Self {
+        match above {
+            Self::Author => self,
+            Self::Mates(_) => above,
+        }
+    }
+}
+
 /// An assembly as its mates found it, with the mates and what was held
 #[derive(Clone, Debug)]
 pub(crate) struct Mating {
+    id: MatingId,
     /// Groups come before what is in them
     parts: Vec<Mated>,
     /// The groups that mates cannot take apart
@@ -74,11 +109,12 @@ impl Mating {
             Some(Mated {
                 name: part.name().clone(),
                 start,
-                was_mated: part.is_placed_by_mates(),
+                was_mated: part.placed_by() != PlacedBy::Author,
                 motion: motion_of(node.name, &node.by),
             })
         });
         Self {
+            id: MatingId::next(),
             parts: parts.collect(),
             rigid: assembly
                 .rigid
@@ -92,18 +128,36 @@ impl Mating {
 
     /// The parts of the assembly, which know from here on whether mates have placed them
     pub(super) fn parts_after(&self, parts: &[Part]) -> Vec<Part> {
-        let is_moved = |part: &Part| {
-            let own = self.part(part.name());
-            own.is_some_and(|own| own.motion != Motion::Still)
-        };
-        let after = |part: &Part| {
-            if is_moved(part) {
-                part.placed_by_mates()
-            } else {
-                part.clone()
-            }
-        };
+        let after = |part: &Part| part.under(self.placed(part.name()));
         parts.iter().map(after).collect()
+    }
+
+    /// The same for its rigid groups, which move as a whole
+    pub(super) fn groups_after(&self, groups: &[RigidGroup]) -> Vec<RigidGroup> {
+        let after = |group: &RigidGroup| {
+            let above = group.part_names().map(|name| self.placed(name));
+            group
+                .clone()
+                .under(above.fold(PlacedBy::Author, PlacedBy::under))
+        };
+        groups.iter().map(after).collect()
+    }
+
+    /// What it did to a part
+    fn placed(&self, name: &Name) -> PlacedBy {
+        match self.part(name) {
+            Some(own) if own.motion != Motion::Still => PlacedBy::Mates(self.id),
+            _ => PlacedBy::Author,
+        }
+    }
+
+    /// Whether a part has its place from these mates, or is told about as one that others had placed
+    pub(crate) fn accounts_for(&self, part: &Part) -> bool {
+        match part.placed_by() {
+            PlacedBy::Author => true,
+            PlacedBy::Mates(by) if by == self.id => true,
+            PlacedBy::Mates(_) => self.part(part.name()).is_some_and(|own| own.was_mated),
+        }
     }
 
     pub(crate) fn parts(&self) -> &[Mated] {
@@ -147,6 +201,7 @@ impl Assembly {
 impl Digested for Mating {
     fn digest_into(&self, d: &mut Digester) {
         let Self {
+            id: _,
             parts,
             rigid,
             held,

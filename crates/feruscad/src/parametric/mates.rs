@@ -124,7 +124,7 @@ fn side(
     let name = seat.part();
     let SeatOrigin::Named(face) = seat.origin() else {
         return Err(format!(
-            "its seat on {name} is {}, which no edit can find again. Use `Seat::named_face`",
+            "its seat on {name} is {}, which no edit can find again. Use Seat::named_face",
             seat.origin()
         ));
     };

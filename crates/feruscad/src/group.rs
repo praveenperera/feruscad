@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use feruscad_kernel::Placement;
 use feruscad_units::Length;
 
-use crate::assembly::{Assembly, placement_of};
+use crate::assembly::{Assembly, PlacedBy, placement_of};
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::motion::{Drive, Motion};
@@ -40,6 +40,7 @@ pub struct RigidGroup {
     name: Name,
     members: Vec<Member>,
     place: Placement,
+    placed_by: PlacedBy,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +54,7 @@ pub(crate) enum Member {
 pub(crate) struct Placed<'a> {
     pub(crate) name: &'a Name,
     pub(crate) place: Placement,
+    pub(crate) placed_by: PlacedBy,
     /// None for a group
     pub(crate) part: Option<&'a Part>,
 }
@@ -89,6 +91,7 @@ impl RigidGroup {
             name: Name::new(name)?,
             members: Vec::new(),
             place: Placement::STILL,
+            placed_by: PlacedBy::Author,
         })
     }
 
@@ -98,6 +101,7 @@ impl RigidGroup {
         self.check_free(&[Placed {
             name: part.name(),
             place,
+            placed_by: part.placed_by(),
             part: Some(part),
         }])?;
         self.members.push(Member::Part(part.clone(), place));
@@ -118,15 +122,35 @@ impl RigidGroup {
 
     /// The same at another place, whatever its place was before. It has to be a turn and a move only
     pub fn with_place(self, by: impl Into<Move>) -> Result<Self> {
-        let place = placement_of(by.into(), self.name.as_str())?;
+        Ok(Self {
+            placed_by: PlacedBy::Author,
+            ..self.carried_to(by.into())?
+        })
+    }
+
+    /// The same at a place that follows from the one who had placed it before
+    pub(crate) fn carried_to(self, by: Move) -> Result<Self> {
+        let place = placement_of(by, self.name.as_str())?;
         Ok(Self { place, ..self })
+    }
+
+    pub(crate) fn placed_by(&self) -> PlacedBy {
+        self.placed_by
+    }
+
+    /// The same in a group that `above` placed
+    pub(crate) fn under(self, above: PlacedBy) -> Self {
+        Self {
+            placed_by: self.placed_by.under(above),
+            ..self
+        }
     }
 
     /// The same turned and moved from where it is, with every part in it
     pub fn moved(&self, by: impl Into<Move>) -> Result<Self> {
         self.placed()?;
         let by = placement_of(by.into(), self.name.as_str())?;
-        self.clone().with_place(Move(self.place.then(by).map()))
+        self.clone().carried_to(Move(self.place.then(by).map()))
     }
 
     /// Its name
@@ -159,7 +183,10 @@ impl RigidGroup {
     pub fn parts(&self) -> Result<Vec<Part>> {
         self.placed()?
             .into_iter()
-            .filter_map(|own| own.part.map(|part| part.carried_to(Move(own.place.map()))))
+            .filter_map(|own| {
+                let part = own.part?.under(own.placed_by);
+                Some(part.carried_to(Move(own.place.map())))
+            })
             .collect()
     }
 
@@ -205,15 +232,16 @@ impl RigidGroup {
         loose.check_clearance(clearance, touching)
     }
 
-    /// Itself or a group inside of it, with its place in the finished object
-    pub(crate) fn find(&self, name: &str) -> Option<&Self> {
+    /// Itself or a group inside of it, whose place is still the one in the group around it
+    pub(crate) fn find(&self, name: &str) -> Option<Self> {
         if self.name.as_str() == name {
-            return Some(self);
+            return Some(self.clone());
         }
-        self.members.iter().find_map(|own| match own {
+        let found = self.members.iter().find_map(|own| match own {
             Member::Part(..) => None,
             Member::Group(group) => group.find(name),
-        })
+        });
+        found.map(|group| group.under(self.placed_by))
     }
 
     /// The group, everything in it and their places, with groups before what is in them. Fails for a
@@ -233,17 +261,24 @@ impl RigidGroup {
 
     pub(crate) fn walk(&self) -> Vec<Placed<'_>> {
         let mut out = Vec::new();
-        self.walk_below(None, &mut out);
+        self.walk_below(None, PlacedBy::Author, &mut out);
         out
     }
 
     /// With nothing above, its own place counts as it is, as in an assembly. Even to add a move by nothing
     /// would take the sign off a zero
-    fn walk_below<'a>(&'a self, above: Option<Placement>, out: &mut Vec<Placed<'a>>) {
+    fn walk_below<'a>(
+        &'a self,
+        above: Option<Placement>,
+        above_by: PlacedBy,
+        out: &mut Vec<Placed<'a>>,
+    ) {
         let here = above.map_or(self.place, |above| self.place.then(above));
+        let placed_by = self.placed_by.under(above_by);
         out.push(Placed {
             name: &self.name,
             place: here,
+            placed_by,
             part: None,
         });
         for own in &self.members {
@@ -251,9 +286,10 @@ impl RigidGroup {
                 Member::Part(part, place) => out.push(Placed {
                     name: part.name(),
                     place: place.then(here),
+                    placed_by: part.placed_by().under(placed_by),
                     part: Some(part),
                 }),
-                Member::Group(group) => group.walk_below(Some(here), out),
+                Member::Group(group) => group.walk_below(Some(here), placed_by, out),
             }
         }
     }
@@ -280,6 +316,7 @@ impl Digested for RigidGroup {
             name,
             members,
             place,
+            placed_by: _,
         } = self;
         d.all(&[name, &Move(place.map()), members]);
     }

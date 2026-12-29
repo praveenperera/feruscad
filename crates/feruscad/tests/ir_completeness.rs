@@ -397,9 +397,10 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
     declaration(
         mating,
         "struct Mating",
-        "parts: Vec<Mated>, rigid: Vec<Name>, held: Vec<String>, mates: Vec<Mate>",
+        "id: MatingId, parts: Vec<Mated>, rigid: Vec<Name>, held: Vec<String>, mates: Vec<Mate>",
         ASSEMBLY,
     );
+    declaration(mating, "enum PlacedBy", "Author, Mates(MatingId)", ASSEMBLY);
     declaration(
         mating,
         "struct Mated",
@@ -489,7 +490,6 @@ fn private_and_open_sdk_intent_kinds_are_exhaustive() {
         "name: Name, stock: Stock, placed_by: PlacedBy",
         PRINT,
     );
-    declaration(part, "enum PlacedBy", "Author, Mates", ASSEMBLY);
     declaration(
         part,
         "struct Body",
@@ -554,7 +554,7 @@ fn assembly_members_and_paint_assignments_need_shared_records() {
     declaration(
         groups,
         "struct RigidGroup",
-        "name: Name, members: Vec<Member>, place: Placement",
+        "name: Name, members: Vec<Member>, place: Placement, placed_by: PlacedBy",
         ASSEMBLY,
     );
     declaration(

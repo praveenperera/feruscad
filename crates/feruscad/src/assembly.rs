@@ -21,7 +21,7 @@ use crate::part::Part;
 use crate::place::{Axis, Move, Plane};
 use crate::point::Point3;
 use crate::solid::Solid;
-pub(crate) use mating::{Mating, Motion};
+pub(crate) use mating::{Mating, Motion, PlacedBy};
 
 /// Parts and groups of parts in their places in the finished object
 ///
@@ -114,7 +114,11 @@ impl Assembly {
     pub(crate) fn bound_as(self, group: &RigidGroup, place: Placement) -> Self {
         Self {
             tree: self.tree.with_placement(place).with_rigid(),
-            parts: self.parts,
+            parts: self
+                .parts
+                .iter()
+                .map(|part| part.under(group.placed_by()))
+                .collect(),
             rigid: vec![group.clone()],
         }
     }
@@ -132,7 +136,7 @@ impl Assembly {
             );
             return Err(fault.hint("add it with `with_rigid_group` to bind its parts together"));
         };
-        group.clone().with_place(self.place_of(name)?)
+        group.carried_to(self.place_of(name)?)
     }
 
     /// The same at another place in the group that it goes into
@@ -197,7 +201,7 @@ impl Assembly {
             assembly: Self {
                 tree,
                 parts: mating.parts_after(&self.parts),
-                rigid: self.rigid.clone(),
+                rigid: mating.groups_after(&self.rigid),
             },
             solution,
             mating: Arc::new(mating),

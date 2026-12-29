@@ -9,6 +9,7 @@ use std::sync::Arc;
 use feruscad_kernel::{FaceName, V2};
 use feruscad_units::{Area, Length, Typed, Volume};
 
+use crate::assembly::PlacedBy;
 use crate::bounds::Bounds3;
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, Result};
@@ -347,16 +348,6 @@ struct PartData {
     placed_by: PlacedBy,
 }
 
-/// Who chose the place of a part
-///
-/// It is no part of a digest, which has the place itself
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlacedBy {
-    Author,
-    /// Mates of an [`Assembly`](crate::Assembly), which give another place after an edit
-    Mates,
-}
-
 /// A named part of a design, with the way it prints and what its checks allow
 ///
 /// Model it where it goes in the finished object. The functions that start with `with_` give the
@@ -389,20 +380,20 @@ impl Part {
         }))
     }
 
-    fn placed_by(&self, placed_by: PlacedBy) -> Self {
+    pub(crate) fn placed_by(&self) -> PlacedBy {
+        self.0.placed_by
+    }
+
+    /// The same in a group that `above` placed
+    pub(crate) fn under(&self, above: PlacedBy) -> Self {
+        self.with_placed_by(self.placed_by().under(above))
+    }
+
+    fn with_placed_by(&self, placed_by: PlacedBy) -> Self {
         Self(Arc::new(PartData {
             placed_by,
             ..(*self.0).clone()
         }))
-    }
-
-    /// The same part, whose place is no choice of the author but comes from mates
-    pub(crate) fn placed_by_mates(&self) -> Self {
-        self.placed_by(PlacedBy::Mates)
-    }
-
-    pub(crate) fn is_placed_by_mates(&self) -> bool {
-        self.0.placed_by == PlacedBy::Mates
     }
 
     /// A part of one body
@@ -544,7 +535,7 @@ impl Part {
 
     /// Moves it from where it was modeled to its place in the finished object
     pub fn with_place(&self, by: impl Into<Move>) -> Result<Self> {
-        Ok(self.carried_to(by.into())?.placed_by(PlacedBy::Author))
+        Ok(self.carried_to(by.into())?.with_placed_by(PlacedBy::Author))
     }
 
     /// The same at a place that follows from the one who had placed it before

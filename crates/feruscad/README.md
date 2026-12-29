@@ -68,6 +68,8 @@ design with anything else, and `omissions()` lists it: fits, motions, weights,
 filaments, options for printing and split parts. A part is left out as a whole
 when one of its bodies has a step that the model cannot hold. Limits on a part
 with seams or a first-layer relief stay open, because it prints in another shape.
+Limits on the volume of a part with several bodies stay open too, because the
+model would count the room that they share more than once.
 An edit invalidates earlier results, and `rebuild()` measures again. Parameters of
 two scopes in one design are an error. `Solid::to_parametric_in(&name, &scope)`
 captures a single part.

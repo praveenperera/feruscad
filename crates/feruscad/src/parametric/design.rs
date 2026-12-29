@@ -1,7 +1,6 @@
 //! A solid or a whole design as one model
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use feruscad_files::parametric::{
     Check, Formula, IntentKind, ItemId, Key, Limit, Measurement, ModelParts, Occurrence, Origin,
@@ -14,7 +13,7 @@ use super::lower::{self, Lowered};
 use super::mates;
 use super::sketch::Dimensions;
 use super::{ParametricCapture, ParametricError as Error, SolidRecipe};
-use crate::assembly::Mating;
+use crate::assembly::{Mating, PlacedBy};
 use crate::group::RigidGroup;
 use crate::input::Input;
 use crate::part::{Make, Stock};
@@ -62,8 +61,8 @@ impl Design {
     /// [`with_assembly`](Self::with_assembly) place the parts again after an edit. The room and the
     /// volume that a part may have are measured again by every rebuild, and an edit takes back what was
     /// known about them. A part with a [`Relief`](crate::Relief) or with seams prints in another shape
-    /// than the one in the model, so nothing there judges its limits. The model never says that a design
-    /// is verified
+    /// than the one in the model, so nothing there judges its limits. The same goes for the volume of a
+    /// part of several bodies, which can share room. The model never says that a design is verified
     ///
     /// Anything else, such as fits, motions, filaments and options for printing, is not in the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
@@ -117,11 +116,14 @@ impl Design {
             draft.mates(mating, parts)?;
         }
         for part in parts {
-            let is_known = |own: &Arc<Mating>| own.part(part.name()).is_some();
-            if part.is_placed_by_mates() && !mating.as_ref().is_some_and(is_known) {
+            let is_told = match mating {
+                Some(mating) => mating.accounts_for(part),
+                None => part.placed_by() == PlacedBy::Author,
+            };
+            if !is_told {
                 let why = format!(
-                    "part {}: mates placed it, and the design does not have them. Add them with \
-                     `Design::with_assembly`",
+                    "part {}: the design does not have the mates that placed it. Give all mates at \
+                     once with Design::with_assembly",
                     part.name()
                 );
                 draft.lose(
@@ -375,10 +377,15 @@ impl Draft {
             return Ok(());
         };
         let key = key_of(part)?;
-        let untold = if self.parts.iter().any(|own| own.name == key) {
-            self.misshapen.get(&key).copied()
-        } else {
-            Some("the part is not in the model")
+        let (untold, bodies) = match self.parts.iter().find(|own| own.name == key) {
+            Some(own) => (self.misshapen.get(&key).copied(), own.body_count()),
+            None => (Some("the part is not in the model"), 0),
+        };
+        let untold = |measurement| match measurement {
+            Measurement::Volume if untold.is_none() && bodies > 1 => Some(format!(
+                "its {bodies} bodies can share room, which the model would count for each of them"
+            )),
+            _ => untold.map(String::from),
         };
         let limits = match *rule {
             Rule::FitsIn(room) => [
@@ -422,7 +429,7 @@ impl Draft {
             }
         };
         for (tail, reason, measurement, limit, size) in limits {
-            if let Some(untold) = untold {
+            if let Some(untold) = untold(measurement) {
                 let why = format!("{reason}: {untold}");
                 self.requires_outside(part.as_str(), tail, reason, why);
             } else {
