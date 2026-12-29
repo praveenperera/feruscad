@@ -11,8 +11,8 @@ use feruscad_files::{
     parametric::{
         Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
         ModelParts, Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart,
-        PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Status, StepOrigin,
-        Support, Work,
+        PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose,
+        Status, StepOrigin, Support, Work,
     },
     parasolid::read_parasolid,
 };
@@ -110,7 +110,7 @@ fn pad(name: &str, sketch: PlannedSketch, height: Formula) -> FirstFeature {
     FirstFeature {
         name: key(name),
         work: FirstWork::Pad {
-            on: PlaneName::Xy,
+            on: PlannedPlane::canonical(PlaneName::Xy),
             sketch,
             height,
             origin: StepOrigin::Authored,
@@ -156,11 +156,7 @@ fn with_parameters(
         key("design"),
         ModelParts {
             parameters: Parameters::new(parameters).unwrap(),
-            parts: vec![PlannedPart {
-                name: key("plate"),
-                first,
-                then,
-            }],
+            parts: vec![PlannedPart::single(key("plate"), first, then)],
             requirements: vec![PlannedRequirement {
                 name: key("clearance"),
                 purpose: Purpose::Functional,
@@ -669,8 +665,8 @@ fn captured_coordinates_and_offset_follow_the_pad() {
         later(
             name,
             Work::Pocket {
-                on: Support::Plane(PlaneName::Xy),
-                sketch: circle(x, Formula::mm(20.), of("fillet")).with_offset(of("thick")),
+                on: Support::Plane(PlannedPlane::xy_offset(of("thick"))),
+                sketch: circle(x, Formula::mm(20.), of("fillet")),
                 depth: Depth::Blind(of("thick") / 2.),
             },
         )
@@ -905,7 +901,7 @@ fn rectangular_pocket_walls_follow_the_starting_cap() {
         later(
             "lower",
             Work::Pocket {
-                on: Support::Plane(PlaneName::Xy),
+                on: Support::Plane(PlannedPlane::canonical(PlaneName::Xy)),
                 sketch: rectangle(Formula::mm(8.), Formula::mm(6.), 30., 9.),
                 depth: Depth::AlongNormal(Formula::mm(4.)),
             },
@@ -972,7 +968,7 @@ fn driving_offset_is_not_a_symbolic_zero() {
                     .affected_by(&key("x0"))
                     .unwrap()
                     .features
-                    .contains(&(key("plate"), key("stock")))
+                    .contains(&(key("plate"), key("plate"), key("stock")))
             );
             assert!(
                 matches!(write_solidworks(&built, &key("plate"), HistoryMode::Strict),
@@ -1039,7 +1035,12 @@ fn bottom_face_rectangle_and_direct_fixed_export_report_no_history() {
         },
     );
     let built = model(stock(), vec![slot]).rebuild().unwrap();
-    let part = &built.part(&key("plate")).unwrap().solid;
+    let part = &built
+        .part(&key("plate"))
+        .unwrap()
+        .single_body()
+        .unwrap()
+        .solid;
     for out in [
         write_solidworks(&built, &key("plate"), HistoryMode::AllowFixed).unwrap(),
         write_solidworks_fixed("plate", part, Placement::STILL).unwrap(),
@@ -1239,7 +1240,12 @@ fn fixed_solid_does_not_request_rebuild() {
 
     let fixed = write_solidworks_fixed(
         "plate",
-        &built.part(&key("plate")).unwrap().solid,
+        &built
+            .part(&key("plate"))
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .solid,
         Placement::STILL,
     )
     .unwrap();

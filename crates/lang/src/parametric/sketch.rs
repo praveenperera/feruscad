@@ -1,8 +1,9 @@
-use super::{Kind, Node, key};
+use super::{Kind, Node, axis_step, key};
 use feruscad_files::parametric::{
-    Formula, Key, Measurement, Parameters, PlannedLoop, PlannedPoint, PlannedRule, PlannedSketch,
+    CardinalAxis, FacingPlane, Formula, Key, Measurement, Parameters, PlannedDirection,
+    PlannedLoop, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch,
 };
-use feruscad_kernel::v2;
+use feruscad_kernel::{PlaneName, v2};
 
 #[derive(Default)]
 struct Sketch {
@@ -12,6 +13,75 @@ struct Sketch {
 
 fn origin() -> [Formula; 2] {
     [Formula::mm(0.), Formula::mm(0.)]
+}
+
+fn is_zero(formula: &Formula) -> bool {
+    formula.cancels()
+        || Parameters::default()
+            .value_of(formula)
+            .is_ok_and(|q| q.value == 0.)
+}
+
+// only canonicalize the three orientations where kernel::Plane::named matches
+// feruscad::Plane::facing's Z-up sketch axes (+Z -> Xy, -Y -> Xz, +X -> Yz)
+fn canonicalize_plane(
+    origin: [Formula; 3],
+    normal: PlannedDirection,
+    x: Option<PlannedDirection>,
+) -> PlannedPlane {
+    if x.is_none()
+        && let PlannedDirection::Cardinal(axis) = normal
+    {
+        match axis {
+            CardinalAxis::PosZ if is_zero(&origin[0]) && is_zero(&origin[1]) => {
+                let offset = (!is_zero(&origin[2])).then(|| Box::new(origin[2].clone()));
+                return PlannedPlane::Canonical {
+                    plane: PlaneName::Xy,
+                    offset,
+                };
+            }
+            CardinalAxis::NegY if is_zero(&origin[0]) && is_zero(&origin[2]) => {
+                // PlaneName::Xz faces -Y, so positive normal offset moves to -y
+                let off = -origin[1].clone();
+                let offset = (!is_zero(&off)).then(|| Box::new(off));
+                return PlannedPlane::Canonical {
+                    plane: PlaneName::Xz,
+                    offset,
+                };
+            }
+            CardinalAxis::PosX if is_zero(&origin[1]) && is_zero(&origin[2]) => {
+                let offset = (!is_zero(&origin[0])).then(|| Box::new(origin[0].clone()));
+                return PlannedPlane::Canonical {
+                    plane: PlaneName::Yz,
+                    offset,
+                };
+            }
+            _ => {}
+        }
+    }
+    PlannedPlane::Facing(Box::new(FacingPlane { origin, normal, x }))
+}
+
+fn plane_parts(plane: PlannedPlane) -> ([Formula; 3], PlannedDirection, Option<PlannedDirection>) {
+    match plane {
+        PlannedPlane::Facing(facing) => (facing.origin, facing.normal, facing.x),
+        PlannedPlane::Canonical { plane, offset } => {
+            let axis = match plane {
+                PlaneName::Xy => CardinalAxis::PosZ,
+                PlaneName::Yz => CardinalAxis::PosX,
+                PlaneName::Zx => CardinalAxis::PosY,
+                PlaneName::Xz => CardinalAxis::NegY,
+                PlaneName::Yx => CardinalAxis::NegZ,
+                PlaneName::Zy => CardinalAxis::NegX,
+            };
+            let dist = offset.map(|b| *b).unwrap_or_else(|| Formula::mm(0.));
+            (
+                axis_step(axis, dist),
+                PlannedDirection::Cardinal(axis),
+                None,
+            )
+        }
+    }
 }
 
 impl Sketch {
@@ -195,9 +265,39 @@ impl Sketch {
 }
 
 impl Node {
+    pub(super) fn plane(&self) -> Option<PlannedPlane> {
+        match self.call() {
+            "GROUND" => Some(PlannedPlane::canonical(PlaneName::Xy)),
+            "FRONT" => Some(PlannedPlane::canonical(PlaneName::Xz)),
+            "SIDE" => Some(PlannedPlane::canonical(PlaneName::Yz)),
+            "plane" => {
+                let origin = self.arg(0)?.coords::<3>()?;
+                let normal = self.arg(1)?.direction()?;
+                Some(canonicalize_plane(origin, normal, None))
+            }
+            "with_x" => {
+                let base = self.arg(0)?.plane()?;
+                let x = self.arg(1)?.direction()?;
+                Some(base.with_x(x))
+            }
+            "moved" => {
+                let base = self.arg(0)?.plane()?;
+                let shift = self.arg(1)?.coords::<3>()?;
+                let (origin, normal, x) = plane_parts(base);
+                let shifted = [
+                    origin[0].clone() + shift[0].clone(),
+                    origin[1].clone() + shift[1].clone(),
+                    origin[2].clone() + shift[2].clone(),
+                ];
+                Some(canonicalize_plane(shifted, normal, x))
+            }
+            _ => None,
+        }
+    }
+
     // the XY sketch keeps its coordinates only for a drill down from the top
-    pub(super) fn drill(&self, top: &Formula) -> Option<PlannedSketch> {
-        if self.extra(5) || !matches!(self.arg(2)?.kind, Kind::Down) {
+    pub(super) fn drill(&self, top: &Formula) -> Option<(PlannedPlane, PlannedSketch)> {
+        if self.extra(5) || !self.arg(2)?.is_down() {
             return None;
         }
         let [x, y, z] = self.arg(1)?.coords()?;
@@ -209,26 +309,43 @@ impl Node {
             center: plan.pin([x, y]),
             radius: self.arg(3)?.length()?,
         };
-        Some(
-            PlannedSketch::new(plan.points, plan.rules, outline, vec![])
-                .ok()?
-                .with_offset(z),
-        )
+        let sketch = PlannedSketch::new(plan.points, plan.rules, outline, vec![]).ok()?;
+        let plane = if is_zero(&z) {
+            PlannedPlane::xy()
+        } else {
+            PlannedPlane::xy_offset(z)
+        };
+        Some((plane, sketch))
     }
 
-    pub(super) fn pad(&self) -> Option<(PlannedSketch, Formula)> {
-        let (profile, height, offset) = match self.call() {
-            "extrude" if self.arg(2).is_none_or(|p| p.call() == "GROUND") => {
-                (self.arg(0)?, self.arg(1)?.length()?, None)
+    pub(super) fn pad(&self) -> Option<(PlannedPlane, PlannedSketch, Formula)> {
+        let (plane, profile, height) = match self.call() {
+            "extrude" => {
+                let plane = match self.arg(2) {
+                    Some(p) => p.plane()?,
+                    None => PlannedPlane::xy(),
+                };
+                (plane, self.arg(0)?, self.arg(1)?.length()?)
             }
             "box" => {
                 let height = self.arg(2)?.length()?;
                 let [_, _, z] = self.arg(3)?.coords()?;
-                (self, height.clone(), Some(z - height / 2.))
+                let offset = z - height.clone() / 2.;
+                let plane = if is_zero(&offset) {
+                    PlannedPlane::xy()
+                } else {
+                    PlannedPlane::xy_offset(offset)
+                };
+                (plane, self, height)
             }
             "cylinder" => {
                 let [_, _, z] = self.arg(2)?.coords()?;
-                (self, self.arg(1)?.length()?, Some(z))
+                let plane = if is_zero(&z) {
+                    PlannedPlane::xy()
+                } else {
+                    PlannedPlane::xy_offset(z)
+                };
+                (plane, self, self.arg(1)?.length()?)
             }
             _ => return None,
         };
@@ -243,16 +360,8 @@ impl Node {
             .iter()
             .map(|hole| plan.profile(hole))
             .collect::<Option<_>>()?;
-        let mut sketch = PlannedSketch::new(plan.points, plan.rules, outline, holes).ok()?;
-        if let Some(offset) = offset
-            && !offset.cancels()
-            && !Parameters::default()
-                .value_of(&offset)
-                .is_ok_and(|q| q.value == 0.)
-        {
-            sketch = sketch.with_offset(offset);
-        }
-        Some((sketch, height))
+        let sketch = PlannedSketch::new(plan.points, plan.rules, outline, holes).ok()?;
+        Some((plane, sketch, height))
     }
 
     pub(super) fn component(&self, axis: usize) -> Option<Kind> {
@@ -308,20 +417,19 @@ impl Node {
             }
             body = body.arg(usize::from(body.call() == "part"))?;
         }
-        let (sketch, height) = body.pad()?;
-        let zero = Formula::mm(0.);
-        let (low, size) = if axis == 2 {
-            (sketch.offset().cloned().unwrap_or(zero), height)
-        } else {
+        let (plane, sketch, height) = body.pad()?;
+        let (canonical, offset) = plane.canonical_plane()?;
+        let offset = offset.cloned().unwrap_or_else(|| Formula::mm(0.));
+        let sketch_axis = |sketch_dim: usize| -> Option<(Formula, Formula)> {
             let PlannedRule::Coordinates { x, y, .. } = sketch.rules().first()? else {
                 return None;
             };
-            let pos = if axis == 0 { x } else { y };
+            let pos = if sketch_dim == 0 { x } else { y };
             match sketch.outline() {
                 PlannedLoop::Circle { radius, .. } => {
-                    (pos.clone() - radius.clone(), radius.clone() * 2.)
+                    Some((pos.clone() - radius.clone(), radius.clone() * 2.))
                 }
-                PlannedLoop::UnorientedPolygon(_) => return None,
+                PlannedLoop::UnorientedPolygon(_) => None,
                 PlannedLoop::Polygon(_) => {
                     if !matches!(body.call(), "box") && body.arg(0)?.call() != "rectangle" {
                         return None;
@@ -330,13 +438,28 @@ impl Node {
                         .rules()
                         .iter()
                         .filter(|r| matches!(r, PlannedRule::Distance { .. }))
-                        .nth(axis)?
+                        .nth(sketch_dim)?
                     else {
                         return None;
                     };
-                    (pos.clone(), length.clone())
+                    Some((pos.clone(), length.clone()))
                 }
             }
+        };
+        let (low, size) = match (canonical, axis) {
+            // Xy (GROUND): x->+X, y->+Y, normal->+Z
+            (PlaneName::Xy, 0) => sketch_axis(0)?,
+            (PlaneName::Xy, 1) => sketch_axis(1)?,
+            (PlaneName::Xy, 2) => (offset, height),
+            // Xz (FRONT): x->+X, y->+Z, normal->-Y
+            (PlaneName::Xz, 0) => sketch_axis(0)?,
+            (PlaneName::Xz, 1) => (-offset - height.clone(), height),
+            (PlaneName::Xz, 2) => sketch_axis(1)?,
+            // Yz (SIDE): x->+Y, y->+Z, normal->+X
+            (PlaneName::Yz, 0) => (offset, height),
+            (PlaneName::Yz, 1) => sketch_axis(0)?,
+            (PlaneName::Yz, 2) => sketch_axis(1)?,
+            _ => return None,
         };
         match kind {
             "size" => Some(size),

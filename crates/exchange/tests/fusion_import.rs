@@ -12,8 +12,8 @@ use feruscad_exchange::{
 use feruscad_files::{
     parametric::{
         Depth, FirstFeature, FirstWork, Formula, HistoryMode, Key, ModelParts, Parameters,
-        ParametricModel, PlannedFeature, PlannedLoop, PlannedPart, PlannedPoint, PlannedRule,
-        PlannedSketch, StepOrigin, Support, Work,
+        ParametricModel, PlannedFeature, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint,
+        PlannedRule, PlannedSketch, StepOrigin, Support, Work,
     },
     read_stl,
 };
@@ -90,19 +90,19 @@ fn plate() -> Vec<u8> {
         key("design"),
         ModelParts {
             parameters,
-            parts: vec![PlannedPart {
-                name: key("plate"),
-                first: FirstFeature {
+            parts: vec![PlannedPart::single(
+                key("plate"),
+                FirstFeature {
                     name: key("pad"),
                     work: FirstWork::Pad {
-                        on: PlaneName::Xy,
+                        on: PlannedPlane::canonical(PlaneName::Xy),
                         sketch,
                         height: Formula::mm(10.),
                         origin: StepOrigin::Authored,
                     },
                 },
-                then: vec![],
-            }],
+                vec![],
+            )],
             ..Default::default()
         },
     )
@@ -747,19 +747,19 @@ fn plate_with_holes(holes: usize) -> Vec<u8> {
         key("design"),
         ModelParts {
             parameters: Parameters::new(vec![(key("width"), Formula::mm(400.))]).unwrap(),
-            parts: vec![PlannedPart {
-                name: key("plate"),
-                first: FirstFeature {
+            parts: vec![PlannedPart::single(
+                key("plate"),
+                FirstFeature {
                     name: key("pad"),
                     work: FirstWork::Pad {
-                        on: PlaneName::Xy,
+                        on: PlannedPlane::canonical(PlaneName::Xy),
                         sketch,
                         height: Formula::mm(10.),
                         origin: StepOrigin::Authored,
                     },
                 },
                 then,
-            }],
+            )],
             ..Default::default()
         },
     )

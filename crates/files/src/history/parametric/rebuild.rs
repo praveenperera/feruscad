@@ -6,19 +6,20 @@ use std::fmt;
 use std::sync::Arc;
 
 use feruscad_kernel::{
-    Affine, Assembly, AssemblyError, ChamferSize, ChosenEdges, Direction, Drawing, EdgeError,
-    FaceName, FaceNameError, FaceNameErrorKind, MateError, MateFailure, MateGeometry, MatePair,
-    MateRule, Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
+    Affine, Assembly, AssemblyError, Bounds, ChamferSize, ChosenEdges, Direction, Drawing,
+    EdgeError, FaceName, FaceNameError, FaceNameErrorKind, MateError, MateFailure, MateGeometry,
+    MatePair, MateRule, Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
 };
 use feruscad_units::Dimension;
 use thiserror::Error;
 
 use super::feature::{Boolean, Depth, EdgeName, FirstWork, Operand, Support, Work};
 use super::formula::{Parameters, Worked};
+use super::frame::{FrameError, PlannedPlane};
 use super::intent::{Check, Checker, Limit, Measurement, Status};
 use super::sketch::SolvedPlan;
 use super::{
-    Formula, FormulaError, Key, NoDrawing, Occurrence, ParametricModel, PlannedMate,
+    Formula, FormulaError, Key, NoDrawing, ParametricModel, PlannedBody, PlannedMate,
     PlannedMateRule, PlannedPart, PlannedSketch,
 };
 use crate::history::{Finish, FixedReason, History, Prism, corners_of};
@@ -123,10 +124,10 @@ pub struct SketchState {
     pub freedom: usize,
 }
 
-/// A part as it is with the sizes of now
+/// One rebuilt body as it is with the sizes of now
 #[derive(Clone, Debug)]
-pub struct RebuiltPart {
-    /// Its name
+pub struct RebuiltBody {
+    /// Its name within its part
     pub name: Key,
     /// The solid. Its faces have the names of the steps that made them
     pub solid: Arc<Solid>,
@@ -136,27 +137,87 @@ pub struct RebuiltPart {
     pub sketches: Vec<SketchState>,
     /// What there was after each step
     pub(crate) steps: Vec<Stage>,
-    tools: BTreeMap<Key, RebuiltPart>,
+    tools: BTreeMap<Key, RebuiltBody>,
 }
 
-impl RebuiltPart {
+impl RebuiltBody {
     /// Independent chain consumed by a compound Boolean step
     pub fn tool(&self, step: &Key) -> Option<&Self> {
         self.tools.get(step)
     }
 
-    /// The solid after step `index`, where `0` is the first feature and `1..` follow [`PlannedPart::then`]
+    /// The solid after step `index`, where `0` is the first feature and `1..` follow [`PlannedBody::then`]
     pub fn stage_solid(&self, index: usize) -> Option<&Arc<Solid>> {
         self.steps.get(index).map(|stage| &stage.solid)
     }
 
-    /// The number of rebuilt stages (`1 + PlannedPart::then.len()`)
+    /// The number of rebuilt stages (`1 + PlannedBody::then.len()`)
     pub fn stage_count(&self) -> usize {
         self.steps.len()
     }
 }
 
-/// A part after one of its steps
+/// A rebuilt part containing one or more independent rebuilt bodies in preserved order
+#[derive(Clone, Debug)]
+pub struct RebuiltPart {
+    /// Its name
+    pub name: Key,
+    first_body: RebuiltBody,
+    extra_bodies: Vec<RebuiltBody>,
+}
+
+impl RebuiltPart {
+    /// All rebuilt bodies in their preserved authored order, never merged
+    pub fn bodies(&self) -> impl Iterator<Item = &RebuiltBody> {
+        std::iter::once(&self.first_body).chain(&self.extra_bodies)
+    }
+
+    /// Number of bodies in the part (always at least 1)
+    pub fn body_count(&self) -> usize {
+        1 + self.extra_bodies.len()
+    }
+
+    /// Whether this part contains more than one body
+    pub fn is_multi_body(&self) -> bool {
+        !self.extra_bodies.is_empty()
+    }
+
+    /// The sole body when this part has exactly one body, or None for multi-body parts
+    pub fn single_body(&self) -> Option<&RebuiltBody> {
+        self.extra_bodies.is_empty().then_some(&self.first_body)
+    }
+
+    /// The named body, if present
+    pub fn body(&self, name: &Key) -> Option<&RebuiltBody> {
+        self.bodies().find(|own| own.name == *name)
+    }
+
+    /// Body names in their preserved authored order
+    pub fn body_names(&self) -> impl Iterator<Item = &Key> {
+        self.bodies().map(|own| &own.name)
+    }
+
+    /// Union of bounding boxes across all bodies without merging solids
+    pub fn bounds(&self) -> Bounds {
+        self.bodies()
+            .fold(Bounds::NONE, |box_, body| box_.join(body.solid.bounds()))
+    }
+
+    /// Sum of volumes across all bodies without merging solids
+    pub fn volume(&self) -> f64 {
+        self.bodies().map(|body| body.solid.volume()).sum()
+    }
+
+    /// Checks body count, exact body names in order, and per-body geometry equivalence
+    pub fn matches_bodies(&self, expected: &[(&str, &Solid)]) -> bool {
+        self.body_count() == expected.len()
+            && self.bodies().zip(expected).all(|(actual, &(name, solid))| {
+                actual.name.as_str() == name && actual.matches_solid(solid)
+            })
+    }
+}
+
+/// A body after one of its steps
 #[derive(Clone, Debug)]
 pub(crate) struct Stage {
     pub(crate) solid: Arc<Solid>,
@@ -186,7 +247,7 @@ pub struct Rebuilt {
 
 /// The step that is being built
 struct Step<'a> {
-    part: &'a Key,
+    part: &'a str,
     name: &'a Key,
 }
 
@@ -202,6 +263,14 @@ impl Step<'_> {
         move |why| RebuildError::Shape {
             of: of.clone(),
             why,
+        }
+    }
+
+    fn frame(&self, error: FrameError) -> RebuildError {
+        let of = self.to_string();
+        match error {
+            FrameError::Formula(why) => RebuildError::Formula { of, why },
+            FrameError::Shape(why) => RebuildError::Shape { of, why },
         }
     }
 
@@ -268,29 +337,14 @@ impl Step<'_> {
         Ok((made, history))
     }
 
-    fn offset(
+    fn plane_on(
         &self,
-        plane: Plane,
-        sketch: &PlannedSketch,
+        solid: &Solid,
+        on: &Support,
         parameters: &Parameters,
     ) -> Result<Plane, RebuildError> {
-        let Some(offset) = sketch.offset() else {
-            return Ok(plane);
-        };
-        let distance = parameters
-            .as_kind(offset, Dimension::LENGTH)
-            .map_err(|why| RebuildError::Formula {
-                of: self.to_string(),
-                why,
-            })?;
-        plane
-            .at(plane.origin() + plane.normal().vector() * distance)
-            .map_err(self.shape())
-    }
-
-    fn plane_on(&self, solid: &Solid, on: &Support) -> Result<Plane, RebuildError> {
         match on {
-            Support::Plane(name) => Plane::named(*name, 0.0).map_err(self.shape()),
+            Support::Plane(plane) => plane.resolve(parameters).map_err(|e| self.frame(e)),
             Support::Face(face) => match solid.named_surface(face).map_err(self.lost())? {
                 Surface::Flat { through, outward } => {
                     plane_of_face(through, outward).map_err(self.shape())
@@ -326,12 +380,12 @@ fn plane_of_face(through: V3, outward: Direction) -> Result<Plane, ShapeError> {
     Plane::new(up * through.dot(up), Direction::new(x)?, outward)
 }
 
-/// A part while its steps go on
+/// A body while its steps go on
 struct Growing {
     solid: Arc<Solid>,
     history: History,
     sketches: Vec<SketchState>,
-    tools: BTreeMap<Key, RebuiltPart>,
+    tools: BTreeMap<Key, RebuiltBody>,
 }
 
 impl Growing {
@@ -362,12 +416,12 @@ impl Growing {
             Work::Boolean { op, tool } => {
                 let (solid, history) = match tool {
                     Operand::Prism { on, sketch, height } => {
-                        let prism = first_pad(step, *on, sketch, height, parameters)?;
+                        let prism = first_pad(step, on, sketch, height, parameters)?;
                         self.sketches.extend(prism.sketches);
                         (prism.solid, prism.history)
                     }
                     Operand::Construction(plan) => {
-                        let built = plan.built(parameters)?;
+                        let built = plan.built(plan.name.as_str(), parameters)?;
                         let solid = built.solid.named(step.name.as_str()).map_err(step.lost())?;
                         let history = built.history.clone();
                         self.tools.insert(step.name.clone(), built);
@@ -390,7 +444,7 @@ impl Growing {
                 self.solid = made;
             }
             Work::Pad { on, sketch, height } => {
-                let plane = step.offset(step.plane_on(&before, on)?, sketch, parameters)?;
+                let plane = step.plane_on(&before, on, parameters)?;
                 let height = step.size(parameters, "height", height)?;
                 let solved = step.solved(parameters, sketch)?;
                 self.sketched(step.name, plane, &solved);
@@ -400,7 +454,7 @@ impl Growing {
                 self.solid = made;
             }
             Work::Pocket { on, sketch, depth } => {
-                let plane = step.offset(step.plane_on(&before, on)?, sketch, parameters)?;
+                let plane = step.plane_on(&before, on, parameters)?;
                 let room = before.bounds();
                 let is_through = *depth == Depth::Through;
                 let height = match depth {
@@ -458,16 +512,16 @@ impl Growing {
     }
 }
 
-impl PlannedPart {
-    fn built(&self, parameters: &Parameters) -> Result<RebuiltPart, RebuildError> {
+impl PlannedBody {
+    fn built(&self, owner: &str, parameters: &Parameters) -> Result<RebuiltBody, RebuildError> {
         let step = Step {
-            part: &self.name,
+            part: owner,
             name: &self.first.name,
         };
         let mut growing = match &self.first.work {
             FirstWork::Pad {
                 on, sketch, height, ..
-            } => first_pad(&step, *on, sketch, height, parameters)?,
+            } => first_pad(&step, on, sketch, height, parameters)?,
             FirstWork::Imported(solid) => {
                 let named = solid.named(step.name.as_str()).map_err(step.lost())?;
                 let solid = Arc::new(named);
@@ -482,13 +536,13 @@ impl PlannedPart {
         let mut steps = vec![growing.stage()];
         for own in &self.then {
             let step = Step {
-                part: &self.name,
+                part: owner,
                 name: &own.name,
             };
             growing.work(&step, &own.work, parameters)?;
             steps.push(growing.stage());
         }
-        Ok(RebuiltPart {
+        Ok(RebuiltBody {
             name: self.name.clone(),
             solid: growing.solid,
             history: growing.history,
@@ -499,15 +553,34 @@ impl PlannedPart {
     }
 }
 
+impl PlannedPart {
+    fn built(&self, parameters: &Parameters) -> Result<RebuiltPart, RebuildError> {
+        let mut built_bodies = self.bodies().map(|body| {
+            let owner = if self.is_multi_body() {
+                format!("{} of {}", body.name, self.name)
+            } else {
+                self.name.to_string()
+            };
+            body.built(&owner, parameters)
+        });
+        let first_body = built_bodies.next().expect("PlannedPart is non-empty")?;
+        let extra_bodies = built_bodies.collect::<Result<Vec<_>, _>>()?;
+        Ok(RebuiltPart {
+            name: self.name.clone(),
+            first_body,
+            extra_bodies,
+        })
+    }
+}
+
 fn first_pad(
     step: &Step<'_>,
-    on: PlaneName,
+    on: &PlannedPlane,
     sketch: &PlannedSketch,
     height: &Formula,
     parameters: &Parameters,
 ) -> Result<Growing, RebuildError> {
-    let plane = Plane::named(on, 0.0).map_err(step.shape())?;
-    let plane = step.offset(plane, sketch, parameters)?;
+    let plane = on.resolve(parameters).map_err(|e| step.frame(e))?;
     let height = step.size(parameters, "height", height)?;
     let solved = step.solved(parameters, sketch)?;
     let state = SketchState {
@@ -573,13 +646,15 @@ impl ParametricModel {
             };
             return Ok(parts.iter().enumerate().map(once).collect());
         }
-        let resting = |own: &Occurrence| PlacedPart {
-            name: own.name.clone(),
-            part: rows[&own.part],
-            place: own.place,
-            freedom: 0,
-        };
-        let mut placed: Vec<PlacedPart> = occurrences.iter().map(resting).collect();
+        let mut placed: Vec<PlacedPart> = occurrences
+            .iter()
+            .map(|own| PlacedPart {
+                name: own.name.clone(),
+                part: rows[&own.part],
+                place: own.place,
+                freedom: 0,
+            })
+            .collect();
         if self.mates().is_empty() {
             return Ok(placed);
         }
@@ -606,7 +681,11 @@ impl ParametricModel {
             let side = |own: &super::OccurrenceFace| {
                 let row =
                     row_of(&own.of).ok_or_else(|| refused(format!("there is no {}", own.of)))?;
-                let geometry = geometry(&parts[placed[row].part].solid, &own.face, mate)?;
+                let part = &parts[placed[row].part];
+                let body = part
+                    .single_body()
+                    .ok_or_else(|| refused(format!("part {} has multiple bodies", part.name)))?;
+                let geometry = geometry(&body.solid, &own.face, mate)?;
                 Ok::<_, RebuildError>((node(row), geometry))
             };
             let ((stays, first), (moves, second)) = (side(&mate.stays)?, side(&mate.moves)?);
@@ -696,7 +775,6 @@ fn geometry(
 }
 
 impl ParametricModel {
-    // use only checked, inclusive bounds with no manufacturing slack
     fn required_bound(&self, size: &Formula, direction: Limit) -> Option<f64> {
         let current = self.parameters().value_of(size).ok()?.value;
         if size.is_fixed() {
@@ -733,7 +811,7 @@ impl ParametricModel {
     }
 }
 
-impl PlannedPart {
+impl PlannedBody {
     // a tool as tall as the stock, starting strictly inside it, removes exactly
     // the interval from the tool's base to the stock cap for every permitted size
     fn capped_cut(
@@ -746,7 +824,11 @@ impl PlannedPart {
             op: Boolean::Cut,
             tool:
                 Operand::Prism {
-                    on: PlaneName::Xy,
+                    on:
+                        PlannedPlane::Canonical {
+                            plane: PlaneName::Xy,
+                            offset: Some(offset),
+                        },
                     sketch,
                     height: travel,
                 },
@@ -754,7 +836,6 @@ impl PlannedPart {
         else {
             return None;
         };
-        let offset = sketch.offset()?;
         let floor = offset.translated_origin();
         if height != travel
             || model.floor(&floor)? <= 0.
@@ -762,30 +843,28 @@ impl PlannedPart {
         {
             return None;
         }
-        let mut profile = sketch.clone();
-        profile.clear_offset();
         Some(Work::Pocket {
             on: Support::Face(cap.clone()),
-            sketch: profile,
-            depth: Depth::Blind(height.clone() - offset.clone()),
+            sketch: sketch.clone(),
+            depth: Depth::Blind(height.clone() - offset.as_ref().clone()),
         })
     }
 
     // a drill at stock height still has a valid datum if earlier cuts removed
     // or split the cap. Only a writer's copy may acquire a face dependency
-    fn on_caps(&self, model: &ParametricModel, built: &RebuiltPart, source: &Self) -> Option<Self> {
+    fn on_caps(&self, model: &ParametricModel, built: &RebuiltBody, source: &Self) -> Option<Self> {
         let FirstWork::Pad {
-            on: PlaneName::Xy,
-            sketch: stock,
+            on:
+                PlannedPlane::Canonical {
+                    plane: PlaneName::Xy,
+                    offset: None,
+                },
             height,
             ..
         } = &self.first.work
         else {
             return None;
         };
-        if stock.offset().is_some() {
-            return None;
-        }
         let cap = FaceName::feature(self.first.name.as_str()).end();
         let mut plan = Cow::Borrowed(self);
         if let Some(work) = source.capped_cut(model, height, &cap) {
@@ -793,21 +872,24 @@ impl PlannedPart {
         }
         for (index, step) in self.then.iter().enumerate() {
             let Work::Pocket {
-                on: Support::Plane(PlaneName::Xy),
-                sketch,
+                on:
+                    Support::Plane(PlannedPlane::Canonical {
+                        plane: PlaneName::Xy,
+                        offset: Some(offset),
+                    }),
                 depth: Depth::Blind(_) | Depth::Through,
+                ..
             } = &step.work
             else {
                 continue;
             };
-            if sketch.offset() == Some(height)
+            if offset.as_ref() == height
                 && built
                     .stage_solid(index)
                     .is_some_and(|s| unique_cap(s, &cap))
-                && let Work::Pocket { on, sketch, .. } = &mut plan.to_mut().then[index].work
+                && let Work::Pocket { on, .. } = &mut plan.to_mut().then[index].work
             {
                 *on = Support::Face(cap.clone());
-                sketch.clear_offset();
             }
         }
         match plan {
@@ -835,17 +917,19 @@ fn unique_cap(solid: &Solid, cap: &FaceName) -> bool {
 }
 
 impl Rebuilt {
-    /// A matching plan and replay for writers that cut from a cap or a datum
+    /// A matching single-body plan and replay for writers that cut from a cap or a datum
     ///
+    /// Returns `None` if no part has this name or if the part has multiple bodies.
     /// A finite tool can become a cap pocket only when its limits prove the
     /// same cut for the whole declared range and the new replay matches
-    pub fn extrusions(&self, name: &Key) -> Option<(Cow<'_, PlannedPart>, Cow<'_, RebuiltPart>)> {
+    pub fn extrusions(&self, name: &Key) -> Option<(Cow<'_, PlannedBody>, Cow<'_, RebuiltBody>)> {
         let part = self.model.parts().iter().find(|p| p.name == *name)?;
-        let built = self.part(name)?;
+        let body = part.single_body()?;
+        let built = self.part(name)?.single_body()?;
         let parameters = self.model.parameters();
-        let plan = part.extrusion_plan(parameters);
-        if let Some(capped) = plan.on_caps(&self.model, built, part)
-            && let Ok(replay) = capped.built(parameters)
+        let plan = body.extrusion_plan(parameters);
+        if let Some(capped) = plan.on_caps(&self.model, built, body)
+            && let Ok(replay) = capped.built(part.name.as_str(), parameters)
             && replay.matches_solid(&built.solid)
         {
             return Some((Cow::Owned(capped), Cow::Owned(replay)));
@@ -879,11 +963,24 @@ impl Rebuilt {
         found.map(|own| own.place)
     }
 
-    /// A solid at its final place
+    /// A single-body part's solid at its final place. Returns `None` for multi-body parts
     pub fn solid(&self, occurrence: &Key) -> Option<Result<Solid, ShapeError>> {
         let own = self.placed.iter().find(|own| own.name == *occurrence)?;
+        let body = self.parts[own.part].single_body()?;
         let map: Affine = own.place.map();
-        Some(self.parts[own.part].solid.moved(map))
+        Some(body.solid.moved(map))
+    }
+
+    /// Every named body of an occurrence at its final place in authored order, never merged
+    pub fn solids(&self, occurrence: &Key) -> Option<Result<Vec<(&Key, Solid)>, ShapeError>> {
+        let own = self.placed.iter().find(|own| own.name == *occurrence)?;
+        let map: Affine = own.place.map();
+        Some(
+            self.parts[own.part]
+                .bodies()
+                .map(|body| body.solid.moved(map).map(|solid| (&body.name, solid)))
+                .collect(),
+        )
     }
 
     /// What this rebuild finds out about a requirement. None for one that only somebody outside can
@@ -932,7 +1029,7 @@ impl Rebuilt {
         size: &Formula,
     ) -> Result<(), String> {
         let built = self.part(part).ok_or_else(|| format!("no part {part}"))?;
-        let value = measurement.of(&built.solid);
+        let value = measurement.of_part(built);
         let bound = self
             .model
             .parameters()
@@ -1007,7 +1104,10 @@ impl Rebuilt {
 
     fn surface(&self, part: &Key, face: &FaceName) -> Result<Surface, String> {
         let part = self.part(part).ok_or_else(|| format!("no part {part}"))?;
-        part.solid.named_surface(face).map_err(|e| match e.kind {
+        let body = part
+            .single_body()
+            .ok_or_else(|| format!("part {} has multiple bodies", part.name))?;
+        body.solid.named_surface(face).map_err(|e| match e.kind {
             FaceNameErrorKind::Gone => format!("the face {face} is gone"),
             _ => e.to_string(),
         })

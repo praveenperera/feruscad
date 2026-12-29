@@ -6,7 +6,8 @@ use feruscad_kernel::{InspectError, Painted, Placement, ShapeErrorKind, Solid, S
 use thiserror::Error;
 
 use super::{
-    IntentKind, ItemId, Key, Member, OutputId, ParametricModel, PlannedPart, Rebuilt, RebuiltPart,
+    IntentKind, ItemId, Key, Member, OutputId, ParametricModel, PlannedBody, Rebuilt, RebuiltBody,
+    RebuiltPart,
 };
 use crate::fcstd::authored;
 use crate::history::{Origin, Outcome, Transfer};
@@ -161,22 +162,36 @@ impl Told<'_> {
         self.say(IntentKind::Places, of, Origin::Authored, outcome, why);
     }
 
-    fn body(&mut self, part: &PlannedPart, outcome: Outcome, why: &str) {
-        let of = self.model.body_id(&part.name).map(ItemId::Body);
-        let origin = part.first.origin();
+    fn body(&mut self, part: &Key, body: &PlannedBody, outcome: Outcome, why: &str) {
+        let of = self.model.body_id(part, &body.name).map(ItemId::Body);
+        let origin = body.first.origin();
         self.say(IntentKind::Geometry, of, origin, outcome, why);
     }
 
-    fn step(&mut self, part: &PlannedPart, member: Member<'_>, outcome: Outcome, why: &str) {
+    fn step(
+        &mut self,
+        part: &Key,
+        body: &PlannedBody,
+        member: Member<'_>,
+        outcome: Outcome,
+        why: &str,
+    ) {
         let Member { name, origin, .. } = member;
-        let of = self.model.feature_id(&part.name, name);
+        let of = self.model.feature_id(part, &body.name, name);
         let of = of.map(ItemId::Feature);
         self.say(IntentKind::Features, of, origin, outcome, why);
     }
 
-    fn sketch(&mut self, part: &PlannedPart, member: Member<'_>, outcome: Outcome, why: &str) {
+    fn sketch(
+        &mut self,
+        part: &Key,
+        body: &PlannedBody,
+        member: Member<'_>,
+        outcome: Outcome,
+        why: &str,
+    ) {
         let Member { name, origin, .. } = member;
-        let of = self.model.sketch_id(&part.name, name);
+        let of = self.model.sketch_id(part, &body.name, name);
         let of = of.map(ItemId::Sketch);
         self.say(IntentKind::Sketches, of, origin, outcome, why);
     }
@@ -188,7 +203,7 @@ fn is_flat(solid: &Solid) -> Result<bool, InspectError> {
     Ok(faces.all(|own| matches!(own.surface(), Surface::Flat { .. })))
 }
 
-impl RebuiltPart {
+impl RebuiltBody {
     /// Checks the rebuilt geometry against a nominal solid in the same local coordinates
     pub fn matches_solid(&self, verified: &Solid) -> bool {
         let actual = self.solid.as_ref();
@@ -212,6 +227,14 @@ impl RebuiltPart {
             Err(_) => false,
         };
         excess(actual, verified) && excess(verified, actual)
+    }
+}
+
+impl RebuiltPart {
+    /// Checks a single-body part's rebuilt geometry against a nominal solid in local coordinates
+    pub fn matches_solid(&self, verified: &Solid) -> bool {
+        self.single_body()
+            .is_some_and(|body| body.matches_solid(verified))
     }
 }
 
@@ -266,7 +289,9 @@ impl Rebuilt {
             all: Vec::new(),
         };
         for (plan, part) in model.parts().iter().zip(self.parts()) {
-            freecad_body(plan, part, &[], &mut told)?;
+            for (body_plan, body) in plan.bodies().zip(part.bodies()) {
+                freecad_body(&plan.name, body_plan, body, &[], &mut told)?;
+            }
         }
         let position = match scope {
             ConstructionScope::Assembly => "placed at the verified assembly position",
@@ -355,29 +380,73 @@ impl Rebuilt {
 
     fn step_file(&self, schema: StepSchema, told: &mut Told) -> Result<Vec<u8>, OutputError> {
         let model = self.model();
-        let shapes: Vec<Painted> = self.parts().iter().map(|own| own.solid.painted()).collect();
+        let part_shapes: Vec<Vec<Painted>> = self
+            .parts()
+            .iter()
+            .map(|part| part.bodies().map(|body| body.solid.painted()).collect())
+            .collect();
         let id = |text: Option<String>, name: &Key| -> Result<StepId, BadStepId> {
             text.unwrap_or_else(|| name.to_string()).parse()
         };
         let mut children = Vec::new();
-        for (row, (own, shape)) in self.parts().iter().zip(&shapes).enumerate() {
-            let body = model.body_id(&own.name).map(|own| own.to_string());
-            let definition = id(body, &own.name)?;
-            let copies = self.places_of(row).into_iter().map(|(name, place)| {
-                // without occurrences the part is there once, as itself
-                let copy = model.occurrence_id(name);
-                let id = match copy {
-                    Some(copy) => copy.to_string().parse()?,
-                    None => definition.clone(),
-                };
-                Ok(StepCopy { id, place })
-            });
-            children.push(StepChild::Kept(KeptPart {
-                name: own.name.as_str().parse()?,
-                shape,
-                copies: copies.collect::<Result<_, BadStepId>>()?,
-                definition,
-            }));
+        for (row, (own, shapes)) in self.parts().iter().zip(&part_shapes).enumerate() {
+            let places = self.places_of(row);
+            if let Some(body) = own.single_body()
+                && body.name == own.name
+            {
+                let body_id = model
+                    .body_id(&own.name, &body.name)
+                    .map(|own| own.to_string());
+                let definition = id(body_id, &own.name)?;
+                let copies = places.into_iter().map(|(name, place)| {
+                    // without occurrences the part is there once, as itself
+                    let copy = model.occurrence_id(name);
+                    let id = match copy {
+                        Some(copy) => copy.to_string().parse()?,
+                        None => definition.clone(),
+                    };
+                    Ok(StepCopy { id, place })
+                });
+                children.push(StepChild::Kept(KeptPart {
+                    name: own.name.as_str().parse()?,
+                    shape: &shapes[0],
+                    copies: copies.collect::<Result<_, BadStepId>>()?,
+                    definition,
+                }));
+            } else {
+                // keep multi-body parts as grouped independent named bodies, never merged
+                let multiple_occurrences = places.len() > 1;
+                for (occ_name, place) in places {
+                    let occ_id = model.occurrence_id(occ_name).map(|own| own.to_string());
+                    let mut group_children = Vec::with_capacity(shapes.len());
+                    for (body, shape) in own.bodies().zip(shapes) {
+                        let body_id = model
+                            .body_id(&own.name, &body.name)
+                            .map(|own| own.to_string());
+                        let definition = id(body_id, &body.name)?;
+                        let copy_id = match (&occ_id, multiple_occurrences) {
+                            (Some(occ), true) => format!("{occ}_{definition}").parse()?,
+                            _ => definition.clone(),
+                        };
+                        group_children.push(StepChild::Kept(KeptPart {
+                            name: body.name.as_str().parse()?,
+                            shape,
+                            copies: vec![StepCopy {
+                                id: copy_id,
+                                place: Placement::STILL,
+                            }],
+                            definition,
+                        }));
+                    }
+                    children.push(StepChild::Group(
+                        StepGroup {
+                            name: occ_name.as_str().parse()?,
+                            children: group_children,
+                        },
+                        place,
+                    ));
+                }
+            }
         }
         let group = StepGroup {
             name: model.name().as_str().parse()?,
@@ -385,18 +454,38 @@ impl Rebuilt {
         };
         let file = write_step(&group, RoundFaces::Exact, schema)?;
         let has_facets = file.curved.facets > 0;
-        for (row, (plan, shape)) in model.parts().iter().zip(&shapes).enumerate() {
-            if self.places_of(row).is_empty() {
-                told.body(plan, Outcome::Missing, "no occurrence puts it anywhere");
-            } else if has_facets && faceted(plan, shape, schema)? {
-                let why = "some of its curved faces are flat facets in the file";
-                told.body(plan, Outcome::Approximated, why);
-            } else {
-                told.body(plan, Outcome::Preserved, "every face is exact");
-            }
-            for step in plan.members() {
-                told.step(plan, step, Outcome::Fixed, "the file has finished faces");
-                told.sketch(plan, step, Outcome::Unsupported, "the file has no sketches");
+        for (row, (plan, shapes)) in model.parts().iter().zip(&part_shapes).enumerate() {
+            let unplaced = self.places_of(row).is_empty();
+            for (body, shape) in plan.bodies().zip(shapes) {
+                if unplaced {
+                    told.body(
+                        &plan.name,
+                        body,
+                        Outcome::Missing,
+                        "no occurrence puts it anywhere",
+                    );
+                } else if has_facets && faceted(&body.name, shape, schema)? {
+                    let why = "some of its curved faces are flat facets in the file";
+                    told.body(&plan.name, body, Outcome::Approximated, why);
+                } else {
+                    told.body(&plan.name, body, Outcome::Preserved, "every face is exact");
+                }
+                for step in body.members() {
+                    told.step(
+                        &plan.name,
+                        body,
+                        step,
+                        Outcome::Fixed,
+                        "the file has finished faces",
+                    );
+                    told.sketch(
+                        &plan.name,
+                        body,
+                        step,
+                        Outcome::Unsupported,
+                        "the file has no sketches",
+                    );
+                }
             }
         }
         for own in model.occurrences() {
@@ -408,14 +497,20 @@ impl Rebuilt {
     fn freecad_file(&self, told: &mut Told, mode: HistoryMode) -> Result<Vec<u8>, OutputError> {
         let (bytes, reports) = authored::write(self, mode)?;
         for ((plan, part), report) in self.model().parts().iter().zip(self.parts()).zip(reports) {
-            if let Some(report) = report {
-                freecad_body(plan, part, &report.losses, told)?;
+            if let Some(body_reports) = report {
+                for ((body_plan, body), body_report) in
+                    plan.bodies().zip(part.bodies()).zip(body_reports)
+                {
+                    freecad_body(&plan.name, body_plan, body, &body_report.losses, told)?;
+                }
             } else {
                 let why = "no occurrence puts it anywhere";
-                told.body(plan, Outcome::Missing, why);
-                for row in plan.members() {
-                    told.step(plan, row, Outcome::Missing, why);
-                    told.sketch(plan, row, Outcome::Missing, why);
+                for body_plan in plan.bodies() {
+                    told.body(&plan.name, body_plan, Outcome::Missing, why);
+                    for row in body_plan.members() {
+                        told.step(&plan.name, body_plan, row, Outcome::Missing, why);
+                        told.sketch(&plan.name, body_plan, row, Outcome::Missing, why);
+                    }
                 }
             }
         }
@@ -430,9 +525,9 @@ impl Rebuilt {
     }
 }
 
-/// Whether a part alone has facets for curved faces in a STEP file
-fn faceted(plan: &PlannedPart, shape: &Painted, schema: StepSchema) -> Result<bool, OutputError> {
-    let name: PartName = plan.name.as_str().parse()?;
+/// Whether a body alone has facets for curved faces in a STEP file
+fn faceted(name: &Key, shape: &Painted, schema: StepSchema) -> Result<bool, OutputError> {
+    let name: PartName = name.as_str().parse()?;
     let alone = StepGroup {
         name: name.clone(),
         children: vec![StepChild::Part(StepPart {
@@ -445,8 +540,9 @@ fn faceted(plan: &PlannedPart, shape: &Painted, schema: StepSchema) -> Result<bo
 }
 
 fn freecad_body(
-    plan: &PlannedPart,
-    own: &RebuiltPart,
+    part: &Key,
+    plan: &PlannedBody,
+    own: &RebuiltBody,
     losses: &[String],
     told: &mut Told,
 ) -> Result<(), OutputError> {
@@ -454,7 +550,7 @@ fn freecad_body(
     match fixed.checked_sub(1) {
         None => {
             let why = "FreeCAD builds it from the steps";
-            told.body(plan, Outcome::Translated, why);
+            told.body(part, plan, Outcome::Translated, why);
         }
         Some(last) if is_flat(&own.steps[last].solid)? => {
             let why = if fixed == own.steps.len() {
@@ -462,7 +558,7 @@ fn freecad_body(
             } else {
                 "checked intermediate solid followed by independent features"
             };
-            told.body(plan, Outcome::Fixed, why);
+            told.body(part, plan, Outcome::Fixed, why);
         }
         Some(_) => {
             let why = if fixed == own.steps.len() {
@@ -470,13 +566,13 @@ fn freecad_body(
             } else {
                 "checked intermediate solid, curved faces may have flat facets"
             };
-            told.body(plan, Outcome::Approximated, why);
+            told.body(part, plan, Outcome::Approximated, why);
         }
     }
     for step in plan.members() {
         if let Some(why) = losses.get(step.stage) {
-            told.step(plan, step, Outcome::Fixed, why);
-            told.sketch(plan, step, Outcome::Missing, why);
+            told.step(part, plan, step, Outcome::Fixed, why);
+            told.sketch(part, plan, step, Outcome::Missing, why);
         } else {
             let inferred = step.origin == Origin::Inferred;
             let why = if inferred {
@@ -484,8 +580,9 @@ fn freecad_body(
             } else {
                 "editable feature with its driving dimensions"
             };
-            told.step(plan, step, Outcome::Translated, why);
+            told.step(part, plan, step, Outcome::Translated, why);
             told.sketch(
+                part,
                 plan,
                 step,
                 Outcome::Translated,

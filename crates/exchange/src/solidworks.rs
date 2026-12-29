@@ -24,7 +24,7 @@ use cfb::{CompoundFile, Version};
 use eyre::{Result, ensure};
 use feruscad_files::{
     parametric::{
-        Check, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart, Rebuilt, Status,
+        Check, HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, Rebuilt, Status,
         Work,
     },
     parasolid::{ParasolidAssembly, ParasolidSchema, intent::Kept, write_parasolid_xb},
@@ -156,7 +156,7 @@ fn source(origin: Source) -> Origin {
     }
 }
 
-fn history_items(part: &PlannedPart, plan: Option<&lower::Plan>, why: &str) -> Vec<Transfer> {
+fn history_items(part: &PlannedBody, plan: Option<&lower::Plan>, why: &str) -> Vec<Transfer> {
     let owner = |name: &Key| plan.and_then(|p| p.features.get(name)).copied();
     let mut items = Vec::new();
     for member in part.members() {
@@ -210,7 +210,8 @@ fn history_items(part: &PlannedPart, plan: Option<&lower::Plan>, why: &str) -> V
 
 fn parameter_items(
     model: &ParametricModel,
-    part: &PlannedPart,
+    part_key: &Key,
+    part: &PlannedBody,
     history: Option<(&graph::Solved, usize)>,
 ) -> Result<Vec<Transfer>, Error> {
     let frozen = history.map_or(part.then.len() + 1, |(_, prefix)| prefix);
@@ -233,8 +234,8 @@ fn parameter_items(
             let affected = model
                 .affected_by(name)
                 .map_err(|e| Error::Encoding(e.to_string()))?;
-            for (owner, step) in affected.features {
-                if owner != part.name {
+            for (owner, owner_body, step) in affected.features {
+                if owner != *part_key || owner_body != part.name {
                     continue;
                 }
                 used = true;
@@ -292,6 +293,33 @@ pub fn write_solidworks(
     mode: HistoryMode,
 ) -> Result<SolidworksExport, Error> {
     let model = rebuilt.model();
+    let planned = model
+        .part(key)
+        .ok_or_else(|| Error::UnknownPart(key.clone()))?;
+    if planned.is_multi_body() {
+        let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
+        let detail = format!(
+            "part {key} has {} named bodies ({}); SOLIDWORKS export only supports single-body parts and will not merge bodies",
+            names.len(),
+            names.join(", ")
+        );
+        if mode == HistoryMode::Strict {
+            return Err(Error::StrictHistoryRefused {
+                part: key.clone(),
+                reasons: vec![
+                    evidence(
+                        key.as_str(),
+                        "bodies",
+                        Origin::Authored,
+                        Outcome::Unsupported,
+                        "multiple_bodies",
+                    )
+                    .detail(detail),
+                ],
+            });
+        }
+        return Err(Error::Encoding(detail));
+    }
     let (part, built) = rebuilt
         .extrusions(key)
         .ok_or_else(|| Error::UnknownPart(key.clone()))?;
@@ -330,7 +358,12 @@ pub fn write_solidworks(
                 .detail(why),
             );
         }
-        items.extend(parameter_items(model, part, Some((&plan.solved, prefix)))?);
+        items.extend(parameter_items(
+            model,
+            key,
+            part,
+            Some((&plan.solved, prefix)),
+        )?);
         for (target, _) in plan.solved.equations() {
             if let formula::Name::Size(size) = target
                 && !size.owner().is_step()
@@ -378,7 +411,8 @@ pub fn write_solidworks(
             } else {
                 let mut out = write_solidworks_fixed(key.as_str(), &built.solid, Placement::STILL)?;
                 out.transfers.extend(lost);
-                out.transfers.extend(parameter_items(model, part, None)?);
+                out.transfers
+                    .extend(parameter_items(model, key, part, None)?);
                 out
             }
         }
@@ -496,4 +530,167 @@ fn finish(
         transfers,
         native_validation: "0 native SOLIDWORKS runs — unverified in SOLIDWORKS",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feruscad_files::parametric::{
+        CardinalAxis, FirstFeature, FirstWork, Formula, ModelParts, Parameters, ParametricModel,
+        PlannedBody, PlannedDirection, PlannedLoop, PlannedPart, PlannedPlane, PlannedPoint,
+        PlannedRule, PlannedSketch, StepOrigin,
+    };
+    use feruscad_kernel::{PlaneName, v2};
+
+    fn key(name: &str) -> Key {
+        name.parse().unwrap()
+    }
+
+    fn rect_sketch() -> PlannedSketch {
+        PlannedSketch::new(
+            [
+                ("a", 0., 0.),
+                ("b", 20., 0.),
+                ("c", 20., 12.),
+                ("d", 0., 12.),
+            ]
+            .map(|(n, x, y)| PlannedPoint {
+                name: key(n),
+                near: v2(x, y),
+            })
+            .to_vec(),
+            vec![
+                PlannedRule::At {
+                    point: key("a"),
+                    x: Formula::mm(0.),
+                    y: Formula::mm(0.),
+                },
+                PlannedRule::Horizontal {
+                    a: key("a"),
+                    b: key("b"),
+                },
+                PlannedRule::Vertical {
+                    a: key("b"),
+                    b: key("c"),
+                },
+                PlannedRule::Horizontal {
+                    a: key("d"),
+                    b: key("c"),
+                },
+                PlannedRule::Vertical {
+                    a: key("a"),
+                    b: key("d"),
+                },
+                PlannedRule::Distance {
+                    a: key("a"),
+                    b: key("b"),
+                    length: Formula::mm(20.),
+                },
+                PlannedRule::Distance {
+                    a: key("a"),
+                    b: key("d"),
+                    length: Formula::mm(12.),
+                },
+            ],
+            PlannedLoop::Polygon(["a", "b", "c", "d"].map(key).to_vec()),
+            vec![],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn refuses_multi_body_part_without_merging() {
+        let pair = PlannedPart::of_bodies(
+            key("pair"),
+            PlannedBody {
+                name: key("left"),
+                first: FirstFeature {
+                    name: key("stock"),
+                    work: FirstWork::Pad {
+                        on: PlannedPlane::xy(),
+                        sketch: rect_sketch(),
+                        height: Formula::mm(6.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                then: vec![],
+            },
+            vec![PlannedBody {
+                name: key("right"),
+                first: FirstFeature {
+                    name: key("post"),
+                    work: FirstWork::Pad {
+                        on: PlannedPlane::xy(),
+                        sketch: rect_sketch(),
+                        height: Formula::mm(10.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                then: vec![],
+            }],
+        )
+        .unwrap();
+        let rebuilt = ParametricModel::new(
+            key("multi"),
+            ModelParts {
+                parameters: Parameters::default(),
+                parts: vec![pair],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .rebuild()
+        .unwrap();
+
+        let strict = write_solidworks(&rebuilt, &key("pair"), HistoryMode::Strict);
+        assert!(matches!(
+            strict,
+            Err(Error::StrictHistoryRefused { ref reasons, .. })
+                if reasons.iter().any(|t| t.property == "bodies" && t.reason == "multiple_bodies")
+        ));
+        let fixed = write_solidworks(&rebuilt, &key("pair"), HistoryMode::AllowFixed);
+        assert!(matches!(fixed, Err(Error::Encoding(msg)) if msg.contains("left, right")));
+    }
+
+    #[test]
+    fn strict_mode_refuses_non_xy_datum_planes() {
+        for plane in [
+            PlannedPlane::canonical(PlaneName::Xz),
+            PlannedPlane::canonical(PlaneName::Yz),
+            PlannedPlane::facing(
+                [Formula::mm(0.), Formula::mm(5.), Formula::mm(0.)],
+                PlannedDirection::Cardinal(CardinalAxis::PosY),
+            ),
+        ] {
+            let part = PlannedPart::single(
+                key("wall"),
+                FirstFeature {
+                    name: key("pad"),
+                    work: FirstWork::Pad {
+                        on: plane.clone(),
+                        sketch: rect_sketch(),
+                        height: Formula::mm(6.),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                vec![],
+            );
+            let rebuilt = ParametricModel::new(
+                key("planes"),
+                ModelParts {
+                    parameters: Parameters::default(),
+                    parts: vec![part],
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .rebuild()
+            .unwrap();
+            let strict = write_solidworks(&rebuilt, &key("wall"), HistoryMode::Strict);
+            assert!(
+                matches!(strict, Err(Error::StrictHistoryRefused { .. })),
+                "expected strict refusal for {plane:?}, got {strict:?}"
+            );
+        }
+    }
 }

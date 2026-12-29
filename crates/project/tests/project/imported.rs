@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use feruscad_files::parametric::{
     Depth, FirstFeature, FirstWork, Formula, IntentKind, Key, ModelParts, Outcome, Parameters,
-    ParametricModel, PlannedFeature, PlannedPart, StepOrigin, Support, Work,
+    ParametricModel, PlannedFeature, PlannedPart, PlannedPlane, StepOrigin, Support, Work,
 };
 use feruscad_files::{
     RoundFaces, StepChild, StepGroup, StepPart, StepSchema, read_step, write_step,
@@ -41,18 +41,18 @@ fn changed(solid: Solid, on: Support) -> ParametricModel {
         sketch: circle(Formula::mm(15.0), of("x"), Formula::mm(2.5)),
         depth: Depth::Through,
     };
-    let part = PlannedPart {
-        name: key("plate"),
-        first: FirstFeature {
+    let part = PlannedPart::single(
+        key("plate"),
+        FirstFeature {
             name: key("bought"),
             work: FirstWork::Imported(Arc::new(solid)),
         },
-        then: vec![PlannedFeature {
+        vec![PlannedFeature {
             name: key("hole"),
             work: pocket,
             origin: StepOrigin::Authored,
         }],
-    };
+    );
     let own = ModelParts {
         parameters: Parameters::new(vec![(key("x"), Formula::mm(25.0))]).unwrap(),
         parts: vec![part],
@@ -74,7 +74,7 @@ fn project(
 }
 
 fn first_solid(model: &ParametricModel) -> &Solid {
-    match &model.parts()[0].first.work {
+    match &model.parts()[0].single_body().unwrap().first.work {
         FirstWork::Imported(solid) => solid,
         FirstWork::Pad { .. } => panic!("a sketch"),
     }
@@ -105,7 +105,10 @@ fn a_solid_from_a_step_file_comes_back_exactly_from_that_file() {
     let tolerance = Tolerance::new(0.05, 12.0).unwrap();
     let read = read_step(&bytes, tolerance).unwrap();
     let solid = read.bodies[0].shape.as_ref().unwrap().painted.solid();
-    let model = changed(solid.clone(), Support::Plane(PlaneName::Yx));
+    let model = changed(
+        solid.clone(),
+        Support::Plane(PlannedPlane::canonical(PlaneName::Yx)),
+    );
     // its triangles alone would lose the exact round face of the hole
     let lost = project(model.clone(), BTreeMap::new()).unwrap_err();
     let part = key("plate");
@@ -169,7 +172,10 @@ fn a_solid_without_a_file_keeps_its_triangles_and_names_and_tells_what_it_lost()
 #[test]
 fn a_changed_solid_gives_no_design() {
     let plain = drilled().to_mesh().to_solid().unwrap();
-    let model = changed(plain, Support::Plane(PlaneName::Yx));
+    let model = changed(
+        plain,
+        Support::Plane(PlannedPlane::canonical(PlaneName::Yx)),
+    );
     let own = project(model, BTreeMap::new()).unwrap();
     let mut files = unzipped(&save_project_bytes(&own).unwrap().bytes);
     let name = files.keys().find(|own| own.starts_with("solids/"));
@@ -210,28 +216,26 @@ fn portable_imported_solid_preserves_face_parts_for_subsequent_edits() {
     let model = ParametricModel::new(
         key("rounded"),
         ModelParts {
-            parts: vec![PlannedPart {
-                name: key("p"),
-                first: FirstFeature {
+            parts: vec![PlannedPart::single(
+                key("p"),
+                FirstFeature {
                     name: key("stock"),
                     work: FirstWork::Imported(Arc::new(solid)),
                 },
-                then: vec![round],
-            }],
+                vec![round],
+            )],
             ..ModelParts::default()
         },
     )
     .unwrap();
-    let before_vol = model.rebuild().unwrap().parts()[0].solid.volume();
+    let before_vol = model.rebuild().unwrap().parts()[0].volume();
 
     let (portable, lost) = with_portable_solids(&model).unwrap();
     assert_eq!(lost, [key("p")]);
     let saved = save_project_bytes(&project(portable, BTreeMap::new()).unwrap()).unwrap();
     let back = open_project_bytes(&saved.bytes).unwrap();
     assert!(back.report.is_clean());
-    let after_vol = back.project.model().rebuild().unwrap().parts()[0]
-        .solid
-        .volume();
+    let after_vol = back.project.model().rebuild().unwrap().parts()[0].volume();
     assert!(
         (after_vol - before_vol).abs() < 1e-6,
         "volume drifted: before={before_vol}, after={after_vol}"

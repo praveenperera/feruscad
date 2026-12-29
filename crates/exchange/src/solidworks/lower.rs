@@ -8,8 +8,8 @@ use super::graph::{
 use eyre::{OptionExt, Result, WrapErr, bail, ensure};
 use feruscad_files::parametric::{
     Depth, EdgeName, FirstWork, Formula as Shared, FormulaExpr as Expr, FormulaOp as Op, Key,
-    Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart, PlannedRule as Rule,
-    PlannedSketch, RebuiltPart, Support, Work,
+    Parameters, ParametricModel, PlannedBody, PlannedFeature, PlannedLoop, PlannedPlane,
+    PlannedRule as Rule, PlannedSketch, RebuiltBody, Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, ORIGIN, PlaneName, Solid, Surface};
 use feruscad_units::Dimension;
@@ -52,8 +52,8 @@ fn checked_box(body: &Solid) -> Result<[Size; 3]> {
 
 pub(super) fn lower(
     model: &ParametricModel,
-    part: &PlannedPart,
-    built: &RebuiltPart,
+    part: &PlannedBody,
+    built: &RebuiltBody,
     prefix: usize,
 ) -> Result<Plan> {
     let parameters = model.parameters();
@@ -76,15 +76,19 @@ pub(super) fn lower(
     } else {
         (|| -> Result<([Size; 3], Vec<Owner>)> {
             let FirstWork::Pad {
-                on: PlaneName::Xy,
+                on:
+                    PlannedPlane::Canonical {
+                        plane: PlaneName::Xy,
+                        offset,
+                    },
                 sketch,
                 height,
                 ..
             } = &part.first.work
             else {
-                bail!("needs an XY pad")
+                bail!("needs an XY datum plane")
             };
-            ensure!(sketch.offset().is_none(), "offset pad");
+            ensure!(offset.is_none(), "offset pad");
             ensure!(
                 !matches!(sketch.outline(), PlannedLoop::Circle { .. }),
                 "circular stock is unsupported (expected a rectangle with one corner at the origin)"
@@ -130,8 +134,8 @@ pub(super) fn lower(
         let advance = (|| -> Result<usize> {
             match &step.work {
                 Work::Pocket { on, sketch, depth } => {
-                    let top = match (on, sketch.offset()) {
-                        (Support::Face(face), None) => {
+                    let top = match on {
+                        Support::Face(face) => {
                             if prefix > 0 {
                                 let body = before(index)?;
                                 let face = body.topology()?.named_face(face)?.surface();
@@ -148,17 +152,18 @@ pub(super) fn lower(
                                 *face == base.end()
                             }
                         }
-                        (Support::Plane(PlaneName::Xy), Some(z))
-                            if prefix == 0
-                                && matches!(&part.first.work, FirstWork::Pad{height,..} if height==z) =>
+                        Support::Plane(PlannedPlane::Canonical {
+                            plane: PlaneName::Xy,
+                            offset: Some(z),
+                        }) if prefix == 0
+                            && matches!(&part.first.work, FirstWork::Pad{height,..} if height == z.as_ref()) =>
                         {
                             true
                         }
-                        (Support::Plane(PlaneName::Xy), None)
-                            if matches!(depth, Depth::AlongNormal(_)) =>
-                        {
-                            true
-                        }
+                        Support::Plane(PlannedPlane::Canonical {
+                            plane: PlaneName::Xy,
+                            offset: None,
+                        }) if matches!(depth, Depth::AlongNormal(_)) => true,
                         _ => bail!("unsupported support for {name}"),
                     };
                     let (x, y) = anchor(sketch)?;
@@ -198,8 +203,13 @@ pub(super) fn lower(
                         Depth::Blind(d) if top => Reach::FromTop(compiler.size(d)?),
                         Depth::Blind(d) => Reach::Blind(compiler.size(d)?),
                         Depth::AlongNormal(d)
-                            if matches!(on, Support::Plane(PlaneName::Xy))
-                                && sketch.offset().is_none() =>
+                            if matches!(
+                                on,
+                                Support::Plane(PlannedPlane::Canonical {
+                                    plane: PlaneName::Xy,
+                                    offset: None,
+                                })
+                            ) =>
                         {
                             Reach::Blind(compiler.size(d)?)
                         }
@@ -545,7 +555,7 @@ impl Compiler<'_> {
                 let PlannedLoop::Circle { radius: r, .. } = other.outline() else {
                     return None;
                 };
-                if on != s || d != depth || r != radius || sketch.offset() != other.offset() {
+                if on != s || d != depth || r != radius {
                     return None;
                 }
                 let (x, y) = anchor(other).ok()?;

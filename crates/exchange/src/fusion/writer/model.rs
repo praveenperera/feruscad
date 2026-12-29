@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use feruscad_files::parametric::{
     Depth, EdgeName, FirstWork, Formula, FormulaExpr, FormulaOp as Op, Key, Origin,
-    ParametricModel, PlannedFeature, PlannedLoop, PlannedPart, PlannedRule, PlannedSketch,
-    RebuiltPart, StepOrigin, Support, Work,
+    ParametricModel, PlannedBody, PlannedFeature, PlannedLoop, PlannedPlane, PlannedRule,
+    PlannedSketch, RebuiltBody, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{
     Curve as Edge, Direction, FaceName, Loop, PlaneName, Profile, Solid, Surface, v2,
@@ -57,8 +57,8 @@ struct Cut {
 /// Find the last step that must be stored before building any history solids
 pub(super) fn preflight(
     model: &ParametricModel,
-    part: &PlannedPart,
-    built: &RebuiltPart,
+    part: &PlannedBody,
+    built: &RebuiltBody,
 ) -> Result<(), (usize, eyre::Report)> {
     let solved = |name: &Key| {
         built
@@ -97,7 +97,11 @@ pub(super) fn preflight(
         if let (
             None,
             FirstWork::Pad {
-                on: PlaneName::Xy,
+                on:
+                    PlannedPlane::Canonical {
+                        plane: PlaneName::Xy,
+                        offset: None,
+                    },
                 sketch,
                 ..
             },
@@ -127,12 +131,18 @@ pub(super) fn preflight(
             Work::Pocket { on, sketch, depth } => (on, sketch, depth),
         };
         match (on, depth) {
-            (Support::Plane(PlaneName::Xy), Depth::AlongNormal(_))
+            (
+                Support::Plane(PlannedPlane::Canonical {
+                    plane: PlaneName::Xy,
+                    offset: None,
+                }),
+                Depth::AlongNormal(_),
+            )
             | (Support::Face(_), Depth::Through | Depth::Blind(_)) => {}
             _ => bail!("unsupported pocket support or direction"),
         }
-        if sketch.offset().is_some() || !sketch.holes().is_empty() {
-            bail!("offset pocket or pocket with islands requires stored geometry");
+        if !sketch.holes().is_empty() {
+            bail!("pocket with islands requires stored geometry");
         }
         let cut = outline(&step.name, sketch.outline())?;
         let plane = solved(&step.name)?.plane;
@@ -210,8 +220,8 @@ pub(super) fn preflight(
 
 pub(super) fn translate(
     model: &ParametricModel,
-    part: &PlannedPart,
-    built: &RebuiltPart,
+    part: &PlannedBody,
+    built: &RebuiltBody,
     prefix: usize,
 ) -> Result<(Recipe, Vec<Transfer>)> {
     let mut work = Translation {
@@ -232,7 +242,7 @@ pub(super) fn translate(
 
 struct Translation<'a> {
     model: &'a ParametricModel,
-    built: &'a RebuiltPart,
+    built: &'a RebuiltBody,
     recipe: Recipe,
     assumptions: Vec<Transfer>,
 }
@@ -305,7 +315,7 @@ impl<'a> Translation<'a> {
         Ok(made)
     }
 
-    fn steps(&mut self, part: &'a PlannedPart, prefix: usize) -> Result<()> {
+    fn steps(&mut self, part: &'a PlannedBody, prefix: usize) -> Result<()> {
         let first = &part.first;
         let block = if prefix > 0 {
             let base = self
@@ -315,14 +325,21 @@ impl<'a> Translation<'a> {
             self.stored(&first.name, base)?
         } else {
             let FirstWork::Pad {
-                on: PlaneName::Xy,
+                on:
+                    PlannedPlane::Canonical {
+                        plane: PlaneName::Xy,
+                        offset,
+                    },
                 sketch,
                 height,
                 origin,
             } = &first.work
             else {
-                bail!("{} needs a pad on XY", first.name);
+                bail!("{} needs a pad on an XY datum plane", first.name);
             };
+            if offset.is_some() {
+                bail!("offset base");
+            }
             self.block(&first.name, sketch, height, *origin)
                 .wrap_err_with(|| first.name.to_string())?
         };
@@ -419,9 +436,6 @@ impl<'a> Translation<'a> {
         height: &Formula,
         origin: StepOrigin,
     ) -> Result<Block<'a>> {
-        if sketch.offset().is_some() {
-            bail!("offset base");
-        }
         let drawing = self.drawing(name, sketch, false)?;
         let corners = match sketch.outline() {
             PlannedLoop::Polygon(names) | PlannedLoop::UnorientedPolygon(names) => {
@@ -452,9 +466,6 @@ impl<'a> Translation<'a> {
         index: usize,
         replay: bool,
     ) -> Result<Tool> {
-        if sketch.offset().is_some() {
-            bail!("offset pocket support");
-        }
         let from = match on {
             Support::Face(face) => {
                 let pad = FaceName::feature(block.name.as_str());
@@ -491,17 +502,23 @@ impl<'a> Translation<'a> {
 
                 if top { From::Top } else { From::Sketch }
             }
-            Support::Plane(PlaneName::Xy)
-                if matches!(
-                    step.work,
-                    Work::Pocket {
-                        depth: Depth::AlongNormal(_),
-                        ..
-                    }
-                ) =>
+            Support::Plane(PlannedPlane::Canonical {
+                plane: PlaneName::Xy,
+                offset: None,
+            }) if matches!(
+                step.work,
+                Work::Pocket {
+                    depth: Depth::AlongNormal(_),
+                    ..
+                }
+            ) =>
             {
                 From::Sketch
             }
+            Support::Plane(PlannedPlane::Canonical {
+                plane: PlaneName::Xy,
+                offset: Some(_),
+            }) => bail!("offset pocket support"),
             Support::Plane(_) => bail!("unsupported pocket plane or direction"),
         };
         if !sketch.holes().is_empty() {

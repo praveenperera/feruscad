@@ -7,10 +7,10 @@ use feruscad_files::parametric::{
     Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind, ItemId, Key, Limit,
     ModelParts, Occurrence, OccurrenceFace, Origin, Outcome, OutputFormat, Parameters,
     ParametricModel, PlannedFeature, PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput,
-    PlannedPart, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose, StepOrigin,
-    Support, Transfer, Work,
+    PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch,
+    Purpose, StepOrigin, Support, Transfer, Work,
 };
-use feruscad_kernel::{Affine, FaceName, Placement, PlaneName, v2, v3};
+use feruscad_kernel::{Affine, FaceName, Placement, v2, v3};
 use feruscad_project::{
     ArtifactDraft, ArtifactFormat, ArtifactRole, FileName, Metadata, MetadataKind, Project,
     ProjectParts, Sources, Verdict, VerdictDraft,
@@ -118,7 +118,7 @@ fn pad(name: &str, sketch: PlannedSketch, height: Formula) -> FirstFeature {
     FirstFeature {
         name: key(name),
         work: FirstWork::Pad {
-            on: PlaneName::Xy,
+            on: PlannedPlane::xy(),
             sketch,
             height,
             origin: StepOrigin::Authored,
@@ -137,10 +137,10 @@ fn parts() -> ModelParts {
     ];
     let parameters = parameters.map(|(name, own)| (key(name), own)).to_vec();
     let base = face("base");
-    let plate = PlannedPart {
-        name: key("plate"),
-        first: pad("base", rectangle(of("width"), of("depth")), of("thick")),
-        then: vec![
+    let plate = PlannedPart::single(
+        key("plate"),
+        pad("base", rectangle(of("width"), of("depth")), of("thick")),
+        vec![
             PlannedFeature {
                 name: key("hole"),
                 work: Work::Pocket {
@@ -167,14 +167,14 @@ fn parts() -> ModelParts {
                 origin: StepOrigin::Generated,
             },
         ],
-    };
+    );
     let zero = || Formula::mm(0.0);
     let slim = (of("bore") - of("play")) / 2.0;
-    let pin = PlannedPart {
-        name: key("pin"),
-        first: pad("rod", circle(zero(), zero(), slim), of("thick") * 2.0),
-        then: Vec::new(),
-    };
+    let pin = PlannedPart::single(
+        key("pin"),
+        pad("rod", circle(zero(), zero(), slim), of("thick") * 2.0),
+        Vec::new(),
+    );
     let turned = Affine::turn_z(30.0).then(Affine::shift(v3(1.0 / 3.0, -7.0, 20.0)));
     let there = |name: &str, part: &str, place, is_held| Occurrence {
         name: key(name),

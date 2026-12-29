@@ -10,8 +10,8 @@ use feruscad_exchange::{
 use feruscad_files::parametric::{
     Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode, Key, Limit,
     ModelParts, Operand, Parameters, ParametricModel, PlannedFeature, PlannedLoop, PlannedPart,
-    PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Status, StepOrigin,
-    Support, Work,
+    PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Status,
+    StepOrigin, Support, Work,
 };
 use feruscad_kernel::{
     BoxPosition, FaceName, ORIGIN, Placement, PlaneName, Solid, Surface, Tolerance, block, v2, v3,
@@ -102,7 +102,7 @@ fn pad(name: &str, sketch: PlannedSketch, height: Formula) -> FirstFeature {
     FirstFeature {
         name: key(name),
         work: FirstWork::Pad {
-            on: PlaneName::Xy,
+            on: PlannedPlane::canonical(PlaneName::Xy),
             sketch,
             height,
             origin: StepOrigin::Authored,
@@ -148,11 +148,7 @@ fn with_parameters(
         key("design"),
         ModelParts {
             parameters: Parameters::new(parameters).unwrap(),
-            parts: vec![PlannedPart {
-                name: key("plate"),
-                first,
-                then,
-            }],
+            parts: vec![PlannedPart::single(key("plate"), first, then)],
             requirements: vec![PlannedRequirement {
                 name: key("clearance"),
                 purpose: Purpose::Functional,
@@ -716,7 +712,7 @@ fn independent_plane_preserves_the_direction_of_a_blind_cut() {
     let cut = later(
         "slot",
         Work::Pocket {
-            on: Support::Plane(PlaneName::Xy),
+            on: Support::Plane(PlannedPlane::canonical(PlaneName::Xy)),
             sketch: rectangle(Formula::mm(8.), Formula::mm(6.), 10., 8.),
             depth: Depth::AlongNormal(of("fillet")),
         },
@@ -1196,7 +1192,13 @@ fn nested_cuts_keep_editable_history() {
             .unwrap_or_else(|e| panic!("{label}: {e}"));
         assert_eq!(out.editability, EditableHistory, "{label}");
         let got = body(&out);
-        let expected = built.part(&key("plate")).unwrap().solid.volume();
+        let expected = built
+            .part(&key("plate"))
+            .unwrap()
+            .single_body()
+            .unwrap()
+            .solid
+            .volume();
         assert!((got.volume() - expected).abs() < 1.5, "{label}");
     }
 }
@@ -1385,9 +1387,8 @@ fn replay_recovers_after_base_name_clash_and_avoids_duplicate_non_block_noise() 
 #[test]
 fn capped_free_tool_leaves_the_driven_floor_after_stock_edits() {
     let tool = Operand::Prism {
-        on: PlaneName::Xy,
-        sketch: rectangle(of("width") - Formula::mm(4.), Formula::mm(36.), 2., 2.)
-            .with_offset(Formula::mm(2.)),
+        on: PlannedPlane::xy_offset(Formula::mm(2.)),
+        sketch: rectangle(of("width") - Formula::mm(4.), Formula::mm(36.), 2., 2.),
         height: of("thick"),
     };
     let cut = later(

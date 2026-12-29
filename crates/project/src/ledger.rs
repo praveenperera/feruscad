@@ -26,6 +26,8 @@ pub enum ItemName {
     Sketch {
         /// The part
         part: Key,
+        /// The body within the part when distinct from the part name
+        body: Option<Key>,
         /// The step
         step: Key,
     },
@@ -33,11 +35,20 @@ pub enum ItemName {
     Feature {
         /// The part
         part: Key,
+        /// The body within the part when distinct from the part name
+        body: Option<Key>,
         /// The step
         step: Key,
     },
-    /// A part
+    /// A single-body part
     Part(Key),
+    /// A named body inside a part
+    Body {
+        /// The part
+        part: Key,
+        /// The body within the part
+        body: Key,
+    },
     /// A copy of a part
     Occurrence(Key),
     /// A mate
@@ -53,9 +64,28 @@ impl fmt::Display for ItemName {
         match self {
             Self::Model => f.write_str("the model"),
             Self::Parameter(own) => write!(f, "parameter {own}"),
-            Self::Sketch { part, step } => write!(f, "the sketch of {step} of {part}"),
-            Self::Feature { part, step } => write!(f, "{step} of {part}"),
+            Self::Sketch {
+                part,
+                body: None,
+                step,
+            } => write!(f, "the sketch of {step} of {part}"),
+            Self::Sketch {
+                part,
+                body: Some(body),
+                step,
+            } => write!(f, "the sketch of {step} of {body} in {part}"),
+            Self::Feature {
+                part,
+                body: None,
+                step,
+            } => write!(f, "{step} of {part}"),
+            Self::Feature {
+                part,
+                body: Some(body),
+                step,
+            } => write!(f, "{step} of {body} in {part}"),
             Self::Part(own) => write!(f, "part {own}"),
+            Self::Body { part, body } => write!(f, "body {body} of {part}"),
             Self::Occurrence(own) => write!(f, "occurrence {own}"),
             Self::Mate(own) => write!(f, "mate {own}"),
             Self::Requirement(own) => write!(f, "requirement {own}"),
@@ -70,9 +100,14 @@ impl ItemName {
         match self {
             Self::Model => Some(ItemId::Model),
             Self::Parameter(own) => model.param_id(own).map(ItemId::Param),
-            Self::Sketch { part, step } => model.sketch_id(part, step).map(ItemId::Sketch),
-            Self::Feature { part, step } => model.feature_id(part, step).map(ItemId::Feature),
-            Self::Part(own) => model.body_id(own).map(ItemId::Body),
+            Self::Sketch { part, body, step } => model
+                .sketch_id(part, body.as_ref().unwrap_or(part), step)
+                .map(ItemId::Sketch),
+            Self::Feature { part, body, step } => model
+                .feature_id(part, body.as_ref().unwrap_or(part), step)
+                .map(ItemId::Feature),
+            Self::Part(own) => model.body_id(own, own).map(ItemId::Body),
+            Self::Body { part, body } => model.body_id(part, body).map(ItemId::Body),
             Self::Occurrence(own) => model.occurrence_id(own).map(ItemId::Occurrence),
             Self::Mate(own) => model.mate_id(own).map(ItemId::Mate),
             Self::Requirement(own) => model.requirement_id(own).map(ItemId::Requirement),
@@ -117,14 +152,30 @@ impl Items {
         let parameters = model.parameters().formulas().iter();
         names.extend(parameters.map(|own| ItemName::Parameter(own.0.clone())));
         for own in model.parts() {
-            names.push(ItemName::Part(own.name.clone()));
-            for member in own.members() {
-                let (part, step) = (own.name.clone(), member.name.clone());
-                names.push(ItemName::Sketch {
-                    part: part.clone(),
-                    step: step.clone(),
-                });
-                names.push(ItemName::Feature { part, step });
+            let multi = own.is_multi_body();
+            for body in own.bodies() {
+                let body_opt = (multi || body.name != own.name).then(|| body.name.clone());
+                if body_opt.is_none() {
+                    names.push(ItemName::Part(own.name.clone()));
+                } else {
+                    names.push(ItemName::Body {
+                        part: own.name.clone(),
+                        body: body.name.clone(),
+                    });
+                }
+                for member in body.members() {
+                    let (part, step) = (own.name.clone(), member.name.clone());
+                    names.push(ItemName::Sketch {
+                        part: part.clone(),
+                        body: body_opt.clone(),
+                        step: step.clone(),
+                    });
+                    names.push(ItemName::Feature {
+                        part,
+                        body: body_opt.clone(),
+                        step,
+                    });
+                }
             }
         }
         let occurrences = model.occurrences().iter().map(|own| own.name.clone());
@@ -179,9 +230,23 @@ pub(crate) struct LossText {
 enum ItemText {
     Model,
     Parameter(Name),
-    Sketch { part: Name, step: Name },
-    Feature { part: Name, step: Name },
+    Sketch {
+        part: Name,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<Name>,
+        step: Name,
+    },
+    Feature {
+        part: Name,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<Name>,
+        step: Name,
+    },
     Part(Name),
+    Body {
+        part: Name,
+        body: Name,
+    },
     Occurrence(Name),
     Mate(Name),
     Requirement(Name),
@@ -195,15 +260,21 @@ impl From<&Loss> for LossText {
             of: match &own.of {
                 ItemName::Model => ItemText::Model,
                 ItemName::Parameter(own) => ItemText::Parameter(own.into()),
-                ItemName::Sketch { part, step } => ItemText::Sketch {
+                ItemName::Sketch { part, body, step } => ItemText::Sketch {
                     part: part.into(),
+                    body: body.as_ref().map(Name::from),
                     step: step.into(),
                 },
-                ItemName::Feature { part, step } => ItemText::Feature {
+                ItemName::Feature { part, body, step } => ItemText::Feature {
                     part: part.into(),
+                    body: body.as_ref().map(Name::from),
                     step: step.into(),
                 },
                 ItemName::Part(own) => ItemText::Part(own.into()),
+                ItemName::Body { part, body } => ItemText::Body {
+                    part: part.into(),
+                    body: body.into(),
+                },
                 ItemName::Occurrence(own) => ItemText::Occurrence(own.into()),
                 ItemName::Mate(own) => ItemText::Mate(own.into()),
                 ItemName::Requirement(own) => ItemText::Requirement(own.into()),
@@ -223,15 +294,21 @@ impl From<LossText> for Loss {
             of: match own.of {
                 ItemText::Model => ItemName::Model,
                 ItemText::Parameter(own) => ItemName::Parameter(own.0),
-                ItemText::Sketch { part, step } => ItemName::Sketch {
+                ItemText::Sketch { part, body, step } => ItemName::Sketch {
                     part: part.0,
+                    body: body.map(|b| b.0),
                     step: step.0,
                 },
-                ItemText::Feature { part, step } => ItemName::Feature {
+                ItemText::Feature { part, body, step } => ItemName::Feature {
                     part: part.0,
+                    body: body.map(|b| b.0),
                     step: step.0,
                 },
                 ItemText::Part(own) => ItemName::Part(own.0),
+                ItemText::Body { part, body } => ItemName::Body {
+                    part: part.0,
+                    body: body.0,
+                },
                 ItemText::Occurrence(own) => ItemName::Occurrence(own.0),
                 ItemText::Mate(own) => ItemName::Mate(own.0),
                 ItemText::Requirement(own) => ItemName::Requirement(own.0),

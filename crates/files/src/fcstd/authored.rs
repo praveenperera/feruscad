@@ -14,7 +14,7 @@ use crate::history::sketch::Sketched;
 use crate::history::{Finish, Similarity, Step};
 use crate::parametric::{
     Depth, FirstWork, Formula, FormulaExpr, FormulaOp, HistoryMode, Key, OutputError, Parameters,
-    PlannedPart, Rebuilt, RebuiltPart, Support, Work,
+    PlannedBody, PlannedPlane, Rebuilt, RebuiltBody, SketchState, Support, Work,
 };
 
 type Bindings = Vec<(String, String)>;
@@ -48,6 +48,49 @@ fn bind(bindings: &mut Bindings, path: String, formula: &Formula) {
             path,
             format!("({}) * 1 mm", expression(formula.view(), "Parameters")),
         ));
+    }
+}
+
+fn bind_along_normal(bindings: &mut Bindings, state: &SketchState, offset: &Formula) {
+    if !offset.is_fixed() {
+        let v = state.plane.normal().vector();
+        for (axis, n) in [("x", v.x), ("y", v.y), ("z", v.z)] {
+            if n != 0. {
+                bind(
+                    bindings,
+                    format!("Placement.Base.{axis}"),
+                    &(offset.clone() * n),
+                );
+            }
+        }
+    }
+}
+
+fn bind_plane(
+    plane: &PlannedPlane,
+    state: &SketchState,
+    bindings: &mut Bindings,
+) -> Result<(), Reason> {
+    match plane {
+        PlannedPlane::Canonical { offset, .. } => {
+            if let Some(offset) = offset.as_deref() {
+                bind_along_normal(bindings, state, offset);
+            }
+            Ok(())
+        }
+        PlannedPlane::Facing(facing) => {
+            if !facing.normal.is_fixed() || facing.x.as_ref().is_some_and(|dir| !dir.is_fixed()) {
+                return Err("parametric datum plane orientation cannot be bound in FreeCAD");
+            }
+            for (axis, coord) in [
+                ("x", &facing.origin[0]),
+                ("y", &facing.origin[1]),
+                ("z", &facing.origin[2]),
+            ] {
+                bind(bindings, format!("Placement.Base.{axis}"), coord);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -108,8 +151,8 @@ fn dressing(shape: Shape) -> Option<(Vec<usize>, Finish)> {
 type Reason = &'static str;
 
 fn feature(
-    plan: &PlannedPart,
-    part: &RebuiltPart,
+    plan: &PlannedBody,
+    part: &RebuiltBody,
     row: usize,
     fixed: usize,
 ) -> Result<Feature, Reason> {
@@ -119,15 +162,18 @@ fn feature(
     }
     let mut bindings = Vec::new();
     let (name, origin) = plan.step(row).ok_or("missing feature")?;
-    let (sketch, on, action, tool) = if row == 0 {
-        let FirstWork::Pad { sketch, height, .. } = &plan.first.work else {
+    let (sketch, support_plane, support_face, action, tool) = if row == 0 {
+        let FirstWork::Pad {
+            on, sketch, height, ..
+        } = &plan.first.work
+        else {
             return Err("imported solid has no construction history");
         };
         let Step::Prism(p) = stage.history.step() else {
             return Err("missing pad");
         };
         bind(&mut bindings, "Length".into(), height);
-        (sketch, None, Action::Pad(p.height), p)
+        (sketch, Some(on), None, Action::Pad(p.height), p)
     } else {
         match &plan.then[row - 1].work {
             Work::Boolean { op, .. } => return Err(op.extrusion_limit()),
@@ -139,7 +185,11 @@ fn feature(
                     return Err("missing added pad");
                 };
                 bind(&mut bindings, "Length".into(), height);
-                (sketch, Some(on), Action::Pad(p.height), p)
+                let (plane, face) = match on {
+                    Support::Plane(p) => (Some(p), None),
+                    Support::Face(f) => (None, Some(f)),
+                };
+                (sketch, plane, face, Action::Pad(p.height), p)
             }
             Work::Pocket { on, sketch, depth } => {
                 let Step::Cut { tools, .. } = stage.history.step() else {
@@ -155,7 +205,11 @@ fn feature(
                         Cut::Blind(p.height)
                     }
                 };
-                (sketch, Some(on), Action::Pocket(cut), p)
+                let (plane, face) = match on {
+                    Support::Plane(p) => (Some(p), None),
+                    Support::Face(f) => (None, Some(f)),
+                };
+                (sketch, plane, face, Action::Pocket(cut), p)
             }
             Work::Round { radius: f, .. } | Work::Chamfer { size: f, .. } => {
                 let broken =
@@ -185,8 +239,9 @@ fn feature(
         .ok_or("missing solved sketch")?;
     let (drawn, mut rules) = sketch::translate(sketch, state, &tool.drawing, origin)
         .ok_or("sketch constraints could not be mapped independently to unique geometry")?;
-    let mut offset = sketch.offset().cloned().unwrap_or_else(|| Formula::mm(0.));
-    if let Some(Support::Face(face)) = on {
+    if let Some(plane) = support_plane {
+        bind_plane(plane, state, &mut rules)?;
+    } else if let Some(face) = support_face {
         let broken = "broken dependency: sketch support is not a unique, transferable face";
         if fixed != 0
             || part.steps[row - 1]
@@ -199,6 +254,7 @@ fn feature(
             return Err(broken);
         }
         let FirstWork::Pad {
+            on: base_on,
             height,
             sketch: base,
             ..
@@ -209,25 +265,37 @@ fn feature(
         if face.feature_name() != plan.first.name.as_str() {
             return Err(broken);
         }
-        let start = base.offset().cloned().unwrap_or_else(|| Formula::mm(0.));
-        match face.selection() {
-            FacePart::End => offset = offset + start + height.clone(),
-            FacePart::Start => offset = offset - start,
-            FacePart::Side { .. }
-                if base.sizes().iter().all(|item| item.formula.is_fixed()) && offset.is_fixed() => {
+        match base_on {
+            PlannedPlane::Canonical {
+                offset: base_offset,
+                ..
+            } => {
+                let start = base_offset
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| Formula::mm(0.));
+                let offset = match face.selection() {
+                    FacePart::End => start + height.clone(),
+                    FacePart::Start => -start,
+                    FacePart::Side { .. }
+                        if base.sizes().iter().all(|item| item.formula.is_fixed())
+                            && start.is_fixed() =>
+                    {
+                        Formula::mm(0.)
+                    }
+                    _ => return Err(broken),
+                };
+                bind_along_normal(&mut rules, state, &offset);
             }
-            _ => return Err(broken),
-        }
-    }
-    if !offset.is_fixed() {
-        let v = state.plane.normal().vector();
-        for (axis, n) in [("x", v.x), ("y", v.y), ("z", v.z)] {
-            if n != 0. {
-                bind(
-                    &mut rules,
-                    format!("Placement.Base.{axis}"),
-                    &(offset.clone() * n),
-                );
+            PlannedPlane::Facing(facing) => {
+                if !facing.normal.is_fixed()
+                    || facing.x.as_ref().is_some_and(|dir| !dir.is_fixed())
+                    || !facing.origin.iter().all(Formula::is_fixed)
+                    || !height.is_fixed()
+                    || !base.sizes().iter().all(|item| item.formula.is_fixed())
+                {
+                    return Err(broken);
+                }
             }
         }
     }
@@ -263,8 +331,8 @@ struct Body {
 
 impl Body {
     fn plan(
-        plan: &PlannedPart,
-        part: &RebuiltPart,
+        plan: &PlannedBody,
+        part: &RebuiltBody,
         mode: HistoryMode,
     ) -> Result<Self, OutputError> {
         let mut editable = Vec::new();
@@ -444,7 +512,11 @@ pub(crate) fn editable(
         if part.bodies.len() != 1 {
             return Err(OutputError::History(format!("{label}: expected one body")));
         }
-        if place != part.place || !rebuilt.matches_solid(own.solid) {
+        let (Some(body_plan), Some(body_rebuilt)) = (plan.single_body(), rebuilt.single_body())
+        else {
+            return Err(OutputError::History(format!("{label}: expected one body")));
+        };
+        if place != part.place || !body_rebuilt.matches_solid(own.solid) {
             return Err(OutputError::History(format!(
                 "{label}: rebuilt placement or geometry differs from the verified body"
             )));
@@ -455,8 +527,8 @@ pub(crate) fn editable(
             )));
         }
         let body = Body::plan(
-            &plan.extrusion_plan(model.parameters()),
-            rebuilt,
+            &body_plan.extrusion_plan(model.parameters()),
+            body_rebuilt,
             HistoryMode::Strict,
         )?;
         let first = planner.objects.len();
@@ -472,10 +544,11 @@ fn check_history(bytes: &[u8], objects: &Objects) -> Result<(), OutputError> {
         .map_err(|e| OutputError::History(format!("FreeCAD history readback failed: {e}")))
 }
 
+pub(crate) type PartReports = Vec<Option<Vec<Report>>>;
 pub(crate) fn write(
     built: &Rebuilt,
     mode: HistoryMode,
-) -> Result<(Vec<u8>, Vec<Option<Report>>), OutputError> {
+) -> Result<(Vec<u8>, PartReports), OutputError> {
     let model = built.model();
     let mut planner = Planner::default();
     variables(&mut planner.objects, model.parameters())?;
@@ -492,13 +565,27 @@ pub(crate) fn write(
             reports.push(None);
             continue;
         }
-        let body = Body::plan(&plan.extrusion_plan(model.parameters()), part, mode)?;
-        for place in places {
-            let id = body.emit(&mut planner.objects)?;
-            planner.objects.name(id, plan.name.to_string());
-            planner.group(place.name.to_string(), place.place, vec![id]);
+        let mut planned_bodies = Vec::with_capacity(plan.body_count());
+        for (body_plan, body_rebuilt) in plan.bodies().zip(part.bodies()) {
+            let planned = Body::plan(
+                &body_plan.extrusion_plan(model.parameters()),
+                body_rebuilt,
+                mode,
+            )?;
+            planned_bodies.push((&body_plan.name, planned));
         }
-        reports.push(Some(body.report));
+        for place in places {
+            let mut body_ids = Vec::with_capacity(planned_bodies.len());
+            for (body_name, body) in &planned_bodies {
+                let id = body.emit(&mut planner.objects)?;
+                planner.objects.name(id, body_name.to_string());
+                body_ids.push(id);
+            }
+            planner.group(place.name.to_string(), place.place, body_ids);
+        }
+        reports.push(Some(
+            planned_bodies.into_iter().map(|(_, b)| b.report).collect(),
+        ));
     }
     if built.placed().is_empty() {
         return Err(super::FcstdWriteError::Empty.into());

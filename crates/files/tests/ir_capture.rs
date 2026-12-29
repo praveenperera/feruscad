@@ -49,14 +49,14 @@ fn measured(part: &str, size: Formula) -> Result<ParametricModel, ModelError> {
     let solid = block(v3(2., 3., 4.), BoxPosition::Corner(ORIGIN)).unwrap();
     let plan = ModelParts {
         parameters: Parameters::new(vec![(key("cap"), Formula::fixed(Volume::mm3(25.)))]).unwrap(),
-        parts: vec![PlannedPart {
-            name: key("stock"),
-            first: FirstFeature {
+        parts: vec![PlannedPart::single(
+            key("stock"),
+            FirstFeature {
                 name: key("base"),
                 work: FirstWork::Imported(Arc::new(solid)),
             },
-            then: vec![],
-        }],
+            vec![],
+        )],
         requirements: vec![PlannedRequirement {
             name: key("material"),
             purpose: Purpose::Functional,
@@ -150,13 +150,13 @@ fn rebuilt_stages_expose_intermediate_solids() {
     let model = ParametricModel::new(
         key("stages"),
         ModelParts {
-            parts: vec![PlannedPart {
-                name: key("plate"),
-                first: FirstFeature {
+            parts: vec![PlannedPart::single(
+                key("plate"),
+                FirstFeature {
                     name: key("base"),
                     work: FirstWork::Imported(Arc::new(stock)),
                 },
-                then: vec![PlannedFeature {
+                vec![PlannedFeature {
                     name: key("bore"),
                     work: Work::Pocket {
                         on: Support::Face(FaceName::feature("base").end()),
@@ -165,13 +165,13 @@ fn rebuilt_stages_expose_intermediate_solids() {
                     },
                     origin: StepOrigin::Authored,
                 }],
-            }],
+            )],
             ..ModelParts::default()
         },
     )
     .unwrap();
     let built = model.rebuild().unwrap();
-    let part = built.part(&key("plate")).unwrap();
+    let part = built.part(&key("plate")).unwrap().single_body().unwrap();
     assert_eq!(part.stage_count(), 2);
     let first = part.stage_solid(0).unwrap();
     let second = part.stage_solid(1).unwrap();

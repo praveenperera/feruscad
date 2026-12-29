@@ -1,6 +1,6 @@
 //! What a model has to do, and what is known about that
 
-use feruscad_kernel::{FaceName, Solid};
+use feruscad_kernel::FaceName;
 use feruscad_units::{Dimension, Quantity};
 
 use super::sketch::Sized;
@@ -91,12 +91,12 @@ impl Measurement {
         }
     }
 
-    pub(super) fn of(self, solid: &Solid) -> Quantity {
+    pub(super) fn of_part(self, part: &super::RebuiltPart) -> Quantity {
         let value = match self {
-            Self::SizeX => solid.bounds().size().x,
-            Self::SizeY => solid.bounds().size().y,
-            Self::SizeZ => solid.bounds().size().z,
-            Self::Volume => solid.volume(),
+            Self::SizeX => part.bounds().size().x,
+            Self::SizeY => part.bounds().size().y,
+            Self::SizeZ => part.bounds().size().z,
+            Self::Volume => part.volume(),
         };
         Quantity::new(value, self.dimension())
     }

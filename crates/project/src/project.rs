@@ -347,7 +347,8 @@ impl Project {
     ) -> Result<Self, ProjectError> {
         let solid_of = |model: &ParametricModel, part: &Key| {
             let own = model.parts().iter().find(|own| own.name == *part)?;
-            match &own.first.work {
+            let body = own.single_body()?;
+            match &body.first.work {
                 FirstWork::Imported(solid) => Some(solid.clone()),
                 FirstWork::Pad { .. } => None,
             }

@@ -343,8 +343,8 @@ fn holes_blocking_all_meridians_are_reported_as_faceted() {
 fn through_pocket_on_the_inside_of_a_clevis_cuts_only_one_flange() {
     use feruscad_files::parametric::{
         Depth, FirstFeature, FirstWork, Formula, Key, ModelParts, OutputFormat, ParametricModel,
-        PlannedFeature, PlannedLoop, PlannedOutput, PlannedPart, PlannedPoint, PlannedRule,
-        PlannedSketch, StepOrigin, Support, Work,
+        PlannedFeature, PlannedLoop, PlannedOutput, PlannedPart, PlannedPlane, PlannedPoint,
+        PlannedRule, PlannedSketch, StepOrigin, Support, Work,
     };
     use feruscad_kernel::{FaceName, PlaneName, v2};
     use std::io::{Cursor, Read};
@@ -391,18 +391,18 @@ fn through_pocket_on_the_inside_of_a_clevis_cuts_only_one_flange() {
     )
     .unwrap();
     let own = ModelParts {
-        parts: vec![PlannedPart {
-            name: key("clevis"),
-            first: FirstFeature {
+        parts: vec![PlannedPart::single(
+            key("clevis"),
+            FirstFeature {
                 name: key("base"),
                 work: FirstWork::Pad {
-                    on: PlaneName::Xz,
+                    on: PlannedPlane::canonical(PlaneName::Xz),
                     sketch: sk,
                     height: Formula::mm(20.),
                     origin: StepOrigin::Authored,
                 },
             },
-            then: vec![PlannedFeature {
+            vec![PlannedFeature {
                 name: key("hole"),
                 origin: StepOrigin::Authored,
                 work: Work::Pocket {
@@ -411,7 +411,7 @@ fn through_pocket_on_the_inside_of_a_clevis_cuts_only_one_flange() {
                     depth: Depth::Through,
                 },
             }],
-        }],
+        )],
         outputs: vec![PlannedOutput {
             name: key("freecad"),
             format: OutputFormat::FreeCad,
@@ -422,7 +422,7 @@ fn through_pocket_on_the_inside_of_a_clevis_cuts_only_one_flange() {
         .unwrap()
         .rebuild()
         .unwrap();
-    let volume = built.part(&key("clevis")).unwrap().solid.volume();
+    let volume = built.part(&key("clevis")).unwrap().volume();
     let removed = (40. * 30. - 32. * 14.) * 20. - volume;
     assert!((removed - std::f64::consts::PI * 72.).abs() < 1.);
     let file = built.write(&key("freecad")).unwrap();
