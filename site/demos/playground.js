@@ -492,9 +492,7 @@ function mountPlayground(api) {
       state.values.set(param.name, param.defaultValue);
     }
     syncSliderControls(state);
-    if (state.originalSource !== null) {
-      setEditorSource(state, state.originalSource, { updateHighlight: false });
-    }
+    setEditorSource(state, state.originalSource ?? "", { updateHighlight: false });
     api.restoreDefaults(state.slug, state.token);
     setStatus(state, "idle", idleMessage(state.part));
     updateResetButton(state);
@@ -670,6 +668,18 @@ function mountPlayground(api) {
     }
   }
 
+  function hydrateBaseSource(state, source) {
+    if (typeof source !== "string") return;
+    sourceCache.set(state.slug, source);
+    if (state.originalSource !== null) return;
+    state.originalSource = source;
+    if (state.sliderBaseSource === null) state.sliderBaseSource = source;
+    if (!state.codeDirty && state.applied === null && state.editorSource === "") {
+      setEditorSource(state, source);
+    }
+    updateResetButton(state);
+  }
+
   async function runSliderRebuild(state) {
     clearDebounce(state);
     const overrides = collectOverrides(state);
@@ -682,16 +692,15 @@ function mountPlayground(api) {
     const wasCodeDirty = state.codeDirty;
     let source = wasCodeDirty ? state.editorSource : state.sliderBaseSource;
     if (source == null) {
-      const loadSeq = state.requestSeq;
+      const loadSeq = ++state.requestSeq;
       try {
         source = await loadBaseSource(state.slug, api);
         if (active === state && api.getActiveSlug() === state.slug && api.getSelectionToken() === state.token) {
-          if (state.originalSource == null) state.originalSource = source;
+          hydrateBaseSource(state, source);
         }
         if (!isStillActive(state, loadSeq) || state.codeDirty) {
           return;
         }
-        if (state.sliderBaseSource == null) state.sliderBaseSource = source;
       } catch (error) {
         if (!isStillActive(state, loadSeq) || state.codeDirty) {
           return;
@@ -716,17 +725,15 @@ function mountPlayground(api) {
     clearDebounce(state);
     let source = state.editorSource;
     if (!source && state.originalSource == null) {
-      const loadSeq = state.requestSeq;
+      const loadSeq = ++state.requestSeq;
       try {
         source = await loadBaseSource(state.slug, api);
         if (active === state && api.getActiveSlug() === state.slug && api.getSelectionToken() === state.token) {
-          if (state.originalSource == null) state.originalSource = source;
+          hydrateBaseSource(state, source);
         }
-        if (!isStillActive(state, loadSeq) || state.codeDirty || state.editorSource) {
+        if (!isStillActive(state, loadSeq) || state.codeDirty) {
           return;
         }
-        state.sliderBaseSource = source;
-        setEditorSource(state, source);
       } catch (error) {
         if (!isStillActive(state, loadSeq) || state.codeDirty) {
           return;
@@ -1049,16 +1056,7 @@ function mountPlayground(api) {
   document.addEventListener("feruscad:source-loaded", (event) => {
     const { slug, token, source } = event.detail || {};
     if (!active || active.slug !== slug || active.token !== token) return;
-    if (typeof source !== "string") return;
-    sourceCache.set(slug, source);
-    if (active.originalSource === null) {
-      active.originalSource = source;
-      if (active.sliderBaseSource === null) active.sliderBaseSource = source;
-      if (!active.codeDirty && active.applied === null) {
-        setEditorSource(active, source, { updateHighlight: false });
-      }
-      updateResetButton(active);
-    }
+    hydrateBaseSource(active, source);
   });
 
   document.addEventListener("feruscad:tab-change", (event) => {

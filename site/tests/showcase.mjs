@@ -2104,6 +2104,114 @@ try {
     console.log("PASS late-source regression: delayed fetch did not clobber newer Code edits");
   }
 
+  // Regression (R2 P2 #1): delayed slider fetch completing before initial fetch after Reset must NOT leave the editor empty
+  {
+    const errors = [];
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+
+    const pending = [];
+    await page.route("**/demos/drawer-organizer/model.fcad", async (route) => {
+      await new Promise((resolveGate) => pending.push(resolveGate));
+      await route.continue();
+    });
+
+    await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('#demo-params input[data-param="width"]');
+    await page.waitForFunction(() => !!document.getElementById("playground-reset"));
+
+    // move slider to trigger second model.fcad fetch, then immediately click Reset
+    await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+      el.value = "200";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const waitDeadline = Date.now() + 5000;
+    while (pending.length < 2 && Date.now() < waitDeadline) {
+      await page.waitForTimeout(20);
+    }
+    assert.ok(pending.length >= 2, `expected >= 2 intercepted model.fcad fetches, got ${pending.length}`);
+    await page.click("#playground-reset");
+
+    // release slider fetch (#2) BEFORE initial page fetch (#1)
+    pending[1]();
+    await page.waitForTimeout(80);
+    pending[0]();
+    for (let i = 2; i < pending.length; i += 1) pending[i]();
+
+    await page.waitForFunction(
+      () => (document.getElementById("demo-editor")?.value || "").includes("input width: Length = 140mm"),
+      null,
+      { timeout: 5000 },
+    );
+    const afterReset = await page.evaluate(() => ({
+      editorVal: document.getElementById("demo-editor").value,
+      sourceText: document.getElementById("demo-source").textContent,
+      statusState: document.getElementById("playground-status").dataset.state,
+      resetDisabled: document.getElementById("playground-reset").disabled,
+    }));
+    assert.ok(afterReset.editorVal.includes("input width: Length = 140mm"), "editor must be populated after Reset when slider fetch resolves first");
+    assert.ok(afterReset.sourceText.includes("input width: Length = 140mm"), "highlighted source must match after Reset");
+    assert.equal(afterReset.statusState, "idle");
+    assert.equal(afterReset.resetDisabled, true);
+    assert.deepEqual(errors, [], `reset-order regression errors: ${errors.join("; ")}`);
+    await context.close();
+    console.log("PASS reset-order regression: editor populated even when slider fetch resolves before initial fetch");
+  }
+
+  // Regression (R2 P2 #2): pressing Run before initial source fetch completes must NOT silently abort when page fetch resolves first
+  if (existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"))) {
+    const errors = [];
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+
+    const pending = [];
+    await page.route("**/demos/drawer-organizer/model.fcad", async (route) => {
+      await new Promise((resolveGate) => pending.push(resolveGate));
+      await route.continue();
+    });
+
+    await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector("#code-tab");
+    await page.click("#code-tab");
+    await page.click("#playground-run");
+
+    const waitDeadline = Date.now() + 5000;
+    while (pending.length < 2 && Date.now() < waitDeadline) {
+      await page.waitForTimeout(20);
+    }
+    assert.ok(pending.length >= 2, `expected >= 2 intercepted model.fcad fetches for early Run, got ${pending.length}`);
+
+    // release initial page fetch (#1) BEFORE Run's fetch (#2)
+    pending[0]();
+    await page.waitForFunction(
+      () => (document.getElementById("demo-editor")?.value || "").includes("input width: Length = 140mm"),
+      null,
+      { timeout: 5000 },
+    );
+    pending[1]();
+    for (let i = 2; i < pending.length; i += 1) pending[i]();
+
+    await page.waitForFunction(
+      () => document.getElementById("playground-status")?.dataset.state === "ready",
+      null,
+      { timeout: 30000 },
+    );
+    const runState = await page.evaluate(() => ({
+      statusState: document.getElementById("playground-status").dataset.state,
+      href3mf: document.getElementById("demo-3mf").getAttribute("href"),
+    }));
+    assert.equal(runState.statusState, "ready", "early Run must complete build instead of silently stopping");
+    assert.ok(runState.href3mf.startsWith("blob:"), "early Run must produce rebuilt .3mf download");
+    assert.deepEqual(errors, [], `early-run regression errors: ${errors.join("; ")}`);
+    await context.close();
+    console.log("PASS early-run regression: Run completed even when initial page fetch resolved first");
+  }
+
   assert.deepEqual(notFound, [], `404 requests: ${notFound.join(", ")}`);
   console.log("ALL SHOWCASE CHECKS PASSED");
 } finally {
