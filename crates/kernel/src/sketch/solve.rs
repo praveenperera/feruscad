@@ -73,7 +73,11 @@ impl Conditions<'_> {
 }
 
 /// The places after steps that each make the errors smaller, until they are met or nothing helps
-pub(super) fn moved_until_met(rules: &Conditions<'_>, guesses: &[V2]) -> Result<Vec<V2>, Limit> {
+pub(super) fn moved_until_met(
+    rules: &Conditions<'_>,
+    original: &[Condition],
+    guesses: &[V2],
+) -> Result<Vec<V2>, Limit> {
     let mut at = guesses.to_vec();
     let mut errors = rules.errors(&at);
     // a square linear sketch can be solved directly, unless dependent rules leave it singular
@@ -89,7 +93,9 @@ pub(super) fn moved_until_met(rules: &Conditions<'_>, guesses: &[V2]) -> Result<
         });
     let mut damping = 1e-3;
     for iteration in 0..200 {
-        if square_sum(&errors) <= MET * MET * 1e-4 {
+        // on short legs a small midpoint error in mm can still miss the angle in radians
+        let cost = square_sum(&errors);
+        if cost == 0.0 || (cost <= MET * MET * 1e-4 && original.iter().all(|r| r.off(&at) <= MET)) {
             break;
         }
         let mut slopes = rules.slopes(&at)?;
@@ -108,7 +114,7 @@ pub(super) fn moved_until_met(rules: &Conditions<'_>, guesses: &[V2]) -> Result<
                 .map(|(&p, &[x, y])| p + v2(x, y))
                 .collect();
             let next = rules.errors(&tried);
-            if square_sum(&next) < square_sum(&errors) {
+            if square_sum(&next) < cost {
                 at = tried;
                 errors = next;
                 damping = (damping / 10.0).max(1e-14);
@@ -206,7 +212,8 @@ pub(super) fn rank(mut m: Matrix) -> Result<usize, Limit> {
     for row in &mut m {
         step(row.len())?;
         let scale = row.iter().map(|x| x.abs()).fold(0.0, f64::max);
-        if scale > 0.0 {
+        // differencing two collapsed lengths can leave only rounding noise
+        if scale > 1e-9 {
             for x in row {
                 *x /= scale;
             }

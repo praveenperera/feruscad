@@ -3,7 +3,7 @@
 use std::fs::{metadata, read_dir};
 use std::path::Path;
 
-use super::{Limits, ReadError, corners_of, file_name, has_ending, placements, stem};
+use super::{Limits, ReadError, corners_of, file_name, has_ending, stem, threemf};
 use crate::mesh::Mesh;
 use crate::point::{Point, axis};
 
@@ -87,14 +87,12 @@ pub(crate) fn load(path: &Path, limits: &Limits) -> Result<Vec<Listed>, ReadErro
 
 /// The parts of one file. What it takes of the limit is gone for the next one
 fn load_file(path: &Path, left: &mut Limits) -> Result<Vec<Listed>, ReadError> {
-    // the archive and its unpacked contents each have the limit at the start of this file
-    let limits = *left;
     let data = left.read(path)?;
     let name = file_name(path);
     let stem = stem(&name).to_owned();
     let out = if has_ending(&name, ".3mf") {
         // each placed mesh is a part. An object with several of them has a name for all
-        placements(&data, &limits)?
+        threemf::read(&data, left)?
             .into_iter()
             .map(|p| {
                 alone(

@@ -812,6 +812,41 @@ fn garbled_projects_do_no_harm() {
 }
 
 #[test]
+fn archives_and_unpacked_models_share_the_folder_byte_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let xml = model(
+        "millimeter",
+        &format!(r#"<object id="1">{}</object>"#, cube()),
+        r#"<item objectid="1"/>"#,
+    );
+    let data = packed(&[("3D/3dmodel.model", &xml)]);
+    for name in ["a.3mf", "b.3mf"] {
+        std::fs::write(folder.path().join(name), &data).unwrap();
+    }
+    let mut limits = Limits {
+        bytes: 2 * (data.len() + xml.len()) as u64,
+        ..Limits::USUAL
+    };
+    assert_eq!(read_parts(folder.path(), &limits).unwrap().len(), 2);
+    limits.bytes -= 1;
+    assert!(matches!(read_parts(folder.path(), &limits),
+        Err(ReadError::ThreeMf(ThreeMfError::TooLarge(limit))) if limit == xml.len() as u64 - 1));
+
+    let path = folder.path().join("a.3mf");
+    limits.bytes = (data.len() + xml.len()) as u64;
+    assert_eq!(read_file(&path, &limits).unwrap().len(), 1);
+    assert_eq!(read_project(&path, &limits).unwrap().items.len(), 1);
+    limits.bytes -= 1;
+    for why in [
+        read_file(&path, &limits).unwrap_err(),
+        read_project(&path, &limits).unwrap_err(),
+    ] {
+        assert!(matches!(why,
+            ReadError::ThreeMf(ThreeMfError::TooLarge(limit)) if limit == xml.len() as u64 - 1));
+    }
+}
+
+#[test]
 fn files_in_a_folder_share_one_byte_limit() {
     let folder = tempfile::tempdir().unwrap();
     let data = file(&wedge(0.0, 6.0));

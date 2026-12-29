@@ -16,7 +16,6 @@ pub(crate) use folder::{
 pub(crate) use listed::{Listed, alone, load};
 pub use listed::{Part, read_parts};
 pub use stl::StlError;
-pub(crate) use threemf::Placement;
 pub use threemf::{Body, Item, Material, Plate, Project, Settings, ThreeMfError};
 
 use crate::mesh::Mesh;
@@ -26,7 +25,7 @@ use crate::mesh::Mesh;
 pub struct Limits {
     /// Maximum total bytes read, including lists, certificates and repeated files
     ///
-    /// This also limits how much a 3MF file can unpack to
+    /// For 3MF files, both the archive read from disk and the bytes unpacked count
     pub bytes: u64,
     /// The most triangles of all meshes, each counted as often as the file places it
     ///
@@ -110,16 +109,18 @@ pub struct NamedMesh {
 
 /// Reads an STL file in either form, or the placed meshes of a 3MF file
 pub fn read_file(path: &Path, limits: &Limits) -> Result<Vec<NamedMesh>, ReadError> {
-    let data = bytes(path, limits)?;
+    let mut left = *limits;
+    let data = left.read(path)?;
     let name = file_name(path);
-    read_bytes(&data, &name, limits)
+    read_bytes(&data, &name, &left)
 }
 
 /// Reads the bytes of a file with this name. Its ending tells a 3MF file from an STL file
 pub fn read_bytes(data: &[u8], name: &str, limits: &Limits) -> Result<Vec<NamedMesh>, ReadError> {
     let stem = stem(name);
     if has_ending(name, ".3mf") {
-        return placements(data, limits)?
+        let mut left = *limits;
+        return threemf::read(data, &mut left)?
             .into_iter()
             .map(|p| {
                 let name = if p.name.is_empty() {
@@ -152,7 +153,8 @@ pub fn read_bytes(data: &[u8], name: &str, limits: &Limits) -> Result<Vec<NamedM
 
 /// Reads all that a slicer finds in a 3MF file, supports and modifiers included
 pub fn read_project(path: &Path, limits: &Limits) -> Result<Project, ReadError> {
-    threemf::read_project(&bytes(path, limits)?, limits)
+    let mut left = *limits;
+    threemf::read_project(&left.read(path)?, &left)
 }
 
 /// The corners of each triangle of an STL file in either form
@@ -173,11 +175,6 @@ pub(crate) fn binary_corners(
     limits: &Limits,
 ) -> Result<Vec<[crate::Point; 3]>, StlError> {
     stl::binary(data, limits.triangles)
-}
-
-/// The placed meshes of a 3MF file
-pub(crate) fn placements(data: &[u8], limits: &Limits) -> Result<Vec<Placement>, ReadError> {
-    Ok(threemf::read(data, limits)?)
 }
 
 /// All bytes of a file that is no larger than the limit
