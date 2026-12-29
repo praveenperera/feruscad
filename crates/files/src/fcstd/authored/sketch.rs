@@ -316,6 +316,9 @@ pub(super) fn loss(sketch: &PlannedSketch) -> super::Reason {
                     "path fixed because its strokes cannot be mapped independently to Sketcher"
                 }
                 Outline::Slot { .. } => "slot fixed because its end constraints cannot be bound",
+                Outline::Ellipse { .. } => {
+                    "ellipse fixed because semi-axis constraints cannot be bound in Sketcher"
+                }
                 Outline::Loop(_) => "nested outline fixed because its constraints cannot be bound",
             };
         }

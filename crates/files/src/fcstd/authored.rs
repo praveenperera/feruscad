@@ -15,8 +15,8 @@ use crate::history::sketch::Sketched;
 use crate::history::{Finish, Similarity, Step};
 use crate::parametric::{
     Depth, FirstWork, Formula, FormulaExpr, FormulaOp, HistoryMode, Key, Operand, OutputError,
-    Parameters, PatternLayout, PlannedBody, PlannedDrillHead, PlannedLoop, PlannedPlane,
-    PlannedShapeOp, PlannedTransform, Rebuilt, RebuiltBody, Support, Work,
+    Parameters, PatternLayout, PlannedAdvancedOp, PlannedBody, PlannedDrillHead, PlannedLoop,
+    PlannedPlane, PlannedShapeOp, PlannedTransform, Rebuilt, RebuiltBody, Support, Work,
 };
 
 type Bindings = Vec<(String, String)>;
@@ -271,6 +271,35 @@ fn feature(
                     PlannedShapeOp::Mirror(_) => {
                         "intermediate mirror fixed because it cannot be a PartDesign tip"
                     }
+                    PlannedShapeOp::Advanced(adv) => match adv.as_ref() {
+                        PlannedAdvancedOp::Blend { .. } => {
+                            "blend fixed because smooth union sampling cannot be bound"
+                        }
+                        PlannedAdvancedOp::ShellAround { .. } => {
+                            "outward shell fixed because open faces lack stable FreeCAD references"
+                        }
+                        PlannedAdvancedOp::Thicken { .. } => {
+                            "thicken fixed because face selections lack stable FreeCAD references"
+                        }
+                        PlannedAdvancedOp::Draft { .. } => {
+                            "draft fixed because neutral plane and face selections cannot be bound"
+                        }
+                        PlannedAdvancedOp::Stretch { .. } => {
+                            "stretch fixed because split-plane deformation has no FreeCAD feature"
+                        }
+                        PlannedAdvancedOp::MoveFaces { .. } => {
+                            "move faces fixed because face offsets lack stable FreeCAD references"
+                        }
+                        PlannedAdvancedOp::PushFaces { .. } => {
+                            "push faces fixed because face regions lack stable FreeCAD references"
+                        }
+                        PlannedAdvancedOp::RoundFiltered { .. } => {
+                            "filtered fillet fixed because edge queries cannot be bound in FreeCAD"
+                        }
+                        PlannedAdvancedOp::ChamferFiltered { .. } => {
+                            "filtered chamfer fixed because edge queries cannot be bound in FreeCAD"
+                        }
+                    },
                 });
             }
             Work::Boolean {

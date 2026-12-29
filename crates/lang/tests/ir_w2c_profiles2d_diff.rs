@@ -215,9 +215,13 @@ fn phone_stand() {
 #[test]
 fn cable_organizer_fixed_pattern() {
     let text = include_str!("../../../site/demos/cable-organizer/model.fcad");
-    omitted(text);
-    // The number of solid tools is dynamic. Specialize the pattern, then
-    // compare with the original unmodified program at each matching count.
+    assert!(
+        lower(&Source::new("organizer-full.fcad", text), key("model"))
+            .unwrap()
+            .into_complete()
+            .is_ok()
+    );
+    // Also verify specializing the dynamic count still compares cleanly.
     let original = Source::new("organizer.fcad", text);
     let fixed = text
         .split("test \"")
@@ -270,8 +274,13 @@ fn bracket_before_edge_selection() {
 #[test]
 fn manifold_before_revolved_bends() {
     let text = include_str!("../../../models/ladder/crossing-manifold.fcad");
-    omitted(text);
-    // The bends are revolutions and mirrored tools, outside planar lowering.
+    assert!(
+        lower(&Source::new("manifold-full.fcad", text), key("model"))
+            .unwrap()
+            .into_complete()
+            .is_ok()
+    );
+    // Also verify the planar subset before the revolved bends still compares cleanly.
     let stock = text.split("    let branch").next().unwrap();
     let pipe = text
         .lines()

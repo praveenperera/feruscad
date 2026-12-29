@@ -760,6 +760,18 @@ fn build() -> Result<Design> {{
                 );
                 continue;
             }
+            if name == "place" {
+                let model = result.unwrap().into_complete().unwrap();
+                assert_eq!(
+                    model.occurrences()[0].place.point(v3(0., 0., 0.)),
+                    v3(7., 0., 0.)
+                );
+                assert!(matches!(
+                    replay(&model, design.parts()),
+                    Replay::Editable(_)
+                ));
+                continue;
+            }
             let super::Fidelity::PartialEditableIr(losses) =
                 super::measure(&source, design.parts(), result)
             else {
@@ -1280,7 +1292,7 @@ fn build() -> Result<Design> {{
 #[should_panic(expected = "pin: placement changed")]
 fn a_siblings_placement_loss_cannot_hide_a_shifted_pin() {
     let source = pin_with(
-        r#"part("other", rectangle(width: 8mm, height: 6mm)?.extrude(3mm)?, place: (15mm,0mm,0mm))?, "#,
+        r#"part("other", rectangle(width: 8mm, height: 6mm)?.extrude(3mm)?, place: (height,0mm,0mm))?, "#,
     );
     let design = evaluate(&source, &[]);
     let Capture::Partial(partial) = lower(&source, key("model")).unwrap() else {

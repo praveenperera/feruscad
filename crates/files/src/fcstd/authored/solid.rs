@@ -3,8 +3,8 @@ use super::{Bindings, Profile, Reason, bind, bind_plane, expression, sketch};
 use crate::fcstd::object::{Id, Kind, Objects};
 use crate::history::{Origin, PrimitiveKind};
 use crate::parametric::{
-    Formula, Parameters, PlannedDirection, PlannedLoop, PlannedMechanical, PlannedPlane,
-    PlannedShape, PlannedSketch, RebuiltBody, SketchState,
+    Formula, Parameters, PlannedAdvancedShape, PlannedDirection, PlannedLoop, PlannedMechanical,
+    PlannedPlane, PlannedShape, PlannedSketch, RebuiltBody, SketchState,
 };
 use feruscad_kernel::{Affine2, Direction, Loop, Placement, RectanglePosition, V3, v2, v3};
 
@@ -291,6 +291,22 @@ pub(super) fn shape(
         }
         PlannedShape::Hull(_) => {
             return Err("convex hull fixed because FreeCAD has no equivalent Part feature");
+        }
+        PlannedShape::Advanced(adv) => {
+            return Err(match adv.as_ref() {
+                PlannedAdvancedShape::Sweep { .. } => {
+                    "sweep fixed because sweep path and orientation cannot be bound"
+                }
+                PlannedAdvancedShape::SweepBetween { .. } => {
+                    "section sweep fixed because multi-profile paths cannot be bound"
+                }
+                PlannedAdvancedShape::BeveledExtrude { .. } => {
+                    "beveled extrusion fixed because end bevels cannot be bound"
+                }
+                PlannedAdvancedShape::ThreadRidge { .. } => {
+                    "thread ridge fixed because helical tooth geometry cannot be bound"
+                }
+            });
         }
     };
     Ok(Native::Primitive(kind, place, bindings))
