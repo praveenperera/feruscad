@@ -55,6 +55,7 @@ impl Rule {
             Self::Length | Self::NonnegativeLength => Sized::length(label, formula),
             Self::Pressure => Sized::angle(label, formula),
             _ => Sized {
+                positive: false,
                 label,
                 formula,
                 dimension: Dimension::NONE,

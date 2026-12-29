@@ -23,6 +23,11 @@ pub(super) enum SegmentText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum ProfileText {
+    Ellipse {
+        center: [FormulaText; 2],
+        radius_x: FormulaText,
+        radius_y: FormulaText,
+    },
     Path {
         start: [FormulaText; 2],
         segments: Vec<SegmentText>,
@@ -85,6 +90,15 @@ impl SegmentText {
 impl ProfileText {
     pub(super) fn of(profile: &PlannedProfile2d) -> Written<Self> {
         Ok(match profile {
+            PlannedProfile2d::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+            } => Self::Ellipse {
+                center: pair(center.each_ref(), FormulaText::of)?,
+                radius_x: FormulaText::of(radius_x)?,
+                radius_y: FormulaText::of(radius_y)?,
+            },
             PlannedProfile2d::Path {
                 start,
                 segments,
@@ -130,6 +144,15 @@ impl ProfileText {
 
     pub(super) fn profile(self) -> Read<PlannedProfile2d> {
         Ok(match self {
+            Self::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+            } => PlannedProfile2d::Ellipse {
+                center: pair(center, |v| v.formula())?,
+                radius_x: radius_x.formula()?,
+                radius_y: radius_y.formula()?,
+            },
             Self::Path {
                 start,
                 segments,

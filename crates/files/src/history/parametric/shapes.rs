@@ -1,5 +1,7 @@
 //! Editable solid features. Only the numeric history handed to extrusion writers is fixed.
 
+#[path = "advanced.rs"]
+pub(crate) mod advanced;
 use super::rebuild::{Growing, Step, first_pad};
 use super::{
     FirstWork, Formula, Key, ModelError, ModelParts, Operand, Parameters, PlannedBody,
@@ -7,6 +9,7 @@ use super::{
 };
 use super::{Origin, PlannedRule, PlannedTransform};
 use crate::history::{FixedReason, History, graph::FeatureKind};
+use advanced::{PlannedAdvancedOp, PlannedAdvancedShape};
 use feruscad_kernel::{
     self as k, Affine, Axis, Direction, FaceName, Plane, Solid, Tolerance, V3, Wire, v2, v3,
 };
@@ -35,6 +38,8 @@ pub enum PlannedPath3D {
 #[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs, reason = "dimensions are named for their geometry")]
 pub enum PlannedShape {
+    /// Additional editable geometry.
+    Advanced(Box<PlannedAdvancedShape>),
     /// A frustum or a cone with either end pointed, rising along the plane normal.
     Cone {
         on: PlannedPlane,
@@ -76,6 +81,8 @@ pub enum PlannedShape {
 #[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs, reason = "dimensions are named for their geometry")]
 pub enum PlannedShapeOp {
+    /// Additional editable geometry.
+    Advanced(Box<PlannedAdvancedOp>),
     /// Reflect in a datum plane.
     Mirror(PlannedPlane),
     /// Scale along the part axes about a point (the origin by default).
@@ -96,6 +103,7 @@ pub enum PlannedShapeOp {
 
 fn numbers<'a>(label: &'static str, values: &'a [Formula]) -> impl Iterator<Item = Sized<'a>> {
     values.iter().map(move |formula| Sized {
+        positive: false,
         label,
         formula,
         dimension: Dimension::NONE,
@@ -109,6 +117,7 @@ fn lengths<'a>(label: &'static str, values: &'a [Formula]) -> impl Iterator<Item
 impl PlannedShape {
     pub(crate) fn kind(&self) -> FeatureKind {
         match self {
+            Self::Advanced(a) => a.kind(),
             Self::Cone { .. } => FeatureKind::Cone,
             Self::Sphere { .. } => FeatureKind::Ball,
             Self::Torus { .. } => FeatureKind::Ring,
@@ -121,6 +130,7 @@ impl PlannedShape {
 
     pub(super) fn sketch(&self) -> Option<&PlannedSketch> {
         match self {
+            Self::Advanced(a) => a.sketch(),
             Self::Revolve { sketch, .. } => Some(sketch),
             Self::Loft { sections } => sections.first().map(|s| &s.sketch),
             _ => None,
@@ -131,6 +141,7 @@ impl PlannedShape {
     pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
         let mut all = Vec::new();
         match self {
+            Self::Advanced(a) => return a.sizes(),
             Self::Cone {
                 on,
                 bottom_radius,
@@ -211,6 +222,7 @@ impl PlannedShape {
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         let mut all = Vec::new();
         match self {
+            Self::Advanced(a) => return a.formulas_mut(),
             Self::Cone {
                 on,
                 bottom_radius,
@@ -287,6 +299,7 @@ impl PlannedShape {
         let rules =
             |sketch: &'a PlannedSketch| sketch.rules().iter().map(move |rule| (name, origin, rule));
         match self {
+            Self::Advanced(a) => out.extend(a.sketches().into_iter().flat_map(rules)),
             Self::Revolve { sketch, .. } => out.extend(rules(sketch)),
             Self::Loft { sections } => out.extend(sections.iter().flat_map(|s| rules(&s.sketch))),
             Self::Hull(tools) => {
@@ -320,11 +333,7 @@ impl PlannedBody {
         for step in &self.then {
             if let Some(body) = step.construction() {
                 body.collect_constraints(out);
-            } else if let Work::Boolean {
-                tool: Operand::Shape(shape),
-                ..
-            } = &step.work
-            {
+            } else if let Some(Operand::Shape(shape)) = step.tool() {
                 shape.constraints(&step.name, step.origin.into(), out);
             } else if let Some(sketch) = step.sketch() {
                 out.extend(
@@ -373,6 +382,7 @@ impl PlannedBody {
 impl PlannedShapeOp {
     pub(crate) fn kind(&self) -> FeatureKind {
         match self {
+            Self::Advanced(a) => a.kind(),
             Self::Mirror(_) => FeatureKind::Mirror,
             Self::Resize { .. } => FeatureKind::Resize,
             Self::Shell { .. } => FeatureKind::Shell,
@@ -382,6 +392,7 @@ impl PlannedShapeOp {
     }
     pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
+            Self::Advanced(a) => a.sizes(),
             Self::Mirror(on) => on.sizes(),
             Self::Resize { scale, about } => numbers("scale", scale)
                 .chain(about.iter().flat_map(|p| lengths("about", p)))
@@ -393,6 +404,7 @@ impl PlannedShapeOp {
     }
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match self {
+            Self::Advanced(a) => a.formulas_mut(),
             Self::Mirror(on) => on.formulas_mut(),
             Self::Resize { scale, about } => {
                 scale.iter_mut().chain(about.iter_mut().flatten()).collect()
@@ -404,6 +416,7 @@ impl PlannedShapeOp {
     }
     pub(super) fn faces(&self) -> Vec<&FaceName> {
         match self {
+            Self::Advanced(a) => a.faces(),
             Self::Shell { open_faces, .. } => open_faces.iter().collect(),
             _ => Vec::new(),
         }
@@ -426,12 +439,12 @@ impl ModelParts {
                 feature: step.name.clone(),
                 why,
             };
+            if let Some(Operand::Shape(shape)) = step.tool() {
+                self.check_shape(&step.name, shape)?;
+            }
             match &step.work {
-                Work::Boolean {
-                    tool: Operand::Shape(shape),
-                    ..
-                } => self.check_shape(&step.name, shape)?,
                 Work::Move(PlannedTransform::ShapeOp(op)) => match op.as_ref() {
+                    PlannedShapeOp::Advanced(op) => op.check(&step.name, &self.parameters)?,
                     PlannedShapeOp::Resize { scale, .. } => {
                         for factor in scale {
                             if value(factor)? <= 0. {
@@ -521,6 +534,7 @@ impl ModelParts {
                     ));
                 }
             }
+            PlannedShape::Advanced(a) => a.check(name, &self.parameters)?,
             PlannedShape::Loft { sections } if sections.len() < 2 => {
                 return Err(invalid("loft needs at least two sections"));
             }
@@ -573,6 +587,21 @@ impl Build<'_> {
         on.resolve(self.parameters).map_err(|e| self.step.frame(e))
     }
 
+    fn wire(&self, path: &PlannedPath3D) -> Result<Wire, RebuildError> {
+        match path {
+            PlannedPath3D::Polyline(points) => Wire::lines(
+                &points
+                    .iter()
+                    .map(|p| self.point(p))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            PlannedPath3D::Arc(points) => {
+                let [a, b, c] = points.as_ref();
+                Wire::arc_through(self.point(a)?, self.point(b)?, self.point(c)?)
+            }
+        }
+        .map_err(self.step.shape())
+    }
     fn sheet(
         &self,
         on: &PlannedPlane,
@@ -605,6 +634,7 @@ impl Build<'_> {
         let bad = self.step.shape();
         let tolerance = Tolerance::STANDARD;
         match shape {
+            PlannedShape::Advanced(a) => self.advanced_shape(a, states),
             PlannedShape::Cone {
                 on,
                 bottom_radius,
@@ -683,19 +713,7 @@ impl Build<'_> {
                     .map_err(|e| self.failure(e))
             }
             PlannedShape::Pipe { path, radius } => {
-                let wire = match path {
-                    PlannedPath3D::Polyline(points) => Wire::lines(
-                        &points
-                            .iter()
-                            .map(|p| self.point(p))
-                            .collect::<Result<Vec<_>, _>>()?,
-                    ),
-                    PlannedPath3D::Arc(points) => {
-                        let [a, b, c] = points.as_ref();
-                        Wire::arc_through(self.point(a)?, self.point(b)?, self.point(c)?)
-                    }
-                }
-                .map_err(&bad)?;
+                let wire = self.wire(path)?;
                 let disk = k::Loop::circle(self.value(radius)?)
                     .and_then(k::Profile::new)
                     .map_err(bad)?;
@@ -724,10 +742,12 @@ impl Build<'_> {
         }
     }
 
-    fn apply(&self, op: &PlannedShapeOp, before: &Solid) -> Result<Solid, RebuildError> {
+    fn apply(&self, op: &PlannedShapeOp, stock: &mut Growing) -> Result<Solid, RebuildError> {
         let tolerance = Tolerance::STANDARD;
         let bad = self.step.shape();
+        let before = &stock.solid;
         let made = match op {
+            PlannedShapeOp::Advanced(a) => return self.advanced_op(a, stock),
             PlannedShapeOp::Mirror(on) => {
                 return before.moved(Affine::mirror(self.plane(on)?)).map_err(bad);
             }
@@ -795,7 +815,7 @@ impl PlannedShapeOp {
         parameters: &Parameters,
         stock: &mut Growing,
     ) -> Result<(), RebuildError> {
-        let solid = Build { step, parameters }.apply(self, &stock.solid)?;
+        let solid = Build { step, parameters }.apply(self, stock)?;
         stock.solid = Arc::new(solid);
         stock.history = History::fixed(stock.solid.clone(), FixedReason::Step("solid operation"));
         Ok(())

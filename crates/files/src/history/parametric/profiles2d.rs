@@ -39,6 +39,12 @@ pub enum ProfileBoolOp {
 #[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs, reason = "the variants explain their fields")]
 pub enum PlannedProfile2d {
+    /// Axis-aligned ellipse with positive semi-axes in sketch coordinates.
+    Ellipse {
+        center: [Formula; 2],
+        radius_x: Formula,
+        radius_y: Formula,
+    },
     /// A closed path. A final straight segment fills any gap back to the start.
     Path {
         start: [Formula; 2],
@@ -114,7 +120,10 @@ impl PlannedProfile2d {
                 points
             }
             Self::Offset { base, .. } => base.points(),
-            Self::Path { .. } | Self::Slot { .. } | Self::RegularPolygon { .. } => vec![],
+            Self::Ellipse { .. }
+            | Self::Path { .. }
+            | Self::Slot { .. }
+            | Self::RegularPolygon { .. } => vec![],
         }
     }
 
@@ -138,6 +147,16 @@ impl PlannedProfile2d {
                 }
                 sizes
             }
+            Self::Ellipse {
+                center: [x, y],
+                radius_x,
+                radius_y,
+            } => vec![
+                Sized::length("x", x),
+                Sized::length("y", y),
+                Sized::positive("radius_x", radius_x),
+                Sized::positive("radius_y", radius_y),
+            ],
             Self::Slot { from, to, width } => {
                 let mut sizes = Vec::from(xy(from.each_ref()));
                 sizes.extend(xy(to.each_ref()));
@@ -154,6 +173,7 @@ impl PlannedProfile2d {
                 Sized::length("y", y),
                 Sized::length("radius", radius),
                 Sized {
+                    positive: false,
                     label: "sides",
                     formula: sides,
                     dimension: Dimension::NONE,
@@ -191,6 +211,11 @@ impl PlannedProfile2d {
                 }
                 formulas
             }
+            Self::Ellipse {
+                center: [x, y],
+                radius_x,
+                radius_y,
+            } => vec![x, y, radius_x, radius_y],
             Self::Slot {
                 from: [a, b],
                 to: [c, d],
@@ -225,6 +250,15 @@ impl PlannedProfile2d {
         let point =
             |[x, y]: &[Formula; 2]| -> Result<_, NoDrawing> { Ok(v2(length(x)?, length(y)?)) };
         let outline = match self {
+            Self::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+            } => {
+                let at = point(center)?;
+                Loop::ellipse(length(radius_x)?, length(radius_y)?)?
+                    .moved(Affine2::shift(at.x, at.y))?
+            }
             Self::Path {
                 start, segments, ..
             } => {

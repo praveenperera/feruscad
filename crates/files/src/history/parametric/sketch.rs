@@ -123,6 +123,7 @@ struct Group<'a> {
 
 /// A formula with what it stands for in its place
 pub(crate) struct Sized<'a> {
+    pub(super) positive: bool,
     pub(crate) label: &'static str,
     pub(crate) formula: &'a Formula,
     pub(crate) dimension: Dimension,
@@ -131,14 +132,22 @@ pub(crate) struct Sized<'a> {
 impl<'a> Sized<'a> {
     pub(super) fn length(label: &'static str, formula: &'a Formula) -> Self {
         Self {
+            positive: false,
             label,
             formula,
             dimension: Dimension::LENGTH,
         }
     }
 
+    pub(super) fn positive(label: &'static str, formula: &'a Formula) -> Self {
+        Self {
+            positive: true,
+            ..Self::length(label, formula)
+        }
+    }
     pub(super) fn angle(label: &'static str, formula: &'a Formula) -> Self {
         Self {
+            positive: false,
             label,
             formula,
             dimension: Dimension::ANGLE,

@@ -60,6 +60,7 @@ impl PlannedMate {
             PlannedMateRule::Coincident | PlannedMateRule::Concentric => Vec::new(),
             PlannedMateRule::Distance(gap) => vec![Sized::length("gap", gap)],
             PlannedMateRule::Angle(angle) => vec![Sized {
+                positive: false,
                 label: "angle",
                 formula: angle,
                 dimension: Dimension::ANGLE,

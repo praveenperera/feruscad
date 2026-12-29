@@ -1,5 +1,6 @@
 //! A parametric model in JSON, and the way back to one that is checked
 
+mod advanced;
 mod mechanical;
 mod profiles2d;
 mod shapes;
@@ -1002,7 +1003,9 @@ impl StepText {
                     PatternOp::Body => PatternOpText::Body,
                 },
             },
-            Work::Move(PlannedTransform::ShapeOp(op)) => WorkText::ShapeOp(ShapeOpText::of(op)?),
+            Work::Move(PlannedTransform::ShapeOp(op)) => {
+                WorkText::ShapeOp(ShapeOpText::of(op, remaining)?)
+            }
             Work::Move(by) => WorkText::Move(TransformText::of(by)?),
             Work::Boolean { op, tool } => {
                 let tool = OperandText::of(tool, remaining)?;
@@ -1052,7 +1055,7 @@ impl StepText {
                     PatternOpText::Body => PatternOp::Body,
                 },
             }),
-            WorkText::ShapeOp(op) => Work::ShapeOp(op.operation()?),
+            WorkText::ShapeOp(op) => Work::ShapeOp(op.operation(remaining)?),
             WorkText::Move(by) => Work::Move(by.motion()?),
             WorkText::Join(tool) => tool.boolean(Boolean::Join, remaining)?,
             WorkText::Cut(tool) => tool.boolean(Boolean::Cut, remaining)?,

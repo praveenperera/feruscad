@@ -7,6 +7,7 @@
 //! that depends on it
 
 mod assembly;
+pub use shapes::advanced::{PlannedAdvancedOp, PlannedAdvancedShape, PlannedEdgeFilter};
 mod feature;
 mod fits;
 mod formula;
@@ -370,7 +371,15 @@ impl ModelParts {
     fn check_sizes(&self, of: &str, sizes: Vec<sketch::Sized<'_>>) -> Result<(), ModelError> {
         for own in sizes {
             let value = self.parameters.as_kind(own.formula, own.dimension);
-            value.map_err(|why| formula_error(&format!("{} of {of}", own.label), why))?;
+            let value =
+                value.map_err(|why| formula_error(&format!("{} of {of}", own.label), why))?;
+            if own.positive && value <= 0. {
+                return Err(ModelError::InvalidSize {
+                    of: of.into(),
+                    label: own.label,
+                    value,
+                });
+            }
         }
         Ok(())
     }

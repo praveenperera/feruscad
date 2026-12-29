@@ -382,7 +382,7 @@ impl Step<'_> {
         }
     }
 
-    fn edge(&self) -> impl Fn(EdgeError) -> RebuildError {
+    pub(super) fn edge(&self) -> impl Fn(EdgeError) -> RebuildError {
         let of = self.to_string();
         move |why| RebuildError::Edge {
             of: of.clone(),
@@ -704,7 +704,7 @@ impl Growing {
         })
     }
 
-    fn operand(
+    pub(super) fn operand(
         &mut self,
         step: &Step<'_>,
         tool: &Operand,

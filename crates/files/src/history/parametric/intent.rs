@@ -209,6 +209,7 @@ impl Check {
             Self::Measured {
                 measurement, size, ..
             } => vec![Sized {
+                positive: false,
                 label: "limit",
                 formula: size,
                 dimension: measurement.dimension(),

@@ -500,16 +500,19 @@ impl FirstFeature {
 }
 
 impl PlannedFeature {
-    pub(crate) fn construction(&self) -> Option<&PlannedBody> {
+    pub(super) fn tool(&self) -> Option<&Operand> {
         match &self.work {
-            Work::Pattern(pattern) => match pattern.tool() {
-                Some(Operand::Construction(body)) => Some(body),
-                _ => None,
-            },
-            Work::Boolean {
-                tool: Operand::Construction(body),
-                ..
-            } => Some(body),
+            Work::Boolean { tool, .. } => Some(tool),
+            Work::Pattern(p) => p.tool(),
+            _ => self
+                .work
+                .advanced()
+                .and_then(super::PlannedAdvancedOp::tool),
+        }
+    }
+    pub(crate) fn construction(&self) -> Option<&PlannedBody> {
+        match self.tool() {
+            Some(Operand::Construction(body)) => Some(body),
             _ => None,
         }
     }
@@ -517,26 +520,7 @@ impl PlannedFeature {
     fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         match &mut self.work {
             Work::Pattern(pattern) => pattern.formulas_mut(),
-            Work::Boolean {
-                tool: Operand::Mechanical(m),
-                ..
-            } => m.formulas_mut(),
-            Work::Boolean {
-                tool: Operand::Shape(shape),
-                ..
-            } => shape.formulas_mut(),
-            Work::Boolean {
-                tool: Operand::Construction(body),
-                ..
-            } => body.formulas_mut(),
-            Work::Boolean {
-                tool: Operand::Prism { on, sketch, height },
-                ..
-            } => {
-                let mut all = on.formulas_mut();
-                all.extend(with_sketch(sketch, Some(height)));
-                all
-            }
+            Work::Boolean { tool, .. } => tool.formulas_mut(),
             Work::Pad { on, sketch, height } => {
                 let mut all = match on {
                     Support::Plane(plane) => plane.formulas_mut(),
@@ -562,24 +546,10 @@ impl PlannedFeature {
 
     pub(crate) fn sketch(&self) -> Option<&PlannedSketch> {
         match &self.work {
-            Work::Boolean {
-                tool: Operand::Shape(shape),
-                ..
-            } => shape.sketch(),
-            Work::Boolean {
-                tool: Operand::Construction(_) | Operand::Mechanical(_),
-                ..
-            } => None,
-            Work::Boolean {
-                tool: Operand::Prism { sketch, .. },
-                ..
+            Work::Pad { sketch, .. } | Work::Pocket { sketch, .. } => Some(sketch),
+            Work::Pattern(_) | Work::Boolean { .. } | Work::Move(PlannedTransform::ShapeOp(_)) => {
+                self.tool().and_then(Operand::sketch)
             }
-            | Work::Pad { sketch, .. }
-            | Work::Pocket { sketch, .. } => Some(sketch),
-            Work::Pattern(pattern) => match pattern.tool() {
-                Some(Operand::Prism { sketch, .. }) => Some(sketch),
-                _ => None,
-            },
             Work::Move(_) | Work::Round { .. } | Work::Chamfer { .. } => None,
         }
     }
@@ -587,26 +557,7 @@ impl PlannedFeature {
     /// The sizes of the step itself (including datum plane formulas), without those of its sketch
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         match &self.work {
-            Work::Boolean {
-                tool: Operand::Shape(shape),
-                ..
-            } => shape.sizes(),
-            Work::Boolean {
-                tool: Operand::Construction(_),
-                ..
-            } => Vec::new(),
-            Work::Boolean {
-                tool: Operand::Mechanical(m),
-                ..
-            } => m.sizes(),
-            Work::Boolean {
-                tool: Operand::Prism { on, height, .. },
-                ..
-            } => {
-                let mut all = on.sizes();
-                all.push(Sized::length("height", height));
-                all
-            }
+            Work::Boolean { tool, .. } => tool.sizes(),
             Work::Pad { on, height, .. } => {
                 let mut all = match on {
                     Support::Plane(plane) => plane.sizes(),
@@ -894,6 +845,40 @@ impl PlannedBody {
                 names.iter().map(ToString::to_string).collect()
             }
             FirstWork::Pad { .. } | FirstWork::Mechanical(_) | FirstWork::Shape(_) => Vec::new(),
+        }
+    }
+}
+
+impl Operand {
+    pub(super) fn sizes(&self) -> Vec<Sized<'_>> {
+        match self {
+            Self::Shape(shape) => shape.sizes(),
+            Self::Construction(_) => Vec::new(),
+            Self::Mechanical(m) => m.sizes(),
+            Self::Prism { on, height, .. } => {
+                let mut all = on.sizes();
+                all.push(Sized::length("height", height));
+                all
+            }
+        }
+    }
+    fn sketch(&self) -> Option<&PlannedSketch> {
+        match self {
+            Self::Shape(shape) => shape.sketch(),
+            Self::Prism { sketch, .. } => Some(sketch),
+            _ => None,
+        }
+    }
+    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        match self {
+            Self::Shape(shape) => shape.formulas_mut(),
+            Self::Mechanical(m) => m.formulas_mut(),
+            Self::Construction(body) => body.formulas_mut(),
+            Self::Prism { on, sketch, height } => {
+                let mut all = on.formulas_mut();
+                all.extend(with_sketch(sketch, Some(height)));
+                all
+            }
         }
     }
 }

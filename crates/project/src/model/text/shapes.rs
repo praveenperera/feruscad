@@ -3,11 +3,12 @@
 use super::super::FormulaTextError;
 use super::*;
 use feruscad_files::parametric::Formula;
-use feruscad_files::parametric::{PlannedPath3D, PlannedSection, PlannedShape, PlannedShapeOp};
+use feruscad_files::parametric::{PlannedSection, PlannedShape, PlannedShapeOp};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum ShapeText {
+    Advanced(Box<advanced::AdvancedShapeText>),
     Cone {
         on: PlaneText,
         bottom_radius: FormulaText,
@@ -58,6 +59,7 @@ pub(super) enum PathText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum ShapeOpText {
+    Advanced(Box<advanced::AdvancedOpText>),
     Mirror(PlaneText),
     Resize {
         scale: [FormulaText; 3],
@@ -75,17 +77,20 @@ pub(super) enum ShapeOpText {
     },
 }
 
-fn point_text(p: &[Formula; 3]) -> Result<[FormulaText; 3], FormulaTextError> {
+pub(super) fn point_text(p: &[Formula; 3]) -> Result<[FormulaText; 3], FormulaTextError> {
     triple(p.each_ref(), FormulaText::of)
 }
 
-fn point(p: [FormulaText; 3]) -> Result<[Formula; 3], FormulaTextError> {
+pub(super) fn point(p: [FormulaText; 3]) -> Result<[Formula; 3], FormulaTextError> {
     triple(p, |f| f.formula())
 }
 
 impl ShapeText {
     pub(super) fn of(shape: &PlannedShape, remaining: usize) -> Written<Self> {
         Ok(match shape {
+            PlannedShape::Advanced(a) => {
+                Self::Advanced(Box::new(advanced::AdvancedShapeText::of(a)?))
+            }
             PlannedShape::Cone {
                 on,
                 bottom_radius,
@@ -132,10 +137,7 @@ impl ShapeText {
                 })?,
             },
             PlannedShape::Pipe { path, radius } => Self::Pipe {
-                path: match path {
-                    PlannedPath3D::Polyline(p) => PathText::Polyline(each(p, point_text)?),
-                    PlannedPath3D::Arc(p) => PathText::Arc(triple(p.each_ref(), point_text)?),
-                },
+                path: PathText::of(path)?,
                 radius: FormulaText::of(radius)?,
             },
             PlannedShape::Hull(operands) => {
@@ -150,6 +152,7 @@ impl ShapeText {
 
     pub(super) fn shape(self, remaining: usize) -> Read<PlannedShape> {
         Ok(match self {
+            Self::Advanced(a) => PlannedShape::Advanced(Box::new(a.decode()?)),
             Self::Cone {
                 on,
                 bottom_radius,
@@ -200,10 +203,7 @@ impl ShapeText {
                 })?,
             },
             Self::Pipe { path, radius } => PlannedShape::Pipe {
-                path: match path {
-                    PathText::Polyline(p) => PlannedPath3D::Polyline(each(p, point)?),
-                    PathText::Arc(p) => PlannedPath3D::Arc(Box::new(triple(p, point)?)),
-                },
+                path: path.path()?,
                 radius: radius.formula()?,
             },
             Self::Hull(operands) => {
@@ -221,8 +221,11 @@ impl ShapeText {
 }
 
 impl ShapeOpText {
-    pub(super) fn of(op: &PlannedShapeOp) -> Written<Self> {
+    pub(super) fn of(op: &PlannedShapeOp, remaining: usize) -> Written<Self> {
         Ok(match op {
+            PlannedShapeOp::Advanced(a) => {
+                Self::Advanced(Box::new(advanced::AdvancedOpText::of(a, remaining)?))
+            }
             PlannedShapeOp::Mirror(on) => Self::Mirror(PlaneText::of(on)?),
             PlannedShapeOp::Resize { scale, about } => Self::Resize {
                 scale: point_text(scale)?,
@@ -244,8 +247,9 @@ impl ShapeOpText {
         })
     }
 
-    pub(super) fn operation(self) -> Read<PlannedShapeOp> {
+    pub(super) fn operation(self, remaining: usize) -> Read<PlannedShapeOp> {
         Ok(match self {
+            Self::Advanced(a) => PlannedShapeOp::Advanced(Box::new(a.decode(remaining)?)),
             Self::Mirror(on) => PlannedShapeOp::Mirror(on.plane(None)?),
             Self::Resize { scale, about } => PlannedShapeOp::Resize {
                 scale: point(scale)?,

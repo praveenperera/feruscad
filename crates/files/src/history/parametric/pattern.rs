@@ -156,22 +156,14 @@ impl PlannedPattern {
             }
         }
         if let PatternOp::Cut(t) | PatternOp::Join(t) = &mut self.op {
-            match t {
-                Operand::Construction(body) => all.extend(body.formulas_mut()),
-                Operand::Mechanical(m) => all.extend(m.formulas_mut()),
-                Operand::Shape(s) => all.extend(s.formulas_mut()),
-                Operand::Prism { on, sketch, height } => {
-                    all.extend(on.formulas_mut());
-                    all.extend(sketch.formulas_mut());
-                    all.push(height);
-                }
-            }
+            all.extend(t.formulas_mut());
         }
         all
     }
 
     pub(in super::super) fn sizes(&self) -> Vec<Sized<'_>> {
         let number = |label, formula| Sized {
+            positive: false,
             label,
             formula,
             dimension: Dimension::NONE,
@@ -209,21 +201,8 @@ impl PlannedPattern {
                 all.extend(step_angle.iter().map(|f| Sized::angle("step_angle", f)));
             }
         }
-        match self.tool() {
-            Some(Operand::Prism { on, height, .. }) => {
-                all.extend(on.sizes());
-                all.push(Sized::length("height", height));
-            }
-            Some(Operand::Mechanical(m)) => all.extend(m.sizes()),
-            Some(Operand::Shape(s)) => {
-                all.extend(s.sizes());
-                all.extend(
-                    s.sketch()
-                        .into_iter()
-                        .flat_map(super::super::PlannedSketch::sizes),
-                );
-            }
-            Some(Operand::Construction(_)) | None => {}
+        if let Some(tool) = self.tool() {
+            all.extend(tool.sizes());
         }
         all
     }
