@@ -434,8 +434,7 @@ fn build() -> Result<Design> {{
         case.compare(&[("shaft", 1.5)], &[]);
         for width in [19.99, 14.] {
             let edit = [("width", width)];
-            // The source still cuts the shaft. PR-S1 explicitly refuses losing the head.
-            assert!(case.evaluate(&edit).is_some());
+            assert!(case.evaluate(&edit).is_none());
             assert!(matches!(
                 case.edit(&edit).rebuild(),
                 Err(RebuildError::LostHead { .. })

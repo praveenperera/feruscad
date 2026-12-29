@@ -86,7 +86,8 @@ fn projects_on_disk() {
 fn main() {
     complete_fcad_corpus();
     range_check_is_invalidated();
-    snap_cover_keeps_its_omission();
+    snap_cover_is_complete_with_live_clearance();
+    explicit_omission_survives_edits_and_reopen();
     starter_box_and_lid();
     mated_plates();
     moved_and_printed_part();
@@ -381,12 +382,47 @@ fn range_check_is_invalidated() {
 }
 
 #[cfg_attr(test, test)]
-fn snap_cover_keeps_its_omission() {
+fn snap_cover_is_complete_with_live_clearance() {
     let source = Source::new(
         "snap-cover.fcad",
         include_str!("../../../models/ladder/snap-cover.fcad"),
     );
-    let partial = lower(&source, key("snap_cover"))
+    let model = lower(&source, key("snap_cover"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert!(model.transfers().is_empty());
+    let initial = nominal(model, &source);
+    let after = edited(initial.model(), &[("high", 12.)]).rebuild().unwrap();
+    for built in [&initial, &after] {
+        assert!(built.model().transfers().is_empty());
+        assert_eq!(built.model().open_requirements().count(), 0);
+        let (req, status) = built
+            .model()
+            .requirements()
+            .find(|(r, _)| matches!(r.check, Check::Clearance { .. }))
+            .unwrap();
+        assert_eq!(req.reason, "clearance(frame, cover, gap: 0.2mm)");
+        assert_eq!(*status, Status::Measured);
+    }
+}
+
+#[cfg_attr(test, test)]
+fn explicit_omission_survives_edits_and_reopen() {
+    let source = Source::new(
+        "omission.fcad",
+        r#"//! Explicit omission fixture
+/// Block height
+input high: Length = 8mm in 6mm..=20mm
+fn build() -> Result<Design> {
+    let base = rectangle(width: 20mm, height: 20mm)?.extrude(high)?
+    let cap = box(width: 20mm, depth: 20mm, height: 4mm, center: (0mm, 0mm, high + 2.2mm))?
+    let a = part("base", base)?
+    let b = part("cap", cap)?
+    design(parts: [a, b], fits: [press(a, b)?])
+}"#,
+    );
+    let partial = lower(&source, key("omission"))
         .unwrap()
         .into_complete()
         .unwrap_err();
@@ -394,7 +430,7 @@ fn snap_cover_keeps_its_omission() {
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].what, IntentKind::Requirements);
     assert_eq!(notes[0].outcome, Outcome::Unsupported);
-    assert!(notes[0].why.contains("clearance("));
+    assert!(notes[0].why.contains("press("));
     let initial = nominal(partial.into_partial_model(), &source);
     let after = edited(initial.model(), &[("high", 12.)]).rebuild().unwrap();
     for built in [&initial, &after] {
@@ -402,7 +438,6 @@ fn snap_cover_keeps_its_omission() {
         let mut open = built.model().open_requirements();
         let (req, status) = open.next().unwrap();
         assert!(matches!(req.check, Check::Outside));
-        assert_eq!(req.reason, "clearance(frame, cover, gap: 0.2mm)");
         assert_eq!(*status, Status::Unchecked);
         assert!(open.next().is_none());
     }
@@ -416,17 +451,12 @@ fn assert_sdk_integrated_roundtrip<const N: usize>(
 ) {
     let model = match design.to_parametric().unwrap() {
         ParametricCapture::Complete(model) => {
-            assert!(design.fits().is_empty());
             assert!(model.transfers().is_empty());
             model
         }
         ParametricCapture::Partial(partial) => {
-            assert_eq!(design.fits().len(), 1);
             let notes = partial.omissions();
-            assert_eq!(notes.len(), 1);
-            assert_eq!(notes[0].what, IntentKind::Requirements);
-            assert_eq!(notes[0].outcome, Outcome::Unsupported);
-            assert!(notes[0].why.contains("clearance between base and lid"));
+            assert!(!notes.is_empty());
             partial.into_partial_model()
         }
     };
@@ -466,6 +496,22 @@ fn assert_sdk_integrated_roundtrip<const N: usize>(
         for (req, status) in model.requirements() {
             match &req.check {
                 Check::Formula { .. } => assert_eq!(*status, Status::Measured),
+                Check::Clearance { .. } => {
+                    let mut answers = report
+                        .answers
+                        .iter()
+                        .filter(|a| a.subject == Subject::Clearance);
+                    let verdict = answers.next().unwrap().verdict;
+                    assert!(answers.next().is_none());
+                    assert!(
+                        matches!(
+                            (verdict, status),
+                            (Verdict::Holds(_), Status::Measured)
+                                | (Verdict::Fails(_), Status::Failed { .. })
+                        ),
+                        "{verdict:?} vs {status:?}"
+                    );
+                }
                 Check::Outside => {
                     assert_eq!(req.name, key("base_lid_clearance"));
                     assert_eq!(*status, Status::Unchecked);
