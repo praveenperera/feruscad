@@ -266,6 +266,20 @@ impl Segment {
         package.set(&format!("{path}BulkStream.dat"), bulk)
     }
 
+    /// Populates Fusion's `persistedMaxMigratorNumbers` map when the generated MetaStream tail
+    /// has zero migrator entries (`[0; 8]`), avoiding `SegmentBinaryMetaStreamer` load alerts
+    pub fn ensure_migrators(&mut self, migrators: &[(&str, u32)]) -> Result<()> {
+        if self.tail == [0; 8] && !migrators.is_empty() {
+            let mut tail = Writer::default();
+            tail.u32(0).count(migrators.len())?;
+            for &(module, number) in migrators {
+                tail.ascii(module)?.u32(number);
+            }
+            self.tail = tail.0;
+        }
+        Ok(())
+    }
+
     /// The type of a record
     pub fn type_of(&self, record: &Record) -> &Type {
         &self.types[record.kind.0]

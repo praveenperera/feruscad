@@ -226,6 +226,84 @@ impl Stream {
             .position(|n| ends.contains(&n.as_str()))
             .unwrap_or(self.entities.len())
     }
+
+    /// Normalizes ASM 231+ records emitted by `cadmpeg-codec-f3d` to match native Autodesk Fusion
+    /// `.smb`/`.smbh` streams so `SMIRestore::execute_restore` loads them without corruption errors
+    pub fn normalize_for_fusion(&mut self) {
+        for entity in &mut self.entities {
+            normalize_entity(entity);
+        }
+    }
+}
+
+fn normalize_entity(entity: &mut Entity) {
+    let start = history_section_prefix_len(entity);
+    let body = &mut entity[start..];
+    match body {
+        [Token::Name(kind), Token::Text(..)] if kind == "asmheader" => {
+            entity.splice(start + 1..start + 1, [Token::Ref(-1), Token::Int(-1)]);
+        }
+        [Token::Name(kind), ..] if kind == "region" => {
+            *kind = "lump".to_owned();
+        }
+        [
+            Token::Base(sub),
+            Token::Name(kind),
+            Token::Ref(_),
+            Token::Int(_),
+            Token::Ref(_),
+            Token::Place(_),
+            Token::Way(_),
+            Token::Way(_),
+            Token::Is(_),
+        ] if sub == "plane" && kind == "surface" => {
+            entity.extend([
+                Token::Is(false),
+                Token::Is(false),
+                Token::Is(false),
+                Token::Is(false),
+            ]);
+        }
+        [
+            Token::Base(sub),
+            Token::Name(kind),
+            Token::Ref(_),
+            Token::Int(_),
+            Token::Ref(_),
+            Token::Place(_),
+            Token::Way(_),
+        ] if sub == "straight" && kind == "curve" => {
+            entity.extend([Token::Is(false), Token::Is(false)]);
+        }
+        [
+            Token::Base(sub),
+            Token::Name(kind),
+            Token::Ref(_),
+            Token::Int(_),
+            Token::Ref(_),
+            Token::Place(_),
+            Token::Way(_),
+            Token::Way(_),
+            Token::Real(_),
+        ] if sub == "ellipse" && kind == "curve" => {
+            entity.extend([Token::Is(false), Token::Is(false)]);
+        }
+        _ => {}
+    }
+}
+
+fn history_section_prefix_len(entity: &[Token]) -> usize {
+    match entity {
+        [
+            Token::Base(a),
+            Token::Base(b),
+            Token::Base(c),
+            Token::Base(d),
+            Token::Name(e),
+            ..,
+        ] if a == "End" && b == "of" && c == "ASM" && d == "History" && e == "Section" => 5,
+        _ => 0,
+    }
 }
 
 /// The name of an entity, with its base classes from the most derived one on
@@ -326,4 +404,114 @@ fn put(out: &mut Writer, width: Width, value: &Token) -> Result<()> {
         Token::Other(tag, bytes) => out.u8(*tag).raw(bytes),
     };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_for_fusion_repairs_asm_header_lump_and_unbounded_geometry() {
+        let mut stream = Stream {
+            head: Head {
+                width: Width::Eight,
+                version: 23100,
+                count: 0,
+                first_owned: 2,
+                flags: 3,
+                texts: [
+                    "Autodesk Neutron".into(),
+                    "ASM 231.6.3.65535 OSX".into(),
+                    "Thu Jan  1 00:00:00 1970".into(),
+                ],
+                scales: [10.0, 1e-6, 1e-10],
+            },
+            entities: vec![
+                vec![
+                    Token::Name("asmheader".into()),
+                    Token::Text(TextWidth::One, b"231.6.3.65535".to_vec()),
+                ],
+                vec![
+                    Token::Name("region".into()),
+                    Token::Ref(-1),
+                    Token::Int(-1),
+                    Token::Ref(-1),
+                    Token::Ref(-1),
+                    Token::Ref(3),
+                    Token::Ref(1),
+                ],
+                vec![
+                    Token::Base("plane".into()),
+                    Token::Name("surface".into()),
+                    Token::Ref(-1),
+                    Token::Int(-1),
+                    Token::Ref(-1),
+                    Token::Place([0.0; 3]),
+                    Token::Way([0.0, 0.0, 1.0]),
+                    Token::Way([1.0, 0.0, 0.0]),
+                    Token::Is(false),
+                ],
+                vec![
+                    Token::Base("straight".into()),
+                    Token::Name("curve".into()),
+                    Token::Ref(-1),
+                    Token::Int(-1),
+                    Token::Ref(-1),
+                    Token::Place([0.0; 3]),
+                    Token::Way([1.0, 0.0, 0.0]),
+                ],
+                vec![
+                    Token::Base("ellipse".into()),
+                    Token::Name("curve".into()),
+                    Token::Ref(-1),
+                    Token::Int(-1),
+                    Token::Ref(-1),
+                    Token::Place([0.0; 3]),
+                    Token::Way([0.0, 0.0, 1.0]),
+                    Token::Way([1.0, 0.0, 0.0]),
+                    Token::Real(1.0),
+                ],
+                vec![
+                    Token::Base("End".into()),
+                    Token::Base("of".into()),
+                    Token::Base("ASM".into()),
+                    Token::Base("History".into()),
+                    Token::Name("Section".into()),
+                    Token::Base("plane".into()),
+                    Token::Name("surface".into()),
+                    Token::Ref(-1),
+                    Token::Int(-1),
+                    Token::Ref(-1),
+                    Token::Place([0.0; 3]),
+                    Token::Way([0.0, 0.0, 1.0]),
+                    Token::Way([1.0, 0.0, 0.0]),
+                    Token::Is(false),
+                ],
+            ],
+        };
+
+        stream.normalize_for_fusion();
+        let once = stream.entities.clone();
+        stream.normalize_for_fusion();
+        assert_eq!(stream.entities, once, "normalization must be idempotent");
+
+        assert_eq!(
+            stream.entities[0],
+            vec![
+                Token::Name("asmheader".into()),
+                Token::Ref(-1),
+                Token::Int(-1),
+                Token::Text(TextWidth::One, b"231.6.3.65535".to_vec()),
+            ]
+        );
+        assert_eq!(stream.entities[1][0], Token::Name("lump".into()));
+        assert_eq!(stream.entities[2].len(), 13);
+        assert_eq!(stream.entities[2][9..], [const { Token::Is(false) }; 4]);
+        assert_eq!(stream.entities[3].len(), 9);
+        assert_eq!(stream.entities[3][7..], [const { Token::Is(false) }; 2]);
+        assert_eq!(stream.entities[4].len(), 11);
+        assert_eq!(stream.entities[4][9..], [const { Token::Is(false) }; 2]);
+        assert_eq!(stream.entities[5].len(), 18);
+        assert_eq!(stream.entities[5][14..], [const { Token::Is(false) }; 4]);
+    }
 }

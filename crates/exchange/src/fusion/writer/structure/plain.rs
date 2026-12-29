@@ -415,10 +415,12 @@ pub fn rewrite(segment: &mut Segment, folder: &str) -> Result<usize> {
     Ok(written)
 }
 
-/// Names this program as the writer of a kernel stream, as a text that anyone may choose
+/// Names this program as the writer of a kernel stream while preserving the ASM kernel version
+/// string (`texts[1]`) expected by Fusion's ASM restore path
 pub fn sign(head: &mut Head) {
-    for (text, own) in head.texts.iter_mut().zip(PROGRAM) {
-        own.clone_into(text);
+    head.texts[0] = format!("{} {}", PROGRAM[0], PROGRAM[1]);
+    if !head.texts[1].starts_with("ASM ") {
+        head.texts[1] = "ASM 231.6.3.65535 OSX".to_owned();
     }
 }
 
