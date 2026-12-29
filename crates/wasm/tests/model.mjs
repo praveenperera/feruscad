@@ -297,6 +297,132 @@ assert.equal(attempts, 2, "client must retry worker creation on later requests")
 flakyClient.dispose();
 console.log("PASS worker creation failure recovery");
 
+// 8. Preview and finish share one evaluated build and together give what one rebuild gives
+{
+  const request = { name: "wall-bracket", overrides: { width: "80mm" } };
+  const whole = engine.rebuild(request, bracketSource);
+  const shown = engine.preview(request, bracketSource);
+  assert.equal(shown.ok, true);
+  assert.equal(shown.viewerHtml, whole.viewerHtml, "the preview is the page of the checked model");
+  assert.equal(shown.patchedSource, whole.patchedSource);
+  assert.deepEqual(shown.summary.bounds_mm, [80, 55, 65]);
+  assert.equal(shown.summary.check_text, undefined, "a preview must not claim checks");
+  assert.equal(shown.threemfBytes.byteLength, 0, "a preview must not give files");
+
+  const finished = engine.finish(shown.build);
+  assert.equal(finished.ok, true);
+  assert.deepEqual(finished.summary, whole.summary);
+  assert.ok(Buffer.from(finished.threemfBytes).equals(Buffer.from(whole.threemfBytes)));
+
+  assert.equal(engine.finish(shown.build).ok, false, "a build finishes once");
+  const older = engine.preview(request, bracketSource);
+  const newer = engine.preview({ ...request, overrides: { width: "70mm" } }, bracketSource);
+  assert.equal(engine.finish(older.build).ok, false, "a newer preview replaces the build");
+  assert.deepEqual(engine.finish(newer.build).summary.bounds_mm, [70, 55, 65]);
+  const dropped = engine.preview(request, bracketSource);
+  engine.discard(dropped.build);
+  assert.equal(engine.finish(dropped.build).ok, false, "a discarded build is gone");
+
+  const clash = `fn build() -> Result<Design> {
+    let one = box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let two = box(width: 20mm, depth: 20mm, height: 10mm, center: (5mm, 0mm, 5mm))?
+    design(parts: [part("one", one)?, part("two", two)?])
+}
+`;
+  const clashing = engine.preview({ name: "clash" }, clash);
+  assertValidViewerHtml(clashing.viewerHtml, "clash preview");
+  const refusedClash = engine.finish(clashing.build);
+  assert.equal(refusedClash.ok, false);
+  assert.ok(refusedClash.summary.errors.length > 0);
+  assert.equal(refusedClash.threemfBytes.byteLength, 0, "refused checks must not give files");
+}
+console.log("PASS preview & finish");
+
+// 9. The client shows a preview first, and drops older previews and checks for a newer edit
+{
+  const workers = [];
+  const twoStep = createModelClient({
+    checkGraceMs: 20,
+    createWorker() {
+      const own = {
+        sent: [],
+        terminated: false,
+        terminate() { this.terminated = true; },
+        postMessage(message) { this.sent.push(message); },
+        answer(result = { ok: true, build: this.sent.length }) {
+          const { id, op } = this.sent.at(-1);
+          this.onmessage({ data: { id, op, result } });
+        },
+        ops() { return this.sent.map((m) => m.op); },
+      };
+      workers.push(own);
+      return own;
+    },
+  });
+  const shown = [];
+  const edit = (width) => {
+    const settled = twoStep.rebuild({ overrides: { width }, onPreview: () => shown.push(width) });
+    settled.catch(() => {});
+    return settled;
+  };
+  const superseded = (settled) => assert.rejects(settled, SupersededError);
+
+  // the preview arrives before the checks end, and the checks name its build
+  const first = edit("1mm");
+  const [worker] = workers;
+  worker.answer({ ok: true, build: 41 });
+  assert.deepEqual(shown, ["1mm"]);
+  assert.deepEqual(worker.ops(), ["preview", "finish"]);
+  assert.equal(worker.sent.at(-1).build, 41);
+  worker.answer({ ok: true, summary: "first" });
+  assert.equal((await first).summary, "first");
+
+  // a newer edit during a preview skips its checks
+  const second = edit("2mm");
+  const third = edit("3mm");
+  await superseded(second);
+  worker.answer({ ok: true, build: 42 });
+  assert.deepEqual(shown, ["1mm"], "an older preview must not show");
+  assert.deepEqual(worker.ops().slice(2), ["preview", "discard", "preview"]);
+  assert.equal(worker.sent.at(-2).build, 42);
+
+  // checks that end in time keep the worker, and their result is dropped
+  worker.answer();
+  assert.deepEqual(shown, ["1mm", "3mm"]);
+  const fourth = edit("4mm");
+  await superseded(third);
+  worker.answer({ ok: true, summary: "stale" });
+  assert.equal(worker.sent.at(-1).request.overrides.width, "4mm");
+  await new Promise((done) => setTimeout(done, 60));
+  assert.equal(worker.terminated, false);
+
+  // longer checks give way to a new worker, which gets the compiled module
+  worker.onmessage({ data: { op: "module", module: "compiled" } });
+  worker.answer();
+  const fifth = edit("5mm");
+  await superseded(fourth);
+  await new Promise((done) => setTimeout(done, 60));
+  assert.equal(worker.terminated, true);
+  assert.equal(workers.length, 2);
+  assert.equal(workers[1].sent[0].module, "compiled");
+  assert.equal(workers[1].sent[0].request.overrides.width, "5mm");
+
+  // cancel rejects at once and leaves nothing to show
+  twoStep.cancelPending();
+  await superseded(fifth);
+  workers[1].answer({ ok: true, build: 7 });
+  assert.deepEqual(shown, ["1mm", "3mm", "4mm"]);
+  assert.deepEqual(workers[1].ops(), ["preview", "discard"]);
+
+  // a model that makes no design ends after the preview step
+  const failing = edit("6mm");
+  workers[1].answer({ ok: false, summary: "refused" });
+  assert.equal((await failing).summary, "refused");
+  assert.equal(workers[1].ops().at(-1), "preview");
+  twoStep.dispose();
+}
+console.log("PASS two-step client ordering & cancellation");
+
 const rawPath = wasmGzPath.replace(/\.gz$/, "");
 const rawSize = statSync(rawPath).size;
 console.log(`WASM artifact size: ${rawSize} bytes raw, ${gzBytes.byteLength} bytes gzip -9 (${(gzBytes.byteLength / 1024 / 1024).toFixed(2)} MiB)`);

@@ -10,6 +10,7 @@ use feruscad_view::{
     ViewerPart, stacked,
 };
 
+use crate::design::Design;
 use crate::fault::{Fault, FaultCode, FaultPlace, Result};
 use crate::filament::Color;
 use crate::motion::playback::tracks_of;
@@ -17,7 +18,7 @@ use crate::piece::AssemblyPiece;
 use crate::piece::{Colors, PLAIN_COLOR, Piece, PieceSet};
 use crate::plates::{Laid, Plates};
 use crate::print::File;
-use crate::verify::Verified;
+use crate::verify::{Prepared, Verified};
 
 /// The one picture that shows everything, for a first look
 const OVERVIEW: &str = "pictures/overview.png";
@@ -81,46 +82,7 @@ impl Verified {
 
     /// The same for somebody who wants nothing but the viewer, so that it is no spare file
     pub(crate) fn viewer_page(&self, plates: &Plates) -> Result<File> {
-        let bed = self.design().printer().bed();
-        let bed =
-            Bed::new(bed.width.in_mm(), bed.depth.in_mm()).map_err(refused_viewer("the bed"))?;
-        let album = Album {
-            title: self.design().name().as_str(),
-            set: &self.set,
-            first: self.set.first_color(),
-            hanging: self.design().printer().max_overhang().in_degrees(),
-        };
-        let scene = self.set.scene();
-        let mut spots = vec![None; self.set.printed_pieces().len()];
-        for (i, laid) in plates.iter().enumerate() {
-            for one in laid {
-                spots[one.piece] = Some((i + 1, one.spot.map()));
-            }
-        }
-        let parts = in_parallel(&scene.entries, |entry| {
-            let piece = entry.piece();
-            album.part(piece, &piece.lying, Affine::IDENTITY)
-        });
-        let mut viewer_parts = Vec::with_capacity(parts.len());
-        for (i, (entry, part)) in scene.entries.iter().zip(parts).enumerate() {
-            let part = ViewerPart::assembled(part?);
-            viewer_parts.push(match entry {
-                AssemblyPiece::Printed(piece) => {
-                    let part = part.with_assembled(piece.assemble);
-                    match spots[i] {
-                        Some((plate, by)) => part.with_plate(plate, by),
-                        None => part,
-                    }
-                }
-                AssemblyPiece::Reference(_) => part.as_reference(),
-            });
-        }
-        let html = Viewer::new(self.design().name().as_str(), viewer_parts)
-            .with_bed(bed)
-            .with_tracks(tracks_of(self.design().requirements(), &scene))
-            .render()
-            .map_err(refused_viewer(VIEWER))?;
-        File::new(VIEWER, html.into_bytes())
+        viewer_page(self.design(), &self.set, plates)
     }
 
     /// The same for another layout than the one that `verify` looked at
@@ -168,6 +130,63 @@ impl Verified {
         out.add(OVERVIEW.into(), overview)?;
         Ok(out)
     }
+}
+
+impl Prepared {
+    /// Builds the page of [`Verified::viewer`] before the checks, for somebody who waits to see the design
+    ///
+    /// The same design gives the same bytes there. A design with a part that is missing, or without
+    /// room on its plate, has no page, and [`Prepared::verify`] says why
+    pub fn viewer(&self) -> Result<File> {
+        viewer_page(
+            &self.design,
+            &self.set,
+            self.plates.as_ref().map_err(Clone::clone)?,
+        )
+        .map(File::spare)
+    }
+}
+
+fn viewer_page(design: &Design, set: &PieceSet, plates: &Plates) -> Result<File> {
+    let bed = design.printer().bed();
+    let bed = Bed::new(bed.width.in_mm(), bed.depth.in_mm()).map_err(refused_viewer("the bed"))?;
+    let album = Album {
+        title: design.name().as_str(),
+        set,
+        first: set.first_color(),
+        hanging: design.printer().max_overhang().in_degrees(),
+    };
+    let scene = set.scene();
+    let mut spots = vec![None; set.printed_pieces().len()];
+    for (i, laid) in plates.iter().enumerate() {
+        for one in laid {
+            spots[one.piece] = Some((i + 1, one.spot.map()));
+        }
+    }
+    let parts = in_parallel(&scene.entries, |entry| {
+        let piece = entry.piece();
+        album.part(piece, &piece.lying, Affine::IDENTITY)
+    });
+    let mut viewer_parts = Vec::with_capacity(parts.len());
+    for (i, (entry, part)) in scene.entries.iter().zip(parts).enumerate() {
+        let part = ViewerPart::assembled(part?);
+        viewer_parts.push(match entry {
+            AssemblyPiece::Printed(piece) => {
+                let part = part.with_assembled(piece.assemble);
+                match spots[i] {
+                    Some((plate, by)) => part.with_plate(plate, by),
+                    None => part,
+                }
+            }
+            AssemblyPiece::Reference(_) => part.as_reference(),
+        });
+    }
+    let html = Viewer::new(design.name().as_str(), viewer_parts)
+        .with_bed(bed)
+        .with_tracks(tracks_of(design.requirements(), &scene))
+        .render()
+        .map_err(refused_viewer(VIEWER))?;
+    File::new(VIEWER, html.into_bytes())
 }
 
 impl Pictures {

@@ -727,18 +727,21 @@ fn the_report_has_each_input_with_its_unit_and_the_hash_of_each_file() {
     assert_ne!(second["digest"], first["digest"]);
 }
 
-#[test]
-fn a_design_without_one_of_its_parts_gives_no_files() {
-    let base = TempDir::new().unwrap();
+/// A split part that has no pieces, for its tails are far wider than the bar
+fn uncuttable_bar() -> Part {
     let cut = Plane::facing(Point3::ORIGIN, Direction::X).unwrap();
-    // tails that are far wider than the bar
     let tails = Joint::Dovetails(Dovetails {
         depth: mm(400.0),
         ..Dovetails::along(-Direction::Z)
     });
     let bar = block([80.0, 10.0, 10.0], [-40.0, 0.0, 0.0]);
-    let split = Part::split("bar", &bar, vec![Seam::new(cut, tails).unwrap()]).unwrap();
-    let made = verified(design(vec![split, cube("one", 10.0)]));
+    Part::split("bar", &bar, vec![Seam::new(cut, tails).unwrap()]).unwrap()
+}
+
+#[test]
+fn a_design_without_one_of_its_parts_gives_no_files() {
+    let base = TempDir::new().unwrap();
+    let made = verified(design(vec![uncuttable_bar(), cube("one", 10.0)]));
     let refusals = [
         made.export(base.path()).unwrap_err(),
         made.step_assembly().unwrap_err(),
@@ -1389,6 +1392,41 @@ fn a_pre_rename_bloodcad_export_folder_is_recognized_as_current() {
     // also recognized when copied without the hidden record
     fs::remove_file(&list_path).unwrap();
     assert_eq!(ten.files_in(out).unwrap(), FilesIn::OfThis(files));
+}
+
+#[test]
+fn a_prepared_design_shows_what_its_checks_then_decide() {
+    let good = design(vec![cube("one", 10.0)]).prepare();
+    let page = good.viewer().unwrap();
+    assert_eq!(page.path(), "viewer.html");
+    let checked = good.verify(&Exceptions::none()).unwrap();
+    assert_eq!(checked.viewer().unwrap(), page);
+
+    // two blocks in each other have a page, and no files
+    let parts = [("left", 0.0), ("right", 5.0)]
+        .map(|(name, x)| Part::new(name, &block([10.0; 3], [x, 0.0, 0.0])).unwrap());
+    let clash = design(parts.to_vec());
+    let refused = clash.clone().verify(&Exceptions::none()).unwrap_err();
+    let clash = clash.prepare();
+    let page = clash.viewer().unwrap();
+    let html = String::from_utf8(page.bytes().to_vec()).unwrap();
+    assert!(html.contains("\"name\":\"left\"") && html.contains("\"name\":\"right\""));
+    let answer = clash.verify(&Exceptions::none()).unwrap_err();
+    assert!(answer.report.open().next().is_some());
+    assert_eq!(answer.report, refused.report);
+
+    // a beam that no bed holds has a page too
+    let beam = Part::new("beam", &block([900.0, 10.0, 10.0], [0.0; 3])).unwrap();
+    let beam = design(vec![beam]).prepare();
+    assert_eq!(beam.viewer().unwrap().path(), "viewer.html");
+    let answer = beam.verify(&Exceptions::none()).unwrap_err();
+    assert!(answer.to_string().contains("beam"), "{answer}");
+
+    // a part that cannot be cut is missing, so there is no page of the whole design
+    let cut_short = design(vec![uncuttable_bar(), cube("one", 10.0)]).prepare();
+    assert_eq!(cut_short.viewer().unwrap_err().code, FaultCode::NotVerified);
+    let answer = cut_short.verify(&Exceptions::none()).unwrap_err();
+    assert!(answer.to_string().contains("bar"), "{answer}");
 }
 
 #[test]

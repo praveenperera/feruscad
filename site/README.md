@@ -56,13 +56,22 @@ above the controls until you scroll past the model.
   and adds the dot for the downloaded file.
 - **Checks** shows problems first, then dimensions and geometry results. Expand **Show technical details**
   to read the check log.
-- A change disables downloads until the new `.3mf` and `.fcad` files are ready. The extra CAD
+- A change shows the new model first and checks it afterwards, on the same evaluated build. Downloads
+  stay disabled until the checks pass. If they fail, the last model that passed returns to the 3D view,
+  the error appears above the controls and in **Checks**, and your edit stays.
+- A newer change drops older previews and checks. The gearbox updates only when you release a slider.
+- The new `.3mf` and `.fcad` files replace the original ones after the checks pass. The extra CAD
   formats are for the original model. Return to the default values or use **Reset to example**
   to restore those files. Run the export command from the download folder.
 - The plant pot guide shows how to seat the pot on the tray. The phone stand guide shows
   the hinge parts and assembly steps. The M6 bolt length varies from 80 to 110 mm with the stand width.
 
 The page loads the model module and starts its worker only on a control change or **Run**.
+`model-client.js` sends a `preview` request, which evaluates the model and returns the viewer page with a
+build number. It then sends `finish` with that number for the checks and the `.3mf`. The module keeps one
+build at a time and refuses `finish` for any other. If a newer change arrives, the client sends `discard`
+instead of `finish`. Checks that are already running get 100 ms to end before the client replaces the
+worker, which reuses the compiled module.
 Build it with `site/build-showcase-wasm.sh` for live local previews. Browsing models or editing
 text alone does not load it.
 

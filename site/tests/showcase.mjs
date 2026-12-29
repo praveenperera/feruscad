@@ -269,7 +269,7 @@ try {
         }
 
         postMessage(message, transfer) {
-          if (window.__delayNextRebuildMs && message?.op === "rebuild") {
+          if (window.__delayNextRebuildMs && message?.op === "preview") {
             const delay = window.__delayNextRebuildMs;
             window.__delayNextRebuildMs = 0;
             setTimeout(() => super.postMessage(message, transfer), delay);
@@ -277,7 +277,7 @@ try {
           }
           if (
             window.__injectInternalErrorOnce &&
-            message?.op === "rebuild" &&
+            message?.op === "preview" &&
             message?.request?.overrides?.width === "87mm"
           ) {
             window.__injectInternalErrorOnce = false;
@@ -295,7 +295,7 @@ try {
           }
           if (
             window.__injectRefusalOnce &&
-            message?.op === "rebuild" &&
+            message?.op === "preview" &&
             message?.request?.overrides?.width === "89mm"
           ) {
             window.__injectRefusalOnce = false;
@@ -2414,6 +2414,16 @@ try {
         }
       }
 
+      const hasWasm = existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"));
+      if (!hasWasm) {
+        // a clean checkout has no modeler, and its load error would move the sliders between drags
+        await page.evaluate(() => {
+          window.Worker = class SilentWorker {
+            postMessage() {}
+            terminate() {}
+          };
+        });
+      }
       const cdp = await context.newCDPSession(page);
       const touchDrag = async (points) => {
         const [first, ...rest] = points;
@@ -2448,7 +2458,6 @@ try {
           return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
         });
 
-      const hasWasm = existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"));
       const before = await readAllSliderValues();
 
       // 1) Touch starts 16px ABOVE the slim track center on "depth" (middle slider) and drags right -> only "depth" changes
@@ -2844,6 +2853,262 @@ try {
     assert.deepEqual(errors, [], `spacing regression errors: ${errors.join("; ")}`);
     await context.close();
     console.log("PASS spacing regression: example and user spacing preserved across Code, Run, sliders, .fcad download, and Reset");
+  }
+
+  // the model shows before its checks end, and nothing unchecked can be downloaded or stay on screen
+  if (existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"))) {
+    const checkEarlyPreview = async (vp) => {
+      const errors = [];
+      const wasmRequests = [];
+      const context = await browser.newContext({
+        viewport: { width: vp.width, height: vp.height },
+        hasTouch: vp.hasTouch,
+        isMobile: vp.isMobile,
+      });
+      context.on("request", (req) => {
+        if (req.url().includes("feruscad_model.wasm")) wasmRequests.push(req.url());
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(30000);
+      page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+      // hold the checks of a build that is on screen, or refuse them, so that their order is certain
+      await page.addInitScript(() => {
+        const RealWorker = window.Worker;
+        window.modelWorkers = 0;
+        window.modelSteps = [];
+        window.heldChecks = [];
+        window.releaseChecks = () => {
+          window.holdChecks = false;
+          for (const send of window.heldChecks.splice(0)) send();
+        };
+        window.Worker = class GatedWorker extends RealWorker {
+          constructor(...args) {
+            super(...args);
+            window.modelWorkers += 1;
+          }
+
+          postMessage(message) {
+            window.modelSteps.push(message.op);
+            const send = () => {
+              if (message.op !== "finish" || !window.refuseChecks) return super.postMessage(message);
+              window.refuseChecks = false;
+              const summary = { check_text: "refused: walls too thin\n", errors: ["walls too thin"] };
+              const result = { ok: false, viewerHtml: "", threemfBytes: new Uint8Array(0), patchedSource: "", summary };
+              this.onmessage({ data: { protocol: message.protocol, id: message.id, op: message.op, result } });
+            };
+            if (message.op === "finish" && window.holdChecks) window.heldChecks.push(send);
+            else send();
+          }
+        };
+      });
+      await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+
+      const label = (text) => `${vp.name} early preview: ${text}`;
+      const slide = (value, { release = true, name = "width" } = {}) =>
+        page.locator(`#demo-params input[data-param="${name}"]`).evaluate((el, { value, release }) => {
+          el.value = String(value);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          if (release) el.dispatchEvent(new Event("change", { bubbles: true }));
+        }, { value, release });
+      const hold = () => page.evaluate(() => { window.holdChecks = true; });
+      const statusIs = (state) => page.waitForFunction(
+        (state) => document.getElementById("playground-status").dataset.state === state, state);
+      const viewerShows = (part) => page.waitForFunction((part) => {
+        const frame = document.getElementById("demo-view").contentWindow;
+        return frame.location.href.includes(part) && frame.document.readyState === "complete" &&
+          Boolean(frame.document.querySelector("canvas"));
+      }, part);
+      const look = () => page.evaluate(async () => {
+        const link = (id) => document.getElementById(id);
+        return {
+          status: link("playground-status").textContent,
+          barShown: getComputedStyle(link("playground-status-bar")).display !== "none",
+          busy: link("demo-workbench").getAttribute("aria-busy"),
+          width: document.querySelector('#demo-params input[data-param="width"]')?.value,
+          viewer: link("demo-view").contentWindow.location.href,
+          page: await (await fetch(link("demo-open").href)).text(),
+          files: ["demo-3mf", "demo-get"].map((id) => link(id).getAttribute("href")),
+          disabled: ["demo-3mf", "demo-get"].map((id) => link(id).getAttribute("aria-disabled")),
+          error: link("playground-error").hidden ? null : link("playground-error-text").textContent,
+          checks: link("demo-check").textContent,
+          exportCmd: link("demo-export").textContent,
+          editor: link("demo-editor").value,
+          steps: window.modelSteps.splice(0),
+          overflow: document.documentElement.scrollWidth > innerWidth,
+        };
+      });
+      const assertLocked = (seen, when) => {
+        assert.deepEqual(seen.disabled, ["true", "true"], label(`downloads stay off ${when}`));
+        assert.deepEqual(seen.files, [null, null], label(`no file is linked ${when}`));
+      };
+
+      await page.click("#d-phone-stand");
+      await viewerShows("/demos/phone-stand/viewer.html");
+      const example = await look();
+
+      // a refusal before any change passed goes back to the example
+      await page.evaluate(() => { window.refuseChecks = true; });
+      await hold();
+      await slide(89);
+      await statusIs("checking");
+      await viewerShows("blob:");
+      const firstPreview = await look();
+      assert.notEqual(firstPreview.page, example.page);
+      assertLocked(firstPreview, "before the first checks");
+      await page.evaluate(() => window.releaseChecks());
+      await statusIs("error");
+      await viewerShows("/demos/phone-stand/viewer.html");
+      const firstRefusal = await look();
+      assert.equal(firstRefusal.error, "walls too thin");
+      assert.equal(firstRefusal.width, "89", label("the refused edit stays"));
+      assertLocked(firstRefusal, "after a refusal");
+
+      // the preview shows while its checks are held, and passing checks do not reload it
+      await hold();
+      await slide(86);
+      await statusIs("checking");
+      await viewerShows("blob:");
+      const preview = await look();
+      assert.deepEqual(preview.steps, ["preview", "finish"]);
+      assert.equal(preview.status, "Checking…");
+      assert.equal(preview.barShown, true);
+      assert.equal(preview.busy, "true");
+      assert.equal(preview.error, null);
+      assert.notEqual(preview.page, firstPreview.page);
+      assertLocked(preview, "during the checks");
+      assert.equal(preview.overflow, false);
+      await assertCleanPublicCopy(page, label("checking"));
+      await page.evaluate(() => window.releaseChecks());
+      await statusIs("ready");
+      const passed = await look();
+      assert.equal(passed.viewer, preview.viewer, label("passing checks must keep the open view"));
+      assert.deepEqual(passed.disabled, [null, null]);
+      assert.ok(passed.files.every((href) => href.startsWith("blob:")));
+      assert.equal(passed.exportCmd, "feruscad export phone-stand.fcad width=86mm");
+
+      // a newer edit replaces held checks, without another download of the modeler
+      await page.evaluate(() => {
+        window.readyExports = [];
+        const status = document.getElementById("playground-status");
+        new MutationObserver(() => {
+          if (status.dataset.state === "ready") window.readyExports.push(document.getElementById("demo-export").textContent);
+        }).observe(status, { attributes: true, attributeFilter: ["data-state"] });
+      });
+      await hold();
+      await slide(84);
+      await statusIs("checking");
+      await page.evaluate(() => { window.holdChecks = false; });
+      for (const width of [83, 81, 80]) await slide(width, { release: false });
+      await slide(82);
+      await statusIs("ready");
+      await page.evaluate(() => window.releaseChecks());
+      const newest = await look();
+      assert.equal(newest.exportCmd, "feruscad export phone-stand.fcad width=82mm");
+      assert.deepEqual(newest.steps, ["preview", "finish", "preview", "finish"], label("skipped edits never build"));
+      assert.deepEqual([...new Set(await page.evaluate(() => window.readyExports))], [newest.exportCmd]);
+      assert.equal(await page.evaluate(() => window.modelWorkers), 2, label("held checks give way"));
+      assert.equal(wasmRequests.length, 1, label("the modeler downloads once"));
+
+      // a refusal goes back to the last model that passed, and keeps the edit
+      const refusedBack = async (seen) => {
+        assert.equal(seen.page, newest.page, label("the last good view returns"));
+        assertLocked(seen, "after a refusal");
+        assert.equal(seen.busy, "false");
+        assert.equal(seen.overflow, false);
+        await assertCleanPublicCopy(page, label("refused"));
+      };
+      await page.evaluate(() => { window.refuseChecks = true; });
+      await slide(88);
+      await statusIs("error");
+      const refused = await look();
+      assert.deepEqual(refused.steps, ["preview", "finish"]);
+      assert.equal(refused.error, "walls too thin");
+      assert.match(refused.checks, /refused: walls too thin/);
+      assert.equal(refused.width, "88");
+      await refusedBack(refused);
+      await slide(82);
+      await statusIs("ready");
+      const returned = await look();
+      assert.deepEqual(returned.files, newest.files);
+      assert.equal(returned.page, newest.page);
+      assert.equal(returned.checks, newest.checks);
+
+      // parts that really lie in each other show, fail their checks and leave the code alone
+      const clash = `/// Width
+input width: Length = 20mm in 10mm..=30mm
+
+fn build() -> Result<Design> {
+    let one = box(width: width, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let two = box(width: 20mm, depth: 20mm, height: 10mm, center: (5mm, 0mm, 5mm))?
+    design(parts: [part("one", one)?, part("two", two)?])
+}
+`;
+      await page.click("#code-tab");
+      await page.fill("#demo-editor", clash);
+      await page.click("#playground-run");
+      await statusIs("error");
+      const clashed = await look();
+      assert.deepEqual(clashed.steps, ["preview", "finish"], label("only the checks refuse a clash"));
+      assert.equal(clashed.editor, clash, label("the code stays after a refusal"));
+      assert.ok(clashed.error);
+      await refusedBack(clashed);
+
+      // typing while a preview is unchecked takes it off the screen
+      await hold();
+      await page.fill("#demo-editor", clash.replace("(5mm", "(6mm"));
+      await page.click("#playground-run");
+      await statusIs("checking");
+      assert.notEqual((await look()).page, newest.page);
+      await page.locator("#demo-editor").pressSequentially(" ");
+      const typed = await look();
+      assert.equal(typed.status, "Unsaved edits");
+      await refusedBack(typed);
+
+      // Reset and another model drop checks that are still held
+      await page.click("#customize-tab");
+      await page.click("#playground-reset");
+      await viewerShows("/demos/phone-stand/viewer.html");
+      await hold();
+      await slide(90);
+      await statusIs("checking");
+      await page.click("#playground-reset");
+      await page.evaluate(() => window.releaseChecks());
+      await viewerShows("/demos/phone-stand/viewer.html");
+      await hold();
+      await slide(91);
+      await statusIs("checking");
+      await page.click("#d-drawer-organizer");
+      await page.evaluate(() => window.releaseChecks());
+      await viewerShows("/demos/drawer-organizer/viewer.html");
+      await page.waitForTimeout(300);
+      const switched = await look();
+      assert.equal(switched.barShown, false);
+      assert.deepEqual(switched.disabled, [null, null]);
+      assert.deepEqual(switched.files, ["demos/drawer-organizer/drawer-organizer.3mf", "demos/drawer-organizer/model.fcad"]);
+      assert.match(switched.viewer, /\/demos\/drawer-organizer\/viewer\.html$/);
+
+      // a slow model takes its preview away when a drag starts, and waits for the release
+      await page.click("#d-planetary-gearbox");
+      await viewerShows("/demos/planetary-gearbox/viewer.html");
+      await hold();
+      await slide(9, { name: "thickness" });
+      await statusIs("checking");
+      await viewerShows("blob:");
+      await look();
+      await slide(10, { name: "thickness", release: false });
+      await viewerShows("/demos/planetary-gearbox/viewer.html");
+      await page.waitForTimeout(200);
+      const dragged = await look();
+      assert.deepEqual(dragged.steps, [], label("a slow model must not build during a drag"));
+      assert.equal(dragged.barShown, false);
+      assertLocked(dragged, "during a drag");
+
+      assert.equal(wasmRequests.length, 1);
+      assert.deepEqual(errors, [], `${vp.name} early preview errors: ${errors.join("; ")}`);
+      await context.close();
+      console.log(`PASS early preview ${vp.name} (${vp.width}x${vp.height}): order, locked downloads, newer edits, refusals`);
+    };
+    await Promise.all([VIEWPORTS[0], ...SHORT_IPHONE_VIEWPORTS].map(checkEarlyPreview));
   }
 
   assert.deepEqual(notFound, [], `404 requests: ${notFound.join(", ")}`);

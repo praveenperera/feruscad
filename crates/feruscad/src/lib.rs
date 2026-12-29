@@ -263,7 +263,7 @@ pub use tolerance::{
     ToleranceStack, ToleranceValue,
 };
 pub use topology::{Summary, Topology};
-pub use verify::{Exceptions, Refused, Verified};
+pub use verify::{Exceptions, Prepared, Refused, Verified};
 pub use walls::{Thinnest, Wall, Walls};
 pub use wire::Wire;
 

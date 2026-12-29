@@ -33,7 +33,16 @@ export async function loadModelWasm(bytes) {
     }
   }
   const instance = await WebAssembly.instantiate(module, bindings);
-  const { memory, model_reserve_v1, model_inspect_v1, model_rebuild_v1, model_read_v1 } = instance.exports;
+  const {
+    memory,
+    model_reserve_v1,
+    model_inspect_v1,
+    model_rebuild_v1,
+    model_preview_v1,
+    model_finish_v1,
+    model_discard_v1,
+    model_read_v1,
+  } = instance.exports;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
@@ -56,7 +65,7 @@ export async function loadModelWasm(bytes) {
     return JSON.parse(decoder.decode(readSpan(0)));
   }
 
-  function rebuild({ name = "design", overrides = {}, include_3mf = true, include_viewer = true, limits } = {}, source = "") {
+  function sendRequest({ name = "design", overrides = {}, include_3mf = true, include_viewer = true, limits } = {}, source = "") {
     const payload = { name, overrides, include_3mf, include_viewer };
     if (limits) payload.limits = limits;
     const reqBytes = encoder.encode(JSON.stringify(payload));
@@ -69,23 +78,42 @@ export async function loadModelWasm(bytes) {
     const view = new Uint8Array(memory.buffer, ptr, total);
     view.set(reqBytes, 0);
     view.set(srcBytes, reqBytes.byteLength);
-    model_rebuild_v1(reqBytes.byteLength);
+    return reqBytes.byteLength;
+  }
 
+  function readReply() {
     const reply = JSON.parse(decoder.decode(readSpan(0)));
-    const viewerSpan = readSpan(1);
-    const viewerHtml = viewerSpan.byteLength ? decoder.decode(viewerSpan) : "";
-    const threemfSpan = readSpan(2);
-    const threemfBytes = threemfSpan.byteLength ? threemfSpan.slice() : new Uint8Array(0);
     return {
       ok: Boolean(reply.ok),
-      viewerHtml,
-      threemfBytes,
+      build: reply.build,
+      viewerHtml: decoder.decode(readSpan(1)),
+      threemfBytes: readSpan(2).slice(),
       patchedSource: reply.patched_source ?? "",
       summary: reply.summary,
     };
   }
 
-  return { inspect, rebuild, memory };
+  function rebuild(request, source) {
+    model_rebuild_v1(sendRequest(request, source));
+    return readReply();
+  }
+
+  // evaluates the model once and keeps it, so finish can check the same build
+  function preview(request, source) {
+    model_preview_v1(sendRequest(request, source));
+    return readReply();
+  }
+
+  function finish(build) {
+    model_finish_v1(build);
+    return readReply();
+  }
+
+  function discard(build) {
+    model_discard_v1(build);
+  }
+
+  return { inspect, rebuild, preview, finish, discard, memory };
 }
 
 async function fetchModelEngine(wasmUrl) {
@@ -94,12 +122,16 @@ async function fetchModelEngine(wasmUrl) {
     throw new Error("Could not start the model builder. Check your connection and try again.");
   }
   const decompressed = response.body.pipeThrough(new DecompressionStream("gzip"));
-  return loadModelWasm(await new Response(decompressed).arrayBuffer());
+  const module = await WebAssembly.compile(await new Response(decompressed).arrayBuffer());
+  // the page hands the compiled module to the next worker, so a restart needs no download
+  self.postMessage({ protocol, op: "module", module });
+  return loadModelWasm(module);
 }
 
-function ensureEngine(wasmUrl) {
+function ensureEngine({ module, wasmUrl }) {
   if (!enginePromise) {
-    enginePromise = fetchModelEngine(wasmUrl || DEFAULT_WASM_URL).catch((error) => {
+    const starting = module ? loadModelWasm(module) : fetchModelEngine(wasmUrl || DEFAULT_WASM_URL);
+    enginePromise = starting.catch((error) => {
       enginePromise = null;
       throw error;
     });
@@ -115,16 +147,21 @@ if (typeof self !== "undefined" && typeof self.postMessage === "function") {
       if (data?.protocol !== protocol) {
         throw new Error("Reload the page to refresh the model builder.");
       }
-      const engine = await ensureEngine(data.wasmUrl);
+      const engine = await ensureEngine(data);
       if (op === "inspect") {
         const result = engine.inspect(data.source ?? "");
         self.postMessage({ protocol, id, op, result });
         return;
       }
-      if (op === "rebuild") {
-        const result = engine.rebuild(data.request, data.source ?? "");
-        const transfers = result.threemfBytes.byteLength ? [result.threemfBytes.buffer] : [];
-        self.postMessage({ protocol, id, op, result }, transfers);
+      if (op === "discard") {
+        engine.discard(data.build);
+        return;
+      }
+      if (op === "rebuild" || op === "preview" || op === "finish") {
+        const result = op === "finish"
+          ? engine.finish(data.build)
+          : engine[op](data.request, data.source ?? "");
+        self.postMessage({ protocol, id, op, result }, [result.threemfBytes.buffer]);
         return;
       }
       throw new Error("Could not update the model. Reload the page and try again.");

@@ -6,7 +6,7 @@ use std::io;
 use std::time::Duration;
 
 use feruscad::{
-    Budget, Design, Exceptions, Input, InputValue, Point3, Printer, Report, Solid, Verified,
+    Budget, Design, Exceptions, Input, InputValue, Point3, Prepared, Printer, Report, Solid,
 };
 use feruscad_lang::diagnostic::Diagnostic;
 use feruscad_lang::source::Source;
@@ -105,17 +105,24 @@ struct PartSummary {
     triangle_count: usize,
 }
 
-#[derive(Debug, Serialize)]
-struct RebuildSummary {
-    ok: bool,
-    check_text: String,
+/// What a design measures, which needs no checks
+#[derive(Debug, Default, Serialize)]
+struct Measures {
     part_count: usize,
     triangle_count: usize,
     bounds_mm: [f64; 3],
     volume_mm3: f64,
+    parts: Vec<PartSummary>,
+}
+
+#[derive(Debug, Serialize)]
+struct RebuildSummary {
+    ok: bool,
+    check_text: String,
+    #[serde(flatten)]
+    measures: Measures,
     warnings: Vec<String>,
     errors: Vec<String>,
-    parts: Vec<PartSummary>,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,6 +130,19 @@ struct RebuildResponse {
     ok: bool,
     patched_source: String,
     summary: RebuildSummary,
+}
+
+/// Names one evaluated build, so that its checks never land on a later edit
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct BuildId(u32);
+
+#[derive(Debug, Serialize)]
+struct PreviewResponse {
+    ok: bool,
+    build: BuildId,
+    patched_source: String,
+    summary: Measures,
 }
 
 #[derive(Default)]
@@ -342,13 +362,9 @@ fn failed_reply(patched_source: String, check_text: String, errors: Vec<String>)
         summary: RebuildSummary {
             ok: false,
             check_text,
-            part_count: 0,
-            triangle_count: 0,
-            bounds_mm: [0.0, 0.0, 0.0],
-            volume_mm3: 0.0,
+            measures: Measures::default(),
             warnings: Vec::new(),
             errors,
-            parts: Vec::new(),
         },
     })
 }
@@ -402,7 +418,7 @@ fn write_parts_text(out: &mut String, design: &Design) {
     );
 }
 
-fn measure_design(design: &Design) -> (usize, usize, [f64; 3], f64, Vec<PartSummary>) {
+fn measure_design(design: &Design) -> Measures {
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
     let mut total_triangles = 0usize;
@@ -456,13 +472,13 @@ fn measure_design(design: &Design) -> (usize, usize, [f64; 3], f64, Vec<PartSumm
         [0.0, 0.0, 0.0]
     };
     let volume_mm3 = tidy(design.solid_estimate().volume.in_mm3());
-    (
-        design.parts().len(),
-        total_triangles,
+    Measures {
+        part_count: design.parts().len(),
+        triangle_count: total_triangles,
         bounds_mm,
         volume_mm3,
         parts,
-    )
+    }
 }
 
 fn render_check_text(
@@ -568,210 +584,270 @@ fn patch_source_defaults(source: &Source, inputs: &[Input]) -> String {
     out
 }
 
-fn rebuild_model(request_bytes: &[u8], source_bytes: &[u8]) -> ModelReply {
-    let request: RebuildRequest = match serde_json::from_slice(request_bytes) {
-        Ok(req) => req,
-        Err(error) => {
-            let msg = format!("invalid rebuild request: {error}");
-            return failed_reply(String::new(), msg.clone(), vec![msg]);
-        }
-    };
-    if source_bytes.len() > Source::MOST_BYTES {
-        let msg = format!(
-            "model source exceeds maximum size of {} bytes",
-            Source::MOST_BYTES
-        );
-        return failed_reply(String::new(), msg.clone(), vec![msg]);
-    }
-    let source_text = match std::str::from_utf8(source_bytes) {
-        Ok(text) => text,
-        Err(error) => {
-            let msg = format!("model source is not valid UTF-8: {error}");
-            return failed_reply(String::new(), msg.clone(), vec![msg]);
-        }
-    };
-
-    let limits = request.limits.limits();
-    let sizes: Vec<(String, String)> = request
-        .overrides
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    let source = Source::new(format!("{}.fcad", request.name), source_text);
-    let job = Job {
-        source: &source,
-        sizes: &sizes,
-        printer: Printer::unmeasured(),
-        limits,
-        read: &no_external_files,
-    };
-
-    let mut outcome = run(&job);
-    let model_warnings: Vec<String> = outcome
-        .checked
-        .problems
-        .iter()
-        .filter(|p| !p.is_error())
-        .map(|p| p.render(&source))
-        .collect();
-
-    let design = match outcome.take_result() {
-        BuildOutcome::Design(design) => design,
-        BuildOutcome::BrokenRules(_) | BuildOutcome::Refused(_) | BuildOutcome::Incomplete(_) => {
-            let mut check_text = String::new();
-            let mut errors = Vec::new();
-            for problem in &outcome.checked.problems {
-                let rendered = problem.render(&source);
-                let _ = writeln!(check_text, "{rendered}");
-                if problem.is_error() {
-                    errors.push(rendered);
-                }
-            }
-            if errors.is_empty() {
-                errors.push("model build failed without a design".to_owned());
-            }
-            let _ = writeln!(check_text, "refused: {}", errors.len());
-            return ModelReply::json(RebuildResponse {
-                ok: false,
-                patched_source: source_text.to_owned(),
-                summary: RebuildSummary {
-                    ok: false,
-                    check_text,
-                    part_count: 0,
-                    triangle_count: 0,
-                    bounds_mm: [0.0, 0.0, 0.0],
-                    volume_mm3: 0.0,
-                    warnings: model_warnings,
-                    errors,
-                    parts: Vec::new(),
-                },
-            });
-        }
-    };
-
-    let patched_source = patch_source_defaults(&source, design.inputs());
-    let design = match design.with_name(&request.name) {
-        Ok(named) => named,
-        Err(fault) => {
-            let msg = fault.to_string();
-            return failed_reply(patched_source, msg.clone(), vec![msg]);
-        }
-    };
-
-    let budget = Budget::new().time(limits.time).triangles(limits.triangles);
-    let verify_result = budget.run(|| Ok(design.verify(&Exceptions::none())));
-    let verified: Verified = match verify_result {
-        Ok(Ok(verified)) => verified,
-        Ok(Err(refused)) => {
-            let (part_count, triangle_count, bounds_mm, volume_mm3, parts) =
-                measure_design(&refused.design);
-            let mut warnings = model_warnings;
-            warnings.extend(
-                refused
-                    .report
-                    .answers
-                    .iter()
-                    .filter(|a| a.is_warning && !a.verdict.is_open())
-                    .map(ToString::to_string),
-            );
-            let errors: Vec<String> = refused
-                .report
-                .open()
-                .map(|a| format!("{} {a}", a.verdict.as_str()))
-                .collect();
-            let check_text = render_check_text(
-                &source,
-                &outcome.checked.problems,
-                &refused.design,
-                &refused.report,
-                false,
-                warnings.len(),
-            );
-            return ModelReply::json(RebuildResponse {
-                ok: false,
-                patched_source,
-                summary: RebuildSummary {
-                    ok: false,
-                    check_text,
-                    part_count,
-                    triangle_count,
-                    bounds_mm,
-                    volume_mm3,
-                    warnings,
-                    errors,
-                    parts,
-                },
-            });
-        }
-        Err(fault) => {
-            let msg = format!("verification exceeded browser budget: {fault}");
-            return failed_reply(patched_source, msg.clone(), vec![msg]);
-        }
-    };
-
-    let (part_count, triangle_count, bounds_mm, volume_mm3, parts) =
-        measure_design(verified.design());
-    let mut warnings = model_warnings;
-    warnings.extend(
-        verified
-            .report()
-            .answers
-            .iter()
-            .filter(|a| a.is_warning && !a.verdict.is_open())
-            .map(ToString::to_string),
-    );
-    let mut errors = Vec::new();
-    let mut viewer_html = Vec::new();
-    let mut threemf = Vec::new();
-
-    if request.include_viewer {
-        match budget.run(|| verified.viewer()) {
-            Ok(file) => viewer_html = file.bytes().to_vec(),
-            Err(fault) => errors.push(format!("viewer build failed: {fault}")),
-        }
-    }
-    if request.include_3mf {
-        match budget.run(|| verified.project_3mf()) {
-            Ok(file) => threemf = file.bytes().to_vec(),
-            Err(fault) => errors.push(format!("3MF export failed: {fault}")),
-        }
-    }
-
-    let ok = errors.is_empty();
-    let check_text = render_check_text(
-        &source,
-        &outcome.checked.problems,
-        verified.design(),
-        verified.report(),
-        ok,
-        warnings.len(),
-    );
-    let mut reply = ModelReply::json(RebuildResponse {
-        ok,
-        patched_source,
-        summary: RebuildSummary {
-            ok,
-            check_text,
-            part_count,
-            triangle_count,
-            bounds_mm,
-            volume_mm3,
-            warnings,
-            errors,
-            parts,
-        },
-    });
-    if ok {
-        reply.viewer_html = viewer_html;
-        reply.threemf = threemf;
-    }
-    reply
+/// An evaluated model that can be shown now and checked later, without running it again
+struct EvaluatedBuild {
+    source: Source,
+    problems: Vec<Diagnostic>,
+    patched_source: String,
+    prepared: Prepared,
+    budget: Budget,
+    include_viewer: bool,
+    include_3mf: bool,
 }
 
-// only the four exported C-ABI symbol names need the unsafe attribute
+/// The viewer page of a build, or why it has none. The checks usually tell the reason better
+type ViewerPage = Result<Vec<u8>, String>;
+
+impl EvaluatedBuild {
+    /// Runs the model once, or gives the reply that tells why it made no design
+    fn evaluate(request_bytes: &[u8], source_bytes: &[u8]) -> Result<Self, ModelReply> {
+        let refused = |msg: String| failed_reply(String::new(), msg.clone(), vec![msg]);
+        let request: RebuildRequest = serde_json::from_slice(request_bytes)
+            .map_err(|error| refused(format!("invalid rebuild request: {error}")))?;
+        if source_bytes.len() > Source::MOST_BYTES {
+            return Err(refused(format!(
+                "model source exceeds maximum size of {} bytes",
+                Source::MOST_BYTES
+            )));
+        }
+        let source_text = std::str::from_utf8(source_bytes)
+            .map_err(|error| refused(format!("model source is not valid UTF-8: {error}")))?;
+
+        let limits = request.limits.limits();
+        let sizes: Vec<(String, String)> = request.overrides.into_iter().collect();
+        let source = Source::new(format!("{}.fcad", request.name), source_text);
+        let mut outcome = run(&Job {
+            source: &source,
+            sizes: &sizes,
+            printer: Printer::unmeasured(),
+            limits,
+            read: &no_external_files,
+        });
+        let design = match outcome.take_result() {
+            BuildOutcome::Design(design) => design,
+            BuildOutcome::BrokenRules(_)
+            | BuildOutcome::Refused(_)
+            | BuildOutcome::Incomplete(_) => {
+                return Err(unbuilt_reply(&source, &outcome.checked.problems));
+            }
+        };
+
+        let patched_source = patch_source_defaults(&source, design.inputs());
+        let budget = Budget::new().time(limits.time).triangles(limits.triangles);
+        let prepared = design
+            .with_name(&request.name)
+            .and_then(|named| budget.run(|| Ok(named.prepare())))
+            .map_err(|fault| {
+                let msg = fault.to_string();
+                failed_reply(patched_source.clone(), msg.clone(), vec![msg])
+            })?;
+        Ok(Self {
+            source,
+            problems: outcome.checked.problems,
+            patched_source,
+            prepared,
+            budget,
+            include_viewer: request.include_viewer,
+            include_3mf: request.include_3mf,
+        })
+    }
+
+    fn viewer(&self) -> ViewerPage {
+        if !self.include_viewer {
+            return Ok(Vec::new());
+        }
+        self.budget
+            .run(|| self.prepared.viewer())
+            .map(|file| file.bytes().to_vec())
+            .map_err(|fault| format!("viewer build failed: {fault}"))
+    }
+
+    /// Checks the design and builds its files. The viewer comes back only for a design that holds
+    fn finish(self, viewer: ViewerPage) -> ModelReply {
+        let Self {
+            source,
+            problems,
+            patched_source,
+            prepared,
+            budget,
+            include_viewer: _,
+            include_3mf,
+        } = self;
+        let checked = match budget.run(|| Ok(prepared.verify(&Exceptions::none()))) {
+            Ok(checked) => checked,
+            Err(fault) => {
+                let msg = format!("verification exceeded browser budget: {fault}");
+                return failed_reply(patched_source, msg.clone(), vec![msg]);
+            }
+        };
+
+        let (design, report) = match &checked {
+            Ok(verified) => (verified.design(), verified.report()),
+            Err(refused) => (&refused.design, &refused.report),
+        };
+        let mut warnings = model_warnings(&source, &problems);
+        warnings.extend(
+            report
+                .answers
+                .iter()
+                .filter(|a| a.is_warning && !a.verdict.is_open())
+                .map(ToString::to_string),
+        );
+
+        let mut viewer_html = Vec::new();
+        let mut threemf = Vec::new();
+        let mut errors = Vec::new();
+        match &checked {
+            Ok(verified) => {
+                match viewer {
+                    Ok(page) => viewer_html = page,
+                    Err(fault) => errors.push(fault),
+                }
+                if include_3mf {
+                    match budget.run(|| verified.project_3mf()) {
+                        Ok(file) => threemf = file.bytes().to_vec(),
+                        Err(fault) => errors.push(format!("3MF export failed: {fault}")),
+                    }
+                }
+            }
+            Err(_) => errors.extend(report.open().map(|a| format!("{} {a}", a.verdict.as_str()))),
+        }
+
+        let ok = checked.is_ok() && errors.is_empty();
+        let check_text = render_check_text(&source, &problems, design, report, ok, warnings.len());
+        let mut reply = ModelReply::json(RebuildResponse {
+            ok,
+            patched_source,
+            summary: RebuildSummary {
+                ok,
+                check_text,
+                measures: measure_design(design),
+                warnings,
+                errors,
+            },
+        });
+        if ok {
+            reply.viewer_html = viewer_html;
+            reply.threemf = threemf;
+        }
+        reply
+    }
+}
+
+fn model_warnings(source: &Source, problems: &[Diagnostic]) -> Vec<String> {
+    problems
+        .iter()
+        .filter(|p| !p.is_error())
+        .map(|p| p.render(source))
+        .collect()
+}
+
+fn unbuilt_reply(source: &Source, problems: &[Diagnostic]) -> ModelReply {
+    let mut check_text = String::new();
+    let mut errors = Vec::new();
+    for problem in problems {
+        let rendered = problem.render(source);
+        let _ = writeln!(check_text, "{rendered}");
+        if problem.is_error() {
+            errors.push(rendered);
+        }
+    }
+    if errors.is_empty() {
+        errors.push("model build failed without a design".to_owned());
+    }
+    let _ = writeln!(check_text, "refused: {}", errors.len());
+    ModelReply::json(RebuildResponse {
+        ok: false,
+        patched_source: source.text().to_owned(),
+        summary: RebuildSummary {
+            ok: false,
+            check_text,
+            measures: Measures::default(),
+            warnings: model_warnings(source, problems),
+            errors,
+        },
+    })
+}
+
+fn rebuild_model(request_bytes: &[u8], source_bytes: &[u8]) -> ModelReply {
+    match EvaluatedBuild::evaluate(request_bytes, source_bytes) {
+        Ok(build) => {
+            let viewer = build.viewer();
+            build.finish(viewer)
+        }
+        Err(reply) => reply,
+    }
+}
+
+/// A build whose preview is out and whose checks are still to come
+struct PendingBuild {
+    id: BuildId,
+    build: EvaluatedBuild,
+    viewer_fault: Option<String>,
+}
+
+/// Holds at most one evaluated build between its preview and its checks
+#[derive(Default)]
+struct Session {
+    last: BuildId,
+    pending: Option<PendingBuild>,
+}
+
+impl Session {
+    /// Shows the model before its checks and keeps the build for [`Session::finish`]
+    ///
+    /// The build before it is gone, also when this model makes no design
+    fn preview(&mut self, request_bytes: &[u8], source_bytes: &[u8]) -> ModelReply {
+        self.pending = None;
+        let build = match EvaluatedBuild::evaluate(request_bytes, source_bytes) {
+            Ok(build) => build,
+            Err(reply) => return reply,
+        };
+        self.last = BuildId(self.last.0.wrapping_add(1));
+        let mut reply = ModelReply::json(PreviewResponse {
+            ok: true,
+            build: self.last,
+            patched_source: build.patched_source.clone(),
+            summary: measure_design(build.prepared.design()),
+        });
+        let viewer_fault = match build.viewer() {
+            Ok(page) => {
+                reply.viewer_html = page;
+                None
+            }
+            Err(fault) => Some(fault),
+        };
+        self.pending = Some(PendingBuild {
+            id: self.last,
+            build,
+            viewer_fault,
+        });
+        reply
+    }
+
+    /// Checks the build that `preview` showed. The host has its viewer already
+    fn finish(&mut self, id: BuildId) -> ModelReply {
+        match self.take(id) {
+            Some(pending) => {
+                let viewer = pending.viewer_fault.map_or(Ok(Vec::new()), Err);
+                pending.build.finish(viewer)
+            }
+            None => {
+                let msg = "a newer model replaced this one before its checks".to_owned();
+                failed_reply(String::new(), msg.clone(), vec![msg])
+            }
+        }
+    }
+
+    fn take(&mut self, id: BuildId) -> Option<PendingBuild> {
+        self.pending.take_if(|pending| pending.id == id)
+    }
+}
+
+// only the exported C-ABI symbol names need the unsafe attribute
 #[allow(unsafe_code)]
 mod abi {
-    use super::{MAX_REQUEST_BYTES, ModelReply, inspect_model, rebuild_model};
+    use super::{BuildId, MAX_REQUEST_BYTES, ModelReply, Session, inspect_model, rebuild_model};
     use std::cell::RefCell;
     use std::mem;
     use std::ptr;
@@ -780,6 +856,7 @@ mod abi {
     struct State {
         request: Vec<u8>,
         reply: ModelReply,
+        session: Session,
     }
 
     thread_local! {
@@ -818,6 +895,29 @@ mod abi {
         });
     }
 
+    #[unsafe(no_mangle)]
+    extern "C" fn model_preview_v1(json_len: usize) {
+        STATE.with_borrow_mut(|state| {
+            let bytes = mem::take(&mut state.request);
+            let (request, source) = bytes.split_at(json_len.min(bytes.len()));
+            state.reply = state.session.preview(request, source);
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn model_finish_v1(build: u32) {
+        STATE.with_borrow_mut(|state| {
+            state.reply = ModelReply::default();
+            state.reply = state.session.finish(BuildId(build));
+        });
+    }
+
+    // frees a build whose checks nobody waits for
+    #[unsafe(no_mangle)]
+    extern "C" fn model_discard_v1(build: u32) {
+        STATE.with_borrow_mut(|state| drop(state.session.take(BuildId(build))));
+    }
+
     // borrowed until the next request, low 32 bits address and high 32 bits length
     #[unsafe(no_mangle)]
     extern "C" fn model_read_v1(index: u32) -> u64 {
@@ -838,6 +938,7 @@ mod tests {
     use super::*;
 
     const WALL_BRACKET: &str = include_str!("../../../site/demos/wall-bracket/model.fcad");
+    const SENSOR_ENCLOSURE: &str = include_str!("../../../site/demos/sensor-enclosure/model.fcad");
     const SPUR_GEARS: &str = include_str!("../../../site/demos/spur-gears/model.fcad");
 
     #[test]
@@ -917,6 +1018,135 @@ mod tests {
             roundtrip_json["summary"]["volume_mm3"],
             wide_json["summary"]["volume_mm3"]
         );
+    }
+
+    fn request(name: &str, overrides: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({ "name": name, "overrides": overrides })).unwrap()
+    }
+
+    fn read(reply: &ModelReply) -> Value {
+        serde_json::from_slice(&reply.json).unwrap()
+    }
+
+    fn build_of(preview: &Value) -> BuildId {
+        BuildId(u32::try_from(preview["build"].as_u64().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn preview_and_finish_give_what_one_rebuild_gives() {
+        for (name, source, overrides) in [
+            ("wall-bracket", WALL_BRACKET, json!({ "width": "80mm" })),
+            (
+                "sensor-enclosure",
+                SENSOR_ENCLOSURE,
+                json!({ "board_x": "75mm" }),
+            ),
+        ] {
+            let request = request(name, overrides);
+            let whole = rebuild_model(&request, source.as_bytes());
+            let whole_json = read(&whole);
+            assert_eq!(whole_json["ok"], true, "{whole_json}");
+
+            let mut session = Session::default();
+            let shown = session.preview(&request, source.as_bytes());
+            let shown_json = read(&shown);
+            assert_eq!(shown_json["ok"], true, "{shown_json}");
+            assert_eq!(shown_json["build"], 1);
+            assert_eq!(shown_json["patched_source"], whole_json["patched_source"]);
+            for key in ["bounds_mm", "part_count", "triangle_count", "volume_mm3"] {
+                assert_eq!(
+                    shown_json["summary"][key], whole_json["summary"][key],
+                    "{key}"
+                );
+            }
+            assert!(shown_json["summary"]["check_text"].is_null());
+            assert_eq!(shown.viewer_html, whole.viewer_html);
+            assert!(shown.threemf.is_empty());
+
+            let finished = session.finish(build_of(&shown_json));
+            assert_eq!(read(&finished), whole_json);
+            assert_eq!(finished.threemf, whole.threemf);
+            assert!(finished.viewer_html.is_empty());
+            assert!(session.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn finish_only_checks_the_latest_preview() {
+        let mut session = Session::default();
+        let mut show = |width: &str| {
+            let request = request("wall-bracket", json!({ "width": width }));
+            read(&session.preview(&request, WALL_BRACKET.as_bytes()))
+        };
+        let old = build_of(&show("50mm"));
+        let new = build_of(&show("80mm"));
+        assert_ne!(old, new);
+
+        let stale = session.finish(old);
+        assert_eq!(read(&stale)["ok"], false);
+        assert!(stale.threemf.is_empty());
+
+        let latest = read(&session.finish(new));
+        assert_eq!(latest["ok"], true, "{latest}");
+        assert_eq!(latest["summary"]["bounds_mm"], json!([80.0, 55.0, 65.0]));
+        assert_eq!(read(&session.finish(new))["ok"], false);
+    }
+
+    #[test]
+    fn a_failed_preview_drops_the_build_before_it() {
+        let mut session = Session::default();
+        let good = request("wall-bracket", json!({}));
+        let id = build_of(&read(&session.preview(&good, WALL_BRACKET.as_bytes())));
+        let bad = request("wall-bracket", json!({ "width": "999mm" }));
+        let failed = session.preview(&bad, WALL_BRACKET.as_bytes());
+        assert_eq!(read(&failed)["ok"], false);
+        assert!(failed.viewer_html.is_empty());
+        assert!(session.pending.is_none());
+        assert_eq!(read(&session.finish(id))["ok"], false);
+    }
+
+    #[test]
+    fn checks_refuse_a_bad_model_after_its_preview() {
+        let clash = r#"
+fn build() -> Result<Design> {
+    let one = box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let two = box(width: 20mm, depth: 20mm, height: 10mm, center: (5mm, 0mm, 5mm))?
+    design(parts: [part("one", one)?, part("two", two)?])
+}
+"#;
+        let too_wide = r#"
+fn build() -> Result<Design> {
+    let body = box(width: 900mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    design(parts: [part("beam", body)?])
+}
+"#;
+        // its tails are wider than the bar, so it has no pieces to show
+        let uncut = r#"
+fn build() -> Result<Design> {
+    let bar = box(width: 80mm, depth: 10mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let joint: Joint = .Dovetails(slide: -Z, depth: 400mm)
+    let cut = plane(at: (0mm, 0mm, 0mm), facing: X)?
+    design(parts: [split("bar", bar, seams: [seam(cut, joint)?])?])
+}
+"#;
+        for (source, has_viewer, told) in [
+            (clash, true, "two"),
+            (too_wide, true, "beam"),
+            (uncut, false, "bar"),
+        ] {
+            let mut session = Session::default();
+            let shown = session.preview(&request("shape", json!({})), source.as_bytes());
+            let shown_json = read(&shown);
+            assert_eq!(shown_json["ok"], true, "{shown_json}");
+            assert_eq!(!shown.viewer_html.is_empty(), has_viewer);
+
+            let finished = session.finish(build_of(&shown_json));
+            let data = read(&finished);
+            assert_eq!(data["ok"], false, "{data}");
+            let first = data["summary"]["errors"][0].as_str().unwrap();
+            assert!(first.contains(told), "{first}");
+            assert!(finished.threemf.is_empty());
+        }
     }
 
     #[test]

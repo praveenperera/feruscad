@@ -57,6 +57,28 @@ fn about_nothing(id: &str) -> String {
     format!("the exception \"{id}\" is about no requirement of this design")
 }
 
+/// A design with its pieces cut and laid on their plates, before any check
+///
+/// It can be looked at and checked, but only [`Verified`] can be exported
+///
+/// ```
+/// use feruscad::{Design, Exceptions, Part, Point3, Printer, Solid, mm};
+///
+/// let part = Part::new("block", &Solid::block(mm(20.0), mm(20.0), mm(5.0), Point3::ORIGIN)?)?;
+/// let prepared = Design::new(&Printer::unmeasured(), vec![part], vec![], vec![])?.prepare();
+/// let page = prepared.viewer()?;
+/// let verified = prepared.verify(&Exceptions::none())?;
+/// assert_eq!(verified.viewer()?, page);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    pub(crate) design: Design,
+    pub(crate) set: PieceSet,
+    /// Why the pieces have no place on the plates, which `verify` answers for
+    pub(crate) plates: Result<Plates>,
+}
+
 /// A design that may be printed, with the report about it
 ///
 /// It cannot be changed, so the report never travels with another shape
@@ -140,15 +162,23 @@ impl From<Box<Refused>> for Fault {
     }
 }
 
-impl Design {
+impl Prepared {
+    /// The design
+    pub fn design(&self) -> &Design {
+        &self.design
+    }
+
     /// Looks at everything that the design has to hold, also after something fails
     ///
     /// Gives a design that can be exported when all answers hold, or are among the exceptions, and
     /// each of [`Exceptions::Named`] is about one of them
     pub fn verify(self, exceptions: &Exceptions) -> std::result::Result<Verified, Box<Refused>> {
-        let set = self.piece_set();
-        let plates = set.plates(self.printer.area(), &Order::default());
-        let (mut report, overlaps) = self.report(&set, &plates, exceptions);
+        let Self {
+            design,
+            set,
+            plates,
+        } = self;
+        let (mut report, overlaps) = design.report(&set, &plates, exceptions);
         let is_known = |id: &String| report.answers.iter().any(|a| a.id() == *id);
         let strange = exceptions.ids().iter().filter(|id| !is_known(id));
         let strange: Vec<String> = strange.cloned().collect();
@@ -166,14 +196,14 @@ impl Design {
         let pieces = set.printed(plates.as_ref().ok());
         if !unknown.is_empty() || report.open().next().is_some() {
             Err(Box::new(Refused {
-                design: self,
+                design,
                 report,
                 unknown,
                 pieces,
             }))
         } else {
             Ok(Verified {
-                design: self,
+                design,
                 set,
                 plates,
                 pieces,
@@ -181,6 +211,29 @@ impl Design {
                 overlaps,
             })
         }
+    }
+}
+
+impl Design {
+    /// Cuts split parts into their pieces and lays all that prints on plates, without a check
+    ///
+    /// A part that cannot be laid or cut is missing, and [`Prepared::verify`] says why
+    #[must_use]
+    pub fn prepare(self) -> Prepared {
+        let set = self.piece_set();
+        let plates = set.plates(self.printer.area(), &Order::default());
+        Prepared {
+            design: self,
+            set,
+            plates,
+        }
+    }
+
+    /// Looks at everything that the design has to hold, also after something fails
+    ///
+    /// The same as [`Design::prepare`] and then [`Prepared::verify`]
+    pub fn verify(self, exceptions: &Exceptions) -> std::result::Result<Verified, Box<Refused>> {
+        self.prepare().verify(exceptions)
     }
 
     /// The report, and which parts the fits let into each other

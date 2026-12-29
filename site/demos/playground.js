@@ -355,6 +355,10 @@ function rebuildingMessage() {
   return "Updating…";
 }
 
+function checkingMessage() {
+  return "Checking…";
+}
+
 function friendlyErrorMessage(raw) {
   const text = String(raw || "").trim();
   if (!text) return "Could not update this model. Try simpler dimensions or click Reset to example.";
@@ -456,7 +460,7 @@ function mountPlayground(api) {
     if (statusBar) statusBar.dataset.state = kind;
     statusNode.dataset.state = kind;
     statusNode.textContent = text;
-    const busy = kind === "rebuilding";
+    const busy = kind === "rebuilding" || kind === "checking";
     workbench.setAttribute("aria-busy", busy ? "true" : "false");
     runButton.disabled = busy;
     if (checkTab) {
@@ -612,6 +616,21 @@ function mountPlayground(api) {
     updateResetButton(state);
   }
 
+  // the preview stays unchecked until its build passes, and only one that passed may stay on screen
+  function showPreview(state, viewerHtml) {
+    if (viewerHtml) {
+      state.previewUnchecked = true;
+      api.setViewerHtml(state.slug, viewerHtml, state.token);
+    }
+    setStatus(state, "checking", checkingMessage());
+  }
+
+  function restoreCheckedViewer(state) {
+    if (!state.previewUnchecked) return;
+    state.previewUnchecked = false;
+    api.setViewerHtml(state.slug, state.applied?.viewerHtml ?? null, state.token);
+  }
+
   function invalidateInFlight(state) {
     clearDebounce(state);
     state.requestSeq += 1;
@@ -627,6 +646,7 @@ function mountPlayground(api) {
 
   function restoreAppliedReady(state) {
     invalidateInFlight(state);
+    restoreCheckedViewer(state);
     state.codeDirty = false;
     state.downloadsPending = false;
     clearErrorBanner(state);
@@ -654,6 +674,7 @@ function mountPlayground(api) {
   function restoreToDefaults(state) {
     invalidateInFlight(state);
     state.applied = null;
+    state.previewUnchecked = false;
     state.codeDirty = false;
     state.downloadsPending = false;
     state.sliderBaseSource = state.originalSource;
@@ -706,6 +727,7 @@ function mountPlayground(api) {
     markDownloadsPending(state);
     clearErrorBanner(state);
     setStatus(state, "rebuilding", rebuildingMessage());
+    let viewerHtml = null;
 
     try {
       const buildSource = shouldInspect ? choiceSource(source, state.params) : source;
@@ -715,6 +737,11 @@ function mountPlayground(api) {
         overrides,
         include3mf: true,
         includeViewer: true,
+        onPreview: (preview) => {
+          if (!isStillActive(state, mySeq)) return;
+          viewerHtml = preview.viewerHtml;
+          showPreview(state, viewerHtml);
+        },
       });
       if (!isStillActive(state, mySeq)) return;
 
@@ -729,6 +756,7 @@ function mountPlayground(api) {
           ? result.summary.check_text
           : errors.join("\n");
         const diagnostic = parseDiagnostic(errors, checkText);
+        restoreCheckedViewer(state);
         markDownloadsPending(state);
         if (checkText) {
           const publicText = friendlyErrorMessage(checkText);
@@ -776,7 +804,7 @@ function mountPlayground(api) {
 
       state.downloadsPending = false;
       state.codeDirty = false;
-      api.setViewerHtml(state.slug, result.viewerHtml, state.token);
+      state.previewUnchecked = false;
 
       if (shouldInspect) {
         state.inspectedWidth = nextInspectedWidth;
@@ -818,6 +846,7 @@ function mountPlayground(api) {
         inspectedWidth: state.inspectedWidth,
         exportCmd,
         checkText,
+        viewerHtml,
       };
       clearErrorBanner(state);
       setStatus(state, "ready", "Updated");
@@ -827,6 +856,7 @@ function mountPlayground(api) {
       if (!isStillActive(state, mySeq)) return;
       state.inFlightKey = "";
       state.inFlightSource = "";
+      restoreCheckedViewer(state);
       markDownloadsPending(state);
       const message = friendlyErrorMessage(error instanceof Error ? error.message : "");
       const diagnostic = parseDiagnostic([message], "");
@@ -1067,6 +1097,7 @@ function mountPlayground(api) {
 
         setStatus(state, "idle", idleMessage());
         if (state.part?.slowRebuild) {
+          restoreCheckedViewer(state);
           return;
         }
         state.debounceTimer = setTimeout(() => {
@@ -1124,6 +1155,7 @@ function mountPlayground(api) {
     }
 
     invalidateInFlight(state);
+    restoreCheckedViewer(state);
     state.codeDirty = true;
     markDownloadsPending(state);
     clearErrorBanner(state);
@@ -1227,6 +1259,7 @@ function mountPlayground(api) {
       inFlightSource: "",
       codeDirty: false,
       downloadsPending: false,
+      previewUnchecked: false,
       inspectedWidth: null,
       errorLine: null,
       errorCol: null,
