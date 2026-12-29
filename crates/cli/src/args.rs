@@ -237,7 +237,7 @@ pub struct ConvertArgs {
     /// SVG only, defaults to cut
     #[arg(long)]
     pub svg_look: Option<SvgStyle>,
-    /// Accept STEP boundary sewing and outline repairs
+    /// Accept STEP, Parasolid and SOLIDWORKS boundary repairs
     #[arg(long)]
     pub allow_repairs: bool,
     /// Save the JSON report

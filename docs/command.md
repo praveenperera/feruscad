@@ -87,8 +87,9 @@ input and output formats are the same. Select one or more IDs after `--select`.
 For example, `body-1` includes every copy and `body-1.2` includes only the
 second copy. Mesh files use `mesh-1` and `mesh-1.2`. Drawings use IDs such as `layer-1`. An incomplete assembly
 requires an explicit selection. Every selected item must be available. The
-report lists all excluded items. Use `--allow-repairs` to accept STEP edges
-sewn by the reader or outlines it had to reverse.
+report lists all excluded items. Use `--allow-repairs` to accept STEP,
+Parasolid or SOLIDWORKS boundary sewing or outline reversals recorded by
+the reader.
 
 The CLI caps any single file read from disk at 64 MiB. Across a multi-file assembly, the exchange library allows up to 512 MiB of combined input bytes, 512 MiB of encoded output bytes, and 4,000,000 triangles; unpacked stream reads for Inventor and SOLIDWORKS are capped at 128 MiB (with SOLIDWORKS refusing any single component list over 16 MiB). The browser converter enforces tighter caps of 25 MiB per input file, 128 MiB of unpacked streams, and 500,000 triangles.
 
