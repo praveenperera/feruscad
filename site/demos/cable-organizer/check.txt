@@ -1,0 +1,19 @@
+printer with defaults, as no printer.json lies beside the model
+part organizer: size (60.5mm, 22mm, 10.427mm), from (-30.25mm, -11mm, 0mm), volume 10245.736mm3, rough solid mass 12.7g
+all parts: solid volume 10.2cm3, rough solid mass 12.7g (100% solid, PLA 1.24g/cm3 assumed). It is no sliced print mass, which depends on walls, infill and supports
+holds closed:organizer: 0 (should be at most 0) open edges and flat triangles in the file [evidence: exhaustive]
+holds crossing:organizer: 0 (should be at most 0) pairs of triangles that pass through each other or lie folded together [evidence: exhaustive]
+holds bodies:organizer: 1 (should be from 1 to 1) separate bodies, which come apart. Let solids overlap a little before a union to join them. The smallest body lies inside 60.5 x 22 x 10.427335 mm around (0, 0, 5.213667), with the part turned the way it prints [evidence: exhaustive]
+holds hollows:organizer: 0 (should be at most 0) sealed, so nobody sees them and no support can leave [evidence: exhaustive]
+holds contact:organizer: 1317.1221mm2 (should be at least 10mm2) lies on the bed. `print` turns a part onto a flat side [evidence: exhaustive]
+holds foot:organizer: 33.7471mm (should be at least 2.08mm) wide is the square foot that would hold as well as what lies on the bed, inside 60.5 x 22 x 0 mm around (0, 0, 0), with the part turned the way it prints. The part is 10.4 mm high [evidence: exhaustive]
+holds overhang:organizer: 0mm2 (should be at most 1mm2) faces down within 40 degrees of level, and 0 mm2 of it may need supports. `print` turns the part another way up, and `supports` turns them on in the 3MF file. [evidence: exhaustive]
+holds mid-air:organizer: 0 (should be at most 0) start in the air between sides too steep to count as an overhang. They need supports or a bridge, and a slicer may not say so [evidence: sampled]
+holds body-width:organizer: (should be at least 0.5mm) no wall or stroke is narrower, seen from above [evidence: sampled]
+holds bed:organizer: 0mm (should be at most 0mm) over the edge. The part is 60.5 x 22 x 10.427335 mm on plate 1, and the bed 256 x 256 mm, 256 mm high [evidence: bounded]
+holds plates: the parts take 1 plate [evidence: exhaustive]
+note nobody has measured these values of the printer, so they are defaults: bed_mm.width, bed_mm.depth, bed_mm.height, fits_mm.press, fits_mm.snug, fits_mm.sliding, fits_mm.loose, hole_allowance_mm, first_layer.relief_mm, first_layer.height_mm [evidence: none]
+note organizer: The printer hole allowance covers upright holes only. Check the diameter of holes that print at an angle or horizontally. [evidence: none]
+digest 4d3308e6016979331fda3b4976e11ad34f5f4f5f065eeb8220b3b91ee420b6c9
+11 hold
+ok, checked in 1.4 ms, built in 5.6 ms, verified in 9.7 ms

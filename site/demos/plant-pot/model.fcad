@@ -1,0 +1,93 @@
+//! Parametric plant pot with drainage holes and a matching raised saucer tray
+
+/// Outer diameter of the pot body
+input diameter: Length = 95mm in 70mm..=130mm
+/// Overall pot height
+input height: Length = 85mm in 60mm..=120mm
+/// Center drainage hole diameter
+input drainage: Length = 10mm in 6mm..=14mm
+/// Pot and tray wall thickness
+input wall: Length = 3mm in 2.4mm..=4.4mm
+
+/// Radial clearance between the pot base and the tray centering stops
+let seat_gap = 0.8mm
+/// Riser rib height lifting the pot above the tray floor
+let riser = 3mm
+/// Saucer lip height
+let tray_height = 16mm
+
+fn build() -> Result<Design> {
+    let r = diameter / 2
+    let inner_r = r - wall
+    let pot_z = wall + riser
+
+    // floor with center and four outer drainage holes cut in one 2D profile
+    let ring_r = (inner_r + drainage / 2) / 2
+    let drain_holes = [circle(radius: drainage / 2)?].concat(for i in 0..4 {
+        circle(radius: drainage * 0.35, at: polar(radius: ring_r, angle: 45deg + i * 90deg))?
+    })
+    let pot_floor = circle(radius: r)?
+        .with_holes(drain_holes)?
+        .extrude(wall, on: level(pot_z)?)?
+    let pot_wall = circle(radius: r)?
+        .with_holes([circle(radius: inner_r)?])?
+        .extrude(height - wall + 0.5mm, on: level(pot_z + wall - 0.5mm)?)?
+    let pot_solid = pot_floor.join(pot_wall)?
+
+    // matching saucer with four riser ribs midway between the outer drainage holes
+    let tray_r = r + 10mm
+    let tray_inner_r = tray_r - wall
+    let tray_floor = circle(radius: tray_r)?.extrude(wall)?
+    let tray_wall = circle(radius: tray_r)?
+        .with_holes([circle(radius: tray_inner_r)?])?
+        .extrude(tray_height - wall + 0.5mm, on: level(wall - 0.5mm)?)?
+
+    let rib_start = max(diameter * 0.22, drainage / 2 + 4mm)
+    let rib_end = tray_inner_r + 1mm
+    let stop_start = r + seat_gap
+    let rib_profile = polygon([
+        (rib_start, wall - 0.5mm),
+        (rib_end, wall - 0.5mm),
+        (rib_end, wall + riser + 3mm),
+        (stop_start, wall + riser + 3mm),
+        (stop_start, wall + riser),
+        (rib_start, wall + riser),
+    ])?
+    let rib = rib_profile.extrude(4mm, on: FRONT.moved((0mm, 2mm, 0mm))?)?
+    let ribs = for i in 0..4 { rib.moved(turn(i * 90deg, around: Z))? }
+    let tray_solid = tray_floor.join(tray_wall)?.join_all(ribs)?
+
+    let tray = part("tray", tray_solid)?
+    let pot = part("pot", pot_solid)?
+    let order = assembly_order(base: [tray], steps: [insert_step(pot, -Z, height + 20mm)?])?
+    design(
+        parts: [tray, pot],
+        fits: [
+            rests_on(pot, tray)?,
+            clearance(tray, pot, gap: seat_gap, pulled: Z * 1mm)?,
+        ],
+        requirements: [order],
+    )
+}
+
+/// Horizontal plane at z
+fn level(z: Length) -> Result<Plane> { plane(at: (0mm, 0mm, z), facing: Z) }
+
+test "default pot and tray" {
+    holds
+    part count is 2
+    size x of "pot" between 94.99mm and 95.01mm
+    size z of "pot" between 84.99mm and 85.01mm
+    size x of "tray" between 114.99mm and 115.01mm
+    gap between "tray" and "pot" between 0.0mm and 0.01mm
+}
+
+test "large deep planter" {
+    given diameter = 130mm
+    given height = 120mm
+    given drainage = 14mm
+    given wall = 4.4mm
+    holds
+    part count is 2
+    size x of "tray" between 149.99mm and 150.01mm
+}

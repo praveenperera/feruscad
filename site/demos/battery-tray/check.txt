@@ -1,0 +1,18 @@
+printer with defaults, as no printer.json lies beside the model
+part tray: size (72.4mm, 37.4mm, 32.4mm), from (-36.2mm, -18.7mm, 0mm), volume 43099.32mm3, rough solid mass 53.4g
+all parts: solid volume 43.1cm3, rough solid mass 53.4g (100% solid, PLA 1.24g/cm3 assumed). It is no sliced print mass, which depends on walls, infill and supports
+holds closed:tray: 0 (should be at most 0) open edges and flat triangles in the file [evidence: exhaustive]
+holds crossing:tray: 0 (should be at most 0) pairs of triangles that pass through each other or lie folded together [evidence: exhaustive]
+holds bodies:tray: 1 (should be from 1 to 1) separate bodies, which come apart. Let solids overlap a little before a union to join them. The smallest body lies inside 72.400002 x 37.400002 x 32.400002 mm around (0, 0, 16.200001), with the part turned the way it prints [evidence: exhaustive]
+holds hollows:tray: 0 (should be at most 0) sealed, so nobody sees them and no support can leave [evidence: exhaustive]
+holds contact:tray: 2656.7653mm2 (should be at least 10mm2) lies on the bed. `print` turns a part onto a flat side [evidence: exhaustive]
+holds foot:tray: 50.1436mm (should be at least 6.48mm) wide is the square foot that would hold as well as what lies on the bed, inside 72.400002 x 37.400002 x 0 mm around (0, 0, 0), with the part turned the way it prints. The part is 32.4 mm high [evidence: exhaustive]
+holds overhang:tray: 0mm2 (should be at most 1mm2) faces down within 40 degrees of level, and 0 mm2 of it may need supports. `print` turns the part another way up, and `supports` turns them on in the 3MF file. [evidence: exhaustive]
+holds mid-air:tray: 0 (should be at most 0) start in the air between sides too steep to count as an overhang. They need supports or a bridge, and a slicer may not say so [evidence: sampled]
+holds body-width:tray: (should be at least 0.5mm) no wall or stroke is narrower, seen from above [evidence: sampled]
+holds bed:tray: 0mm (should be at most 0mm) over the edge. The part is 72.400002 x 37.400002 x 32.400002 mm on plate 1, and the bed 256 x 256 mm, 256 mm high [evidence: bounded]
+holds plates: the parts take 1 plate [evidence: exhaustive]
+note nobody has measured these values of the printer, so they are defaults: bed_mm.width, bed_mm.depth, bed_mm.height, fits_mm.press, fits_mm.snug, fits_mm.sliding, fits_mm.loose, hole_allowance_mm, first_layer.relief_mm, first_layer.height_mm [evidence: none]
+digest ecf62f455b77ba95f186a035b700b070f59c0f047cfc2e8ef7e99bc7edf7c322
+11 hold
+ok, checked in 1.5 ms, built in 27 ms, verified in 17 ms

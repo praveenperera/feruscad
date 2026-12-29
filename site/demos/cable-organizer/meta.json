@@ -1,0 +1,19 @@
+{
+  "title": "Custom cable organizer",
+  "slug": "cable-organizer",
+  "summary": "Keep charging and desk cables separated in rounded snap-in channels sized to your cable diameter.",
+  "category": "featured",
+  "order": 2,
+  "sample_prompt": "Make a flat-bottomed desk cable organizer for five 5.5 mm charging cables with rounded channels, narrowed top retention jaws, chamfered lead-in slots, and controls for cable size, count, clip depth, and base thickness.",
+  "sliders": [
+    {"name":"cable_dia","label":"Cable diameter","unit":"mm","min":4,"max":10,"step":0.5,"default":5.5},
+    {"name":"count","label":"Cable slots","unit":"","min":3,"max":8,"step":1,"default":5},
+    {"name":"depth","label":"Clip depth","unit":"mm","min":18,"max":30,"step":1,"default":22},
+    {"name":"base","label":"Base thickness","unit":"mm","min":3,"max":6,"step":0.5,"default":4}
+  ],
+  "print_guide": {
+    "material": "PETG is recommended over PLA so the retention jaws can flex slightly as cables snap in without cracking.",
+    "orientation": {"organizer":"Print flat on the base with the cable slots facing up."},
+    "constraints": "Match the cable diameter to your cord jacket so the narrowed jaws hold firmly without pinching. Mount on a clean, flat surface with double-sided tape."
+  }
+}

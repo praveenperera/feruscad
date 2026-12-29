@@ -2,19 +2,19 @@
 
 | Scope | Total | Complete | Partial | Fixed only | Failed |
 |---|---:|---:|---:|---:|---:|
-| Whole models | 91 | 1 | 1 | 0 | 89 |
-| Part selections | 187 | 2 | 0 | 0 | 185 |
+| Whole models | 94 | 1 | 1 | 0 | 92 |
+| Part selections | 191 | 2 | 0 | 0 | 189 |
 
-14 of 16 files under `examples/` are byte-identical to files under `models/`. The 91 paths and 187 selections cover 77 distinct file contents and 165 distinct content and part pairs.
+14 of 16 files under `examples/` are byte-identical to files under `models/`. The 94 paths and 191 selections cover 80 distinct file contents and 169 distinct content and part pairs.
 
 Each case counts once per missing intent kind. Categories overlap.
 
 | Missing intent | Models | Selections |
 |---|---:|---:|
-| features | 90 | 185 |
-| sketches | 86 | 143 |
-| equations | 46 | 37 |
-| requirements | 41 | 127 |
+| features | 93 | 189 |
+| sketches | 89 | 147 |
+| equations | 49 | 40 |
+| requirements | 42 | 129 |
 
 Omission numbers refer to the list for each file below. Repeated numbers retain multiplicity.
 
@@ -277,6 +277,10 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/vase.fcad | vase | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8 |
 | site/demos/barrel-hinge/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6 |
 | site/demos/barrel-hinge/model.fcad | hinge | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6 |
+| site/demos/battery-tray/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 |
+| site/demos/battery-tray/model.fcad | tray | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 |
+| site/demos/cable-organizer/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 |
+| site/demos/cable-organizer/model.fcad | organizer | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 |
 | site/demos/drawer-organizer/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8 |
 | site/demos/drawer-organizer/model.fcad | tray | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8 |
 | site/demos/phone-stand/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7 |
@@ -289,6 +293,9 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | site/demos/planetary-gearbox/model.fcad | planet-c | CaptureFailed (Empty) | 1, 11, 14, 16, 17 |
 | site/demos/planetary-gearbox/model.fcad | ring | CaptureFailed (Empty) | 1, 9, 10, 16, 17 |
 | site/demos/planetary-gearbox/model.fcad | sun | CaptureFailed (Empty) | 1, 7, 8, 16, 17 |
+| site/demos/plant-pot/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 |
+| site/demos/plant-pot/model.fcad | pot | CaptureFailed (Empty) | 1, 2, 10, 11, 12, 13 |
+| site/demos/plant-pot/model.fcad | tray | CaptureFailed (Empty) | 3, 4, 5, 6, 7, 8, 9, 11, 12, 13 |
 | site/demos/sensor-enclosure/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9 |
 | site/demos/sensor-enclosure/model.fcad | base | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 9 |
 | site/demos/sensor-enclosure/model.fcad | lid | CaptureFailed (Empty) | 1, 6, 7, 8, 9 |
@@ -1530,6 +1537,41 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 6  L22  sketches  unsupported  "left.join(right)"
 ```
 
+### `site/demos/battery-tray/model.fcad`
+
+```text
+1  L7  equations  unsupported  "battery"
+2  L9  equations  unsupported  "cols"
+3  L11  equations  unsupported  "rows"
+4  L17  equations  unsupported  "match battery {\n        .AAA => 11.1mm,\n        .AA => 15.1mm,\n        .C => 26.9mm,\n        .Li18650 => 19.2mm,\n    }"
+5  L23  equations  unsupported  "match battery {\n        .AAA => 26mm,\n        .AA => 30mm,\n        .C => 30mm,\n        .Li18650 => 36mm,\n    }"
+6  L30  equations  unsupported  "cell_dia / 2"
+7  L31  equations  unsupported  "cell_dia + wall"
+8  L32  equations  unsupported  "cols * pitch + wall"
+9  L33  equations  unsupported  "rows * pitch + wall"
+10  L34  equations  unsupported  "pocket_depth + wall"
+11  L35  equations  unsupported  "cell_r * 0.7 + wall"
+12  L38  features  unsupported  "plane(at: (0mm, 0mm, wall), facing: Z)"
+13  L39  features  unsupported  "for col in 0..cols {\n        for row in 0..rows {\n            let at = (pitch * (2 * col + 1 - cols) / 2, pitch * (2 * row + 1 - rows) / 2)\n            let hole = circle(radius: cell_r, at)?.extrude(pocket_depth + 1mm, on: floor)?\n            // 45-degree entry bevel at each cell mouth eases insertion\n            let lead = cone(\n                bottom: cell_r - 0.1mm,\n                top: cell_r + 0.7mm,\n                height: 0.8mm,\n                at: (at.x, at.y, height - 0.7mm),\n            )?\n            hole.join(lead)?\n        }\n    }"
+14  L53  features  unsupported  "part(\"tray\", blank.cut_all(cells.flat())?)"
+15  L53  sketches  unsupported  "blank.cut_all(cells.flat())"
+```
+
+### `site/demos/cable-organizer/model.fcad`
+
+```text
+1  L6  equations  unsupported  "count"
+2  L22  equations  unsupported  "count * cable_dia + (count - 1) * rib + 2 * end_wall"
+3  L25  equations  unsupported  "r * sin(55deg)"
+4  L27  equations  unsupported  "cz + r * cos(55deg)"
+5  L28  equations  unsupported  "z_pinch + 0.6mm"
+6  L29  equations  unsupported  "z_throat + lead"
+7  L32  features  unsupported  "FRONT.moved((0mm, depth / 2 + 1mm, 0mm))"
+8  L33  features  unsupported  "for i in 0..count {\n        let x = pitch * (2 * i + 1 - count) / 2\n        let channel = circle(radius: r, at: (x, cz))?\n        let mouth = polygon([\n            (x - mw, cz),\n            (x + mw, cz),\n            (x + mw, z_throat),\n            (x + mw + lead + 1mm, height + 1mm),\n            (x - mw - lead - 1mm, height + 1mm),\n            (x - mw, z_throat),\n        ])?\n        channel.join(mouth)?.extrude(depth + 2mm, on: cut_plane)?\n    }"
+9  L46  features  unsupported  "part(\"organizer\", body.cut_all(slots)?)"
+10  L46  sketches  unsupported  "body.cut_all(slots)"
+```
+
 ### `site/demos/drawer-organizer/model.fcad`
 
 ```text
@@ -1575,6 +1617,24 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 15  L37  equations  unsupported  "1 / train.reduction()"
 16  L43  requirements  unsupported  "assembly_order(base: [carrier], steps: [\n        insert_step(ring, -Z, 30mm)?, insert_step(sun, -Z, 30mm)?, insert_step(a, -Z, 30mm)?,\n        insert_step(b, -Z, 30mm)?, insert_step(c, -Z, 30mm)?,\n    ])"
 17  L47  requirements  unsupported  "run.stays_down(held: [carrier, ring], ways: [way_up(\"upright\", up: Z)], climb: 0.1mm)"
+```
+
+### `site/demos/plant-pot/model.fcad`
+
+```text
+1  L26  features  unsupported  "[circle(radius: drainage / 2)?].concat(for i in 0..4 {\n        circle(radius: drainage * 0.35, at: polar(radius: ring_r, angle: 45deg + i * 90deg))?\n    })"
+2  L35  sketches  unsupported  "pot_floor.join(pot_wall)"
+3  L45  equations  unsupported  "max(diameter * 0.22, drainage / 2 + 4mm)"
+4  L48  features  unsupported  "polygon([\n        (rib_start, wall - 0.5mm),\n        (rib_end, wall - 0.5mm),\n        (rib_end, wall + riser + 3mm),\n        (stop_start, wall + riser + 3mm),\n        (stop_start, wall + riser),\n        (rib_start, wall + riser),\n    ])"
+5  L56  features  unsupported  "FRONT.moved((0mm, 2mm, 0mm))"
+6  L56  features  unsupported  "rib_profile.extrude(4mm, on: FRONT.moved((0mm, 2mm, 0mm))?)"
+7  L57  features  unsupported  "for i in 0..4 { rib.moved(turn(i * 90deg, around: Z))? }"
+8  L58  sketches  unsupported  "tray_floor.join(tray_wall)?.join_all(ribs)"
+9  L60  features  unsupported  "part(\"tray\", tray_solid)"
+10  L61  features  unsupported  "part(\"pot\", pot_solid)"
+11  L62  requirements  unsupported  "assembly_order(base: [tray], steps: [insert_step(pot, -Z, height + 20mm)?])"
+12  L66  requirements  unsupported  "rests_on(pot, tray)"
+13  L67  requirements  unsupported  "clearance(tray, pot, gap: seat_gap, pulled: Z * 1mm)"
 ```
 
 ### `site/demos/sensor-enclosure/model.fcad`

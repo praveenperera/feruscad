@@ -1,0 +1,20 @@
+{
+  "title": "Parametric plant pot and tray",
+  "slug": "plant-pot",
+  "summary": "A two-part planter pot with a ring of drainage holes and a matching raised saucer tray.",
+  "category": "featured",
+  "order": 4,
+  "sample_prompt": "Design a 95 mm diameter, 85 mm tall plant pot with a center and outer ring of drainage holes, plus a matching drainage saucer with raised internal ribs so water drains freely. Let me adjust the pot diameter, height, drainage hole size, and wall thickness.",
+  "sliders": [
+    {"name":"diameter","label":"Pot diameter","unit":"mm","min":70,"max":130,"step":5,"default":95},
+    {"name":"height","label":"Pot height","unit":"mm","min":60,"max":120,"step":5,"default":85},
+    {"name":"drainage","label":"Drainage hole","unit":"mm","min":6,"max":14,"step":1,"default":10},
+    {"name":"wall","label":"Wall thickness","unit":"mm","min":2.4,"max":4.4,"step":0.2,"default":3}
+  ],
+  "print_guide": {
+    "material": "PETG is recommended for water resistance and continuous contact with damp soil.",
+    "orientation": {"pot":"Print upright flat on its bottom with the rim at the top.","tray":"Print upright flat on its bottom with the raised ribs facing up."},
+    "assembly": "Set the pot onto the four raised ribs inside the drainage tray so the centering stops hold it in place.",
+    "constraints": "Use 3 to 4 wall loops and a solid, sealed bottom layer in your slicer for watertight walls."
+  }
+}

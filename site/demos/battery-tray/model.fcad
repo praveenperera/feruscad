@@ -1,0 +1,81 @@
+//! Upright battery organizer tray sized for common cylindrical cells
+
+/// Cylindrical battery cell size
+enum Battery { AAA, AA, C, Li18650 }
+
+/// Battery size
+input battery: Battery = .AA
+/// Cells across
+input cols: Int = 4 in 2..=6
+/// Cells front to back
+input rows: Int = 2 in 1..=4
+/// Outer wall, divider and floor thickness
+input wall: Length = 2.4mm in 2mm..=4mm
+
+fn build() -> Result<Design> {
+    // nominal cell diameter plus clearance; pocket depth leaves the top exposed to grab
+    let cell_dia = match battery {
+        .AAA => 11.1mm,
+        .AA => 15.1mm,
+        .C => 26.9mm,
+        .Li18650 => 19.2mm,
+    }
+    let pocket_depth = match battery {
+        .AAA => 26mm,
+        .AA => 30mm,
+        .C => 30mm,
+        .Li18650 => 36mm,
+    }
+
+    let cell_r = cell_dia / 2
+    let pitch = cell_dia + wall
+    let width = cols * pitch + wall
+    let depth = rows * pitch + wall
+    let height = pocket_depth + wall
+    let corner = cell_r * 0.7 + wall
+
+    let blank = rounded_rectangle(width, height: depth, radius: corner)?.extrude(height)?
+    let floor = plane(at: (0mm, 0mm, wall), facing: Z)?
+    let cells = for col in 0..cols {
+        for row in 0..rows {
+            let at = (pitch * (2 * col + 1 - cols) / 2, pitch * (2 * row + 1 - rows) / 2)
+            let hole = circle(radius: cell_r, at)?.extrude(pocket_depth + 1mm, on: floor)?
+            // 45-degree entry bevel at each cell mouth eases insertion
+            let lead = cone(
+                bottom: cell_r - 0.1mm,
+                top: cell_r + 0.7mm,
+                height: 0.8mm,
+                at: (at.x, at.y, height - 0.7mm),
+            )?
+            hole.join(lead)?
+        }
+    }
+    design(parts: [part("tray", blank.cut_all(cells.flat())?)?])
+}
+
+test "eight AA cells" {
+    holds
+    part count is 1
+    size x of "tray" between 72.39mm and 72.41mm
+    size y of "tray" between 37.39mm and 37.41mm
+}
+
+test "compact AAA tray" {
+    given battery = .AAA
+    given cols = 2
+    given rows = 1
+    given wall = 2mm
+    holds
+    size x of "tray" between 28.19mm and 28.21mm
+    size y of "tray" between 15.09mm and 15.11mm
+}
+
+test "large C-cell tray" {
+    given battery = .C
+    given cols = 6
+    given rows = 4
+    given wall = 4mm
+    holds
+    size x of "tray" between 189.39mm and 189.41mm
+    size y of "tray" between 127.59mm and 127.61mm
+}
