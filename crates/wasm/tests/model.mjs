@@ -252,6 +252,51 @@ assertClose(r3.value.summary.bounds_mm[0], 80.0, 0.05, "latest-wins final slider
 client.dispose();
 console.log("PASS lazy client & latest-wins queue");
 
+// 7. Worker creation failure must reject only the failing call and allow subsequent calls to recover
+let attempts = 0;
+const flakyClient = createModelClient({
+  timeoutMs: 250,
+  createWorker() {
+    attempts += 1;
+    if (attempts === 1) {
+      throw new Error("simulated worker bootstrap failure");
+    }
+    return {
+      onmessage: null,
+      onerror: null,
+      terminated: false,
+      terminate() { this.terminated = true; },
+      postMessage(msg) {
+        setTimeout(() => {
+          if (this.terminated || !this.onmessage) return;
+          const result = msg.op === "inspect"
+            ? engine.inspect(msg.source)
+            : engine.rebuild(msg.request, msg.source);
+          this.onmessage({ data: { protocol: msg.protocol, id: msg.id, op: msg.op, result } });
+        }, 5);
+      },
+    };
+  },
+});
+
+const failedCall = flakyClient.inspect(bracketSource);
+const recoveredCall = flakyClient.rebuild({
+  name: "wall-bracket",
+  source: bracketSource,
+  overrides: { width: "70mm" },
+  include3mf: false,
+  includeViewer: false,
+});
+const [flakyFirst, flakySecond] = await Promise.allSettled([failedCall, recoveredCall]);
+assert.equal(flakyFirst.status, "rejected");
+assert.match(flakyFirst.reason.message, /simulated worker bootstrap failure/);
+assert.equal(flakySecond.status, "fulfilled");
+assert.equal(flakySecond.value.ok, true);
+assertClose(flakySecond.value.summary.bounds_mm[0], 70.0, 0.05, "recovered after worker creation failure");
+assert.equal(attempts, 2, "client must retry worker creation on later requests");
+flakyClient.dispose();
+console.log("PASS worker creation failure recovery");
+
 const rawPath = wasmGzPath.replace(/\.gz$/, "");
 const rawSize = statSync(rawPath).size;
 console.log(`WASM artifact size: ${rawSize} bytes raw, ${gzBytes.byteLength} bytes gzip -9 (${(gzBytes.byteLength / 1024 / 1024).toFixed(2)} MiB)`);

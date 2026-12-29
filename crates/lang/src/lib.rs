@@ -34,5 +34,5 @@ pub use machine::Limits;
 pub use model_tests::{TestFinding, TestJob, TestResult, TestStatus, run_tests};
 pub use run::{
     BuildOutcome, Checked, FileName, InputInfo, InputRule, InputRuleViolation, Job, OptimizeError,
-    Outcome, ReadFile, check_only, check_sizes, optimize, run,
+    Outcome, ReadFile, check_only, check_sizes, input_default_spans, optimize, run,
 };

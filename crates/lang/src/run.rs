@@ -315,6 +315,21 @@ pub fn run(job: &Job<'_>) -> Outcome {
     })
 }
 
+/// Byte ranges of the default expression for each top-level `input` declaration
+pub fn input_default_spans(source: &Source) -> Vec<(String, std::ops::Range<usize>)> {
+    crate::parser::parse(source)
+        .file
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            crate::syntax::Item::Input(input) => {
+                Some((input.name.text.to_string(), input.default.span.range()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn empty(checked: Checked) -> Outcome {
     Outcome {
         checked,

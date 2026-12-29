@@ -10,7 +10,9 @@ use feruscad::{
 };
 use feruscad_lang::diagnostic::Diagnostic;
 use feruscad_lang::source::Source;
-use feruscad_lang::{BuildOutcome, FileName, InputInfo, Job, Limits, check_only, run};
+use feruscad_lang::{
+    BuildOutcome, FileName, InputInfo, Job, Limits, check_only, input_default_spans, run,
+};
 use feruscad_units::{Dimension, Quantity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -148,11 +150,75 @@ fn parse_input_info(info: &InputInfo) -> ModelInput {
         Some((low, high)) => (Some(low.clone()), Some(high.clone())),
         None => (None, None),
     };
-    if info.ty == "Int"
-        || (info.choices.is_empty()
-            && info.default.trim().parse::<i64>().is_ok()
-            && info.ty != "Number")
-    {
+
+    if info.ty == "Text" {
+        let parse_chars = |text: Option<&str>| {
+            text.and_then(|s| {
+                let s = s.trim();
+                s.strip_suffix(" characters")
+                    .or_else(|| s.strip_suffix(" character"))
+                    .unwrap_or(s)
+                    .trim()
+                    .parse::<i64>()
+                    .ok()
+            })
+            .map(|v| json!(v))
+        };
+        let min = parse_chars(low_text.as_deref());
+        let max = parse_chars(high_text.as_deref());
+        return ModelInput {
+            name: info.name.clone(),
+            doc: info.doc.clone(),
+            kind: "text".to_owned(),
+            unit: String::new(),
+            default_value: json!(info.default),
+            min,
+            max,
+            default_text: info.default.clone(),
+            min_text: low_text,
+            max_text: high_text,
+            choices: Vec::new(),
+        };
+    }
+
+    if info.ty == "Bool" {
+        let default_value = match info.default.trim() {
+            "true" => json!(true),
+            "false" => json!(false),
+            _ => json!(info.default),
+        };
+        return ModelInput {
+            name: info.name.clone(),
+            doc: info.doc.clone(),
+            kind: "bool".to_owned(),
+            unit: String::new(),
+            default_value,
+            min: None,
+            max: None,
+            default_text: info.default.clone(),
+            min_text: None,
+            max_text: None,
+            choices: Vec::new(),
+        };
+    }
+
+    if !info.choices.is_empty() {
+        return ModelInput {
+            name: info.name.clone(),
+            doc: info.doc.clone(),
+            kind: "choice".to_owned(),
+            unit: String::new(),
+            default_value: json!(info.default),
+            min: None,
+            max: None,
+            default_text: info.default.clone(),
+            min_text: None,
+            max_text: None,
+            choices: info.choices.clone(),
+        };
+    }
+
+    if info.ty == "Int" || (info.default.trim().parse::<i64>().is_ok() && info.ty != "Number") {
         let default_value = info
             .default
             .trim()
@@ -210,48 +276,10 @@ fn parse_input_info(info: &InputInfo) -> ModelInput {
         }
     }
 
-    if info.ty == "Bool" {
-        let default_value = match info.default.trim() {
-            "true" => json!(true),
-            "false" => json!(false),
-            _ => json!(info.default),
-        };
-        return ModelInput {
-            name: info.name.clone(),
-            doc: info.doc.clone(),
-            kind: "bool".to_owned(),
-            unit: String::new(),
-            default_value,
-            min: None,
-            max: None,
-            default_text: info.default.clone(),
-            min_text: None,
-            max_text: None,
-            choices: Vec::new(),
-        };
-    }
-
-    if !info.choices.is_empty() {
-        return ModelInput {
-            name: info.name.clone(),
-            doc: info.doc.clone(),
-            kind: "choice".to_owned(),
-            unit: String::new(),
-            default_value: json!(info.default),
-            min: None,
-            max: None,
-            default_text: info.default.clone(),
-            min_text: None,
-            max_text: None,
-            choices: info.choices.clone(),
-        };
-    }
-
-    let kind = if info.ty == "Text" { "text" } else { "other" };
     ModelInput {
         name: info.name.clone(),
         doc: info.doc.clone(),
-        kind: kind.to_owned(),
+        kind: "other".to_owned(),
         unit: String::new(),
         default_value: json!(info.default),
         min: None,
@@ -471,20 +499,38 @@ fn render_check_text(
     out
 }
 
+fn format_fcad_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn format_input_literal(value: &InputValue) -> Option<String> {
     match value {
         InputValue::Quantity(q) => Some(q.to_string()),
         InputValue::Count(n) => Some(n.to_string()),
         InputValue::Switch(b) => Some(if *b { "true" } else { "false" }.to_owned()),
         InputValue::Choice(name) => Some(format!(".{name}")),
-        InputValue::Text(text) => serde_json::to_string(text).ok(),
+        InputValue::Text(text) => Some(format_fcad_text(text)),
         InputValue::File(_) | _ => None,
     }
 }
 
 /// Replaces the default literal expression of overridden top-level `input` declarations
-/// while preserving all surrounding formatting, ranges, and comments.
-fn patch_source_defaults(source: &str, inputs: &[Input]) -> String {
+/// using parsed AST spans while preserving surrounding formatting, ranges, and comments.
+fn patch_source_defaults(source: &Source, inputs: &[Input]) -> String {
     let mut replacements: BTreeMap<&str, String> = BTreeMap::new();
     for input in inputs {
         if !input.is_default()
@@ -494,176 +540,32 @@ fn patch_source_defaults(source: &str, inputs: &[Input]) -> String {
         }
     }
     if replacements.is_empty() {
-        return source.to_owned();
+        return source.text().to_owned();
     }
 
-    let mut out = String::with_capacity(source.len() + 64);
-    let mut brace_depth = 0usize;
-    let mut in_string = false;
-
-    for segment in source.split_inclusive('\n') {
-        let (line, newline) = match segment.strip_suffix('\n') {
-            Some(stripped) => (stripped, "\n"),
-            None => (segment, ""),
-        };
-        let (line_body, cr) = match line.strip_suffix('\r') {
-            Some(stripped) => (stripped, "\r"),
-            None => (line, ""),
-        };
-
-        let patched = if brace_depth == 0 && !in_string {
-            patch_input_line(line_body, &replacements)
-        } else {
-            None
-        };
-        match patched {
-            Some(new_line) => out.push_str(&new_line),
-            None => out.push_str(line_body),
-        }
-        out.push_str(cr);
-        out.push_str(newline);
-
-        // track top-level brace depth outside strings and line comments
-        let bytes = line_body.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if in_string {
-                if bytes[i] == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    in_string = false;
-                }
-                i += 1;
-                continue;
-            }
-            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                break;
-            }
-            match bytes[i] {
-                b'"' => in_string = true,
-                b'{' => brace_depth += 1,
-                b'}' => brace_depth = brace_depth.saturating_sub(1),
-                _ => {}
-            }
-            i += 1;
-        }
+    let text = source.text();
+    let mut edits: Vec<(std::ops::Range<usize>, &str)> = input_default_spans(source)
+        .into_iter()
+        .filter_map(|(name, range)| {
+            let literal = replacements.get(name.as_str())?.as_str();
+            (range.start <= range.end
+                && range.end <= text.len()
+                && text.is_char_boundary(range.start)
+                && text.is_char_boundary(range.end))
+            .then_some((range, literal))
+        })
+        .collect();
+    if edits.is_empty() {
+        return text.to_owned();
     }
 
+    // apply from back to front so earlier byte offsets stay valid
+    edits.sort_by_key(|a| std::cmp::Reverse(a.0.start));
+    let mut out = text.to_owned();
+    for (range, literal) in edits {
+        out.replace_range(range, literal);
+    }
     out
-}
-
-fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn patch_input_line(line: &str, replacements: &BTreeMap<&str, String>) -> Option<String> {
-    let trimmed_start = line.len() - line.trim_start_matches([' ', '\t']).len();
-    let rest = &line[trimmed_start..];
-    let after_kw = rest.strip_prefix("input")?;
-    let first_ws = after_kw.as_bytes().first().copied()?;
-    if !matches!(first_ws, b' ' | b'\t') {
-        return None;
-    }
-
-    let name_start_rel = after_kw.len() - after_kw.trim_start_matches([' ', '\t']).len();
-    let name_rest = &after_kw[name_start_rel..];
-    let name_len = name_rest.bytes().take_while(|&b| is_ident_byte(b)).count();
-    if name_len == 0 {
-        return None;
-    }
-    let name = &name_rest[..name_len];
-    let replacement = replacements.get(name)?;
-
-    // locate ':' then top-level '=' outside brackets/strings
-    let after_name = &name_rest[name_len..];
-    let colon_trimmed = after_name.trim_start_matches([' ', '\t']);
-    if !colon_trimmed.starts_with(':') {
-        return None;
-    }
-    let colon_offset = line.len() - colon_trimmed.len();
-    let bytes = line.as_bytes();
-    let mut eq_pos = None;
-    let mut depth = 0usize;
-    let mut i = colon_offset + 1;
-    while i < bytes.len() {
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            break;
-        }
-        match bytes[i] {
-            b'(' | b'[' | b'<' => depth += 1,
-            b')' | b']' | b'>' => depth = depth.saturating_sub(1),
-            b'=' if depth == 0 && bytes.get(i + 1) != Some(&b'=') => {
-                eq_pos = Some(i);
-                break;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    let eq_pos = eq_pos?;
-
-    let mut val_start = eq_pos + 1;
-    while val_start < bytes.len() && matches!(bytes[val_start], b' ' | b'\t') {
-        val_start += 1;
-    }
-
-    // default expression ends before top-level `in` keyword, `//` comment, `;`, or EOL
-    let mut val_end = bytes.len();
-    let mut expr_depth = 0usize;
-    let mut in_str = false;
-    let mut j = val_start;
-    while j < bytes.len() {
-        if in_str {
-            if bytes[j] == b'\\' {
-                j += 2;
-                continue;
-            }
-            if bytes[j] == b'"' {
-                in_str = false;
-            }
-            j += 1;
-            continue;
-        }
-        if bytes[j] == b'/' && bytes.get(j + 1) == Some(&b'/') {
-            val_end = j;
-            break;
-        }
-        match bytes[j] {
-            b'"' => in_str = true,
-            b'(' | b'[' | b'{' => expr_depth += 1,
-            b')' | b']' | b'}' => expr_depth = expr_depth.saturating_sub(1),
-            b';' if expr_depth == 0 => {
-                val_end = j;
-                break;
-            }
-            b'i' if expr_depth == 0
-                && bytes.get(j + 1) == Some(&b'n')
-                && j > val_start
-                && !is_ident_byte(bytes[j - 1])
-                && bytes.get(j + 2).is_none_or(|&next| !is_ident_byte(next)) =>
-            {
-                val_end = j;
-                break;
-            }
-            _ => {}
-        }
-        j += 1;
-    }
-
-    while val_end > val_start && matches!(bytes[val_end - 1], b' ' | b'\t') {
-        val_end -= 1;
-    }
-    if val_start >= val_end {
-        return None;
-    }
-
-    let mut patched = String::with_capacity(line.len() + replacement.len());
-    patched.push_str(&line[..val_start]);
-    patched.push_str(replacement);
-    patched.push_str(&line[val_end..]);
-    Some(patched)
 }
 
 fn rebuild_model(request_bytes: &[u8], source_bytes: &[u8]) -> ModelReply {
@@ -747,7 +649,7 @@ fn rebuild_model(request_bytes: &[u8], source_bytes: &[u8]) -> ModelReply {
         }
     };
 
-    let patched_source = patch_source_defaults(source_text, design.inputs());
+    let patched_source = patch_source_defaults(&source, design.inputs());
     let design = match design.with_name(&request.name) {
         Ok(named) => named,
         Err(fault) => {
@@ -1032,5 +934,129 @@ mod tests {
         assert!(!data["summary"]["errors"].as_array().unwrap().is_empty());
         assert!(reply.threemf.is_empty());
         assert!(reply.viewer_html.is_empty());
+    }
+
+    #[test]
+    fn inspect_keeps_numeric_looking_text_inputs_as_text_with_char_limits() {
+        let source = r#"
+/// Tag with digits
+input label: Text = "123" in 1..=40
+/// Tag looking like a length
+input size_tag: Text = "10mm" in 2..=20
+
+fn build() -> Result<Design> {
+    let body = box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let _ = size_tag
+    design(parts: [part(label, body)?], requirements: [])
+}
+"#;
+        let reply = inspect_model(source.as_bytes());
+        let data: Value = serde_json::from_slice(&reply.json).unwrap();
+        assert_eq!(data["ok"], true, "{data}");
+        let inputs = data["inputs"].as_array().unwrap();
+        assert_eq!(inputs[0]["name"], "label");
+        assert_eq!(inputs[0]["kind"], "text");
+        assert_eq!(inputs[0]["default_value"], "123");
+        assert_eq!(inputs[0]["min"], 1);
+        assert_eq!(inputs[0]["max"], 40);
+        assert_eq!(inputs[1]["name"], "size_tag");
+        assert_eq!(inputs[1]["kind"], "text");
+        assert_eq!(inputs[1]["default_value"], "10mm");
+        assert_eq!(inputs[1]["min"], 2);
+        assert_eq!(inputs[1]["max"], 20);
+    }
+
+    #[test]
+    fn patch_source_handles_multiline_and_parenthesized_defaults() {
+        let split_after_eq = WALL_BRACKET.replace(
+            "input width: Length = 44mm in 40mm..=100mm",
+            "input width: Length =\n    44mm in 40mm..=100mm",
+        );
+        let parenthesized = WALL_BRACKET.replace(
+            "input width: Length = 44mm in 40mm..=100mm",
+            "input width: Length = (\n    44mm\n) in 40mm..=100mm",
+        );
+        let wide_req = serde_json::to_vec(&json!({
+            "name": "wall-bracket",
+            "overrides": { "width": "80mm" },
+            "include_3mf": false,
+            "include_viewer": false
+        }))
+        .unwrap();
+        let nominal_req = serde_json::to_vec(&json!({
+            "name": "wall-bracket",
+            "overrides": {},
+            "include_3mf": false,
+            "include_viewer": false
+        }))
+        .unwrap();
+
+        for variant in [split_after_eq, parenthesized] {
+            let wide = rebuild_model(&wide_req, variant.as_bytes());
+            let wide_json: Value = serde_json::from_slice(&wide.json).unwrap();
+            assert_eq!(wide_json["ok"], true, "{wide_json}");
+            assert_eq!(wide_json["summary"]["bounds_mm"], json!([80.0, 55.0, 65.0]));
+
+            let patched = wide_json["patched_source"].as_str().unwrap();
+            let roundtrip = rebuild_model(&nominal_req, patched.as_bytes());
+            let roundtrip_json: Value = serde_json::from_slice(&roundtrip.json).unwrap();
+            assert_eq!(roundtrip_json["ok"], true, "{roundtrip_json}");
+            assert_eq!(
+                roundtrip_json["summary"]["bounds_mm"],
+                json!([80.0, 55.0, 65.0]),
+                "patched source lost override:\n{patched}"
+            );
+        }
+    }
+
+    #[test]
+    fn patch_source_escapes_text_interpolation_braces() {
+        let source = r#"
+/// Custom label
+input label: Text = "box" in 1..=40
+
+fn build() -> Result<Design> {
+    let body = box(width: 20mm, depth: 20mm, height: 10mm, center: (0mm, 0mm, 5mm))?
+    let _ = label
+    design(parts: [part("block", body)?], requirements: [])
+}
+"#;
+        let req = serde_json::to_vec(&json!({
+            "name": "text-test",
+            "overrides": { "label": "item {x} \\ \"ok\" end}" },
+            "include_3mf": false,
+            "include_viewer": false
+        }))
+        .unwrap();
+        let built = rebuild_model(&req, source.as_bytes());
+        let built_json: Value = serde_json::from_slice(&built.json).unwrap();
+        assert_eq!(built_json["ok"], true, "{built_json}");
+        let patched = built_json["patched_source"].as_str().unwrap();
+        assert!(
+            patched.contains(r#"item \{x\} \\ \"ok\" end\}"#),
+            "{patched}"
+        );
+
+        let nominal_req = serde_json::to_vec(&json!({
+            "name": "text-test",
+            "overrides": {},
+            "include_3mf": false,
+            "include_viewer": false
+        }))
+        .unwrap();
+        let roundtrip = rebuild_model(&nominal_req, patched.as_bytes());
+        let roundtrip_json: Value = serde_json::from_slice(&roundtrip.json).unwrap();
+        assert_eq!(
+            roundtrip_json["ok"], true,
+            "roundtrip failed:\n{patched}\n{roundtrip_json}"
+        );
+
+        let inspected = inspect_model(patched.as_bytes());
+        let inspected_json: Value = serde_json::from_slice(&inspected.json).unwrap();
+        assert_eq!(inspected_json["ok"], true, "{inspected_json}");
+        assert_eq!(
+            inspected_json["inputs"][0]["default_value"],
+            "item {x} \\ \"ok\" end}"
+        );
     }
 }

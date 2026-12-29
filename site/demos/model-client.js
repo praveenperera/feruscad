@@ -89,22 +89,36 @@ export function createModelClient(options = {}) {
     if (next === queuedRebuild) queuedRebuild = null;
 
     active = next;
-    const target = ensureWorker();
-    if (timeoutMs > 0) {
-      next.timer = setTimeout(() => {
-        if (active === next) {
-          resetWorker(new Error(`Showcase modeler timed out after ${timeoutMs} ms.`));
-        }
-      }, timeoutMs);
+    let target = null;
+    try {
+      target = ensureWorker();
+      if (timeoutMs > 0) {
+        next.timer = setTimeout(() => {
+          if (active === next) {
+            resetWorker(new Error(`Showcase modeler timed out after ${timeoutMs} ms.`));
+          }
+        }, timeoutMs);
+      }
+      target.postMessage({
+        protocol: PROTOCOL,
+        id: next.id,
+        op: next.op,
+        wasmUrl,
+        request: next.request,
+        source: next.source,
+      });
+    } catch (err) {
+      clearTimer(next);
+      if (active === next) active = null;
+      if (worker && worker === target) {
+        try {
+          worker.terminate();
+        } catch {}
+        worker = null;
+      }
+      next.reject(err instanceof Error ? err : new Error(String(err)));
+      pump();
     }
-    target.postMessage({
-      protocol: PROTOCOL,
-      id: next.id,
-      op: next.op,
-      wasmUrl,
-      request: next.request,
-      source: next.source,
-    });
   }
 
   function inspect(source) {
