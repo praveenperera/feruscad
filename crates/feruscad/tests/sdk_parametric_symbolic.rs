@@ -584,7 +584,10 @@ fn whatever_the_model_cannot_hold_is_named() {
         .unwrap();
     let ball = Part::new(
         "ball",
-        &Solid::sphere(mm(3.0), (mm(30.0), ZERO, ZERO)).unwrap(),
+        &Solid::sphere(mm(3.0), (mm(30.0), ZERO, ZERO))
+            .unwrap()
+            .simplified()
+            .unwrap(),
     )
     .unwrap();
     let plain = Part::new("plain", &block(50.0))
@@ -712,7 +715,14 @@ fn parts_of_many_bodies_are_in_the_model_and_seams_are_named() {
     );
     assert!((model.rebuild().unwrap().parts()[0].volume() - 250.0).abs() < 1e-9);
 
-    let ball = Part::new("ball", &Solid::sphere(mm(3.0), (ZERO, ZERO, ZERO)).unwrap()).unwrap();
+    let ball = Part::new(
+        "ball",
+        &Solid::sphere(mm(3.0), (ZERO, ZERO, ZERO))
+            .unwrap()
+            .simplified()
+            .unwrap(),
+    )
+    .unwrap();
     let error = design(vec![ball], vec![], vec![])
         .to_parametric()
         .unwrap_err();

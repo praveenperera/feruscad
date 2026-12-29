@@ -9,7 +9,7 @@ use feruscad_kernel::{self as kernel, FaceName, ORIGIN, V2, V3, v2};
 use feruscad_units::{Angle, Length};
 
 use super::expr::{Dim, DimPoint2, DimPoint3, ScopeTag};
-use super::rigid;
+use super::{ShapeOpRecipe, ShapeRecipe, rigid};
 use crate::{
     BlockRecord, DimDrill, DimSketchRule, Edges, OperationKind, Pin, Point2, Point3, Solid,
 };
@@ -249,6 +249,10 @@ impl Drop for RecipeNode {
                 continue;
             };
             next = match recipe {
+                SolidRecipe::Hull(tools) => {
+                    pending.extend(tools);
+                    None
+                }
                 SolidRecipe::Boolean { base, tools, .. } => {
                     pending.extend(tools);
                     Some(base)
@@ -260,6 +264,7 @@ impl Drop for RecipeNode {
                     Some(base)
                 }
                 SolidRecipe::Pattern { base, .. }
+                | SolidRecipe::ShapeOp { base, .. }
                 | SolidRecipe::Shift { base, .. }
                 | SolidRecipe::Turn { base, .. }
                 | SolidRecipe::Placed { base, .. }
@@ -267,7 +272,8 @@ impl Drop for RecipeNode {
                 | SolidRecipe::OnFace { base, .. }
                 | SolidRecipe::Punch { base, .. }
                 | SolidRecipe::Finish { base, .. } => Some(base),
-                SolidRecipe::Block { .. }
+                SolidRecipe::Shape(_)
+                | SolidRecipe::Block { .. }
                 | SolidRecipe::Mechanical(_)
                 | SolidRecipe::Cylinder { .. }
                 | SolidRecipe::Extrude { .. }
@@ -283,6 +289,12 @@ pub(crate) enum SolidRecipe {
     Pattern {
         base: Arc<Self>,
         pattern: Box<super::PatternRecipe>,
+    },
+    Shape(ShapeRecipe),
+    Hull(Vec<Arc<Self>>),
+    ShapeOp {
+        base: Arc<Self>,
+        op: ShapeOpRecipe,
     },
     Imported(Arc<kernel::Solid>),
     Mechanical(super::mechanical::Mechanical),
@@ -371,9 +383,17 @@ impl SolidRecipe {
         }
     }
 
+    pub fn tools(&self) -> &[Arc<Self>] {
+        match self {
+            Self::Hull(tools) | Self::Boolean { tools, .. } => tools,
+            _ => &[],
+        }
+    }
+
     pub fn base(&self) -> Option<&Arc<Self>> {
         match self {
-            Self::Shift { base, .. }
+            Self::ShapeOp { base, .. }
+            | Self::Shift { base, .. }
             | Self::Turn { base, .. }
             | Self::Placed { base, .. }
             | Self::Pattern { base, .. }
@@ -383,7 +403,9 @@ impl SolidRecipe {
             | Self::Punch { base, .. }
             | Self::Finish { base, .. }
             | Self::Named { base, .. } => Some(base),
-            Self::Block { .. }
+            Self::Shape(_)
+            | Self::Hull(_)
+            | Self::Block { .. }
             | Self::Mechanical(_)
             | Self::Cylinder { .. }
             | Self::Extrude { .. }
@@ -398,17 +420,24 @@ impl SolidRecipe {
             .fold(ScopeTag::Literal, ScopeTag::with)
     }
 
-    /// Whether it is stock of its own that nothing but moves changed
+    /// Whether the plan can name all faces with one feature, even after moves.
     pub fn is_moved_stock(&self) -> bool {
         let mut own = self;
-        while let Self::Shift { base, .. } | Self::Turn { base, .. } | Self::Placed { base, .. } =
-            own
-        {
-            own = base;
+        loop {
+            own = match own {
+                Self::Shift { base, .. } | Self::Turn { base, .. } | Self::Placed { base, .. } => {
+                    base
+                }
+                Self::ShapeOp { base, op } if op.is_transform() => base,
+                _ => break,
+            };
         }
         matches!(
             own,
-            Self::Block { .. }
+            Self::Shape(_)
+                | Self::Hull(_)
+                | Self::ShapeOp { .. }
+                | Self::Block { .. }
                 | Self::Mechanical(_)
                 | Self::Cylinder { .. }
                 | Self::Extrude { .. }
@@ -432,6 +461,7 @@ impl SolidRecipe {
                         | Self::Extrude { .. }
                 )
             }
+            Self::ShapeOp { op, .. } => op.is_transform(),
             Self::Turn { .. } | Self::Placed { .. } => true,
             _ => false,
         }
@@ -452,7 +482,9 @@ impl SolidRecipe {
     /// number
     fn is_editable(&self) -> bool {
         match self {
-            Self::Block { .. }
+            Self::Shape(_)
+            | Self::Hull(_)
+            | Self::Block { .. }
             | Self::Mechanical(_)
             | Self::Cylinder { .. }
             | Self::Extrude { .. }
@@ -462,6 +494,7 @@ impl SolidRecipe {
             | Self::Punch { .. }
             | Self::Pattern { .. }
             | Self::Finish { .. } => true,
+            Self::ShapeOp { .. } => true,
             Self::Shift { by, .. } => *by != Point3::ORIGIN.into(),
             Self::Imported(_)
             | Self::Placed { .. }
@@ -537,9 +570,7 @@ impl SolidRecipe {
                     _ => normal,
                 };
                 pending.extend(step.base().map(|base| (&**base, before)));
-                if let Self::Boolean { tools, .. } = step {
-                    pending.extend(tools.iter().map(|tool| (&**tool, normal)));
-                }
+                pending.extend(step.tools().iter().map(|tool| (&**tool, normal)));
                 return Some((step, normal));
             }
         })
@@ -556,9 +587,7 @@ impl SolidRecipe {
                     continue;
                 }
                 pending.extend(step.base().map(|base| &**base));
-                if let Self::Boolean { tools, .. } = step {
-                    pending.extend(tools.iter().map(|tool| &**tool));
-                }
+                pending.extend(step.tools().iter().map(|tool| &**tool));
                 return Some(told(step));
             }
         })
@@ -568,6 +597,9 @@ impl SolidRecipe {
         match self {
             Self::Pattern { pattern, .. } => pattern.tag(),
             Self::Mechanical(_) => ScopeTag::Literal,
+            Self::Shape(shape) => shape.tag(),
+            Self::ShapeOp { op, .. } => op.tag(),
+            Self::Hull(_) => ScopeTag::Literal,
             Self::Block { size, center } => size.tag().with(center.tag()),
             Self::Cylinder {
                 radius,
@@ -645,7 +677,12 @@ impl SolidRecipe {
             Self::Placed { base: _, by } => rigid::beside(by.map().origin, normal).len() > BESIDE,
             Self::Finish { edges, .. } => !lie_evenly(edges, normal),
             // nothing tells how it is made
-            Self::Pattern { .. } | Self::Imported(_) | Self::Unsupported { .. } => true,
+            Self::Pattern { .. }
+            | Self::Shape(_)
+            | Self::Hull(_)
+            | Self::ShapeOp { .. }
+            | Self::Imported(_)
+            | Self::Unsupported { .. } => true,
             Self::Boolean { .. } | Self::Named { .. } => false,
         }
     }

@@ -113,7 +113,7 @@ impl Loop {
 }
 
 fn line(made: Made<kernel::Wire>) -> Result<Wire> {
-    made.map(Wire).map_err(|e| Step::Line.fault(e))
+    made.map(Wire::of_kernel).map_err(|e| Step::Line.fault(e))
 }
 
 /// How a drawing falls onto a part: straight along the normal of a plane, against its direction

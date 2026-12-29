@@ -23,19 +23,19 @@ fn status(kind: OperationKind) -> SdkStatus {
         Import => return SdkStatus::GenuineFixedInput,
         Block | Cylinder | Extrude | Join | Cut | Common | Drill | Pocket | Boss | Punch
         | Fillet | Chamfer | Move | Row | Grid | Circle | ThreadedRod | ThreadCutter | Gear
-        | Spring => {
+        | Spring | Cone | Sphere | Torus | Revolve | Loft | Pipe | Hull | Mirror | Resize
+        | Shell | Hollow | Offset => {
             return SdkStatus::ReplayableInSharedIr;
         }
-        Kernel | Cone | Sphere | Torus | Polyhedron | PointHull | VoxelRepair => {
+        Kernel | Polyhedron | PointHull | VoxelRepair => {
             (2, "source stock lacks a shared parametric definition")
         }
-        ExtrudeTo | Hull | Minkowski | VoxelJoin | VoxelCut | VoxelCommon | Part | Split | Lap
-        | Pin | Joint | Snap | PocketTool | Latch | BentJoint | JointJoin | JointCut
-        | WithLatch => (
+        ExtrudeTo | Minkowski | VoxelJoin | VoxelCut | VoxelCommon | Part | Split | Lap | Pin
+        | Joint | Snap | PocketTool | Latch | BentJoint | JointJoin | JointCut | WithLatch => (
             2,
             "operands and named bodies need shared construction references",
         ),
-        Mirror | Resize | Stretch | MoveFaces | PushFaces | MoveFeature => {
+        Stretch | MoveFaces | PushFaces | MoveFeature => {
             (3, "frame or displacement lacks a live reference")
         }
         Raised | Engraved | Pierced | RaisedAlong | EngravedAlong | Texture | Inlay | Grip
@@ -43,10 +43,9 @@ fn status(kind: OperationKind) -> SdkStatus {
         ThreadRidge | GearDrive | StepDrive | PlanetaryGears => {
             (9, "mechanical dimensions require a new source evaluation")
         }
-        Revolve | ShapedExtrude | BeveledExtrude | Loft | Sweep | Pipe | RoundedPipe
-        | FreeSurface | Roof | Bar | Frame | Implicit | Shell | ShellAround | Hollow | Offset
-        | Thicken | Draft | AnyShell | AnyHollow | AnyOffset | AnyShellAround | TrimFrame
-        | VoxelOffset | VoxelShell | Infill | Lattice | Blend => {
+        ShapedExtrude | BeveledExtrude | Sweep | RoundedPipe | FreeSurface | Roof | Bar | Frame
+        | Implicit | ShellAround | Thicken | Draft | AnyShell | AnyHollow | AnyOffset
+        | AnyShellAround | TrimFrame | VoxelOffset | VoxelShell | Infill | Lattice | Blend => {
             (10, "sections, guides or walls need typed replay")
         }
         Simplify | FewerTriangles | FilletEach | VaryingFillet | UnevenChamfer | RemoveFaces
@@ -83,7 +82,7 @@ fn every_registered_operation_has_a_shared_ir_disposition() {
     // Headed drills and rounded profiles extend Drill and Extrude. Fits and insertion
     // orders are requirements. None adds another solid operation kind.
     let fixed = seen.len() - replayable - gaps;
-    assert_eq!((seen.len(), replayable, gaps, fixed), (102, 20, 81, 1));
+    assert_eq!((seen.len(), replayable, gaps, fixed), (102, 32, 69, 1));
 }
 
 fn expect_construction(solid: &Solid, kind: OperationKind, class: ConstructionClass) {

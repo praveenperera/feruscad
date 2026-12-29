@@ -5,6 +5,7 @@ use feruscad_units::Length;
 
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::{Source, Transform};
+use crate::parametric::SolidRecipe;
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -19,7 +20,14 @@ impl Solid {
     pub fn hull(solids: &[Self]) -> Result<Self> {
         kernel::Solid::hull_of(solids.iter().map(|s| &*s.0))
             .around("hull")
-            .map(|s| Transform::Hull.on(&solids[0], &solids[1..]).finish(s))
+            .map(|s| {
+                Transform::Hull
+                    .on(&solids[0], &solids[1..])
+                    .finish(s)
+                    .with_recipe(SolidRecipe::Hull(
+                        solids.iter().map(|s| s.recipe().clone()).collect(),
+                    ))
+            })
     }
 
     /// The smallest solid without dents around points

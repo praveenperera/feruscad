@@ -130,7 +130,10 @@ impl Path {
 
     /// Lays it on a plane in space
     pub fn on(&self, plane: Plane) -> Result<Wire> {
-        self.0.on(plane.0).step("path on a plane").map(Wire)
+        self.0
+            .on(plane.0)
+            .step("path on a plane")
+            .map(Wire::of_kernel)
     }
 
     /// Goes back to the start in a straight line, unless the pen is there already

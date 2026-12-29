@@ -312,13 +312,13 @@ impl Wire {
     /// `noise` works as in [`Loop::near_points`]. Both ends stay exactly where they are
     pub fn near_points(points: &[Point3], noise: Length) -> Result<Self> {
         let made = kernel::Wire::near_points(&in_mm(points), noise.in_mm());
-        made.step("curve near points").map(Self)
+        made.step("curve near points").map(Self::of_kernel)
     }
 
     /// A smooth ring in space close by points, as [`Loop::near_points`] draws it
     pub fn ring_near_points(points: &[Point3], noise: Length) -> Result<Self> {
         let made = kernel::Wire::ring_near_points(&in_mm(points), noise.in_mm());
-        made.step("ring near points").map(Self)
+        made.step("ring near points").map(Self::of_kernel)
     }
 
     /// The flat area inside of a closed wire, and the plane that it lies on

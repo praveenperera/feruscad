@@ -213,7 +213,7 @@ impl Spring {
 
     /// The middle of the wire, from the bottom to the top
     pub fn path(&self) -> Wire {
-        Wire(self.0.path().clone())
+        Wire::of_kernel(self.0.path().clone())
     }
 
     /// The spring as one body

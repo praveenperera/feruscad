@@ -26,6 +26,8 @@ fn every_core_operation_replays_after_an_edit() {
     use OperationKind::*;
     for kind in [
         Block, Cylinder, Extrude, Join, Cut, Common, Drill, Pocket, Boss, Punch, Fillet, Chamfer,
+        Move, Cone, Sphere, Torus, Revolve, Loft, Pipe, Hull, Mirror, Resize, Shell, Hollow,
+        Offset,
     ] {
         fixtures::edit_and_replay(kind);
     }
@@ -599,14 +601,20 @@ fn unsupported_authored_operations_and_face_frames_are_explicit_losses() {
         .named_faces(&FaceName::feature("plate").end())
         .unwrap();
     refused(&stock.push_faces(top, mm(1.)).unwrap(), "push");
-    refused(&Solid::sphere(mm(5.), Point3::ORIGIN).unwrap(), "sphere");
     let drawing = Loop::circle(mm(2.)).unwrap().drawing();
     let sections = [
         (drawing.clone(), Plane::ground()),
         (drawing.clone(), Plane::level(mm(5.)).unwrap()),
     ];
     refused(
-        &Solid::loft(&sections, &LoftOptions::default()).unwrap(),
+        &Solid::loft(
+            &sections,
+            &LoftOptions {
+                end_point: Some(at(0., 0., 9.)),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
         "loft",
     );
     refused(&drawing.extrude(mm(-4.)).unwrap(), "caps");
@@ -972,9 +980,12 @@ fn joining_one_solid_keeps_its_stock_recipe() {
 
 #[test]
 fn unsupported_steps_report_the_original_triangle_count() {
-    let sphere = Solid::sphere(mm(5.), Point3::ORIGIN).unwrap();
+    let sphere = Solid::sphere(mm(5.), Point3::ORIGIN)
+        .unwrap()
+        .simplified()
+        .unwrap();
     let hint = format!(
-        "sphere has no editable construction ({} triangles)",
+        "simplify has no editable construction ({} triangles)",
         sphere.kernel().triangle_count()
     );
     refused(&sphere.moved(at(1., 0., 0.)).unwrap(), &hint);

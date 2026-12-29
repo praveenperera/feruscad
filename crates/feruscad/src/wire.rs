@@ -11,12 +11,22 @@ use crate::point::Point3;
 /// that a surface follows, or the path of a sweep
 ///
 /// [`Path::on`](crate::Path::on) and [`Loop::on`](crate::Loop::on) lay a drawing on a plane
-#[derive(Clone, Debug, PartialEq)]
-pub struct Wire(pub(crate) kernel::Wire);
+#[derive(Clone, Debug)]
+pub struct Wire(pub(crate) kernel::Wire, pub(crate) Option<V3>);
+
+impl PartialEq for Wire {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
 
 impl Wire {
+    pub(crate) fn of_kernel(wire: kernel::Wire) -> Self {
+        Self(wire, None)
+    }
+
     fn made(made: std::result::Result<kernel::Wire, ShapeError>, step: &str) -> Result<Self> {
-        made.step(step).map(Self)
+        made.step(step).map(Self::of_kernel)
     }
 
     /// Straight lines from point to point. Repeat the first point at the end to close it
@@ -31,7 +41,9 @@ impl Wire {
         to: impl Into<Point3>,
     ) -> Result<Self> {
         let [from, through, to] = [from.into(), through.into(), to.into()].map(V3::from);
-        Self::made(kernel::Wire::arc_through(from, through, to), "arc")
+        // The kernel stores a circular turn. Keep the authored point for edits.
+        let wire = kernel::Wire::arc_through(from, through, to).step("arc")?;
+        Ok(Self(wire, Some(through)))
     }
 
     /// A full circle. The axis goes through its center
@@ -63,7 +75,7 @@ impl Wire {
     pub fn bent(corners: &[Point3], radius: Length) -> Result<Self> {
         let corners = in_mm(corners);
         kernel::Wire::bent(&corners, radius.in_mm())
-            .map(Self)
+            .map(Self::of_kernel)
             .map_err(|e| {
                 let sharp = kernel::Wire::lines(&corners).ok();
                 Fault::of_sweep("bent path", e, sharp.as_ref())
@@ -156,7 +168,7 @@ impl Wire {
     /// The same from its end to its start
     #[must_use]
     pub fn reversed(&self) -> Self {
-        Self(self.0.reversed())
+        Self(self.0.reversed(), self.1)
     }
 
     /// Its length along all curves

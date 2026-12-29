@@ -5,9 +5,10 @@ use feruscad_units::{Angle, Length};
 
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::Transform;
-use crate::parametric::{Dim, PatternRecipe, ScopeTag, SolidRecipe};
+use crate::parametric::{Dim, PatternRecipe, ScopeTag, ShapeOpRecipe, SolidRecipe};
 use crate::place::{Axis, Direction, Plane};
 use crate::solid::Solid;
+use feruscad_files::parametric::Boolean;
 
 /// A row whose count and spacing can follow parameters.
 #[derive(Clone, Debug)]
@@ -178,12 +179,46 @@ impl Solid {
         })
     }
 
+    /// The reflected solid alone. Use [`with_mirror`](Self::with_mirror) to keep both halves.
+    pub fn mirrored(&self, through: Plane) -> Result<Self> {
+        self.reflected(through, ShapeOpRecipe::mirror(through))
+    }
+
+    /// Reflect in a plane a signed distance from the origin along its normal.
+    pub fn mirrored_dim(&self, normal: Direction, offset: impl Into<Dim<Length>>) -> Result<Self> {
+        let offset = offset.into();
+        offset.tag().unmixed().step("mirror")?;
+        let plane = Plane::facing(normal * offset.value(), normal)?;
+        self.reflected(plane, ShapeOpRecipe::Mirror { normal, offset })
+    }
+
+    fn reflected(&self, plane: Plane, op: ShapeOpRecipe) -> Result<Self> {
+        let by = Affine::mirror(plane.0);
+        let made = self.0.moved(by).step("mirror")?;
+        Ok(Transform::Mirror
+            .on(self, [])
+            .with(&by)
+            .finish(made)
+            .with_shape_op(self, op))
+    }
+
     /// The solid and its mirror image, joined into one. Draw one half of a part and make the whole
     /// of it
     pub fn with_mirror(&self, through: Plane) -> Result<Self> {
         let made = self.0.with_mirror(through.0).step("mirror")?;
         let places = [Affine::IDENTITY, Affine::mirror(through.0)];
-        Ok(self.copied(made, places, Transform::Mirror, "mirror"))
+        let base = self.recipe().clone();
+        let image = SolidRecipe::ShapeOp {
+            base: base.clone(),
+            op: ShapeOpRecipe::mirror(through),
+        };
+        Ok(self
+            .copied(made, places, Transform::Mirror, "mirror")
+            .with_recipe(SolidRecipe::Boolean {
+                base,
+                op: Boolean::Join,
+                tools: vec![image.into()],
+            }))
     }
 }
 

@@ -10,12 +10,12 @@ use feruscad_kernel::{Direction, FaceName, FacePart, Placement, Plane, PlaneName
 use feruscad_units::Length;
 
 use super::expr::{Dim, DimPoint2, DimPoint3};
-use super::rigid;
 use super::sketch::{Center, Dimensions, Profile, exact};
 use super::{
     EdgeOrigin, FaceOrigin, FaceWork, FinishRecipe, NameScope, ParametricError as Error,
     SolidRecipe as Recipe,
 };
+use super::{rigid, shapes};
 use crate::machining::DimDrillHead;
 use crate::{OperationKind, Point2, Point3};
 
@@ -166,7 +166,7 @@ impl Plan<'_> {
                 Recipe::Imported(stock) => {
                     if depth > 0 {
                         return Err(Error::unsupported(
-                            "imported stock cannot be a Boolean tool",
+                            "imported stock cannot be a Boolean tool or hull input",
                         ));
                     }
                     for name in stock.face_names() {
@@ -176,9 +176,9 @@ impl Plan<'_> {
                     }
                 }
                 Recipe::Pattern { pattern, .. } => pattern.check_limit()?,
-                Recipe::Boolean { tools, .. } => {
+                Recipe::Hull(tools) | Recipe::Boolean { tools, .. } => {
                     if tools.len() > 1000 - count {
-                        return Err(Error::unsupported("too many Boolean tools"));
+                        return Err(Error::unsupported("too many Boolean tools or hull inputs"));
                     }
                     pending.extend(tools.iter().map(|t| (&**t, depth + 1)));
                 }
@@ -245,7 +245,10 @@ impl Plan<'_> {
                     let feature = match scope {
                         NameScope::Whole => base.is_moved_stock(),
                         NameScope::New(before) => {
-                            base.base().is_some_and(|own| Arc::ptr_eq(own, before))
+                            // Shape operations name the entire result or retain the old
+                            // names. Neither can name just the newly created faces.
+                            !matches!(**base, Recipe::ShapeOp { .. })
+                                && base.base().is_some_and(|own| Arc::ptr_eq(own, before))
                         }
                         NameScope::Selected(_) => false,
                     };
@@ -265,7 +268,7 @@ impl Plan<'_> {
         let (first, label) = chain.pop().expect("construction starts with stock");
         let first = FirstFeature {
             name: self.step(label, names)?,
-            work: self.first(first, &shifts)?,
+            work: self.first(first, &shifts, &name)?,
         };
         let mut then = Vec::with_capacity(chain.len());
         for (recipe, label) in chain.into_iter().rev() {
@@ -298,13 +301,7 @@ impl Plan<'_> {
                     let named_tool = !local.0.is_empty();
                     names.merge(local);
                     let (key, tool) = if plan.then.is_empty() && (label.is_none() || !named_tool) {
-                        let tool = match plan.first.work {
-                            FirstWork::Pad {
-                                on, sketch, height, ..
-                            } => Operand::Prism { on, sketch, height },
-                            FirstWork::Mechanical(m) => Operand::Mechanical(m),
-                            _ => return Err(Error::unsupported("unsupported Boolean tool")),
-                        };
+                        let tool = shapes::operand(plan.first.work)?;
                         let key = if label.is_some() {
                             self.step(label, names)?
                         } else {
@@ -338,13 +335,19 @@ impl Plan<'_> {
         Ok(PlannedBody { name, first, then })
     }
 
-    fn first(&mut self, recipe: &Recipe, shifts: &Shifts<'_>) -> Result<FirstWork> {
+    fn first(&mut self, recipe: &Recipe, shifts: &Shifts<'_>, name: &Key) -> Result<FirstWork> {
         let sizes = &mut *self.sizes;
         let mut profile = Profile::default();
         let (on, sketch, height) = match recipe {
             Recipe::Mechanical(m) => {
                 let on = shifts.plane(datum(Direction::Z)?.1, &Point2::ORIGIN.into(), sizes)?;
                 return Ok(FirstWork::Mechanical(m.lower(on, sizes)));
+            }
+            Recipe::Shape(shape) => return Ok(FirstWork::Shape(shape.lower(sizes)?)),
+            Recipe::Hull(tools) => {
+                return shapes::hull(tools, |tool| {
+                    self.body(tool, name.clone(), &mut Names::default())
+                });
             }
             Recipe::Imported(stock) => return Ok(FirstWork::Imported(stock.clone())),
             Recipe::Block { size, center: at } => {
@@ -402,6 +405,7 @@ impl Plan<'_> {
     fn work(&mut self, recipe: &Recipe, names: &Names) -> Result<Work> {
         let sizes = &mut *self.sizes;
         Ok(match recipe {
+            Recipe::ShapeOp { base, op } => Work::ShapeOp(op.lower(base, sizes, names)?),
             Recipe::Drill { base, drill } => {
                 let (on, plane) = datum(drill.axis.0.reversed())?;
                 let mut profile = Profile::default();
@@ -802,6 +806,9 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
             } => {}
             Recipe::Pattern { .. }
             | Recipe::Mechanical(_)
+            | Recipe::Shape(_)
+            | Recipe::Hull(_)
+            | Recipe::ShapeOp { .. }
             | Recipe::Turn { .. }
             | Recipe::Placed { .. }
             | Recipe::Unsupported { .. } => {

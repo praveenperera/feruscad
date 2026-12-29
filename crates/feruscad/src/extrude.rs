@@ -9,7 +9,7 @@ use feruscad_units::{Angle, Length};
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::{Source, SourceShape, Transform};
-use crate::parametric::{Dim, ScopeTag, SolidRecipe};
+use crate::parametric::{Dim, ScopeTag, ShapeRecipe, SolidRecipe};
 use crate::place::Plane;
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -270,15 +270,22 @@ impl Solid {
                 tolerance: Tolerance::STANDARD,
             },
         );
-        made.map(|s| Source::Loft.make(s))
-            .map_err(|e| match (e, options.course) {
-                (SweepError::Bulges { by, .. }, LoftCourse::Smooth { bulge }) => {
-                    Fault::of_sweep(step, e, None).measured(Length::mm(by), bulge)
-                }
-                (SweepError::Mismatch, _) => Fault::of_sweep(step, e, None).hint(
-                    "give a second drawing or a tip, and all drawings as many areas and holes",
-                ),
-                (e, _) => Fault::of_sweep(step, e, None),
-            })
+        made.map(|s| {
+            let made = Source::Loft.make(s);
+            if *options != LoftOptions::default() {
+                return made;
+            }
+            made.with_shape(ShapeRecipe::Loft(
+                sections.iter().map(|(d, p)| (d.1.clone(), p.0)).collect(),
+            ))
+        })
+        .map_err(|e| match (e, options.course) {
+            (SweepError::Bulges { by, .. }, LoftCourse::Smooth { bulge }) => {
+                Fault::of_sweep(step, e, None).measured(Length::mm(by), bulge)
+            }
+            (SweepError::Mismatch, _) => Fault::of_sweep(step, e, None)
+                .hint("give a second drawing or a tip, and all drawings as many areas and holes"),
+            (e, _) => Fault::of_sweep(step, e, None),
+        })
     }
 }

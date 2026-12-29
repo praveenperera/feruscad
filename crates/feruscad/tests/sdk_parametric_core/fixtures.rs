@@ -1,5 +1,6 @@
 use feruscad::{
-    Direction, FaceName, Loop, Name, OperationKind, Plane, Point3, PunchOptions, Solid, mm,
+    Direction, FaceName, Loop, Name, OperationKind, Plane, Point3, PunchOptions, Solid, Wire,
+    degrees, mm,
 };
 use feruscad_files::parametric::{Formula, ParametricModel};
 
@@ -121,6 +122,48 @@ fn fixture(kind: OperationKind, size: f64) -> Solid {
             .unwrap();
         }
         Extrude => return drawing.extrude(mm(6.)).unwrap().named("pad").unwrap(),
+        Cone => {
+            return Solid::cone(r, mm(0.), mm(7.), at)
+                .unwrap()
+                .named("cone")
+                .unwrap();
+        }
+        Sphere => return Solid::sphere(r, at).unwrap().named("ball").unwrap(),
+        Torus => return Solid::torus(mm(5.), r, at).unwrap().named("ring").unwrap(),
+        Revolve => {
+            return drawing
+                .moved((mm(5.), mm(0.)))
+                .unwrap()
+                .revolve_on(Plane::ground(), Direction::Y, degrees(150.))
+                .unwrap()
+                .named("turned")
+                .unwrap();
+        }
+        Loft => {
+            let end = Loop::circle(mm(3.)).unwrap().drawing();
+            let sections = [
+                (drawing, Plane::ground()),
+                (end, Plane::level(mm(6.)).unwrap()),
+            ];
+            return Solid::loft(&sections, &Default::default())
+                .unwrap()
+                .named("loft")
+                .unwrap();
+        }
+        Pipe => {
+            let path = Wire::lines(&[at, Point3::ORIGIN]).unwrap();
+            return Solid::pipe_along(&path, r).unwrap().named("pipe").unwrap();
+        }
+        Hull => {
+            let ball = Solid::sphere(r, at).unwrap();
+            let block = Solid::block(mm(4.), mm(4.), mm(4.), Point3::ORIGIN).unwrap();
+            return Solid::hull(&[block, ball]).unwrap().named("hull").unwrap();
+        }
+        Mirror => return stock.mirrored(Plane::level(r).unwrap()).unwrap(),
+        Resize => return stock.scaled(size, 1.5, 0.5, Some(at)).unwrap(),
+        Shell => return stock.shell(&top, r).unwrap().named("wall").unwrap(),
+        Hollow => return stock.hollow(r).unwrap().named("wall").unwrap(),
+        Offset => return stock.offset(r).unwrap().named("outside").unwrap(),
         Join => return stock.join(&cylinder(Point3::ORIGIN, 8.)).unwrap(),
         Cut => return stock.cut(&cylinder(at, 12.)).unwrap(),
         Common => return stock.common(&cylinder(at, 12.)).unwrap(),
@@ -184,6 +227,8 @@ pub fn edit_and_replay(kind: OperationKind) {
     let value = |size: f64| {
         if pattern {
             Formula::number(size + 2.)
+        } else if kind == OperationKind::Resize {
+            Formula::number(size)
         } else {
             Formula::mm(size)
         }
@@ -202,6 +247,7 @@ pub fn edit_and_replay(kind: OperationKind) {
     let grown = (expected.volume().in_mm3() - solid.volume().in_mm3()).abs();
     let moved = expected.centroid().distance_to(solid.centroid());
     match kind {
+        OperationKind::Mirror => assert!(grown < 1e-6 && (moved.in_mm() - 2.).abs() < 1e-6),
         OperationKind::Move => assert!(grown < 1e-6 && (moved.in_mm() - 1.).abs() < 1e-6),
         _ => assert!(grown > 0.1, "{kind:?}"),
     }

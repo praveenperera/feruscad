@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::operation::SourceShape;
 use crate::parametric::ProfileRecipe;
 use crate::parametric::{
-    Dim, DimPoint2, DrawingRecipe, LoopRecipe, Outline, ScopeTag, SolidRecipe,
+    Dim, DimPoint2, DrawingRecipe, LoopRecipe, Outline, ScopeTag, ShapeRecipe, SolidRecipe,
 };
 use feruscad_files::parametric::ProfileBoolOp;
 use feruscad_files::{Prism, Turned};
@@ -190,7 +190,7 @@ impl Loop {
 
     /// Lays it on a plane in space, as an outline of a loft or the loop of a patch
     pub fn on(&self, plane: Plane) -> Wire {
-        Wire(self.0.loops()[0].on(plane.0))
+        Wire::of_kernel(self.0.loops()[0].on(plane.0))
     }
 
     /// The area inside as a drawing
@@ -536,13 +536,25 @@ impl Drawing {
     ///
     /// Less than a full turn goes counterclockwise, seen from the tip of the axis
     pub fn revolve_on(&self, plane: Plane, axis: impl Into<Axis>, angle: Angle) -> Result<Solid> {
+        self.revolve_on_dim(plane, axis, angle)
+    }
+
+    /// Revolve the drawing by an angle that can be a formula.
+    pub fn revolve_on_dim(
+        &self,
+        plane: Plane,
+        axis: impl Into<Axis>,
+        angle: impl Into<Dim<Angle>>,
+    ) -> Result<Solid> {
+        let angle = angle.into();
+        self.1.tag().with(angle.tag()).unmixed().step("revolve")?;
         let Axis { through, direction } = axis.into();
         let axis = kernel::Axis {
             through: through.into(),
             direction: direction.0,
         };
         let sheet = (*self.0).clone().on(plane.0);
-        let degrees = angle.in_degrees();
+        let degrees = angle.value().in_degrees();
         let made = sheet.revolve(axis, degrees, Tolerance::STANDARD);
         let turned = Turned {
             drawing: Arc::clone(&self.0),
@@ -550,6 +562,13 @@ impl Drawing {
             axis,
             degrees,
         };
-        Ok(Source::Revolve.described(made.step("revolve")?, SourceShape::Turned(turned)))
+        Ok(Source::Revolve
+            .described(made.step("revolve")?, SourceShape::Turned(turned))
+            .with_shape(ShapeRecipe::Revolve {
+                drawing: self.1.clone(),
+                plane: plane.0,
+                axis,
+                angle,
+            }))
     }
 }

@@ -7,9 +7,10 @@ use feruscad_units::{Angle, Length};
 
 use crate::digest::Digested;
 use crate::face::Faces;
-use crate::fault::{Fault, FaultCode, FaultPlace, Result};
+use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::field::InGridStep;
 use crate::operation::{Dependencies, Transform};
+use crate::parametric::{Dim, FaceOrigin, ShapeOpRecipe};
 use crate::place::Plane;
 use crate::solid::Solid;
 
@@ -49,19 +50,78 @@ impl Solid {
     ///
     /// The `open` faces get no wall, so the hollow opens there
     pub fn shell(&self, open: impl Into<Faces>, thickness: Length) -> Result<Self> {
+        self.shell_dim(open, thickness)
+    }
+
+    /// Leave an inward wall whose thickness can be a formula.
+    pub fn shell_dim(
+        &self,
+        open: impl Into<Faces>,
+        thickness: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
         let open = open.into();
+        let names = match &open.1 {
+            FaceOrigin::Named(face) => Some(vec![face.clone()]),
+            FaceOrigin::Geometric => None,
+        };
+        self.shelled(open, names, thickness.into())
+    }
+
+    /// Leave an inward wall with openings on all the named faces.
+    pub fn shell_named(
+        &self,
+        open: &[kernel::FaceName],
+        thickness: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let mut triangles = Vec::new();
+        for name in open {
+            let faces = self.named_faces(name)?;
+            triangles.extend_from_slice(faces.0.triangles_on(&self.0).step("shell")?);
+        }
+        let chosen = self.0.choose_faces(&triangles).step("shell")?;
+        self.shelled(
+            Faces(chosen.into(), FaceOrigin::Geometric),
+            Some(open.to_vec()),
+            thickness.into(),
+        )
+    }
+
+    fn shelled(
+        &self,
+        open: Faces,
+        names: Option<Vec<kernel::FaceName>>,
+        thickness: Dim<Length>,
+    ) -> Result<Self> {
+        thickness.tag().unmixed().step("shell")?;
         let made = self
             .0
-            .shell(&open.0, thickness.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::Shell, Some(&open), thickness)
+            .shell(&open.0, thickness.value().in_mm(), Tolerance::STANDARD);
+        let solid = made.on_faces(self, Transform::Shell, Some(&open), thickness.value())?;
+        Ok(solid.with_shape_op(
+            self,
+            ShapeOpRecipe::Shell {
+                thickness,
+                open: names,
+            },
+        ))
     }
 
     /// Hollows it out and leaves the space inside closed
     ///
     /// A printer needs a way out for powder or resin, or walls that carry the top of the hollow
     pub fn hollow(&self, thickness: Length) -> Result<Self> {
-        let made = self.0.hollow(thickness.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::Hollow, None, thickness)
+        self.hollow_dim(thickness)
+    }
+
+    /// The same with a thickness that can be a formula.
+    pub fn hollow_dim(&self, thickness: impl Into<Dim<Length>>) -> Result<Self> {
+        let thickness = thickness.into();
+        thickness.tag().unmixed().step("hollow")?;
+        let made = self
+            .0
+            .hollow(thickness.value().in_mm(), Tolerance::STANDARD);
+        let solid = made.on_faces(self, Transform::Hollow, None, thickness.value())?;
+        Ok(solid.with_shape_op(self, ShapeOpRecipe::Hollow(thickness)))
     }
 
     /// Puts a wall around the outside of it and takes the part itself away, as for a case or a mold
@@ -80,8 +140,16 @@ impl Solid {
     /// Outer edges get rounds when it grows, and inner ones when it shrinks. For room around a part
     /// that goes into another one
     pub fn offset(&self, distance: Length) -> Result<Self> {
-        let made = self.0.offset(distance.in_mm(), Tolerance::STANDARD);
-        made.on_faces(self, Transform::Offset, None, distance)
+        self.offset_dim(distance)
+    }
+
+    /// The same with a distance that can be a formula.
+    pub fn offset_dim(&self, distance: impl Into<Dim<Length>>) -> Result<Self> {
+        let distance = distance.into();
+        distance.tag().unmixed().step("offset")?;
+        let made = self.0.offset(distance.value().in_mm(), Tolerance::STANDARD);
+        let solid = made.on_faces(self, Transform::Offset, None, distance.value())?;
+        Ok(solid.with_shape_op(self, ShapeOpRecipe::Offset(distance)))
     }
 
     /// Makes a plate out of faces, on their outside or for a thickness below zero inside of the part

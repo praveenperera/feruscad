@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::parametric::{Dim, DimPoint3, FinishRecipe, ScopeTag, SolidRecipe};
+use crate::parametric::{Dim, DimPoint3, FinishRecipe, ScopeTag, ShapeRecipe, SolidRecipe};
 use feruscad_files::parametric::Boolean;
 use feruscad_files::{History, Primitive, PrimitiveKind, Similarity};
 use feruscad_kernel::{
@@ -263,44 +263,96 @@ impl Solid {
         height: Length,
         at: impl Into<Point3>,
     ) -> Result<Self> {
+        Self::cone_dim(bottom, top, height, at.into())
+    }
+
+    /// A cone with radii, height and base point that can be formulas.
+    pub fn cone_dim(
+        bottom: impl Into<Dim<Length>>,
+        top: impl Into<Dim<Length>>,
+        height: impl Into<Dim<Length>>,
+        at: impl Into<DimPoint3>,
+    ) -> Result<Self> {
+        let (bottom, top, height, at) = (bottom.into(), top.into(), height.into(), at.into());
+        ScopeTag::all([bottom.tag(), top.tag(), height.tag(), at.tag()])
+            .unmixed()
+            .step("cone")?;
         let options = RoundOptions {
-            at: at.into().into(),
+            at: at.value().into(),
             ..RoundOptions::default()
         };
-        let (bottom, top, height) = (bottom.in_mm(), top.in_mm(), height.in_mm());
-        let made = kernel::cone(bottom, top, height, options);
-        Self::primitive(
+        let [a, b, h] = [&bottom, &top, &height].map(|size| size.value().in_mm());
+        let made = kernel::cone(a, b, h, options);
+        Ok(Self::primitive(
             made,
             Source::Cone,
-            cone(bottom, top, height),
+            cone(a, b, h),
             Placement::shift(options.at),
-        )
+        )?
+        .with_shape(ShapeRecipe::Cone {
+            bottom,
+            top,
+            height,
+            at,
+        }))
     }
 
     /// A ball around a point. The middle of a facet lies up to 0.02 mm inside of the true ball
     pub fn sphere(radius: Length, center: impl Into<Point3>) -> Result<Self> {
+        Self::sphere_dim(radius, center.into())
+    }
+
+    /// A ball with a radius and center that can be formulas.
+    pub fn sphere_dim(
+        radius: impl Into<Dim<Length>>,
+        center: impl Into<DimPoint3>,
+    ) -> Result<Self> {
+        let (radius, center) = (radius.into(), center.into());
+        radius.tag().with(center.tag()).unmixed().step("sphere")?;
         let options = RingOptions {
-            at: center.into().into(),
-            ..RingOptions::default()
+            at: center.value().into(),
+            ..Default::default()
         };
-        let radius = radius.in_mm();
-        let made = kernel::sphere(radius, options);
-        let kind = PrimitiveKind::Ball { radius };
-        Self::primitive(made, Source::Sphere, kind, Placement::shift(options.at))
+        let r = radius.value().in_mm();
+        let made = kernel::sphere(r, options);
+        let kind = PrimitiveKind::Ball { radius: r };
+        Ok(
+            Self::primitive(made, Source::Sphere, kind, Placement::shift(options.at))?
+                .with_shape(ShapeRecipe::Sphere { radius, center }),
+        )
     }
 
     /// A ring that lies flat around a point, with the radius of its middle line and that of its
     /// tube. The middle of a facet lies up to 0.02 mm inside of the true ring, and around the hole
     /// up to 0.01 mm outside
     pub fn torus(ring: Length, tube: Length, center: impl Into<Point3>) -> Result<Self> {
+        Self::torus_dim(ring, tube, center.into())
+    }
+
+    /// A ring with radii and a center that can be formulas.
+    pub fn torus_dim(
+        ring: impl Into<Dim<Length>>,
+        tube: impl Into<Dim<Length>>,
+        center: impl Into<DimPoint3>,
+    ) -> Result<Self> {
+        let (ring, tube, center) = (ring.into(), tube.into(), center.into());
+        ScopeTag::all([ring.tag(), tube.tag(), center.tag()])
+            .unmixed()
+            .step("torus")?;
         let options = RingOptions {
-            at: center.into().into(),
-            ..RingOptions::default()
+            at: center.value().into(),
+            ..Default::default()
         };
-        let (ring, tube) = (ring.in_mm(), tube.in_mm());
-        let made = kernel::torus(ring, tube, options);
-        let kind = PrimitiveKind::Ring { ring, tube };
-        Self::primitive(made, Source::Torus, kind, Placement::shift(options.at))
+        let (major, minor) = (ring.value().in_mm(), tube.value().in_mm());
+        let made = kernel::torus(major, minor, options);
+        let kind = PrimitiveKind::Ring {
+            ring: major,
+            tube: minor,
+        };
+        Ok(
+            Self::primitive(made, Source::Torus, kind, Placement::shift(options.at))?
+                .with_shape(ShapeRecipe::Torus { ring, tube, center }),
+        )
     }
 
     /// Everything in either solid

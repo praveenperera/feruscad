@@ -1015,7 +1015,10 @@ fn what_a_body_has_beside_its_shape_is_a_loss() {
     );
 
     // a part never comes without one of its bodies
-    let ball = Solid::sphere(mm(3.0), at(20.0, 0.0, 0.0)).unwrap();
+    let ball = Solid::sphere(mm(3.0), at(20.0, 0.0, 0.0))
+        .unwrap()
+        .simplified()
+        .unwrap();
     let round = Requirement::volume_at_most(&pair(&ball), Volume::mm3(900.0)).unwrap();
     let parts = vec![pair(&ball), block("other", 5.0, 5.0, 5.0)];
     let mixed = Design::new(&Printer::unmeasured(), parts, vec![], vec![round]).unwrap();
@@ -1042,7 +1045,10 @@ fn mates_need_parts_that_the_model_has_in_one_body() {
     let mated = group("all", &[&plate, &pair]).mated(&["plate"], &[sits]);
     frozen(&mated.unwrap(), &["pair has 2 bodies"]);
 
-    let ball = Solid::sphere(mm(3.0), at(0.0, 0.0, 9.0)).unwrap();
+    let ball = Solid::sphere(mm(3.0), at(0.0, 0.0, 9.0))
+        .unwrap()
+        .simplified()
+        .unwrap();
     let foot = Solid::block(mm(9.0), mm(9.0), mm(9.0), at(0.0, 0.0, 4.5)).unwrap();
     let knob = foot.named("knob").unwrap().join(&ball).unwrap();
     let knob = Part::new("knob", &knob).unwrap();

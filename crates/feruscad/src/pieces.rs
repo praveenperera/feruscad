@@ -3,10 +3,12 @@
 use feruscad_kernel::{self as kernel, Tolerance};
 use feruscad_units::{Angle, Length};
 
+use crate::Point3;
 use crate::digest::{Digested, Digester};
 use crate::drawing::Drawing;
-use crate::fault::{InStep, Result};
+use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::{Source, Transform};
+use crate::parametric::{Dim, DimPoint3, ShapeOpRecipe};
 use crate::place::Plane;
 use crate::solid::{Solid, inner};
 
@@ -152,6 +154,45 @@ impl Solid {
         Ok(pieces.into_iter().map(|s| split.piece(s)).collect())
     }
 
+    /// Scale along the part axes about a fixed point, or about the origin.
+    pub fn scaled(&self, x: f64, y: f64, z: f64, about: Option<Point3>) -> Result<Self> {
+        self.scaled_dim(x, y, z, about.map(Into::into))
+    }
+
+    /// Scale by factors and about a point that can be formulas.
+    pub fn scaled_dim(
+        &self,
+        x: impl Into<Dim<f64>>,
+        y: impl Into<Dim<f64>>,
+        z: impl Into<Dim<f64>>,
+        about: Option<DimPoint3>,
+    ) -> Result<Self> {
+        let [x, y, z] = [x.into(), y.into(), z.into()];
+        if [&x, &y, &z]
+            .iter()
+            .any(|factor| factor.value() <= 0. || !factor.value().is_finite())
+        {
+            return Err(Fault::new(
+                FaultCode::BadSize,
+                "resize",
+                "scale factors must be positive",
+            ));
+        }
+        let center = about.as_ref().map_or(kernel::ORIGIN, |p| p.value().into());
+        let by = kernel::Affine::scale(x.value(), y.value(), z.value(), center);
+        let op = ShapeOpRecipe::Resize {
+            scale: [x, y, z],
+            about: about.map(Box::new),
+        };
+        op.tag().unmixed().step("resize")?;
+        let made = self.0.moved(by).step("resize")?;
+        Ok(Transform::Resize
+            .on(self, [])
+            .with(&by)
+            .finish(made)
+            .with_shape_op(self, op))
+    }
+
     /// Stretches it so that its bounds have a size along one axis or more
     ///
     /// Holes and rounds stretch with it, so this is for a part from a file in a wrong size
@@ -159,10 +200,19 @@ impl Solid {
     /// [`stretched`](Self::stretched) makes a part longer and keeps its holes. The origin stays
     /// where it is
     pub fn resized(&self, to: Resize) -> Result<Self> {
-        self.0
-            .resized(to.kernel())
-            .step("resize")
-            .map(|s| Transform::Resize.on(self, []).with(&to).finish(s))
+        self.0.resized(to.kernel()).step("resize").map(|s| {
+            Transform::Resize
+                .on(self, [])
+                .with(&to)
+                .finish(s)
+                .with_shape_op(
+                    self,
+                    ShapeOpRecipe::ToSize {
+                        sizes: to.sizes,
+                        follow: to.proportional.then_some(to.first as usize),
+                    },
+                )
+        })
     }
 }
 

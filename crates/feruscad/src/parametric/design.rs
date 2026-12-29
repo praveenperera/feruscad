@@ -663,7 +663,7 @@ impl Draft {
 
 type PlacedCheck = std::result::Result<Check, &'static str>;
 
-fn direction(way: Direction) -> PlannedDirection {
+pub(super) fn direction(way: Direction) -> PlannedDirection {
     if let Some(axis) = rigid::cardinal(way.0) {
         return PlannedDirection::Cardinal(axis);
     }

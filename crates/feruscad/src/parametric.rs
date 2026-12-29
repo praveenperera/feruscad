@@ -9,7 +9,9 @@ mod pattern;
 mod profiles2d;
 mod recipe;
 mod rigid;
+mod shapes;
 mod sketch;
+pub(crate) use shapes::{ShapeOpRecipe, ShapeRecipe};
 
 pub use capture::{ParametricCapture, ParametricError, PartialParametricCapture};
 pub use expr::{Dim, DimPoint2, DimPoint3, Param, ParamScope, ScalarDim, ScopeError};
