@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use feruscad_files::parametric::{
     FirstWork, FormulaError, IntentKind, ItemId, Key, ModelError, ModelParts, Origin, Outcome,
-    ParametricModel, PlannedPart, SketchPlanError, Status, Transfer,
+    ParametricModel, PlannedPart, Rebuilt, SketchPlanError, Status, Transfer,
 };
 use feruscad_kernel::{PlacementError, Solid};
 use thiserror::Error;
@@ -406,13 +406,9 @@ impl PortableModel {
         self.model.clear_verdict_notes(requirements);
     }
 
-    /// Rebuilds the model in place and drops stored invalidation notes for requirements that
-    /// rebuild just measured or failed, keeping item IDs, serialized model text, and digest
-    /// unchanged
-    pub(crate) fn rebuild_clearing_verdict_notes(
-        &mut self,
-    ) -> Result<(), feruscad_files::parametric::RebuildError> {
-        let mut built = self.model.rebuild()?.model().clone();
+    /// Install fresh verdicts without changing item IDs, serialized model text or digest.
+    pub(crate) fn apply_rebuild(&mut self, rebuilt: &Rebuilt) {
+        let mut built = rebuilt.model().clone();
         let checked: BTreeSet<Key> = built
             .requirements()
             .filter(|(_, status)| matches!(status, Status::Measured | Status::Failed { .. }))
@@ -420,7 +416,6 @@ impl PortableModel {
             .collect();
         built.clear_verdict_notes(&checked);
         self.model = built;
-        Ok(())
     }
 
     /// What a verdict about some requirements is about, as text. None if one is not in the model

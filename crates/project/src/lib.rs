@@ -35,6 +35,7 @@ pub use artifact::{Artifact, ArtifactDraft, ArtifactFormat, ArtifactRole};
 pub use digest::{Blob, Digest, DigestError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use disk::{DiskError, open_project, save_project};
+pub use feruscad_files::parametric::RebuildReport;
 pub use file_name::{FileName, FileNameError};
 pub use ledger::{ItemName, Loss};
 pub use limits::Limits;

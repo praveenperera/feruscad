@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use feruscad_files::parametric::{Checker, FirstWork, Key, ParametricModel, RebuildError};
+use feruscad_files::parametric::{
+    Checker, FirstWork, Key, ParametricModel, RebuildError, RebuildReport, Rebuilt,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -436,11 +438,29 @@ impl Project {
     /// look outside. Fails when the model cannot be built
     pub fn rechecked(mut self) -> Result<Self, ProjectError> {
         self.check_model()?;
-        self.model.rebuild_clearing_verdict_notes()?;
+        self.apply_rebuild(&self.model().rebuild()?);
+        Ok(self)
+    }
+
+    /// Like [Self::rechecked], reusing unaffected geometry, placements and checks.
+    /// Keep the returned build for the next edit. Outside verdicts retain their
+    /// [standing](Self::standing), even when an edit is undone.
+    pub fn rechecked_from(
+        mut self,
+        previous: &Rebuilt,
+    ) -> Result<(Self, Rebuilt, RebuildReport), ProjectError> {
+        self.check_model()?;
+        let (rebuilt, report) = self.model().rebuild_from(previous)?;
+        self.apply_rebuild(&rebuilt);
+        Ok((self, rebuilt, report))
+    }
+
+    fn apply_rebuild(&mut self, rebuilt: &Rebuilt) {
+        self.model.apply_rebuild(rebuilt);
+        // Even reused measurements need bindings to the current project.
         for own in self.answers() {
             self.verifications.put_measured(own);
         }
-        Ok(self)
     }
 
     /// The project with a note, in place of one with the same name. Verdicts from before it do not
