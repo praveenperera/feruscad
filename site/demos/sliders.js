@@ -131,12 +131,30 @@ function mountSliders(api) {
     );
   }
 
-  function restoreToDefaults(state) {
+  function invalidateInFlight(state) {
     clearDebounce(state);
     state.requestSeq += 1;
-    state.lastRequestedKey = "";
-    state.hasCustomApplied = false;
+    state.inFlightKey = "";
     client.cancelPending();
+  }
+
+  function markDownloadsPending(state) {
+    state.downloadsPending = true;
+    api.setDownloadsPending?.(state.slug, true, state.token);
+  }
+
+  function restoreAppliedReady(state) {
+    invalidateInFlight(state);
+    state.downloadsPending = false;
+    api.setDownloadsPending?.(state.slug, false, state.token);
+    setStatus(state, "ready", state.appliedReadyText || "Updated locally");
+  }
+
+  function restoreToDefaults(state) {
+    invalidateInFlight(state);
+    state.appliedKey = "";
+    state.appliedReadyText = "";
+    state.downloadsPending = false;
     for (const param of state.params) {
       state.values.set(param.name, param.defaultValue);
     }
@@ -145,18 +163,38 @@ function mountSliders(api) {
     setStatus(state, "idle", idleMessage(state.part));
   }
 
+  function handleReturnToCurrentApplied(state, key) {
+    if (!key) {
+      if (
+        state.appliedKey !== "" ||
+        state.inFlightKey !== "" ||
+        state.debounceTimer != null ||
+        state.downloadsPending ||
+        state.statusNode.dataset.state !== "idle"
+      ) {
+        restoreToDefaults(state);
+      } else {
+        setStatus(state, "idle", idleMessage(state.part));
+      }
+      return true;
+    }
+    if (key === state.appliedKey) {
+      restoreAppliedReady(state);
+      return true;
+    }
+    return false;
+  }
+
   async function runRebuild(state) {
     clearDebounce(state);
     const overrides = collectOverrides(state);
     const key = overrideKey(overrides);
-    if (!key) {
-      restoreToDefaults(state);
-      return;
-    }
-    if (key === state.lastRequestedKey) return;
+    if (handleReturnToCurrentApplied(state, key)) return;
+    if (key === state.inFlightKey) return;
 
     const mySeq = ++state.requestSeq;
-    state.lastRequestedKey = key;
+    state.inFlightKey = key;
+    markDownloadsPending(state);
     setStatus(state, "rebuilding", rebuildingMessage(state.part));
 
     const startedAt = performance.now();
@@ -173,16 +211,14 @@ function mountSliders(api) {
       });
       if (!isStillActive(state, mySeq)) return;
 
+      state.inFlightKey = "";
+
       if (!result?.ok) {
         const errors = Array.isArray(result?.summary?.errors)
           ? result.summary.errors.filter(Boolean)
           : [];
         const reason = errors[0] || "Rebuild refused for these parameters.";
-        state.lastRequestedKey = "";
-        if (state.hasCustomApplied) {
-          state.hasCustomApplied = false;
-          api.restoreDefaults(state.slug, state.token);
-        }
+        markDownloadsPending(state);
         if (result?.summary?.check_text) {
           api.setCheckText(state.slug, result.summary.check_text, state.token);
         }
@@ -201,7 +237,8 @@ function mountSliders(api) {
         return;
       }
 
-      state.hasCustomApplied = true;
+      state.appliedKey = key;
+      state.downloadsPending = false;
       api.setViewerHtml(state.slug, result.viewerHtml, state.token);
       const overrideArgs = Object.entries(overrides)
         .map(([k, v]) => `${k}=${v}`)
@@ -216,15 +253,14 @@ function mountSliders(api) {
       const suffix = warningCount > 0
         ? ` · ${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`
         : "";
-      setStatus(state, "ready", `Updated locally (${elapsedMs} ms)${suffix}`);
+      const readyText = `Updated locally (${elapsedMs} ms)${suffix}`;
+      state.appliedReadyText = readyText;
+      setStatus(state, "ready", readyText);
     } catch (error) {
       if (error instanceof SupersededError || error?.superseded) return;
       if (!isStillActive(state, mySeq)) return;
-      state.lastRequestedKey = "";
-      if (state.hasCustomApplied) {
-        state.hasCustomApplied = false;
-        api.restoreDefaults(state.slug, state.token);
-      }
+      state.inFlightKey = "";
+      markDownloadsPending(state);
       const message = error instanceof Error && error.message
         ? error.message
         : "Local WebAssembly rebuild failed.";
@@ -234,9 +270,7 @@ function mountSliders(api) {
 
   function renderFor(slug, token) {
     if (active) {
-      clearDebounce(active);
-      active.requestSeq += 1;
-      client.cancelPending();
+      invalidateInFlight(active);
     }
 
     const params = api.getParameters(slug);
@@ -305,8 +339,10 @@ function mountSliders(api) {
       resetButton,
       debounceTimer: null,
       requestSeq: 0,
-      lastRequestedKey: "",
-      hasCustomApplied: false,
+      appliedKey: "",
+      appliedReadyText: "",
+      inFlightKey: "",
+      downloadsPending: false,
     };
 
     for (const param of params) {
@@ -367,20 +403,19 @@ function mountSliders(api) {
       input.addEventListener("input", () => {
         if (active !== state) return;
         state.values.set(param.name, normalizeValue(input.value, param));
-        const anyChanged = syncControls(state);
-        if (!anyChanged) {
-          if (state.hasCustomApplied || state.debounceTimer != null || state.lastRequestedKey !== "") {
-            restoreToDefaults(state);
-          } else {
-            setStatus(state, "idle", idleMessage(state.part));
-          }
-          return;
-        }
+        syncControls(state);
+        const key = overrideKey(collectOverrides(state));
+        if (handleReturnToCurrentApplied(state, key)) return;
+        if (key === state.inFlightKey) return;
+
+        // invalidate any older in-flight rebuild immediately whenever slider values move
+        invalidateInFlight(state);
+        markDownloadsPending(state);
+
         if (state.part?.slowRebuild) {
           setStatus(state, "pending", "Release slider to rebuild planetary gearbox locally (~15–20 s).");
           return;
         }
-        clearDebounce(state);
         setStatus(state, "rebuilding", rebuildingMessage(state.part));
         state.debounceTimer = setTimeout(() => {
           state.debounceTimer = null;
@@ -391,15 +426,11 @@ function mountSliders(api) {
       input.addEventListener("change", () => {
         if (active !== state) return;
         state.values.set(param.name, normalizeValue(input.value, param));
-        const anyChanged = syncControls(state);
-        if (!anyChanged) {
-          if (state.hasCustomApplied || state.debounceTimer != null || state.lastRequestedKey !== "") {
-            restoreToDefaults(state);
-          } else {
-            setStatus(state, "idle", idleMessage(state.part));
-          }
-          return;
-        }
+        syncControls(state);
+        const key = overrideKey(collectOverrides(state));
+        if (handleReturnToCurrentApplied(state, key)) return;
+        if (key === state.inFlightKey) return;
+
         // flush any pending debounce or trigger rebuild on slider release
         void runRebuild(state);
       });

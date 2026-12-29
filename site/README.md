@@ -21,7 +21,7 @@ rustup target add wasm32-unknown-unknown
 site/build-convert.sh
 ```
 
-The converter uses release optimization level 3 to shorten STEP open time. The script prints raw and gzip sizes. Serve the resulting folder over HTTP and open `/convert/`.
+Native and cadmpeg release builds use thin LTO with `opt-level = 1` on `cadmpeg-codec-f3d`, `cadmpeg-ir`, and `cadmpeg-codec-step`, while core `feruscad_wasm` pins fat LTO (`codegen-units = 1`) and `feruscad_wasm_cadmpeg` uses thin LTO. The script prints raw and gzip sizes. Serve the resulting folder over HTTP and open `/convert/`.
 Keep the worker, modules, fonts and scripts on the same origin. No JavaScript build or WASM tools are needed.
 Serve both `.wasm.gz` files as gzip archives without an HTTP `Content-Encoding` header.
 The worker uses `DecompressionStream` to unpack them. It loads the core module on startup for open formats

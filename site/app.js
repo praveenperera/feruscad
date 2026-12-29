@@ -2,7 +2,7 @@
 
 const PARTS = {
   "phone-stand": {
-    about: "Tilt the backrest from 45° to 75°. Press Play to run the hinge motion or assembly order, or drag Explode and click Reassemble to return. Two front stops leave room for a charging cable.",
+    about: "Tilt the backrest from 45° to 75°. Press Play to run the hinge motion or assembly order, or drag Explode and click Reassemble to return. Two front stops frame a charging slot at deck height (3–5 mm above the desk), so wired portrait charging needs a desk-edge overhang (or charge in landscape or wirelessly).",
     parameter: "width=82mm",
     promptLabel: "Sample prompt",
     prompt: "Make a 76 mm wide desk stand for my phone. Give it an adjustable backrest, a split front lip and space for a charging cable. Use an M6 bolt for the hinge.",
@@ -10,7 +10,7 @@ const PARTS = {
       status: "Unprinted · Verified in CAD",
       filament: "PETG can flex slightly when you tighten the hinge; PLA works for lighter desk use with gentle clamping tension.",
       orientation: "base: put the flat underside on the bed, with the stops up. arm: put the flat face that touches the phone on the bed (turned 180° around X).",
-      constraints: "Fit a 0.5 mm friction washer on each side of the arm and an M6 bolt with flat washers and locknut (hardware separate). Check bolt-hole bridging, clear loose strands before assembly, and avoid overtightening the hinge; holding torque is not physically tested.",
+      constraints: "Fit a 0.5 mm friction washer on each side of the arm and an M6 bolt with flat washers and locknut (hardware separate). The charging slot sits at deck height (3–5 mm above the desk), so wired portrait charging needs a desk-edge overhang (or charge in landscape or wirelessly). Check bolt-hole bridging, clear loose strands before assembly, and avoid overtightening the hinge; holding torque is not physically tested.",
       testing: "Not physically printed or verified yet. Hinge clearance (0.3 mm min across 45°–75°) and drop-in assembly are verified in CAD; no printed photos yet.",
     },
     inputs: [
@@ -270,6 +270,46 @@ function clearCadDownloads() {
   list.replaceChildren();
 }
 
+function setDownloadLinksDisabled(disabled) {
+  for (const id of ["demo-3mf", "demo-get"]) {
+    const link = byId(id);
+    if (!link) continue;
+    if (disabled) {
+      link.setAttribute("aria-disabled", "true");
+      link.tabIndex = -1;
+      link.dataset.pending = "true";
+    } else {
+      link.removeAttribute("aria-disabled");
+      link.removeAttribute("tabindex");
+      delete link.dataset.pending;
+    }
+  }
+}
+
+for (const id of ["demo-3mf", "demo-get"]) {
+  const link = byId(id);
+  if (!link) continue;
+  link.addEventListener("click", (event) => {
+    if (link.getAttribute("aria-disabled") === "true") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  });
+}
+
+function setDownloadsPending(slug, pending, token = undefined) {
+  if (!isCurrent(slug, token)) return false;
+  if (pending) {
+    // invalidate and hide default-size CAD downloads as soon as sliders diverge from applied/default state
+    cadToken += 1;
+    clearCadDownloads();
+    setDownloadLinksDisabled(true);
+  } else {
+    setDownloadLinksDisabled(false);
+  }
+  return true;
+}
+
 function setViewerHtml(slug, html = null, token = undefined) {
   if (!isCurrent(slug, token)) return false;
   const view = byId("demo-view");
@@ -309,11 +349,13 @@ function setDownloads(slug, overrides = null, token = undefined) {
     swapBlobUrl("fcad", overrides.fcadUrl);
     link3mf.href = overrides.threemfUrl;
     linkFcad.href = overrides.fcadUrl;
+    setDownloadLinksDisabled(false);
   } else {
     swapBlobUrl("threemf", null);
     swapBlobUrl("fcad", null);
     link3mf.href = `${folder}/${slug}.3mf`;
     linkFcad.href = `${folder}/model.fcad`;
+    setDownloadLinksDisabled(false);
     const nextCadToken = ++cadToken;
     loadCadDownloads(slug, token, nextCadToken);
   }
@@ -476,6 +518,7 @@ window.FERUSCAD_SHOWCASE = {
   getParamsSlot: () => byId("demo-params"),
   getCachedStaticText: (slug, file) => staticTextCache.get(`${slug}/${file}`),
   setDownloads: (slug, overrides = null, token = undefined) => setDownloads(slug, overrides, token),
+  setDownloadsPending: (slug, pending, token = undefined) => setDownloadsPending(slug, pending, token),
   setViewerHtml: (slug, html = null, token = undefined) => setViewerHtml(slug, html, token),
   restoreDefaults: (slug, token = undefined) => restoreDefaults(slug, token),
   setExportCommand: (slug, text, token = undefined) => {

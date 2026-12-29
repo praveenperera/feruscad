@@ -82,6 +82,7 @@ nav a { padding-block: .6rem; }
 .button:hover { border-color: var(--mark); }
 .button.primary { color: #17191b; background: var(--orange); border-color: transparent; }
 .button.primary:hover { background: #ff824d; }
+.button[aria-disabled="true"] { opacity: .5; pointer-events: none; cursor: not-allowed; }
 
 /* the assembly and its leader lines use the same projection */
 .hero { border-block: 1px solid var(--line); position: relative; isolation: isolate; }
