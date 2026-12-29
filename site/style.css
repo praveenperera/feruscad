@@ -228,7 +228,7 @@ figcaption a:hover { border-color: currentColor; }
 .editor-stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .editor-line-highlight {
   position: absolute; left: 0; right: 0; top: 12px; height: 21px; pointer-events: none; z-index: 0;
-  background: rgba(255, 101, 40, .2); border-left: 2px solid var(--orange);
+  background: rgba(255, 101, 40, .2);
 }
 .editor-highlight,
 .editor-input {
@@ -487,7 +487,7 @@ pre code { font: inherit; }
 .ps-step-list strong { font-weight: 640; }
 .ps-pose-note {
   margin-top: .65rem; padding: .5rem .65rem; border-radius: 6px;
-  border-left: 3px solid var(--orange); background: var(--ground);
+  border: 1px solid var(--line); background: var(--ground);
   font-size: .8rem; line-height: 1.42; color: var(--soft);
 }
 .ps-pose-note strong { color: var(--ink); }
@@ -505,8 +505,8 @@ pre code { font: inherit; }
 }
 .prompt-card .badge { border-color: color-mix(in srgb, var(--mark) 38%, var(--line)); color: var(--mark); }
 .prompt-card blockquote {
-  margin: 0; padding: .8rem .95rem; border-left: 3px solid var(--orange);
-  background: var(--ground); border-radius: 0 6px 6px 0;
+  margin: 0; padding: .8rem .95rem; border: 1px solid var(--line);
+  background: var(--ground); border-radius: 6px;
   font-size: .95rem; line-height: 1.55; color: var(--ink);
 }
 .meta-note { font-size: .84rem; color: var(--soft); line-height: 1.45; margin-top: auto; }

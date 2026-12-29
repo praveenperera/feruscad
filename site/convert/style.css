@@ -9,12 +9,12 @@ h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); }
 h2 { font-size: 1.35rem; line-height: 1.25; }
 .notice {
   margin: .9rem 0 .25rem; padding: .55rem .85rem;
-  border: 1px solid var(--line); border-left: 3px solid var(--orange); border-radius: 6px;
+  border: 1px solid var(--line); border-radius: 6px;
   background: var(--sheet); color: var(--soft); font-size: .95rem;
 }
 .notice a { color: var(--ink); font-weight: 600; }
 #status { margin: .85rem 0 1.5rem; color: var(--soft); }
-#status.alert { border-left: 3px solid var(--mark); padding-left: .75rem; }
+#status.alert { font-weight: 550; }
 #status.alert, .missing, .loss { color: var(--t-bad); }
 button, .primary, select {
   display: inline-block; cursor: pointer; background: var(--sheet); border: 1px solid var(--bar);
