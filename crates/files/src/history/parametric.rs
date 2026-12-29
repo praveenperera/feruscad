@@ -8,6 +8,7 @@
 
 mod assembly;
 mod feature;
+mod fits;
 mod formula;
 mod frame;
 mod intent;
@@ -30,11 +31,13 @@ pub use super::origin::{IntentKind, Origin, Outcome, Transfer};
 pub use assembly::{Occurrence, OccurrenceFace, PlannedMate, PlannedMateRule};
 pub use feature::{
     Boolean, Depth, EdgeName, FirstFeature, FirstWork, Member, Operand, PlannedBody,
-    PlannedFeature, PlannedPart, StepOrigin, Support, Work,
+    PlannedDrillHead, PlannedFeature, PlannedPart, StepOrigin, Support, Work,
 };
 pub use formula::{Formula, FormulaError, FormulaExpr, FormulaOp, Parameters};
 pub use frame::{CardinalAxis, FacingPlane, PlannedDirection, PlannedPlane, PlannedTransform};
-pub use intent::{Check, Checker, Limit, Measurement, PlannedRequirement, Purpose, Status};
+pub use intent::{
+    Check, Checker, Limit, Measurement, PlannedInsertStep, PlannedRequirement, Purpose, Status,
+};
 pub use key::{Key, KeyError};
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
 pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltBody, RebuiltPart, SketchState};
@@ -95,6 +98,22 @@ pub enum ModelError {
         by: Key,
         /// The multi-body part
         part: Key,
+    },
+    /// A requirement names one placed part twice, such as a gap between a part and itself
+    #[error("{by} names {name} twice")]
+    Repeated {
+        /// The requirement
+        by: Key,
+        /// The part or occurrence
+        name: Key,
+    },
+    /// An assembly order that puts nothing together
+    #[error("{by}: the assembly order has no {what}")]
+    EmptyOrder {
+        /// The requirement
+        by: Key,
+        /// What it lacks, its base or its steps
+        what: &'static str,
     },
     /// Nobody outside can judge a requirement that a rebuild measures
     #[error("{name}: a rebuild measures this requirement, so nobody can answer it from outside")]
@@ -197,6 +216,15 @@ impl ModelParts {
         })
     }
 
+    /// Finds a name in [`Rebuilt::placed`], which has occurrences only if the model has any
+    fn check_placed(&self, name: &Key, by: &Key) -> Result<(), ModelError> {
+        if self.occurrences.is_empty() {
+            self.part(name, by).map(|_| ())
+        } else {
+            self.occurrence(name, by).map(|_| ())
+        }
+    }
+
     fn check(&self) -> Result<(), ModelError> {
         if self.parts.is_empty() {
             return Err(ModelError::Empty);
@@ -226,6 +254,10 @@ impl ModelParts {
                 for face in faces {
                     has_face(part, face, &own.name)?;
                 }
+            }
+            own.check.check_placed(&own.name)?;
+            for name in own.check.placed() {
+                self.check_placed(name, &own.name)?;
             }
             self.check_sizes(&own.name.to_string(), own.check.sizes())?;
             if let Check::Formula { left, right, .. } = &own.check {
@@ -269,7 +301,7 @@ impl ModelParts {
         for own in &body.then {
             if let Work::Pocket {
                 sketch,
-                depth: Depth::Drill(_),
+                depth: Depth::Drill { .. },
                 ..
             } = &own.work
                 && (!matches!(sketch.outline(), PlannedLoop::Circle { .. })
@@ -317,6 +349,27 @@ impl ModelParts {
 }
 
 impl ModelParts {
+    /// The occurrences that can go elsewhere when these mates change
+    ///
+    /// A held one stays, so it passes nothing on to the others that it is mated with
+    fn displaced_by(&self, mates: &BTreeSet<Key>) -> BTreeSet<Key> {
+        let is_free = |name: &&Key| {
+            let mut all = self.occurrences.iter();
+            all.any(|own| own.name == **name && !own.is_held)
+        };
+        let ends = |mate: &PlannedMate| [mate.stays.of.clone(), mate.moves.of.clone()];
+        let changed = self.mates.iter().filter(|own| mates.contains(&own.name));
+        let mut found: BTreeSet<Key> = BTreeSet::new();
+        let mut open: Vec<Key> = changed.flat_map(ends).collect();
+        while let Some(name) = open.pop() {
+            if is_free(&&name) && found.insert(name.clone()) {
+                let beside = self.mates.iter().map(ends);
+                open.extend(beside.filter(|both| both.contains(&name)).flatten());
+            }
+        }
+        found
+    }
+
     fn formulas_mut(&mut self) -> impl Iterator<Item = &mut Formula> {
         let parts = self.parts.iter_mut().flat_map(PlannedPart::formulas_mut);
         let mates = self.mates.iter_mut().filter_map(PlannedMate::formula_mut);
@@ -869,16 +922,22 @@ impl ParametricModel {
                     .into_iter()
                     .any(|side| part_of(&side.of).is_some_and(|part| is_moved(part, &side.face)))
         });
-        let mates = mates.map(|own| own.name.clone()).collect();
+        let mates: BTreeSet<Key> = mates.map(|own| own.name.clone()).collect();
+        let displaced = own.displaced_by(&mates);
+        let is_reshaped = |part: &Key| found.features.iter().any(|(owner, _, _)| owner == part);
+        // a name is an occurrence, or a part in a model without any
+        let is_placed_anew =
+            |name: &Key| displaced.contains(name) || is_reshaped(part_of(name).unwrap_or(name));
         let requirements = own.requirements.iter().filter(|own| {
             is_driven(own.check.formulas())
                 || own.check.geometry().is_some_and(|(part, faces)| {
                     if faces.is_empty() {
-                        found.features.iter().any(|(owner, _, _)| owner == part)
+                        is_reshaped(part)
                     } else {
                         faces.iter().any(|face| is_moved(part, face))
                     }
                 })
+                || own.check.placed().into_iter().any(is_placed_anew)
         });
         let requirements = requirements.map(|own| own.name.clone()).collect();
         Ok(Affected {

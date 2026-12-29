@@ -205,3 +205,21 @@ fn rechecked_never_revives_an_outside_verdict_after_model_text_change() {
         );
     }
 }
+
+#[test]
+fn a_drill_head_without_its_depth_is_refused() {
+    let opened = |depth: &str, step: &str| {
+        let size = r#"[{ "value": { "amount": 9.0, "length": 1 } }]"#;
+        let head = format!(r#"{{ "counterbore": {{ "radius": {size}, "{step}": {size} }} }}"#);
+        let drill = format!(r#""depth": {{ "headed_drill": {{ {depth} "head": {head} }} }}"#);
+        let mut files = saved();
+        swap(&mut files, "model.json", r#""depth": "through""#, &drill);
+        open_project_bytes(&zipped(&files))
+    };
+    let null = r#""depth": null,"#;
+    assert!(opened(null, "depth").is_ok());
+    // a file that lost the depth of its drill may not pass for a hole through everything
+    for lost in [opened("", "depth"), opened(null, "deep")] {
+        assert!(matches!(&lost, Err(OpenError::Model(_))), "{lost:?}");
+    }
+}

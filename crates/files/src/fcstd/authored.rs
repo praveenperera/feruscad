@@ -14,7 +14,7 @@ use crate::history::sketch::Sketched;
 use crate::history::{Finish, Similarity, Step};
 use crate::parametric::{
     Depth, FirstWork, Formula, FormulaExpr, FormulaOp, HistoryMode, Key, OutputError, Parameters,
-    PlannedBody, PlannedPlane, Rebuilt, RebuiltBody, SketchState, Support, Work,
+    PlannedBody, PlannedDrillHead, PlannedPlane, Rebuilt, RebuiltBody, SketchState, Support, Work,
 };
 
 type Bindings = Vec<(String, String)>;
@@ -212,6 +212,9 @@ fn feature(
                 (sketch, plane, face, Action::Pad(p.height), p)
             }
             Work::Pocket { on, sketch, depth } => {
+                if matches!(depth, Depth::Drill { head, .. } if *head != PlannedDrillHead::Plain) {
+                    return Err("a drill head cannot be bound in FreeCAD");
+                }
                 let Step::Cut { tools, .. } = stage.history.step() else {
                     return Err("missing subtraction");
                 };
@@ -219,7 +222,7 @@ fn feature(
                     return Err("missing pocket");
                 };
                 let cut = match depth {
-                    Depth::Drill(_) => return Err("drill requires a matching pocket"),
+                    Depth::Drill { .. } => return Err("drill requires a matching pocket"),
                     Depth::Through => Cut::OneSided { reversed: false },
                     Depth::Blind(f) | Depth::AlongNormal(f) => {
                         bind(&mut bindings, "Length".into(), f)?;

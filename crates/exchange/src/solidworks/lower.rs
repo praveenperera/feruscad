@@ -200,7 +200,7 @@ pub(super) fn lower(
                         _ => bail!("unsupported cut profile for {name}"),
                     };
                     let reach = match depth {
-                        Depth::Drill(_) => bail!("drill requires a matching pocket"),
+                        Depth::Drill { .. } => bail!("drill requires a matching pocket"),
                         Depth::Through if top => Reach::ThroughFromTop,
                         Depth::Through => Reach::Through,
                         Depth::Blind(d) if top => Reach::FromTop(compiler.size(d)?),

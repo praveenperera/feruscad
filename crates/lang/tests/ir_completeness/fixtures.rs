@@ -6,8 +6,8 @@ use feruscad::{
 };
 use feruscad_files::parametric::{
     Boolean, Depth, FirstFeature, FirstWork, Formula, IntentKind, ModelError, ModelParts, Operand,
-    Origin, ParametricModel, PlannedLoop, PlannedMateRule, PlannedPart, PlannedRule, Rebuilt,
-    Status, Work,
+    Origin, ParametricModel, PlannedDrillHead, PlannedLoop, PlannedMateRule, PlannedPart,
+    PlannedRule, Rebuilt, Status, Work,
 };
 use feruscad_files::{FixedReason, Step};
 use feruscad_lang::{
@@ -46,14 +46,20 @@ pub(super) fn plate() -> Source {
     assert!(matches!(
         plate.then[1].work,
         Work::Pocket {
-            depth: Depth::Drill(None),
+            depth: Depth::Drill {
+                depth: None,
+                head: PlannedDrillHead::Plain,
+            },
             ..
         }
     ));
     assert!(matches!(
         plate.then[2].work,
         Work::Pocket {
-            depth: Depth::Drill(Some(_)),
+            depth: Depth::Drill {
+                depth: Some(_),
+                head: PlannedDrillHead::Plain,
+            },
             ..
         }
     ));

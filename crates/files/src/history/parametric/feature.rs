@@ -62,14 +62,86 @@ impl Support {
 /// How far a pocket goes into the material
 #[derive(Clone, Debug, PartialEq)]
 pub enum Depth {
-    /// A round drill against the support normal. With no depth, the entire axis cuts.
-    Drill(Option<Formula>),
+    /// A round drill against the support normal
+    Drill {
+        /// How deep from the mouth, or none to cut along the entire axis
+        depth: Option<Formula>,
+        /// The widening where the drill enters. It needs the mouth to lie on the surface
+        head: PlannedDrillHead,
+    },
     /// This far against the support normal
     Blind(Formula),
     /// This far along the support normal, preserving the tool's sketch axes
     AlongNormal(Formula),
     /// Out of the other side, however thick the part gets
     Through,
+}
+
+impl Depth {
+    fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        match self {
+            Self::Drill { depth, head } => {
+                let mut all: Vec<_> = depth.iter_mut().collect();
+                match head {
+                    PlannedDrillHead::Plain => {}
+                    PlannedDrillHead::Counterbore { radius, depth } => all.extend([radius, depth]),
+                    PlannedDrillHead::Countersink { radius, angle } => all.extend([radius, angle]),
+                }
+                all
+            }
+            Self::Blind(own) | Self::AlongNormal(own) => vec![own],
+            Self::Through => Vec::new(),
+        }
+    }
+
+    fn sizes(&self) -> Vec<Sized<'_>> {
+        match self {
+            Self::Drill { depth, head } => {
+                let depth = depth.iter().map(|own| Sized::length("depth", own));
+                depth.chain(head.sizes()).collect()
+            }
+            Self::Blind(own) | Self::AlongNormal(own) => vec![Sized::length("depth", own)],
+            Self::Through => Vec::new(),
+        }
+    }
+}
+
+/// The widening where a drill enters
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum PlannedDrillHead {
+    /// None, the hole has one radius
+    #[default]
+    Plain,
+    /// A flat step for the head of a cap screw
+    Counterbore {
+        /// The radius of the step, more than that of the hole
+        radius: Formula,
+        /// How far down the step is
+        depth: Formula,
+    },
+    /// A cone for a flat head screw
+    Countersink {
+        /// The radius at the surface, more than that of the hole
+        radius: Formula,
+        /// The full angle of the cone, usually 90 degrees
+        angle: Formula,
+    },
+}
+
+impl PlannedDrillHead {
+    fn sizes(&self) -> Vec<Sized<'_>> {
+        match self {
+            Self::Plain => Vec::new(),
+            Self::Counterbore { radius, depth } => vec![
+                Sized::length("head_radius", radius),
+                Sized::length("head_depth", depth),
+            ],
+            Self::Countersink { radius, angle } => vec![
+                Sized::length("head_radius", radius),
+                Sized::angle("head_angle", angle),
+            ],
+        }
+    }
 }
 
 /// An edge by the two faces that meet there, which stays the same edge when they move
@@ -438,14 +510,7 @@ impl PlannedFeature {
                     Support::Face(_) => Vec::new(),
                     Support::FaceOffset { offset, .. } => vec![offset.as_mut()],
                 };
-                all.extend(with_sketch(
-                    sketch,
-                    match depth {
-                        Depth::Drill(own) => own.as_mut(),
-                        Depth::Blind(own) | Depth::AlongNormal(own) => Some(own),
-                        Depth::Through => None,
-                    },
-                ));
+                all.extend(with_sketch(sketch, depth.formulas_mut()));
                 all
             }
             Work::Move(by) => by.formulas_mut(),
@@ -499,11 +564,7 @@ impl PlannedFeature {
                     Support::Face(_) => Vec::new(),
                     Support::FaceOffset { offset, .. } => vec![Sized::length("offset", offset)],
                 };
-                if let Depth::Drill(Some(depth)) | Depth::Blind(depth) | Depth::AlongNormal(depth) =
-                    depth
-                {
-                    all.push(Sized::length("depth", depth));
-                }
+                all.extend(depth.sizes());
                 all
             }
             Work::Move(by) => by.sizes(),
@@ -535,7 +596,7 @@ fn driving<'a>(own: Vec<Sized<'a>>, sketch: Option<&'a PlannedSketch>) -> BTreeS
 
 fn with_sketch<'a>(
     sketch: &'a mut PlannedSketch,
-    own: Option<&'a mut Formula>,
+    own: impl IntoIterator<Item = &'a mut Formula>,
 ) -> Vec<&'a mut Formula> {
     let mut all = sketch.formulas_mut();
     all.extend(own);
@@ -558,7 +619,8 @@ pub struct Member<'a> {
 impl PlannedBody {
     /// Express finite, single-prism cuts and joins as datum extrusions for CAD writers
     ///
-    /// Keep intersections and compound tools explicit. Resolve zero offsets against
+    /// Keep intersections, compound tools and drills with a head explicit, as no extrusion has the
+    /// step or the cone of a head. Resolve zero offsets against
     /// the current equations only on the writer's copy, so edits can break aliases
     pub(crate) fn extrusion_plan(
         &self,
@@ -580,7 +642,11 @@ impl PlannedBody {
         }
         for (i, step) in self.then.iter().enumerate() {
             if let Work::Pocket {
-                depth: Depth::Drill(length),
+                depth:
+                    Depth::Drill {
+                        depth: length,
+                        head: PlannedDrillHead::Plain,
+                    },
                 ..
             } = &step.work
                 && built.stock_below(i, &step.name)

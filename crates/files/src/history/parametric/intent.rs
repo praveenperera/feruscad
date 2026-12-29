@@ -1,10 +1,12 @@
 //! What a model has to do, and what is known about that
 
+use std::collections::BTreeSet;
+
 use feruscad_kernel::FaceName;
 use feruscad_units::{Dimension, Quantity};
 
 use super::sketch::Sized;
-use super::{Formula, Key};
+use super::{Formula, Key, ModelError, PlannedDirection};
 use crate::history::Origin;
 
 /// What a requirement is about
@@ -102,7 +104,23 @@ impl Measurement {
     }
 }
 
+/// One part that goes into its place in a [`Check::AssemblyOrder`]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedInsertStep {
+    /// The occurrence that goes in, or the part in a model without occurrences
+    pub part: Key,
+    /// The way that it goes, straight until it is in its place
+    pub approach: PlannedDirection,
+    /// How far before its place it starts, more than 0
+    pub distance: Formula,
+}
+
 /// How somebody finds out whether a requirement holds
+///
+/// [`Clearance`](Self::Clearance), [`RestsOn`](Self::RestsOn) and
+/// [`AssemblyOrder`](Self::AssemblyOrder) are about parts at their final places, after all mates are
+/// solved. They name occurrences, or parts in a model without occurrences, and all bodies of a part
+/// count as one
 #[derive(Clone, Debug, PartialEq)]
 pub enum Check {
     /// Compares two formulas
@@ -147,6 +165,38 @@ pub enum Check {
         /// The limit
         size: Formula,
     },
+    /// Measures the gap between two placed parts where they are closest
+    Clearance {
+        /// The parts, of which the second one can be pulled
+        between: [Key; 2],
+        /// The gap that they should have, more than `within`
+        gap: Formula,
+        /// How far the measured gap may be off, more than 0
+        within: Formula,
+        /// Moves the second part before the gap is measured, for parts that rest on each other
+        pulled: Option<[Formula; 3]>,
+    },
+    /// One placed part lies on another one. They share no material, and it soon meets the other one
+    /// on its way down
+    RestsOn {
+        /// The part that lies on the other one
+        upper: Key,
+        /// The part below
+        lower: Key,
+        /// The way that its weight pulls it
+        down: PlannedDirection,
+        /// How far it may still go that way before they meet, 0 or more
+        within: Formula,
+    },
+    /// Placed parts go together one after the other, and none that is there already is in the way
+    ///
+    /// A step only tells about its way from where it starts
+    AssemblyOrder {
+        /// The parts that are there from the start, at least one
+        base: Vec<Key>,
+        /// The parts that go in, the first one first, at least one. No part is named twice
+        steps: Vec<PlannedInsertStep>,
+    },
     /// Nothing here can tell. A test, a simulation or a person has to say it, for each version anew
     Outside,
 }
@@ -166,17 +216,48 @@ impl Check {
             Self::Diameter { size, .. } | Self::Distance { size, .. } => {
                 vec![Sized::length("limit", size)]
             }
+            Self::Clearance {
+                gap,
+                within,
+                pulled,
+                ..
+            } => {
+                let mut all = vec![Sized::length("gap", gap), Sized::length("within", within)];
+                if let Some([x, y, z]) = pulled {
+                    all.extend([
+                        Sized::length("pulled_x", x),
+                        Sized::length("pulled_y", y),
+                        Sized::length("pulled_z", z),
+                    ]);
+                }
+                all
+            }
+            Self::RestsOn { down, within, .. } => {
+                let mut all = down.sizes();
+                all.push(Sized::length("within", within));
+                all
+            }
+            Self::AssemblyOrder { steps, .. } => steps
+                .iter()
+                .flat_map(|step| {
+                    let distance = Sized::length("distance", &step.distance);
+                    step.approach.sizes().into_iter().chain([distance])
+                })
+                .collect(),
         }
     }
 
     pub(super) fn formulas(&self) -> Vec<&Formula> {
         match self {
             Self::Formula { left, right, .. } => vec![left, right],
-            Self::Measured { size, .. }
-            | Self::Diameter { size, .. }
-            | Self::Distance { size, .. } => vec![size],
-            Self::Outside => Vec::new(),
+            _ => self.sizes().into_iter().map(|own| own.formula).collect(),
         }
+    }
+
+    /// The parameters that its limits and directions name
+    pub fn parameters(&self) -> BTreeSet<Key> {
+        let formulas = self.formulas().into_iter();
+        formulas.flat_map(Formula::parameters).collect()
     }
 
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
@@ -185,8 +266,71 @@ impl Check {
             Self::Measured { size, .. }
             | Self::Diameter { size, .. }
             | Self::Distance { size, .. } => vec![size],
+            Self::Clearance {
+                gap,
+                within,
+                pulled,
+                ..
+            } => [gap, within]
+                .into_iter()
+                .chain(pulled.iter_mut().flatten())
+                .collect(),
+            Self::RestsOn { down, within, .. } => {
+                let mut all = down.formulas_mut();
+                all.push(within);
+                all
+            }
+            Self::AssemblyOrder { steps, .. } => steps
+                .iter_mut()
+                .flat_map(|step| {
+                    let approach = step.approach.formulas_mut();
+                    approach.into_iter().chain([&mut step.distance])
+                })
+                .collect(),
             Self::Outside => Vec::new(),
         }
+    }
+
+    /// The placed parts that it compares, in their order
+    pub(super) fn placed(&self) -> Vec<&Key> {
+        match self {
+            Self::Clearance { between, .. } => between.iter().collect(),
+            Self::RestsOn { upper, lower, .. } => vec![upper, lower],
+            Self::AssemblyOrder { base, steps } => {
+                base.iter().chain(steps.iter().map(|s| &s.part)).collect()
+            }
+            Self::Formula { .. }
+            | Self::Measured { .. }
+            | Self::Diameter { .. }
+            | Self::Distance { .. }
+            | Self::Outside => Vec::new(),
+        }
+    }
+
+    /// Refuses a part that is compared with itself, and an order without a base or a step
+    pub(super) fn check_placed(&self, by: &Key) -> Result<(), ModelError> {
+        if let Self::AssemblyOrder { base, steps } = self {
+            let empty = |what| ModelError::EmptyOrder {
+                by: by.clone(),
+                what,
+            };
+            if base.is_empty() {
+                return Err(empty("base"));
+            }
+            if steps.is_empty() {
+                return Err(empty("steps"));
+            }
+        }
+        let mut known = BTreeSet::new();
+        for name in self.placed() {
+            if !known.insert(name) {
+                return Err(ModelError::Repeated {
+                    by: by.clone(),
+                    name: name.clone(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// An empty face list means the measurement depends on the whole part.
@@ -195,7 +339,11 @@ impl Check {
             Self::Measured { part, .. } => Some((part, &[])),
             Self::Diameter { part, face, .. } => Some((part, std::slice::from_ref(face))),
             Self::Distance { part, between, .. } => Some((part, between)),
-            Self::Formula { .. } | Self::Outside => None,
+            Self::Formula { .. }
+            | Self::Clearance { .. }
+            | Self::RestsOn { .. }
+            | Self::AssemblyOrder { .. }
+            | Self::Outside => None,
         }
     }
 }

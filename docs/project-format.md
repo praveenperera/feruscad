@@ -124,6 +124,18 @@ A round pocket can store its depth as `{"drill": null}` for a hole through the e
 axis, or `{"drill": <formula>}` for a blind hole. The sketch must contain one circle.
 The drill points against the support normal. The through drill can start anywhere on
 the axis. A blind drill must enter the stock at the mouth, even after a change in pad direction.
+
+A drill with a head is `{"headed_drill": {"depth": ..., "head": ...}}`. The depth is `null` or a
+formula as above, and has to be there. The head is one of these:
+
+- `{"counterbore": {"radius": <formula>, "depth": <formula>}}` for a flat step
+- `{"countersink": {"radius": <formula>, "angle": <formula>}}` for a cone, with its radius at the
+  surface and its full angle
+
+The head is cut where the drill enters the stock. It must be wider than the hole, and in a blind
+hole it cannot reach below the floor. An angle has to be from 10 to 170 degrees. A plain drill
+keeps the short text without a head.
+
 A `rounded_rectangle` loop has a center point key and length formulas for width, height
 and radius. The radius must be nonnegative and its diameter less than both side lengths.
 
@@ -131,6 +143,27 @@ A `move` step transforms the current solid. A part can also store an optional `p
 that changes only its orientation and position for printing. Both use `translate` with three
 length formulas, `rotate_axis` with a signed cardinal axis and angle formula, or `compose`
 with a list of transforms applied in order.
+
+Three checks of a requirement compare whole parts at their final places, with all of their bodies:
+
+```json
+{ "clearance": { "between": ["base", "lid"], "gap": <formula>, "within": <formula>, "pulled": [<x>, <y>, <z>] } }
+{ "rests_on": { "upper": "lid", "lower": "base", "down": { "cardinal": "neg_z" }, "within": <formula> } }
+{ "assembly_order": { "base": ["base"], "steps": [{ "part": "lid", "approach": { "cardinal": "neg_z" }, "distance": <formula> }] } }
+```
+
+- `clearance` wants a gap that differs from `gap` by at most `within`, where `gap` is larger than
+  `within`. The optional `pulled` shifts the second part before the gap is measured
+- `rests_on` wants the upper part to meet the lower one after a way of at most `within` along
+  `down`. Parts that overlap, or that touch on so many sides that an overlap
+  cannot be ruled out, fail
+- `assembly_order` starts with the parts in `base`. Each step moves its part in a straight line
+  along `approach` over `distance` to its final place, past the parts that are there by then
+
+The names are those of the occurrences. In a model without any, they are the names of the parts. A
+name that is unknown or that a check has twice is refused, as is an order without a base or without
+steps. A size that proves nothing, such as a negative `within`, fails the requirement when the
+model is rebuilt.
 
 A single-body part whose body has the same name as the part writes its `first` step and ordered
 `then` list directly on the part. A multi-body part (or a single-body part whose body has a distinct

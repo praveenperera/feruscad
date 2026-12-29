@@ -12,9 +12,10 @@ use super::{
     GraphSize, GraphSketch, GraphTransfer,
 };
 use crate::history::parametric::{
-    Boolean, Check, Checker, Depth, FirstWork, Formula, Key, OccurrenceFace, Parameters,
-    ParametricModel, PlannedBody, PlannedLoop, PlannedPart, PlannedSketch, Rebuilt, RebuiltBody,
-    RebuiltPart, Sized, SketchState, Status, Work, WrittenOutput,
+    Boolean, CardinalAxis, Check, Checker, Depth, FirstWork, Formula, Key, OccurrenceFace,
+    Parameters, ParametricModel, PlannedBody, PlannedDirection, PlannedLoop, PlannedPart,
+    PlannedSketch, Rebuilt, RebuiltBody, RebuiltPart, Sized, SketchState, Status, Work,
+    WrittenOutput,
 };
 use crate::history::{Origin, Transfer};
 
@@ -172,7 +173,52 @@ fn check_text(check: &Check) -> String {
             "distance from {a} to {b} on {part} {} {size}",
             limit.as_str()
         ),
+        Check::Clearance {
+            between: [first, second],
+            gap,
+            within,
+            pulled,
+        } => {
+            let pulled = pulled.as_ref().map_or(String::new(), |[x, y, z]| {
+                format!(" with {second} moved by ({x}, {y}, {z})")
+            });
+            format!("gap between {first} and {second}{pulled} == {gap} ± {within}")
+        }
+        Check::RestsOn {
+            upper,
+            lower,
+            down,
+            within,
+        } => format!(
+            "{upper} rests on {lower} within {within} towards {}",
+            direction_text(down)
+        ),
+        Check::AssemblyOrder { base, steps } => {
+            let base: Vec<_> = base.iter().map(ToString::to_string).collect();
+            let steps = steps.iter().map(|step| {
+                let (part, distance) = (&step.part, &step.distance);
+                let way = direction_text(&step.approach);
+                format!(", then {part} over {distance} towards {way}")
+            });
+            let steps: String = steps.collect();
+            format!("goes together from {}{steps}", base.join(" and "))
+        }
         Check::Outside => "somebody outside has to say it".into(),
+    }
+}
+
+fn direction_text(own: &PlannedDirection) -> String {
+    match own {
+        PlannedDirection::Cardinal(axis) => match axis {
+            CardinalAxis::PosX => "+x",
+            CardinalAxis::NegX => "-x",
+            CardinalAxis::PosY => "+y",
+            CardinalAxis::NegY => "-y",
+            CardinalAxis::PosZ => "+z",
+            CardinalAxis::NegZ => "-z",
+        }
+        .into(),
+        PlannedDirection::Vector([x, y, z]) => format!("({x}, {y}, {z})"),
     }
 }
 
@@ -305,7 +351,7 @@ fn chain(
         let state = state(own.name.as_str());
         let note = match own.work {
             Work::Pocket {
-                depth: Depth::Through | Depth::Drill(None),
+                depth: Depth::Through | Depth::Drill { depth: None, .. },
                 ..
             } => Some("goes through all of the part".into()),
             Work::Pocket {

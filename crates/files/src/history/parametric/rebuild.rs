@@ -7,14 +7,16 @@ use std::sync::Arc;
 
 use feruscad_kernel::{
     Affine, Assembly, AssemblyError, Bounds, ChamferSize, ChosenEdges, Direction, Drawing,
-    DrillOptions, EdgeError, FaceName, FaceNameError, FaceNameErrorKind, FeatureError, MateError,
-    MateFailure, MateGeometry, MatePair, MateRule, Placement, Plane, PlaneName, ShapeError, Solid,
-    Surface, Tolerance, V2, V3,
+    DrillHead, DrillOptions, DrillRod, DrillTool, EdgeError, FaceName, FaceNameError,
+    FaceNameErrorKind, FeatureError, MateError, MateFailure, MateGeometry, MatePair, MateRule,
+    Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
 };
 use feruscad_units::Dimension;
 use thiserror::Error;
 
-use super::feature::{Boolean, Depth, EdgeName, FirstWork, Operand, Support, Work};
+use super::feature::{
+    Boolean, Depth, EdgeName, FirstWork, Operand, PlannedDrillHead, Support, Work,
+};
 use super::formula::{Parameters, Worked};
 use super::frame::{FrameError, PlannedPlane};
 use super::intent::{Check, Checker, Limit, Measurement, Status};
@@ -23,7 +25,7 @@ use super::{
     Formula, FormulaError, Key, NoDrawing, ParametricModel, PlannedBody, PlannedMate,
     PlannedMateRule, PlannedPart, PlannedSketch,
 };
-use crate::history::{Finish, FixedReason, History, Prism, corners_of};
+use crate::history::{Finish, FixedReason, History, Primitive, PrimitiveKind, Prism, corners_of};
 
 /// How far a tool goes out of the part that it cuts through, in mm, so that no skin stays
 const BEYOND: f64 = 1.0;
@@ -272,6 +274,38 @@ pub struct Rebuilt {
     placed: Vec<PlacedPart>,
 }
 
+/// What a pocket leaves and what it takes away
+struct Pocket {
+    made: Solid,
+    /// The hole itself, which can go all the way through
+    shaft: History,
+    /// The pieces of a drill head, which end inside
+    seats: Vec<History>,
+}
+
+/// One piece of a drill, with its axis along that of the tool
+fn rod_of(tool: &DrillTool, rod: &DrillRod) -> Result<History, ShapeError> {
+    let along = tool.mouth.normal().vector() * rod.from;
+    let foot = tool.mouth.at(tool.mouth.origin() + along)?;
+    let height = rod.to - rod.from;
+    let kind = if rod.start_radius == rod.end_radius {
+        PrimitiveKind::Cylinder {
+            radius: rod.start_radius,
+            height,
+        }
+    } else {
+        PrimitiveKind::Cone {
+            bottom: rod.start_radius,
+            top: rod.end_radius,
+            height,
+        }
+    };
+    Ok(History::primitive(Primitive {
+        kind,
+        place: Placement::onto(foot),
+    }))
+}
+
 /// The step that is being built
 struct Step<'a> {
     part: &'a str,
@@ -372,9 +406,12 @@ impl Step<'_> {
         depth: &Depth,
         solved: SolvedPlan,
         parameters: &Parameters,
-    ) -> Result<(Solid, History), RebuildError> {
+    ) -> Result<Pocket, RebuildError> {
         let height = match depth {
-            Depth::Drill(length) => {
+            Depth::Drill {
+                depth: length,
+                head,
+            } => {
                 let super::PlannedLoop::Circle { center, radius } = sketch.outline() else {
                     unreachable!("validated drill profile")
                 };
@@ -393,6 +430,7 @@ impl Step<'_> {
                     .as_ref()
                     .map(|d| self.size(parameters, "depth", d))
                     .transpose()?;
+                drill.head = self.drill_head(parameters, head)?;
                 let (made, trace) =
                     before
                         .drill_traced(&drill)
@@ -403,7 +441,7 @@ impl Step<'_> {
                 let made = made
                     .with_new_faces_named(self.name.as_str(), before)
                     .map_err(self.lost())?;
-                let rod = trace.rods[0];
+                let (rod, seats) = trace.rods.split_first().expect("a drill has a shaft");
                 // Omit travel through air above the datum so a pocket's depth starts at its sketch.
                 let from = if stock_below(before, plane) {
                     0.
@@ -413,12 +451,17 @@ impl Step<'_> {
                 let start = plane
                     .at(plane.origin() + drill.axis.vector() * from)
                     .map_err(self.shape())?;
-                let history = History::prism(Prism {
+                let shaft = History::prism(Prism {
                     drawing: Arc::new(solved.drawing),
                     plane: start,
                     height: from - rod.to,
                 });
-                return Ok((made, history));
+                let seats = seats.iter().map(|rod| rod_of(&trace, rod));
+                return Ok(Pocket {
+                    made,
+                    shaft,
+                    seats: seats.collect::<Result<_, _>>().map_err(self.shape())?,
+                });
             }
             Depth::Blind(depth) => -self.size(parameters, "depth", depth)?,
             Depth::AlongNormal(depth) => self.size(parameters, "depth", depth)?,
@@ -432,8 +475,37 @@ impl Step<'_> {
                     + BEYOND)
             }
         };
-        let (tool, history) = self.prism(solved.drawing, plane, height)?;
-        Ok((before.cut(&tool).map_err(self.shape())?, history))
+        let (tool, shaft) = self.prism(solved.drawing, plane, height)?;
+        Ok(Pocket {
+            made: before.cut(&tool).map_err(self.shape())?,
+            shaft,
+            seats: Vec::new(),
+        })
+    }
+
+    /// The head with its sizes of now. The drill refuses one that is no wider than the hole, that goes
+    /// deeper than it, or whose cone is too flat or too steep
+    fn drill_head(
+        &self,
+        parameters: &Parameters,
+        head: &PlannedDrillHead,
+    ) -> Result<DrillHead, RebuildError> {
+        Ok(match head {
+            PlannedDrillHead::Plain => DrillHead::Plain,
+            PlannedDrillHead::Counterbore { radius, depth } => DrillHead::Counterbore {
+                radius: self.size(parameters, "head radius", radius)?,
+                depth: self.size(parameters, "head depth", depth)?,
+            },
+            PlannedDrillHead::Countersink { radius, angle } => DrillHead::Countersink {
+                radius: self.size(parameters, "head radius", radius)?,
+                degrees: parameters.as_kind(angle, Dimension::ANGLE).map_err(|why| {
+                    RebuildError::Formula {
+                        of: self.to_string(),
+                        why,
+                    }
+                })?,
+            },
+        })
     }
 
     fn plane_on(
@@ -598,14 +670,20 @@ impl Growing {
                 let room = before.bounds();
                 let solved = step.solved(parameters, sketch)?;
                 self.sketched(step.name, plane, &solved);
-                let is_through = matches!(depth, Depth::Through | Depth::Drill(None));
-                let (made, history) =
+                let is_through = matches!(depth, Depth::Through | Depth::Drill { depth: None, .. });
+                let Pocket { made, shaft, seats } =
                     step.pocket(&before, plane, sketch, depth, solved, parameters)?;
                 let made = Arc::new(made);
-                self.history = if is_through {
-                    History::cut_through(&self.history, vec![history], room, &made)
+                let bored = if is_through {
+                    History::cut_through(&self.history, vec![shaft], room, &made)
                 } else {
-                    History::cut_blind(&self.history, vec![history], room, &made)
+                    History::cut_blind(&self.history, vec![shaft], room, &made)
+                };
+                // a history that got too long has the finished solid, with the head in it
+                self.history = if bored.is_described() {
+                    History::cut_blind(&bored, seats, room, &made)
+                } else {
+                    bored
                 };
                 self.solid = made;
             }
@@ -1136,8 +1214,12 @@ impl Rebuilt {
     /// What this rebuild finds out about a requirement. None for one that only somebody outside can
     /// judge
     fn verdict(&self, row: usize) -> Option<Status> {
-        let checked = match &self.model.own.requirements[row].check {
+        let check = &self.model.own.requirements[row].check;
+        let checked = match check {
             Check::Outside => return None,
+            Check::Clearance { .. } | Check::RestsOn { .. } | Check::AssemblyOrder { .. } => {
+                self.fits(check)?
+            }
             Check::Formula { left, limit, right } => self.compared(left, *limit, right),
             Check::Measured {
                 part,

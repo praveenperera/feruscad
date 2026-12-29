@@ -171,7 +171,10 @@ fn reversing_a_pad_keeps_its_through_hole() {
     assert!(matches!(
         writer.then[0].work,
         feruscad_files::parametric::Work::Pocket {
-            depth: feruscad_files::parametric::Depth::Drill(None),
+            depth: feruscad_files::parametric::Depth::Drill {
+                depth: None,
+                head: feruscad_files::parametric::PlannedDrillHead::Plain,
+            },
             ..
         }
     ));

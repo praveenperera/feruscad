@@ -6,9 +6,9 @@ use std::sync::Arc;
 use feruscad_files::parametric::{
     Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Key, ModelParts, Occurrence,
     OccurrenceFace, Operand, OutputFormat, Parameters, ParametricModel, PlannedBody,
-    PlannedDirection, PlannedFeature, PlannedLoop, PlannedMate, PlannedMateRule, PlannedOutput,
-    PlannedPart, PlannedPlane, PlannedPoint, PlannedRequirement, PlannedRule, PlannedSketch,
-    PlannedTransform, Support, Work,
+    PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep, PlannedLoop,
+    PlannedMate, PlannedMateRule, PlannedOutput, PlannedPart, PlannedPlane, PlannedPoint,
+    PlannedRequirement, PlannedRule, PlannedSketch, PlannedTransform, Support, Work,
 };
 use feruscad_kernel::{Affine, FaceName, FacePart, Placement, Solid, v2, v3};
 use serde::{Deserialize, Serialize};
@@ -209,12 +209,33 @@ enum SupportText {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum DepthText {
+    /// A drill without a head
     Drill(Option<FormulaText>),
+    HeadedDrill {
+        /// Null is a hole through everything, and a text without it is refused
+        #[serde(deserialize_with = "Option::deserialize")]
+        depth: Option<FormulaText>,
+        head: DrillHeadText,
+    },
     Blind(FormulaText),
     AlongNormal(FormulaText),
     Through,
+}
+
+/// A widening that is there, so that a plain drill has only one text
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum DrillHeadText {
+    Counterbore {
+        radius: FormulaText,
+        depth: FormulaText,
+    },
+    Countersink {
+        radius: FormulaText,
+        angle: FormulaText,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -385,7 +406,32 @@ enum CheckText {
         limit: LimitWord,
         size: FormulaText,
     },
+    Clearance {
+        between: [Name; 2],
+        gap: FormulaText,
+        within: FormulaText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pulled: Option<[FormulaText; 3]>,
+    },
+    RestsOn {
+        upper: Name,
+        lower: Name,
+        down: DirectionText,
+        within: FormulaText,
+    },
+    AssemblyOrder {
+        base: Vec<Name>,
+        steps: Vec<InsertStepText>,
+    },
     Outside,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InsertStepText {
+    part: Name,
+    approach: DirectionText,
+    distance: FormulaText,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -809,14 +855,7 @@ impl StepText {
             Work::Pocket { on, sketch, depth } => WorkText::Pocket {
                 on: SupportText::of(on)?,
                 sketch: SketchText::of(sketch)?,
-                depth: match depth {
-                    Depth::Drill(own) => {
-                        DepthText::Drill(own.as_ref().map(FormulaText::of).transpose()?)
-                    }
-                    Depth::Blind(own) => DepthText::Blind(FormulaText::of(own)?),
-                    Depth::AlongNormal(own) => DepthText::AlongNormal(FormulaText::of(own)?),
-                    Depth::Through => DepthText::Through,
-                },
+                depth: DepthText::of(depth)?,
             },
             Work::Round { edges: all, radius } => WorkText::Round {
                 edges: edges(all)?,
@@ -857,14 +896,7 @@ impl StepText {
                 Work::Pocket {
                     on: on.support(legacy_offset)?,
                     sketch,
-                    depth: match depth {
-                        DepthText::Drill(own) => {
-                            Depth::Drill(own.map(|f| f.formula()).transpose()?)
-                        }
-                        DepthText::Blind(own) => Depth::Blind(own.formula()?),
-                        DepthText::AlongNormal(own) => Depth::AlongNormal(own.formula()?),
-                        DepthText::Through => Depth::Through,
-                    },
+                    depth: depth.depth()?,
                 }
             }
             WorkText::Round { edges: all, radius } => Work::Round {
@@ -881,6 +913,57 @@ impl StepText {
             work,
             origin: self.origin.into(),
         })
+    }
+}
+
+impl DepthText {
+    fn of(own: &Depth) -> Written<Self> {
+        Ok(match own {
+            Depth::Drill { depth, head } => {
+                let depth = depth.as_ref().map(FormulaText::of).transpose()?;
+                let head = match head {
+                    PlannedDrillHead::Plain => return Ok(Self::Drill(depth)),
+                    PlannedDrillHead::Counterbore { radius, depth } => DrillHeadText::Counterbore {
+                        radius: FormulaText::of(radius)?,
+                        depth: FormulaText::of(depth)?,
+                    },
+                    PlannedDrillHead::Countersink { radius, angle } => DrillHeadText::Countersink {
+                        radius: FormulaText::of(radius)?,
+                        angle: FormulaText::of(angle)?,
+                    },
+                };
+                Self::HeadedDrill { depth, head }
+            }
+            Depth::Blind(own) => Self::Blind(FormulaText::of(own)?),
+            Depth::AlongNormal(own) => Self::AlongNormal(FormulaText::of(own)?),
+            Depth::Through => Self::Through,
+        })
+    }
+
+    fn depth(self) -> Read<Depth> {
+        let drill = |depth: Option<FormulaText>, head| {
+            let depth = depth.map(|own| own.formula()).transpose()?;
+            Ok(Depth::Drill { depth, head })
+        };
+        match self {
+            Self::Drill(depth) => drill(depth, PlannedDrillHead::Plain),
+            Self::HeadedDrill { depth, head } => drill(
+                depth,
+                match head {
+                    DrillHeadText::Counterbore { radius, depth } => PlannedDrillHead::Counterbore {
+                        radius: radius.formula()?,
+                        depth: depth.formula()?,
+                    },
+                    DrillHeadText::Countersink { radius, angle } => PlannedDrillHead::Countersink {
+                        radius: radius.formula()?,
+                        angle: angle.formula()?,
+                    },
+                },
+            ),
+            Self::Blind(own) => Ok(Depth::Blind(own.formula()?)),
+            Self::AlongNormal(own) => Ok(Depth::AlongNormal(own.formula()?)),
+            Self::Through => Ok(Depth::Through),
+        }
     }
 }
 
@@ -1246,6 +1329,41 @@ impl RequirementText {
                 limit: (*limit).into(),
                 size: FormulaText::of(size)?,
             },
+            Check::Clearance {
+                between,
+                gap,
+                within,
+                pulled,
+            } => CheckText::Clearance {
+                between: between.each_ref().map(Name::from),
+                gap: FormulaText::of(gap)?,
+                within: FormulaText::of(within)?,
+                pulled: pulled
+                    .as_ref()
+                    .map(|by| triple(by.each_ref(), FormulaText::of))
+                    .transpose()?,
+            },
+            Check::RestsOn {
+                upper,
+                lower,
+                down,
+                within,
+            } => CheckText::RestsOn {
+                upper: upper.into(),
+                lower: lower.into(),
+                down: DirectionText::of(down)?,
+                within: FormulaText::of(within)?,
+            },
+            Check::AssemblyOrder { base, steps } => CheckText::AssemblyOrder {
+                base: base.iter().map(Name::from).collect(),
+                steps: each(steps, |step| {
+                    Ok::<_, NotPortable>(InsertStepText {
+                        part: (&step.part).into(),
+                        approach: DirectionText::of(&step.approach)?,
+                        distance: FormulaText::of(&step.distance)?,
+                    })
+                })?,
+            },
             Check::Outside => CheckText::Outside,
         };
         Ok(Self {
@@ -1295,6 +1413,40 @@ impl RequirementText {
                 between: between.map(FaceText::face),
                 limit: limit.into(),
                 size: size.formula()?,
+            },
+            CheckText::Clearance {
+                between,
+                gap,
+                within,
+                pulled,
+            } => Check::Clearance {
+                between: between.map(|own| own.0),
+                gap: gap.formula()?,
+                within: within.formula()?,
+                pulled: pulled
+                    .map(|by| triple(by, |own| own.formula()))
+                    .transpose()?,
+            },
+            CheckText::RestsOn {
+                upper,
+                lower,
+                down,
+                within,
+            } => Check::RestsOn {
+                upper: upper.0,
+                lower: lower.0,
+                down: down.direction()?,
+                within: within.formula()?,
+            },
+            CheckText::AssemblyOrder { base, steps } => Check::AssemblyOrder {
+                base: base.into_iter().map(|own| own.0).collect(),
+                steps: each(steps, |step| {
+                    Ok::<_, ModelReadError>(PlannedInsertStep {
+                        part: step.part.0,
+                        approach: step.approach.direction()?,
+                        distance: step.distance.formula()?,
+                    })
+                })?,
             },
             CheckText::Outside => Check::Outside,
         };

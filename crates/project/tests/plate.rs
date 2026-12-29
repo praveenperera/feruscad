@@ -2,11 +2,17 @@
 
 use std::io::{Cursor, Read};
 
-use feruscad::Printer;
+use feruscad::{
+    AssemblyOrder, Clearance, Design, Drill, Exceptions, InsertStep, Part, PartFit, Point3,
+    Printer, Requirement, RestOptions, Solid, Subject, degrees, mm,
+};
 use feruscad_files::parametric::{
-    Depth, EdgeName, Formula, HistoryMode, IntentKind, ItemId, Key, Origin, Outcome, OutputError,
-    OutputFormat, ParametricModel, PlannedFeature, PlannedLoop, PlannedOutput, PlannedPlane,
-    PlannedPoint, PlannedRule, PlannedSketch, Rebuilt, Status, StepOrigin, Support, Transfer, Work,
+    CardinalAxis, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, HistoryMode,
+    IntentKind, ItemId, Key, ModelParts, Origin, Outcome, OutputError, OutputFormat, Parameters,
+    ParametricModel, PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature,
+    PlannedInsertStep, PlannedLoop, PlannedOutput, PlannedPart, PlannedPlane, PlannedPoint,
+    PlannedRequirement, PlannedRule, PlannedSketch, Purpose, Rebuilt, Status, StepOrigin, Support,
+    Transfer, Work,
 };
 use feruscad_files::{FcstdCache, read_fcstd};
 use feruscad_kernel::{FaceName, v2, v3};
@@ -494,5 +500,433 @@ fn build() -> Result<Design> {
             .with_parameter(&key("length"), Formula::mm(length))
             .unwrap_err();
         assert!(why.to_string().contains("length must be a positive length"));
+    }
+}
+
+fn of(name: &str) -> Formula {
+    Formula::of(&key(name))
+}
+
+fn long(size: f64) -> Formula {
+    Formula::mm(size)
+}
+
+const DOWN: PlannedDirection = PlannedDirection::Cardinal(CardinalAxis::NegZ);
+
+fn around(x: Formula, y: Formula, outline: impl FnOnce(Key) -> PlannedLoop) -> PlannedSketch {
+    let center = key("m");
+    let point = PlannedPoint {
+        name: center.clone(),
+        near: v2(0., 0.),
+    };
+    let rule = PlannedRule::Coordinates {
+        point: center.clone(),
+        x,
+        y,
+    };
+    PlannedSketch::new(vec![point], vec![rule], outline(center), Vec::new()).unwrap()
+}
+
+fn square(width: Formula) -> PlannedSketch {
+    around(long(0.), long(0.), |center| PlannedLoop::RoundedRectangle {
+        center,
+        width: width.clone(),
+        height: width,
+        radius: long(0.),
+    })
+}
+
+fn slab(name: &str, width: Formula, z: Formula, height: Formula) -> PlannedBody {
+    PlannedBody {
+        name: key(name),
+        first: FirstFeature {
+            name: key(name),
+            work: FirstWork::Pad {
+                on: PlannedPlane::xy_offset(z),
+                sketch: square(width),
+                height,
+                origin: StepOrigin::Authored,
+            },
+        },
+        then: Vec::new(),
+    }
+}
+
+fn pocket(name: &str, on: &str, sketch: PlannedSketch, depth: Depth) -> PlannedFeature {
+    PlannedFeature {
+        name: key(name),
+        origin: StepOrigin::Authored,
+        work: Work::Pocket {
+            on: Support::Face(FaceName::feature(on).end()),
+            sketch,
+            depth,
+        },
+    }
+}
+
+fn saved(
+    sizes: Vec<(&str, Formula)>,
+    bodies: Vec<PlannedBody>,
+    checks: Vec<(&str, Check)>,
+) -> Project {
+    let sizes = sizes.into_iter().map(|(name, size)| (key(name), size));
+    let alone = |body: PlannedBody| PlannedPart::from_body(body.name.clone(), body);
+    let needs = |(name, check)| PlannedRequirement {
+        name: key(name),
+        purpose: Purpose::Functional,
+        reason: "The parts have to fit".into(),
+        check,
+    };
+    let model = ParametricModel::new(
+        key("box"),
+        ModelParts {
+            parameters: Parameters::new(sizes.collect()).unwrap(),
+            parts: bodies.into_iter().map(alone).collect(),
+            requirements: checks.into_iter().map(needs).collect(),
+            ..ModelParts::default()
+        },
+    )
+    .unwrap();
+    let entry: FileName = "plate.fcad".parse().unwrap();
+    Project::new(ProjectParts {
+        sources: Sources::new(entry.clone(), [(entry, PLATE.as_bytes().to_vec())]).unwrap(),
+        model,
+        imports: Default::default(),
+        metadata: Default::default(),
+    })
+    .unwrap()
+}
+
+fn model_text(project: &Project) -> String {
+    let bytes = save_project_bytes(project).unwrap().bytes;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    let mut member = archive.by_name("model.json").unwrap();
+    member.read_to_string(&mut text).unwrap();
+    text.split_whitespace().collect()
+}
+
+/// An open box, a block in its room and a lid on top
+fn enclosure() -> Project {
+    let mut base = slab("base", long(40.), long(0.), long(20.));
+    let depth = Depth::Blind(long(18.));
+    base.then
+        .push(pocket("room", "base", square(long(36.)), depth));
+    let step = |part: &str, approach| PlannedInsertStep {
+        part: key(part),
+        approach,
+        distance: of("travel"),
+    };
+    let straight = PlannedDirection::Vector([long(0.), long(0.), long(-2.)]);
+    let clear = |between: [&str; 2], gap, pulled| Check::Clearance {
+        between: between.map(key),
+        gap,
+        within: long(0.05),
+        pulled,
+    };
+    let rests = |upper, lower| Check::RestsOn {
+        upper: key(upper),
+        lower: key(lower),
+        down: DOWN,
+        within: long(0.05),
+    };
+    let order = |steps: [&str; 2]| Check::AssemblyOrder {
+        base: vec![key("base")],
+        steps: vec![step(steps[0], DOWN), step(steps[1], straight.clone())],
+    };
+    saved(
+        vec![
+            ("play", long(0.3)),
+            ("lift", long(0.)),
+            ("travel", long(40.)),
+        ],
+        vec![
+            base,
+            slab("inner", long(36.) - of("play") * 2., long(2.), long(10.)),
+            slab("lid", long(40.), long(20.) + of("lift"), long(3.)),
+        ],
+        vec![
+            (
+                "walls",
+                clear(
+                    ["base", "inner"],
+                    long(0.3),
+                    Some([long(0.), long(0.), long(1.)]),
+                ),
+            ),
+            ("above", clear(["inner", "lid"], long(8.), None)),
+            ("lid_rests", rests("lid", "base")),
+            ("inner_rests", rests("inner", "base")),
+            ("inner_hangs", rests("inner", "lid")),
+            ("inner_first", order(["inner", "lid"])),
+            ("lid_first", order(["lid", "inner"])),
+        ],
+    )
+}
+
+/// The same parts and questions through the SDK, in the order of the requirements
+fn sdk_verdicts(play: f64, lift: f64, travel: f64) -> [bool; 7] {
+    let at = |x, y, z| Point3::new(mm(x), mm(y), mm(z));
+    let slab = |width: f64, z: f64, height: f64| {
+        let middle = at(0., 0., z + height / 2.);
+        Solid::block(mm(width), mm(width), mm(height), middle).unwrap()
+    };
+    let part = |name, solid: &Solid| Part::new(name, solid).unwrap();
+    let room = slab(36., 2., 19.);
+    let base = part("base", &slab(40., 0., 20.).cut(&room).unwrap());
+    let inner = part("inner", &slab(36. - play * 2., 2., 10.));
+    let lid = part("lid", &slab(40., 20. + lift, 3.));
+    let down = -feruscad::Direction::Z;
+    let gap = |size| Clearance::new(mm(size)).unwrap();
+    let options = RestOptions {
+        down,
+        within: mm(0.05),
+    };
+    let rests = |a, b| PartFit::rests_on_with(a, b, options).unwrap();
+    let order = |steps: [&Part; 2]| {
+        let steps = steps.map(|own| InsertStep::new(own, down, mm(travel)).unwrap());
+        Requirement::from(AssemblyOrder::new(&[&base], steps.into()).unwrap())
+    };
+    let walls = PartFit::clearance(&base, &inner, gap(0.3)).unwrap();
+    let fits = vec![
+        walls
+            .pulled(at(0., 0., 1.))
+            .unwrap()
+            .within(gap(0.05))
+            .unwrap(),
+        PartFit::clearance(&inner, &lid, gap(8.))
+            .unwrap()
+            .within(gap(0.05))
+            .unwrap(),
+        rests(&lid, &base),
+        rests(&inner, &base),
+        rests(&inner, &lid),
+    ];
+    let orders = vec![order([&inner, &lid]), order([&lid, &inner])];
+    let parts = vec![base.clone(), inner.clone(), lid.clone()];
+    let design = Design::new(&Printer::unmeasured(), parts, fits, orders).unwrap();
+    let report = match design.verify(&Exceptions::none()) {
+        Ok(verified) => verified.report().clone(),
+        Err(refused) => refused.report,
+    };
+    let sunk = |names: [&str; 2]| {
+        report.answers.iter().any(|own| {
+            own.subject == Subject::Overlap
+                && own.verdict.is_open()
+                && names
+                    .iter()
+                    .all(|name| own.parts.iter().any(|part| part.to_string() == *name))
+        })
+    };
+    let holds = |id: &str| {
+        let found = report.answers.iter().find(|own| own.id() == id);
+        let ids = || {
+            report
+                .answers
+                .iter()
+                .map(|own| own.id())
+                .collect::<Vec<_>>()
+        };
+        found
+            .unwrap_or_else(|| panic!("{id}: {:?}", ids()))
+            .verdict
+            .is_holds()
+    };
+    [
+        holds("clearance:base+inner/0,0,1"),
+        holds("clearance:inner+lid"),
+        holds("rests-on:lid+base") && !sunk(["lid", "base"]),
+        holds("rests-on:inner+base") && !sunk(["inner", "base"]),
+        holds("rests-on:inner+lid") && !sunk(["inner", "lid"]),
+        holds("assembly-order:base+inner+lid"),
+        holds("assembly-order:base+lid+inner"),
+    ]
+}
+
+#[test]
+fn saved_fits_and_orders_keep_the_verdicts_of_the_sdk() {
+    let project = enclosure();
+    let text = model_text(&project);
+    let zero = r#"[{"value":{"amount":0.0,"length":1}}]"#;
+    let one = r#"[{"value":{"amount":1.0,"length":1}}]"#;
+    for wanted in [
+        format!(r#""pulled":[{zero},{zero},{one}]"#),
+        r#""rests_on":{"upper":"lid","lower":"base","down":{"cardinal":"neg_z"},"within":"#.into(),
+        r#""assembly_order":{"base":["base"],"steps":[{"part":"inner","approach":{"cardinal":"neg_z"},"distance":[{"parameter":"travel"}]},"#.into(),
+    ] {
+        assert!(text.contains(&wanted), "{wanted}\n{text}");
+    }
+    let back = reopen(&project);
+    let checks = |own: &Project| -> Vec<_> {
+        own.model()
+            .requirements()
+            .map(|(own, _)| own.clone())
+            .collect()
+    };
+    assert_eq!(checks(&back), checks(&project));
+
+    let cases = [
+        ([0.3, 0., 40.], [true, true, true, true, false, true, false]),
+        (
+            [0.33, 0.04, 40.],
+            [true, true, true, true, false, true, false],
+        ),
+        (
+            [0.5, 0.2, 40.],
+            [false, false, false, true, false, true, false],
+        ),
+        (
+            [0., 0., 40.],
+            [false, true, true, false, false, true, false],
+        ),
+        (
+            [-0.5, -1., 40.],
+            [false, false, false, false, false, false, false],
+        ),
+        ([0.3, 0., 5.], [true, true, true, true, false, true, true]),
+    ];
+    for ([play, lift, travel], wanted) in cases {
+        let verdicts = |own: &Project| -> Vec<bool> {
+            let sizes = [("play", play), ("lift", lift), ("travel", travel)];
+            let model = sizes
+                .iter()
+                .fold(own.model().clone(), |model, (name, size)| {
+                    model.with_parameter(&key(name), long(*size)).unwrap()
+                });
+            let built = model.rebuild().unwrap();
+            let statuses = built
+                .model()
+                .requirements()
+                .map(|(own, status)| match status {
+                    Status::Measured => true,
+                    Status::Failed { .. } => false,
+                    other => panic!("{}: {other:?}", own.name),
+                });
+            statuses.collect()
+        };
+        assert_eq!(verdicts(&back), wanted, "{play} {lift} {travel}");
+        assert_eq!(verdicts(&project), wanted, "{play} {lift} {travel}");
+        assert_eq!(
+            sdk_verdicts(play, lift, travel),
+            wanted,
+            "{play} {lift} {travel}"
+        );
+    }
+}
+
+#[test]
+fn a_saved_drill_head_cuts_the_same_hole_as_the_sdk() {
+    let counterbore = || PlannedDrillHead::Counterbore {
+        radius: of("head"),
+        depth: of("seat"),
+    };
+    let countersink = || PlannedDrillHead::Countersink {
+        radius: of("head"),
+        angle: of("angle"),
+    };
+    for (depth, head, wanted) in [
+        (
+            None,
+            counterbore(),
+            r#""depth":{"headed_drill":{"depth":null,"head":{"counterbore":{"radius":[{"parameter":"head"}],"depth":[{"parameter":"seat"}]}}}}"#,
+        ),
+        (
+            Some(of("deep")),
+            counterbore(),
+            r#""depth":{"headed_drill":{"depth":[{"parameter":"deep"}],"head":{"counterbore":"#,
+        ),
+        (
+            None,
+            countersink(),
+            r#""depth":{"headed_drill":{"depth":null,"head":{"countersink":{"radius":[{"parameter":"head"}],"angle":[{"parameter":"angle"}]}}}}"#,
+        ),
+        (
+            Some(of("deep")),
+            countersink(),
+            r#""depth":{"headed_drill":{"depth":[{"parameter":"deep"}],"head":{"countersink":"#,
+        ),
+        (
+            Some(of("deep")),
+            PlannedDrillHead::Plain,
+            r#""depth":{"drill":[{"parameter":"deep"}]}"#,
+        ),
+    ] {
+        let circle = around(long(2.), long(1.), |center| PlannedLoop::Circle {
+            center,
+            radius: of("bore"),
+        });
+        let mut plate = slab("plate", long(30.), long(0.), long(12.));
+        let own = Depth::Drill {
+            depth: depth.clone(),
+            head: head.clone(),
+        };
+        plate.then.push(pocket("hole", "plate", circle, own));
+        let sizes = vec![
+            ("bore", long(3.)),
+            ("deep", long(9.)),
+            ("head", long(6.)),
+            ("seat", long(4.)),
+            ("angle", Formula::degrees(90.)),
+        ];
+        let project = saved(sizes, vec![plate], Vec::new());
+        let text = model_text(&project);
+        assert!(text.contains(wanted), "{wanted}\n{text}");
+        let back = reopen(&project);
+        assert_eq!(back.model().parts(), project.model().parts());
+        for (bore, deep, wide, seat, angle) in [
+            (3., 9., 6., 4., 90.),
+            (2., 10., 5., 2.5, 82.),
+            (4., 8., 7.5, 6., 120.),
+        ] {
+            let solid = |own: &Project| {
+                let sizes = [
+                    ("bore", bore),
+                    ("deep", deep),
+                    ("head", wide),
+                    ("seat", seat),
+                ];
+                let model = sizes
+                    .iter()
+                    .fold(own.model().clone(), |model, (name, size)| {
+                        model.with_parameter(&key(name), long(*size)).unwrap()
+                    });
+                let model = model
+                    .with_parameter(&key("angle"), Formula::degrees(angle))
+                    .unwrap();
+                let built = model.rebuild().unwrap();
+                built.parts()[0].single_body().unwrap().solid.clone()
+            };
+            let made = solid(&back);
+            assert_eq!(made, solid(&project));
+            let at = |z| Point3::new(mm(2.), mm(1.), mm(z));
+            let way = -feruscad::Direction::Z;
+            let hole = match &depth {
+                None => Drill::through(at(12.), way, mm(bore)),
+                Some(_) => Drill::blind(at(12.), way, mm(bore), mm(deep)),
+            };
+            let hole = match &head {
+                PlannedDrillHead::Plain => hole,
+                PlannedDrillHead::Counterbore { .. } => hole.counterbored(mm(wide), mm(seat)),
+                PlannedDrillHead::Countersink { .. } => hole.countersunk(mm(wide), degrees(angle)),
+            };
+            let center = Point3::new(mm(0.), mm(0.), mm(6.));
+            let stock = Solid::block(mm(30.), mm(30.), mm(12.), center).unwrap();
+            let wanted = stock.drill(hole).unwrap();
+            let wanted = wanted.kernel();
+            assert!((made.volume() - wanted.volume()).abs() < 1e-8);
+            assert_eq!(made.bounds(), wanted.bounds());
+            for (x, z) in [
+                (2., 11.),
+                (2. + bore + 0.2, 11.8),
+                (2. + wide - 0.1, 11.),
+                (2., 0.5),
+            ] {
+                assert_eq!(
+                    made.contains(v3(x, 1., z)),
+                    wanted.contains(v3(x, 1., z)),
+                    "{x} {z}"
+                );
+            }
+        }
     }
 }

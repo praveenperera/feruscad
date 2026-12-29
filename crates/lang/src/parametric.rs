@@ -691,6 +691,9 @@ fn keep_check(check: &Check, checks: &mut CheckParams) -> bool {
         Check::Measured { size, .. }
         | Check::Diameter { size, .. }
         | Check::Distance { size, .. } => checks.keep_measured(&size.parameters()),
+        Check::Clearance { .. } | Check::RestsOn { .. } | Check::AssemblyOrder { .. } => {
+            checks.keep_measured(&check.parameters())
+        }
         Check::Outside => true,
     }
 }

@@ -5,8 +5,8 @@ use crate::source::Span;
 use feruscad_files::parametric::{
     Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind, Key, Limit,
     Measurement, Occurrence, OccurrenceFace, Operand, Parameters, PlannedBody, PlannedDirection,
-    PlannedFeature, PlannedMate, PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin,
-    Support, Work,
+    PlannedDrillHead, PlannedFeature, PlannedMate, PlannedMateRule, PlannedPart, PlannedTransform,
+    StepOrigin, Support, Work,
 };
 use feruscad_kernel::{FaceName, Placement};
 
@@ -203,10 +203,13 @@ impl Node {
                     Work::Pocket {
                         on: Support::Plane(on),
                         sketch,
-                        depth: Depth::Drill(match step.arg(4) {
-                            Some(d) => Some(d.length()?),
-                            None => None,
-                        }),
+                        depth: Depth::Drill {
+                            depth: match step.arg(4) {
+                                Some(d) => Some(d.length()?),
+                                None => None,
+                            },
+                            head: PlannedDrillHead::Plain,
+                        },
                     }
                 }
                 "cut" | "join" | "common" => {

@@ -381,6 +381,12 @@ Inputs (declared sizes with ranges) + Printer
   at one size could stop inside the stock after an edit. Conversion to a pocket from the cap requires
   bounds that prove the same cut over the declared range and a matching replay. Only an explicit
   through cut follows the material through any thickness. Strict export refuses separate operands
+- A drill keeps its counterbore or countersink in `PlannedDrillHead`. A rebuild cuts the whole tool with the drill of the kernel, and
+  `History` has the shaft and the head as cuts of their own. Only a plain drill turns into a pocket for a writer. Strict export refuses
+  a drill with a head, as a plain pocket would lose it without a word
+- `Check::Clearance`, `Check::RestsOn` and `Check::AssemblyOrder` name occurrences, or parts where a model has no occurrences. A rebuild
+  answers them with the solids at their solved places. They follow the rules and the tolerances of the SDK, but `RestsOn` looks for an
+  overlap itself, as a model has no check of all parts against each other. A mate that moves a part affects every such check about it
 - `FeatureGraph` is a report about either, as JSON with `"purpose": "report"`. It has no reader and no way back to a model, because it can lack what a
   step needs. Whoever wants the part again takes the model or the CAD file
 - `Key` is a name that a person reads and may change. `ParamId`, `FeatureId`, `BodyId` and the others are types of their own that stay through a new name
