@@ -304,7 +304,7 @@ impl Lower<'_> {
             list.layout()?.clone(),
         );
         if node.arg(1).is_none() {
-            return Some(body);
+            return (node.call() == "join_all").then_some(body);
         }
         let op = if node.call() == "cut_all" {
             "cut"

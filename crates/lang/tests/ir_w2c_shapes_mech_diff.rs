@@ -186,16 +186,12 @@ fn mirrored_crank_base() {
 
 #[test]
 fn unsupported_real_constructions_are_disclosed() {
-    // Surface lofts, changing sweeps, geometric edge finders and nonzero
+    // Surface lofts, adjacent-face filters, printer calibration and nonzero
     // backlash each need more than the solid primitives in this lane.
     for (name, text) in [
         (
             "duct",
             include_str!("../../../models/ladder/duct-transition.fcad"),
-        ),
-        (
-            "elbow",
-            include_str!("../../../models/ladder/hose-elbow.fcad"),
         ),
         (
             "vent",
@@ -230,7 +226,7 @@ fn unsupported_options_do_not_silently_use_defaults() {
     for expression in [
         "gear(teeth: 24, module: 1mm, backlash: 0.1mm, thickness: 5mm)?.solid()",
         "compression_spring(wire: 1mm, coil: 10mm, turns: 4, rise: .Pitch(4mm), hand: .Left)?.solid()?",
-        "circle(radius: 2mm, at: (1mm, 0mm))?.sweep(path)?",
+        "circle(radius: 2mm, at: (1mm, 0mm))?.sweep(path, wall: .Inside(0.5mm))?",
         "pipe([pipe_arm(path, bore: 4mm),pipe_arm(path, bore: 3mm)], wall: 1mm)?",
         "stock.shell(open: faces().facing(Z), wall: 1mm)?",
     ] {

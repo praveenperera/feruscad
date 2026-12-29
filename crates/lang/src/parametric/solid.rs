@@ -209,7 +209,9 @@ impl Node {
     fn steps(&self) -> impl Iterator<Item = &Node> {
         std::iter::successors(Some(self), |step| match step.call() {
             "pattern" | "moved" | "cut" | "join" | "common" | "punch" | "drill" | "fillet"
-            | "chamfer" | "offset" | "shell" | "hollow" | "resized" => step.arg(0),
+            | "round" | "blend" | "shell_around" | "thicken" | "draft" | "stretched"
+            | "stretch" | "move_faces" | "push_faces" | "chamfer" | "offset" | "shell"
+            | "hollow" | "resized" => step.arg(0),
             _ => None,
         })
     }
@@ -217,7 +219,7 @@ impl Node {
     fn tool(&self) -> Option<&Node> {
         match self.call() {
             "cut" | "join" if self.arg(1)?.call() == "pattern" => self.arg(1)?.arg(0),
-            "cut" | "join" | "common" => self.arg(1),
+            "cut" | "join" | "common" | "blend" => self.arg(1),
             _ => Some(self),
         }
     }
@@ -246,7 +248,7 @@ impl Node {
                     } else if tool.call() == "named" {
                         labels.extend(tool.arg(1).and_then(Node::key));
                         pending.push((tool.arg(0)?, depth + 1));
-                    } else if matches!(step.call(), "cut" | "join" | "common") {
+                    } else if matches!(step.call(), "cut" | "join" | "common" | "blend") {
                         pending.push((tool, depth + 1));
                     }
                 }
@@ -281,6 +283,8 @@ impl Node {
             }
         } else if let Some(m) = base.mechanical() {
             FirstWork::Mechanical(m)
+        } else if let Some(shape) = base.advanced_shape() {
+            FirstWork::Advanced(shape)
         } else {
             FirstWork::Shape(base.shape(names)?)
         };
@@ -342,11 +346,11 @@ impl Node {
                     let tool = tool.operand(name.clone(), names)?;
                     step.arg(1)?.boolean_work(op, tool)?
                 }
-                "fillet" | "chamfer" if !step.extra(3) => {
+                "fillet" | "round" | "chamfer"
+                    if !step.extra(3) && step.arg(1)?.call() == "named_edges" =>
+                {
                     let choice = step.arg(1)?;
-                    if choice.call() != "named_edges"
-                        || choice.arg(0)?.site() != step.arg(0)?.site()
-                    {
+                    if choice.arg(0)?.site() != step.arg(0)?.site() {
                         return None;
                     }
                     let stock = step.arg(0)?;
@@ -355,7 +359,7 @@ impl Node {
                         choice.arg(2)?.face(stock)?,
                     ])];
                     let size = step.arg(2)?.length()?;
-                    if step.call() == "fillet" {
+                    if step.call() != "chamfer" {
                         Work::Round {
                             edges,
                             radius: size,
@@ -364,7 +368,10 @@ impl Node {
                         Work::Chamfer { edges, size }
                     }
                 }
-                _ => return None,
+                _ => {
+                    end_z = None;
+                    Work::Advanced(step.advanced_op(&body.first.name, tool, name.clone(), names)?)
+                }
             };
             body.then.push(PlannedFeature { name, work, origin });
         }

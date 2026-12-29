@@ -24,6 +24,7 @@ enum Fixture {
     Cover,
     Shapes,
     Mechanical,
+    Advanced,
 }
 
 impl Fixture {
@@ -53,6 +54,7 @@ impl Fixture {
             Self::MovingPlate => fixtures::moving_plate(),
             Self::Cover => fixtures::cover(),
             Self::Shapes => fixtures::features(include_str!("shapes.fcad"), "r", 2.5),
+            Self::Advanced => fixtures::features(include_str!("advanced.fcad"), "width", 14.),
             Self::Mechanical => fixtures::features(include_str!("mechanical.fcad"), "thick", 6.),
         }
     }
@@ -193,8 +195,8 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1141, 12));
-    assert_eq!(verified.len(), 14);
+    assert_eq!(counts, (1141, 16));
+    assert_eq!(verified.len(), 15);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -203,6 +205,38 @@ use IrStatus::{Captured, PureOrMetadata, TrackedGap};
 
 // captured means a typed path exists. Restricted argument forms have separate gap fixtures
 const CLASSIFIED: &[(IrStatus, &[&str])] = &[
+    (
+        Captured(Fixture::Advanced),
+        &[
+            "SweepChange.Straight",
+            "along(finder: EdgeFinder, way: Direction) -> EdgeFinder",
+            "at(finder: EdgeFinder, place: Point3) -> EdgeFinder",
+            "beveled_extrude(drawing: Drawing, height: Length, bevel: Length, on: Option<Plane>) -> Result<Solid>",
+            "blend(solid: Solid, other: Solid, radius: Length, beside: Option<Faces>, cell: Option<Length>) -> Result<Solid>",
+            "concave(finder: EdgeFinder) -> EdgeFinder",
+            "convex(finder: EdgeFinder) -> EdgeFinder",
+            "curved(finder: EdgeFinder) -> EdgeFinder",
+            "cut_all(solids: List<Solid>) -> Result<Solid>",
+            "draft(solid: Solid, faces: FaceChoice, angle: Angle, neutral: Plane) -> Result<Solid>",
+            "drawing_at(part: Number, drawing: Drawing) -> DrawingAt",
+            "edges() -> EdgeFinder",
+            "ellipse(radius_x: Length, radius_y: Length, at: Option<Point2>) -> Result<Loop>",
+            "extrude_beveled(drawing: Drawing, height: Length, bevel: Length, on: Option<Plane>) -> Result<Solid>",
+            "faces() -> FaceFinder",
+            "facing(finder: FaceFinder, way: Direction, up_to: Option<Angle>) -> FaceFinder",
+            "flat(finder: FaceFinder) -> FaceFinder",
+            "move_faces(solid: Solid, faces: FaceChoice, distance: Length, others: Option<Length>) -> Result<Solid>",
+            "push_faces(solid: Solid, faces: FaceChoice, distance: Length) -> Result<Solid>",
+            "round(solid: Solid, edges: EdgeChoice, radius: Length) -> Result<Solid>",
+            "shell_around(solid: Solid, open: FaceChoice, wall: Length) -> Result<Solid>",
+            "straight(finder: EdgeFinder) -> EdgeFinder",
+            "stretch(solid: Solid, at: Plane, by: Length) -> Result<Solid>",
+            "stretched(solid: Solid, at: Plane, by: Length) -> Result<Solid>",
+            "sweep_between(stops: List<DrawingAt>, path: Wire, change: Option<SweepChange>, frame: Option<SweepFrame>, up: Option<Direction>, twist: Option<SweepTwist>, size: Option<SweepSize>, wall: Option<SweepWall>) -> Result<Solid>",
+            "thicken(solid: Solid, faces: FaceChoice, thickness: Length) -> Result<Solid>",
+            "thread_ridge(radius: Length, pitch: Length, height: Length, depth: Option<Length>, half_width: Option<Length>, crest: Option<Length>, hand: Option<Hand>, inward: Option<Bool>) -> Result<Solid>",
+        ],
+    ),
     (
         Captured(Fixture::Patterns),
         &[
@@ -216,8 +250,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
         &[
             "boss(solid: Solid, face: FaceChoice, drawing: Drawing, height: Length) -> Result<Solid>",
             "pocket(solid: Solid, face: FaceChoice, drawing: Drawing, depth: Length) -> Result<Solid>",
-            "faces() -> FaceFinder",
-            "facing(finder: FaceFinder, way: Direction, up_to: Option<Angle>) -> FaceFinder",
         ],
     ),
     (
@@ -478,7 +510,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "LatticeSurface.Gyroid",
             "LatticeSurface.SchwarzP",
             "Repaired.solid: Solid",
-            "blend(solid: Solid, other: Solid, radius: Length, beside: Option<Faces>, cell: Option<Length>) -> Result<Solid>",
             "body(name: Text, solid: Solid, filament: Option<Filament>) -> Result<Body>",
             "body_at(part: Part, inside: Point3) -> Result<FitSide>",
             "capsule(from: Point3, to: Point3, radius: Length) -> Result<Implicit>",
@@ -552,7 +583,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "reversed(direction: Direction) -> Direction",
             "sketch_plane(solid: Solid, face: FaceChoice) -> Result<Plane>",
             "step(direction: Direction, length: Length) -> Point3",
-            "stretched(solid: Solid, at: Plane, by: Length) -> Result<Solid>",
             "stretched_at(solid: Solid, face: FaceChoice, by: Length) -> Result<Solid>",
             "through(axis: Axis) -> Point3",
             "with_x(plane: Plane, x: Direction) -> Result<Plane>",
@@ -859,7 +889,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "curve(path: Path, leave: Point2, arrive: Point2, to: Point2) -> Result<Path>",
             "cut_all(drawing: Drawing, others: List<Drawing>) -> Result<Drawing>",
             "distance_to(drawing: Drawing, other: Drawing) -> Result<Length>",
-            "ellipse(radius_x: Length, radius_y: Length, at: Option<Point2>) -> Result<Loop>",
             "end(path: Path) -> Point2",
             "engraved(solid: Solid, drawing: Drawing, on: Skin, depth: Length) -> Result<Solid>",
             "engraved_along(solid: Solid, drawing: Drawing, from: Plane, depth: Length, stretch: Option<Number>) -> Result<Projected>",
@@ -1060,7 +1089,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "thickness(washer: Washer) -> Length",
             "thread_flank_clearance(gap: Length, half_angle: Option<Angle>) -> Result<Length>",
             "thread_hole(size: MetricSize) -> Length",
-            "thread_ridge(radius: Length, pitch: Length, height: Length, depth: Option<Length>, half_width: Option<Length>, crest: Option<Length>, hand: Option<Hand>, inward: Option<Bool>) -> Result<Solid>",
             "tip_diameter(gear: Gear) -> Length",
             "tool_room(screw: Fastener, length: Length, tool: Option<DriveTool>) -> Result<Solid>",
             "torsion_spring(wire: SpringWire, coil: Length, turns: Number, lower_leg: Length, upper_leg: Length, gap: Option<Length>, hand: Option<Hand>) -> Result<Spring>",
@@ -1096,7 +1124,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "SurfaceSpot.front: Direction",
             "SweepChange.Eased",
             "SweepChange.Smooth(bulge: Length)",
-            "SweepChange.Straight",
             "SweepFrame.Bending",
             "SweepFrame.Steady",
             "SweepFrame.Toward(path: Wire)",
@@ -1134,10 +1161,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "direction(wire: Wire, part: Number) -> Result<Direction>",
             "down_to(patch: FreePatch, floor: Plane) -> Result<Solid>",
             "down_to(surface: FreeSurface, floor: Plane) -> Result<Solid>",
-            "draft(solid: Solid, faces: FaceChoice, angle: Angle, neutral: Plane) -> Result<Solid>",
-            "drawing_at(part: Number, drawing: Drawing) -> DrawingAt",
             "end(wire: Wire) -> Point3",
-            "extrude_beveled(drawing: Drawing, height: Length, bevel: Length, on: Option<Plane>) -> Result<Solid>",
             "extrude_shaped(drawing: Drawing, height: Length, on: Option<Plane>, twist: Option<Angle>, end_scale: Option<Number>, eased: Option<Bool>, taper: Option<Angle>, back: Option<Length>) -> Result<Solid>",
             "filled(patch: FreePatch) -> Result<Solid>",
             "filled(surface: FreeSurface) -> Result<Solid>",
@@ -1154,7 +1178,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "reversed(wire: Wire) -> Wire",
             "roof(drawing: Drawing, slope: Angle) -> Result<Solid>",
             "rounded_pipe(arms: List<PipeArm>, wall: Length, radius: Length) -> Result<Solid>",
-            "shell_around(solid: Solid, open: FaceChoice, wall: Length) -> Result<Solid>",
             "size_at(part: Number, x: Number, y: Number) -> SizeAt",
             "solid(bar: Bar) -> Result<Solid>",
             "spot(patch: FreePatch, at: Point3) -> Result<SurfaceSpot>",
@@ -1163,10 +1186,8 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "surface_from_controls(controls: List<List<Point3>>, degree_along: Option<Int>, degree_up: Option<Int>, weights: Option<List<List<Number>>>, row_ends: Option<LineEnds>, column_ends: Option<LineEnds>, knots_along: Option<List<Number>>, knots_up: Option<List<Number>>) -> Result<FreeSurface>",
             "surface_near(rows: List<List<Point3>>, within: Length, row_ends: Option<LineEnds>, column_ends: Option<LineEnds>) -> Result<FreeSurface>",
             "surface_through(rows: List<List<Point3>>, row_ends: Option<LineEnds>, column_ends: Option<LineEnds>) -> Result<FreeSurface>",
-            "sweep_between(stops: List<DrawingAt>, path: Wire, change: Option<SweepChange>, frame: Option<SweepFrame>, up: Option<Direction>, twist: Option<SweepTwist>, size: Option<SweepSize>, wall: Option<SweepWall>) -> Result<Solid>",
             "swept_surface(outline: Loop, path: Wire, up: Option<Direction>, frame: Option<SweepFrame>, twist: Option<SweepTwist>, size: Option<SweepSize>) -> Result<FreeSurface>",
             "swept_surface(stops: List<DrawingAt>, path: Wire, up: Option<Direction>, frame: Option<SweepFrame>, twist: Option<SweepTwist>, size: Option<SweepSize>, bulge: Option<Length>) -> Result<FreeSurface>",
-            "thicken(solid: Solid, faces: FaceChoice, thickness: Length) -> Result<Solid>",
             "twist_at(part: Number, angle: Angle) -> TwistAt",
             "wire_bent(corners: List<Point3>, radius: Length) -> Result<Wire>",
             "wire_bezier(points: List<Point3>) -> Result<Wire>",
@@ -1247,7 +1268,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "Surface.Sphere(center: Point3, radius: Length, hollow: Bool)",
             "Surface.Torus(axis: Axis, ring: Length, tube: Length, hollow: Bool)",
             "Surface.Turned(axis: Axis)",
-            "along(finder: EdgeFinder, way: Direction) -> EdgeFinder",
             "along(finder: FaceFinder, way: Direction) -> FaceFinder",
             "along(finder: FeatureFinder, way: Direction, up_to: Option<Angle>) -> FeatureFinder",
             "among(finder: CornerFinder, list: List<Corner>) -> CornerFinder",
@@ -1267,7 +1287,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "at(corner: Corner) -> Point3",
             "at(feature: Feature) -> Point3",
             "at(finder: CornerFinder, place: Point3) -> CornerFinder",
-            "at(finder: EdgeFinder, place: Point3) -> EdgeFinder",
             "at(finder: FaceFinder, place: Point3) -> FaceFinder",
             "at(finder: FeatureFinder, place: Point3) -> FeatureFinder",
             "at_angle(finder: EdgeFinder, way: Direction, angle: Angle) -> EdgeFinder",
@@ -1292,16 +1311,12 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "chamfers(finder: FeatureFinder) -> FeatureFinder",
             "change_edge(solid: Solid, feature: Feature, finish: EdgeFinish) -> Result<Solid>",
             "closed(finder: EdgeFinder) -> EdgeFinder",
-            "concave(finder: EdgeFinder) -> EdgeFinder",
             "cone(finder: FaceFinder) -> FaceFinder",
-            "convex(finder: EdgeFinder) -> EdgeFinder",
             "core(bore: Bore) -> Option<Length>",
             "corners() -> CornerFinder",
             "corners(solid: Solid, finder: Option<CornerFinder>) -> Result<List<Corner>>",
-            "curved(finder: EdgeFinder) -> EdgeFinder",
             "cylinder(finder: FaceFinder) -> FaceFinder",
             "drawing_of(solid: Solid, face: Face) -> Result<(Drawing, Plane)>",
-            "edges() -> EdgeFinder",
             "edges(solid: Solid, finder: Option<EdgeFinder>) -> Result<List<Edge>>",
             "edges_of(solid: Solid, face: Face) -> Result<List<Edge>>",
             "end(edge: Edge) -> Point3",
@@ -1325,7 +1340,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "find_features(solid: Solid, finder: FeatureFinder) -> Result<List<Feature>>",
             "first_edge(solid: Solid, finder: EdgeFinder, order: Order) -> Result<Edge>",
             "first_face(solid: Solid, finder: FaceFinder, order: Order) -> Result<Face>",
-            "flat(finder: FaceFinder) -> FaceFinder",
             "flats_on(solid: Solid, shaft: Feature) -> Result<List<ShaftFlat>>",
             "goes_through(feature: Feature) -> Option<Bool>",
             "holes(finder: FeatureFinder) -> FeatureFinder",
@@ -1338,7 +1352,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "kind(feature: Feature) -> FeatureKind",
             "length(bore: Bore) -> Length",
             "length(edge: Edge) -> Length",
-            "move_faces(solid: Solid, faces: FaceChoice, distance: Length, others: Option<Length>) -> Result<Solid>",
             "move_feature(solid: Solid, feature: Feature, by: Point3) -> Result<Solid>",
             "named(finder: FaceFinder, name: FaceName) -> FaceFinder",
             "named_surface(solid: Solid, name: FaceName) -> Result<Surface>",
@@ -1361,7 +1374,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "outward_at(solid: Solid, face: Face, to: Point3) -> Result<Direction>",
             "pockets(finder: FeatureFinder) -> FeatureFinder",
             "posts(finder: FeatureFinder) -> FeatureFinder",
-            "push_faces(solid: Solid, faces: FaceChoice, distance: Length) -> Result<Solid>",
             "radius(feature: Feature) -> Option<Length>",
             "radius_at(part: Number, radius: Length) -> RadiusAt",
             "resize_feature(solid: Solid, feature: Feature, radius: Length) -> Result<Solid>",
@@ -1375,7 +1387,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "sphere(finder: FaceFinder) -> FaceFinder",
             "start(edge: Edge) -> Point3",
             "steps(bore: Bore) -> List<BoreStep>",
-            "straight(finder: EdgeFinder) -> EdgeFinder",
             "summary(solid: Solid) -> Result<Summary>",
             "surface(face: Face) -> Surface",
             "through(finder: FeatureFinder) -> FeatureFinder",

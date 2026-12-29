@@ -17,10 +17,13 @@ impl Node {
         if let Some(m) = self.mechanical() {
             return Some(Operand::Mechanical(m));
         }
+        if let Some(shape) = self.advanced_shape() {
+            return Some(Operand::Advanced(shape));
+        }
         // A hollow pipe needs the bore step as well as the outside.
         if matches!(
             self.call(),
-            "sphere" | "cone" | "torus" | "loft" | "sweep" | "revolve" | "hull"
+            "sphere" | "cone" | "torus" | "loft" | "revolve" | "hull"
         ) {
             return self.shape(names).map(Operand::Shape);
         }
@@ -70,21 +73,6 @@ impl Node {
                     .collect::<Option<_>>()?;
                 PlannedShape::Loft { sections }
             }
-            "sweep" if !self.extra(2) => {
-                let disk = self.arg(0)?.outline()?;
-                if disk.call() != "circle" {
-                    return None;
-                }
-                if let Some(at) = disk.arg(1)
-                    && !at.coords::<2>()?.iter().all(is_zero)
-                {
-                    return None;
-                }
-                PlannedShape::Pipe {
-                    path: self.arg(1)?.wire()?,
-                    radius: disk.arg(0)?.length()?,
-                }
-            }
             "pipe" => {
                 let (path, bore) = self.passage()?;
                 PlannedShape::Pipe {
@@ -104,7 +92,7 @@ impl Node {
         })
     }
 
-    fn wire(&self) -> Option<PlannedPath3D> {
+    pub(super) fn wire(&self) -> Option<PlannedPath3D> {
         Some(match self.call() {
             "wire" => PlannedPath3D::Polyline(
                 self.arg(0)?

@@ -1,4 +1,5 @@
 //! Lower a checked FerusCAD build into editable model steps.
+mod advanced;
 mod expand;
 mod mechanical;
 pub(crate) mod pattern;

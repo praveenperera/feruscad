@@ -1095,6 +1095,17 @@ impl Registry {
         self
     }
 
+    /// Another spelling with the same checked parameters and evaluator.
+    pub(crate) fn alias(&mut self, original: &str, name: &'static str) {
+        let mut function = self
+            .named(original)
+            .next()
+            .expect("registered function")
+            .clone();
+        function.name = name;
+        self.functions.push(function);
+    }
+
     /// Lets values without names go by their order in the function that was added last
     pub fn in_order(&mut self) -> &mut Self {
         if let Some(last) = self.functions.last_mut() {

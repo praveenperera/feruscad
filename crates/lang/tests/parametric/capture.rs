@@ -549,18 +549,13 @@ fn build() -> Result<Design> {
     for part in &design.parts()[..2] {
         assert!((part.volume().in_mm3() - 80.).abs() < 1e-8);
     }
-    let partial = capture(program).into_complete().unwrap_err();
-    for name in ["wide", "deep"] {
-        assert!(
-            partial
-                .omissions()
-                .iter()
-                .any(|note| note.what == IntentKind::Features && note.why.contains(name))
-        );
+    let rebuilt = model(program).rebuild().unwrap();
+    assert_eq!(rebuilt.parts().len(), 3);
+    for part in design.parts() {
+        let plan = rebuilt.part(&k(part.name().as_str())).unwrap();
+        let body = plan.single_body().unwrap();
+        assert!(body.matches_solid(part.bodies()[0].solid().kernel()));
     }
-    let m = partial.into_partial_model();
-    assert_eq!(m.parts().len(), 1);
-    assert_eq!(m.parts()[0].name, k("kept"));
 }
 
 #[test]

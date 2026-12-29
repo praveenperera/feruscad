@@ -215,6 +215,13 @@ impl Sketch {
                 height: shape.arg(1)?.length()?,
                 radius: shape.arg(2)?.length()?,
             }),
+            "ellipse" => Some(PlannedLoop::Profile2d(Box::new(
+                PlannedProfile2d::Ellipse {
+                    center: at(2)?,
+                    radius_x: shape.arg(0)?.length()?,
+                    radius_y: shape.arg(1)?.length()?,
+                },
+            ))),
             "cylinder_along" => Some(PlannedLoop::Circle {
                 center: self.pin(origin()),
                 radius: shape.arg(0)?.length()?,
@@ -431,14 +438,6 @@ impl Node {
             _ => return None,
         };
         Some((plane, profile.profile_sketch()?, height))
-    }
-
-    pub(super) fn outline(&self) -> Option<&Node> {
-        if self.call() == "drawing" {
-            self.arg(0)
-        } else {
-            Some(self)
-        }
     }
 
     pub(super) fn profile_sketch(&self) -> Option<PlannedSketch> {

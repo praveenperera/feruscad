@@ -997,20 +997,11 @@ fn gears_threads_and_hardware_need_mechanical_parameters() {
 
 #[test]
 fn sections_guides_and_shells_need_typed_replay() {
-    shape_gap(
-        10,
-        ".revolve(",
-        "ellipse(radius_x: 2mm, radius_y: 3mm, at: (5mm,3mm))?.revolve(around: Z, on: FRONT)?",
-    );
+    features(include_str!("advanced.fcad"), "width", 14.);
     shape_gap(
         10,
         "loft(",
         "loft([section(circle(radius: 4mm)?, on: GROUND), section(circle(radius: 2mm)?, on: plane(at: (0mm,0mm,6mm), facing: Z)?)], end: (0mm,0mm,9mm))?",
-    );
-    shape_gap(
-        10,
-        ".sweep(",
-        "rectangle(width: 2mm,height: 3mm)?.sweep(wire([(0mm,0mm,0mm),(0mm,0mm,8mm)])?)?",
     );
     shape_gap(
         10,

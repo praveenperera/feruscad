@@ -194,6 +194,10 @@ pub(super) fn additional_builtin(e: &Expr) -> Option<(&str, Vec<&Expr>)> {
         .find(|f| f.name == name)?
         .names()
         .collect();
+    // SDK overloads such as solid.round(edges, radius) share core names.
+    if args.len() + usize::from(receiver.is_some()) != names.len() {
+        return None;
+    }
     let mut slots = vec![None; names.len()];
     slots[0] = receiver;
     let mut positional = Vec::new();

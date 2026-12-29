@@ -1,0 +1,43 @@
+//! Editable sweeps, teeth, face edits, and edge selections
+/// Width of the section
+input width: Length = 12mm in 10mm..=16mm
+
+fn build() -> Result<Design> {
+    let rect = rectangle(width: width, height: 8mm)?
+    let oval = ellipse(radius_x: width / 2, radius_y: 4mm)?
+    let line = wire([(0mm,0mm,0mm),(0mm,0mm,16mm)])?
+    let prism = rect.extrude(10mm)?.named("stock")?
+    let block = box(width: width, depth: 8mm, height: 10mm, center: (0mm,0mm,5mm))?
+    let top = prism.named_faces("stock".end())?
+    let side = prism.named_faces("stock".side(0, of: 4))?
+    let waist = plane(at: (0mm,0mm,4mm), facing: Z)?
+    let other = cylinder(radius: 2mm, height: 8mm, at: (0mm,0mm,8mm))?
+    let joined = prism.join(other)?
+    let stops = [drawing_at(0, oval), drawing_at(1, ellipse(radius_x: 4mm, radius_y: 5mm)?)]
+    let shoulder = prism.chamfer(edges().at((width / 2,0mm,10mm)), size: 1mm)?
+    let guide = rectangle(width: 2mm, height: 3mm)?.sweep(line)?
+    let ring = ellipse(radius_x: 2mm, radius_y: 3mm, at: (width / 2,3mm))?.revolve(around: Z, on: FRONT)?
+    design(parts: [
+        part("longer", block.push_faces(faces().flat().facing(X), distance: 1mm)?)?,
+        part("rim", oval.extrude(10mm)?.chamfer(edges().curved(), size: 0.5mm)?)?,
+        part("blend", prism.blend(other, radius: 1mm, cell: 0.25mm)?)?,
+        part("shoulder", shoulder)?,
+        part("outside", prism.round(edges().straight().convex().along(Z), radius: 1mm)?)?,
+        part("inside", joined.fillet(edges().concave(), radius: 1mm)?)?,
+        part("sweep", oval.sweep(line, up: Y)?)?,
+        part("guide", guide)?,
+        part("ring", ring)?,
+        part("changing", sweep_between(stops, line, change: .Straight, up: Y)?)?,
+        part("bevel", rect.extrude_beveled(10mm, bevel: 1mm)?)?,
+        part("second", rect.beveled_extrude(8mm, bevel: 1mm, on: FRONT)?)?,
+        part("ridge", thread_ridge(radius: width, pitch: 3mm, height: 6mm)?)?,
+        part("wall", prism.shell_around(open: top, wall: 1mm)?)?,
+        part("plate", prism.thicken(top, thickness: 2mm)?)?,
+        part("tilt", prism.draft(side, angle: 3deg, neutral: GROUND)?)?,
+        part("long", prism.stretched(waist, by: 2mm)?)?,
+        part("short", prism.stretch(waist, by: -1mm)?)?,
+        part("shift", prism.move_faces(top, distance: 2mm, others: 0.2mm)?)?,
+        part("push", prism.push_faces(top, distance: 1mm)?)?,
+        part("cut", cut_all([prism, other])?)?,
+    ])
+}

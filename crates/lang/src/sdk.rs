@@ -527,6 +527,24 @@ macro_rules! part_call {
 pub(crate) fn sketch_registry() -> Registry {
     let mut all = registry();
     sketch::register(&mut all);
+    all.alias("fillet", "round");
+    all.alias("stretched", "stretch");
+    all.alias("extrude_beveled", "beveled_extrude");
+    all.function(
+        "cut_all",
+        "the first solid with every following solid cut out of it",
+        ["solids"],
+        |solids: List<Solid>| {
+            let (first, rest) = solids.0.split_first().ok_or_else(|| {
+                Fault::new(
+                    FaultCode::BadCount,
+                    "cut_all",
+                    "expected at least one solid",
+                )
+            })?;
+            first.cut_all(rest)
+        },
+    );
     all
 }
 

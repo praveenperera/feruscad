@@ -190,7 +190,10 @@ impl Sketch {
                 if base.call() == "drawing" {
                     base = base.arg(0)?;
                 }
-                if !matches!(base.call(), "rectangle" | "rounded_rectangle" | "circle") {
+                if !matches!(
+                    base.call(),
+                    "rectangle" | "rounded_rectangle" | "circle" | "ellipse"
+                ) {
                     return None;
                 }
                 return self.primitive(base, Some(shape.arg(1)?.coords()?));
