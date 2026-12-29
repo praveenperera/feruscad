@@ -12,9 +12,10 @@ use feruscad_files::parametric::{
     RebuildError, Rebuilt, Status, StepOrigin, Support, Work,
 };
 use feruscad_files::{History, PrimitiveKind, Step};
+use feruscad_kernel::trig::sin_cos_degrees;
 use feruscad_kernel::{
     BoxPosition, Direction, DrillHead, DrillOptions, FaceName, FeatureErrorKind, Meeting,
-    Placement, RoundOptions, Solid, Tolerance, V3, block, cone, cylinder, v2, v3,
+    Placement, PlaneName, RoundOptions, Solid, Tolerance, V3, block, cone, cylinder, v2, v3,
 };
 
 fn key(name: &str) -> Key {
@@ -1011,7 +1012,7 @@ fn stock_that_leaves_the_mouth_never_loses_the_drill_head() {
             for thick in [11.9, 9.0, 8.0, 6.0, 2.0] {
                 let why = rebuilt_with(&fixed, "thick", thick).unwrap_err();
                 assert!(
-                    matches!(&why, RebuildError::OpenMouth { of } if of == "hole of plate"),
+                    matches!(&why, RebuildError::LostHead { of } if of == "hole of plate"),
                     "{thick}: {why}"
                 );
             }
@@ -1056,9 +1057,9 @@ fn a_head_over_the_edge_of_its_stock_still_cuts_what_is_there() {
     }
 }
 
-#[test]
-fn stock_narrower_than_the_hole_never_loses_the_drill_head() {
-    let boss = || PlannedFeature {
+/// A round boss on the plate, whose radius is a parameter
+fn boss(height: f64) -> PlannedFeature {
+    PlannedFeature {
         name: key("boss"),
         origin: StepOrigin::Authored,
         work: Work::Pad {
@@ -1067,24 +1068,105 @@ fn stock_narrower_than_the_hole_never_loses_the_drill_head() {
                 center,
                 radius: of("wide"),
             }),
-            height: mm(6.0),
+            height: mm(height),
         },
-    };
+    }
+}
+
+fn is_lost(made: Result<Arc<Solid>, RebuildError>) -> bool {
+    match made {
+        Ok(_) => false,
+        Err(RebuildError::LostHead { of }) => of == "hole of plate",
+        Err(why) => panic!("{why}"),
+    }
+}
+
+#[test]
+fn a_boss_has_to_be_wider_than_the_drill_head() {
+    // above the plate, the head ends in the plate under a boss of 2 mm, and in the air under 6 mm
+    for height in [2.0, 6.0] {
+        for depth in [None, Some(mm(11.0))] {
+            for head in heads() {
+                let datum = Support::Plane(PlannedPlane::xy_offset(mm(12.0 + height)));
+                let face = Support::Face(FaceName::feature("boss").end());
+                for on in [datum, face] {
+                    let model = headed(on, depth.clone(), head.clone(), vec![boss(height)]);
+                    for wide in [8.0, 6.5] {
+                        let made = rebuilt_with(&model, "wide", wide).unwrap();
+                        assert!(!made.contains(v3(5.8, 0.0, 11.9 + height)), "{wide}");
+                        assert!(made.contains(v3(6.2, 0.0, 11.9 + height)), "{wide}");
+                    }
+                    // the hole takes a boss of 2 mm away, and the head one of 5 mm. Either way, no
+                    // head of 6 mm is left at the mouth
+                    for wide in [2.0, 3.0, 5.0] {
+                        let made = rebuilt_with(&model, "wide", wide);
+                        assert!(is_lost(made), "{height} {wide}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stock_a_hair_below_the_mouth_already_shortens_the_head() {
     for depth in [None, Some(mm(11.0))] {
         for head in heads() {
-            let on = Support::Face(FaceName::feature("boss").end());
-            let model = headed(on, depth.clone(), head, vec![boss()]);
-            for wide in [8.0, 5.0] {
-                let made = rebuilt_with(&model, "wide", wide).unwrap();
-                assert!(!made.contains(v3(4.0, 0.0, 17.5)), "{wide}");
-                assert!(made.contains(v3(4.0, 0.0, 12.5)), "{wide}");
+            let on = Support::Plane(PlannedPlane::xy_offset(mm(12.0)));
+            let model = headed(on, depth.clone(), head, Vec::new());
+            for thick in [11.999, 11.99, 11.985, 11.98] {
+                assert!(is_lost(rebuilt_with(&model, "thick", thick)), "{thick}");
             }
-            // the shaft takes the whole boss away, and the head ends above the plate
-            let why = rebuilt_with(&model, "wide", 2.0).unwrap_err();
-            assert!(
-                matches!(&why, RebuildError::LostHead { of } if of == "hole of plate"),
-                "{why}"
-            );
+            assert!(rebuilt_with(&model, "thick", 12.0).is_ok());
+        }
+    }
+}
+
+#[test]
+fn a_head_fits_a_round_shaft_from_every_side() {
+    for degrees in [0.0, 1.0, 2.5, 3.75, 4.0, 45.0] {
+        let (sin, cos) = sin_cos_degrees(degrees);
+        for head in heads() {
+            let shaft = PlannedBody {
+                name: key("plate"),
+                first: FirstFeature {
+                    name: key("plate"),
+                    work: FirstWork::Pad {
+                        on: PlannedPlane::canonical(PlaneName::Yz),
+                        sketch: centered(mm(0.0), mm(0.0), |center| PlannedLoop::Circle {
+                            center,
+                            radius: of("wide"),
+                        }),
+                        height: mm(40.0),
+                        origin: StepOrigin::Authored,
+                    },
+                },
+                then: vec![PlannedFeature {
+                    name: key("hole"),
+                    origin: StepOrigin::Authored,
+                    work: Work::Pocket {
+                        on: Support::Plane(PlannedPlane::facing(
+                            [mm(20.0), mm(10.0 * sin), mm(10.0 * cos)],
+                            PlannedDirection::Vector([mm(0.0), mm(sin), mm(cos)]),
+                        )),
+                        sketch: centered(mm(0.0), mm(0.0), |center| PlannedLoop::Circle {
+                            center,
+                            radius: mm(3.0),
+                        }),
+                        depth: Depth::Drill { depth: None, head },
+                    },
+                }],
+            };
+            let model = model(planned(&[("wide", 10.0)], vec![alone(shaft)], Vec::new()));
+            let made = rebuilt_with(&model, "wide", 10.0);
+            let made = made.unwrap_or_else(|why| panic!("{degrees}: {why}"));
+            assert!(!made.contains(v3(25.0, 9.9 * sin, 9.9 * cos)), "{degrees}");
+            for wide in [9.975, 9.0] {
+                assert!(
+                    is_lost(rebuilt_with(&model, "wide", wide)),
+                    "{degrees} {wide}"
+                );
+            }
         }
     }
 }
@@ -1113,7 +1195,7 @@ fn a_head_can_widen_a_hole_that_is_there_already() {
         }
         // the head fits into the old hole, and only the shaft reaches its floor
         let why = rebuilt_with(&model, "wide", 8.0).unwrap_err();
-        assert!(matches!(&why, RebuildError::OpenMouth { .. }), "{why}");
+        assert!(matches!(&why, RebuildError::LostHead { .. }), "{why}");
     }
 }
 

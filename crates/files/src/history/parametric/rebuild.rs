@@ -1,15 +1,16 @@
 //! Builds the solids of a parametric model from its sizes of now
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
 use feruscad_kernel::{
     Affine, Assembly, AssemblyError, Bounds, ChamferSize, ChosenEdges, Direction, Drawing,
-    DrillHead, DrillOptions, DrillRod, DrillTool, EdgeError, FaceName, FaceNameError,
-    FaceNameErrorKind, FeatureError, FeatureErrorKind, MateError, MateFailure, MateGeometry,
-    MatePair, MateRule, Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
+    DrillHead, DrillOptions, DrillRod, DrillTool, EdgeError, Face, FaceName, FaceNameError,
+    FaceNameErrorKind, FeatureError, MateError, MateFailure, MateGeometry, MatePair, MateRule,
+    Placement, Plane, PlaneName, PointId, SPECK, ShapeError, Solid, Surface, Tolerance, Triangle,
+    V2, V3,
 };
 use feruscad_units::Dimension;
 use thiserror::Error;
@@ -103,14 +104,10 @@ pub enum RebuildError {
         /// Why the drill failed
         why: FeatureError,
     },
-    /// A drill head whose mouth lies in the open, so the stock would keep a part of the head or none
-    #[error("{of}: the mouth of the drill is clear of the stock, so its head would be lost")]
-    OpenMouth {
-        /// The step
-        of: String,
-    },
-    /// A drill head that finds nothing around the hole
-    #[error("{of}: the stock is no wider than the hole where the head of the drill goes")]
+    /// A drill head that does not begin on the stock around the hole, so it would be cut short or lost
+    #[error(
+        "{of}: the stock does not reach the edge of the drill head at its mouth, so the head would be cut short or lost"
+    )]
     LostHead {
         /// The step
         of: String,
@@ -321,6 +318,14 @@ fn rod_of(tool: &DrillTool, rod: &DrillRod) -> Result<History, ShapeError> {
     }))
 }
 
+/// Whether facets stand for a curved face, and so lie a little beside it
+fn is_round(face: &Face) -> bool {
+    !matches!(
+        face.surface(),
+        Surface::Flat { .. } | Surface::Unknown { flat: true, .. }
+    )
+}
+
 /// The step that is being built
 struct Step<'a> {
     part: &'a str,
@@ -456,7 +461,7 @@ impl Step<'_> {
                 let made = made
                     .with_new_faces_named(self.name.as_str(), before)
                     .map_err(self.lost())?;
-                self.check_head(before, &made, &drill)?;
+                self.check_head(&made, &drill)?;
                 let (rod, seats) = trace.rods.split_first().expect("a drill has a shaft");
                 // Omit travel through air above the datum so a pocket's depth starts at its sketch.
                 let from = if stock_below(before, plane) {
@@ -501,44 +506,49 @@ impl Step<'_> {
 
     /// Refuses a drill head that an edit has separated from the stock
     ///
-    /// The kernel lets a mouth lie in the open when the tool meets the solid further down, and there
-    /// the shaft alone can do that
-    fn check_head(
-        &self,
-        before: &Solid,
-        made: &Solid,
-        drill: &DrillOptions,
-    ) -> Result<(), RebuildError> {
-        let (DrillHead::Counterbore { radius, .. } | DrillHead::Countersink { radius, .. }) =
-            drill.head
-        else {
+    /// The kernel lets a mouth lie in the open when the tool meets the solid further down, or on
+    /// stock that the shaft takes away. So the cut has to show that the head begins at the mouth. Its
+    /// wall or cone has the full radius there, and is out of the reach of the shaft
+    fn check_head(&self, made: &Solid, drill: &DrillOptions) -> Result<(), RebuildError> {
+        if drill.head == DrillHead::Plain {
             return Ok(());
-        };
-        // a shallow hole as wide as the head misses the stock unless that begins at the mouth
-        let mouth = DrillOptions {
-            radius,
-            depth: Some(2.0 * ROUND),
-            head: DrillHead::Plain,
-            ..*drill
-        };
-        if before
-            .drill(&mouth)
-            .is_err_and(|why| why.kind == FeatureErrorKind::Missed)
-        {
-            return Err(RebuildError::OpenMouth {
-                of: self.to_string(),
-            });
         }
         let along = drill.axis.vector();
-        let from_axis = |p: V3| (p - drill.at).cross(along).len();
         let shaft = drill.radius + ROUND;
-        let is_widened = made
+        let corners = made.corners();
+        let own: HashSet<Triangle> = made
             .named_triangles()
             .into_iter()
             .filter(|(name, _)| name.feature_name() == self.name.as_str())
-            .flat_map(|(_, own)| own)
-            .any(|t| made.triangle(t).into_iter().any(|p| from_axis(p) > shaft));
-        if is_widened {
+            .flat_map(|(_, all)| all)
+            .collect();
+        // how far below the mouth the points of the head lie
+        let head: Vec<(PointId, f64)> = own
+            .iter()
+            .flat_map(|t| t.sides())
+            .map(|h| (corners[h], made.points()[corners[h]] - drill.at))
+            .filter(|(_, from)| from.cross(along).len() > shaft)
+            .map(|(p, from)| (p, from.dot(along)))
+            .collect();
+        if head.iter().any(|&(_, below)| below <= SPECK) {
+            return Ok(());
+        }
+        // the facets of a round face lie a little below the true one, where the mouth is
+        let near: HashSet<PointId> = head
+            .into_iter()
+            .filter(|&(_, below)| below <= ROUND + SPECK)
+            .map(|(p, _)| p)
+            .collect();
+        let is_near = |t: &Triangle| t.sides().iter().any(|&h| near.contains(&corners[h]));
+        let is_on_round = !near.is_empty()
+            && made.topology().is_ok_and(|topology| {
+                let mut round = topology.faces().iter().filter(|face| is_round(face));
+                round.any(|face| {
+                    let mut others = face.triangles().iter().filter(|t| !own.contains(t));
+                    others.any(is_near)
+                })
+            });
+        if is_on_round {
             Ok(())
         } else {
             Err(RebuildError::LostHead {

@@ -134,9 +134,9 @@ formula as above, and has to be there. The head is one of these:
 
 The head is cut where the drill enters the stock. It must be wider than the hole, and in a blind
 hole it cannot reach below the floor. An angle has to be from 10 to 170 degrees. A plain drill
-keeps the short text without a head. A rebuild refuses a head whose mouth is
-clear of the stock, or that finds no stock around the hole, such as after an edit makes the plate
-thinner below a fixed sketch.
+keeps the short text without a head. The stock has to reach the edge of the head at the mouth, at
+least on one side. A rebuild refuses a head that would be cut short or lost, such as after an edit
+makes the plate thinner below a fixed sketch, or a boss narrower than the head.
 
 A `rounded_rectangle` loop has a center point key and length formulas for width, height
 and radius. The radius must be nonnegative and its diameter less than both side lengths.
