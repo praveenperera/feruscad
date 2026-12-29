@@ -6,7 +6,7 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{PlaneName, v2};
 
 #[derive(Default)]
-struct Sketch {
+pub(super) struct Sketch {
     points: Vec<PlannedPoint>,
     rules: Vec<PlannedRule>,
 }
@@ -15,7 +15,7 @@ fn origin() -> [Formula; 2] {
     [Formula::mm(0.), Formula::mm(0.)]
 }
 
-fn is_zero(formula: &Formula) -> bool {
+pub(super) fn is_zero(formula: &Formula) -> bool {
     formula.cancels()
         || Parameters::default()
             .value_of(formula)
@@ -191,10 +191,20 @@ impl Sketch {
         Some(PlannedLoop::UnorientedPolygon(outline))
     }
 
-    fn profile(&mut self, shape: &Node) -> Option<PlannedLoop> {
-        let at = |i| match shape.arg(i) {
-            Some(p) => p.coords(),
-            None => Some(origin()),
+    pub(super) fn primitive(
+        &mut self,
+        shape: &Node,
+        shift: Option<[Formula; 2]>,
+    ) -> Option<PlannedLoop> {
+        let at = |i| {
+            let [x, y] = match shape.arg(i) {
+                Some(p) => p.coords()?,
+                None => origin(),
+            };
+            Some(match &shift {
+                Some([dx, dy]) => [x + dx.clone(), y + dy.clone()],
+                None => [x, y],
+            })
         };
         match shape.call() {
             "rounded_rectangle" => Some(PlannedLoop::RoundedRectangle {

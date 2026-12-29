@@ -16,6 +16,7 @@ use feruscad::{
     TextAlign, TextRoom, TexturePrint, Textured, ThinParts, ToleranceOrigin, ToothPlane,
     ToothStress, TrainStress, Undercut, WallSide, WallWay, Walled, WholeSkin,
 };
+use feruscad_kernel::CornerJoin;
 use feruscad_units::{
     Angle, Area, Density, Force, Length, Mass, Pressure, Time, Torque, Typed, Volume,
 };
@@ -378,6 +379,7 @@ closed! {
     BoundMethod [IntervalSum, TriangleInequality, SeparatingPlane];
     TextAlign [Left, Center, Right];
     RoundLetters [AsDrawn, Level];
+    CornerJoin [Round, Bevel, Miter];
     MetricSize [M2, M2_5, M3, M4, M5, M6, M8, M10];
     HoleFit [Fine, Medium, Coarse];
     FastenerKind [SocketHeadCap, ButtonHead, Countersunk, HexBolt];

@@ -830,6 +830,15 @@ impl Checker<'_> {
                 span,
                 None,
             );
+            // Plain SDK cases use the enum checker instead of call_host.
+            // Preserve their resolved constructors for typed capture too.
+            if parameters.is_empty()
+                && let Some(ranges) = &mut self.ranges
+                && ranges.capture.is_some()
+                && let Some(host) = self.registry.cases_of(&ty).find(|f| *f.name == *case.text)
+            {
+                ranges.call(span, host, false, &[]);
+            }
             let code = codes.and_then(|codes| fields_code(&parameters, codes));
             let code =
                 code.map(|fields| Kind::any(fields.map(move |fields| Variant { tag, fields })));
@@ -2126,7 +2135,7 @@ pub fn habit(name: &str) -> Option<&'static str> {
         }
         "ball" => "write `sphere(radius: 1mm, center: (0mm, 0mm, 0mm))?`",
         "square" | "rect" => "write `rectangle(width: 1mm, height: 1mm)?`",
-        "hexagon" | "regular_polygon" | "regular" | "ngon" | "octagon" | "triangle" => REGULAR,
+        "hexagon" | "regular" | "ngon" | "octagon" | "triangle" => REGULAR,
         "spur_gear" | "helical_gear" | "herringbone_gear" | "involute_gear" => {
             "write `gear(teeth: 20, module: 2mm, backlash: 0.2mm, thickness: 6mm)?`, and `lean: .Helical(20deg, .Right)` or `.Herringbone(20deg, .Right)` in it for teeth that lean"
         }
@@ -2151,7 +2160,6 @@ pub fn habit(name: &str) -> Option<&'static str> {
         "linear_extrude" | "extruded" => "write `drawing.extrude(1mm)?`",
         "rotate_extrude" | "lathe" => "write `drawing.revolve(around: Z, on: FRONT)?`",
         "move_to" | "start" | "begin" => "write `path(from: (0mm, 0mm))?`",
-        "line_to" => "write `path.line((1mm, 2mm))?`",
         "curve_to" | "bezier" | "spline" => {
             "write `path.curve(leave: (1mm, 0mm), arrive: (2mm, 1mm), to: (2mm, 2mm))?`"
         }

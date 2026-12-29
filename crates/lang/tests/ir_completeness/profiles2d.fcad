@@ -1,0 +1,28 @@
+//! A plate with a row of different openings
+/// Radius of the central opening
+input size: Length = 3mm in 2mm..=4mm
+
+fn build() -> Result<Design> {
+    let left = path(from: (-42mm, -3mm))?
+        .line((-36mm, -3mm))?
+        .tangent_arc((-34mm, -1mm))?
+        .line_to((-34mm, 2mm))?
+        .arc_to(through: (-38mm, 6mm), to: (-42mm, 2mm))?
+        .close()?
+    let arch = path(from: (-28mm, -3mm))?
+        .line((-22mm, -3mm))?
+        .arc(through: (-19mm, 0mm), to: (-22mm, 3mm))?
+        .line((-28mm, 3mm))?.close()?
+    let long = slot(from: (-14mm, 0mm), to: (-9mm, 0mm), width: size)?
+    let nut = regular(sides: 6, across: 6mm)?.turned(15deg)?
+    let star = regular_polygon(sides: 5, radius: size, rotation: 30deg, center: (12mm, 0mm))?
+    let square = rectangle(width: 6mm, height: 6mm)?.drawing().moved((24mm, 0mm))?
+    let bevel = square.offset(1mm, join: .Bevel)?
+    let miter = rectangle(width: 6mm, height: 6mm, at: (38mm, 0mm))?.offset(1mm, join: .Miter)?
+    let blank = rectangle(width: 98mm, height: 20mm)?.offset(1mm, join: .Round)?
+    let tab = circle(radius: 6mm, at: (0mm, 10mm))?
+    let limit = rectangle(width: 110mm, height: 28mm)?
+    let plate = blank.join(tab)?.common(limit)?.cut(nut)?
+    let shape = plate.with_holes([left.drawing(), arch.drawing(), long.drawing(), star.drawing(), bevel, miter])?
+    design(parts: [part("plate", shape.extrude(3mm)?)?])
+}

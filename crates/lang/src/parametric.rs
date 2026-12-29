@@ -1,6 +1,7 @@
 //! Lower a checked FerusCAD build into editable model steps.
 mod expand;
 pub(crate) mod pattern;
+mod profiles2d;
 mod sketch;
 mod solid;
 
@@ -308,6 +309,8 @@ impl Node {
         let mut lists = BTreeSet::new();
         while let Some(value) = pending.pop() {
             match &value.kind {
+                // The empty face finder cannot fail. Other faces overloads can.
+                Kind::Call("faces", args) if args.is_empty() => {}
                 Kind::Call(call, args) if !seen.contains_key(&value.site()) => {
                     seen.insert(value.site(), (call, owner.clone()));
                     pending.extend(args.iter().flatten().map(|arg| arg.value.as_ref()));
@@ -406,7 +409,7 @@ impl Node {
             }
             _ => {}
         }
-        let wrap = |coords: [Formula; 3]| {
+        let wrap = |coords: Vec<Formula>| {
             if !coords.iter().all(expand::fits) {
                 return Kind::Unknown;
             }
@@ -423,23 +426,16 @@ impl Node {
                     .collect(),
             )
         };
-        if matches!(op, Binary::Add | Binary::Subtract)
-            && let (Some(a), Some(b)) = (self.coords::<3>(), other.coords::<3>())
-        {
-            let combined = if op == Binary::Add {
-                [
-                    a[0].clone() + b[0].clone(),
-                    a[1].clone() + b[1].clone(),
-                    a[2].clone() + b[2].clone(),
-                ]
-            } else {
-                [
-                    a[0].clone() - b[0].clone(),
-                    a[1].clone() - b[1].clone(),
-                    a[2].clone() - b[2].clone(),
-                ]
+        if matches!(op, Binary::Add | Binary::Subtract) {
+            let combine = |(a, b): (Formula, Formula)| {
+                if op == Binary::Add { a + b } else { a - b }
             };
-            return wrap(combined);
+            if let (Some(a), Some(b)) = (self.coords::<2>(), other.coords::<2>()) {
+                return wrap(a.into_iter().zip(b).map(combine).collect());
+            }
+            if let (Some(a), Some(b)) = (self.coords::<3>(), other.coords::<3>()) {
+                return wrap(a.into_iter().zip(b).map(combine).collect());
+            }
         }
         if op == Binary::Multiply {
             let scaled = self
@@ -447,7 +443,7 @@ impl Node {
                 .zip(other.length())
                 .or_else(|| other.direction().zip(self.length()));
             if let Some((PlannedDirection::Cardinal(axis), len)) = scaled {
-                return wrap(axis_step(axis, len));
+                return wrap(axis_step(axis, len).into());
             }
         }
         Kind::Unknown
@@ -916,12 +912,22 @@ impl Lower<'_> {
             "row" | "grid" | "circle" if node.arg(2).is_some() => self
                 .explicit_pattern(&node)
                 .unwrap_or_else(|| Resolved::unknown(e.span).value),
-            "join_all" | "cut_all" => self
-                .pattern_list(&node)
-                .or_else(|| self.boolean_list(&node))
-                .unwrap_or(node),
+            // Simultaneous planar operations can differ from pairwise booleans.
+            "join_all" | "cut_all"
+                if syntax
+                    .signature(e)
+                    .is_some_and(|s| s.ends_with(" -> Result<Solid>")) =>
+            {
+                self.pattern_list(&node)
+                    .or_else(|| self.boolean_list(&node))
+                    .unwrap_or(node)
+            }
+            "boss" | "pocket" => self.face_tool(&node).unwrap_or(node),
             "polar" => self.polar(&node).unwrap_or(node),
-            "rounded_rectangle" if self.rounded_dimensions(&node).is_none() => {
+            "rounded_rectangle"
+                if self.rounded_dimensions(&node).is_none()
+                    && profiles2d::capsule(&node).is_none() =>
+            {
                 Resolved::unknown(e.span).value
             }
             _ => node,
@@ -1149,16 +1155,16 @@ impl Lower<'_> {
         } else {
             BTreeMap::new()
         };
+        let mut used: BTreeSet<_> = self
+            .parts
+            .parts
+            .iter()
+            .flat_map(|part| part.parameters())
+            .collect();
         if let Scope::Part {
             reached, evaluated, ..
         } = &mut self.scope
         {
-            let mut used: BTreeSet<_> = self
-                .parts
-                .parts
-                .iter()
-                .flat_map(|part| part.parameters())
-                .collect();
             for (span, key, formula) in self.formulas.iter().rev() {
                 if used.contains(key) {
                     reached.insert(*span);

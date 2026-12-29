@@ -20,6 +20,7 @@ mod imports;
 mod inlays;
 mod motion;
 mod paint;
+mod profiles2d;
 mod repairs;
 mod sketch;
 mod springs;
@@ -609,6 +610,7 @@ fn values(all: &mut Registry) {
 }
 
 fn drawings(all: &mut Registry) {
+    profiles2d::register(all);
     all.function(
         "path",
         "starts an outline at a point. It is open until `close`",
@@ -828,8 +830,8 @@ fn drawings(all: &mut Registry) {
     all.function(
         "offset",
         "moves all edges outward, or inward by a negative distance",
-        ["drawing", "distance"],
-        |drawing: Drawing, by: Length| drawing.offset(by),
+        ["drawing", "distance", "join"],
+        profiles2d::offset,
     );
     all.function(
         "rounded",

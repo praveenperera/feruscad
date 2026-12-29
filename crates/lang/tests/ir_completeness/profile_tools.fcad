@@ -1,0 +1,13 @@
+//! Two uses of the same profile on the top of a plate
+/// Travel
+input travel: Length = 2mm in 1mm..=4mm
+/// Cutter width
+input width: Length = 4mm in 2mm..=6mm
+fn build() -> Result<Design> {
+    let plate = box(width: 42mm, depth: 28mm, height: 6mm, center: (4mm, 2mm, 0mm))?
+    let tool = slot(from: (-5mm, 0mm), to: (5mm, 0mm), width)?
+    let top = faces().facing(Z)
+    let raised = plate.boss(top, tool, height: travel)?
+    let sunk = plate.pocket(top, tool, depth: travel)?
+    design(parts: [part("raised", raised)?, part("sunk", sunk)?])
+}

@@ -55,6 +55,10 @@ fn shown(hint: &str) -> impl Iterator<Item = &str> {
 
 #[test]
 fn a_known_name_from_elsewhere_gets_code_that_works_here() {
+    assert!(matches!(
+        &errors("dbg(path.line_to(1mm))")[..],
+        [(Code::TypeMismatch, _)]
+    ));
     let calls = [
         ("a.union(b)", "a.join(b)?"),
         ("a.subtract(b)", "a.cut(b)?"),
@@ -71,7 +75,6 @@ fn a_known_name_from_elsewhere_gets_code_that_works_here() {
         ("c.linear_extrude(1mm)", "drawing.extrude(1mm)?"),
         ("c.lathe()", "drawing.revolve(around: Z, on: FRONT)?"),
         ("move_to(1mm)", "path(from: (0mm, 0mm))?"),
-        ("path.line_to(1mm)", "path.line((1mm, 2mm))?"),
         ("path.bezier(1mm)", "path.curve("),
         ("a.bevel(1mm)", "drawing.beveled(1mm)?"),
         ("side.thickened(1mm)", "side.with_thickness(2mm, .Back)?"),

@@ -921,17 +921,28 @@ pub(super) fn mated() -> Source {
 }
 
 #[test]
-fn paths_and_constrained_offsets_need_profile_dependencies() {
-    shape_gap(
-        8,
-        ".arc(",
+fn paths_and_constrained_offsets_replay() {
+    profiles();
+    for solid in [
         "path(from: (0mm,0mm))?.arc(through: (5mm,-5mm), to: (10mm,0mm))?.line(to: (10mm,5mm))?.line(to: (0mm,5mm))?.close()?.extrude(3mm)?",
-    );
-    shape_gap(
-        8,
-        ".offset(",
         "sketch_polygon(near: [(0mm,0mm),(10mm,0mm),(10mm,10mm),(0mm,10mm)], rules: [pin_at(0,(0mm,0mm)), horizontal(0,1), vertical(1,2), horizontal(2,3), vertical(3,0), sketch_distance(0,1,10mm), sketch_distance(1,2,10mm)], outline: [0,1,2,3])?.offset(1mm)?.extrude(2mm)?",
-    );
+    ] {
+        let source = Source::new(
+            "outline.fcad",
+            format!(
+                r#"//! Profile
+fn build() -> Result<Design> {{ design(parts: [part("sample", {solid})?]) }}"#
+            ),
+        );
+        strict(&source, "sample");
+    }
+}
+
+pub(super) fn profiles() -> Source {
+    let source = Source::new("profiles2d.fcad", include_str!("profiles2d.fcad"));
+    let plan = strict(&source, "plate");
+    check_edit(&source, &plan, "size", mm(4.).into());
+    source
 }
 
 #[test]
@@ -1500,4 +1511,13 @@ fn build() -> Result<Design> {{
             );
         }
     }
+}
+
+pub(super) fn profile_tools() -> Source {
+    let source = Source::new("profile_tools.fcad", include_str!("profile_tools.fcad"));
+    for part in ["raised", "sunk"] {
+        let plan = strict(&source, part);
+        check_edit(&source, &plan, "travel", mm(3.).into());
+    }
+    source
 }

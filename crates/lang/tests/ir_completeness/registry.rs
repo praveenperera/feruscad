@@ -17,6 +17,8 @@ enum Fixture {
     Mate,
     Washer,
     Square,
+    ProfileTools,
+    Profiles,
     MovingPlate,
     Patterns,
     Cover,
@@ -44,6 +46,8 @@ impl Fixture {
                 );
                 source
             }
+            Self::ProfileTools => fixtures::profile_tools(),
+            Self::Profiles => fixtures::profiles(),
             Self::MovingPlate => fixtures::moving_plate(),
             Self::Cover => fixtures::cover(),
         }
@@ -87,6 +91,7 @@ fn evidence(source: &Source, live: &[String]) -> BTreeSet<String> {
                 ExprKind::Case { .. } => {
                     let signature = syntax.signature(expr).expect("checked constructor");
                     let (case, ty) = signature.rsplit_once(" -> ").unwrap();
+                    let case = case.strip_suffix("()").unwrap_or(case);
                     exercised.insert(format!("{ty}.{case}"));
                     todo.extend(syntax.call(expr).unwrap().1.into_iter().flatten());
                 }
@@ -182,8 +187,8 @@ fn all_live_signatures_have_exactly_one_disposition() {
         table.is_empty(),
         "removed operations still classified: {table:#?}"
     );
-    assert_eq!(counts, (1134, 12));
-    assert_eq!(verified.len(), 10);
+    assert_eq!(counts, (1141, 12));
+    assert_eq!(verified.len(), 12);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -198,8 +203,40 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "row(solid: Solid, count: Int, step: Point3, centered: Option<Bool>) -> Result<Solid>",
             "grid(solid: Solid, cols: Int, rows: Int, step_x: Point3, step_y: Point3, centered: Option<Bool>, row_stagger: Option<Length>) -> Result<Solid>",
             "circle(solid: Solid, count: Int, around: Axis, start_angle: Option<Angle>, step_angle: Option<Angle>) -> Result<Solid>",
+        ],
+    ),
+    (
+        Captured(Fixture::ProfileTools),
+        &[
+            "boss(solid: Solid, face: FaceChoice, drawing: Drawing, height: Length) -> Result<Solid>",
+            "pocket(solid: Solid, face: FaceChoice, drawing: Drawing, depth: Length) -> Result<Solid>",
+            "faces() -> FaceFinder",
+            "facing(finder: FaceFinder, way: Direction, up_to: Option<Angle>) -> FaceFinder",
+        ],
+    ),
+    (
+        Captured(Fixture::Profiles),
+        &[
+            "arc(path: Path, through: Point2, to: Point2) -> Result<Path>",
+            "close(path: Path) -> Result<Loop>",
+            "common(drawing: Drawing, other: Drawing) -> Result<Drawing>",
+            "cut(drawing: Drawing, other: Drawing) -> Result<Drawing>",
+            "drawing(outline: Loop) -> Drawing",
+            "join(drawing: Drawing, other: Drawing) -> Result<Drawing>",
+            "line(path: Path, to: Point2) -> Result<Path>",
+            "moved(drawing: Drawing, by: Point2) -> Result<Drawing>",
+            "offset(drawing: Drawing, distance: Length, join: Option<CornerJoin>) -> Result<Drawing>",
+            "path(from: Point2) -> Result<Path>",
             "regular(sides: Int, across: Length, at: Option<Point2>) -> Result<Loop>",
+            "tangent_arc(path: Path, to: Point2) -> Result<Path>",
             "turned(outline: Loop, angle: Angle) -> Result<Loop>",
+            "arc_to(path: Path, through: Point2, to: Point2) -> Result<Path>",
+            "line_to(path: Path, to: Point2) -> Result<Path>",
+            "regular_polygon(sides: Int, radius: Length, rotation: Option<Angle>, center: Option<Point2>) -> Result<Loop>",
+            "slot(from: Point2, to: Point2, width: Length) -> Result<Loop>",
+            "CornerJoin.Round",
+            "CornerJoin.Bevel",
+            "CornerJoin.Miter",
         ],
     ),
     (
@@ -385,7 +422,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "blend(solid: Solid, other: Solid, radius: Length, beside: Option<Faces>, cell: Option<Length>) -> Result<Solid>",
             "body(name: Text, solid: Solid, filament: Option<Filament>) -> Result<Body>",
             "body_at(part: Part, inside: Point3) -> Result<FitSide>",
-            "boss(solid: Solid, face: FaceChoice, drawing: Drawing, height: Length) -> Result<Solid>",
             "capsule(from: Point3, to: Point3, radius: Length) -> Result<Implicit>",
             "common(shape: Implicit, other: Implicit) -> Result<Implicit>",
             "cone(bottom: Length, top: Length, height: Length, at: Point3) -> Result<Solid>",
@@ -417,7 +453,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "piece(part: Part, number: Int) -> Result<PartItem>",
             "pieces_for(printer: Printer, length: Length, joint: Joint) -> Result<Int>",
             "pin(part: Part, number: Int) -> Result<PartItem>",
-            "pocket(solid: Solid, face: FaceChoice, drawing: Drawing, depth: Length) -> Result<Solid>",
             "polyhedron(points: List<Point3>, faces: List<List<Int>>) -> Result<Solid>",
             "punch(solid: Solid, drawing: Drawing, on: Plane, depth: Option<Length>, draft: Option<Angle>) -> Result<Solid>",
             "repaired(part: ScannedPart, weld: Option<Length>, close_holes: Option<Length>, cut_at: Option<Plane>, drop_pieces: Option<Volume>, allow_doubt: Option<Number>) -> Result<Repaired>",
@@ -767,19 +802,14 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "Textured.triangles: Int",
             "WholeSkin.length: Length",
             "WholeSkin.skin: Skin",
-            "arc(path: Path, through: Point2, to: Point2) -> Result<Path>",
             "area_count(drawing: Drawing) -> Int",
             "bend(skin: Skin) -> Option<Length>",
             "beveled(drawing: Drawing, radius: Length) -> Result<Drawing>",
             "centered(drawing: Drawing) -> Result<Drawing>",
-            "close(path: Path) -> Result<Loop>",
             "columns(map: HeightMap) -> Int",
-            "common(drawing: Drawing, other: Drawing) -> Result<Drawing>",
             "curve(path: Path, leave: Point2, arrive: Point2, to: Point2) -> Result<Path>",
-            "cut(drawing: Drawing, other: Drawing) -> Result<Drawing>",
             "cut_all(drawing: Drawing, others: List<Drawing>) -> Result<Drawing>",
             "distance_to(drawing: Drawing, other: Drawing) -> Result<Length>",
-            "drawing(outline: Loop) -> Drawing",
             "ellipse(radius_x: Length, radius_y: Length, at: Option<Point2>) -> Result<Loop>",
             "end(path: Path) -> Point2",
             "engraved(solid: Solid, drawing: Drawing, on: Skin, depth: Length) -> Result<Solid>",
@@ -792,18 +822,13 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "height_map(rows: List<List<Number>>) -> Result<HeightMap>",
             "inlaid(solid: Solid, drawing: Drawing, on: Skin, depth: Length, fit: Option<InlayFit>) -> Result<Inlaid>",
             "inlaid_along(solid: Solid, drawing: Drawing, from: Plane, depth: Length, fit: Option<InlayFit>, stretch: Option<Number>) -> Result<Inlaid>",
-            "join(drawing: Drawing, other: Drawing) -> Result<Drawing>",
             "join_all(drawing: Drawing, others: List<Drawing>) -> Result<Drawing>",
             "join_all(drawings: List<Drawing>) -> Result<Drawing>",
-            "line(path: Path, to: Point2) -> Result<Path>",
             "mirrored(drawing: Drawing) -> Result<Drawing>",
-            "moved(drawing: Drawing, by: Point2) -> Result<Drawing>",
             "moved(outline: Loop, by: Point2) -> Result<Loop>",
-            "offset(drawing: Drawing, distance: Length) -> Result<Drawing>",
             "on_skin(outline: Loop, skin: Skin) -> Result<Wire>",
             "on_skin(path: Path, skin: Skin) -> Result<Wire>",
             "outline(unrolled: Unrolled) -> Loop",
-            "path(from: Point2) -> Result<Path>",
             "pierced(solid: Solid, drawing: Drawing, on: Skin) -> Result<Solid>",
             "place(skin: Skin, at: Point2, height: Length) -> Point3",
             "point(skin: Skin, place: Point3) -> Point2",
@@ -823,7 +848,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "skin_at(surface: FreeSurface, along: Number, up: Number, height: Length) -> Result<FreeSkin>",
             "spot(skin: FreeSkin) -> Point3",
             "stretched_height_map(rows: List<List<Number>>) -> Result<HeightMap>",
-            "tangent_arc(path: Path, to: Point2) -> Result<Path>",
             "turn_length(skin: Skin) -> Option<Length>",
             "turned(drawing: Drawing, angle: Angle) -> Result<Drawing>",
             "unrolled_at(solid: Solid, at: Point3, up: Direction) -> Result<Unrolled>",
@@ -1259,11 +1283,9 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "end(edge: Edge) -> Point3",
             "ends(bore: Bore) -> (BoreEnd, BoreEnd)",
             "face_names(solid: Solid) -> List<Text>",
-            "faces() -> FaceFinder",
             "faces(feature: Feature) -> Faces",
             "faces(solid: Solid, finder: Option<FaceFinder>) -> Result<List<Face>>",
             "faces_of(solid: Solid, edge: Edge) -> Result<(Face, Face)>",
-            "facing(finder: FaceFinder, way: Direction, up_to: Option<Angle>) -> FaceFinder",
             "feature(name: Text) -> FaceName",
             "features() -> FeatureFinder",
             "features(solid: Solid, finder: Option<FeatureFinder>) -> Result<List<Feature>>",
