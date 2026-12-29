@@ -332,9 +332,12 @@ impl<'a> Layer<'a> {
                 None
             } else {
                 let all = Table::filled(made.triangle_count(), true);
-                Draft::from(made.clone())
-                    .cleaned(&all, speck)?
-                    .map(|c| c.solid)
+                match Draft::from(made.clone()).cleaned(&all, speck) {
+                    Ok(Some(c)) => Some(c.solid),
+                    Ok(None) => None,
+                    Err(e) if e.kind == Tangled => continue,
+                    Err(e) => return Err(e.into()),
+                }
             };
             let Some(clean) = clean else {
                 break;

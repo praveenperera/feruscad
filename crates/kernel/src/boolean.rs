@@ -469,11 +469,16 @@ fn proven_clean(
             &all
         };
         let raw = raw.take().unwrap_or_else(&again);
-        let Some(clean) = raw.cleaned(fresh, speck)? else {
-            if is_first {
-                return Err(Nothing.into());
+        let clean = match raw.cleaned(fresh, speck) {
+            Ok(Some(clean)) => clean,
+            Ok(None) => {
+                if is_first {
+                    return Err(Nothing.into());
+                }
+                break;
             }
-            break;
+            Err(e) if e.kind == Tangled => continue,
+            Err(e) => return Err(e),
         };
         let limits = |deep: f64| FlawLimits {
             deep,

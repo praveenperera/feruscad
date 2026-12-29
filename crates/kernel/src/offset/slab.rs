@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::bounds::Bounds;
 use crate::budget::Limit;
-use crate::error::ShapeErrorKind::{InsideOut, Open, Tangled};
+use crate::error::ShapeErrorKind::{Degenerate, InsideOut, Open, Tangled};
 use crate::ids::{Id, PointId, Side, Table, Triangle, id};
 use crate::offset::error::OffsetError;
 use crate::offset::layer::{Layer, LayerSide};
@@ -145,7 +145,8 @@ impl Layer<'_> {
                 }
                 // one that runs through itself can also come out with no volume or less, or go twice
                 // along the same side
-                Err(OffsetError::Shape(e)) if matches!(e.kind, Tangled | InsideOut | Open) => {}
+                Err(OffsetError::Shape(e))
+                    if matches!(e.kind, Degenerate | Tangled | InsideOut | Open) => {}
                 Err(e) => return Err(e),
             }
         }
