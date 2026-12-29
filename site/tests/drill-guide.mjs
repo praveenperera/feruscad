@@ -1,0 +1,642 @@
+// Verify the pull drill guide: sizes, generated .fcad, built holes, and the page in a browser
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { homedir, tmpdir } from "node:os";
+import { extname, join, normalize, resolve } from "node:path";
+import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
+
+import { loadModelWasm } from "../demos/model-worker.js";
+import { readChecks } from "../tools/drill-guide/checks.js";
+import {
+  FIELDS, PULLS, entryLength, entryText, keepLength, lengthText, mm, parseConfig, rangeText, readLength, startForm, units,
+} from "../tools/drill-guide/config.js";
+import { fcadSource } from "../tools/drill-guide/fcad.js";
+import { fileName, planGuide } from "../tools/drill-guide/guide.js";
+
+const PATH = "/tools/drill-guide/";
+const SITE_DIR = resolve("site");
+const ENGINE = join(SITE_DIR, "demos", "feruscad_model.wasm.gz");
+const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : "";
+if (SCREENSHOT_DIR) mkdirSync(SCREENSHOT_DIR, { recursive: true });
+
+const passed = (name) => console.log(`ok ${name}`);
+
+/* ---- sizes */
+
+const typed = (text) => ({ kind: "typed", text });
+
+function planOf(changes = {}) {
+  const parsed = parseConfig({ ...startForm(), ...changes });
+  assert.ok(parsed.ok, JSON.stringify(parsed.problems));
+  return planGuide(parsed.config);
+}
+
+for (const [text, unit, length] of [
+  ["38", "mm", 3800], ["38,5", "mm", 3850], [" 96 mm ", "in", 9600], ["1.5", "in", 3810], ["1-1/2", "in", 3810],
+  ["1 1/2 in", "mm", 3810], ["3/16\"", "in", 476], [".5", "in", 1270], ["3 / 4", "in", 1905],
+  ["", "mm", null], ["abc", "mm", null], ["-5", "mm", null], ["1e3", "mm", null], ["1/0", "in", null], ["5 ft", "in", null],
+]) assert.equal(readLength(text, unit), length, `"${text}" in ${unit}`);
+
+assert.equal(lengthText(units(38.1), "in"), "1-1/2 in");
+assert.equal(lengthText(units(96), "in"), "3.78 in");
+assert.equal(lengthText(units(4.7625), "in"), "3/16 in");
+for (const field of Object.values(FIELDS)) {
+  for (const unit of ["mm", "in"]) {
+    for (const end of rangeText(field, unit).match(/[\d.]+/g)) {
+      const length = readLength(end, unit);
+      assert.ok(length >= units(field.min) && length <= units(field.max), `${field.label}: the message names ${end} ${unit}`);
+    }
+  }
+}
+{
+  const kept = keepLength(typed("41.3"), "mm");
+  assert.equal(entryText(kept, FIELDS.offset, "in"), "1.626");
+  assert.equal(entryLength(keepLength(kept, "in"), FIELDS.offset, "mm"), 4130, "a typed size survives both changes of the unit");
+  assert.deepEqual(keepLength(typed("oops"), "mm"), typed("oops"));
+}
+passed("lengths in millimeters and inches");
+
+{
+  const plan = planOf();
+  assert.deepEqual([plan.hole, plan.width, plan.depth, plan.height], [530, 11730, 5265, 2400]);
+  assert.deepEqual(plan.holes, [-4800, 4800]);
+  assert.equal(fileName(plan), "pull-drill-guide-96mm-offset-38mm");
+  const knob = planOf({ pull: "knob" });
+  assert.deepEqual([knob.holes, knob.width], [[0], 6000]);
+  assert.equal(fileName(knob), "pull-drill-guide-knob-offset-38mm");
+  const inch = planOf({ unit: "in", pull: "custom" });
+  assert.deepEqual([inch.pull.spacing, inch.offset, inch.drill], [7620, 3810, 476]);
+  assert.equal(fileName(inch), "pull-drill-guide-76.2mm-offset-38.1mm");
+  const small = (pull, more = {}) => planOf({ pull, bed: "180", ...more });
+  assert.deepEqual(["128", "160", "192"].map((pull) => small(pull).placement), ["straight", "diagonal", "none"]);
+  for (const offset of ["15", "38", "90"]) {
+    const { widestSpacing } = small("192", { offset: typed(offset) });
+    const at = (size) => small("custom", { offset: typed(offset), spacing: typed(mm(size)) }).placement;
+    assert.notEqual(at(widestSpacing), "none", `${mm(widestSpacing)} mm fits at an offset of ${offset}`);
+    assert.equal(at(widestSpacing + units(1)), "none");
+  }
+  const largest = planOf({ pull: "custom", spacing: typed("224"), offset: typed("120"), drill: typed("10"), lipThickness: typed("8") });
+  assert.equal(largest.placement, "straight", "every size fits the 256 mm bed");
+}
+{
+  const { ok, problems } = parseConfig({
+    ...startForm(), pull: "custom", spacing: typed("230"), offset: typed(""), drill: typed("2.99"), lipDepth: typed("x"),
+  });
+  assert.equal(ok, false);
+  assert.deepEqual(problems, [
+    { field: "spacing", message: "Hole spacing is 230 mm. It can be 24 to 224 mm." },
+    { field: "offset", message: "Edge offset needs a size, such as 38 mm." },
+    { field: "drill", message: "Drill bit is 2.99 mm. It can be 3 to 10 mm." },
+    { field: "lip-depth", message: "Lip depth needs a size, such as 14 mm." },
+  ]);
+  assert.ok(parseConfig({ ...startForm(), spacing: typed("no") }).ok, "a custom spacing that is not in use does not count");
+}
+passed("guide sizes, printer beds and messages");
+
+/* ---- the program and what it builds */
+
+const engine = existsSync(ENGINE) ? await loadModelWasm(gunzipSync(readFileSync(ENGINE))) : null;
+
+function modelOf(threemf) {
+  const folder = mkdtempSync(join(tmpdir(), "drill-guide-"));
+  try {
+    const file = join(folder, "model.3mf");
+    writeFileSync(file, threemf);
+    execFileSync("unzip", ["-tq", file]);
+    return execFileSync("unzip", ["-p", file, "3D/3dmodel.model"], { encoding: "utf8", maxBuffer: 1 << 28 });
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+}
+
+/** Finds the holes in the mesh that a slicer gets, measured from the lip and the center line */
+function assertHoles(model, plan, label) {
+  const turn = plan.placement === "diagonal" ? -Math.PI / 4 : 0;
+  const points = [...model.matchAll(/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/g)].map(([, ...own]) => {
+    const [x, y, z] = own.map(Number);
+    return [x * Math.cos(turn) - y * Math.sin(turn), x * Math.sin(turn) + y * Math.cos(turn), z];
+  });
+  const ends = (axis) => {
+    const own = points.map((point) => point[axis]);
+    return [Math.min(...own), Math.max(...own)];
+  };
+  const [[left, right], [front, back], [bottom, top]] = [0, 1, 2].map(ends);
+  const near = (value, length, what) => assert.ok(Math.abs(value - length / 100) < 0.02, `${label}: ${what} is ${value}, not ${mm(length)}`);
+  near(right - left, plan.width, "width");
+  near(back - front, plan.depth, "depth");
+  near(top - bottom, plan.height, "height");
+  const edge = back - plan.lipThickness / 100;
+  const radius = plan.hole / 200;
+  const inHoles = plan.holes.map((hole) => {
+    const [x, y] = [(left + right) / 2 + hole / 100, edge - plan.offset / 100];
+    const reach = points.map((point) => Math.hypot(point[0] - x, point[1] - y));
+    assert.ok(Math.min(...reach) > radius - 0.02, `${label}: something stands in the hole`);
+    const rim = reach.filter((own) => own < radius + 0.02).length;
+    assert.ok(rim >= 24, `${label}: a round hole at ${mm(hole)}, found ${rim} points`);
+    return rim;
+  });
+  return inHoles.length;
+}
+
+function assertSpacing(source) {
+  const lines = source.split("\n");
+  const end = lines.findIndex((line) => line.startsWith("fn build"));
+  for (let i = 0; i < end; i += 1) {
+    if (!lines[i].startsWith("/// ")) continue;
+    assert.match(lines[i + 1], /^(?:input|let) /, "a doc comment stands directly above its declaration");
+    assert.equal(lines[i - 1], "", "one blank line stands before a documented declaration");
+    assert.notEqual(lines[i - 2], "", "only one blank line stands before a documented declaration");
+  }
+}
+
+const ends = (end) => Object.fromEntries(Object.entries(FIELDS).map(([key, field]) => [key, typed(String(field[end]))]));
+const CASES = [];
+for (const { id } of PULLS) {
+  for (const unit of ["mm", "in"]) {
+    for (const hasNotch of [true, false]) CASES.push([`${id} in ${unit}${hasNotch ? "" : " without notch"}`, { pull: id, unit, hasNotch }]);
+  }
+}
+for (const hasNotch of [true, false]) {
+  const notch = hasNotch ? "" : " without notch";
+  CASES.push([`smallest${notch}`, { pull: "custom", ...ends("min"), hasNotch }]);
+  CASES.push([`largest${notch}`, { pull: "custom", ...ends("max"), hasNotch }]);
+  CASES.push([`smallest knob${notch}`, { pull: "knob", ...ends("min"), hasNotch }]);
+  CASES.push([`largest knob${notch}`, { pull: "knob", ...ends("max"), hasNotch }]);
+  CASES.push([`diagonal${notch}`, { pull: "160", bed: "180", hasNotch }]);
+}
+CASES.push(["small bed", { pull: "128", bed: "180" }]);
+
+function buildInEngine(source, label) {
+  const preview = engine.preview({ name: "pull-drill-guide" }, source);
+  assert.ok(preview.ok, `${label}: ${preview.summary.errors}\n${source}`);
+  const result = engine.finish(preview.build);
+  assert.ok(result.ok, `${label}: ${result.summary.check_text}`);
+  assert.deepEqual(result.summary.warnings, [], label);
+  return result;
+}
+
+for (const [label, changes] of CASES) {
+  const plan = planOf(changes);
+  const source = fcadSource(plan);
+  assertSpacing(source);
+  assert.equal(source.includes("input spacing"), changes.pull !== "knob", label);
+  assert.ok(source.includes(`input center_notch: Bool = ${plan.hasNotch}`), label);
+  assert.ok(source.includes(`input edge_offset: Length = ${mm(plan.offset)}mm in 15mm..=120mm`), label);
+  if (!engine) continue;
+  const { summary, threemfBytes } = buildInEngine(source, label);
+  assert.equal(assertHoles(modelOf(threemfBytes), plan, label), changes.pull === "knob" ? 1 : 2);
+  const checks = readChecks(summary, plan);
+  assert.deepEqual([checks.problems, checks.warnings, checks.facts.length], [[], [], 5], label);
+  assert.equal(checks.facts[0], `Fits a ${mm(plan.bed)} × ${mm(plan.bed)} mm bed${plan.placement === "diagonal" ? " when it lies diagonally" : ""}`);
+}
+passed(engine ? `${CASES.length} generated guides, with their holes measured in the .3mf` : `${CASES.length} generated guides, not built`);
+
+if (engine) {
+  const refused = engine.preview({ name: "pull-drill-guide" }, fcadSource(planOf()).replace("let bed = 256mm", "let bed = 100mm"));
+  assert.equal(refused.ok, false, "the program itself refuses a guide that is wider than the bed");
+  assert.match(JSON.stringify(refused.summary.errors), /does not fit on the printer bed/);
+}
+
+if (process.env.FERUSCAD_BIN) {
+  const folder = mkdtempSync(join(tmpdir(), "drill-guide-"));
+  const run = async (...all) => (await promisify(execFile)(process.env.FERUSCAD_BIN, all)).stdout;
+  const waiting = [...CASES.entries()];
+  const work = async () => {
+    for (let own = waiting.shift(); own; own = waiting.shift()) {
+      const [at, [label, changes]] = own;
+      const file = join(folder, `guide-${at}.fcad`);
+      writeFileSync(file, fcadSource(planOf(changes)));
+      await run("fmt", "--check", file);
+      assert.match(await run("test", file), /1 passed, 0 failed/, label);
+      const answer = await run("check", "--ends", file);
+      assert.doesNotMatch(answer, /^(?:warns|warning|fails|error)|with \d+ warning/m, label);
+      assert.match(answer, /^ok, /m, label);
+    }
+  };
+  try {
+    await Promise.all([work(), work(), work(), work()]);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+  passed(`command line: format, tests and range ends of ${CASES.length} files`);
+}
+
+/* ---- the page */
+
+const { chromium } = createRequire(import.meta.url)("playwright-core");
+
+function findChromium() {
+  if (process.env.CHROMIUM) return process.env.CHROMIUM;
+  if (existsSync(chromium.executablePath())) return chromium.executablePath();
+  const cache = join(homedir(), ".cache", "ms-playwright");
+  const builds = existsSync(cache) ? readdirSync(cache).filter((name) => name.startsWith("chromium")).sort().reverse() : [];
+  return builds
+    .flatMap((name) => ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux/chrome", "chrome-linux64/chrome"]
+      .map((path) => join(cache, name, path)))
+    .find(existsSync);
+}
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
+  ".webp": "image/webp",
+  ".gz": "application/gzip",
+};
+const server = createServer((request, response) => {
+  const path = normalize(decodeURIComponent(new URL(request.url, "http://localhost").pathname));
+  const file = join(SITE_DIR, path.endsWith("/") ? `${path}index.html` : path);
+  if (!file.startsWith(SITE_DIR) || !existsSync(file) || !statSync(file).isFile()) {
+    response.writeHead(404).end();
+    return;
+  }
+  response.writeHead(200, { "Content-Type": MIME[extname(file)] ?? "application/octet-stream" });
+  response.end(readFileSync(file));
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+const ORIGIN = `http://127.0.0.1:${server.address().port}`;
+
+const browser = await chromium.launch({
+  executablePath: findChromium(),
+  args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+});
+
+const WAIT_MS = 20_000;
+const PAGES_AT_ONCE = 5;
+const VIEWPORTS = [
+  { name: "desktop", width: 1440, height: 900 },
+  { name: "tablet", width: 1024, height: 768 },
+  { name: "phone", width: 390, height: 664, isPhone: true },
+  { name: "small-phone", width: 375, height: 667, isPhone: true },
+];
+
+async function openPage({ width, height, isPhone = false }, { colorScheme = "light", before } = {}) {
+  const context = await browser.newContext({
+    viewport: { width, height }, colorScheme, hasTouch: isPhone, isMobile: isPhone, acceptDownloads: true,
+  });
+  context.setDefaultTimeout(WAIT_MS);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("console", (message) => {
+    if (["error", "warning"].includes(message.type()) && !/GL Driver Message|GPU stall/.test(message.text())) errors.push(message.text());
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("response", (response) => {
+    if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);
+  });
+  await before?.(page);
+  await page.goto(ORIGIN + PATH);
+  return { page, errors, close: () => context.close() };
+}
+
+const settled = (page, state = "ready") =>
+  page.waitForSelector(`#results[data-build="${state}"]`, { state: "attached", timeout: WAIT_MS });
+
+const modelShown = (page) =>
+  page.waitForFunction(() => {
+    const frame = document.getElementById("model-view");
+    return frame.contentWindow.fcadViewer && frame.contentDocument.getElementById("axesSvg")?.childElementCount > 0;
+  });
+
+/** How many different colors the middle of the 3D view has. A blank one has a single color */
+async function colorsInModel(page) {
+  const shot = (await page.locator("#model-view").screenshot()).toString("base64");
+  return page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = Object.assign(document.createElement("canvas"), { width: image.width, height: image.height });
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0);
+    const { data: bytes } = context.getImageData(0, Math.round(image.height * 0.25), image.width, Math.round(image.height * 0.5));
+    const colors = new Set();
+    for (let i = 0; i < bytes.length; i += 4) colors.add((bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2]);
+    return colors.size;
+  }, shot);
+}
+
+/** Clicks in the middle of the window, clear of the bar that a phone shows along the bottom */
+async function choose(page, name, value) {
+  const radio = page.locator(`#controls input[name="${name}"][value="${value}"]`);
+  await radio.evaluate((own) => own.scrollIntoView({ block: "center" }));
+  await radio.check({ force: true });
+}
+
+async function openDimensions(page) {
+  if (!(await page.locator("#more").evaluate((own) => own.open))) await page.click("#more summary");
+}
+
+const FORBIDDEN_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|codegen|cadmpeg|readback|blob:|srcdoc|IR|MVP|milestone|PR|pull request|engine|protocol|certified|physical testing|print-tested|guaranteed?s?|will print successfully|checked in [\d.]+ ?ms|\d+ ms)\b/;
+
+function assertPublicCopy(text, label) {
+  const found = new RegExp(FORBIDDEN_COPY.source, "i").exec(text.replace(/\b(?:ir|pr)\b/g, ""));
+  assert.equal(found, null, `${label}: "${found?.[0]}" is no public copy`);
+}
+
+/** No label leaves the drawing, meets another one or lies on the guide */
+async function assertDiagram(page, label) {
+  const found = await page.locator("#plan svg").evaluate((root) => {
+    const frame = root.getBoundingClientRect();
+    const boxes = [...root.querySelectorAll("text")].map((own) => ({ words: own.textContent, box: own.getBoundingClientRect() }));
+    const solids = [...root.querySelectorAll(".dg-plate, .dg-lip, .dg-cut, .dg-board")].map((own) => ({ words: own.getAttribute("class"), box: own.getBoundingClientRect() }));
+    const meet = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 1.5 && b.top < a.bottom - 1.5;
+    const problems = [];
+    boxes.forEach(({ words, box }, at) => {
+      if (box.left < frame.left - 0.5 || box.right > frame.right + 0.5 || box.top < frame.top - 0.5 || box.bottom > frame.bottom + 0.5) problems.push(`"${words}" is cut off`);
+      for (const other of [...boxes.slice(at + 1), ...solids]) if (meet(box, other.box)) problems.push(`"${words}" meets "${other.words}"`);
+    });
+    for (const { words, box } of solids) if (box.left < frame.left || box.right > frame.right || box.bottom > frame.bottom) problems.push(`${words} is cut off`);
+    return problems;
+  });
+  assert.deepEqual(found, [], label);
+}
+
+const shownSize = (page, name) => page.locator(`#plan [data-size="${name}"]`).textContent();
+
+async function assertFrame(page, viewport, label) {
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.equal(wide, 0, `${label}: the page scrolls sideways`);
+  assertPublicCopy(await page.evaluate(() => document.body.textContent), label);
+  if (viewport.isPhone) {
+    const small = await page.locator("#controls input:visible, .org-downloads a, .org-tabs-row button:visible").evaluateAll((all) =>
+      all.map((own) => (own.closest("label") ?? own).getBoundingClientRect())
+        .filter((box) => box.width > 0 && (box.height < 36 || box.width < 24)).length);
+    assert.equal(small, 0, `${label}: small touch targets`);
+  }
+}
+
+const pageChecks = [];
+const check = (name, run) => pageChecks.push({ name, run });
+
+for (const viewport of VIEWPORTS) {
+  for (const colorScheme of ["light", "dark"]) {
+    const label = `${viewport.name} ${colorScheme}`;
+    const shot = async (page, name, options) => {
+      if (SCREENSHOT_DIR) await page.screenshot({ path: join(SCREENSHOT_DIR, `${viewport.name}-${colorScheme}-${name}.png`), ...options });
+    };
+    check(`page on ${label}`, async () => {
+      const { page, errors, close } = await openPage(viewport, { colorScheme });
+      await page.waitForSelector("#plan svg [data-hole]");
+      assert.equal(await page.locator("link[rel=canonical]").getAttribute("href"), `https://feruscad.com${PATH}`);
+      assert.equal(await page.locator("#fit-word").textContent(), "Fits a 256 mm bed");
+      assert.equal(await page.locator("#fit-size").textContent(), "117.3 × 52.65 × 24 mm");
+      await assertDiagram(page, label);
+      await assertFrame(page, viewport, label);
+      if (engine) await settled(page);
+      if (viewport.isPhone) {
+        await page.locator("#fit").evaluate((own) => own.scrollIntoView());
+        await page.waitForSelector("#dock[hidden]", { state: "attached" });
+      }
+      await shot(page, "diagram");
+      if (engine) {
+        await page.click("#model-tab");
+        await modelShown(page);
+        await page.locator("#model-view").scrollIntoViewIfNeeded();
+        await page.waitForTimeout(400);
+        assert.ok(await colorsInModel(page) > 12, `${label}: the 3D view shows a model`);
+        if (viewport.isPhone) await page.locator("#fit").evaluate((own) => own.scrollIntoView());
+        await shot(page, "3d");
+        await page.click("#checks-tab");
+        assert.equal(await page.locator(".check-badge").textContent(), "All checks passed");
+        assert.match(await page.locator("#checks").innerText(), /117\.3 × 52\.65 × 24 mm/);
+        await page.click("#check-details summary");
+        assert.match(await page.locator("#check-log").innerText(), /drill-guide/);
+        await assertFrame(page, viewport, `${label} with the log`);
+        await page.click("#check-details summary");
+        await shot(page, "checks");
+        await page.click("#code-tab");
+        assert.match(await page.locator("#code").innerText(), /fn build\(\) -> Result<Design>/);
+        await page.click(viewport.width >= 1248 ? "#model-tab" : "#plan-tab");
+      }
+      await openDimensions(page);
+      await assertFrame(page, viewport, `${label} with all fields`);
+      await shot(page, "full", { fullPage: true });
+      assert.deepEqual(errors, [], label);
+      await close();
+    });
+
+    check(`diagram on ${label}`, async () => {
+      const { page, errors, close } = await openPage(viewport, { colorScheme });
+      await openDimensions(page);
+      const fill = async (changes) => {
+        for (const [id, text] of Object.entries(changes)) await page.fill(`#${id}`, text);
+      };
+      for (const unit of ["mm", "in"]) {
+        await choose(page, "unit", unit);
+        for (const { id, spacing } of PULLS) {
+          await choose(page, "pull", id);
+          assert.equal(await page.locator("#plan [data-hole]").count(), id === "knob" ? 1 : 2, `${label}: holes of ${id}`);
+          if (spacing) assert.equal(await shownSize(page, "spacing"), lengthText(spacing, unit));
+          await assertDiagram(page, `${label}: ${id} in ${unit}`);
+          if (unit === "in" && id === "96") await shot(page, "inches", { fullPage: true });
+        }
+      }
+      await choose(page, "unit", "mm");
+      await choose(page, "drill", "custom");
+      for (const spacing of ["24", "224"]) {
+        for (const offset of ["15", "120"]) {
+          for (const [drill, thickness, lip, lipThickness] of [["3", "6", "6", "3"], ["10", "20", "30", "8"], ["3.33", "6.66", "30", "3"]]) {
+            await fill({ spacing, offset, drill, thickness, "lip-depth": lip, "lip-thickness": lipThickness });
+            assert.equal(await shownSize(page, "offset"), `${offset} mm`);
+            assert.equal(await shownSize(page, "drill"), `${drill} mm`);
+            await assertDiagram(page, `${label}: ${spacing} at ${offset} with ${drill}, ${thickness}, ${lip}`);
+            await choose(page, "unit", "in");
+            await assertDiagram(page, `${label}: ${spacing} at ${offset} with ${drill}, ${thickness}, ${lip} in inches`);
+            await choose(page, "unit", "mm");
+          }
+        }
+      }
+      assert.deepEqual(errors, [], label);
+      await close();
+    });
+  }
+}
+
+const DOWNLOADS = ["get-3mf", "get-fcad"];
+async function assertDownloads(page, isEnabled, label) {
+  for (const id of DOWNLOADS) {
+    assert.equal(await page.locator(`#${id}`).getAttribute("aria-disabled"), isEnabled ? null : "true", `${label}: ${id}`);
+    assert.equal(Boolean(await page.locator(`#${id}`).getAttribute("href")), isEnabled, `${label}: ${id} link`);
+  }
+}
+
+async function download(page, id) {
+  const [file] = await Promise.all([page.waitForEvent("download"), page.click(`#${id}`)]);
+  return { name: file.suggestedFilename(), bytes: readFileSync(await file.path()) };
+}
+
+/** The files on offer are the ones of the sizes and the code on screen */
+async function assertFilesMatch(page, changes, name) {
+  await settled(page);
+  await assertDownloads(page, true, name);
+  const plan = planOf(changes);
+  const shown = await page.locator("#code").textContent();
+  assert.equal(shown, fcadSource(plan), `${name}: the code has the sizes of the form`);
+  const fcad = await download(page, "get-fcad");
+  assert.equal(fcad.name, `${name}.fcad`);
+  assert.equal(fcad.bytes.toString("utf8"), shown, `${name}: the file is the code on screen`);
+  const threemf = await download(page, "get-3mf");
+  assert.equal(threemf.name, `${name}.3mf`);
+  const model = modelOf(threemf.bytes);
+  assertHoles(model, plan, name);
+  assert.equal(modelOf(Buffer.from(buildInEngine(shown, name).threemfBytes)), model, `${name}: the .3mf holds the shape of the .fcad`);
+}
+
+check("edits, units and problems", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  const problems = () => page.locator("#fit-problems li").allTextContents();
+  const pressed = (name) => page.locator(`input[name="${name}"]:checked`).getAttribute("value");
+
+  await choose(page, "unit", "in");
+  assert.equal(await page.inputValue("#offset"), "1-1/2");
+  assert.equal(await pressed("drill"), "3/16");
+  assert.deepEqual([await shownSize(page, "offset"), await shownSize(page, "drill")], ["1-1/2 in", "3/16 in"]);
+  assert.equal(await page.locator("#fit-size").textContent(), "4.609 × 2.074 × 0.95 in");
+  assert.equal(await page.locator("#drill-note").textContent(), "The printed hole is 0.199 in wide, 0.012 in more than the bit, so the bit can turn.");
+  assert.equal(await page.locator("#pulls-note").isVisible(), true);
+  await page.fill("#offset", "2 1/4");
+  assert.equal(await shownSize(page, "offset"), "2-1/4 in");
+  await choose(page, "unit", "mm");
+  assert.equal(await page.inputValue("#offset"), "57.15");
+  assert.equal(await pressed("drill"), "5");
+  await choose(page, "drill", "4.5");
+  await choose(page, "unit", "in");
+  assert.equal(await pressed("drill"), "custom", "an exact size stays, also when no button has it");
+  assert.equal(await page.inputValue("#drill"), "0.177");
+  await choose(page, "unit", "mm");
+  assert.equal(await pressed("drill"), "4.5");
+
+  await openDimensions(page);
+  assert.equal(await page.locator("#plan .dg-notch").count(), 1);
+  assert.match(await page.locator("#plan").textContent(), /Center notch/);
+  await page.uncheck("#notch");
+  assert.equal(await page.locator("#plan .dg-notch").count(), 0);
+  assert.match(await page.locator("#code").textContent(), /center_notch: Bool = false/);
+  await page.check("#notch");
+
+  await choose(page, "pull", "custom");
+  assert.equal(await page.inputValue("#spacing"), "76.2");
+  await page.fill("#spacing", "300");
+  assert.deepEqual(await problems(), ["Hole spacing is 300 mm. It can be 24 to 224 mm."]);
+  assert.equal(await page.locator("#spacing").getAttribute("aria-invalid"), "true");
+  assert.equal(await page.locator("#fit-word").textContent(), "Check the sizes");
+  assert.equal(await page.locator("#plan-panel").getAttribute("data-stale"), "true");
+  assert.doesNotMatch(await page.locator("#code").textContent(), /fn build/);
+  await assertDownloads(page, false, "out of range");
+  await page.fill("#spacing", "100");
+  assert.deepEqual(await problems(), []);
+  assert.equal(await page.locator("#spacing").getAttribute("aria-invalid"), null);
+
+  await page.fill("#offset", "38");
+  await choose(page, "bed", "180");
+  await choose(page, "pull", "192");
+  assert.equal(await page.locator("#fit-word").textContent(), "Too large for a 180 mm bed");
+  assert.match((await problems())[0], /^The guide is 212\.8 mm wide and does not fit a 180 × 180 mm bed, even diagonally\. With this edge offset, the longest spacing that fits is 181 mm\.$/);
+  await assertDownloads(page, false, "too large");
+  await assertDiagram(page, "too large");
+  await choose(page, "pull", "160");
+  assert.equal(await page.locator("#fit-word").textContent(), "Fits a 180 mm bed diagonally");
+  assert.match(await page.locator("#fit-notes").innerText(), /Move the guide to the middle of your 180 mm bed/);
+  await choose(page, "bed", "256");
+  assert.equal(await page.locator("#fit-word").textContent(), "Fits a 256 mm bed");
+  assert.equal(await page.locator("#fit-notes li").count(), 0);
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+if (engine) check("files of every preset", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[0]);
+  await assertFilesMatch(page, {}, "pull-drill-guide-96mm-offset-38mm");
+  await choose(page, "pull", "knob");
+  await assertDownloads(page, false, "while it rebuilds");
+  await assertFilesMatch(page, { pull: "knob" }, "pull-drill-guide-knob-offset-38mm");
+  for (const pull of ["64", "128", "160", "192"]) {
+    await choose(page, "pull", pull);
+    await assertFilesMatch(page, { pull }, `pull-drill-guide-${pull}mm-offset-38mm`);
+  }
+  await choose(page, "pull", "custom");
+  await page.fill("#spacing", "101.6");
+  await page.fill("#offset", "50.5");
+  await openDimensions(page);
+  await page.uncheck("#notch");
+  const custom = { pull: "custom", spacing: typed("101.6"), offset: typed("50.5"), hasNotch: false };
+  await assertFilesMatch(page, custom, "pull-drill-guide-101.6mm-offset-50.5mm");
+  await choose(page, "bed", "180");
+  await choose(page, "pull", "160");
+  await assertFilesMatch(page, { ...custom, pull: "160", bed: "180", offset: typed("50.5") }, "pull-drill-guide-160mm-offset-50.5mm");
+  await page.reload();
+  await choose(page, "unit", "in");
+  await assertFilesMatch(page, { unit: "in" }, "pull-drill-guide-96mm-offset-38.1mm");
+  // many edits in a row end with the files of the last one
+  for (const offset of ["2", "2.1", "2.2", "2.25"]) {
+    await page.fill("#offset", offset);
+    await page.waitForTimeout(140);
+  }
+  await assertFilesMatch(page, { unit: "in", offset: typed("2.25") }, "pull-drill-guide-96mm-offset-57.15mm");
+  await page.fill("#offset", "9");
+  await settled(page, "blocked");
+  await assertDownloads(page, false, "blocked");
+  await page.fill("#offset", "2.25");
+  await assertFilesMatch(page, { unit: "in", offset: typed("2.25") }, "pull-drill-guide-96mm-offset-57.15mm");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+check("failed load and retry", async () => {
+  let isOffline = true;
+  const { page, close } = await openPage(VIEWPORTS[2], {
+    before: (own) => own.route("**/feruscad_model.wasm.gz", (route) => (isOffline ? route.abort() : route.fallback())),
+  });
+  await settled(page, "failed");
+  await assertDownloads(page, false, "offline");
+  assert.equal(await page.locator("#build-status").innerText(), "Update failed");
+  assertPublicCopy(await page.locator("#results").innerText(), "offline");
+  assert.deepEqual(await page.locator("#fit-problems li").allTextContents(), ["The guide could not be built. Check your connection, then try again or reload the page."]);
+  if (engine) {
+    isOffline = false;
+    await page.click("#retry");
+    await settled(page);
+    await assertDownloads(page, true, "after a retry");
+  }
+  await close();
+});
+
+check("dock and tabs", async () => {
+  const { page, errors, close } = await openPage(VIEWPORTS[2]);
+  await page.waitForSelector("#dock:not([hidden])");
+  assert.match(await page.locator("#dock").innerText(), /Fits a 256 mm bed/);
+  await page.click("#dock");
+  await page.waitForSelector("#dock[hidden]", { state: "attached" });
+  await page.locator("#plan-tab").focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.locator("#model-tab").getAttribute("aria-selected"), "true");
+  assert.deepEqual(errors, []);
+  await close();
+});
+
+try {
+  const waiting = [...pageChecks];
+  const failures = [];
+  await Promise.all(Array.from({ length: PAGES_AT_ONCE }, async () => {
+    for (let own = waiting.shift(); own; own = waiting.shift()) {
+      try {
+        await own.run();
+        passed(own.name);
+      } catch (error) {
+        failures.push(own.name);
+        console.error(`FAILED ${own.name}\n${error.stack}`);
+      }
+    }
+  }));
+  if (failures.length > 0) process.exitCode = 1;
+  else console.log(engine ? "drill guide: all passed" : "drill guide: passed without demos/feruscad_model.wasm.gz, so no model was built");
+} finally {
+  await browser.close();
+  server.close();
+}
