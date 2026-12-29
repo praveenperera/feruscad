@@ -64,7 +64,9 @@ pub(super) fn supported(body: &ExactBody) -> Result<()> {
     let trim = body.boundary();
     for (i, face) in trim.faces.iter().enumerate() {
         ensure!(
-            !face.outlines.is_empty() || body.point_loops().contains_key(&i),
+            !face.outlines.is_empty()
+                || body.point_loops().contains_key(&i)
+                || matches!(face.surface, TrimmedSurface::Plain(Surface::Sphere { .. })),
             "untrimmed IPT face"
         );
         if let TrimmedSurface::Plain(Surface::Torus {
@@ -82,20 +84,23 @@ pub(super) fn supported(body: &ExactBody) -> Result<()> {
     ensure!(
         trim.faces.iter().all(|face| matches!(
             face.surface,
-            TrimmedSurface::Plain(
-                Surface::Flat { .. }
-                    | Surface::Cylinder { .. }
-                    | Surface::Cone { .. }
-                    | Surface::Torus { .. }
-            )
+            TrimmedSurface::Spline { .. }
+                | TrimmedSurface::Plain(
+                    Surface::Flat { .. }
+                        | Surface::Cylinder { .. }
+                        | Surface::Cone { .. }
+                        | Surface::Sphere { .. }
+                        | Surface::Torus { .. }
+                )
         )),
-        "unsupported IPT surface, including splines. No faceting"
+        "unsupported IPT surface. No faceting"
     );
     ensure!(
-        trim.edges
-            .iter()
-            .all(|edge| matches!(edge.curve, EdgeCurve::Line | EdgeCurve::Ellipse { .. })),
-        "unsupported IPT curve, including splines. No faceting"
+        trim.edges.iter().all(|edge| matches!(
+            edge.curve,
+            EdgeCurve::Line | EdgeCurve::Ellipse { .. } | EdgeCurve::Spline(_)
+        )),
+        "unsupported IPT curve. No faceting"
     );
     Ok(())
 }

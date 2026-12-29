@@ -204,7 +204,17 @@ const STANDARD_CHORD_MM: f64 = 0.01;
 fn fixed_allowances(source: &Solid, got: &Solid) -> Result<(f64, f64)> {
     let topology = source.topology()?;
     let faces = topology.faces();
-    compare_exact_primitives(source, got, same_support)?;
+    if faces.iter().any(|f| f.spline().is_some()) && faces.len() != got.topology()?.faces().len() {
+        // Adjacent modeling faces on the same spline export as one face in
+        // both Parasolid and STEP. Compare counts after that consolidation.
+        let painted = source.painted();
+        let bytes = crate::brep::BrepJob::rebuilt_step(&[("solid".into(), painted)], &mut vec![])?;
+        let restored = feruscad_files::read_step(&bytes, Default::default())?.solids()?;
+        ensure!(restored.len() == 1, "expected a single spline body");
+        compare_exact_primitives(&restored[0], got, same_support)?;
+    } else {
+        compare_exact_primitives(source, got, same_support)?;
+    }
     if faces
         .iter()
         .all(|f| matches!(f.surface(), Surface::Flat { .. }))

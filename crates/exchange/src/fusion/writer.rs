@@ -21,8 +21,7 @@ use eyre::{Result, ensure};
 use feruscad_files::{
     RoundFaces,
     parametric::{
-        Check, HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, Rebuilt,
-        RebuiltBody, Status,
+        HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, Rebuilt, RebuiltBody,
     },
 };
 use feruscad_kernel::{Placement, Solid};
@@ -99,15 +98,6 @@ fn evidence(
         reason,
         consequence: None,
         remedy: None,
-    }
-}
-
-fn source(origin: Source) -> Origin {
-    match origin {
-        Source::Authored => Origin::Authored,
-        Source::Generated => Origin::Generated,
-        Source::Imported => Origin::Imported,
-        Source::Inferred => Origin::Inferred,
     }
 }
 
@@ -243,6 +233,7 @@ fn fixed(name: &str, solid: &Solid, world: Placement) -> Result<(Vec<Solid>, wri
         "curved surface would become facets"
     );
     let mut ir = lower::decode(step, solids.len())?;
+    lower::sphere_seams(&mut ir)?;
     for (i, body) in ir.geometry.bodies.iter_mut().enumerate() {
         body.name = Some(if solids.len() == 1 {
             name.to_owned()
@@ -372,6 +363,13 @@ pub fn write_fusion(
         }
         return Err(Error::Encoding(detail));
     }
+    let losses = crate::parametric::history_losses(planned);
+    if mode == HistoryMode::Strict && !losses.is_empty() {
+        return Err(Error::StrictHistoryRefused {
+            part: key.clone(),
+            reasons: losses,
+        });
+    }
     let (plan, built) = rebuilt.extrusions(key).ok_or_else(unknown)?;
     let part = Part {
         model,
@@ -421,7 +419,7 @@ pub fn write_fusion(
                                     evidence(
                                         name,
                                         "history",
-                                        source(origin),
+                                        origin.into(),
                                         Outcome::Unsupported,
                                         "replay_refused",
                                     )
@@ -439,7 +437,7 @@ pub fn write_fusion(
                             evidence(
                                 item.name.as_str(),
                                 "history",
-                                source(item.origin.into()),
+                                Source::from(item.origin).into(),
                                 Outcome::Unsupported,
                                 "replay_refused",
                             )
@@ -461,60 +459,13 @@ pub fn write_fusion(
             out
         }
     };
-    for other in model.parts().iter().filter(|other| other.name != *key) {
-        let origin = other
-            .bodies()
-            .next()
-            .map_or(Source::Authored, |b| b.first.origin());
-        out.transfers.push(evidence(
-            other.name.as_str(),
-            "part",
-            source(origin),
-            Outcome::Unsupported,
-            "other_definition",
-        ));
-    }
-    for (name, property) in model
-        .occurrences()
-        .iter()
-        .map(|o| (&o.name, "occurrence"))
-        .chain(model.mates().iter().map(|m| (&m.name, "mate")))
-        .chain(model.outputs().iter().map(|o| (&o.name, "output")))
-    {
-        out.transfers.push(evidence(
-            name.as_str(),
-            property,
-            Origin::Authored,
-            Outcome::Unsupported,
-            "local_definition_only",
-        ));
-    }
-    if planned.print.is_some() {
-        out.transfers.push(evidence(
-            key.as_str(),
-            "print",
-            Origin::Authored,
-            Outcome::Unsupported,
-            "print_orientation",
-        ));
-    }
-    for (requirement, status) in model.requirements() {
-        let mut item = evidence(
-            requirement.name.as_str(),
-            "requirement",
-            Origin::Authored,
-            Outcome::Invalidated,
-            match status {
-                Status::Failed { .. } => "source_requirement_failed",
-                Status::Measured => "recheck_after_export",
-                _ => "source_requirement_open",
-            },
-        );
-        if let Check::Formula { left, limit, right } = &requirement.check {
-            item = item.detail(format!("{left} {} {right}", limit.as_str()));
-        }
-        out.transfers.push(item);
-    }
+    out.transfers.extend(losses);
+    crate::parametric::local_intent(
+        model,
+        planned,
+        crate::ParametricTarget::Fusion,
+        &mut out.transfers,
+    );
     Ok(out)
 }
 
@@ -530,7 +481,7 @@ impl Part<'_> {
                     evidence(
                         size.name(),
                         "equation",
-                        source(size.origin()),
+                        size.origin().into(),
                         Outcome::Translated,
                         "driving_equation",
                     )
@@ -544,7 +495,7 @@ impl Part<'_> {
                 evidence(
                     &item,
                     "timeline",
-                    source(origin),
+                    origin.into(),
                     Outcome::Translated,
                     "resolved_step",
                 )
@@ -633,7 +584,7 @@ impl Part<'_> {
                     evidence(
                         name.as_str(),
                         property,
-                        source(origin),
+                        origin.into(),
                         Outcome::Unsupported,
                         "stored_body",
                     )
@@ -642,7 +593,7 @@ impl Part<'_> {
                     evidence(
                         name.as_str(),
                         property,
-                        source(origin),
+                        origin.into(),
                         Outcome::Translated,
                         "resolved_feature",
                     )
@@ -672,7 +623,7 @@ impl Part<'_> {
             items.push(evidence(
                 &format!("{step}/{}", i + 1),
                 "constraint",
-                source(origin),
+                origin.into(),
                 outcome,
                 reason,
             ));

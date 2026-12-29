@@ -1,7 +1,7 @@
 //! Keep exact boundaries with the kernel assembly that owns their placements
 use eyre::{Result, ensure};
 use feruscad_kernel::{
-    EdgeKind, Id, Solid, Surface, Tolerance, Topology, TrimmedBody, TrimmedSurface, V3,
+    EdgeKind, Face, Id, Solid, Surface, Tolerance, Topology, TrimmedBody, TrimmedSurface, V3,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -110,17 +110,15 @@ pub(super) fn matches(a: &Topology<'_>, b: &Topology<'_>) -> Result<bool> {
     {
         return Ok(false);
     }
-    if !same_set(a.faces().as_slice(), b.faces().as_slice(), |l, r| {
-        l.surface().is_flush_with(r.surface())
-    })? {
+    if !same_set(a.faces().as_slice(), b.faces().as_slice(), same_surface)? {
         return Ok(false);
     }
     same_set(a.edges().as_slice(), b.edges().as_slice(), |l, r| {
-        let [x, y] = l.face_ids().map(|f| a.faces()[f].surface());
-        let [u, v] = r.face_ids().map(|f| b.faces()[f].surface());
+        let [x, y] = l.face_ids().map(|f| &a.faces()[f]);
+        let [u, v] = r.face_ids().map(|f| &b.faces()[f]);
         if l.is_closed() != r.is_closed()
-            || !(x.is_flush_with(u) && y.is_flush_with(v)
-                || x.is_flush_with(v) && y.is_flush_with(u))
+            || !(same_surface(x, u) && same_surface(y, v)
+                || same_surface(x, v) && same_surface(y, u))
         {
             return false;
         }
@@ -135,6 +133,32 @@ pub(super) fn matches(a: &Topology<'_>, b: &Topology<'_>) -> Result<bool> {
         matches!(l.kind(), EdgeKind::Straight { .. })
             == matches!(r.kind(), EdgeKind::Straight { .. })
     })
+}
+
+// Two free surfaces cannot be identified by their Surface::Free tag. Match
+// the complete oriented control net, allowing for unit conversion roundoff.
+fn same_surface(a: &Face, b: &Face) -> bool {
+    match (a.spline(), b.spline()) {
+        (None, None) => a.surface().is_flush_with(b.surface()),
+        (Some((x, left)), Some((y, right))) => {
+            left == right
+                && x.u_degree() == y.u_degree()
+                && x.v_degree() == y.v_degree()
+                && same_numbers(x.u_knots(), y.u_knots())
+                && same_numbers(x.v_knots(), y.v_knots())
+                && same_numbers(x.weights(), y.weights())
+                && x.control_rows()
+                    .into_iter()
+                    .flatten()
+                    .zip(y.control_rows().into_iter().flatten())
+                    .all(|(&p, &q)| near(p, q))
+        }
+        _ => false,
+    }
+}
+
+fn same_numbers(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12)
 }
 
 fn near(a: V3, b: V3) -> bool {
@@ -187,6 +211,23 @@ impl ExactBody {
             }
             match (&l.curve, &r.curve) {
                 (EdgeCurve::Line, EdgeCurve::Line) => true,
+                (EdgeCurve::Spline(x), EdgeCurve::Spline(y)) => {
+                    let reverse = (!same) ^ l.reversed ^ r.reversed;
+                    let reversed;
+                    let x = if reverse {
+                        reversed = x.reversed();
+                        &reversed
+                    } else {
+                        x
+                    };
+                    x.degree() == y.degree()
+                        && same_numbers(x.knot_row(), y.knot_row())
+                        && same_numbers(x.weights(), y.weights())
+                        && x.controls()
+                            .iter()
+                            .zip(y.controls())
+                            .all(|(&p, &q)| near(place.point(p), q))
+                }
                 (
                     EdgeCurve::Ellipse { center, x, y },
                     EdgeCurve::Ellipse {

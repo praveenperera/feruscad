@@ -430,10 +430,12 @@ mod inventor {
         );
         body.then.clear();
         let rebuilt = model(parts).rebuild().unwrap();
-        assert!(matches!(
-            export_inventor(&rebuilt, &key("plate"), HistoryMode::AllowFixed),
-            Err(InventorExportError::Solid(_))
-        ));
+        let saved = export_inventor(&rebuilt, &key("plate"), HistoryMode::AllowFixed).unwrap();
+        assert_eq!(saved.editability, InventorEditability::CheckedFixedSolid);
+        let topology = saved.solid.topology().unwrap();
+        assert_eq!(topology.faces().len(), 1);
+        assert!(matches!(topology.faces().iter().next().unwrap().surface(),
+            feruscad_kernel::Surface::Sphere { radius, .. } if (radius - 8.).abs() < 1e-8));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 use crate::ExactBody;
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use feruscad_kernel::{
-    Axis, Direction, EdgeCurve, EdgeSpline, EdgeUse, Surface, Tolerance, TrimmedBody, TrimmedEdge,
-    TrimmedFace, TrimmedSurface, V3, check_budget, v3,
+    Axis, Direction, EdgeCurve, EdgeSpline, EdgeUse, Surface, SurfaceSpline, Tolerance,
+    TrimmedBody, TrimmedEdge, TrimmedFace, TrimmedSurface, V3, check_budget, v3,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -13,6 +13,7 @@ pub(crate) const MAGIC: &[u8] = b"ASM BinaryFile4";
 
 #[derive(Clone, Debug)]
 enum Value {
+    Enum(i32),
     Link(i32),
     Int(i32),
     Real(f64),
@@ -68,6 +69,24 @@ impl Record {
             Some(Value::Vec(v)) => Ok(*v),
             _ => bail!("{} vector {i}", self.kind),
         }
+    }
+    fn carrier(&self, reversed: bool) -> Result<TrimmedSurface> {
+        if self.kind != "spline-surface" {
+            return self.surface(reversed).map(TrimmedSurface::Plain);
+        }
+        let ([u, v], [ku, kv], poles) = self.spline::<2>()?;
+        let (nu, nv) = (ku.len() - u - 1, kv.len() - v - 1);
+        let rows: Vec<Vec<_>> = (0..nu)
+            .map(|i| (0..nv).map(|j| poles[j * nu + i].0).collect())
+            .collect();
+        let weights: Vec<_> = (0..nu)
+            .flat_map(|i| (0..nv).map(move |j| j * nu + i))
+            .map(|k| poles[k].1)
+            .collect();
+        Ok(TrimmedSurface::Spline {
+            spline: SurfaceSpline::weighted([u, v], &rows, &ku, &kv, &weights)?,
+            outward: !reversed,
+        })
     }
     fn surface(&self, rev: bool) -> Result<Surface> {
         let through = self.vec(0)? * 10.;
@@ -136,9 +155,84 @@ impl Record {
                     y: self.vec(1)?.cross(x) * ratio,
                 }
             }
+            "intcurve-curve" if matches!(self.fields.get(1), Some(Value::Word(_))) => {
+                let ([degree], [knots], poles) = self.spline::<1>()?;
+                let (points, weights): (Vec<_>, Vec<_>) = poles.into_iter().unzip();
+                EdgeCurve::Spline(EdgeSpline::weighted(degree, points, &knots, &weights)?)
+            }
             "intcurve-curve" => self.intersection()?,
             k => bail!("unsupported curve {k}"),
         })
+    }
+    // Direct SAB splines only. Reject periodic axes, singular sides, unsupported
+    // subtypes and counts inconsistent with the record before allocating poles.
+    fn spline<const N: usize>(&self) -> Result<SplineData<N>> {
+        let [Value::Flag(false), Value::Word(form), rest @ ..] = self.fields.as_slice() else {
+            bail!("unsupported spline header")
+        };
+        let stride = match form.as_str() {
+            "nurbs" => 4,
+            "nubs" => 3,
+            _ => bail!("unsupported spline form"),
+        };
+        let mut fields = rest.iter();
+        let mut degrees = [0; N];
+        let mut counts = [0; N];
+        for degree in &mut degrees {
+            let Some(Value::Int(d @ 1..=25)) = fields.next() else {
+                bail!("invalid spline degree")
+            };
+            *degree = *d as usize;
+        }
+        let flags = if N == 1 { 1 } else { 4 };
+        for _ in 0..flags {
+            ensure!(
+                matches!(fields.next(), Some(Value::Enum(0))),
+                "unsupported spline axis"
+            );
+        }
+        for count in &mut counts {
+            let Some(Value::Int(n @ 2..)) = fields.next() else {
+                bail!("invalid knot count")
+            };
+            *count = *n as usize;
+        }
+        let mut knots = std::array::from_fn(|_| Vec::new());
+        let mut size = 1usize;
+        for ((row, count), degree) in knots.iter_mut().zip(counts).zip(degrees) {
+            for i in 0..count {
+                let (Some(Value::Real(t)), Some(Value::Int(m @ 1..))) =
+                    (fields.next(), fields.next())
+                else {
+                    bail!("missing spline knot")
+                };
+                let end = i == 0 || i + 1 == count;
+                ensure!(
+                    *m as usize <= degree
+                        && (!end || *m as usize == degree)
+                        && row.last().is_none_or(|last| last < t),
+                    "invalid spline knots"
+                );
+                row.extend(std::iter::repeat_n(*t, *m as usize + usize::from(end)));
+            }
+            size = size
+                .checked_mul(row.len() - degree - 1)
+                .ok_or_else(|| eyre!("spline size overflow"))?;
+        }
+        ensure!(
+            size.checked_mul(stride) == Some(fields.len()),
+            "incorrect spline pole count"
+        );
+        let mut poles = Vec::with_capacity(size);
+        let mut number = || match fields.next() {
+            Some(Value::Real(n)) => Ok(*n),
+            _ => bail!("invalid spline pole"),
+        };
+        for _ in 0..size {
+            let p = v3(number()?, number()?, number()?) * 10.;
+            poles.push((p, if stride == 4 { number()? } else { 1. }));
+        }
+        Ok((degrees, knots, poles))
     }
     fn intersection(&self) -> Result<EdgeCurve> {
         let [
@@ -180,6 +274,8 @@ impl Record {
         Ok(EdgeCurve::Spline(EdgeSpline::new(3, p, &knots)?))
     }
 }
+type SplineData<const N: usize> = ([usize; N], [Vec<f64>; N], Vec<(V3, f64)>);
+
 struct Graph(Vec<Record>);
 
 struct Boundary {
@@ -350,10 +446,7 @@ impl Archive {
                     continue;
                 }
                 19 | 20 => Value::Vec(v3(real(&mut s)?, real(&mut s)?, real(&mut s)?)),
-                21 => {
-                    bytes::<4>(&mut s)?;
-                    Value::Other
-                }
+                21 => Value::Enum(i32::from_le_bytes(bytes(&mut s)?)),
                 _ => bail!("SAB tag {tag} at {}", data.len() - s.len() - 1),
             };
             fields.push(v);
@@ -611,8 +704,7 @@ impl Graph {
                         !writer_order || face.name == b.faces.len() as i32 + 2,
                         "wrong SAB face order"
                     );
-                    let surface =
-                        TrimmedSurface::Plain(self.get(face.link(4)?)?.surface(face.flag(5)?)?);
+                    let surface = self.get(face.link(4)?)?.carrier(face.flag(5)?)?;
                     let mut outlines = vec![];
                     for ring in self.chain(face.link(1)?, "loop", used)? {
                         let mut outline = vec![];
@@ -865,6 +957,48 @@ pub(super) fn checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamped_spline_requires_the_recorded_poles_and_multiplicities() {
+        use Value::{Enum, Flag, Int, Real, Word};
+        let mut curve = Record {
+            attribute: None,
+            kind: "intcurve-curve".into(),
+            fields: vec![
+                Flag(false),
+                Word("nurbs".into()),
+                Int(2),
+                Enum(0),
+                Int(2),
+                Real(0.),
+                Int(2),
+                Real(1.),
+                Int(2),
+                Real(0.),
+                Real(0.),
+                Real(0.),
+                Real(1.),
+                Real(1.),
+                Real(1.),
+                Real(0.),
+                Real(0.5),
+                Real(2.),
+                Real(0.),
+                Real(0.),
+                Real(1.),
+            ],
+            name: 0,
+        };
+        let EdgeCurve::Spline(spline) = curve.curve().unwrap() else {
+            panic!()
+        };
+        assert!(spline.evaluate(0.5).distance_to(v3(10., 10. / 3., 0.)) < 1e-10);
+        curve.fields[6] = Int(1);
+        assert!(curve.curve().is_err());
+        curve.fields[6] = Int(2);
+        curve.fields.pop();
+        assert!(curve.curve().is_err());
+    }
 
     #[test]
     fn historical_trims_reject_a_missing_face_or_changed_geometry() {

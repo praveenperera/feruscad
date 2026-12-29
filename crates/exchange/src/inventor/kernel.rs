@@ -4,7 +4,7 @@ use super::{
     records::CM,
     sab::{
         self, Token,
-        Token::{Base, Bool, Double, End, Long, Name, Position, Ref, Text, Vector},
+        Token::{Base, Bool, Double, End, Enum, Long, Name, Position, Ref, Text, Vector},
     },
 };
 use eyre::{OptionExt, Result, bail, ensure};
@@ -35,6 +35,37 @@ fn vector(p: V3) -> Token {
 }
 const NULL: Token = Ref(-1);
 const OFF: Token = Bool(false);
+
+// ShapeManager's direct spline records store one less copy of the two
+// extreme knots. All distinct knot counts precede the multiplicity pairs.
+fn spline_header(axes: &[(usize, &[f64])], rational: bool) -> Result<Vec<Token>> {
+    let mut fields = vec![OFF, Name(if rational { "nurbs" } else { "nubs" }.into())];
+    fields.extend(axes.iter().map(|&(degree, _)| Long(degree as i32)));
+    // Open axes, with no collapsed surface boundaries.
+    let flags = if axes.len() == 1 { 1 } else { 4 };
+    fields.extend(std::iter::repeat_n(Enum(0), flags));
+    let mut pairs = Vec::new();
+    for &(degree, knots) in axes {
+        let mut count = 0;
+        for group in knots.chunk_by(|a, b| a == b) {
+            let end = group[0] == knots[0] || group[0] == knots[knots.len() - 1];
+            ensure!(!end || group.len() == degree + 1, "unclamped spline");
+            pairs.extend([
+                Double(group[0]),
+                Long((group.len() - usize::from(end)) as i32),
+            ]);
+            count += 1;
+        }
+        fields.push(Long(count));
+    }
+    fields.extend(pairs);
+    Ok(fields)
+}
+
+fn pole(fields: &mut Vec<Token>, p: V3, weight: Option<f64>) {
+    fields.extend(xyz(p * (1. / CM)).map(Double));
+    fields.extend(weight.map(Double));
+}
 
 // row zero belongs to the ASM header. Reserve rows before linking cycles
 #[derive(Clone, Default)]
@@ -79,6 +110,29 @@ impl Rows {
                     ],
                 );
                 Ok(false)
+            }
+            TrimmedSurface::Plain(Surface::Sphere {
+                center,
+                radius,
+                hollow,
+            }) => {
+                self.set(
+                    row,
+                    "sphere-surface",
+                    -1,
+                    [
+                        position(place.point(center)),
+                        Double(radius / CM),
+                        vector(place.map().vector(v3(1., 0., 0.))),
+                        vector(place.map().vector(v3(0., 0., 1.))),
+                        OFF,
+                        OFF,
+                        OFF,
+                        OFF,
+                        OFF,
+                    ],
+                );
+                Ok(hollow)
             }
             TrimmedSurface::Plain(Surface::Torus {
                 axis,
@@ -130,7 +184,34 @@ impl Rows {
                 self.cone(row, place, axis, 1., degrees)?;
                 Ok(hollow)
             }
-            _ => bail!("unsupported surface including splines, no faceting"),
+            TrimmedSurface::Spline {
+                ref spline,
+                outward,
+            } => {
+                let rational = spline.is_rational();
+                let mut fields = spline_header(
+                    &[
+                        (spline.u_degree(), spline.u_knots()),
+                        (spline.v_degree(), spline.v_knots()),
+                    ],
+                    rational,
+                )?;
+                let rows = spline.control_rows();
+                let width = rows[0].len();
+                // SAB varies u fastest. In the kernel v varies fastest.
+                for v in 0..width {
+                    for (u, row) in rows.iter().enumerate() {
+                        pole(
+                            &mut fields,
+                            place.point(row[v]),
+                            rational.then(|| spline.weights()[u * width + v]),
+                        );
+                    }
+                }
+                self.set(row, "spline-surface", -1, fields);
+                Ok(!outward)
+            }
+            _ => bail!("unsupported surface, no faceting"),
         }
     }
     fn cone(
@@ -285,7 +366,30 @@ impl Rows {
                 );
                 Ok((start, end, bounds))
             }
-            _ => bail!("unsupported curve including splines, no faceting"),
+            EdgeCurve::Spline(ref spline) => {
+                let spline = spline.moved(place.map())?;
+                let spline = if reversed { spline.reversed() } else { spline };
+                let (start, end) = spline.domain();
+                let parameter = |t, p| {
+                    let d = spline.evaluate(t).distance_to(p);
+                    if d < 1e-7 { (t, d) } else { spline.closest(p) }
+                };
+                let (a, da) = parameter(start, from);
+                let (b, db) = parameter(end, to);
+                ensure!(
+                    a < b && da < 1e-6 && db < 1e-6,
+                    "unsupported spline trim {a}..{b} (endpoint gaps {da}, {db} mm)"
+                );
+                let rational = spline.is_rational();
+                let mut fields = spline_header(&[(spline.degree(), spline.knot_row())], rational)?;
+                for (&p, &weight) in spline.controls().iter().zip(spline.weights()) {
+                    pole(&mut fields, p, rational.then_some(weight));
+                    bounds = bounds.join(Bounds { low: p, high: p });
+                }
+                self.set(row, "intcurve-curve", -1, fields);
+                Ok((a, b, bounds))
+            }
+            _ => bail!("unsupported curve, no faceting"),
         }
     }
 }
@@ -365,14 +469,31 @@ fn build(source: &crate::ExactBody, place: Placement) -> Result<Stage> {
         let reversed = rows.surface(surface, &f.surface, place)?;
         let tip = source.point_loops().get(&i);
         let loops = rows.many(f.outlines.len() + usize::from(tip.is_some()));
-        ensure!(!loops.is_empty(), "untrimmed face");
+        // A whole sphere has no edge loops. The face points directly to its carrier.
+        let mut span = Bounds::NONE;
+        if let TrimmedSurface::Plain(Surface::Sphere { center, radius, .. }) = f.surface {
+            let center = place.point(center);
+            let extent = v3(radius, radius, radius);
+            span = Bounds {
+                low: center - extent,
+                high: center + extent,
+            };
+        } else {
+            ensure!(!loops.is_empty(), "untrimmed face");
+        }
+        if let TrimmedSurface::Spline { spline, .. } = &f.surface {
+            for &p in spline.control_rows().into_iter().flatten() {
+                let p = place.point(p);
+                span = span.join(Bounds { low: p, high: p });
+            }
+        }
         rows.set(
             faces[i],
             "face",
             i as i32 + 2,
             [
                 next(&faces, i),
-                Ref(loops[0]),
+                Ref(loops.first().copied().unwrap_or(-1)),
                 Ref(shell),
                 NULL,
                 Ref(surface),
@@ -380,7 +501,6 @@ fn build(source: &crate::ExactBody, place: Placement) -> Result<Stage> {
                 OFF,
             ],
         );
-        let mut span = Bounds::NONE;
         // the tube can bulge beyond both trim rings. Enclose the whole
         // carrier in world coordinates, including the tube radius
         if let TrimmedSurface::Plain(Surface::Torus {

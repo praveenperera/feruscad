@@ -264,10 +264,12 @@ pub(super) fn lower(
                     features.insert(name.clone(), kind.owner());
                     Ok(1)
                 }
-                Work::Move(feruscad_files::parametric::PlannedTransform::ShapeOp(_)) => bail!("shape operations are unsupported"),
+                Work::Move(feruscad_files::parametric::PlannedTransform::ShapeOp(_)) => {
+                    bail!("shape operations are unsupported")
+                }
                 Work::Move(_) => bail!("rigid motion is unsupported"),
-            Work::Pattern(_) => bail!("pattern history is unsupported"),
-            Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
+                Work::Pattern(_) => bail!("pattern history is unsupported"),
+                Work::Boolean { op, .. } => bail!("{}", op.extrusion_limit()),
                 Work::Pad { .. } => bail!("additional boss is unsupported for {name}"),
             }
         })()
@@ -350,7 +352,8 @@ fn anchor(sketch: &PlannedSketch) -> Result<(&Shared, &Shared)> {
             center
         }
         PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
-        _ => bail!("unoriented profile"),
+        PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
+        PlannedLoop::UnorientedPolygon(_) => bail!("unoriented profile"),
     };
     pin(sketch, first).ok_or_eyre("no anchor")
 }

@@ -85,18 +85,11 @@ fn note(
         ..Transfer::imported(key.as_str(), property, outcome, reason)
     }
 }
-fn origin(source: parametric::Origin) -> Origin {
-    match source {
-        parametric::Origin::Authored => Origin::Authored,
-        parametric::Origin::Generated => Origin::Generated,
-        parametric::Origin::Inferred => Origin::Inferred,
-        parametric::Origin::Imported => Origin::Imported,
-    }
-}
 
 // use the existing analytic STEP bridge to recover trims that Solid does not expose
 struct Stage {
     source: Arc<Solid>,
+    restored: Option<Solid>,
     boundary: Boundaries,
 }
 impl Stage {
@@ -112,13 +105,30 @@ impl Stage {
         };
         let step = write_step(&group, RoundFaces::Exact, StepSchema::Ap242)?;
         ensure!(step.curved.facets == 0, "STEP required faceted surfaces");
+        // Adjacent modeling faces can share a spline. The STEP writer unites
+        // them, so compare the SAB trims to the recovered boundary topology.
+        let restored = if source
+            .face_numbers()
+            .iter()
+            .any(|&id| source.smooth_patch(id).is_some())
+        {
+            let read = feruscad_files::read_step(step.text().as_bytes(), Default::default())?;
+            let mut solids = read.solids()?;
+            ensure!(solids.len() == 1, "expected a single spline body");
+            solids.pop()
+        } else {
+            None
+        };
         Ok(Self {
             source,
+            restored,
             boundary: Boundaries::new(step.into_text().into_bytes(), 0),
         })
     }
     fn body(&self) -> Result<&ExactBody> {
-        let body = self.boundary.for_solid(&self.source)?;
+        let body = self
+            .boundary
+            .for_solid(self.restored.as_ref().unwrap_or(&self.source))?;
         super::supported(body)?;
         crate::exact::check_volume(&self.source, &body.solid, 0.05)?;
         Ok(body)
@@ -227,7 +237,7 @@ impl Plan<'_> {
                         note(
                             name,
                             "feature",
-                            origin(source),
+                            source.into(),
                             Outcome::Unsupported,
                             "history_unavailable",
                         ),
@@ -244,7 +254,7 @@ impl Plan<'_> {
                     note(
                         name,
                         "sketch",
-                        origin(source),
+                        source.into(),
                         Outcome::Translated,
                         "solved_constraints",
                     )
@@ -252,7 +262,7 @@ impl Plan<'_> {
                     note(
                         name,
                         "sketch",
-                        origin(source),
+                        source.into(),
                         Outcome::Translated,
                         "under_constrained",
                     )
@@ -275,7 +285,7 @@ impl Plan<'_> {
             self.transfers.push(note(
                 name,
                 "feature",
-                origin(source),
+                source.into(),
                 Outcome::Translated,
                 why,
             ));
@@ -363,7 +373,11 @@ impl Plan<'_> {
             on, sketch, height, ..
         } = &first.work
         else {
-            bail!("imported body has no construction steps")
+            bail!(match first.work {
+                FirstWork::Mechanical(_) => "mechanical primitive requires a fixed base",
+                FirstWork::Shape(_) => "authored shape requires a fixed base",
+                _ => "imported body has no construction steps",
+            })
         };
         if self.sizes.source.value_of(height)?.value < 0. {
             bail!("negative pad height is unsupported");
@@ -723,6 +737,13 @@ pub fn export_inventor(
         }
         return Err(InventorExportError::Solid(detail));
     }
+    let losses = crate::parametric::history_losses(planned);
+    if mode == HistoryMode::Strict && !losses.is_empty() {
+        return Err(InventorExportError::StrictHistoryRefused {
+            part: key.clone(),
+            reasons: losses,
+        });
+    }
     let (part, built) = rebuilt
         .extrusions(key)
         .ok_or_else(|| InventorExportError::UnknownPart(key.clone()))?;
@@ -898,7 +919,7 @@ pub fn export_inventor(
                         "verified_face_tags"
                     };
                     transfers.push(
-                        note(name, "faces", origin(source), Outcome::Preserved, reason)
+                        note(name, "faces", source.into(), Outcome::Preserved, reason)
                             .detail(count.to_string()),
                     );
                 }
@@ -935,7 +956,7 @@ pub fn export_inventor(
                     note(
                         name,
                         property,
-                        origin(source),
+                        source.into(),
                         Outcome::Invalidated,
                         "fixed_construction",
                     )
@@ -997,27 +1018,13 @@ pub fn export_inventor(
                 .detail("Not used by this part")
             });
         }
-        if planned.print.is_some() {
-            transfers.push(note(
-                key,
-                "print",
-                Origin::Authored,
-                Outcome::Unsupported,
-                "print_orientation",
-            ));
-        }
-        for (requirement, status) in rebuilt.model().requirements() {
-            transfers.push(
-                note(
-                    &requirement.name,
-                    "requirement",
-                    Origin::Authored,
-                    Outcome::Unsupported,
-                    "feruscad_check_only",
-                )
-                .detail(status.as_str()),
-            );
-        }
+        transfers.extend(losses);
+        crate::parametric::local_intent(
+            rebuilt.model(),
+            planned,
+            crate::ParametricTarget::Inventor,
+            &mut transfers,
+        );
         transfers.push(note(
             key,
             "geometry",

@@ -10,6 +10,8 @@ pub const MAGIC: &[u8] = b"ASM BinaryFile4";
 pub enum Token {
     /// A whole number
     Long(i32),
+    /// Enumeration field (for example an open knot vector)
+    Enum(i32),
     /// A plain float
     Double(f64),
     /// A short text
@@ -44,6 +46,7 @@ pub fn write(tokens: &[Token]) -> Vec<u8> {
             Token::Name(text) => short(0x0d, text),
             Token::Base(text) => short(0x0e, text),
             Token::Long(value) => drop(w.u8(0x04).i32(*value)),
+            Token::Enum(value) => drop(w.u8(0x15).i32(*value)),
             Token::Double(value) => drop(w.u8(0x06).f64(*value)),
             Token::Bool(value) => drop(w.u8(if *value { 0x0a } else { 0x0b })),
             Token::Ref(value) => drop(w.u8(0x0c).i32(*value)),

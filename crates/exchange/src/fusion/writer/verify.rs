@@ -50,12 +50,13 @@ fn restored_matches(source: &Solid, saved: &feruscad_kernel::Topology<'_>) -> Re
 
 pub(super) fn same(source: &Solid, saved: &Solid) -> Result<()> {
     let (a, b) = (source.topology()?, saved.topology()?);
+    // STEP can combine adjacent modeling faces on a shared spline.
+    let splines = a.faces().iter().any(|face| face.spline().is_some());
+    let same_counts = a.vertices().len() == b.vertices().len()
+        && a.faces().len() == b.faces().len()
+        && a.edges().len() == b.edges().len();
     ensure!(
-        exact::matches(&a, &b)?
-            || (a.vertices().len() == b.vertices().len()
-                && a.faces().len() == b.faces().len()
-                && a.edges().len() == b.edges().len()
-                && restored_matches(source, &b)?),
+        exact::matches(&a, &b)? || ((same_counts || splines) && restored_matches(source, &b)?),
         "face or edge mismatch ({} vs {} faces, {} vs {} edges)",
         a.faces().len(),
         b.faces().len(),

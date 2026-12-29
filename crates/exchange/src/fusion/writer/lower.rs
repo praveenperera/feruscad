@@ -195,6 +195,90 @@ macro_rules! mint {
     }};
 }
 
+// STEP describes a whole sphere with a vertex loop at +Z. The ASM writer
+// requires edges. Traverse the same analytic meridian in both directions,
+// so the seam is internal and the sphere remains a single closed face.
+pub(super) fn sphere_seams(ir: &mut CadIr) -> Result<()> {
+    use cadmpeg_ir::{
+        geometry::{
+            Curve, CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, analytic::CircleCurve,
+        },
+        ids::{CoedgeId, CurveId, EdgeId, PointId, VertexId},
+        math::Vector3,
+        topology::{
+            Coedge, Edge, EdgeCarrier, EdgeEnds, LoopBoundary, LoopRing, Point, Sense, Vertex,
+        },
+    };
+    let g = &mut ir.geometry;
+    for (i, ring) in g.loops.iter_mut().enumerate() {
+        let Some((north, _)) = ring.singular_vertex() else {
+            continue;
+        };
+        let face = g
+            .faces
+            .iter()
+            .find(|f| f.id == ring.face)
+            .ok_or_eyre("missing face")?;
+        let surface = g
+            .surfaces
+            .iter()
+            .find(|s| s.id == face.surface)
+            .ok_or_eyre("missing surface")?;
+        let Some(SolvedSurfaceGeometry::Sphere(sphere)) = surface.geometry.solved() else {
+            continue;
+        };
+        let center = sphere.center().get();
+        let radius = sphere.radius().get().abs();
+        let at = FinitePoint3::new(Point3::new(center.x, center.y, center.z - radius))
+            .ok_or_eyre("invalid south pole")?;
+        let point = mint!(PointId, "feruscad:geometry:point#south{i}")?;
+        let south = mint!(VertexId, "feruscad:geometry:vertex#south{i}")?;
+        let curve = mint!(CurveId, "feruscad:geometry:curve#seam{i}")?;
+        let edge = mint!(EdgeId, "feruscad:geometry:edge#seam{i}")?;
+        let down = mint!(CoedgeId, "feruscad:geometry:coedge#down{i}")?;
+        let up = mint!(CoedgeId, "feruscad:geometry:coedge#up{i}")?;
+        g.points.push(Point::new(point.clone(), at, None));
+        g.vertices.push(Vertex {
+            id: south.clone(),
+            point,
+            tolerance: None,
+        });
+        let meridian = CircleCurve::try_new(
+            center,
+            Vector3::new(1., 0., 0.),
+            Vector3::new(0., 0., 1.),
+            radius,
+        )
+        .map_err(|e| eyre!(e))?;
+        g.curves.push(Curve {
+            id: curve.clone(),
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Circle(meridian)),
+            parameter_range: None,
+            source_object: None,
+        });
+        g.edges.push(Edge {
+            id: edge.clone(),
+            carrier: EdgeCarrier::new(Some(curve), Some([0., std::f64::consts::PI]))
+                .map_err(|e| eyre!(e))?,
+            ends: Some(EdgeEnds::new(north.clone(), south)),
+            tolerance: None,
+        });
+        for (id, next, sense) in [(&down, &up, Sense::Forward), (&up, &down, Sense::Reversed)] {
+            g.coedges.push(Coedge {
+                id: id.clone(),
+                owner_loop: ring.id.clone(),
+                edge: edge.clone(),
+                radial_next: next.clone(),
+                sense,
+                pcurves: vec![],
+                use_curve: None,
+            });
+        }
+        ring.boundary = LoopBoundary::Ring(LoopRing::new(vec![down, up], vec![])?);
+    }
+    Ok(())
+}
+
 // the library sorts everything by its name, so all numbers have one width
 fn feature_id(step: usize) -> Result<FeatureId> {
     mint!(FeatureId, "feruscad:design:feature#step{step:04}")

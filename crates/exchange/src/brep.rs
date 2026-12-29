@@ -67,6 +67,31 @@ const FUSION_FACETS: f64 = 0.002;
 const FIT: f64 = 0.025;
 
 impl<'a> BrepJob<'a> {
+    /// Retain the rebuilt part's own body names and verify every body at identity.
+    pub(super) fn rebuilt_step(
+        bodies: &'a [(String, Painted)],
+        transfers: &mut Vec<Transfer>,
+    ) -> Result<Vec<u8>, Refusal> {
+        let job = Self {
+            writer: Writer::Step,
+            parts: bodies
+                .iter()
+                .map(|(name, shape)| Part {
+                    id: name,
+                    name: name.clone(),
+                    shape,
+                    places: vec![Placement::STILL],
+                })
+                .collect(),
+            source: STANDARD_FACETS,
+            tolerance: Tolerance::STANDARD,
+        };
+        let file = job.step(false)?;
+        job.check_step(&file)?;
+        transfers.extend(file.changes);
+        Ok(file.bytes)
+    }
+
     pub fn new(
         solids: Vec<SolidPart<'a>>,
         source: Format,
@@ -127,7 +152,7 @@ impl<'a> BrepJob<'a> {
 
     pub fn encode(&self) -> Result<Encoded, Refusal> {
         match self.writer {
-            Writer::Step => self.step(),
+            Writer::Step => self.step(true),
             Writer::Xt => {
                 let file = write_parasolid_xt(&self.parasolid()?, ParasolidSchema::default())
                     .map_err(parasolid_error)?;
@@ -143,7 +168,7 @@ impl<'a> BrepJob<'a> {
         }
     }
 
-    fn step(&self) -> Result<Encoded, Refusal> {
+    fn step(&self, allow_facets: bool) -> Result<Encoded, Refusal> {
         let children = self.parts.iter().map(|part| {
             Ok(StepChild::Part(StepPart {
                 name: part.label()?,
@@ -158,6 +183,9 @@ impl<'a> BrepJob<'a> {
         let file = write_step(&group, RoundFaces::Exact, StepSchema::Ap242).map_err(encoding)?;
         let mut changes = Vec::new();
         if file.curved.facets > 0 {
+            if !allow_facets {
+                return Err(encoding("STEP would replace curved surfaces with facets"));
+            }
             changes.push(approximated("step_facets").detail(format!(
                 "{} curved patches became facets",
                 file.curved.facets

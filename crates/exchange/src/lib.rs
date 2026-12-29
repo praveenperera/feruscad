@@ -18,6 +18,7 @@ mod inventor;
 mod mesh;
 mod neutral;
 mod output;
+mod parametric;
 #[cfg(any(feature = "fusion", feature = "inventor", feature = "solidworks"))]
 mod placed;
 mod plan;
@@ -57,7 +58,10 @@ pub use inventor::read::{InventorHistory, InventorParameter, inventor_format, in
 /// first sketches also need fallback. 0 native Autodesk Inventor runs
 #[cfg(feature = "inventor")]
 pub use inventor::{InventorEditability, InventorExport, InventorExportError, export_inventor};
-pub use plan::{Artifact, Plan, Progress};
+pub use parametric::{
+    ParametricEditability, ParametricExport, ParametricExportError, ParametricTarget,
+};
+pub use plan::{Artifact, Plan, Progress, export_parametric};
 pub use report::{Coverage, ExchangeError, Origin, Outcome, Refusal, Report, Transfer};
 pub use select::{Selected, Selection};
 #[cfg(feature = "solidworks")]

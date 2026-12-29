@@ -38,19 +38,19 @@ impl Boundaries {
         };
         // never assume two readers enumerate definitions in the same order
         if solid.face_numbers().iter().any(|&id| {
-            !matches!(
-                solid.surface(id),
-                Some(
-                    Surface::Flat { .. }
-                        | Surface::Cylinder { .. }
-                        | Surface::Cone { .. }
-                        | Surface::Torus { .. }
+            solid.smooth_patch(id).is_none()
+                && !matches!(
+                    solid.surface(id),
+                    Some(
+                        Surface::Flat { .. }
+                            | Surface::Cylinder { .. }
+                            | Surface::Cone { .. }
+                            | Surface::Sphere { .. }
+                            | Surface::Torus { .. }
+                    )
                 )
-            )
         }) {
-            return Err(encoding(
-                "unsupported STEP surface, including splines. No faceting",
-            ));
+            return Err(encoding("unsupported STEP surface. No faceting"));
         }
         bodies.matching(solid)
     }

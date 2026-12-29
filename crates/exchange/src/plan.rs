@@ -7,10 +7,40 @@ use crate::brep::{self, BrepJob};
 use crate::output::{MeshJob, Writer};
 use crate::select::Geometry;
 use crate::{
-    ExchangeError, Format, Limits, Outcome, Policy, Refusal, Report, Selected, Session, Target,
-    Transfer, drawing,
+    ExchangeError, Format, Limits, Outcome, ParametricExport, ParametricExportError,
+    ParametricTarget, Policy, Refusal, Report, Selected, Session, Target, Transfer, drawing,
 };
+use feruscad_files::parametric::{HistoryMode, Key, Rebuilt};
 use feruscad_kernel::{check_budget, limit_now};
+
+/// Export one part definition in its local frame from an immutable rebuild.
+///
+/// Strict requires editable construction, which STEP cannot retain. AllowFixed
+/// permits checked B-Rep replacements. Both modes report omitted assembly and
+/// manufacturing intent and invalidate requirement verdicts. Verification is
+/// offline and does not certify a rebuild in the destination application.
+pub fn export_parametric(
+    rebuilt: &Rebuilt,
+    part: &Key,
+    target: ParametricTarget,
+    mode: HistoryMode,
+) -> Result<ParametricExport, ParametricExportError> {
+    match target {
+        ParametricTarget::Step => crate::parametric::step(rebuilt, part, mode),
+        #[cfg(feature = "fusion")]
+        ParametricTarget::Fusion => crate::write_fusion(rebuilt, part, mode)
+            .map(Into::into)
+            .map_err(Into::into),
+        #[cfg(feature = "inventor")]
+        ParametricTarget::Inventor => crate::export_inventor(rebuilt, part, mode)
+            .map(Into::into)
+            .map_err(Into::into),
+        #[cfg(feature = "solidworks")]
+        ParametricTarget::Solidworks => crate::write_solidworks(rebuilt, part, mode)
+            .map(Into::into)
+            .map_err(Into::into),
+    }
+}
 
 /// A conversion with its input, budget, options and expected losses fixed
 #[derive(Debug)]

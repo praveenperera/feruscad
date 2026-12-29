@@ -53,6 +53,19 @@ impl Loss {
             )
     }
 
+    // A direct NURBS carrier has a solved surface but no generating
+    // operation. Keep the decoder's notice. Other untyped records still
+    // refuse import, including mixed lists of missing record kinds.
+    fn is_spline_history(code: &str, message: &str) -> bool {
+        if code != "geometry.solved-record-untyped" {
+            return false;
+        }
+        let Some((total, surfaces)) = message.trim_end_matches('.').split_once(
+            " solved-record application/refinement record(s) were not transferred: cached-procedural-surface-untyped="
+        ) else { return false };
+        total == surfaces && total.parse::<usize>().is_ok()
+    }
+
     fn from_code(code: &str) -> Self {
         match code {
             "xref.member-missing" | "xref.member-undecoded" | "assembly.components-external" => {
@@ -227,6 +240,16 @@ fn inspect(bytes: &[u8], expanded_bytes: usize, inv: &mut Inventory) -> Result<E
             Transfer::imported("document", "decoder", Outcome::Unsupported, "fusion_loss")
                 .detail(format!("{code}: {}", loss.message)),
         );
+        if Loss::is_spline_history(code, &loss.message)
+            && ir.geometry.surfaces.iter().any(|s| {
+                matches!(
+                    s.geometry.solved(),
+                    Some(cadmpeg_ir::geometry::SolvedSurfaceGeometry::Nurbs(_))
+                )
+            })
+        {
+            continue;
+        }
         match Loss::from_code(code) {
             Loss::MissingBody => inv.definitions.unknown += 1,
             Loss::MissingMember => missing_member = true,
@@ -552,6 +575,18 @@ mod tests {
                 .contains("no active solid (2 rolled-back timeline steps)")
         );
         assert_eq!(inv.transfers[0].reason, "rolled_back_steps");
+    }
+
+    #[test]
+    fn spline_notice_excludes_unresolved_geometry() {
+        let code = "geometry.solved-record-untyped";
+        let message = "2 solved-record application/refinement record(s) were not transferred: cached-procedural-surface-untyped=2";
+        assert!(Loss::is_spline_history(code, message));
+        assert!(!Loss::is_spline_history(
+            code,
+            &format!("{message}, other=1")
+        ));
+        assert!(!Loss::is_spline_history(code, &message.replace("=2", "=1")));
     }
 
     #[test]

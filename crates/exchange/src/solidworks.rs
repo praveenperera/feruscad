@@ -23,10 +23,7 @@ use crate::{Origin, Outcome, Transfer};
 use cfb::{CompoundFile, Version};
 use eyre::{Result, ensure};
 use feruscad_files::{
-    parametric::{
-        Check, HistoryMode, Key, Origin as Source, ParametricModel, PlannedBody, Rebuilt, Status,
-        Work,
-    },
+    parametric::{HistoryMode, Key, ParametricModel, PlannedBody, Rebuilt, Work},
     parasolid::{ParasolidAssembly, ParasolidSchema, intent::Kept, write_parasolid_xb},
 };
 use feruscad_kernel::{Placement, Solid};
@@ -147,15 +144,6 @@ fn evidence(
     }
 }
 
-fn source(origin: Source) -> Origin {
-    match origin {
-        Source::Authored => Origin::Authored,
-        Source::Generated => Origin::Generated,
-        Source::Imported => Origin::Imported,
-        Source::Inferred => Origin::Inferred,
-    }
-}
-
 fn history_items(part: &PlannedBody, plan: Option<&lower::Plan>, why: &str) -> Vec<Transfer> {
     let owner = |name: &Key| plan.and_then(|p| p.features.get(name)).copied();
     let mut items = Vec::new();
@@ -166,7 +154,7 @@ fn history_items(part: &PlannedBody, plan: Option<&lower::Plan>, why: &str) -> V
                 let item = evidence(
                     name.as_str(),
                     property,
-                    source(origin),
+                    origin.into(),
                     Outcome::Translated,
                     if matches!(feature, graph::Owner::Repeat(_)) {
                         "pattern_instance"
@@ -183,7 +171,7 @@ fn history_items(part: &PlannedBody, plan: Option<&lower::Plan>, why: &str) -> V
                 evidence(
                     name.as_str(),
                     property,
-                    source(origin),
+                    origin.into(),
                     Outcome::Unsupported,
                     "stored_body",
                 )
@@ -200,7 +188,7 @@ fn history_items(part: &PlannedBody, plan: Option<&lower::Plan>, why: &str) -> V
         items.push(evidence(
             &format!("{step}/{}", index + 1),
             "constraint",
-            source(origin),
+            origin.into(),
             outcome,
             reason,
         ));
@@ -320,6 +308,13 @@ pub fn write_solidworks(
         }
         return Err(Error::Encoding(detail));
     }
+    let losses = crate::parametric::history_losses(planned);
+    if mode == HistoryMode::Strict && !losses.is_empty() {
+        return Err(Error::StrictHistoryRefused {
+            part: key.clone(),
+            reasons: losses,
+        });
+    }
     let (part, built) = rebuilt
         .extrusions(key)
         .ok_or_else(|| Error::UnknownPart(key.clone()))?;
@@ -417,32 +412,13 @@ pub fn write_solidworks(
             }
         }
     };
-    if planned.print.is_some() {
-        out.transfers.push(evidence(
-            key.as_str(),
-            "print",
-            Origin::Authored,
-            Outcome::Unsupported,
-            "print_orientation",
-        ));
-    }
-    for (requirement, status) in model.requirements() {
-        let mut item = evidence(
-            requirement.name.as_str(),
-            "requirement",
-            Origin::Authored,
-            Outcome::Invalidated,
-            match status {
-                Status::Failed { .. } => "source_requirement_failed",
-                Status::Measured => "recheck_after_export",
-                _ => "source_requirement_open",
-            },
-        );
-        if let Check::Formula { left, limit, right } = &requirement.check {
-            item = item.detail(format!("{left} {} {right}", limit.as_str()));
-        }
-        out.transfers.push(item);
-    }
+    out.transfers.extend(losses);
+    crate::parametric::local_intent(
+        model,
+        planned,
+        crate::ParametricTarget::Solidworks,
+        &mut out.transfers,
+    );
     Ok(out)
 }
 

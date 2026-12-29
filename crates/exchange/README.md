@@ -12,6 +12,22 @@ Portable, offline inspection and conversion of CAD solids, meshes, and 2D drawin
   - `inventor`: Autodesk Inventor (`.ipt`, `.iam`) reader with `InventorHistory` inspection, plus fixed and editable `export_inventor` writers.
   - `solidworks`: SOLIDWORKS (`.sldprt`, `.sldasm`) reader with `SolidworksHistory` inspection, plus `write_solidworks` and `write_solidworks_fixed` writers.
 
+## Exporting a parametric part
+
+Call `export_parametric(&rebuilt, &part_key, target, mode)` after
+`ParametricModel::rebuild()`. The part key selects a definition in local
+coordinates. Rebuild again after editing a parameter. `ParametricTarget::Step`
+writes AP242. The optional features enable `Fusion`, `Inventor` and
+`Solidworks` targets.
+
+`HistoryMode::Strict` requires editable construction. A refusal includes
+the affected items and reasons. `HistoryMode::AllowFixed` permits a checked
+fixed base with editable later features, or a fixed B-Rep of the rebuilt
+part. STEP always requires this mode. Inspect `editability` and `transfers`
+on the result for lost dependencies, omitted print instructions and checks
+that need to be repeated. A writer that cannot represent or verify the
+boundary returns an error without publishing bytes.
+
 ## Pipeline
 
 1. Supply raw bytes in `Inputs` (including any explicit sibling files for multi-file assemblies) and open a `Session` with `Exchange::open(inputs, Limits::default())`.
