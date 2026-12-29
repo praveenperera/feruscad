@@ -1,6 +1,7 @@
 //! Layers over a surface without tiny steps
 
-use crate::error::ShapeError;
+use crate::budget::Limit;
+use crate::error::{ShapeError, ShapeErrorKind::OverBudget};
 use crate::faces::chords::Chords;
 use crate::ids::{Id, Table, Triangle};
 use crate::offset::layer::{Layer, LayerSpec};
@@ -35,6 +36,31 @@ pub(super) struct EvenBase {
 }
 
 impl EvenBase {
+    /// A failed smoothing attempt leaves the original surface available. Only a budget
+    /// limit stops the search for a starting surface
+    fn first(
+        chord: f64,
+        mut smooth: impl FnMut(EvenLimits) -> Result<Option<Self>, ShapeError>,
+    ) -> Result<Option<Self>, Limit> {
+        for most in EVEN_MOVES {
+            for times in FACET_STEPS {
+                let limits = EvenLimits {
+                    step: times * chord,
+                    most: most * chord,
+                };
+                match smooth(limits) {
+                    Ok(Some(base)) => return Ok(Some(base)),
+                    Err(ShapeError {
+                        kind: OverBudget(limit),
+                        ..
+                    }) => return Err(limit),
+                    Ok(None) | Err(_) => continue,
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn layer(&self) -> Layer<'_> {
         Layer {
             solid: &self.solid,
@@ -57,20 +83,10 @@ impl Layer<'_> {
     /// Along the seam of a round, facets that miss each other by a few thousandths of a millimeter
     /// leave narrow triangles that stand upright. Each would get rounds as large as the depth of
     /// the layer, with thousands of triangles, and none of them shows in the result
-    pub(super) fn evened(self, stay: Stay) -> Result<Option<EvenBase>, ShapeError> {
-        let chord = self.spec.tolerance.chord;
-        for most in EVEN_MOVES {
-            for times in FACET_STEPS {
-                let limits = EvenLimits {
-                    step: times * chord,
-                    most: most * chord,
-                };
-                if let Some(even) = self.evened_below(limits, stay)? {
-                    return Ok(Some(even));
-                }
-            }
-        }
-        Ok(None)
+    pub(super) fn evened(self, stay: Stay) -> Result<Option<EvenBase>, Limit> {
+        EvenBase::first(self.spec.tolerance.chord, |limits| {
+            self.evened_below(limits, stay)
+        })
     }
 
     fn evened_below(self, limits: EvenLimits, stay: Stay) -> Result<Option<EvenBase>, ShapeError> {
@@ -150,5 +166,30 @@ impl Layer<'_> {
         }
         let mut around = sides.into_iter().flat_map(|h| s.fan(h));
         around.all(|k| self.kept[k.triangle()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EvenBase, Limit};
+    use crate::error::ShapeErrorKind::Tangled;
+
+    #[test]
+    fn a_tangled_step_leaves_the_other_steps_and_the_true_surface_available() {
+        let mut tries = Vec::new();
+        let base = EvenBase::first(0.25, |limits| {
+            tries.push((limits.most, limits.step));
+            Err(Tangled.into())
+        });
+        assert!(matches!(base, Ok(None)));
+        assert_eq!(tries, [(0.25, 0.5), (0.25, 0.25), (0.5, 0.5), (0.5, 0.25)]);
+
+        let mut count = 0;
+        let stopped = EvenBase::first(0.25, |_| {
+            count += 1;
+            Err(Limit::Stopped.into())
+        });
+        assert!(matches!(stopped, Err(Limit::Stopped)));
+        assert_eq!(count, 1);
     }
 }

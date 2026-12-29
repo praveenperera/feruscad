@@ -309,7 +309,7 @@ impl Edge {
     /// The balance point of the edge as a thin wire
     pub fn center(&self) -> V3 {
         let first = self.path[0];
-        // cut off decimals can put both ends of a short edge at one place
+        // a very short segment can have zero computed length
         if self.length == 0.0 {
             return first;
         }
@@ -330,7 +330,7 @@ impl Edge {
     ///
     /// Inside a facet it is the direction of the facet, and at a point between two facets the mean
     /// of both. Where the edge turns right back, it is the way on from there. Fails with `NoLength`
-    /// for an edge whose ends the cut off decimals of a file put at one place
+    /// if neither segment gives a direction
     pub fn tangent_at(&self, part: f64) -> Result<Direction, InspectError> {
         let (i, rest) = self.piece_at(part)?;
         let n = self.piece_count();
@@ -343,7 +343,7 @@ impl Edge {
         } else {
             here
         };
-        // a file with few decimals can leave a piece without a length
+        // use a single segment if the two directions cancel
         [here.unit() + other.unit(), here, other]
             .into_iter()
             .map(V3::unit)

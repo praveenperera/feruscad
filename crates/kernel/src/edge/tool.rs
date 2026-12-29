@@ -7,7 +7,7 @@ use crate::edge::error::Flaw;
 use crate::edge::work::Turn;
 use crate::error::{
     ShapeError,
-    ShapeErrorKind::{InsideOut, Tangled},
+    ShapeErrorKind::{Degenerate, InsideOut, Tangled},
 };
 use crate::faces::{FaceGeometry, FaceNumber};
 use crate::ids::{Id, PointId, Table, Triangle, id};
@@ -687,10 +687,10 @@ impl EdgeTool {
         let made = soup
             .outward()
             .and_then(|s| s.with_places(&of, &rounds).proven_tool())
-            .map_err(|e| match Flaw::from(e) {
-                // tools that cross each other or themselves have no room on the faces
-                Flaw::Tangled => Flaw::TooLarge,
-                other => other,
+            .map_err(|e| match e.kind {
+                // a ring can collapse before the tool crosses itself at the fit limit
+                Degenerate | Tangled => Flaw::TooLarge,
+                _ => Flaw::from(e),
             })?;
         Ok(EdgePart {
             solid: made,
@@ -1017,4 +1017,23 @@ fn skin_triangles(sides: usize, rings: usize) -> Vec<[(usize, usize); 3]> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EdgeTool, Flaw};
+    use crate::vector::{ORIGIN, v3};
+
+    #[test]
+    fn a_collapsed_tool_ring_calls_for_a_smaller_size() {
+        let x = v3(1., 0., 0.);
+        let y = v3(0., 1., 0.);
+        let z = v3(0., 0., 1.);
+        let rows = [vec![ORIGIN, x], vec![y, x + y]];
+        let full = EdgeTool::behind_wall(&rows, &[z, z]).unwrap();
+        assert_eq!(full.solid.volume(), 1.);
+        // the first ring has distinct point numbers on the front and back at one place
+        let collapsed = EdgeTool::behind_wall(&rows, &[ORIGIN, z]);
+        assert_eq!(collapsed.err(), Some(Flaw::TooLarge));
+    }
 }

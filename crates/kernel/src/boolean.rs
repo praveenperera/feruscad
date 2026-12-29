@@ -19,7 +19,6 @@ use crate::error::{
     ShapeError,
     ShapeErrorKind::{Nothing, Tangled},
 };
-use crate::facet::DEEP;
 use crate::ids::{Table, Triangle};
 use crate::in_file::grain;
 use crate::solid::{Draft, Solid};
@@ -505,16 +504,14 @@ fn proven_clean(
         if fair.is_some() {
             continue;
         }
-        let mild = clean.solid.flaws_near(&clean.changed, limits(DEEP))?;
-        if !mild.tangled {
-            let far = limits(SPECK / ROOM_TO_MOVE);
-            if clean.solid.flaws_near(&clean.changed, far)?.tangled {
-                continue;
-            }
+        let fallback = clean
+            .solid
+            .flaws_near(&clean.changed, limits(SPECK / ROOM_TO_MOVE))?;
+        if !fallback.tangled {
             fair = Some(Settled {
                 blemish: smudge.max(Blemish::Crossed),
                 solid: clean.solid,
-                skin: mild.skin,
+                skin: fallback.skin,
                 changed: clean.changed,
             });
         }

@@ -10,7 +10,7 @@ use std::path::Path;
 use color_eyre::eyre::{Context, Result, bail};
 
 /// Functions with a model: its name, the file, and how the function starts
-const MODELED: [(&str, &str, &str); 15] = [
+const MODELED: [(&str, &str, &str); 16] = [
     (
         "tree",
         "crates/kernel/src/tree.rs",
@@ -31,6 +31,7 @@ const MODELED: [(&str, &str, &str); 15] = [
         "crates/kernel/src/solid.rs",
         "fn of(points: &Table<PointId, V3>, triangles",
     ),
+    ("sides", "crates/kernel/src/solid.rs", "fn paired("),
     (
         "sides",
         "crates/kernel/src/solid.rs",

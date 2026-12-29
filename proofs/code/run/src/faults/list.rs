@@ -774,8 +774,8 @@ pub(super) const FAULTS: &[Fault] = &[
         "the code links a side with the near end of its chain",
         "crates/kernel/src/clip.rs",
         (
-            "links.push((h, end_of(other)));",
-            "links.push((h, end_of(one)));",
+            "links.push((h, end_of(other)?));",
+            "links.push((h, end_of(one)?));",
         ),
         Test(
             KERNEL,
