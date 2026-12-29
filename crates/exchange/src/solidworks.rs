@@ -284,7 +284,7 @@ pub fn write_solidworks(
     let planned = model
         .part(key)
         .ok_or_else(|| Error::UnknownPart(key.clone()))?;
-    let losses = crate::parametric::history_losses(planned);
+    let mut losses = crate::parametric::history_losses(planned);
     if planned.is_multi_body() {
         let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
         let detail = format!(
@@ -309,6 +309,28 @@ pub fn write_solidworks(
             });
         }
         return Err(Error::Encoding(detail));
+    }
+    if planned.wave2e_body().is_some() {
+        if mode == HistoryMode::Strict {
+            return Err(Error::StrictHistoryRefused {
+                part: key.clone(),
+                reasons: losses,
+            });
+        }
+        let built = rebuilt
+            .part(key)
+            .and_then(|p| p.single_body())
+            .ok_or_else(|| Error::UnknownPart(key.clone()))?;
+        let solid = crate::parametric::wave_boundary(planned, &built.solid, &mut losses);
+        let mut out = write_solidworks_fixed(key.as_str(), &solid, Placement::STILL)?;
+        out.transfers.extend(losses);
+        crate::parametric::fixed_intent(
+            model,
+            planned,
+            crate::ParametricTarget::Solidworks,
+            &mut out.transfers,
+        );
+        return Ok(out);
     }
     let (part, built) = rebuilt
         .extrusions(key)

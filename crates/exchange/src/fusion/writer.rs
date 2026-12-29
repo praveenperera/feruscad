@@ -339,7 +339,7 @@ pub fn write_fusion(
     let model = rebuilt.model();
     let unknown = || Error::UnknownPart(key.clone());
     let planned = model.part(key).ok_or_else(unknown)?;
-    let losses = crate::parametric::history_losses(planned);
+    let mut losses = crate::parametric::history_losses(planned);
     if planned.is_multi_body() {
         let names: Vec<_> = planned.body_names().map(Key::as_str).collect();
         let detail = format!(
@@ -370,6 +370,22 @@ pub fn write_fusion(
             part: key.clone(),
             reasons: losses,
         });
+    }
+    if planned.wave2e_body().is_some() {
+        let built = rebuilt
+            .part(key)
+            .and_then(|p| p.single_body())
+            .ok_or_else(|| Error::UnknownPart(key.clone()))?;
+        let solid = crate::parametric::wave_boundary(planned, &built.solid, &mut losses);
+        let mut out = write_fusion_fixed(key.as_str(), &solid, Placement::STILL)?;
+        out.transfers.extend(losses);
+        crate::parametric::fixed_intent(
+            model,
+            planned,
+            crate::ParametricTarget::Fusion,
+            &mut out.transfers,
+        );
+        return Ok(out);
     }
     let (plan, built) = rebuilt.extrusions(key).ok_or_else(unknown)?;
     let part = Part {

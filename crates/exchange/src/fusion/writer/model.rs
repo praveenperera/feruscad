@@ -934,7 +934,10 @@ impl Translation<'_> {
                     .iter()
                     .find(|(key, _)| key == k)
                     .ok_or_else(|| eyre!("missing parameter {k}"))?;
-                let expr = self.expr(formula).wrap_err_with(|| k.to_string())?;
+                let hole = crate::parametric::printer_hole(self.model.parameters(), k);
+                let expr = self
+                    .expr(hole.as_ref().unwrap_or(formula))
+                    .wrap_err_with(|| k.to_string())?;
                 Expr::Size(self.recipe.add_size(k.as_str(), expr)?)
             }
             FormulaExpr::Negative(a) => Expr::Negative(Box::new(self.lower_expr(a)?)),

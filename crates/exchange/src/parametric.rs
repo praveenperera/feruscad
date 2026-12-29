@@ -1,6 +1,9 @@
 //! Shared evidence for exporting a local definition from the parametric IR.
 
 use crate::{Origin, Outcome, Refusal, Transfer, brep::BrepJob};
+#[cfg(any(feature = "fusion", feature = "inventor", feature = "solidworks"))]
+use feruscad_files::parametric::{Formula, Parameters};
+
 use feruscad_files::parametric::{
     Check, HistoryMode, Key, Origin as Source, ParametricModel, PlannedPart, Rebuilt, Status,
 };
@@ -156,6 +159,14 @@ pub(crate) use ellipse::boundary;
 mod losses;
 pub(crate) use losses::history_losses;
 
+// Rebuild checked both diameters. Keep the arithmetic dependency in CAD
+// without stripping unrelated positive-length constraints from the model.
+#[cfg(any(feature = "fusion", feature = "inventor", feature = "solidworks"))]
+pub(crate) fn printer_hole(parameters: &Parameters, name: &Key) -> Option<Formula> {
+    let nominal = parameters.printer_rule(name)?.nominal()?;
+    Some(nominal.clone() + Formula::mm(parameters.printer()?.hole_compensation))
+}
+
 /// A single local definition never carries assembly placement or check verdicts.
 pub(crate) fn local_intent(
     model: &ParametricModel,
@@ -189,6 +200,52 @@ pub(crate) fn local_intent(
             "Support policy, piece count, brim and first-layer relief are not transferred",
         ));
     }
+    let m = &part.manufacturing;
+    let rules: Vec<_> = [
+        (m.auto_supports, "auto_supports"),
+        (m.auto_brim, "auto_brim"),
+        (m.brim.is_some(), "brim"),
+        (m.plate.is_some(), "plate"),
+        (m.spot.is_some(), "spot"),
+        (m.most_overhang.is_some(), "most_overhang"),
+        (m.least_contact.is_some(), "least_contact"),
+        (m.most_reach.is_some(), "most_reach"),
+        (m.body_gap.is_some(), "body_gap"),
+    ]
+    .into_iter()
+    .filter_map(|(set, name)| set.then_some(name))
+    .collect();
+    if !rules.is_empty() {
+        items.push(
+            omitted(&part.name, "manufacturing", "manufacturing_rules").detail(format!(
+                "These print rules remain local to FerusCAD: {}",
+                rules.join(", ")
+            )),
+        );
+    }
+    let parameters = model.parameters();
+    for (name, labels, selected) in parameters.choices() {
+        items.push(omitted(name, "choice", "choice_selector").detail(format!(
+            "Only the current selection ({selected}) drives export. The selector ({}) and lookup tables remain in FerusCAD",
+            labels.join(", ")
+        )));
+    }
+    if parameters.printer().is_some() {
+        items.push(omitted(model.name(), "printer", "printer_calibration").detail(
+            "The printer profile and calibration rules remain in FerusCAD. Export uses the current compensation and fit gaps",
+        ));
+    }
+    for (name, _) in parameters.formulas() {
+        if parameters
+            .printer_rule(name)
+            .and_then(|rule| rule.nominal())
+            .is_some()
+        {
+            items.push(omitted(name, "printer", "hole_diameter_checks").detail(
+                "Recheck that the nominal and compensated hole diameters are positive after edits",
+            ));
+        }
+    }
     for (requirement, status) in model.requirements() {
         let reason = match status {
             Status::Failed { .. } => "source_requirement_failed",
@@ -200,12 +257,30 @@ pub(crate) fn local_intent(
         item.consequence = match (&requirement.check, target) {
             (
                 Check::Clearance {
-                    between: [a, b], ..
+                    between: [a, b],
+                    gap,
+                    pulled,
+                    ..
                 },
                 _,
-            ) => Some(format!(
-                "Recheck clearance between {a} and {b} in the assembly"
-            )),
+            ) => {
+                let swept = parameters.is_keeps_clear(&requirement.name);
+                let check = if parameters.is_fit_of(&requirement.name) {
+                    format!("calibrated per-side fit clearance ({gap})")
+                } else if swept {
+                    format!("swept motion clearance (minimum {gap}) throughout the travel")
+                } else {
+                    "clearance".into()
+                };
+                let motion = if pulled.is_some() && !swept {
+                    " after the specified displacement"
+                } else {
+                    ""
+                };
+                Some(format!(
+                    "Recheck {check} between {a} and {b} in the assembly{motion}"
+                ))
+            }
             (Check::RestsOn { upper, lower, .. }, _) => Some(format!(
                 "Recheck that {upper} rests on {lower} in the assembly"
             )),
@@ -222,6 +297,54 @@ pub(crate) fn local_intent(
         };
         items.push(item);
     }
+}
+
+// Sweeps can leave the straight walls and tangent bends without recorded
+// supports. Recover only surfaces the kernel can verify on the same mesh.
+pub(crate) fn wave_boundary(
+    part: &PlannedPart,
+    source: &std::sync::Arc<feruscad_kernel::Solid>,
+    transfers: &mut Vec<Transfer>,
+) -> std::sync::Arc<feruscad_kernel::Solid> {
+    if let Some(body) = part.wave2e_body()
+        && body.first.as_rounded_pipe().is_some()
+        && let Ok(found) = source.with_surfaces_found(Some(1e-7))
+        && crate::brep::check_surfaces(source, std::iter::once(&found)).is_ok()
+    {
+        transfers.push(Transfer {
+            origin: Origin::Inferred,
+            outcome: Outcome::Translated,
+            ..omitted(&body.name, "geometry", "recovered_sweep_surfaces")
+                .detail("Recovered supporting surfaces from the rebuilt sweep within 0.0000001 mm")
+        });
+        return std::sync::Arc::new(found);
+    }
+    source.clone()
+}
+
+pub(crate) fn fixed_intent(
+    model: &ParametricModel,
+    part: &PlannedPart,
+    target: ParametricTarget,
+    transfers: &mut Vec<Transfer>,
+) {
+    let reason = if target == ParametricTarget::Step {
+        "step_fixed_dimensions"
+    } else {
+        "fixed_dimensions"
+    };
+    for (name, _) in model.parameters().formulas() {
+        transfers.push(omitted(name, "parameter", reason));
+    }
+    for (index, (step, origin, _)) in part.constraints().enumerate() {
+        transfers.push(Transfer {
+            item: format!("{step}/{}", index + 1),
+            origin: origin.into(),
+            outcome: Outcome::Invalidated,
+            ..omitted(step, "constraint", "fixed_sketch")
+        });
+    }
+    local_intent(model, part, target, transfers);
 }
 
 pub(super) fn step(
@@ -251,24 +374,20 @@ pub(super) fn step(
             reasons: transfers,
         });
     }
-    for (name, _) in model.parameters().formulas() {
-        transfers.push(omitted(name, "parameter", "step_fixed_dimensions"));
-    }
-    for (index, (step, origin, _)) in part.constraints().enumerate() {
-        transfers.push(Transfer {
-            item: format!("{step}/{}", index + 1),
-            origin: origin.into(),
-            outcome: Outcome::Invalidated,
-            ..omitted(step, "constraint", "fixed_sketch")
-        });
-    }
-    local_intent(model, part, ParametricTarget::Step, &mut transfers);
+    fixed_intent(model, part, ParametricTarget::Step, &mut transfers);
+    let mut plans = part.bodies();
     let bodies: Vec<_> = rebuilt
         .part(key)
         .ok_or_else(missing)?
         .bodies()
-        .zip(part.bodies())
-        .map(|(b, plan)| (b.name.to_string(), boundary(plan, &b.solid).painted()))
+        .map(|b| {
+            // Kernel recipes have no classic extrusion plan to restore.
+            let solid = plans.next().map_or_else(
+                || wave_boundary(part, &b.solid, &mut transfers),
+                |plan| boundary(plan, &b.solid),
+            );
+            (b.name.to_string(), solid.painted())
+        })
         .collect();
     let bytes = BrepJob::rebuilt_step(&bodies, &mut transfers)?;
     transfers.push(Transfer {

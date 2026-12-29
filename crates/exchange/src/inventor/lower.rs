@@ -57,8 +57,9 @@ impl<'a> Sizes<'a> {
             .get(name)
             .copied()
             .ok_or_else(|| eyre!("missing {key}"))?;
+        let hole = crate::parametric::printer_hole(self.source, key);
         let id = self
-            .expression(formula.view())
+            .expression(hole.as_ref().unwrap_or(formula).view())
             .and_then(|term| {
                 if TAKEN.contains(&name) {
                     self.add(name, term)

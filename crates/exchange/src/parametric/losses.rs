@@ -14,7 +14,84 @@ pub(crate) fn history_losses(part: &PlannedPart) -> Vec<Transfer> {
     for body in part.bodies() {
         construction(body, &mut losses);
     }
+    wave_construction(part, &mut losses);
     losses
+}
+
+// The kernel recipe types expose public views through PlannedPart.
+fn wave_construction(part: &PlannedPart, losses: &mut Vec<Transfer>) {
+    let Some(body) = part.wave2e_body() else {
+        return;
+    };
+    let mut first = Feature {
+        key: &body.name,
+        origin: Origin::Authored,
+        losses,
+    };
+    let shape = &body.first;
+    let kind = if let Some((operand,)) = shape.as_stock() {
+        first.tool(operand);
+        "stock"
+    } else if let Some((_, _, profile)) = shape.as_rounded_pipe() {
+        first.sketch(profile);
+        "rounded_pipe"
+    } else if let Some((_, sketch, target, _)) = shape.as_extrude_to() {
+        first.sketch(sketch);
+        first.tool(target);
+        "extrude_to"
+    } else if let Some((left, right)) = shape.as_minkowski() {
+        first.tool(left);
+        first.tool(right);
+        "minkowski"
+    } else if shape.as_bar().is_some() {
+        "bar"
+    } else if shape.as_frame().is_some() {
+        "frame"
+    } else if let Some((sketch, _)) = shape.as_roof() {
+        first.sketch(sketch);
+        "roof"
+    } else if shape.as_gear_drive().is_some() {
+        "gear_drive"
+    } else if shape.as_step_drive().is_some() {
+        "step_drive"
+    } else if shape.as_planetary_gears().is_some() {
+        "planetary_gears"
+    } else {
+        "unknown_kernel_shape"
+    };
+    first.kind("shape", kind);
+    for (key, op) in &body.then {
+        let mut feature = Feature {
+            key,
+            origin: Origin::Authored,
+            losses,
+        };
+        let kind = if op.as_split().is_some() {
+            "split"
+        } else if let Some((rounds,)) = op.as_fillet_each() {
+            for (filters, _) in rounds {
+                feature.filters(filters);
+            }
+            "fillet_each"
+        } else if let Some((filter, _)) = op.as_varying_fillet() {
+            feature.filters(filter);
+            "varying_fillet"
+        } else if let Some((filter, ..)) = op.as_uneven_chamfer() {
+            feature.filters(filter);
+            "uneven_chamfer"
+        } else if op.as_remove_faces().is_some() {
+            "remove_faces"
+        } else if op.as_raised().is_some() {
+            "raised"
+        } else if op.as_engraved().is_some() {
+            "engraved"
+        } else if op.as_pierced().is_some() {
+            "pierced"
+        } else {
+            "unknown_kernel_operation"
+        };
+        feature.kind("shape_operation", kind);
+    }
 }
 
 fn construction(body: &PlannedBody, losses: &mut Vec<Transfer>) {

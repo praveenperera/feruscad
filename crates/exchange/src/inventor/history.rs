@@ -776,12 +776,46 @@ pub fn export_inventor(
             reasons: losses,
         });
     }
+    let failure = |err: eyre::Report| InventorExportError::Solid(format!("{err:#}"));
+    if planned.wave2e_body().is_some() {
+        let built = rebuilt
+            .part(key)
+            .and_then(|p| p.single_body())
+            .ok_or_else(|| InventorExportError::UnknownPart(key.clone()))?;
+        let solid = crate::parametric::wave_boundary(planned, &built.solid, &mut losses);
+        let stage = Stage::new(solid).map_err(failure)?;
+        let body = stage.body().map_err(failure)?;
+        let bytes = super::write_model_body(
+            body,
+            Placement::STILL,
+            rebuilt.model().name().as_str(),
+            key.as_str(),
+        )
+        .map_err(failure)?;
+        let (saved, lengths_mm) =
+            super::readback::checked(&bytes, &Graph::default(), &[]).map_err(failure)?;
+        super::verify_body(body, &saved, Placement::STILL).map_err(failure)?;
+        losses.extend(super::notices(Outcome::Translated));
+        crate::parametric::fixed_intent(
+            rebuilt.model(),
+            planned,
+            crate::ParametricTarget::Inventor,
+            &mut losses,
+        );
+        return Ok(InventorExport {
+            bytes,
+            editability: InventorEditability::CheckedFixedSolid,
+            transfers: losses,
+            native_validation: NATIVE_STATUS,
+            solid: saved.solid,
+            lengths_mm,
+        });
+    }
     let (part, built) = rebuilt
         .extrusions(key)
         .ok_or_else(|| InventorExportError::UnknownPart(key.clone()))?;
     let (part, built) = (part.as_ref(), built.as_ref());
     let ceiling = stock_ceiling(rebuilt.model(), part);
-    let failure = |err: eyre::Report| InventorExportError::Solid(format!("{err:#}"));
     let steps: Vec<_> = std::iter::once((&part.first.name, part.first.origin()))
         .chain(part.then.iter().map(|s| (&s.name, s.origin.into())))
         .collect();

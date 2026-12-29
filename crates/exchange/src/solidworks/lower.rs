@@ -408,6 +408,8 @@ impl Compiler<'_> {
                 q.dimension == Dimension::LENGTH || q.dimension == Dimension::NONE,
                 "unsupported units for {name}"
             );
+            let hole = crate::parametric::printer_hole(self.parameters, name);
+            let f = hole.as_ref().unwrap_or(f);
             let rhs = if !f.is_fixed() {
                 self.expression(f.view())?
             } else if q.dimension == Dimension::LENGTH {
