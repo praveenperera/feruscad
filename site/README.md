@@ -49,6 +49,10 @@ Use the arrow keys on the model tabs or the dropdown in the top left of the 3D v
 The dropdown uses the same two groups in the same order. On mobile the viewer stays
 above the controls until you scroll past the model.
 
+Zoom, pan and orbit stay while you change sliders, run code or return to the example. The build plate,
+the cross-section and the rest of the view stay too. **Reset** in the viewer or `R` frames the model again,
+and so does a change of model.
+
 - **Customize** has sliders for numbers and buttons for choices. Battery size defaults to AA.
   The **18650** button sets `battery=Li18650` in the export command and `.Li18650` in the source.
 - **Code** lets you edit the program. **Run** or `Cmd/Ctrl+Enter` updates the model and controls.
@@ -76,6 +80,16 @@ instead of `finish`. Checks that are already running get 100 ms to end before th
 worker, which reuses the compiled module.
 Build it with `site/build-showcase-wasm.sh` for live local previews. Browsing models or editing
 text alone does not load it.
+
+### How the view stays through a rebuild
+
+Each rebuild opens a new viewer page. Before the old one goes, `app.js` reads its view with `window.fcadViewer.view()`
+and puts that text in `data-fcad-view` on the iframe. The new page starts from it, so its first frame already has the
+right camera. A page that is still loading is never asked, and a change of model removes the attribute.
+Treat the text as opaque: `crates/view/src/viewer/template.html` both writes and reads it.
+
+Viewer pages from an older template have neither side of this and open with the default view. After a change
+of the template, rebuild `demos/*/viewer.html` and `demos/feruscad_model.wasm.gz` and deploy them together.
 
 ## Rebuild the demos and the docs
 

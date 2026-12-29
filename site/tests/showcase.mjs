@@ -3192,6 +3192,305 @@ fn build() -> Result<Design> {
     await Promise.all([VIEWPORTS[0], ...SHORT_IPHONE_VIEWPORTS].map(checkEarlyPreview));
   }
 
+  // The zoom, pan and orbit of the 3D view stay through rebuilds of one model, and a new model or Reset frames the parts again
+  const verifyViewerCamera = async (vp) => {
+    const hasWasm = existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"));
+    const errors = [];
+    const context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      hasTouch: vp.hasTouch,
+      isMobile: vp.isMobile,
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+    // each viewer page notes the axes of its first drawn frame, which show the orbit that a person sees first
+    await page.addInitScript(() => {
+      if (window === window.top) return;
+      new MutationObserver((_, observer) => {
+        const axes = document.getElementById("axesSvg");
+        if (!axes?.childElementCount) return;
+        window.firstAxes = axes.innerHTML;
+        observer.disconnect();
+      }).observe(document, { childList: true, subtree: true });
+    });
+    // refuses the checks of one build on request, after its preview has shown
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      const RealWorker = window.Worker;
+      window.Worker = class RefusingWorker extends RealWorker {
+        postMessage(message) {
+          if (message.op !== "finish" || !window.refuseChecks) return super.postMessage(message);
+          window.refuseChecks = false;
+          const summary = { check_text: "refused: walls too thin\n", errors: ["walls too thin"] };
+          const result = { ok: false, viewerHtml: "", threemfBytes: new Uint8Array(0), patchedSource: "", summary };
+          this.onmessage({ data: { protocol: message.protocol, id: message.id, op: message.op, result } });
+        }
+      };
+    });
+    await page.goto(`${origin}/`, { waitUntil: "networkidle" });
+
+    const viewer = page.frameLocator("#demo-view");
+    const readView = () => page.evaluate(() => {
+      const frame = document.getElementById("demo-view");
+      const shield = document.querySelector(".stage .shield");
+      return {
+        ...JSON.parse(frame.contentWindow.fcadViewer.view()),
+        axes: frame.contentDocument.getElementById("axesSvg").innerHTML,
+        firstAxes: frame.contentWindow.firstAxes,
+        shielded: shield ? !shield.hidden : null,
+      };
+    });
+    // runs `change` and waits until the last page that it asked for has replaced the present one and has drawn
+    const afterNewPage = async (label, change, protocol) => {
+      await page.evaluate(() => { window.pageBefore = document.getElementById("demo-view").contentDocument; });
+      await change();
+      await page.waitForFunction((want) => {
+        const frame = document.getElementById("demo-view");
+        return frame.contentDocument !== window.pageBefore &&
+          frame.contentWindow.location.href.split("#")[0] === document.getElementById("demo-open").href &&
+          frame.contentDocument?.readyState === "complete" &&
+          frame.contentWindow.location.protocol === want;
+      }, protocol);
+      assert.equal(
+        await page.evaluate(() => typeof document.getElementById("demo-view").contentWindow.fcadViewer),
+        "object",
+        `${label}: the viewer page cannot hand over its view. Rebuild demos/*/viewer.html, or the model bundle with site/build-showcase-wasm.sh`,
+      );
+      await page.waitForFunction(() => !!document.getElementById("demo-view").contentWindow.firstAxes);
+      return readView();
+    };
+    const showStage = async () => {
+      await page.evaluate(() => {
+        const bench = document.querySelector(".bench");
+        window.scrollTo({ top: bench.getBoundingClientRect().top + window.scrollY, behavior: "instant" });
+      });
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    };
+    const drawn = () => page.evaluate(() => new Promise((done) => {
+      const own = document.getElementById("demo-view").contentWindow;
+      own.requestAnimationFrame(() => own.requestAnimationFrame(done));
+    }));
+    const cdp = vp.hasTouch ? await context.newCDPSession(page) : null;
+    const touch = (type, points) => cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: points.map(([x, y], id) => ({ x: Math.round(x), y: Math.round(y), id })),
+    });
+    // orbits, zooms and pans as a person does, and checks that each of them moved the camera
+    const moveCamera = async (label) => {
+      await showStage();
+      const box = await page.locator("#demo-view").boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const before = await readView();
+      // the camera stops straight above the parts, so a drag near there goes back down
+      const tilt = before.camera?.pitch > 1 ? -1 : 1;
+      if (vp.hasTouch) {
+        const shield = page.locator(".stage .shield");
+        if (await shield.isVisible()) await shield.click();
+        await touch("touchStart", [[x, y]]);
+        await touch("touchMove", [[x + 30, y + 12 * tilt]]);
+        await touch("touchMove", [[x + 60, y + 20 * tilt]]);
+        await touch("touchEnd", []);
+        await touch("touchStart", [[x - 30, y], [x + 30, y]]);
+        await touch("touchMove", [[x - 35, y + 10], [x + 45, y + 10]]);
+        await touch("touchMove", [[x - 40, y + 15], [x + 60, y + 15]]);
+        await touch("touchEnd", []);
+      } else {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 90, y + 40 * tilt, { steps: 3 });
+        await page.mouse.up();
+        await page.mouse.wheel(0, -240);
+        await page.mouse.down({ button: "right" });
+        await page.mouse.move(x + 130, y + 15, { steps: 3 });
+        await page.mouse.up({ button: "right" });
+      }
+      // the wheel reaches the page after the call returns
+      await page.waitForFunction(
+        (dist) => {
+          const camera = JSON.parse(document.getElementById("demo-view").contentWindow.fcadViewer.view()).camera;
+          return camera && camera.dist !== dist;
+        },
+        before.camera?.dist ?? null,
+      );
+      await drawn();
+      const after = await readView();
+      assert.ok(after.camera, `${label}: input must move the camera`);
+      assert.notEqual(after.axes, before.axes, `${label}: the drag must orbit`);
+      assert.ok(after.camera.target.every(Number.isFinite) && after.camera.dist > 0);
+      if (before.camera) {
+        for (const key of ["yaw", "pitch", "dist", "target"]) {
+          assert.notDeepEqual(after.camera[key], before.camera[key], `${label}: ${key} must change`);
+        }
+      }
+      return after;
+    };
+    const assertKept = (label, got, want, { inSight = true } = {}) => {
+      assert.deepEqual(got.camera, want.camera, `${label}: zoom, pan and orbit must stay`);
+      assert.equal(got.link, want.link, `${label}: the rest of the view must stay`);
+      assert.equal(got.firstAxes, want.axes, `${label}: the first frame must already have the kept orbit`);
+      assert.equal(got.axes, want.axes, `${label}: the orbit must stay after the first frame`);
+      // a viewer that a click scrolled out of sight asks for a tap again, with or without a rebuild
+      if (vp.hasTouch && inSight) assert.equal(got.shielded, false, `${label}: a rebuild must not block touch again`);
+    };
+    const assertFramed = (label, got, axes) => {
+      assert.equal(got.camera, null, `${label}: the camera must frame the parts by itself`);
+      assert.equal(got.link, "", `${label}: nothing else of the view may stay`);
+      assert.equal(got.firstAxes, axes, `${label}: the first frame must have the default orbit`);
+      assert.equal(got.axes, axes, `${label}: the default orbit must stay`);
+    };
+    // calls that a rebuild, an early preview and a rollback make, with `null` for the static page
+    const setViewer = (...pages) => page.evaluate(({ pages, html }) => {
+      const api = window.FERUSCAD_SHOWCASE;
+      for (const own of pages) {
+        if (!api.setViewerHtml(api.getActiveSlug(), own === null ? null : html, api.getSelectionToken())) {
+          throw new Error("setViewerHtml refused the active model");
+        }
+      }
+    }, { pages, html: staticHtml });
+    // the share of pixels that clearly differ between two screenshots
+    const changedShare = (one, other) => page.evaluate(async (pictures) => {
+      const [a, b] = await Promise.all(pictures.map(async (text) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${text}`;
+        await image.decode();
+        const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d");
+        canvas.drawImage(image, 0, 0);
+        return canvas.getImageData(0, 0, image.width, image.height).data;
+      }));
+      if (a.length !== b.length) throw new Error("the screenshots have different sizes");
+      let changed = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if ([0, 1, 2].some((channel) => Math.abs(a[i + channel] - b[i + channel]) > 16)) changed += 1;
+      }
+      return changed / (a.length / 4);
+    }, [one, other].map((own) => own.toString("base64")));
+    const slide = (name, value) => page.locator(`#demo-params input[data-param="${name}"]`).evaluate((el, next) => {
+      el.value = next;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }, value);
+
+    let staticHtml = readFileSync(join(SITE_DIR, "demos", "drawer-organizer", "viewer.html"), "utf8");
+    await showStage();
+    await page.waitForFunction(() => document.getElementById("demo-view").contentDocument?.getElementById("axesSvg")?.childElementCount > 0);
+    const { camera: firstCamera, axes: isoAxes } = await readView();
+    assert.equal(firstCamera, null, `${vp.name}: the first page must frame the parts by itself`);
+
+    const framedPicture = await page.locator("#demo-view").screenshot();
+    let held = await moveCamera(`${vp.name} drawer-organizer`);
+    if (hasWasm) {
+      const refused = await afterNewPage(`${vp.name} refused checks`, async () => {
+        await page.evaluate(() => { window.refuseChecks = true; });
+        await slide("width", "160");
+        await page.waitForFunction(() => document.getElementById("playground-status").dataset.state === "error");
+      }, "http:");
+      assertKept(`${vp.name} refused checks`, refused, held);
+      assertKept(`${vp.name} slider`, await afterNewPage(`${vp.name} slider`, () => slide("width", "180"), "blob:"), held);
+      await page.waitForFunction(() => document.getElementById("playground-status").dataset.state === "ready");
+      held = await moveCamera(`${vp.name} rebuilt page`);
+      await page.click("#code-tab");
+      await page.locator("#demo-editor").evaluate((el) => {
+        el.value = el.value.replace("input width: Length = 180mm", "input width: Length = 170mm");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const ran = await afterNewPage(`${vp.name} Run`, () => page.click("#playground-run"), "blob:");
+      assertKept(`${vp.name} Run`, ran, held, { inSight: false });
+      await page.waitForFunction(() => document.getElementById("playground-status").dataset.state === "ready");
+      const example = await afterNewPage(`${vp.name} Reset to example`, () => page.click("#playground-reset"), "http:");
+      assertKept(`${vp.name} Reset to example`, example, held, { inSight: false });
+      await page.click("#customize-tab");
+      held = await moveCamera(`${vp.name} example again`);
+    }
+
+    // the same page with the same view must also look the same, apart from noise at the edges
+    await showStage();
+    const picture = await page.locator("#demo-view").screenshot();
+    assert.ok(await changedShare(framedPicture, picture) > 0.02, `${vp.name}: a moved camera must show in the picture`);
+    assertKept(`${vp.name} rebuild`, await afterNewPage(`${vp.name} rebuild`, () => setViewer("html"), "blob:"), held);
+    await drawn();
+    assert.ok(await changedShare(picture, await page.locator("#demo-view").screenshot()) < 0.001, `${vp.name}: an equal rebuild must look the same`);
+
+    assertKept(`${vp.name} rapid`, await afterNewPage(`${vp.name} rapid`, () => setViewer("html", "html", "html"), "blob:"), held);
+    const staggered = await afterNewPage(`${vp.name} staggered`, async () => {
+      for (const pause of [5, 20, 45, 90, 0]) {
+        await setViewer("html");
+        await page.waitForTimeout(pause);
+      }
+    }, "blob:");
+    assertKept(`${vp.name} staggered`, staggered, held);
+    await page.waitForTimeout(300);
+    assertKept(`${vp.name} after all loads`, await readView(), held);
+
+    const rolledBack = await afterNewPage(`${vp.name} rollback to the last good page`, () => setViewer("html", "html"), "blob:");
+    assertKept(`${vp.name} rollback to the last good page`, rolledBack, held);
+    held = await moveCamera(`${vp.name} between rebuilds`);
+    assertKept(`${vp.name} rollback to the static page`,
+      await afterNewPage(`${vp.name} rollback to the static page`, () => setViewer("html", null), "http:"), held);
+    held = await moveCamera(`${vp.name} static page again`);
+    await afterNewPage(`${vp.name} rebuild before defaults`, () => setViewer("html"), "blob:");
+    const defaults = await afterNewPage(`${vp.name} restoreDefaults`, () => page.evaluate(() => {
+      const api = window.FERUSCAD_SHOWCASE;
+      api.restoreDefaults(api.getActiveSlug(), api.getSelectionToken());
+    }), "http:");
+    assertKept(`${vp.name} restoreDefaults`, defaults, held);
+
+    // both ways to reset the view also reset what the next rebuild opens with
+    for (const [name, reset] of [
+      ["Reset", () => viewer.locator("#btnReset").evaluate((el) => el.click())],
+      ["R", () => viewer.locator("body").evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true })))],
+    ]) {
+      await moveCamera(`${vp.name} before ${name}`);
+      await reset();
+      await drawn();
+      assert.deepEqual([(await readView()).camera, (await readView()).axes], [null, isoAxes], `${vp.name}: ${name} must frame the parts`);
+      assertFramed(`${vp.name} rebuild after ${name}`,
+        await afterNewPage(`${vp.name} rebuild after ${name}`, () => setViewer("html"), "blob:"), isoAxes);
+    }
+
+    // each way to another model frames it anew, also when a rebuild follows before its page has loaded
+    const pick = (slug) => page.evaluate((next) => {
+      const select = document.getElementById("demo-view").contentDocument.getElementById("fcad-model-select");
+      select.value = next;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }, slug);
+    const tab = (slug) => page.locator(`#d-${slug}`).evaluate((el) => el.click());
+    for (const [slug, choose] of [["battery-tray", tab], ["wall-bracket", tab], ["drawer-organizer", pick]]) {
+      held = await moveCamera(`${vp.name} before ${slug}`);
+      assertKept(`${vp.name} rebuild before ${slug}`,
+        await afterNewPage(`${vp.name} rebuild before ${slug}`, () => setViewer("html"), "blob:"), held);
+      const opened = await afterNewPage(`${vp.name} ${slug}`, () => choose(slug), "http:");
+      assertFramed(`${vp.name} ${slug}`, opened, isoAxes);
+      if (vp.hasTouch) assert.equal(opened.shielded, true, `${vp.name} ${slug}: a new model must ask for a tap again`);
+    }
+    await moveCamera(`${vp.name} before a switch with a rebuild`);
+    const switched = await afterNewPage(`${vp.name} switch with a rebuild`, () => page.evaluate((html) => {
+      const api = window.FERUSCAD_SHOWCASE;
+      api.selectTab("d-battery-tray");
+      api.selectTab("d-drawer-organizer");
+      api.setViewerHtml("drawer-organizer", html, api.getSelectionToken());
+    }, staticHtml), "blob:");
+    assertFramed(`${vp.name} switch with a rebuild`, switched, isoAxes);
+
+    // a camera belongs to what it looks at, so the build plate and the axis that points up stay with it
+    staticHtml = readFileSync(join(SITE_DIR, "demos", "plant-pot", "viewer.html"), "utf8");
+    await afterNewPage(`${vp.name} plant-pot`, () => tab("plant-pot"), "http:");
+    await viewer.locator("#btnUp").evaluate((el) => el.click());
+    held = await moveCamera(`${vp.name} Y up`);
+    assert.equal(held.link, "#up=y");
+    assertKept(`${vp.name} Y up`, await afterNewPage(`${vp.name} Y up`, () => setViewer("html"), "blob:"), held);
+    await viewer.locator("#btnPlate").evaluate((el) => el.click());
+    held = await moveCamera(`${vp.name} build plate`);
+    assert.match(held.link, /^#view=plate-\d+&up=y$/);
+    assertKept(`${vp.name} build plate`, await afterNewPage(`${vp.name} build plate`, () => setViewer("html"), "blob:"), held);
+    assert.equal(await viewer.locator("#btnPlate").getAttribute("class"), "active");
+
+    assert.deepEqual(errors, [], `${vp.name} camera errors: ${errors.join("; ")}`);
+    await context.close();
+    console.log(`PASS ${vp.name} (${vp.width}x${vp.height}): zoom, pan and orbit stay through rebuilds and rollback, and reset with the view or model`);
+  };
+  await Promise.all([...VIEWPORTS, SHORT_IPHONE_VIEWPORTS[0]].map(verifyViewerCamera));
+
   assert.deepEqual(notFound, [], `404 requests: ${notFound.join(", ")}`);
   console.log("ALL SHOWCASE CHECKS PASSED");
 } finally {

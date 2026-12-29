@@ -1215,6 +1215,17 @@ select {
   function resetCamera() {
     lookFrom("iso");
   }
+
+  function holdCamera(camera) {
+    state.look = null;
+    state.yaw = camera.yaw;
+    state.pitch = camera.pitch;
+    state.dist = camera.dist;
+    state.target = camera.target;
+    state.moved = true;
+    state.dirty = true;
+  }
+
   function updateHeaderDims() {
     var b = activePartBounds();
     var sx = b[3] - b[0], sy = b[4] - b[1], sz = b[5] - b[2];
@@ -1674,7 +1685,10 @@ select {
   }
 
   function applyHash() {
-    var want = FCAD.readHash(location.hash);
+    showView(FCAD.readHash(location.hash), null);
+  }
+
+  function showView(want, camera) {
     var hide = want.hide || [], ghost = want.ghost || [];
     gpuParts.forEach(function (p) {
       p.visible = hide.indexOf(p.name) < 0;
@@ -1696,6 +1710,9 @@ select {
     }
     setExplode(want.explode || 0);
     lookFrom(want.look || "iso");
+    // a camera aimed at a plate that this model does not have would show nothing
+    var isSamePlace = state.mode === (want.mode || "assembled") && (!want.plate || want.plate === state.plate);
+    if (camera && isSamePlace) holdCamera(camera);
     state.cutOn = !!want.cut;
     if (want.cut) {
       state.cutAxis = want.cut.axis;
@@ -1707,6 +1724,32 @@ select {
     state.dirty = true;
   }
   window.addEventListener("hashchange", applyHash);
+
+  // The view as text, for a page that replaces this one by a rebuilt model. The camera is null while it frames the parts by itself
+  function writeView() {
+    return JSON.stringify({
+      link: hashNow(),
+      camera: state.moved
+        ? { yaw: state.yaw, pitch: state.pitch, dist: state.dist, target: state.target } : null
+    });
+  }
+
+  function readCamera(own) {
+    if (!own || !Array.isArray(own.target) || own.target.length !== 3) return null;
+    var isWhole = [own.yaw, own.pitch, own.dist].concat(own.target).every(Number.isFinite) && own.dist > 0;
+    return isWhole ? { yaw: own.yaw, pitch: own.pitch, dist: own.dist, target: own.target.slice() } : null;
+  }
+
+  // The view that a same-origin host gives in `data-fcad-view` of its iframe, or null
+  function givenView() {
+    var host = window.frameElement;
+    var text = host && host.getAttribute("data-fcad-view");
+    if (!text) return null;
+    try {
+      var own = JSON.parse(text);
+      return { want: FCAD.readHash(String(own.link || "")), camera: readCamera(own.camera) };
+    } catch (e) { return null; }
+  }
 
   // safe same-origin hook for an embedding page to trigger viewer controls
   window.addEventListener("message", function (ev) {
@@ -2298,7 +2341,13 @@ select {
   }
 
   resize();
-  applyHash();
+  var given = givenView();
+  if (given) {
+    showView(given.want, given.camera);
+  } else {
+    applyHash();
+  }
+  window.fcadViewer = { view: writeView };
   requestAnimationFrame(frame);
 })();
 </script>

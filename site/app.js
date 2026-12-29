@@ -590,7 +590,29 @@ function swapBlobUrl(slot, nextUrl) {
   activeBlobUrls[slot] = nextUrl || null;
 }
 
+// The page in the viewer owns its zoom, pan and orbit. While a rebuilt page replaces it, the iframe holds them for the new page
+let leavingPage = null;
+
+function holdView(view) {
+  const page = view.contentDocument;
+  // a page on its way out has handed over its view already, or shows another model
+  if (!page || page === leavingPage) return;
+  const own = view.contentWindow.fcadViewer?.view();
+  if (own) view.dataset.fcadView = own;
+}
+
+function replaceViewer(view, url) {
+  holdView(view);
+  navigateViewer(view, url);
+}
+
+function openNewModel(view, url) {
+  delete view.dataset.fcadView;
+  navigateViewer(view, url);
+}
+
 function navigateViewer(view, url) {
+  leavingPage = view.contentDocument;
   view.removeAttribute("srcdoc");
   // keep viewer updates out of the browser history
   try {
@@ -677,7 +699,7 @@ function setViewerHtml(slug, html = null, token = undefined) {
     swapBlobUrl("viewer", viewerUrl);
     viewerCustomized = true;
     openLink.href = viewerUrl;
-    navigateViewer(view, viewerUrl);
+    replaceViewer(view, viewerUrl);
     return true;
   }
   const staticPath = `demos/${slug}/viewer.html`;
@@ -685,7 +707,7 @@ function setViewerHtml(slug, html = null, token = undefined) {
   openLink.href = staticPath;
   if (viewerCustomized) {
     viewerCustomized = false;
-    navigateViewer(view, new URL(staticPath, location.href).href);
+    replaceViewer(view, new URL(staticPath, location.href).href);
   }
   return true;
 }
@@ -890,7 +912,7 @@ function show(tab) {
   const view = byId("demo-view");
   view.title = `Interactive 3D view: ${tab.textContent.trim()}`;
   view.closest(".stage").querySelector(".shield")?.removeAttribute("hidden");
-  navigateViewer(view, new URL(`${folder}/viewer.html`, location.href).href);
+  openNewModel(view, new URL(`${folder}/viewer.html`, location.href).href);
 }
 
 // clean integration surface for interactive parameter sliders in stage 2
@@ -1146,7 +1168,10 @@ function enhanceViewerFrame(frame) {
 }
 
 for (const frame of document.querySelectorAll(".stage iframe")) {
-  frame.addEventListener("load", () => enhanceViewerFrame(frame));
+  frame.addEventListener("load", () => {
+    if (frame.contentDocument !== leavingPage) leavingPage = null;
+    enhanceViewerFrame(frame);
+  });
   if (frame.contentDocument?.readyState === "complete") enhanceViewerFrame(frame);
 }
 
