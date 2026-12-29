@@ -312,14 +312,18 @@ impl Solid {
     pub fn join_all(solids: &[Self]) -> Result<Self> {
         let made = kernel::Solid::join_all(&inner(solids)).step("join")?;
         let all = histories(solids);
-        Ok(Transform::Join
+        let joined = Transform::Join
             .on(&solids[0], &solids[1..])
-            .describe(made, OperationShape::Join(all))
-            .with_recipe(SolidRecipe::boolean(
+            .describe(made, OperationShape::Join(all));
+        Ok(if let [only] = solids {
+            joined.with_recipe(only.recipe().clone())
+        } else {
+            joined.with_recipe(SolidRecipe::boolean(
                 &solids[0],
                 Boolean::Join,
                 &solids[1..],
-            )))
+            ))
+        })
     }
 
     /// What is left of it without any of the tools, in one step

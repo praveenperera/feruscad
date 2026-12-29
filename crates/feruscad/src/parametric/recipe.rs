@@ -186,7 +186,7 @@ pub(crate) enum SolidRecipe {
     },
     Unsupported {
         kind: OperationKind,
-        output: Arc<kernel::Solid>,
+        triangles: usize,
     },
 }
 

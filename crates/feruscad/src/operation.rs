@@ -387,7 +387,7 @@ impl OperationResult {
             Node::Imported => SolidRecipe::Imported(output.clone()),
             _ => SolidRecipe::Unsupported {
                 kind: node.operation().expect("an evaluated operation"),
-                output: output.clone(),
+                triangles: output.triangle_count(),
             },
         };
         Solid(

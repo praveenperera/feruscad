@@ -35,9 +35,10 @@ even chamfers. Use `SolvedSketch::polygon` or `SolvedSketch::with_holes` to
 keep the pins and rules. The model replaces dashes in names with underscores
 and assigns keys to unnamed features.
 
-Through and blind drills follow changes to the stock dimensions. A blind
-hole keeps its depth from the entry plane. Capture fails if it cannot
-determine a safe entry plane or if the blind hole starts on a recessed face.
+Through drills follow changes to the stock dimensions. A blind hole keeps
+its depth from the outer surface of a block, cylinder, extrusion or imported
+solid. Capture rejects a blind hole if it cannot trace the mouth to that
+surface, including after a Boolean operation, another hole or a face edit.
 
 A separate alias for selected faces, including a painted tag, produces a
 partial capture. If a later feature needs the omitted alias, capture reports

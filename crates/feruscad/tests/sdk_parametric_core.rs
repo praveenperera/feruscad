@@ -870,3 +870,120 @@ fn centered_curved_and_drilled_faces_keep_sketches_after_edits() {
         );
     }
 }
+
+fn refuse_compound_mouth(stock: Solid, z: f64) {
+    let drilled = stock
+        .drill(Drill::blind(at(0., 0., z), -Direction::Z, mm(1.), mm(3.)))
+        .unwrap();
+    refused(&drilled, "blind drill mouth");
+}
+
+#[test]
+fn blind_mouth_is_not_the_maximum_of_joined_tools() {
+    let neighbor = Solid::block(mm(8.), mm(10.), mm(10.), at(16., 0., 0.)).unwrap();
+    refuse_compound_mouth(plate().join(&neighbor).unwrap(), 5.);
+}
+
+#[test]
+fn blind_mouth_is_not_the_uncut_stock_of_an_intersection() {
+    let limit = Solid::block(mm(10.), mm(10.), mm(12.), Point3::ORIGIN).unwrap();
+    refuse_compound_mouth(plate().common(&limit).unwrap(), 5.);
+}
+
+#[test]
+fn blind_mouth_is_not_the_uncut_stock_of_a_difference() {
+    let notch = Solid::block(mm(6.), mm(6.), mm(12.), at(14., 9., 0.)).unwrap();
+    refuse_compound_mouth(plate().cut(&notch).unwrap(), 5.);
+}
+
+#[test]
+fn blind_mouth_is_not_the_sum_of_boss_heights() {
+    let stock = plate();
+    let top = stock
+        .named_faces(&FaceName::feature("plate").end())
+        .unwrap();
+    let center = Loop::circle(mm(3.)).unwrap().drawing();
+    let raised = stock.boss(top, &center, mm(4.)).unwrap();
+    refuse_compound_mouth(raised.clone(), 9.);
+    let surround = Loop::circle(mm(8.))
+        .unwrap()
+        .with_holes(&[Loop::circle(mm(6.)).unwrap()])
+        .unwrap();
+    let exposed = raised
+        .named_faces(&FaceName::feature("plate").end())
+        .unwrap();
+    refuse_compound_mouth(raised.boss(exposed, &surround, mm(2.)).unwrap(), 9.);
+}
+
+#[test]
+fn a_painted_alias_shadows_an_earlier_feature_only_after_tagging() {
+    let boss = Solid::block(mm(8.), mm(8.), mm(6.), at(0., 0., 6.))
+        .unwrap()
+        .named("boss")
+        .unwrap();
+    let plate_name = FaceName::feature("plate");
+    let boss_name = FaceName::feature("boss");
+    let joined = plate().join(&boss).unwrap();
+    let tagged = |solid: &Solid| {
+        let top = solid.named_faces(&boss_name.end()).unwrap();
+        solid.painted().with_tag(top, "plate").unwrap().solid()
+    };
+    let original = joined
+        .named_edges(&plate_name.end(), &plate_name.side(0, 4))
+        .unwrap();
+    let first = tagged(&joined.fillet(&original, mm(1.)).unwrap());
+    let partial = first
+        .to_parametric(&name())
+        .unwrap()
+        .into_complete()
+        .unwrap_err();
+    assert_eq!(partial.omissions().len(), 1);
+    let rebuilt = partial.into_partial_model().rebuild().unwrap();
+    assert!((rebuilt.parts()[0].volume() - first.volume().in_mm3()).abs() < 1e-2);
+    let later = tagged(&joined);
+    let edges = later
+        .named_edges(&plate_name, &boss_name.side(0, 4))
+        .unwrap();
+    refused(&later.fillet(&edges, mm(1.)).unwrap(), "omitted face alias");
+}
+
+#[test]
+fn omitted_whole_and_new_face_aliases_do_not_need_valid_keys() {
+    let blank = plate();
+    let drill = |base: &Solid, x| {
+        base.drill(Drill::through(at(x, 0., 0.), -Direction::Z, mm(1.)))
+            .unwrap()
+    };
+    let pair = drill(&drill(&blank, -4.), 4.);
+    for aliased in [
+        pair.named("whole plate").unwrap(),
+        pair.with_new_faces_named("both holes", &blank).unwrap(),
+    ] {
+        let partial = aliased
+            .to_parametric(&name())
+            .unwrap()
+            .into_complete()
+            .unwrap_err();
+        assert_eq!(partial.omissions().len(), 1);
+        assert_eq!(partial.omissions()[0].outcome, Outcome::Unsupported);
+        let rebuilt = partial.into_partial_model().rebuild().unwrap();
+        assert!((rebuilt.parts()[0].volume() - pair.volume().in_mm3()).abs() < 1e-2);
+    }
+}
+
+#[test]
+fn joining_one_solid_keeps_its_stock_recipe() {
+    let blank = Solid::block(mm(30.), mm(20.), mm(10.), Point3::ORIGIN).unwrap();
+    let joined = Solid::join_all(&[blank]).unwrap().named("plate").unwrap();
+    equivalent(&plate(), &capture(&joined));
+}
+
+#[test]
+fn unsupported_steps_report_the_original_triangle_count() {
+    let sphere = Solid::sphere(mm(5.), Point3::ORIGIN).unwrap();
+    let hint = format!(
+        "sphere has no editable construction ({} triangles)",
+        sphere.kernel().triangle_count()
+    );
+    refused(&sphere.moved(at(1., 0., 0.)).unwrap(), &hint);
+}

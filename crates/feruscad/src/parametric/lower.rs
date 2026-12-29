@@ -122,11 +122,8 @@ impl Plan {
                 pending.push((base, depth));
             }
             match recipe {
-                Recipe::Named { name, scope, .. } => {
-                    let key = match feature_key(name) {
-                        Err(_) if matches!(scope, NameScope::Selected(_)) => continue,
-                        key => key?,
-                    };
+                Recipe::Named { name, .. } => {
+                    let Ok(key) = feature_key(name) else { continue };
                     if let Some(old) = self.reserved.insert(key.clone(), name.clone())
                         && old != *name
                     {
@@ -151,11 +148,10 @@ impl Plan {
                     }
                     pending.extend(tools.iter().map(|t| (&**t, depth + 1)));
                 }
-                Recipe::Unsupported { kind, output } => {
+                Recipe::Unsupported { kind, triangles } => {
                     return Err(Error::unsupported(format!(
-                        "{} has no editable construction ({} triangles)",
-                        kind.name(),
-                        output.triangle_count()
+                        "{} has no editable construction ({triangles} triangles)",
+                        kind.name()
                     )));
                 }
                 _ => {}
@@ -203,32 +199,17 @@ impl Plan {
         loop {
             match current {
                 Recipe::Named { base, name, scope } => {
-                    let omission = match scope {
-                        NameScope::Whole
-                            if stock(base) || matches!(&**base, Recipe::Imported(_)) =>
-                        {
-                            None
+                    let feature = match scope {
+                        NameScope::Whole => stock(base) || matches!(&**base, Recipe::Imported(_)),
+                        NameScope::New(before) => {
+                            base.base().is_some_and(|own| Arc::ptr_eq(own, before))
                         }
-                        NameScope::New(before)
-                            if base.base().is_some_and(|own| Arc::ptr_eq(own, before)) =>
-                        {
-                            None
-                        }
-                        NameScope::Selected(FaceOrigin::Named(face)) => Some(format!(
-                            "{name}: the model has no separate alias for {face}"
-                        )),
-                        NameScope::Selected(FaceOrigin::Geometric) => Some(format!(
-                            "{name}: a geometric face selection has no persistent reference"
-                        )),
-                        NameScope::Whole | NameScope::New(_) => {
-                            Some(format!("{name}: the named faces are not one feature"))
-                        }
+                        NameScope::Selected(_) => false,
                     };
-                    if let Some(why) = omission {
-                        names.0.insert(name.clone(), Binding::Omitted);
-                        self.omissions.push(why);
-                    } else {
+                    if feature {
                         label = Some(name.as_str());
+                    } else {
+                        chain.push((current, None));
                     }
                 }
                 Recipe::Shift { by, .. } => shifts.0.push(by),
@@ -251,7 +232,20 @@ impl Plan {
         };
         let mut then = Vec::with_capacity(chain.len());
         for (recipe, label) in chain.into_iter().rev() {
-            if let Recipe::Boolean { op, tools, .. } = recipe {
+            if let Recipe::Named { name, scope, .. } = recipe {
+                names.0.insert(name.clone(), Binding::Omitted);
+                self.omissions.push(match scope {
+                    NameScope::Selected(FaceOrigin::Named(face)) => {
+                        format!("{name}: the model has no separate alias for {face}")
+                    }
+                    NameScope::Selected(FaceOrigin::Geometric) => {
+                        format!("{name}: a geometric face selection has no persistent reference")
+                    }
+                    NameScope::Whole | NameScope::New(_) => {
+                        format!("{name}: the named faces are not one feature")
+                    }
+                });
+            } else if let Recipe::Boolean { op, tools, .. } = recipe {
                 if label.is_some() && tools.len() != 1 {
                     return Err(Error::unsupported("one name spans multiple Boolean tools"));
                 }
@@ -371,15 +365,20 @@ impl Plan {
                     plane.to_local(at),
                     sizes.size(recipe, "radius", drill.radius.in_mm()),
                 );
-                let offset = stock_entry(base, plane.normal(), sizes).ok_or_else(|| {
-                    Error::unsupported("drill has no entry plane that follows stock edits")
-                })?;
-                let depth = match drill.depth {
-                    DepthPolicy::Through => Depth::Through,
+                let (offset, depth) = match drill.depth {
+                    DepthPolicy::Through => (
+                        stock_entry(base, plane.normal(), sizes).ok_or_else(|| {
+                            Error::unsupported("drill has no entry plane that follows stock edits")
+                        })?,
+                        Depth::Through,
+                    ),
                     DepthPolicy::Blind(d) => {
+                        let offset = blind_mouth(base, plane.normal(), sizes).ok_or_else(|| {
+                            Error::unsupported("blind drill mouth has no unique stock entry plane")
+                        })?;
                         self.blind_mouths
                             .push((offset.clone(), at.dot(plane.normal().vector())));
-                        Depth::Blind(sizes.size(recipe, "depth", d.in_mm()))
+                        (offset, Depth::Blind(sizes.size(recipe, "depth", d.in_mm())))
                     }
                 };
                 let sketch = profile.finish(outer, vec![])?;
@@ -532,64 +531,95 @@ impl Shifts<'_> {
     }
 }
 
+fn blind_mouth(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) -> Option<Formula> {
+    let mut shifts = Shifts::default();
+    loop {
+        match base {
+            Recipe::Named { base: parent, .. } => base = parent,
+            Recipe::Shift { base: parent, by } => {
+                shifts.0.push(by);
+                base = parent;
+            }
+            _ => return stock_plane(base, &shifts, outward, sizes),
+        }
+    }
+}
+
+fn stock_plane(
+    base: &Recipe,
+    shifts: &Shifts<'_>,
+    outward: Direction,
+    sizes: &mut Dimensions,
+) -> Option<Formula> {
+    let normal = outward.vector();
+    Some(match base {
+        Recipe::Imported(stock) => {
+            let bounds = stock.bounds();
+            Formula::mm(bounds.low.dot(normal).max(bounds.high.dot(normal)))
+        }
+        Recipe::Block(block) => {
+            let size = V3::from(block.size);
+            let (label, span) = if normal.x != 0. {
+                ("width", size.x)
+            } else if normal.y != 0. {
+                ("depth", size.y)
+            } else {
+                ("height", size.z)
+            };
+            let center = shifts.coordinate(block.center.into(), outward, sizes);
+            center + sizes.size(base, label, span) / 2.
+        }
+        Recipe::Cylinder {
+            axis,
+            at,
+            height,
+            radius,
+        } => {
+            let start = shifts.coordinate(*at, outward, sizes);
+            if *axis == outward {
+                start + sizes.size(base, "height", height.in_mm())
+            } else if axis.reversed() == outward {
+                start
+            } else {
+                start + sizes.size(base, "radius", radius.in_mm())
+            }
+        }
+        Recipe::Extrude {
+            drawing,
+            plane,
+            height,
+        } => {
+            let start = shifts.coordinate(plane.origin(), outward, sizes);
+            if plane.normal() == outward {
+                start + sizes.size(base, "height", height.in_mm())
+            } else if plane.normal().reversed() == outward {
+                start
+            } else {
+                let axis = v2(
+                    plane.x().vector().dot(normal),
+                    plane.y().vector().dot(normal),
+                );
+                start + drawing.outer.extent(axis, sizes)?
+            }
+        }
+        _ => return None,
+    })
+}
+
 fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) -> Option<Formula> {
     enum Growth {
         Boss(Formula),
         Join(Formula),
     }
-    let normal = outward.vector();
     let mut shifts = Shifts::default();
     let mut growth = Vec::new();
     let mut entry = loop {
         match base {
-            Recipe::Imported(stock) => {
-                let bounds = stock.bounds();
-                break Formula::mm(bounds.low.dot(normal).max(bounds.high.dot(normal)));
-            }
-            Recipe::Block(block) => {
-                let size = V3::from(block.size);
-                let (label, span) = if normal.x != 0. {
-                    ("width", size.x)
-                } else if normal.y != 0. {
-                    ("depth", size.y)
-                } else {
-                    ("height", size.z)
-                };
-                let center = shifts.coordinate(block.center.into(), outward, sizes);
-                break center + sizes.size(base, label, span) / 2.;
-            }
-            Recipe::Cylinder {
-                axis,
-                at,
-                height,
-                radius,
-            } => {
-                let start = shifts.coordinate(*at, outward, sizes);
-                break if *axis == outward {
-                    start + sizes.size(base, "height", height.in_mm())
-                } else if axis.reversed() == outward {
-                    start
-                } else {
-                    start + sizes.size(base, "radius", radius.in_mm())
-                };
-            }
-            Recipe::Extrude {
-                drawing,
-                plane,
-                height,
-            } => {
-                let start = shifts.coordinate(plane.origin(), outward, sizes);
-                break if plane.normal() == outward {
-                    start + sizes.size(base, "height", height.in_mm())
-                } else if plane.normal().reversed() == outward {
-                    start
-                } else {
-                    let axis = v2(
-                        plane.x().vector().dot(normal),
-                        plane.y().vector().dot(normal),
-                    );
-                    start + drawing.outer.extent(axis, sizes)?
-                };
+            Recipe::Block(_)
+            | Recipe::Cylinder { .. }
+            | Recipe::Extrude { .. }
+            | Recipe::Imported(_) => {
+                break stock_plane(base, &shifts, outward, sizes)?;
             }
             Recipe::Boolean {
                 op: Boolean::Join,
