@@ -430,7 +430,7 @@ impl Checker<'_> {
                         | Does::Sqrt
                         | Does::Min
                         | Does::Max
-                        | Does::List(OfList::Flat | OfList::Concat)
+                        | Does::List(OfList::Flat | OfList::Concat | OfList::Reversed)
                 )
             {
                 let arguments = std::iter::once(receiver.expr.span)

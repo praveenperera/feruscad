@@ -307,6 +307,20 @@ impl Sketch {
                 if base.call() == "drawing" {
                     base = base.arg(0)?;
                 }
+                if matches!(base.call(), "regular" | "regular_polygon" | "turned") {
+                    let PlannedLoop::Profile2d(mut polygon) =
+                        self.lower_profile(base, depth + 1, remaining)?
+                    else {
+                        return None;
+                    };
+                    let Profile::RegularPolygon { center, .. } = polygon.as_mut() else {
+                        return None;
+                    };
+                    let [dx, dy] = shape.arg(1)?.coords()?;
+                    center[0] = center[0].clone() + dx;
+                    center[1] = center[1].clone() + dy;
+                    return Some(PlannedLoop::Profile2d(polygon));
+                }
                 if base.call() == "offset" && base.arg(0)?.call() == "polygon" && !base.extra(2) {
                     let polygon = self.primitive(base.arg(0)?, Some(shape.arg(1)?.coords()?))?;
                     return Some(PlannedLoop::Profile2d(Box::new(Profile::Offset {
@@ -519,4 +533,15 @@ impl super::Lower<'_> {
             ),
         ))
     }
+}
+
+pub(super) fn contour(points: impl IntoIterator<Item = [Formula; 2]>) -> Option<PlannedLoop> {
+    let mut points = points.into_iter();
+    let start = points.next()?;
+    let segments = points.map(|[x, y]| Segment::LineTo { x, y }).collect();
+    Some(PlannedLoop::Profile2d(Box::new(Profile::Path {
+        start,
+        segments,
+        closed: true,
+    })))
 }

@@ -60,6 +60,16 @@ impl Lower<'_> {
 
     pub(super) fn lookup(&mut self, value: &Expr, arms: &[Arm], span: Span) -> Option<Value> {
         let input = self.expr(value);
+        if let Kind::Text(s) = &input.kind {
+            for arm in arms {
+                match &arm.pattern.kind {
+                    PatternKind::Text(label) if label != s => continue,
+                    PatternKind::Any | PatternKind::Text(_) => return Some(self.expr(&arm.value)),
+                    _ => return None,
+                }
+            }
+            return None;
+        }
         let Kind::Choice(choice) = &input.kind else {
             return None;
         };
@@ -237,9 +247,7 @@ impl Node {
             return None;
         }
         let (part, step) = moving?;
-        let PlannedDirection::Cardinal(axis) = step.arg(0)?.direction()? else {
-            return None;
-        };
+        let direction = step.arg(0)?.direction()?;
         let from = motion.arg(0)?.length()?;
         let to = motion.arg(1)?.length()?;
         let mut travel = if super::sketch::is_zero(&from) {
@@ -252,6 +260,19 @@ impl Node {
         if let Some(ratio) = step.arg(1) {
             travel = travel * ratio.scalar()?;
         }
-        Some(([fixed?, part], axis_step(axis, travel)))
+        let displacement = match direction {
+            PlannedDirection::Cardinal(axis) => axis_step(axis, travel),
+            PlannedDirection::Vector(v) => {
+                let [x, y, z] = v.clone();
+                let length = (x.squared() + y.squared() + z.squared())
+                    .sqrt()
+                    .positive_length();
+                v.map(|component| component / length.clone() * travel.clone())
+            }
+        };
+        displacement
+            .iter()
+            .all(super::expand::fits)
+            .then_some(([fixed?, part], displacement))
     }
 }

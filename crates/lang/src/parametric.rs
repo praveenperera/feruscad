@@ -429,6 +429,7 @@ impl Node {
         match &self.kind {
             Kind::Whole(n) if n.unsigned_abs() <= 1 << 53 => Some(Formula::number(*n as f64)),
             Kind::Integer(f, _) | Kind::Scalar(f) => Some(f.clone()),
+            Kind::Call("center_distance" | "reduction", _) => self.train_measure(),
             Kind::Call("mesh_distance", _) => self.arg(0)?.mesh_distance(),
             Kind::Call("distance_to", _) => {
                 let a = self.arg(0)?.items()?;
@@ -466,6 +467,9 @@ impl Node {
                 _ => None,
             }
             .map_or(Kind::Unknown, Kind::Whole);
+        }
+        if let (Kind::Text(a), Kind::Text(b)) = (&self.kind, &other.kind) {
+            return expand::compare(a, op, b).map_or(Kind::Unknown, Kind::Truth);
         }
         if let (Kind::Truth(a), Kind::Truth(b)) = (&self.kind, &other.kind) {
             return match op {
@@ -975,10 +979,21 @@ impl Lower<'_> {
                 .filter(|q| q.dimension != feruscad_units::Dimension::NONE)
                 .map_or(Kind::Whole(0), |q| Kind::Scalar(Formula::fixed(q))),
             ExprKind::Whole(n) => Kind::Whole(*n),
-            ExprKind::Text(parts) => match &parts[..] {
-                [Piece::Letters(s)] => Kind::Text(s.clone()),
-                _ => Kind::Unknown,
-            },
+            ExprKind::Text(parts) => {
+                let mut text = String::new();
+                for piece in parts {
+                    match piece {
+                        Piece::Letters(s) => text.push_str(s),
+                        Piece::Value(value) => {
+                            let Some(n) = self.expr(value).integer() else {
+                                return Resolved::unknown(e.span).value;
+                            };
+                            text.push_str(&n.to_string());
+                        }
+                    }
+                }
+                Kind::Text(text)
+            }
             ExprKind::List(all) | ExprKind::Tuple(all) => {
                 let mut items = Vec::with_capacity(all.len());
                 for element in all {
@@ -1135,8 +1150,22 @@ impl Lower<'_> {
             {
                 Resolved::unknown(e.span).value
             }
+            "Herringbone"
+                if let Some(angle) = node.arg(0).and_then(Node::scalar)
+                    && let Ok(angle) = self.constants().value_of(&angle)
+                    && let Some(hand) = node.argument(1) =>
+            {
+                let by = self.node(node.span, Kind::Scalar(Formula::fixed(angle)));
+                self.node(
+                    node.span,
+                    pattern::call("Herringbone", [by, hand.value.clone()]),
+                )
+            }
+            "sun" | "planet" | "ring" => self.train_member(&node).unwrap_or(node),
+            "planet_places" => self.planet_places(&node).unwrap_or(node),
             "rounded" => self.rounded_cross(&node).unwrap_or(node),
             "frame" => self.lattice(&node).unwrap_or(node),
+            "extrude_shaped" => self.tapered(&node).unwrap_or(node),
             "thread_ridge" if node.arg(7).and_then(Node::truth) == Some(true) => {
                 self.inward(&node).unwrap_or(node)
             }

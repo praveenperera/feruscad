@@ -389,12 +389,17 @@ fn build() -> Result<Design> {
 }
 
 #[test]
-fn raised_stock_needs_a_top_support_for_the_drill() {
-    // a nonzero base alone already replays. A drill on that stock still loses its support
-    shape_gap(
-        2,
-        ".drill(",
-        "box(width: 30mm, depth: 20mm, height: 6mm, center: (0mm,0mm,5mm))?.drill(at: (0mm,0mm,8mm), way: -Z, radius: 2mm)?",
+fn raised_stock_through_drill() {
+    features(
+        r#"//! Through hole
+/// Hole radius
+input r: Length = 1mm in 0.5mm..=2mm
+fn build() -> Result<Design> {
+    let result = box(width: 30mm, depth: 20mm, height: 6mm, center: (0mm,0mm,5mm))?.drill(at: (0mm,0mm,8mm), way: -Z, radius: r)?
+    design(parts: [part("sample",result)?])
+}"#,
+        "r",
+        2.,
     );
 }
 
@@ -1057,11 +1062,17 @@ fn sections_guides_and_shells_need_typed_replay() {
 }
 
 #[test]
-fn off_axis_drills_need_more_than_a_top_pocket() {
-    shape_gap(
-        11,
-        "way: -X",
-        &format!("{STOCK}.drill(at: (15mm,0mm,3mm), way: -X, radius: 1mm)?"),
+fn off_axis_through_drill() {
+    features(
+        r#"//! Through hole
+/// Hole radius
+input r: Length = 1mm in 0.5mm..=2mm
+fn build() -> Result<Design> {
+    let result = rectangle(width: 30mm, height: 20mm)?.extrude(6mm)?.drill(at: (15mm,0mm,3mm), way: -X, radius: r)?
+    design(parts: [part("sample",result)?])
+}"#,
+        "r",
+        2.,
     );
 }
 

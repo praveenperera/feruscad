@@ -187,6 +187,8 @@ pub(super) fn additional_builtin(e: &Expr) -> Option<(&str, Vec<&Expr>)> {
             | "len"
             | "ok_or"
             | "is_empty"
+            | "chars"
+            | "div"
     ) {
         return None;
     }
@@ -355,6 +357,24 @@ impl Lower<'_> {
                     _ => Kind::Scalar(a.scalar()?.max(b.scalar()?)),
                 }
             }
+            "div" => Kind::Whole(
+                a.integer()?
+                    .checked_div_euclid(self.expr(args.get(1)?).integer()?)?,
+            ),
+            "chars" => {
+                let Kind::Text(value) = &a.kind else {
+                    return None;
+                };
+                if value.chars().count() > MAX_ITEMS {
+                    return None;
+                }
+                Kind::Items(
+                    value
+                        .chars()
+                        .map(|ch| self.node(a.span, Kind::Text(ch.to_string())))
+                        .collect(),
+                )
+            }
             "len" => Kind::Whole(a.items()?.len() as i64),
             "is_empty" => Kind::Truth(a.items()?.is_empty()),
             "radians" => {
@@ -414,6 +434,18 @@ impl Lower<'_> {
                     _ => Kind::Scalar(Formula::degrees(value)),
                 }
             }
+            "reversed" => match &a.kind {
+                Kind::Lists(rows) => Kind::Lists(super::lists::Lists {
+                    driver: rows.driver.clone(),
+                    low: rows.low,
+                    cases: rows
+                        .cases
+                        .iter()
+                        .map(|row| row.iter().rev().cloned().collect())
+                        .collect(),
+                }),
+                _ => Kind::Items(a.items()?.iter().rev().cloned().collect()),
+            },
             "concat" => super::lists::combine(&a, Some(&self.expr(args.get(1)?)))?,
             "flat" => super::lists::combine(&a, None)?,
             _ => return None,

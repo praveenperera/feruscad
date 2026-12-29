@@ -53,8 +53,11 @@ impl Node {
                 major_radius: self.arg(0)?.length()?,
                 minor_radius: self.arg(1)?.length()?,
             },
+            "tapered_rectangle" => self.arg(0)?.taper_loft(self.arg(1)?.index()?)?,
             "sweep" => self.upright_sweep()?,
-            "inward_ridge" => self.arg(0)?.ridge_loft(self.arg(1)?.index()?)?,
+            "inward_ridge" | "pointed_ridge" => self
+                .arg(0)?
+                .ridge_loft(self.arg(1)?.index()?, self.call() == "pointed_ridge")?,
             "revolve" => self.revolve()?,
             // A filled free-surface loft through wires uses different geometry.
             // Only the solid section overload replays as a ruled loft.
@@ -274,6 +277,47 @@ impl Node {
 }
 
 impl super::Lower<'_> {
+    // With no twist, scale or back extension a taper has exactly two
+    // stations. Both use the facet count of the original corner arcs.
+    pub(super) fn tapered(&mut self, node: &super::Value) -> Option<super::Value> {
+        let rect = node.arg(0)?;
+        if rect.call() != "rounded_rectangle"
+            || rect.extra(3)
+            || node.extra_except(3, 6)
+            || node.arg(6).is_none()
+        {
+            return None;
+        }
+        let fixed = self.constants();
+        let r = fixed.value_of(&rect.arg(2)?.length()?).ok()?.value;
+        if r <= 0.
+            || ![0, 1].into_iter().all(|i| {
+                rect.arg(i)
+                    .and_then(Node::length)
+                    .and_then(|v| {
+                        fixed
+                            .value_of(&v)
+                            .ok()
+                            .map(|q| q.value)
+                            .or_else(|| self.linear_min(v))
+                    })
+                    .is_some_and(|v| v > 2. * r + 1e-9)
+            })
+        {
+            return None;
+        }
+        let step = (2. * feruscad_trig::acos((1. - 0.01 / r).max(-1.))).min(8f64.to_radians());
+        let n = (std::f64::consts::FRAC_PI_2 / step - 1e-9).ceil();
+        if !(1.0..=128.).contains(&n) {
+            return None;
+        }
+        let count = self.node(node.span, super::Kind::Whole(n as i64));
+        Some(self.node(
+            node.span,
+            super::pattern::call("tapered_rectangle", [node.clone(), count]),
+        ))
+    }
+
     pub(super) fn inward(&mut self, node: &super::Value) -> Option<super::Value> {
         use std::f64::consts::TAU;
         if node.extra(8) || node.arg(6).is_some_and(|h| h.call() != "Right") {
@@ -282,15 +326,37 @@ impl super::Lower<'_> {
         let fixed = self.constants();
         let length = |i| Some(fixed.value_of(&node.arg(i)?.length()?).ok()?.value);
         let (base, pitch, height) = (length(0)?, length(1)?, length(2)?);
-        let (depth, wall, crest) = (length(3)?, length(4)?, length(5)?);
+        // Only the foot radius and turns govern tessellation. Allow
+        // depth edits if the tooth stays inside the wall and its flanks
+        // stay apart over the complete declared interval.
+        let (low, high) = if let Some(d) = node.arg(3) {
+            let depth = d.length()?;
+            if let Ok(q) = fixed.value_of(&depth) {
+                (q.value, q.value)
+            } else {
+                (self.linear_min(depth.clone())?, -self.linear_min(-depth)?)
+            }
+        } else {
+            (0.6 * pitch, 0.6 * pitch)
+        };
+        let crest = if node.arg(5).is_some() {
+            length(5)?
+        } else {
+            0.
+        };
         let root = 0.3;
-        let half = wall + (wall - crest) / depth * root;
-        if !(depth > 0.
-            && base > depth
+        let half = if node.arg(4).is_some() {
+            let wall = length(4)?;
+            wall + (wall - crest) / low * root
+        } else {
+            0.42 * pitch
+        };
+        if !(low > 0.
+            && base > high
             && pitch > 0.
             && height > 0.
-            && crest > 0.
-            && wall > crest
+            && crest >= 0.
+            && half > crest
             && half <= pitch / 2.)
         {
             return None;
@@ -305,29 +371,91 @@ impl super::Lower<'_> {
         let count = self.node(node.span, super::Kind::Whole(steps as i64));
         Some(self.node(
             node.span,
-            super::pattern::call("inward_ridge", [node.clone(), count]),
+            super::pattern::call(
+                if crest == 0. {
+                    "pointed_ridge"
+                } else {
+                    "inward_ridge"
+                },
+                [node.clone(), count],
+            ),
         ))
     }
 }
 
 impl Node {
-    fn ridge_loft(&self, steps: usize) -> Option<PlannedShape> {
+    fn taper_loft(&self, n: usize) -> Option<PlannedShape> {
+        let rect = self.arg(0)?;
+        let r = rect.arg(2)?.length()?;
+        let x = rect.arg(0)?.length()? / 2. - r.clone();
+        let y = rect.arg(1)?.length()? / 2. - r.clone();
+        let z = match self.arg(2) {
+            None => Formula::mm(0.),
+            Some(on) => match on.plane()? {
+                PlannedPlane::Canonical {
+                    plane: feruscad_kernel::PlaneName::Xy,
+                    offset,
+                } => offset.map_or(Formula::mm(0.), |v| *v),
+                _ => return None,
+            },
+        };
+        let h = self.arg(1)?.length()?.positive_length();
+        let top = (r.clone() - h.clone() * self.arg(6)?.scalar()?.tan()).positive_length();
+        let mut sections = Vec::new();
+        for (offset, radius) in [(z.clone(), r), (z + h, top)] {
+            let mut points = Vec::new();
+            for (i, (sx, sy)) in [(1., -1.), (1., 1.), (-1., 1.), (-1., -1.)]
+                .into_iter()
+                .enumerate()
+            {
+                for j in 0..=n {
+                    let a = std::f64::consts::FRAC_PI_2 * (i as f64 - 1. + j as f64 / n as f64);
+                    points.push([
+                        x.clone() * sx + radius.clone() * feruscad_trig::cos(a),
+                        y.clone() * sy + radius.clone() * feruscad_trig::sin(a),
+                    ]);
+                }
+            }
+            sections.push(PlannedSection {
+                on: PlannedPlane::xy_offset(offset),
+                sketch: super::sketch::Sketch::default()
+                    .finish(super::profiles2d::contour(points)?)?,
+            });
+        }
+        Some(PlannedShape::Loft { sections })
+    }
+
+    fn ridge_loft(&self, steps: usize, pointed: bool) -> Option<PlannedShape> {
         let radius = self.arg(0)?.length()?;
         let pitch = self.arg(1)?.length()?;
         let height = self.arg(2)?.length()?;
-        let depth = self.arg(3)?.length()?.positive_length();
-        let wall = self.arg(4)?.length()?.positive_length();
-        let crest = self.arg(5)?.length()?.positive_length();
-        let half = wall.clone() + (wall - crest.clone()) / depth.clone() * Formula::mm(0.3);
+        let depth = match self.arg(3) {
+            Some(d) => d.length()?.positive_length(),
+            None => pitch.clone() * 0.6,
+        };
+        let crest = if pointed {
+            Formula::mm(0.)
+        } else {
+            self.arg(5)?.length()?.positive_length()
+        };
+        let half = match self.arg(4) {
+            Some(w) => {
+                let wall = w.length()?.positive_length();
+                wall.clone() + (wall - crest.clone()) / depth.clone() * Formula::mm(0.3)
+            }
+            None => pitch.clone() * 0.42,
+        };
         let foot = radius.clone() + Formula::mm(0.3);
         let tip = radius - depth;
         let mut plan = super::sketch::Sketch::default();
-        let corners = vec![
+        let mut corners = vec![
             plan.pin([foot.clone(), -half.clone()]),
             plan.pin([tip.clone(), -crest.clone()]),
-            plan.pin([tip, crest]),
-            plan.pin([foot, half]),
         ];
+        if !pointed {
+            corners.push(plan.pin([tip, crest]));
+        }
+        corners.push(plan.pin([foot, half]));
         let sketch = plan.finish(feruscad_files::parametric::PlannedLoop::UnorientedPolygon(
             corners,
         ))?;

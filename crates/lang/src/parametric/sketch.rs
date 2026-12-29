@@ -89,7 +89,15 @@ pub(super) fn plane_parts(
 
 impl Sketch {
     pub(super) fn finish(self, outline: PlannedLoop) -> Option<PlannedSketch> {
-        PlannedSketch::new(self.points, self.rules, outline, vec![]).ok()
+        self.with_voids(outline, vec![])
+    }
+
+    pub(super) fn with_voids(
+        self,
+        outline: PlannedLoop,
+        holes: Vec<PlannedLoop>,
+    ) -> Option<PlannedSketch> {
+        PlannedSketch::new(self.points, self.rules, outline, holes).ok()
     }
 
     pub(super) fn pin(&mut self, [x, y]: [Formula; 2]) -> Key {
@@ -388,15 +396,13 @@ impl Node {
                 PlannedPlane::xy_offset(z)
             };
             (plane, [x, y])
-        } else if self.arg(4).is_some() || self.arg(5).is_some() {
-            // A head starts at the authored mouth even when the stock moves.
-            // The drill travels opposite the normal and PR-S1 checks the lip.
+        } else {
+            // Depth::Drill uses the whole axis for a plain through hole.
+            // Retain the authored mouth and direction even off the top face.
             (
                 PlannedPlane::facing([x, y, z], way.direction()?.reversed()),
                 origin(),
             )
-        } else {
-            return None;
         };
         let mut plan = Sketch::default();
         let outline = PlannedLoop::Circle {

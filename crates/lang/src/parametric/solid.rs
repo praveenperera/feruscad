@@ -83,6 +83,7 @@ impl Node {
         while let Some(value) = pending.pop() {
             remaining = remaining.checked_sub(1)?;
             match value.call() {
+                "place" | "ring_place" | "planet_position" => steps.extend(value.drive_place()?),
                 "mesh_place" => steps.extend(value.arg(0)?.mesh_place()?),
                 "turn" => value.turn(&mut steps)?,
                 "then" => pending.extend([value.arg(1)?, value.arg(0)?]),
@@ -323,6 +324,8 @@ impl Node {
                 height: base.pad_height(height),
                 origin,
             }
+        } else if let Some(work) = base.drive_component(names, &mut then) {
+            work
         } else if let Some(m) = base.mechanical() {
             FirstWork::Mechanical(m)
         } else if base.call() == "solid" && matches!(base.arg(0)?.call(), "gear" | "mate") {
