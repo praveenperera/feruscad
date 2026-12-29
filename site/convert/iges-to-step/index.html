@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; worker-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>IGES to STEP converter for IGS and IGES files · FerusCAD</title>
+<meta name="description" content="Convert IGES and IGS files to STEP solids in your browser. See which surfaces close into a solid and which are open or unsupported before you export.">
+<link rel="canonical" href="https://feruscad.com/convert/iges-to-step/">
+<link rel="icon" href="../../icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../style.css">
+<link rel="stylesheet" href="../style.css">
+<script type="module" src="../convert.js"></script>
+</head>
+<body data-preset-source="iges" data-preset-target="step">
+<header class="top wrap">
+  <a class="brand" href="../../"><img src="../../icon.svg" width="30" height="30" alt="">FerusCAD</a>
+  <div class="top-meta">
+    <span class="local"><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="8" width="12" height="9" rx="2"/><path d="M4 8V5a4 4 0 0 1 8 0v3M8 11v3"/></svg> Runs on your device</span>
+    <a class="repo" href="https://github.com/praveenperera/feruscad" aria-label="GitHub">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.36-3.91-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.06-.73.08-.71.08-.71 1.16.08 1.78 1.2 1.78 1.2 1.04 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.3 1.2-3.12-.12-.29-.52-1.48.11-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.79.11 3.08a4.5 4.5 0 0 1 1.2 3.12c0 4.46-2.72 5.44-5.3 5.73.42.36.78 1.07.78 2.16v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
+      <span>GitHub</span>
+    </a>
+  </div>
+</header>
+<main class="wrap">
+  <div class="bar heading">
+    <h1>Convert IGES to STEP</h1>
+    <button type="button" id="cancel" hidden>Cancel</button>
+  </div>
+  <p class="lead">Turn an older IGS or IGES file into STEP solids, and find out which surfaces don't close before you send it on.</p>
+  <p class="notice">This converter is experimental. <a href="https://github.com/praveenperera/feruscad/issues/new" target="_blank" rel="noopener">Report an issue on GitHub</a>.</p>
+  <input type="file" id="file" accept=".step,.stp,.x_t,.x_b,.iges,.igs,.fcstd,.f3d,.f3z,.ipt,.sldprt,.iam,.sldasm,.3mf,.glb,.stl,.obj,.dxf,.svg" hidden>
+  <p id="status" role="status">Loading converter…</p>
+  <noscript>Turn on JavaScript in your browser to convert files here.</noscript>
+  <section id="start">
+    <div id="drop" class="stage">
+      <div>
+        <h2>Drop an IGES file here</h2>
+        <p>.igs or .iges · Up to 25 MiB</p>
+        <button type="button" class="primary" id="choose" disabled>Choose file</button>
+      </div>
+      <svg class="plate" viewBox="0 0 380 280" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+        <g stroke="var(--bar)" stroke-dasharray="7 5" stroke-width="1">
+          <path d="M10 139l340-102M30 243L370 141M34 44l270 216M75 256L325 26"/>
+          <path d="M10 164L350 62M30 268L370 166M190 8V265"/>
+        </g>
+        <path fill="var(--line)" d="M38 121v24q0 7 8 12l107 79q9 7 22 3l155-46q11-3 11-11v-26L167 201z"/>
+        <path fill="var(--sheet)" d="M46 112l158-47q12-4 22 3l108 80q16 12-4 19l-155 46q-13 4-22-3L46 131q-17-12 0-19Z"/>
+        <path d="M167 214v26"/>
+        <g fill="var(--ground)">
+          <ellipse cx="76" cy="124" rx="11" ry="6"/><ellipse cx="213" cy="83" rx="11" ry="6"/>
+          <ellipse cx="166" cy="195" rx="11" ry="6"/><ellipse cx="303" cy="154" rx="11" ry="6"/>
+        </g>
+        <path fill="var(--line)" d="M119 96v39a71 38 0 0 0 142 0V96"/>
+        <ellipse fill="var(--sheet)" cx="190" cy="96" rx="71" ry="38"/>
+        <ellipse fill="var(--ground)" cx="190" cy="96" rx="44" ry="23"/>
+        <path stroke="var(--mark)" d="M190 25v141M91 126l198-60M224 84l64-52h50"/>
+        <circle cx="224" cy="84" r="3" stroke="none" fill="var(--mark)"/>
+        <text x="297" y="25" fill="var(--mark)" stroke="none">Ø 32</text>
+      </svg>
+    </div>
+  </section>
+  <div id="work" hidden>
+    <section class="panel">
+      <div class="bar"><h2 id="name">Selected file</h2><button type="button" class="link" id="change">Change file</button></div>
+      <p id="scale"></p>
+      <fieldset id="options" disabled>
+        <legend>Conversion settings</legend>
+        <label id="units" hidden>Source unit
+          <select id="unit"><option value="">From file</option><option>um</option><option>mm</option><option>cm</option><option>m</option><option>in</option><option>ft</option></select>
+        </label>
+        <div id="inventory" hidden>
+          <table>
+            <thead><tr><th>Item</th><th>Known</th><th>Incomplete</th><th>Unknown</th></tr></thead>
+            <tbody id="counts"></tbody>
+          </table>
+          <div class="bar"><h3 id="items-heading">Parts</h3><button type="button" class="link" id="whole">Use whole file</button></div>
+          <div id="items"></div>
+          <button type="button" class="link" id="available" hidden>Use all available items</button>
+        </div>
+        <div class="settings">
+          <label>Convert to<select id="target"></select></label>
+          <label id="looks" hidden>SVG style<select id="look"><option value="cut">Cut</option><option value="picture">Picture</option></select></label>
+        </div>
+        <label id="repairs" hidden><input id="repair" type="checkbox"> Accept listed geometry repairs</label>
+      </fieldset>
+      <button type="button" class="primary" id="convert" disabled>Convert</button>
+    </section>
+    <div class="results">
+      <section id="result" class="panel" hidden>
+        <div class="bar"><h2>Preview</h2>
+          <div id="tools">
+            <button type="button" id="out" aria-label="Zoom out">−</button>
+            <button type="button" id="in" aria-label="Zoom in">+</button>
+            <button type="button" id="fit">Fit</button>
+          </div>
+        </div>
+        <div class="stage" id="view"></div>
+        <p id="hint" class="note"></p>
+        <a id="download" class="primary">Download</a>
+      </section>
+      <section id="plan" class="panel" hidden>
+        <div class="bar"><h2 id="title">Conversion plan</h2><a id="report">Download report.json</a></div>
+        <p id="summary"></p>
+        <div id="transfers"></div>
+      </section>
+    </div>
+  </div>
+  <section id="terminal" hidden>
+    <h3>Run in a terminal</h3>
+    <div class="cmd"><code id="command"></code><button type="button" class="copy" id="copy">Copy</button></div>
+  </section>
+  <p class="privacy">Your files stay on this device.</p>
+  <section class="guide">
+    <h2>Will your IGES file become a solid?</h2>
+    <p>Many IGES files hold a set of separate surfaces, not a solid. This converter joins surfaces only where their edges already meet. It doesn't fill gaps or guess at missing faces.</p>
+    <table class="compare">
+      <thead><tr><th scope="col">In the IGES file</th><th scope="col">In the STEP file</th><th scope="col">What you do</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">A closed solid</th><td>One solid</td><td>Convert</td></tr>
+        <tr><th scope="row">Surfaces that meet all the way around</th><td>One solid, joined at the edges</td><td>Convert</td></tr>
+        <tr><th scope="row">Surfaces with a gap or a missing face</th><td>Not written, and marked incomplete</td><td>Close the shape in CAD, or convert only the complete parts</td></tr>
+        <tr><th scope="row">An unsupported surface type</th><td>Not written, and listed with its type number</td><td>Ask for a solid export or a STEP file</td></tr>
+        <tr><th scope="row">Lines, points and notes only</th><td>Nothing to write</td><td>Rebuild the part from the drawing in CAD</td></tr>
+      </tbody>
+    </table>
+    <p>If anything is incomplete, conversion waits until you choose <strong>Use all available items</strong>. You always know what was left out.</p>
+  </section>
+  <section class="guide">
+    <h2>What changes on the way to STEP</h2>
+    <div class="cards">
+      <article class="panel"><h3>Kept</h3>
+        <ul>
+          <li>Planes, cylinders, cones, spheres, tori and most spline faces.</li>
+          <li>Labels and face colors, if the IGES file has them.</li>
+          <li>Real size. Inches, feet and other IGES units are converted to millimeters.</li>
+        </ul>
+      </article>
+      <article class="panel"><h3>Changed</h3>
+        <ul>
+          <li>Each copy in an assembly becomes a part of its own.</li>
+          <li>Points, wires, dimensions and hidden geometry are left out.</li>
+          <li>A curved face that can't be written exactly becomes small flats. The plan gives the count.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+  <section class="guide">
+    <h2>Getting a better IGES file</h2>
+    <div class="tips">
+      <article><h3>Ask for solids</h3><p>Many CAD programs can write IGES as surfaces or as solids. Choose the solid option, sometimes called manifold solid or B-rep.</p></article>
+      <article><h3>Stitch loose surfaces first</h3><p>In your CAD program, use its knit, sew or stitch command until the shape becomes a solid. Then export again.</p></article>
+      <article><h3>Both endings work</h3><p>.igs and .iges are the same format. There's no need to rename the file.</p></article>
+      <article><h3>Why switch to STEP</h3><p>IGES was last updated in the 1990s and often splits a part into surfaces. STEP describes solids directly, so the next person has less to repair.</p></article>
+    </div>
+  </section>
+  <nav class="routes" aria-labelledby="routes-heading">
+    <h2 id="routes-heading">Related converters</h2>
+    <ul>
+      <li><a href="../parasolid-to-step/">Parasolid to STEP</a></li>
+      <li><a href="../freecad-to-step/">FreeCAD to STEP</a></li>
+      <li><a href="../solidworks-to-step/">SOLIDWORKS to STEP</a></li>
+      <li><a href="../inventor-to-step/">Inventor to STEP</a></li>
+      <li><a href="../step-to-stl/">STEP to STL</a></li>
+      <li><a href="../step-to-3mf/">STEP to 3MF</a></li>
+      <li><a href="../">All formats</a></li>
+      <li><a href="../../">Design parts with FerusCAD</a></li>
+    </ul>
+  </nav>
+</main>
+<footer class="wrap">
+  <a class="brand" href="../../"><img src="../../icon.svg" width="28" height="28" alt="">FerusCAD</a>
+  <nav aria-label="Footer">
+    <a href="https://github.com/praveenperera/feruscad">GitHub</a>
+    <a href="https://github.com/praveenperera/feruscad/issues/new">Report an issue</a>
+    <a href="https://github.com/praveenperera/feruscad/blob/master/LICENSE">Apache-2.0</a>
+  </nav>
+</footer>
+</body>
+</html>

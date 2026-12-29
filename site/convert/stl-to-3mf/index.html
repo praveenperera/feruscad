@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; worker-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>STL to 3MF converter with the right units · FerusCAD</title>
+<meta name="description" content="Convert STL to 3MF in your browser. Choose the unit your STL was made in, and save a file that opens at the right size in your slicer. No upload.">
+<link rel="canonical" href="https://feruscad.com/convert/stl-to-3mf/">
+<link rel="icon" href="../../icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../../style.css">
+<link rel="stylesheet" href="../style.css">
+<script type="module" src="../convert.js"></script>
+</head>
+<body data-preset-source="stl" data-preset-target="3mf">
+<header class="top wrap">
+  <a class="brand" href="../../"><img src="../../icon.svg" width="30" height="30" alt="">FerusCAD</a>
+  <div class="top-meta">
+    <span class="local"><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="8" width="12" height="9" rx="2"/><path d="M4 8V5a4 4 0 0 1 8 0v3M8 11v3"/></svg> Runs on your device</span>
+    <a class="repo" href="https://github.com/praveenperera/feruscad" aria-label="GitHub">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.36-3.91-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.06-.73.08-.71.08-.71 1.16.08 1.78 1.2 1.78 1.2 1.04 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.3 1.2-3.12-.12-.29-.52-1.48.11-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.79.11 3.08a4.5 4.5 0 0 1 1.2 3.12c0 4.46-2.72 5.44-5.3 5.73.42.36.78 1.07.78 2.16v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
+      <span>GitHub</span>
+    </a>
+  </div>
+</header>
+<main class="wrap">
+  <div class="bar heading">
+    <h1>Convert STL to 3MF</h1>
+    <button type="button" id="cancel" hidden>Cancel</button>
+  </div>
+  <p class="lead">Give an STL a real unit and save it as a compact 3MF. The shape stays the same, triangle for triangle.</p>
+  <p class="notice">This converter is experimental. <a href="https://github.com/praveenperera/feruscad/issues/new" target="_blank" rel="noopener">Report an issue on GitHub</a>.</p>
+  <input type="file" id="file" accept=".step,.stp,.x_t,.x_b,.iges,.igs,.fcstd,.f3d,.f3z,.ipt,.sldprt,.iam,.sldasm,.3mf,.glb,.stl,.obj,.dxf,.svg" hidden>
+  <p id="status" role="status">Loading converter…</p>
+  <noscript>Turn on JavaScript in your browser to convert files here.</noscript>
+  <section id="start">
+    <div id="drop" class="stage">
+      <div>
+        <h2>Drop an STL file here</h2>
+        <p>.stl, text or binary · Up to 25 MiB</p>
+        <button type="button" class="primary" id="choose" disabled>Choose file</button>
+      </div>
+      <svg class="plate" viewBox="0 0 380 280" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+        <g stroke="var(--bar)" stroke-dasharray="7 5" stroke-width="1">
+          <path d="M10 139l340-102M30 243L370 141M34 44l270 216M75 256L325 26"/>
+          <path d="M10 164L350 62M30 268L370 166M190 8V265"/>
+        </g>
+        <path fill="var(--line)" d="M38 121v24q0 7 8 12l107 79q9 7 22 3l155-46q11-3 11-11v-26L167 201z"/>
+        <path fill="var(--sheet)" d="M46 112l158-47q12-4 22 3l108 80q16 12-4 19l-155 46q-13 4-22-3L46 131q-17-12 0-19Z"/>
+        <path d="M167 214v26"/>
+        <g fill="var(--ground)">
+          <ellipse cx="76" cy="124" rx="11" ry="6"/><ellipse cx="213" cy="83" rx="11" ry="6"/>
+          <ellipse cx="166" cy="195" rx="11" ry="6"/><ellipse cx="303" cy="154" rx="11" ry="6"/>
+        </g>
+        <path fill="var(--line)" d="M119 96v39a71 38 0 0 0 142 0V96"/>
+        <ellipse fill="var(--sheet)" cx="190" cy="96" rx="71" ry="38"/>
+        <ellipse fill="var(--ground)" cx="190" cy="96" rx="44" ry="23"/>
+        <path stroke="var(--mark)" d="M190 25v141M91 126l198-60M224 84l64-52h50"/>
+        <circle cx="224" cy="84" r="3" stroke="none" fill="var(--mark)"/>
+        <text x="297" y="25" fill="var(--mark)" stroke="none">Ø 32</text>
+      </svg>
+    </div>
+  </section>
+  <div id="work" hidden>
+    <section class="panel">
+      <div class="bar"><h2 id="name">Selected file</h2><button type="button" class="link" id="change">Change file</button></div>
+      <p id="scale"></p>
+      <fieldset id="options" disabled>
+        <legend>Conversion settings</legend>
+        <label id="units" hidden>Source unit
+          <select id="unit"><option value="">From file</option><option>um</option><option>mm</option><option>cm</option><option>m</option><option>in</option><option>ft</option></select>
+        </label>
+        <div id="inventory" hidden>
+          <table>
+            <thead><tr><th>Item</th><th>Known</th><th>Incomplete</th><th>Unknown</th></tr></thead>
+            <tbody id="counts"></tbody>
+          </table>
+          <div class="bar"><h3 id="items-heading">Parts</h3><button type="button" class="link" id="whole">Use whole file</button></div>
+          <div id="items"></div>
+          <button type="button" class="link" id="available" hidden>Use all available items</button>
+        </div>
+        <div class="settings">
+          <label>Convert to<select id="target"></select></label>
+          <label id="looks" hidden>SVG style<select id="look"><option value="cut">Cut</option><option value="picture">Picture</option></select></label>
+        </div>
+        <label id="repairs" hidden><input id="repair" type="checkbox"> Accept listed geometry repairs</label>
+      </fieldset>
+      <button type="button" class="primary" id="convert" disabled>Convert</button>
+    </section>
+    <div class="results">
+      <section id="result" class="panel" hidden>
+        <div class="bar"><h2>Preview</h2>
+          <div id="tools">
+            <button type="button" id="out" aria-label="Zoom out">−</button>
+            <button type="button" id="in" aria-label="Zoom in">+</button>
+            <button type="button" id="fit">Fit</button>
+          </div>
+        </div>
+        <div class="stage" id="view"></div>
+        <p id="hint" class="note"></p>
+        <a id="download" class="primary">Download</a>
+      </section>
+      <section id="plan" class="panel" hidden>
+        <div class="bar"><h2 id="title">Conversion plan</h2><a id="report">Download report.json</a></div>
+        <p id="summary"></p>
+        <div id="transfers"></div>
+      </section>
+    </div>
+  </div>
+  <section id="terminal" hidden>
+    <h3>Run in a terminal</h3>
+    <div class="cmd"><code id="command"></code><button type="button" class="copy" id="copy">Copy</button></div>
+  </section>
+  <p class="privacy">Your files stay on this device.</p>
+  <section class="guide">
+    <h2>Why you have to choose a unit</h2>
+    <p>An STL is a list of numbers with no unit. A side that is 4 long could be 4 millimeters or 4 inches. Nothing in the file says which, so the converter asks before it does anything else.</p>
+    <table class="compare">
+      <thead><tr><th scope="col">A 4 inch part reads as</th><th scope="col">Choose</th><th scope="col">Common source</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">101.6</th><td>mm</td><td>Most CAD programs and model sharing sites</td></tr>
+        <tr><th scope="row">4</th><td>in</td><td>Parts exported from an inch document</td></tr>
+        <tr><th scope="row">10.16</th><td>cm</td><td>Some modeling and animation programs</td></tr>
+        <tr><th scope="row">0.1016</th><td>m</td><td>Scenes built in meters</td></tr>
+      </tbody>
+    </table>
+    <p>Not sure? Try mm first. If the 3MF opens 25.4 times too small in your slicer, come back and choose in.</p>
+  </section>
+  <section class="guide">
+    <h2>What 3MF adds, and what it can't</h2>
+    <div class="cards">
+      <article class="panel"><h3>What you gain</h3>
+        <ul>
+          <li>The unit is saved in the file, so the next program opens the part at the right size.</li>
+          <li>The mesh is compressed and shared corners are stored once, which usually makes a smaller file.</li>
+          <li>Separate closed shapes in one STL become separate objects you can move in your slicer.</li>
+        </ul>
+      </article>
+      <article class="panel"><h3>What stays the same</h3>
+        <ul>
+          <li>The triangles. A faceted cylinder in the STL is just as faceted in the 3MF.</li>
+          <li>It is still a mesh. This does not rebuild smooth CAD surfaces, sketches or features.</li>
+          <li>There are no colors or part names to recover, because the STL never had them.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+  <section class="guide">
+    <h2>Tips for STL files</h2>
+    <div class="tips">
+      <article><h3>Holes in the mesh</h3><p>A mesh with open edges is refused, and the plan counts the edges. Repair it in your slicer or mesh editor, then try again.</p></article>
+      <article><h3>Very detailed scans</h3><p>The limit is 500,000 triangles, or about 25 MB of binary STL. Reduce the mesh first, or use the command shown on the page.</p></article>
+      <article><h3>Start from CAD if you can</h3><p>If you have the original model, <a href="../step-to-3mf/">STEP to 3MF</a> also keeps part names and colors and makes a fresh mesh.</p></article>
+      <article><h3>Set up the print as usual</h3><p>The new 3MF has no supports, filament or layer settings. It opens in your slicer as a plain model.</p></article>
+    </div>
+  </section>
+  <nav class="routes" aria-labelledby="routes-heading">
+    <h2 id="routes-heading">Related converters</h2>
+    <ul>
+      <li><a href="../step-to-3mf/">STEP to 3MF</a></li>
+      <li><a href="../step-to-stl/">STEP to STL</a></li>
+      <li><a href="../fusion-to-stl/">Fusion 360 to STL</a></li>
+      <li><a href="../solidworks-to-stl/">SOLIDWORKS to STL</a></li>
+      <li><a href="../">All formats</a></li>
+      <li><a href="../../">Design parts with FerusCAD</a></li>
+    </ul>
+  </nav>
+</main>
+<footer class="wrap">
+  <a class="brand" href="../../"><img src="../../icon.svg" width="28" height="28" alt="">FerusCAD</a>
+  <nav aria-label="Footer">
+    <a href="https://github.com/praveenperera/feruscad">GitHub</a>
+    <a href="https://github.com/praveenperera/feruscad/issues/new">Report an issue</a>
+    <a href="https://github.com/praveenperera/feruscad/blob/master/LICENSE">Apache-2.0</a>
+  </nav>
+</footer>
+</body>
+</html>
