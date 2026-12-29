@@ -4,38 +4,106 @@ use std::sync::Arc;
 use feruscad_files::parametric::{
     Formula, Key, Parameters, PlannedLoop, PlannedPoint, PlannedRule, PlannedSketch,
 };
-use feruscad_kernel::V2;
+use feruscad_kernel::{Direction, V2, V3};
+use feruscad_units::Length;
 
+use super::expr::{Dim, DimPoint2, DimPoint3, ScalarDim, Scope};
+use super::linear::Equations;
 use super::{DrawingRecipe, LoopRecipe, Outline, ParametricError, SketchRecipe};
-use crate::{Pin, SketchRule};
+use crate::{DimSketchRule, Pin};
 
 type Result<T> = std::result::Result<T, ParametricError>;
 
-#[derive(Default)]
+/// The formula of a size, once the scope of its recipe is known to be the one of the model
+pub(super) fn exact<Q: ScalarDim>(size: &Dim<Q>) -> Formula {
+    size.formula()
+        .expect("a recipe is lowered only when its parameters are of one scope")
+}
+
+fn signed(size: &Dim<Length>, sign: f64) -> Dim<Length> {
+    if size.is_literal() {
+        // the sum turns a negative zero into a plain one
+        Dim::fixed(size.value() * sign + Length::ZERO)
+    } else if sign < 0. {
+        -size
+    } else {
+        size.clone()
+    }
+}
+
+impl DimPoint3 {
+    /// How far it lies along a principal axis
+    pub(super) fn along(&self, axis: Direction) -> Dim<Length> {
+        let V3 { x, y, z } = axis.vector();
+        if x != 0. {
+            signed(&self.x, x)
+        } else if y != 0. {
+            signed(&self.y, y)
+        } else {
+            signed(&self.z, z)
+        }
+    }
+}
+
+impl DimPoint2 {
+    fn along(&self, axis: V2) -> Dim<Length> {
+        if axis.x != 0. {
+            signed(&self.x, axis.x)
+        } else {
+            signed(&self.y, axis.y)
+        }
+    }
+}
+
+/// The parameters of a model: those of its scope, and one for each literal size of the builder
+#[derive(Clone, Default)]
 pub(super) struct Dimensions {
     keys: BTreeMap<(*const (), String), Key>,
     formulas: Vec<(Key, Formula)>,
 }
 
 impl Dimensions {
-    pub fn size<T>(&mut self, owner: &T, label: &str, value: f64) -> Formula {
-        self.bind(owner, label, Formula::mm(value))
+    pub fn of(scope: Option<&Scope>) -> Self {
+        Self {
+            formulas: scope.map_or_else(Vec::new, |own| own.formulas().to_vec()),
+            ..Self::default()
+        }
     }
 
-    fn bind<T>(&mut self, owner: &T, label: &str, value: Formula) -> Formula {
+    pub fn size<T, Q: ScalarDim>(&mut self, owner: &T, label: &str, size: &Dim<Q>) -> Formula {
+        let formula = exact(size);
+        if !size.is_literal() {
+            return formula;
+        }
         let id = (std::ptr::from_ref(owner).cast(), label.to_owned());
-        let key = self.keys.entry(id).or_insert_with(|| {
-            let key: Key = format!("d{}_{}", self.formulas.len() + 1, label)
-                .parse()
-                .expect("dimension key");
-            self.formulas.push((key.clone(), value));
-            key
-        });
-        Formula::of(key)
+        if let Some(key) = self.keys.get(&id) {
+            return Formula::of(key);
+        }
+        let key = (self.keys.len() + 1..)
+            .map(|n| format!("d{n}_{label}").parse().expect("dimension key"))
+            .find(|key| self.formulas.iter().all(|(own, _)| own != key))
+            .expect("a free number");
+        self.formulas.push((key.clone(), formula));
+        let named = Formula::of(&key);
+        self.keys.insert(id, key);
+        named
     }
 
-    pub fn parameters(self) -> Result<Parameters> {
-        Ok(Parameters::new(self.formulas)?)
+    pub fn parameters(&self) -> Result<Parameters> {
+        Ok(Parameters::new(self.formulas.clone())?)
+    }
+
+    /// Whether every pair has the same length for every edit of the parameters of the scope
+    pub fn always_agree<'a>(
+        &self,
+        pairs: impl IntoIterator<Item = (&'a Formula, &'a Formula)>,
+    ) -> Result<bool> {
+        let parameters = self.parameters()?;
+        let is_literal = |key: &Key| self.keys.values().any(|own| own == key);
+        let mut equations = Equations::new(&parameters, &is_literal);
+        Ok(pairs
+            .into_iter()
+            .all(|(one, other)| equations.always_agree(one, other)))
     }
 }
 
@@ -43,7 +111,7 @@ impl Dimensions {
 pub(super) struct Profile {
     points: Vec<PlannedPoint>,
     rules: Vec<PlannedRule>,
-    groups: Vec<(Arc<SketchRecipe>, V2, Vec<Key>)>,
+    groups: Vec<(Arc<SketchRecipe>, DimPoint2, Vec<Key>)>,
 }
 
 pub(super) struct Center {
@@ -52,12 +120,12 @@ pub(super) struct Center {
     pub y: Formula,
 }
 
-impl From<V2> for Center {
-    fn from(near: V2) -> Self {
+impl From<&DimPoint2> for Center {
+    fn from(at: &DimPoint2) -> Self {
         Self {
-            near,
-            x: Formula::mm(near.x),
-            y: Formula::mm(near.y),
+            near: at.value().into(),
+            x: exact(&at.x),
+            y: exact(&at.y),
         }
     }
 }
@@ -84,8 +152,8 @@ impl Profile {
         point
     }
 
-    fn corner(&mut self, p: V2) -> Key {
-        self.fixed(p, Formula::mm(p.x), Formula::mm(p.y))
+    fn corner(&mut self, p: &DimPoint2) -> Key {
+        self.fixed(p.value().into(), exact(&p.x), exact(&p.y))
     }
 
     pub fn rectangle(
@@ -121,14 +189,14 @@ impl Profile {
     fn solved(
         &mut self,
         sketch: &Arc<SketchRecipe>,
-        shift: V2,
+        shift: &DimPoint2,
         pins: &[Pin],
         sizes: &mut Dimensions,
     ) -> PlannedLoop {
         let group = self
             .groups
             .iter()
-            .find(|(own, by, _)| Arc::ptr_eq(own, sketch) && *by == shift);
+            .find(|(own, by, _)| Arc::ptr_eq(own, sketch) && by == shift);
         let row = |pin| {
             sketch
                 .pins
@@ -145,73 +213,72 @@ impl Profile {
         let keys: Vec<_> = sketch
             .pins
             .iter()
-            .map(|&(_, near)| self.point(V2::from(near) + shift))
+            .map(|&(_, near)| self.point((near + shift.value()).into()))
             .collect();
-        let key = |pin| keys[row(pin)].clone();
-        for (index, &rule) in sketch.rules.iter().enumerate() {
+        let key = |pin: &Pin| keys[row(*pin)].clone();
+        for (index, rule) in sketch.rules.iter().enumerate() {
             self.rules.push(match rule {
-                SketchRule::At(p, at) => {
-                    let at = V2::from(at) + shift;
+                DimSketchRule::At(p, at) => {
+                    let at = at.clone() + shift.clone();
                     PlannedRule::At {
                         point: key(p),
-                        x: Formula::mm(at.x),
-                        y: Formula::mm(at.y),
+                        x: exact(&at.x),
+                        y: exact(&at.y),
                     }
                 }
-                SketchRule::Horizontal(a, b) => PlannedRule::Horizontal {
+                DimSketchRule::Horizontal(a, b) => PlannedRule::Horizontal {
                     a: key(a),
                     b: key(b),
                 },
-                SketchRule::Vertical(a, b) => PlannedRule::Vertical {
+                DimSketchRule::Vertical(a, b) => PlannedRule::Vertical {
                     a: key(a),
                     b: key(b),
                 },
-                SketchRule::Distance(a, b, length) => PlannedRule::Distance {
+                DimSketchRule::Distance(a, b, length) => PlannedRule::Distance {
                     a: key(a),
                     b: key(b),
-                    length: sizes.size(&**sketch, &format!("distance_{index}"), length.in_mm()),
+                    length: sizes.size(&**sketch, &format!("distance_{index}"), length),
                 },
-                SketchRule::OnLine(p, [a, b]) => PlannedRule::OnLine {
+                DimSketchRule::OnLine(p, [a, b]) => PlannedRule::OnLine {
                     point: key(p),
                     a: key(a),
                     b: key(b),
                 },
-                SketchRule::EqualLength([a, b], [c, d]) => PlannedRule::EqualLength {
+                DimSketchRule::EqualLength([a, b], [c, d]) => PlannedRule::EqualLength {
                     a: key(a),
                     b: key(b),
                     c: key(c),
                     d: key(d),
                 },
-                SketchRule::Angle([a, b], [c, d], angle) => PlannedRule::Angle {
+                DimSketchRule::Angle([a, b], [c, d], angle) => PlannedRule::Angle {
                     a: key(a),
                     b: key(b),
                     c: key(c),
                     d: key(d),
-                    angle: sizes.bind(
-                        &**sketch,
-                        &format!("angle_{index}"),
-                        Formula::degrees(angle.in_degrees()),
-                    ),
+                    angle: sizes.size(&**sketch, &format!("angle_{index}"), angle),
                 },
             });
         }
         let result = outline(&keys);
-        self.groups.push((sketch.clone(), shift, keys));
+        self.groups.push((sketch.clone(), shift.clone(), keys));
         result
     }
 
     fn outline(&mut self, recipe: &LoopRecipe, sizes: &mut Dimensions) -> Result<PlannedLoop> {
-        let shift = recipe.shift;
+        let shift = &recipe.shift;
         let owner = &*recipe.outline;
         Ok(match owner {
             Outline::Rectangle(w, h) => self.rectangle(
                 shift,
-                sizes.size(owner, "width", w.in_mm()),
-                sizes.size(owner, "height", h.in_mm()),
+                sizes.size(owner, "width", w),
+                sizes.size(owner, "height", h),
             ),
-            Outline::Circle(r) => self.circle(shift, sizes.size(owner, "radius", r.in_mm())),
+            Outline::Circle(r) => self.circle(shift, sizes.size(owner, "radius", r)),
             Outline::Polygon(vertices) => PlannedLoop::UnorientedPolygon(
-                vertices.iter().map(|&p| self.corner(p + shift)).collect(),
+                vertices
+                    .iter()
+                    .map(|p| self.corner(&(p.clone() + shift.clone())))
+                    .collect(),
             ),
             Outline::Solved(sketch, pins) => self.solved(sketch, shift, pins, sizes),
             Outline::Unsupported => {
@@ -233,18 +300,18 @@ impl LoopRecipe {
         let distance = match owner {
             Outline::Rectangle(width, height) => {
                 if axis.x != 0. {
-                    sizes.size(owner, "width", width.in_mm()) / 2.
+                    sizes.size(owner, "width", width) / 2.
                 } else {
-                    sizes.size(owner, "height", height.in_mm()) / 2.
+                    sizes.size(owner, "height", height) / 2.
                 }
             }
-            Outline::Circle(radius) => sizes.size(owner, "radius", radius.in_mm()),
+            Outline::Circle(radius) => sizes.size(owner, "radius", radius),
             Outline::Polygon(points) => {
-                Formula::mm(points.iter().map(|p| p.dot(axis)).reduce(f64::max)?)
+                exact(&points.iter().map(|p| p.along(axis)).reduce(Dim::max)?)
             }
             Outline::Solved(..) | Outline::Unsupported => return None,
         };
-        Some(Formula::mm(self.shift.dot(axis)) + distance)
+        Some(exact(&self.shift.along(axis)) + distance)
     }
 }
 

@@ -81,7 +81,10 @@ mod name;
 mod operation;
 mod parametric;
 pub use operation::{ConstructionClass, OpaqueOperation, OperationKind, OperationParent};
-pub use parametric::{ParametricCapture, ParametricError, PartialParametricCapture};
+pub use parametric::{
+    Dim, DimPoint2, DimPoint3, Param, ParamScope, ParametricCapture, ParametricError,
+    PartialParametricCapture, ScalarDim, ScopeError,
+};
 pub mod optimize;
 mod painted;
 mod part;
@@ -160,6 +163,10 @@ pub use feature::{
     Bore, BoreEnd, BoreStep, Feature, FeatureFinder, FeatureKind, HoleEnd, OutlineShape, ShaftFlat,
     features,
 };
+pub use feruscad_files::parametric::{
+    Check, Formula, IntentKind, ItemId, Key, Limit, Outcome, ParametricModel, Rebuilt, Status,
+    Transfer,
+};
 pub use feruscad_files::{
     DxfOptions, FilePlace, FileUnit, GlbList, LinePurpose, PictureChannel, ScaleSource, SvgLook,
 };
@@ -216,7 +223,7 @@ pub use joints::{
     SpringMaterial,
 };
 pub use lap::{Lap, LapGaps, Lapped};
-pub use machining::{Drill, EdgeFinish};
+pub use machining::{DimDrill, Drill, EdgeFinish};
 pub use measure::{Balance, MainBox, Unrolled};
 pub use motion::order::{AssemblyOrder, InsertStep};
 pub use motion::play::{GroupPlay, GroupStop, PartPlay, Reach};
@@ -247,7 +254,7 @@ pub use report::{
 };
 pub use require::{FitSide, PartFit, Requirement, RestOptions, Sides};
 pub use shell::{WallWay, Walled};
-pub use sketch::{Pin, Sketch, SketchRule, SolvedSketch};
+pub use sketch::{DimSketchRule, Pin, Sketch, SketchRule, SolvedSketch};
 pub use solid::Solid;
 pub use spring::{
     CompressionSpring, ExtensionSpring, Spring, SpringHook, SpringRise, SpringShape, SpringWire,

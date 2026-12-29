@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use crate::operation::SourceShape;
-use crate::parametric::{DrawingRecipe, LoopRecipe, Outline, SolidRecipe};
+use crate::parametric::{
+    Dim, DimPoint2, DrawingRecipe, LoopRecipe, Outline, ScopeTag, SolidRecipe,
+};
 use feruscad_files::{Prism, Turned};
 use feruscad_kernel::{
     self as kernel, Affine2, CornerCut, CornerJoin, RectanglePosition, Tolerance, V2,
@@ -43,17 +45,41 @@ impl Loop {
 
     /// Straight lines from corner to corner, in either direction
     pub fn polygon(corners: &[Point2]) -> Result<Self> {
-        let corners: Vec<V2> = corners.iter().map(|&p| p.into()).collect();
-        let outline = kernel::Loop::polygon(&corners).step("polygon")?;
-        Ok(Self::of_kernel(outline, "polygon")?.authored(Outline::Polygon(corners)))
+        let corners: Vec<DimPoint2> = corners.iter().map(|&p| p.into()).collect();
+        Self::polygon_dim(&corners)
+    }
+
+    /// The same with corners whose coordinates can be formulas of a
+    /// [`ParamScope`](crate::ParamScope)
+    pub fn polygon_dim(corners: &[DimPoint2]) -> Result<Self> {
+        let step = "polygon";
+        ScopeTag::all(corners.iter().map(DimPoint2::tag))
+            .unmixed()
+            .step(step)?;
+        let places: Vec<V2> = corners.iter().map(|p| p.value().into()).collect();
+        let outline = kernel::Loop::polygon(&places).step(step)?;
+        Ok(Self::of_kernel(outline, step)?.authored(Outline::Polygon(corners.to_vec())))
     }
 
     /// A rectangle around the origin
     pub fn rectangle(width: Length, height: Length) -> Result<Self> {
-        let made =
-            kernel::Loop::rectangle(width.in_mm(), height.in_mm(), RectanglePosition::default());
-        Ok(Self::of_kernel(made.step("rectangle")?, "rectangle")?
-            .authored(Outline::Rectangle(width, height)))
+        Self::rectangle_dim(width, height)
+    }
+
+    /// The same with sizes that can be formulas
+    pub fn rectangle_dim(
+        width: impl Into<Dim<Length>>,
+        height: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let step = "rectangle";
+        let (width, height) = (width.into(), height.into());
+        width.tag().with(height.tag()).unmixed().step(step)?;
+        let made = kernel::Loop::rectangle(
+            width.value().in_mm(),
+            height.value().in_mm(),
+            RectanglePosition::default(),
+        );
+        Ok(Self::of_kernel(made.step(step)?, step)?.authored(Outline::Rectangle(width, height)))
     }
 
     /// A rectangle around the origin with round corners
@@ -69,11 +95,16 @@ impl Loop {
 
     /// A circle around the origin
     pub fn circle(radius: Length) -> Result<Self> {
-        Self::of_kernel(
-            kernel::Loop::circle(radius.in_mm()).step("circle")?,
-            "circle",
-        )
-        .map(|outline| outline.authored(Outline::Circle(radius)))
+        Self::circle_dim(radius)
+    }
+
+    /// The same with a radius that can be a formula
+    pub fn circle_dim(radius: impl Into<Dim<Length>>) -> Result<Self> {
+        let step = "circle";
+        let radius = radius.into();
+        radius.tag().unmixed().step(step)?;
+        let made = kernel::Loop::circle(radius.value().in_mm()).step(step)?;
+        Ok(Self::of_kernel(made, step)?.authored(Outline::Circle(radius)))
     }
 
     /// An ellipse around the origin with its radii along x and y
@@ -147,11 +178,18 @@ impl Loop {
 
     /// Moves it in its plane
     pub fn moved(&self, by: impl Into<Point2>) -> Result<Self> {
-        let by: V2 = by.into().into();
+        self.moved_dim(by.into())
+    }
+
+    /// Moves it in its plane by lengths that can be formulas
+    pub fn moved_dim(&self, by: impl Into<DimPoint2>) -> Result<Self> {
+        let by = by.into();
+        by.tag().unmixed().step("move")?;
+        let way = V2::from(by.value());
         self.0
-            .moved(Affine2::shift(by.x, by.y))
+            .moved(Affine2::shift(way.x, way.y))
             .step("move")
-            .map(|p| Self(Arc::new(p), self.1.moved(by)))
+            .map(|p| Self(Arc::new(p), self.1.moved(&by)))
     }
 
     /// Turns it counterclockwise around the origin
@@ -165,6 +203,11 @@ impl Loop {
     /// The solid between the plane of the drawing and a height
     pub fn extrude(&self, height: Length) -> Result<Solid> {
         self.drawing().extrude(height)
+    }
+
+    /// The same with a height that can be a formula
+    pub fn extrude_dim(&self, height: impl Into<Dim<Length>>) -> Result<Solid> {
+        self.drawing().extrude_dim(height)
     }
 }
 
@@ -285,9 +328,16 @@ impl Drawing {
 
     /// Moves it in its plane
     pub fn moved(&self, by: impl Into<Point2>) -> Result<Self> {
-        let by: V2 = by.into().into();
-        let moved = self.0.moved(Affine2::shift(by.x, by.y)).step("move")?;
-        Ok(Self(Arc::new(moved), Arc::new(self.1.moved(by))))
+        self.moved_dim(by.into())
+    }
+
+    /// Moves it in its plane by lengths that can be formulas
+    pub fn moved_dim(&self, by: impl Into<DimPoint2>) -> Result<Self> {
+        let by = by.into();
+        by.tag().unmixed().step("move")?;
+        let way = V2::from(by.value());
+        let moved = self.0.moved(Affine2::shift(way.x, way.y)).step("move")?;
+        Ok(Self(Arc::new(moved), Arc::new(self.1.moved(&by))))
     }
 
     /// Turns it counterclockwise around the origin
@@ -412,22 +462,34 @@ impl Drawing {
         self.extrude_on(Plane::ground(), height)
     }
 
+    /// The same with a height that can be a formula
+    pub fn extrude_dim(&self, height: impl Into<Dim<Length>>) -> Result<Solid> {
+        self.extrude_on_dim(Plane::ground(), height)
+    }
+
     /// The same from a plane in space, along the side that it faces
     pub fn extrude_on(&self, plane: Plane, height: Length) -> Result<Solid> {
+        self.extrude_on_dim(plane, height)
+    }
+
+    /// The same with a height that can be a formula
+    pub fn extrude_on_dim(&self, plane: Plane, height: impl Into<Dim<Length>>) -> Result<Solid> {
+        let height = height.into();
+        self.1.tag().with(height.tag()).unmixed().step("extrude")?;
         let sheet = (*self.0).clone().on(plane.0);
-        let height = height.in_mm();
-        let made = sheet.extrude(height, Tolerance::STANDARD);
+        let rise = height.value().in_mm();
+        let made = sheet.extrude(rise, Tolerance::STANDARD);
         let prism = Prism {
             drawing: Arc::clone(&self.0),
             plane: plane.0,
-            height,
+            height: rise,
         };
         Ok(Source::Extrude
             .described(made.step("extrude")?, SourceShape::Prism(prism))
             .with_recipe(SolidRecipe::Extrude {
                 drawing: self.1.clone(),
                 plane: plane.0,
-                height: Length::mm(height),
+                height,
             }))
     }
 

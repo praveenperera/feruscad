@@ -1,14 +1,16 @@
 //! Named parts, how they fit and what they have to hold
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use crate::digest::{Digest, Digester, MARK};
 use crate::fault::{Fault, FaultCode, Result};
 use crate::filament::Filament;
 use crate::group::RigidGroup;
-use crate::input::Input;
+use crate::input::{Input, InputValue};
 use crate::motion::rule::is_equal;
 use crate::name::Name;
+use crate::parametric::{ParamScope, Scope};
 use crate::part::{Body, Part, Stock};
 use crate::place::Move;
 use crate::print::is_free_name;
@@ -21,13 +23,16 @@ use crate::require::{PartFit, Question, Requirement};
 /// to files
 #[derive(Clone, Debug)]
 pub struct Design {
-    name: Name,
+    pub(crate) name: Name,
     pub(crate) printer: Printer,
     pub(crate) parts: Vec<Part>,
     pub(crate) fits: Vec<PartFit>,
     pub(crate) requirements: Vec<Requirement>,
-    inputs: Vec<Input>,
-    rigid_groups: Vec<RigidGroup>,
+    /// With one for each declared parameter, of the same value
+    pub(crate) inputs: Vec<Input>,
+    pub(crate) rigid_groups: Vec<RigidGroup>,
+    /// All parts with parameters have those of this scope
+    pub(crate) parameters: Option<Arc<Scope>>,
 }
 
 impl Design {
@@ -128,6 +133,7 @@ impl Design {
             requirements,
             inputs: Vec::new(),
             rigid_groups: Vec::new(),
+            parameters: None,
         })
     }
 
@@ -146,9 +152,58 @@ impl Design {
     }
 
     /// The same with the sizes and files that it was made with, which the digest covers
+    ///
+    /// The parameters of [`with_parameters`](Self::with_parameters) stay among them with their own
+    /// values
     #[must_use]
     pub fn with_inputs(self, inputs: Vec<Input>) -> Self {
+        let inputs = match &self.parameters {
+            Some(scope) => with_declared(inputs, scope),
+            None => inputs,
+        };
         Self { inputs, ..self }
+    }
+
+    /// The same with the scope whose parameters its parts are built from, so that
+    /// [`to_parametric`](Self::to_parametric) gives a model where they can be edited
+    ///
+    /// Every declared parameter is one of the [`inputs`](Self::inputs) too. Refused where a part has
+    /// parameters of another scope, or an input has the name of a parameter and another value.
+    /// Parameters that are declared later are not in the design
+    pub fn with_parameters(self, scope: &ParamScope) -> Result<Self> {
+        let scope = scope.scope();
+        let refused = |reason: String| {
+            let subject = format!("design {}", self.name);
+            Err(Fault::new(FaultCode::BadOptions, subject, reason))
+        };
+        if let Some(own) = &self.parameters
+            && !own.is_same(scope)
+        {
+            return refused("it has the parameters of another scope already".into());
+        }
+        for part in &self.parts {
+            for body in part.bodies() {
+                let tag = body.solid().recipe().tag();
+                tag.within(Some(scope))
+                    .map_err(|e| Fault::from(e).about(format!("part {}", part.name())))?;
+            }
+        }
+        for (name, value) in scope.declared() {
+            let own = self.inputs.iter().find(|own| own.name() == name.as_str());
+            if let Some(own) = own
+                && *own.value() != InputValue::Quantity(value)
+            {
+                return refused(format!(
+                    "its input {name} is {}, and the parameter is {value}",
+                    own.value()
+                ));
+            }
+        }
+        Ok(Self {
+            inputs: with_declared(self.inputs, scope),
+            parameters: Some(Arc::new(scope.clone())),
+            ..self
+        })
     }
 
     /// The same with parts that something binds together, for whoever reads the design
@@ -273,6 +328,7 @@ impl Design {
             requirements,
             inputs,
             rigid_groups,
+            parameters,
         } = self;
         let mut d = Digester::default();
         d.text(MARK);
@@ -281,8 +337,22 @@ impl Design {
             "rigid groups",
             (!rigid_groups.is_empty()).then_some(rigid_groups),
         );
+        d.added("parameters", parameters.as_deref());
         d.end()
     }
+}
+
+/// The inputs with the declared parameters among them
+fn with_declared(mut inputs: Vec<Input>, scope: &Scope) -> Vec<Input> {
+    for (name, value) in scope.declared() {
+        let value = InputValue::Quantity(value);
+        match inputs.iter_mut().find(|own| own.name() == name.as_str()) {
+            Some(own) if *own.value() == value => {}
+            Some(own) => *own = Input::new(name.as_str(), value),
+            None => inputs.push(Input::new(name.as_str(), value)),
+        }
+    }
+    inputs
 }
 
 fn listed(parts: &[Part]) -> String {

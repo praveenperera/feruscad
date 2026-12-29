@@ -9,6 +9,7 @@ use feruscad_units::{Angle, Length};
 use crate::drawing::Drawing;
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::{Source, SourceShape, Transform};
+use crate::parametric::{Dim, ScopeTag, SolidRecipe};
 use crate::place::Plane;
 use crate::point::Point3;
 use crate::solid::Solid;
@@ -161,6 +162,34 @@ impl Solid {
     /// Rounded corners and short edges may end on the way down. A hole that would close up or come
     /// apart above its bottom is refused
     pub fn punch(&self, drawing: &Drawing, plane: Plane, options: &PunchOptions) -> Result<Self> {
+        self.punched(drawing, plane, options, options.depth.map(Dim::fixed))
+    }
+
+    /// Cuts a drawing into the solid as [`punch`](Self::punch) does, without a draft and so deep,
+    /// which can be a formula
+    pub fn punch_dim(
+        &self,
+        drawing: &Drawing,
+        plane: Plane,
+        depth: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let depth = depth.into();
+        let options = PunchOptions {
+            depth: Some(depth.value()),
+            ..PunchOptions::default()
+        };
+        self.punched(drawing, plane, &options, Some(depth))
+    }
+
+    fn punched(
+        &self,
+        drawing: &Drawing,
+        plane: Plane,
+        options: &PunchOptions,
+        depth: Option<Dim<Length>>,
+    ) -> Result<Self> {
+        let deep = depth.as_ref().map_or(ScopeTag::Literal, Dim::tag);
+        drawing.1.tag().with(deep).unmixed().step("punch")?;
         let arguments = (plane, (options.depth, options.draft));
         let options = kernel::PunchOptions {
             depth: options.depth.map(Length::in_mm),
@@ -194,11 +223,11 @@ impl Solid {
                 vec![History::prism(prism)],
                 Transform::Punch.on(self, []).with(drawing).with(&arguments),
             )
-            .with_recipe(crate::parametric::SolidRecipe::Punch {
+            .with_recipe(SolidRecipe::Punch {
                 base: self.recipe().clone(),
                 drawing: drawing.1.clone(),
                 plane: plane.0,
-                depth: arguments.1.0,
+                depth,
             }))
     }
 

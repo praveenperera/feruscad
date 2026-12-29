@@ -1,6 +1,5 @@
 //! Rounds and chamfers on edges, and faces that go away again
 
-use feruscad_files::Finish;
 use feruscad_kernel::{
     self as kernel, EdgeError, EdgeTrouble, LargestEdge, NoEdgeRoom, RemoveError, Tolerance,
 };
@@ -8,8 +7,9 @@ use feruscad_units::{Angle, Length, Quantity};
 
 use crate::digest::{Digested, Digester};
 use crate::face::{Edges, Faces};
-use crate::fault::{Fault, FaultCode, FaultPlace, Result};
+use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result};
 use crate::operation::Transform;
+use crate::parametric::{Dim, FinishRecipe};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -64,14 +64,23 @@ impl Solid {
     /// all edges are chosen. A radius of 0 changes nothing. The fault of a round that does not fit
     /// says where, and which radius works
     pub fn fillet(&self, edges: &Edges, radius: Length) -> Result<Self> {
+        self.fillet_dim(edges, radius)
+    }
+
+    /// The same with a radius that can be a formula. Where a parameter gives it, zero is refused, as
+    /// no edit could bring the round back
+    pub fn fillet_dim(&self, edges: &Edges, radius: impl Into<Dim<Length>>) -> Result<Self> {
         let step = "fillet";
-        let radius = radius.in_mm();
-        let made = self.0.fillet(&edges.0, radius, Tolerance::STANDARD);
-        let made = made.map_err(|e| Fault::of_edge(step, &e))?;
-        if radius == 0.0 {
+        let radius = radius.into();
+        let is_none = nothing_to_take(&radius, step)?;
+        let made = self
+            .0
+            .fillet(&edges.0, radius.value().in_mm(), Tolerance::STANDARD)
+            .map_err(|e| Fault::of_edge(step, &e))?;
+        if is_none {
             return Ok(self.clone());
         }
-        Ok(self.dressed(edges, Finish::Round(radius), made))
+        Ok(self.dressed(edges, FinishRecipe::Round(radius), made))
     }
 
     /// Rounds edges with radii of their own, all at once
@@ -150,7 +159,19 @@ impl Solid {
     ///
     /// Works where [`fillet`](Self::fillet) does. A size of 0 changes nothing
     pub fn chamfer(&self, edges: &Edges, size: Length) -> Result<Self> {
-        self.chamfered(edges, kernel::ChamferSize::Even(size.in_mm()), None)
+        self.chamfer_dim(edges, size)
+    }
+
+    /// The same with a size that can be a formula, where [`fillet_dim`](Self::fillet_dim) works
+    pub fn chamfer_dim(&self, edges: &Edges, size: impl Into<Dim<Length>>) -> Result<Self> {
+        let size = size.into();
+        let is_none = nothing_to_take(&size, "chamfer")?;
+        let even = kernel::ChamferSize::Even(size.value().in_mm());
+        let made = self.chamfered(edges, even, None)?;
+        if is_none {
+            return Ok(self.clone());
+        }
+        Ok(self.dressed(edges, FinishRecipe::Chamfer(size), made))
     }
 
     /// Replaces edges by flats that go `on` along these faces, and another way along the faces
@@ -175,7 +196,13 @@ impl Solid {
                 degrees: angle.in_degrees(),
             },
         };
-        self.chamfered(edges, size, Some(faces))
+        let made = self.chamfered(edges, size, Some(faces))?;
+        Ok(Transform::UnevenChamfer
+            .on(self, [])
+            .edges(self, &edges.0)
+            .faces(self, faces)
+            .with(&size)
+            .finish(made))
     }
 
     fn chamfered(
@@ -183,20 +210,10 @@ impl Solid {
         edges: &Edges,
         size: kernel::ChamferSize,
         faces: Option<&Faces>,
-    ) -> Result<Self> {
+    ) -> Result<kernel::Solid> {
         let step = "chamfer";
         let made = self.0.chamfer(&edges.0, size, faces.map(|f| &*f.0));
-        let known = |made| match size {
-            kernel::ChamferSize::Even(0.0) => self.clone(),
-            kernel::ChamferSize::Even(size) => self.dressed(edges, Finish::Chamfer(size), made),
-            size => Transform::UnevenChamfer
-                .on(self, [])
-                .edges(self, &edges.0)
-                .faces(self, faces.expect("reference face for an uneven chamfer"))
-                .with(&size)
-                .finish(made),
-        };
-        made.map(known).map_err(|e| match e {
+        made.map_err(|e| match e {
             EdgeError::Mismatch => Fault::new(
                 FaultCode::BadOptions,
                 step,
@@ -220,6 +237,19 @@ impl Solid {
         })
         .map_err(|e| Fault::of_removal("remove faces", &e))
     }
+}
+
+/// Whether a finish of this size changes nothing, which only a literal one may do
+fn nothing_to_take(size: &Dim<Length>, step: &str) -> Result<bool> {
+    size.tag().unmixed().step(step)?;
+    let is_none = size.value() == Length::ZERO;
+    if is_none && !size.is_literal() {
+        let reason = "a parameter gives a size of zero, which leaves nothing to edit";
+        return Err(
+            Fault::new(FaultCode::BadSize, step, reason).hint("start with a size above zero")
+        );
+    }
+    Ok(is_none)
 }
 
 impl Digested for kernel::ChamferSize {

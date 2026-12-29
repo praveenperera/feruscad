@@ -45,6 +45,34 @@ partial capture. If a later feature needs the omitted alias, capture reports
 an unsupported reference. Give each tool a unique name. When names repeat,
 the partial capture lists each replacement key.
 
+A `ParamScope` names the sizes that somebody may edit. `declare` gives each a
+value and a range, `derive` adds an equation, and `guard` adds a condition.
+A `Param<Length>` works with `+`, `-`, `*`, `/`, `abs`, `max` and `squared` and
+gives a `Dim<Length>`, which keeps its value and its formula. Units are checked at
+compile time. Builders that take a `Dim` end in `_dim`, such as
+`Solid::block_dim`, `Drawing::extrude_dim` and `Solid::drill_dim`. A length read
+with `value()`, or measured on a solid, is a literal that no edit changes.
+
+```rust
+let mut scope = ParamScope::new();
+let width = scope.declare("width", mm(60.0), mm(20.0)..=mm(250.0))?;
+let plate = Solid::block_dim(&width, &width / 2.0, mm(4.0), (mm(0.0), mm(0.0), mm(2.0)))?;
+let design = Design::new(&printer, vec![Part::new("plate", &plate)?], vec![], vec![])?;
+let capture = design.with_parameters(&scope)?.to_parametric()?;
+```
+
+`Design::to_parametric()` puts the parameters, the parts with one body, their
+places, and the limits on size and volume into one model. Ranges and guards
+become requirements. `into_complete()` refuses a design with anything else, and
+`omissions()` lists it: fits, motions, weights, filaments, options for printing,
+split parts and parts with several bodies. An edit invalidates earlier results,
+and `rebuild()` measures again. Parameters of two scopes in one design are an
+error. `Solid::to_parametric_in(&name, &scope)` captures a single part.
+
+A blind hole needs a mouth with the same formula as the surface of the stock.
+Put a pocket or boss on a face before parametric features beside its middle,
+because they could move the origin of its sketch.
+
 Use `parameters().formulas()` to find the dimensions, `affected_by()` to
 inspect their dependencies and `with_parameter()` to change a formula.
 Call `rebuild()` to make the edited geometry. Run `Design::verify` on the

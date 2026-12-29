@@ -12,6 +12,7 @@ use feruscad_units::{Angle, Length, Volume};
 
 use crate::digest::{Digest, Digested, Digester};
 use crate::fault::InStep;
+use crate::parametric::ScopeTag;
 use crate::{
     Axis, Design, Direction, Drill, EdgeFinish, Faces, Fault, FaultCode, Feature, FeatureKind,
     Point3, Result, Solid, Verified, features,
@@ -502,6 +503,14 @@ impl Solid {
                 "rebuild",
                 "a thickness change cannot preserve face names",
             ));
+        }
+        if self.recipe().tag() != ScopeTag::Literal {
+            return Err(Fault::new(
+                FaultCode::BadOptions,
+                "rebuild",
+                "parameters give the sizes of this plate, and a new thickness would cut them off",
+            )
+            .hint("build it again with another value of the parameter"));
         }
         let drills: Vec<_> = self.construction().drills().collect();
         if drills.is_empty() {

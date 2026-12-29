@@ -1,61 +1,59 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use feruscad_files::Finish;
 use feruscad_files::parametric::{
-    Boolean, CardinalAxis, Depth, EdgeName, FirstFeature, FirstWork, Formula, Key, ModelParts,
-    Operand, ParametricModel, PlannedBody, PlannedDirection, PlannedFeature, PlannedPart,
-    PlannedPlane, StepOrigin, Support, Work,
+    Boolean, CardinalAxis, Depth, EdgeName, FirstFeature, FirstWork, Formula, Key, Operand,
+    PlannedBody, PlannedDirection, PlannedFeature, PlannedPlane, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, FacePart, Plane, PlaneName, V3, v2};
+use feruscad_units::Length;
 
-use super::capture::loss;
-use super::sketch::{Center, Dimensions, Profile};
+use super::expr::{Dim, DimPoint3};
+use super::sketch::{Center, Dimensions, Profile, exact};
 use super::{
-    EdgeOrigin, FaceOrigin, FaceWork, NameScope, ParametricCapture, ParametricError as Error,
+    EdgeOrigin, FaceOrigin, FaceWork, FinishRecipe, NameScope, ParametricError as Error,
     SolidRecipe as Recipe,
 };
-use crate::{DepthPolicy, DrillHead, Name};
+use crate::{DrillHead, Point3};
 
 type Result<T> = std::result::Result<T, Error>;
 
-const POSITION_MM: f64 = 1e-6;
+pub(super) const POSITION_MM: f64 = 1e-6;
 
-pub(super) fn capture(root: &Recipe, name: &Name) -> Result<ParametricCapture> {
-    let name: Key = name.as_str().replace('-', "_").parse()?;
-    let mut plan = Plan::default();
-    plan.reserve(root)?;
-    let body = plan.body(root, name.clone(), &mut Names::default())?;
-    let part = PlannedPart::from_body(name.clone(), body);
-    let parameters = plan.sizes.parameters()?;
-    for (entry, mouth) in plan.blind_mouths {
-        if (parameters.value_of(&entry)?.value - mouth).abs() > POSITION_MM {
-            return Err(Error::unsupported(
-                "blind drill mouth is not on the stock entry plane",
-            ));
-        }
-    }
-    let mut model = ParametricModel::new(
-        name,
-        ModelParts {
-            parts: vec![part],
-            parameters,
-            ..ModelParts::default()
-        },
-    )?;
-    for omission in plan.omissions {
-        model = model.with_note(loss(omission))?;
-    }
-    Ok(ParametricCapture::from_model(model))
+/// A body that a model can hold, with what it lost on the way
+pub(super) struct Lowered {
+    pub body: PlannedBody,
+    pub omissions: Vec<String>,
 }
 
-#[derive(Default)]
-struct Plan {
+/// Plans the steps of one body. All of its parameters have to be of the scope behind `sizes`
+///
+/// After an error `sizes` can have parameters that nothing needs
+pub(super) fn body(root: &Recipe, name: Key, sizes: &mut Dimensions) -> Result<Lowered> {
+    let mut plan = Plan {
+        reserved: BTreeMap::new(),
+        used: BTreeSet::new(),
+        next: 0,
+        sizes,
+        blind_mouths: Vec::new(),
+        omissions: Vec::new(),
+    };
+    plan.reserve(root)?;
+    let body = plan.body(root, name, &mut Names::default())?;
+    plan.check_mouths()?;
+    Ok(Lowered {
+        body,
+        omissions: plan.omissions,
+    })
+}
+
+struct Plan<'a> {
     reserved: BTreeMap<Key, String>,
     used: BTreeSet<Key>,
     next: usize,
-    sizes: Dimensions,
-    blind_mouths: Vec<(Formula, f64)>,
+    sizes: &'a mut Dimensions,
+    /// Where the stock begins for each blind drill, and where the builder said that it does
+    blind_mouths: Vec<(Formula, Dim<Length>)>,
     omissions: Vec<String>,
 }
 
@@ -107,7 +105,33 @@ impl Names {
     }
 }
 
-impl Plan {
+impl Plan<'_> {
+    /// The model lets a blind drill start where the stock begins, so the builder has to mean the
+    /// same place. A formula has to do so for every edit, and a literal follows the stock
+    fn check_mouths(&self) -> Result<()> {
+        let refused = |why| Err(Error::unsupported(why));
+        let parameters = self.sizes.parameters()?;
+        for (entry, mouth) in &self.blind_mouths {
+            let gap = parameters.value_of(entry)?.value - mouth.value().in_mm();
+            if gap.abs() > POSITION_MM {
+                return refused("blind drill mouth is not on the stock entry plane");
+            }
+        }
+        let scoped: Vec<_> = self
+            .blind_mouths
+            .iter()
+            .filter(|(_, mouth)| !mouth.is_literal())
+            .map(|(entry, mouth)| (entry, exact(mouth)))
+            .collect();
+        let pairs = scoped.iter().map(|(entry, mouth)| (*entry, mouth));
+        if !self.sizes.always_agree(pairs)? {
+            return refused(
+                "blind drill mouth leaves the stock entry plane when a parameter changes",
+            );
+        }
+        Ok(())
+    }
+
     fn reserve(&mut self, root: &Recipe) -> Result<()> {
         let mut pending = vec![(root, 0)];
         let mut count = 0;
@@ -292,16 +316,14 @@ impl Plan {
     }
 
     fn first(&mut self, recipe: &Recipe, shifts: &Shifts<'_>) -> Result<FirstWork> {
-        let sizes = &mut self.sizes;
+        let sizes = &mut *self.sizes;
         let mut profile = Profile::default();
         let (on, sketch, height) = match recipe {
             Recipe::Imported(stock) => return Ok(FirstWork::Imported(stock.clone())),
-            Recipe::Block(block) => {
-                let at = V3::from(block.center);
-                let size = V3::from(block.size);
-                let w = sizes.size(recipe, "width", size.x);
-                let d = sizes.size(recipe, "depth", size.y);
-                let height = sizes.size(recipe, "height", size.z);
+            Recipe::Block { size, center: at } => {
+                let w = sizes.size(recipe, "width", &size.x);
+                let d = sizes.size(recipe, "depth", &size.y);
+                let height = sizes.size(recipe, "height", &size.z);
                 let center = shifts.center(at, datum(Direction::Z)?.1, sizes);
                 let outer = profile.rectangle(center, w, d);
                 let offset = shifts.coordinate(at, Direction::Z, sizes) - height.clone() / 2.;
@@ -319,26 +341,26 @@ impl Plan {
             } => {
                 let (on, plane) = datum(*axis)?;
                 let outer = profile.circle(
-                    shifts.center(*at, plane, sizes),
-                    sizes.size(recipe, "radius", radius.in_mm()),
+                    shifts.center(at, plane, sizes),
+                    sizes.size(recipe, "radius", radius),
                 );
                 let sketch = profile.finish(outer, vec![])?;
-                let on = PlannedPlane::canonical_offset(on, shifts.coordinate(*at, *axis, sizes));
-                (on, sketch, sizes.size(recipe, "height", height.in_mm()))
+                let on = PlannedPlane::canonical_offset(on, shifts.coordinate(at, *axis, sizes));
+                (on, sketch, sizes.size(recipe, "height", height))
             }
             Recipe::Extrude {
                 drawing,
                 plane,
                 height,
             } => {
-                if height.in_mm() <= 0. {
+                if height.value() <= Length::ZERO {
                     return Err(Error::unsupported(
                         "negative extrusion would reverse the named caps",
                     ));
                 }
                 let on = shifts.plane(*plane, sizes)?;
                 let sketch = drawing.sketch(sizes)?;
-                (on, sketch, sizes.size(recipe, "height", height.in_mm()))
+                (on, sketch, sizes.size(recipe, "height", height))
             }
             _ => return Err(Error::unsupported("expected editable stock")),
         };
@@ -351,34 +373,32 @@ impl Plan {
     }
 
     fn work(&mut self, recipe: &Recipe, names: &Names) -> Result<Work> {
-        let sizes = &mut self.sizes;
+        let sizes = &mut *self.sizes;
         Ok(match recipe {
             Recipe::Drill { base, drill } => {
                 if drill.head != DrillHead::Plain {
                     return Err(Error::unsupported("a drill head requires a separate seat"));
                 }
-                let axis = drill.axis.direction.0;
-                let (on, plane) = datum(axis.reversed())?;
-                let at = V3::from(drill.axis.through);
+                let (on, plane) = datum(drill.axis.0.reversed())?;
                 let mut profile = Profile::default();
                 let outer = profile.circle(
-                    plane.to_local(at),
-                    sizes.size(recipe, "radius", drill.radius.in_mm()),
+                    Shifts::default().center(&drill.at, plane, sizes),
+                    sizes.size(recipe, "radius", &drill.radius),
                 );
-                let (offset, depth) = match drill.depth {
-                    DepthPolicy::Through => (
+                let (offset, depth) = match &drill.depth {
+                    None => (
                         stock_entry(base, plane.normal(), sizes).ok_or_else(|| {
                             Error::unsupported("drill has no entry plane that follows stock edits")
                         })?,
                         Depth::Through,
                     ),
-                    DepthPolicy::Blind(d) => {
+                    Some(depth) => {
                         let offset = blind_mouth(base, plane.normal(), sizes).ok_or_else(|| {
                             Error::unsupported("blind drill mouth has no unique stock entry plane")
                         })?;
                         self.blind_mouths
-                            .push((offset.clone(), at.dot(plane.normal().vector())));
-                        (offset, Depth::Blind(sizes.size(recipe, "depth", d.in_mm())))
+                            .push((offset.clone(), drill.at.along(plane.normal())));
+                        (offset, Depth::Blind(sizes.size(recipe, "depth", depth)))
                     }
                 };
                 let sketch = profile.finish(outer, vec![])?;
@@ -390,11 +410,11 @@ impl Plan {
                 }
             }
             Recipe::OnFace {
+                base,
                 face,
                 plane,
                 drawing,
                 work,
-                ..
             } => {
                 let FaceOrigin::Named(face) = face else {
                     return Err(Error::unsupported(
@@ -407,17 +427,23 @@ impl Plan {
                         "face-centered sketch frame differs from the model face frame",
                     ));
                 }
+                if base.wanders_across(plane.normal()) {
+                    return Err(Error::unsupported(
+                        "a parameter could move the middle of the face, where the sketch begins. \
+                         Work on the face before the steps beside its middle",
+                    ));
+                }
                 let sketch = drawing.sketch(sizes)?;
                 match work {
                     FaceWork::Pocket(d) => Work::Pocket {
                         on,
                         sketch,
-                        depth: Depth::Blind(sizes.size(recipe, "depth", d.in_mm())),
+                        depth: Depth::Blind(sizes.size(recipe, "depth", d)),
                     },
                     FaceWork::Boss(h) => Work::Pad {
                         on,
                         sketch,
-                        height: sizes.size(recipe, "height", h.in_mm()),
+                        height: sizes.size(recipe, "height", h),
                     },
                 }
             }
@@ -429,9 +455,10 @@ impl Plan {
             } => {
                 let on = Shifts::default().plane(*plane, sizes)?;
                 let sketch = drawing.sketch(sizes)?;
-                let depth = depth.map_or(Depth::Through, |d| {
-                    Depth::Blind(sizes.size(recipe, "depth", d.in_mm()))
-                });
+                let depth = match depth {
+                    None => Depth::Through,
+                    Some(depth) => Depth::Blind(sizes.size(recipe, "depth", depth)),
+                };
                 Work::Pocket {
                     on: Support::Plane(on),
                     sketch,
@@ -449,13 +476,13 @@ impl Plan {
                     .map(|EdgeName([a, b])| Ok(EdgeName([names.face(a)?, names.face(b)?])))
                     .collect::<Result<_>>()?;
                 match finish {
-                    Finish::Round(r) => Work::Round {
+                    FinishRecipe::Round(radius) => Work::Round {
                         edges,
-                        radius: sizes.size(recipe, "radius", *r),
+                        radius: sizes.size(recipe, "radius", radius),
                     },
-                    Finish::Chamfer(w) => Work::Chamfer {
+                    FinishRecipe::Chamfer(size) => Work::Chamfer {
                         edges,
-                        size: sizes.size(recipe, "size", *w),
+                        size: sizes.size(recipe, "size", size),
                     },
                 }
             }
@@ -482,7 +509,7 @@ fn same_face_frame(plane: Plane) -> bool {
 }
 
 #[derive(Default)]
-struct Shifts<'a>(Vec<&'a V3>);
+struct Shifts<'a>(Vec<&'a DimPoint3>);
 
 impl Shifts<'_> {
     fn plane(&self, plane: Plane, sizes: &mut Dimensions) -> Result<PlannedPlane> {
@@ -494,35 +521,39 @@ impl Shifts<'_> {
                 Formula::mm(at.dot(plane.normal().vector())),
             ));
         }
-        let origin =
-            [Direction::X, Direction::Y, Direction::Z].map(|axis| self.coordinate(at, axis, sizes));
+        let at = Point3::from(at).into();
+        let origin = [Direction::X, Direction::Y, Direction::Z]
+            .map(|axis| self.coordinate(&at, axis, sizes));
         Ok(PlannedPlane::facing(origin, cardinal(plane.normal())?).with_x(cardinal(plane.x())?))
     }
 
-    fn moved(&self, start: V3) -> V3 {
-        self.0.iter().rev().fold(start, |at, &by| at + *by)
+    fn moved(&self, start: &DimPoint3) -> V3 {
+        let start = V3::from(start.value());
+        let steps = self.0.iter().rev();
+        steps.fold(start, |at, by| at + V3::from(by.value()))
     }
 
-    fn coordinate(&self, start: V3, axis: Direction, sizes: &mut Dimensions) -> Formula {
+    fn coordinate(&self, start: &DimPoint3, axis: Direction, sizes: &mut Dimensions) -> Formula {
         let direction = axis.vector();
-        let (label, sign) = if direction.x != 0. {
-            ("move_x", direction.x)
-        } else if direction.y != 0. {
-            ("move_y", direction.y)
-        } else {
-            ("move_z", direction.z)
-        };
-        let mut at = Formula::mm(start.dot(direction));
+        let mut at = exact(&start.along(axis));
         for &by in self.0.iter().rev() {
-            let amount = by.dot(direction) * sign;
-            if amount != 0. {
-                at = at + sizes.size(by, label, amount) * sign;
+            let (label, size, sign) = if direction.x != 0. {
+                ("move_x", &by.x, direction.x)
+            } else if direction.y != 0. {
+                ("move_y", &by.y, direction.y)
+            } else {
+                ("move_z", &by.z, direction.z)
+            };
+            if *size == Length::ZERO.into() {
+                continue;
             }
+            let size = sizes.size(by, label, size);
+            at = if sign < 0. { at - size } else { at + size };
         }
         at
     }
 
-    fn center(&self, start: V3, plane: Plane, sizes: &mut Dimensions) -> Center {
+    fn center(&self, start: &DimPoint3, plane: Plane, sizes: &mut Dimensions) -> Center {
         Center {
             near: plane.to_local(self.moved(start)),
             x: self.coordinate(start, plane.x(), sizes),
@@ -557,16 +588,15 @@ fn stock_plane(
             let bounds = stock.bounds();
             Formula::mm(bounds.low.dot(normal).max(bounds.high.dot(normal)))
         }
-        Recipe::Block(block) => {
-            let size = V3::from(block.size);
+        Recipe::Block { size, center } => {
             let (label, span) = if normal.x != 0. {
-                ("width", size.x)
+                ("width", &size.x)
             } else if normal.y != 0. {
-                ("depth", size.y)
+                ("depth", &size.y)
             } else {
-                ("height", size.z)
+                ("height", &size.z)
             };
-            let center = shifts.coordinate(block.center.into(), outward, sizes);
+            let center = shifts.coordinate(center, outward, sizes);
             center + sizes.size(base, label, span) / 2.
         }
         Recipe::Cylinder {
@@ -575,13 +605,13 @@ fn stock_plane(
             height,
             radius,
         } => {
-            let start = shifts.coordinate(*at, outward, sizes);
+            let start = shifts.coordinate(at, outward, sizes);
             if *axis == outward {
-                start + sizes.size(base, "height", height.in_mm())
+                start + sizes.size(base, "height", height)
             } else if axis.reversed() == outward {
                 start
             } else {
-                start + sizes.size(base, "radius", radius.in_mm())
+                start + sizes.size(base, "radius", radius)
             }
         }
         Recipe::Extrude {
@@ -589,9 +619,9 @@ fn stock_plane(
             plane,
             height,
         } => {
-            let start = shifts.coordinate(plane.origin(), outward, sizes);
+            let start = shifts.coordinate(&Point3::from(plane.origin()).into(), outward, sizes);
             if plane.normal() == outward {
-                start + sizes.size(base, "height", height.in_mm())
+                start + sizes.size(base, "height", height)
             } else if plane.normal().reversed() == outward {
                 start
             } else {
@@ -615,7 +645,7 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
     let mut growth = Vec::new();
     let mut entry = loop {
         match base {
-            Recipe::Block(_)
+            Recipe::Block { .. }
             | Recipe::Cylinder { .. }
             | Recipe::Extrude { .. }
             | Recipe::Imported(_) => {
@@ -636,7 +666,7 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
                 ..
             } => {
                 if plane.normal() == outward {
-                    growth.push(Growth::Boss(sizes.size(base, "height", height.in_mm())));
+                    growth.push(Growth::Boss(sizes.size(base, "height", height)));
                 } else if plane.normal().reversed() != outward {
                     return None;
                 }
@@ -673,7 +703,7 @@ fn stock(mut recipe: &Recipe) -> bool {
     }
     matches!(
         recipe,
-        Recipe::Block(_) | Recipe::Cylinder { .. } | Recipe::Extrude { .. }
+        Recipe::Block { .. } | Recipe::Cylinder { .. } | Recipe::Extrude { .. }
     )
 }
 

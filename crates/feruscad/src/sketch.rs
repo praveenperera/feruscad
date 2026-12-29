@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::parametric::{Outline, SketchRecipe};
+use crate::parametric::{Dim, DimPoint2, Outline, ScopeTag, SketchRecipe};
 use feruscad_kernel::{self as kernel, SketchError};
 use feruscad_units::{Angle, Length};
 
@@ -37,6 +37,66 @@ pub enum SketchRule {
     /// The way from the first to the second point of one pair turns counterclockwise by this angle to
     /// that of the other pair
     Angle([Pin; 2], [Pin; 2], Angle),
+}
+
+/// A [`SketchRule`] whose place, length or angle can be a formula, for [`Sketch::require_dim`]
+#[derive(Clone, Debug, PartialEq)]
+pub enum DimSketchRule {
+    /// The point is at this place
+    At(Pin, DimPoint2),
+    /// Two points have the same height
+    Horizontal(Pin, Pin),
+    /// Two points are right above each other
+    Vertical(Pin, Pin),
+    /// Two points are so far apart
+    Distance(Pin, Pin, Dim<Length>),
+    /// A point lies on the line through two others
+    OnLine(Pin, [Pin; 2]),
+    /// Two lines are equally long
+    EqualLength([Pin; 2], [Pin; 2]),
+    /// The angle between two lines, as in [`SketchRule::Angle`]
+    Angle([Pin; 2], [Pin; 2], Dim<Angle>),
+}
+
+impl DimSketchRule {
+    /// The rule with the parameters as they were declared
+    pub fn value(&self) -> SketchRule {
+        match self {
+            Self::At(pin, place) => SketchRule::At(*pin, place.value()),
+            &Self::Horizontal(a, b) => SketchRule::Horizontal(a, b),
+            &Self::Vertical(a, b) => SketchRule::Vertical(a, b),
+            Self::Distance(a, b, length) => SketchRule::Distance(*a, *b, length.value()),
+            &Self::OnLine(pin, line) => SketchRule::OnLine(pin, line),
+            &Self::EqualLength(one, other) => SketchRule::EqualLength(one, other),
+            Self::Angle(one, other, angle) => SketchRule::Angle(*one, *other, angle.value()),
+        }
+    }
+
+    pub(crate) fn tag(&self) -> ScopeTag {
+        match self {
+            Self::At(_, place) => place.tag(),
+            Self::Distance(_, _, length) => length.tag(),
+            Self::Angle(_, _, angle) => angle.tag(),
+            Self::Horizontal(..)
+            | Self::Vertical(..)
+            | Self::OnLine(..)
+            | Self::EqualLength(..) => ScopeTag::Literal,
+        }
+    }
+}
+
+impl From<SketchRule> for DimSketchRule {
+    fn from(rule: SketchRule) -> Self {
+        match rule {
+            SketchRule::At(pin, place) => Self::At(pin, place.into()),
+            SketchRule::Horizontal(a, b) => Self::Horizontal(a, b),
+            SketchRule::Vertical(a, b) => Self::Vertical(a, b),
+            SketchRule::Distance(a, b, length) => Self::Distance(a, b, length.into()),
+            SketchRule::OnLine(pin, line) => Self::OnLine(pin, line),
+            SketchRule::EqualLength(one, other) => Self::EqualLength(one, other),
+            SketchRule::Angle(one, other, angle) => Self::Angle(one, other, angle.into()),
+        }
+    }
 }
 
 impl From<SketchRule> for kernel::SketchRule {
@@ -117,7 +177,13 @@ impl Sketch {
 
     /// Adds a rule
     pub fn require(&mut self, rule: SketchRule) {
-        self.0.require(rule.into());
+        self.require_dim(rule);
+    }
+
+    /// Adds a rule with sizes that can be formulas. [`solve`](Self::solve) refuses a mix of scopes
+    pub fn require_dim(&mut self, rule: impl Into<DimSketchRule>) {
+        let rule = rule.into();
+        self.0.require(rule.value().into());
         self.1.rules.push(rule);
     }
 
@@ -126,6 +192,7 @@ impl Sketch {
     /// Works for up to a few dozen points. The fault of rules that contradict each other names the
     /// one that is farthest from being met
     pub fn solve(&self) -> Result<SolvedSketch> {
+        self.1.tag().unmixed().step("sketch")?;
         self.0
             .solve()
             .map(|solved| SolvedSketch(solved, Arc::new(self.1.clone())))

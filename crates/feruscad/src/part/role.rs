@@ -75,6 +75,11 @@ impl Hardware {
     pub(crate) fn color(&self) -> Color {
         self.color.unwrap_or(METAL)
     }
+
+    /// Whether somebody chose what it looks like
+    pub(crate) fn has_own_color(&self) -> bool {
+        self.color.is_some()
+    }
 }
 
 impl Digested for Hardware {
@@ -90,9 +95,9 @@ impl Digested for Hardware {
 }
 
 impl PartOptions {
-    /// The first option that somebody chose for the way to print or for the checks of that. The place in
+    /// The options that somebody chose for the way to print or for the checks of that. The place in
     /// the finished object is none
-    fn for_printing(&self) -> Option<&'static str> {
+    pub(crate) fn chosen_for_printing(&self) -> impl Iterator<Item = &'static str> {
         // taken apart without `..`, so that a new option cannot be forgotten here
         let Self {
             print,
@@ -132,7 +137,7 @@ impl PartOptions {
         ];
         chosen
             .into_iter()
-            .find_map(|(is_chosen, name)| is_chosen.then_some(name))
+            .filter_map(|(is_chosen, name)| is_chosen.then_some(name))
     }
 }
 
@@ -177,7 +182,7 @@ impl Part {
             let fault = self.refused(FaultCode::BadOptions, reason);
             return Err(fault.hint("use the whole solid"));
         };
-        if let Some(name) = own.options.for_printing() {
+        if let Some(name) = own.options.chosen_for_printing().next() {
             return Err(self.not_for_reference(name));
         }
         if own.filament.is_some() || bodies.iter().any(|b| !b.filaments().is_empty()) {

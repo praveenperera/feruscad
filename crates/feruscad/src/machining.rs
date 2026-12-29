@@ -12,10 +12,10 @@ use feruscad_units::{Angle, Length};
 use crate::construction::{DepthPolicy, DirectEdit, DrillHead, DrillRecord, FeatureId, OpaqueEdit};
 use crate::drawing::Drawing;
 use crate::face::Faces;
-use crate::fault::{Fault, FaultCode, FaultPlace, Result, coded};
+use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::feature::Feature;
 use crate::operation::{Source, Transform};
-use crate::parametric::{FaceWork, SolidRecipe};
+use crate::parametric::{Dim, DimPoint3, FaceWork, ScopeTag, SolidRecipe};
 use crate::place::{Axis, Direction, Plane};
 use crate::point::Point3;
 use crate::solid::{Solid, cone};
@@ -69,6 +69,38 @@ impl Drill {
         }
     }
 
+    /// The same as [`through`](Self::through) with a place and a radius that can be formulas of a
+    /// [`ParamScope`](crate::ParamScope)
+    pub fn through_dim(
+        at: impl Into<DimPoint3>,
+        way: Direction,
+        radius: impl Into<Dim<Length>>,
+    ) -> DimDrill {
+        DimDrill {
+            at: at.into(),
+            axis: way,
+            radius: radius.into(),
+            depth: None,
+            head: DrillHead::Plain,
+        }
+    }
+
+    /// The same as [`blind`](Self::blind) with a place and sizes that can be formulas
+    ///
+    /// The place has to stay on the surface for every edit, so its height is the same formula as
+    /// that of the stock
+    pub fn blind_dim(
+        at: impl Into<DimPoint3>,
+        way: Direction,
+        radius: impl Into<Dim<Length>>,
+        depth: impl Into<Dim<Length>>,
+    ) -> DimDrill {
+        DimDrill {
+            depth: Some(depth.into()),
+            ..Self::through_dim(at, way, radius)
+        }
+    }
+
     /// The same with a flat step for the head of a cap screw where the drill enters
     #[must_use]
     pub fn counterbored(self, radius: Length, depth: Length) -> Self {
@@ -114,6 +146,57 @@ impl Drill {
     }
 }
 
+/// A [`Drill`] whose place and sizes can be formulas, for [`Solid::drill_dim`]
+///
+/// [`Drill::through_dim`] and [`Drill::blind_dim`] make one
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimDrill {
+    pub(crate) at: DimPoint3,
+    pub(crate) axis: Direction,
+    pub(crate) radius: Dim<Length>,
+    /// None for a hole through everything
+    pub(crate) depth: Option<Dim<Length>>,
+    pub(crate) head: DrillHead,
+}
+
+impl DimDrill {
+    /// The drill with the parameters as they were declared
+    pub fn value(&self) -> Drill {
+        Drill {
+            axis: Axis {
+                through: self.at.value(),
+                direction: self.axis,
+            },
+            radius: self.radius.value(),
+            depth: match &self.depth {
+                None => DepthPolicy::Through,
+                Some(depth) => DepthPolicy::Blind(depth.value()),
+            },
+            head: self.head,
+        }
+    }
+
+    pub(crate) fn tag(&self) -> ScopeTag {
+        let depth = self.depth.as_ref().map_or(ScopeTag::Literal, Dim::tag);
+        ScopeTag::all([self.at.tag(), self.radius.tag(), depth])
+    }
+}
+
+impl From<Drill> for DimDrill {
+    fn from(drill: Drill) -> Self {
+        Self {
+            at: drill.axis.through.into(),
+            axis: drill.axis.direction,
+            radius: drill.radius.into(),
+            depth: match drill.depth {
+                DepthPolicy::Through => None,
+                DepthPolicy::Blind(depth) => Some(depth.into()),
+            },
+            head: drill.head,
+        }
+    }
+}
+
 /// What the edge between two faces looks like
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EdgeFinish {
@@ -135,7 +218,19 @@ impl Solid {
         self.drill_with_id(hole, None)
     }
 
-    pub(crate) fn drill_with_id(&self, hole: Drill, id: Option<FeatureId>) -> Result<Self> {
+    /// Drills a round hole whose place and sizes can be formulas
+    pub fn drill_dim(&self, hole: impl Into<DimDrill>) -> Result<Self> {
+        self.drill_with_id(hole, None)
+    }
+
+    pub(crate) fn drill_with_id(
+        &self,
+        hole: impl Into<DimDrill>,
+        id: Option<FeatureId>,
+    ) -> Result<Self> {
+        let drill = hole.into();
+        drill.tag().unmixed().step("drill")?;
+        let hole = drill.value();
         let drilled = self.0.drill_traced(&hole.options());
         let (made, tool) = drilled.map_err(|e| Fault::of_machining("drill", e))?;
         let record = DrillRecord::new(self, hole, tool, &made, id);
@@ -143,7 +238,7 @@ impl Solid {
             .drilled(Arc::new(made), Arc::new(record))
             .with_recipe(SolidRecipe::Drill {
                 base: self.recipe().clone(),
-                drill: hole,
+                drill,
             }))
     }
 
@@ -161,7 +256,20 @@ impl Solid {
     /// Cuts a drawing into a flat face, so deep. [`sketch_plane`](Self::sketch_plane) tells where
     /// the drawing lies
     pub fn pocket(&self, face: impl Into<Faces>, drawing: &Drawing, depth: Length) -> Result<Self> {
+        self.pocket_dim(face, drawing, depth)
+    }
+
+    /// The same with a depth that can be a formula
+    pub fn pocket_dim(
+        &self,
+        face: impl Into<Faces>,
+        drawing: &Drawing,
+        depth: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
         let face = face.into();
+        let deep = depth.into();
+        drawing.1.tag().with(deep.tag()).unmixed().step("pocket")?;
+        let depth = deep.value();
         let cut = self.0.pocket(
             &drawing.0,
             depth.in_mm(),
@@ -185,14 +293,27 @@ impl Solid {
                 face: face.1,
                 plane,
                 drawing: drawing.1.clone(),
-                work: FaceWork::Pocket(depth),
+                work: FaceWork::Pocket(deep),
             }))
     }
 
     /// Raises a drawing from a flat face, so high. [`sketch_plane`](Self::sketch_plane) tells where
     /// the drawing lies
     pub fn boss(&self, face: impl Into<Faces>, drawing: &Drawing, height: Length) -> Result<Self> {
+        self.boss_dim(face, drawing, height)
+    }
+
+    /// The same with a height that can be a formula
+    pub fn boss_dim(
+        &self,
+        face: impl Into<Faces>,
+        drawing: &Drawing,
+        height: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
         let face = face.into();
+        let high = height.into();
+        drawing.1.tag().with(high.tag()).unmixed().step("boss")?;
+        let height = high.value();
         let raised = self.0.boss(
             &drawing.0,
             height.in_mm(),
@@ -216,7 +337,7 @@ impl Solid {
                 face: face.1,
                 plane,
                 drawing: drawing.1.clone(),
-                work: FaceWork::Boss(height),
+                work: FaceWork::Boss(high),
             }))
     }
 

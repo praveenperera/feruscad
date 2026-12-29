@@ -717,6 +717,17 @@ impl PartFit {
         matches!(self.rule, FitRule::Seats)
     }
 
+    /// What it asks for in a word
+    pub(crate) fn kind(&self) -> &'static str {
+        match self.rule {
+            FitRule::Clearance { .. } => "clearance",
+            FitRule::Press { .. } => "press fit",
+            FitRule::PressBy { .. } => "chosen overlap",
+            FitRule::RestsOn(_) => "contact",
+            FitRule::Seats => "seat",
+        }
+    }
+
     /// What the answer to it is about
     pub(crate) fn subject(&self) -> Subject {
         match self.rule {
@@ -1124,6 +1135,21 @@ impl Requirement {
         match &self.0 {
             Asked::Stack(stack) => Some(stack),
             _ => None,
+        }
+    }
+
+    /// What it asks for in a word or two
+    pub(crate) fn kind(&self) -> &'static str {
+        match &self.0 {
+            Asked::Part(_) => "limit",
+            Asked::Motion(_) => "motion",
+            Asked::Play(_) => "play",
+            Asked::Order(_) => "assembly order",
+            Asked::Latch(_) => "latch",
+            Asked::Still(_) => "clearance with play",
+            Asked::Fastener(_) => "fastener",
+            Asked::Spring(_) => "spring",
+            Asked::Stack(_) => "tolerance stack",
         }
     }
 

@@ -1,0 +1,460 @@
+//! A solid or a whole design as one model
+
+use std::collections::BTreeSet;
+
+use feruscad_files::parametric::{
+    Check, Formula, IntentKind, ItemId, Key, Limit, Measurement, ModelParts, Occurrence, Origin,
+    Outcome, ParametricModel, PlannedPart, PlannedRequirement, Purpose, Transfer,
+};
+use feruscad_kernel::Placement;
+
+use super::expr::{CheckName, ParamScope, Scope};
+use super::lower;
+use super::sketch::Dimensions;
+use super::{ParametricCapture, ParametricError as Error, SolidRecipe};
+use crate::group::RigidGroup;
+use crate::input::Input;
+use crate::part::{Make, Stock};
+use crate::require::{PartRule, Rule};
+use crate::{Body, Design, Name, Part, PartFit, Requirement, Solid};
+
+type Result<T> = std::result::Result<T, Error>;
+
+impl Solid {
+    /// Capture a single body for editing and rebuilding in the shared parametric model.
+    /// Unsupported construction returns an error with the lost intent.
+    ///
+    /// A solid that a [`ParamScope`] has sizes for needs
+    /// [`to_parametric_in`](Self::to_parametric_in)
+    pub fn to_parametric(&self, name: &Name) -> Result<ParametricCapture> {
+        capture(self.recipe(), name, None)
+    }
+
+    /// The same for a solid that is built from the parameters of a scope. The model has all of them,
+    /// with their equations, and checks their ranges and guards after every edit
+    pub fn to_parametric_in(&self, name: &Name, scope: &ParamScope) -> Result<ParametricCapture> {
+        capture(self.recipe(), name, Some(scope.scope()))
+    }
+}
+
+fn capture(root: &SolidRecipe, name: &Name, scope: Option<&Scope>) -> Result<ParametricCapture> {
+    let name = key_of(name)?;
+    let mut draft = Draft::new(scope);
+    root.tag().within(scope)?;
+    let lowered = lower::body(root, name.clone(), &mut draft.sizes)?;
+    for why in lowered.omissions {
+        draft.lose(About::Model, IntentKind::Features, why);
+    }
+    draft
+        .parts
+        .push(PlannedPart::from_body(name.clone(), lowered.body));
+    draft.finish(name)
+}
+
+impl Design {
+    /// The whole design as a model whose parameters can be edited without this program
+    ///
+    /// Its [`ParamScope`] gives the parameters, and their ranges and guards become requirements.
+    /// Every part of one body becomes a part at its place. The room and the volume that a part may
+    /// have are measured again by every rebuild, and an edit takes back what was known about them.
+    /// The model never says that a design is verified
+    ///
+    /// Anything else, such as fits, motions, filaments and options for printing, is not in the model.
+    /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
+    /// capture is only partial then. The [`Printer`](crate::Printer) stays with the design
+    ///
+    /// The model follows sizes that go into a solid as a [`Dim`](crate::Dim). A plain length that was
+    /// read out of a parameter or measured on a solid is a literal
+    ///
+    /// ```
+    /// use feruscad::{Design, Formula, ParamScope, Part, Printer, Requirement, Solid, mm};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut scope = ParamScope::new();
+    /// let width = scope.declare("width", mm(40.0), mm(20.0)..=mm(80.0))?;
+    /// let plate = Solid::block_dim(&width, &width / 2.0, mm(4.0), (mm(0.0), mm(0.0), mm(2.0)))?;
+    /// let plate = Part::new("plate", &plate)?;
+    /// let room = Requirement::fits_in(&plate, (mm(60.0), mm(60.0), mm(60.0)))?;
+    /// let design = Design::new(&Printer::unmeasured(), vec![plate], vec![], vec![room])?;
+    ///
+    /// let model = design.with_parameters(&scope)?.to_parametric()?.into_complete().unwrap();
+    /// let wider = model.with_parameter(width.key(), Formula::mm(50.0))?.rebuild()?;
+    /// assert_eq!(wider.parts()[0].bounds().high.y, 12.5);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn to_parametric(&self) -> Result<ParametricCapture> {
+        let Self {
+            name,
+            // what it says about gaps is in the solids already
+            printer: _,
+            parts,
+            fits,
+            requirements,
+            inputs,
+            rigid_groups,
+            parameters,
+        } = self;
+        let scope = parameters.as_deref();
+        for body in parts.iter().flat_map(Part::bodies) {
+            body.solid().recipe().tag().within(scope)?;
+        }
+        let mut draft = Draft::new(scope);
+        for part in parts {
+            draft.part(part)?;
+        }
+        for requirement in requirements {
+            draft.requirement(requirement)?;
+        }
+        for fit in fits {
+            draft.fit(fit);
+        }
+        for group in rigid_groups {
+            draft.group(group);
+        }
+        for input in inputs {
+            draft.input(input, scope);
+        }
+        draft.finish(key_of(name)?)
+    }
+}
+
+fn key_of(name: &Name) -> Result<Key> {
+    Ok(name.as_str().replace('-', "_").parse()?)
+}
+
+/// What a loss is about, by the name that it gets in the model
+enum About {
+    Model,
+    Body { part: Key, body: Key },
+    Occurrence(Key),
+    Requirement(Key),
+}
+
+struct Loss {
+    of: About,
+    what: IntentKind,
+    why: String,
+}
+
+impl Loss {
+    fn transfer(self, model: Option<&ParametricModel>) -> Transfer {
+        let id = model.and_then(|model| match &self.of {
+            About::Model => None,
+            About::Body { part, body } => model.body_id(part, body).map(ItemId::Body),
+            About::Occurrence(name) => model.occurrence_id(name).map(ItemId::Occurrence),
+            About::Requirement(name) => model.requirement_id(name).map(ItemId::Requirement),
+        });
+        Transfer {
+            of: id.unwrap_or(ItemId::Model),
+            what: self.what,
+            origin: Origin::Authored,
+            outcome: Outcome::Unsupported,
+            why: self.why,
+        }
+    }
+}
+
+/// A model in the making
+struct Draft {
+    sizes: Dimensions,
+    parts: Vec<PlannedPart>,
+    occurrences: Vec<Occurrence>,
+    requirements: Vec<PlannedRequirement>,
+    /// The names of requirements, also of those to come that nobody may take before
+    names: BTreeSet<Key>,
+    losses: Vec<Loss>,
+}
+
+impl Draft {
+    fn new(scope: Option<&Scope>) -> Self {
+        let mut draft = Self {
+            sizes: Dimensions::of(scope),
+            parts: Vec::new(),
+            occurrences: Vec::new(),
+            requirements: Vec::new(),
+            names: BTreeSet::new(),
+            losses: Vec::new(),
+        };
+        let checks: Vec<_> = scope.into_iter().flat_map(Scope::checks).collect();
+        // a name that somebody chose stays as it is
+        draft.names = checks
+            .iter()
+            .filter_map(|own| match &own.name {
+                CheckName::Chosen(name) => Some(name.clone()),
+                CheckName::Bound(..) => None,
+            })
+            .collect();
+        for own in checks {
+            let name = match own.name {
+                CheckName::Chosen(name) => name,
+                CheckName::Bound(parameter, end) => draft.free_name(parameter.as_str(), end),
+            };
+            draft.requirements.push(PlannedRequirement {
+                name,
+                purpose: Purpose::Functional,
+                reason: own.reason,
+                check: own.check,
+            });
+        }
+        draft
+    }
+
+    fn lose(&mut self, of: About, what: IntentKind, why: impl Into<String>) {
+        self.losses.push(Loss {
+            of,
+            what,
+            why: why.into(),
+        });
+    }
+
+    /// A name for a requirement that no other one has
+    fn free_name(&mut self, about: &str, tail: &str) -> Key {
+        let about = about.replace('-', "_");
+        let name = (1..)
+            .map(|n| {
+                let tail = match n {
+                    1 => tail.to_owned(),
+                    n => format!("{tail}_{n}"),
+                };
+                let room = Key::MOST - tail.len();
+                let about: String = about.chars().take(room).collect();
+                format!("{about}{tail}")
+                    .parse()
+                    .expect("the start of a key and a tail are a key")
+            })
+            .find(|name| !self.names.contains(name))
+            .expect("a free number");
+        self.names.insert(Key::clone(&name));
+        name
+    }
+
+    fn requires(&mut self, about: &str, tail: &str, reason: String, check: Check) -> Key {
+        let name = self.free_name(about, tail);
+        self.requirements.push(PlannedRequirement {
+            name: name.clone(),
+            purpose: Purpose::Functional,
+            reason,
+            check,
+        });
+        name
+    }
+
+    /// A requirement that nothing in the model can judge
+    fn requires_outside(&mut self, about: &str, tail: &str, reason: String, why: String) {
+        let name = self.requires(about, tail, reason, Check::Outside);
+        self.lose(About::Requirement(name), IntentKind::Requirements, why);
+    }
+
+    fn part(&mut self, part: &Part) -> Result<()> {
+        let name = key_of(part.name())?;
+        if self.parts.iter().any(|own| own.name == name) {
+            return Err(Error::KeyCollision(name));
+        }
+        let bodies = part.bodies();
+        let [body] = bodies.as_slice() else {
+            let why = format!(
+                "part {name}: it has {} bodies, and only a part of one is supported",
+                bodies.len()
+            );
+            self.lose(About::Model, IntentKind::Features, why);
+            return Ok(());
+        };
+        let body_name = key_of(body.name())?;
+        let before = self.sizes.clone();
+        let lowered = match lower::body(body.solid().recipe(), body_name.clone(), &mut self.sizes) {
+            Ok(lowered) => lowered,
+            Err(Error::Unrepresentable { reason, .. }) => {
+                self.sizes = before;
+                let why = format!("part {name}: {reason}");
+                self.lose(About::Model, IntentKind::Features, why);
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        self.parts
+            .push(PlannedPart::from_body(name.clone(), lowered.body));
+        let about = || About::Body {
+            part: name.clone(),
+            body: body_name.clone(),
+        };
+        for why in lowered.omissions {
+            self.lose(about(), IntentKind::Features, why);
+        }
+        for why in lost_making(part, body) {
+            let why = format!("part {name}: {why}");
+            self.lose(about(), IntentKind::Requirements, why);
+        }
+        self.place(part, name);
+        Ok(())
+    }
+
+    fn place(&mut self, part: &Part, name: Key) {
+        let place = Placement::new(part.place().0).unwrap_or_else(|e| {
+            let why = format!("part {name}: it stays where it was modeled, as {e}");
+            self.lose(About::Occurrence(name.clone()), IntentKind::Places, why);
+            Placement::STILL
+        });
+        self.occurrences.push(Occurrence {
+            name: name.clone(),
+            part: name,
+            place,
+            is_held: true,
+        });
+    }
+
+    fn requirement(&mut self, requirement: &Requirement) -> Result<()> {
+        let Some(PartRule { part, rule }) = requirement.rule() else {
+            let kind = requirement.kind();
+            let parts: Vec<&str> = requirement.names().into_iter().map(Name::as_str).collect();
+            let about = parts.first().copied().unwrap_or("design");
+            let reason = format!("{kind} of {}", parts.join(", "));
+            let why = format!("{reason}: the model cannot check this kind of requirement");
+            self.requires_outside(about, &format!("_{}", kind.replace(' ', "_")), reason, why);
+            return Ok(());
+        };
+        let key = key_of(part)?;
+        let is_there = self.parts.iter().any(|own| own.name == key);
+        let limits = match *rule {
+            Rule::FitsIn(room) => [
+                ("_fits_in_x", Measurement::SizeX),
+                ("_fits_in_y", Measurement::SizeY),
+                ("_fits_in_z", Measurement::SizeZ),
+            ]
+            .into_iter()
+            .zip(room)
+            .map(|((tail, measurement), most)| {
+                let size = most.get();
+                let axis = &tail[tail.len() - 1..];
+                (
+                    tail,
+                    format!("{part} is no larger than {size} along {axis}"),
+                    measurement,
+                    Limit::AtMost,
+                    Formula::fixed(size),
+                )
+            })
+            .collect(),
+            Rule::VolumeAtMost(most) => vec![(
+                "_volume_at_most",
+                format!("{part} has no more material than {}", most.get()),
+                Measurement::Volume,
+                Limit::LessOrEqual,
+                Formula::fixed(most.get()),
+            )],
+            Rule::VolumeAtLeast(least) => vec![(
+                "_volume_at_least",
+                format!("{part} has no less material than {}", least.get()),
+                Measurement::Volume,
+                Limit::GreaterOrEqual,
+                Formula::fixed(least.get()),
+            )],
+            Rule::MassAtMost { limit, density: _ } => {
+                let reason = format!("{part} weighs no more than {}", limit.get());
+                let why = format!("{reason}: the model has no densities");
+                self.requires_outside(part.as_str(), "_mass_at_most", reason, why);
+                return Ok(());
+            }
+        };
+        for (tail, reason, measurement, limit, size) in limits {
+            if is_there {
+                let part_name = key.clone();
+                let check = Check::Measured {
+                    part: part_name,
+                    measurement,
+                    limit,
+                    size,
+                };
+                self.requires(part.as_str(), tail, reason, check);
+            } else {
+                let why = format!("{reason}: the part is not in the model");
+                self.requires_outside(part.as_str(), tail, reason, why);
+            }
+        }
+        Ok(())
+    }
+
+    fn fit(&mut self, fit: &PartFit) {
+        let [first, second] = fit.sides().map(|side| side.item().name());
+        let kind = fit.kind();
+        let reason = format!("{kind} between {first} and {second}");
+        let why = format!("{reason}: the model cannot check how parts fit");
+        let tail = format!("_{}", kind.replace(' ', "_"));
+        self.requires_outside(&format!("{first}_{second}"), &tail, reason, why);
+    }
+
+    fn group(&mut self, group: &RigidGroup) {
+        let why = format!(
+            "rigid group {}: the model does not bind {} together",
+            group.name(),
+            group.member_names().join(", ")
+        );
+        self.lose(About::Model, IntentKind::Mates, why);
+    }
+
+    fn input(&mut self, input: &Input, scope: Option<&Scope>) {
+        let is_parameter = scope.is_some_and(|scope| {
+            scope
+                .declared()
+                .any(|(name, _)| name.as_str() == input.name())
+        });
+        if !is_parameter {
+            let why = format!("input {}: it is not a parameter of the scope", input.name());
+            self.lose(About::Model, IntentKind::Equations, why);
+        }
+    }
+
+    fn finish(self, name: Key) -> Result<ParametricCapture> {
+        if self.parts.is_empty() {
+            let transfers = self.losses.into_iter().map(|own| own.transfer(None));
+            return Err(Error::Unrepresentable {
+                reason: "no part of the design has an editable construction".into(),
+                transfers: transfers.collect(),
+            });
+        }
+        let mut model = ParametricModel::new(
+            name,
+            ModelParts {
+                parameters: self.sizes.parameters()?,
+                parts: self.parts,
+                occurrences: self.occurrences,
+                requirements: self.requirements,
+                ..ModelParts::default()
+            },
+        )?;
+        for loss in self.losses {
+            let note = loss.transfer(Some(&model));
+            model = model.with_note(note)?;
+        }
+        Ok(ParametricCapture::from_model(model))
+    }
+}
+
+/// What a part has beside its shape and its place
+fn lost_making(part: &Part, body: &Body) -> Vec<String> {
+    let mut lost = Vec::new();
+    match part.stock() {
+        Stock::Printed(own) => {
+            if let Make::Split { prints, .. } = &own.make {
+                lost.push("it is whole in the model, without the seams that split it".into());
+                if !prints.is_empty() {
+                    lost.push("the model does not turn its pieces for the bed".into());
+                }
+            }
+            let options = own.options.chosen_for_printing();
+            lost.extend(options.map(|name| format!("the model has no option `{name}`")));
+        }
+        Stock::Reference(own) => {
+            lost.push("the model does not know that nobody prints it".into());
+            if own.has_own_color() {
+                lost.push("the model has no color for it".into());
+            }
+        }
+    }
+    if body.has_painted_faces() {
+        lost.push("the model has no filaments for its faces".into());
+    } else if !body.filaments().is_empty() {
+        lost.push("the model has no filament for it".into());
+    }
+    lost
+}

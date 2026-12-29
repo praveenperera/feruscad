@@ -5,6 +5,8 @@ use feruscad_files::parametric::{
     SketchPlanError, Transfer,
 };
 
+use super::expr::ScopeError;
+
 /// The editable model and any omissions from the SDK construction.
 #[derive(Debug)]
 pub enum ParametricCapture {
@@ -82,6 +84,9 @@ pub enum ParametricError {
     /// Invalid sketch references.
     #[error(transparent)]
     Sketch(#[from] SketchPlanError),
+    /// The parameters are not those of the scope that belongs to it.
+    #[error(transparent)]
+    Scope(#[from] ScopeError),
     /// The shared model rejected the plan.
     #[error(transparent)]
     Model(#[from] ModelError),
@@ -113,7 +118,7 @@ impl ParametricError {
     }
 }
 
-pub(super) fn loss(why: String) -> Transfer {
+fn loss(why: String) -> Transfer {
     Transfer {
         of: ItemId::Model,
         what: IntentKind::Features,

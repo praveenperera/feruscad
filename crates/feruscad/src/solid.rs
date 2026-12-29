@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use crate::parametric::SolidRecipe;
+use crate::parametric::{Dim, DimPoint3, FinishRecipe, ScopeTag, SolidRecipe};
 use feruscad_files::parametric::Boolean;
-use feruscad_files::{Finish, History, Primitive, PrimitiveKind, Similarity};
+use feruscad_files::{History, Primitive, PrimitiveKind, Similarity};
 use feruscad_kernel::{
     self as kernel, Affine, BoxPosition, Id, Placement, PlacementError, RingOptions, RoundOptions,
-    ShapeError, v3,
+    ShapeError,
 };
 use feruscad_units::{Area, Density, Length, Mass, Volume};
 
@@ -113,23 +113,23 @@ impl Solid {
     pub(crate) fn dressed(
         &self,
         edges: &crate::Edges,
-        finish: Finish,
+        finish: FinishRecipe,
         made: kernel::Solid,
     ) -> Self {
-        let (op, size) = match finish {
-            Finish::Round(r) => (Transform::Fillet, r),
-            Finish::Chamfer(w) => (Transform::Chamfer, w),
+        let op = match finish {
+            FinishRecipe::Round(_) => Transform::Fillet,
+            FinishRecipe::Chamfer(_) => Transform::Chamfer,
         };
         op.on(self, [])
             .edges(self, &edges.0)
-            .with(&Length::mm(size))
+            .with(&finish.size().value())
             .describe(
                 made,
                 OperationShape::Finish {
                     base: self.history().clone(),
                     before: self.0.clone(),
                     edges: (*edges.0).clone(),
-                    finish,
+                    finish: finish.value(),
                 },
             )
             .with_recipe(SolidRecipe::Finish {
@@ -167,32 +167,59 @@ impl Solid {
         height: Length,
         center: impl Into<Point3>,
     ) -> Result<Self> {
-        let size = v3(width.in_mm(), depth.in_mm(), height.in_mm());
-        let center = kernel::V3::from(center.into());
-        let made = kernel::block(size, BoxPosition::Center(center));
-        let output = Arc::new(made.step("box")?);
+        Self::block_dim(width, depth, height, center.into())
+    }
+
+    /// The same with sizes and a place that can be formulas of a
+    /// [`ParamScope`](crate::ParamScope), which [`to_parametric_in`](Self::to_parametric_in) keeps
+    pub fn block_dim(
+        width: impl Into<Dim<Length>>,
+        depth: impl Into<Dim<Length>>,
+        height: impl Into<Dim<Length>>,
+        center: impl Into<DimPoint3>,
+    ) -> Result<Self> {
+        let size = DimPoint3::new(width, depth, height);
+        let center = center.into();
+        size.tag().with(center.tag()).unmixed().step("box")?;
         let stock = BlockRecord {
-            size: size.into(),
-            center: center.into(),
+            size: size.value(),
+            center: center.value(),
         };
-        Ok(Self::block_result(output, stock))
+        let made = kernel::block(stock.size.into(), BoxPosition::Center(stock.center.into()));
+        let output = Arc::new(made.step("box")?);
+        Ok(Self::block_result(output, stock).with_recipe(SolidRecipe::Block { size, center }))
     }
 
     /// An upright cylinder that stands on a point. Its facets stay within 0.01 mm of the true one
     pub fn cylinder(radius: Length, height: Length, at: impl Into<Point3>) -> Result<Self> {
+        Self::cylinder_dim(radius, height, at.into())
+    }
+
+    /// The same with sizes and a place that can be formulas
+    pub fn cylinder_dim(
+        radius: impl Into<Dim<Length>>,
+        height: impl Into<Dim<Length>>,
+        at: impl Into<DimPoint3>,
+    ) -> Result<Self> {
+        let (radius, height, at) = (radius.into(), height.into(), at.into());
+        ScopeTag::all([radius.tag(), height.tag(), at.tag()])
+            .unmixed()
+            .step("cylinder")?;
         let options = RoundOptions {
-            at: at.into().into(),
+            at: at.value().into(),
             ..RoundOptions::default()
         };
-        let (radius, height) = (radius.in_mm(), height.in_mm());
-        let kind = PrimitiveKind::Cylinder { radius, height };
-        let made = kernel::cylinder(radius, height, options);
+        let kind = PrimitiveKind::Cylinder {
+            radius: radius.value().in_mm(),
+            height: height.value().in_mm(),
+        };
+        let made = kernel::cylinder(radius.value().in_mm(), height.value().in_mm(), options);
         Ok(
             Self::primitive(made, Source::Cylinder, kind, Placement::shift(options.at))?
                 .with_recipe(SolidRecipe::Cylinder {
-                    radius: Length::mm(radius),
-                    height: Length::mm(height),
-                    at: options.at,
+                    radius,
+                    height,
+                    at,
                     axis: options.axis,
                 }),
         )
@@ -219,10 +246,10 @@ impl Solid {
         Ok(
             Self::primitive(made, Source::Cylinder, kind, Ok(Placement::onto(foot)))?.with_recipe(
                 SolidRecipe::Cylinder {
-                    radius: Length::mm(radius),
-                    height: Length::mm(height),
-                    at: options.at,
-                    axis: options.axis,
+                    radius: Length::mm(radius).into(),
+                    height: Length::mm(height).into(),
+                    at: Point3::from(at).into(),
+                    axis,
                 },
             ),
         )
@@ -349,11 +376,22 @@ impl Solid {
     /// Moves, turns, mirrors or stretches it. Three lengths move it without a turn
     pub fn moved(&self, by: impl Into<Move>) -> Result<Self> {
         let by = by.into().0;
-        let made = self.0.moved(by).step("move")?;
-
-        if by != Affine::shift(by.origin) {
-            return Ok(self.after(by, made));
+        if by == Affine::shift(by.origin) {
+            return self.shifted(by, Point3::from(by.origin).into());
         }
+        let made = self.0.moved(by).step("move")?;
+        Ok(self.after(by, made))
+    }
+
+    /// Moves it by lengths that can be formulas
+    pub fn moved_dim(&self, by: impl Into<DimPoint3>) -> Result<Self> {
+        let by = by.into();
+        self.shifted(Affine::shift(by.value().into()), by)
+    }
+
+    fn shifted(&self, by: Affine, along: DimPoint3) -> Result<Self> {
+        along.tag().unmixed().step("move")?;
+        let made = self.0.moved(by).step("move")?;
         let result = if let ConstructionNode::Block(block) = self.construction() {
             let shifted = BlockRecord {
                 center: block.center + Point3::from(by.origin),
@@ -365,7 +403,7 @@ impl Solid {
         };
         Ok(result.with_recipe(SolidRecipe::Shift {
             base: self.recipe().clone(),
-            by: by.origin,
+            by: along,
         }))
     }
 

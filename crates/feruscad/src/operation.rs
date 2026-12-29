@@ -383,7 +383,7 @@ impl OperationResult {
         };
         let history = node.lower(&output, stock.as_deref(), operands);
         let recipe = match &node {
-            Node::Block(block) => SolidRecipe::Block(**block),
+            Node::Block(block) => (**block).into(),
             Node::Imported => SolidRecipe::Imported(output.clone()),
             _ => SolidRecipe::Unsupported {
                 kind: node.operation().expect("an evaluated operation"),
