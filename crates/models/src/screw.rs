@@ -1,8 +1,10 @@
 //! A screw with a hexagon head, and its nut
 
+use std::ops::RangeInclusive;
+
 use feruscad::{
-    Clearance, Design, Length, Loop, Part, PartFit, Printer, Result, Solid, ThreadOptions,
-    ThreadSize, mm,
+    Clearance, Design, Dim, Length, Loop, ParamScope, Part, PartFit, Printer, Result, Solid,
+    ThreadOptions, ThreadSize, mm,
 };
 
 use crate::{Inputs, Model};
@@ -23,7 +25,60 @@ pub struct Screw {
 /// How much of the gap between the flanks the facets of the threads may take, in mm
 const FACETS: f64 = 0.05;
 
+struct Ranges {
+    diameter: RangeInclusive<Length>,
+    pitch: RangeInclusive<Length>,
+    length: RangeInclusive<Length>,
+    clearance: RangeInclusive<Length>,
+}
+
+impl Ranges {
+    fn usual() -> Self {
+        Self {
+            diameter: mm(8.0)..=mm(20.0),
+            pitch: mm(1.5)..=mm(3.0),
+            length: mm(25.0)..=mm(100.0),
+            clearance: mm(0.3)..=mm(0.8),
+        }
+    }
+}
+
 impl Screw {
+    /// A screw and nut whose dimensions and thread fit remain editable together.
+    pub fn parametric(&self, printer: &Printer) -> Result<Design> {
+        let ranges = Ranges::usual();
+        let mut scope = ParamScope::new();
+        let diameter = Dim::from(scope.declare("diameter", self.diameter, ranges.diameter)?);
+        let pitch = Dim::from(scope.declare("pitch", self.pitch, ranges.pitch)?);
+        let length = Dim::from(scope.declare("length", self.length, ranges.length)?);
+        let clearance = Dim::from(scope.declare("clearance", self.clearance, ranges.clearance)?);
+
+        let hexagon = Loop::regular_dim(6.0, 1.6 * &diameter)?;
+        let top = 0.65 * &diameter;
+        let head = hexagon.extrude_dim(&top)?;
+        let up = |height| (Length::ZERO, Length::ZERO, height);
+        let options = ThreadOptions::default();
+
+        // Keep one turn inside the head as the pitch changes.
+        let start = top - &pitch;
+        let rod =
+            Solid::threaded_rod_dim(&diameter, &pitch, length + &pitch, &clearance, &options)?;
+        let screw = head.join(&rod.moved_dim(up(start.clone()))?)?;
+
+        let height = 0.8 * &diameter;
+        let hole = Solid::thread_cutter_dim(&diameter, &pitch, &height, &clearance, &options)?;
+        let nut = hexagon.extrude_dim(height)?.cut(&hole)?;
+        let nut = nut.moved_dim(up(start + 3.0 * pitch))?;
+
+        let screw = Part::new("screw", &screw)?;
+        let nut = Part::new("nut", &nut)?;
+        let turns =
+            PartFit::clearance_dim(&screw, &nut, clearance / 2.0)?.within_dim(mm(FACETS))?;
+        Design::new(printer, vec![screw, nut], vec![turns], vec![])?
+            .with_name(Self::NAME)?
+            .with_parameters(&scope)
+    }
+
     fn thread(&self, length: Length) -> ThreadSize {
         ThreadSize {
             diameter: self.diameter,
@@ -42,11 +97,12 @@ impl Model for Screw {
     const NAME: &str = "screw";
 
     fn read(inputs: &mut Inputs) -> Result<Self> {
+        let ranges = Ranges::usual();
         Ok(Self {
-            diameter: inputs.length("diameter", mm(12.0), mm(8.0)..=mm(20.0))?,
-            pitch: inputs.length("pitch", mm(1.75), mm(1.5)..=mm(3.0))?,
-            length: inputs.length("length", mm(30.0), mm(25.0)..=mm(100.0))?,
-            clearance: inputs.length("clearance", mm(0.4), mm(0.3)..=mm(0.8))?,
+            diameter: inputs.length("diameter", mm(12.0), ranges.diameter)?,
+            pitch: inputs.length("pitch", mm(1.75), ranges.pitch)?,
+            length: inputs.length("length", mm(30.0), ranges.length)?,
+            clearance: inputs.length("clearance", mm(0.4), ranges.clearance)?,
         })
     }
 

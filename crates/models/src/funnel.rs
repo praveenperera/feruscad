@@ -54,6 +54,8 @@ impl Model for Funnel {
         let mouth = square(width, corner)?.cut(&square(width - 2.0 * wall, corner - wall)?)?;
         let ring = round(spout / 2.0)?.cut(&round(spout / 2.0 - wall)?)?;
 
+        // A parametric loft needs a symbolic plane (DimPlane) for both ring heights.
+        // Solid::loft takes a fixed Plane, which would freeze slope and neck on edits.
         let level = |height| Plane::ground().moved((Length::ZERO, Length::ZERO, height));
         // every drawing has a hole, so the loft is hollow already
         let sections = [
