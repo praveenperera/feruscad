@@ -2,7 +2,7 @@
 namespace History
 
 inductive Check where
-  | outside | formula | measured | diameter | distance
+  | outside | formula | measured | diameter | distance | clearance | restsOn | assemblyOrder
 
 inductive Status where
   | unchecked | measured | claimed | failed | invalidated
@@ -178,23 +178,23 @@ theorem losses_kept (live : Nat → Bool) (made notes : List Transfer) (t : Tran
 abbrev Dimension := Fin 5 → Int
 
 inductive Op where
-  | plus | minus | maximum | times | over
+  | plus | minus | minimum | maximum | times | over
 
 open Classical in
 noncomputable def compose (op : Op) (x y : Dimension) (zero : Bool) : Option Dimension :=
   match op with
-    | .plus | .minus | .maximum => if x = y then some x else none
+    | .plus | .minus | .minimum | .maximum => if x = y then some x else none
     | .times => some (fun i => x i + y i)
     | .over => if zero then none else some (fun i => x i - y i)
 
 theorem sound (op : Op) (x y z : Dimension) (zero : Bool) (ok : compose op x y zero = some z) :
     match op with
-    | .plus | .minus | .maximum => x = y ∧ z = x
+    | .plus | .minus | .minimum | .maximum => x = y ∧ z = x
     | .times => ∀ i, z i = x i + y i
     | .over => zero = false ∧ ∀ i, z i = x i - y i := by
   unfold compose at ok
   cases op with
-  | plus | minus | maximum =>
+  | plus | minus | minimum | maximum =>
     by_cases h : x = y
     · simp [h] at ok
       exact ⟨h, ok.symm.trans h.symm⟩
@@ -208,6 +208,22 @@ theorem sound (op : Op) (x y z : Dimension) (zero : Bool) (ok : compose op x y z
       cases Option.some.inj ok
       exact ⟨rfl, fun _ => rfl⟩
     | true => cases ok
+
+-- A dimensionless value split into its integer part and a signed fractional
+-- remainder in ticks. The split itself is supplied by the evaluator.
+def integer (whole fraction lo hi : Int) : Option Int :=
+  if fraction = 0 ∧ lo ≤ whole ∧ whole ≤ hi then some whole else none
+
+theorem count_domain (whole fraction lo hi value : Int) :
+    integer whole fraction lo hi = some value ↔
+      fraction = 0 ∧ lo ≤ whole ∧ whole ≤ hi ∧ whole = value := by
+  unfold integer
+  split
+  · rename_i h
+    exact ⟨fun e => ⟨h.1, h.2.1, h.2.2, Option.some.inj e⟩,
+      fun e => congrArg some e.2.2.2⟩
+  · rename_i h
+    exact ⟨fun e => by cases e, fun e => False.elim (h ⟨e.1, e.2.1, e.2.2.1⟩)⟩
 
 /-! Exact fixed point units. Compare in trillionths of one tick to avoid rounding the allowance. -/
 def slack (largest floor : Nat) := max (floor * 1000000000000) largest

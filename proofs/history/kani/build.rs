@@ -69,7 +69,7 @@ fn main() {
     let step = between(
         &feature,
         "/// Who came up with a step",
-        "/// The first step of a part",
+        "/// The first step of a body",
     );
     let first = between(&feature, "pub fn origin(", "    pub(crate) fn sketch");
     let say = between(&output, "fn say(", "    /// What is about");
@@ -87,6 +87,8 @@ fn main() {
         "    /// The names that faces",
     );
     save("steps.rs", format!("impl Part {{ {steps} }}"));
+    let placed = between(&intent, "pub(super) fn placed(", "    /// Refuses a part");
+    let displaced = between(&model, "fn displaced_by(", "    fn formulas_mut(");
     let geometry = between(&intent, "pub(super) fn geometry(", "\n}");
     save(
         "dependencies.rs",
@@ -94,7 +96,9 @@ fn main() {
     );
     save(
         "assembly.rs",
-        format!("impl ParametricModel {{ {affected} }}\nimpl Check {{ {geometry} }}"),
+        format!(
+            "impl ParametricModel {{ {affected} }}\nimpl Parts {{ {displaced} }}\nimpl Check {{ {placed} {geometry} }}"
+        ),
     );
 
     let sign = between(
@@ -112,13 +116,19 @@ fn main() {
         "let (own, largest) = match sign",
         "\n            }\n        }",
     );
+    let integer = between(
+        &formula,
+        "pub fn integer(",
+        "    /// The same with another formula",
+    );
+    save("integer.rs", format!("impl Parameters {{ {integer} }}"));
     let limits = between(&rebuild, "const MEASURED:", "/// Why a model");
     let limit = between(&intent, "/// Which side of a limit", "impl Limit {");
     let judge = between(&rebuild, "fn slack_of(", "#[cfg(test)]");
     save(
         "math.rs",
         format!(
-            "{sign}\n{worked}\n{limits}\n{limit}\n{judge}\nfn binary(a: Worked, sign: FormulaOp, b: Worked) -> Result<Worked, QuantityError> {{ let refused = |why| why; {binary} }}"
+            "{sign}\n{worked}\n{limits}\n{limit}\n{judge}\nfn binary(a: Worked, sign: FormulaOp, b: Worked) -> Result<Worked, QuantityError> {{ let sign = &sign; let refused = |why| why; {binary} }}"
         ),
     );
 

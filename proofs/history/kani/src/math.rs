@@ -1,6 +1,47 @@
-//! One binary node with its children already evaluated
+//! Binary operations, limit comparisons and counts with operands already evaluated
 use feruscad_units::{Dimension, Quantity, QuantityError};
 include!(concat!(env!("OUT_DIR"), "/math.rs"));
+
+mod counts {
+    use super::Dimension;
+    use std::ops::RangeInclusive;
+
+    include!(concat!(env!("OUT_DIR"), "/integer.rs"));
+
+    struct Parameters;
+    struct Formula(f64);
+    impl Formula {
+        fn to_string(&self) -> String {
+            String::new()
+        }
+    }
+    enum FormulaError {
+        Integer {
+            formula: String,
+            min: i32,
+            max: i32,
+            value: f64,
+        },
+    }
+    impl Parameters {
+        fn as_kind(&self, formula: &Formula, kind: Dimension) -> Result<f64, FormulaError> {
+            assert!(kind == Dimension::NONE);
+            Ok(formula.0)
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn counts() {
+        // Half steps include both endpoints, fractions and out-of-range integers.
+        let twice: i16 = kani::any();
+        let value = Formula(f64::from(twice) / 2.0);
+        let actual = Parameters.integer(&value, 1..=256).ok();
+        let expected =
+            ((2..=512).contains(&twice) && twice % 2 == 0).then_some(i32::from(twice) / 2);
+        assert!(actual == expected, "invalid count conversion");
+    }
+}
 
 fn literal(value: f64, dimension: Dimension) -> Worked {
     Worked::new(Quantity::new(value, dimension), 0.0)
@@ -24,16 +65,22 @@ fn dimensions() {
     let difference = binary(a, FormulaOp::Minus, b);
     let maximum = binary(a, FormulaOp::Maximum, b);
     let reverse = binary(b, FormulaOp::Maximum, a);
+    let minimum = binary(a, FormulaOp::Minimum, b);
+    let smaller = binary(b, FormulaOp::Minimum, a);
     let right = if x == y {
         sum.map(|w| w.value) == Ok(Quantity::new(8.0, x))
             && difference.map(|w| w.value) == Ok(Quantity::new(4.0, x))
             && maximum == Ok(a)
             && reverse == Ok(a)
+            && minimum == Ok(Worked { largest: 6.0, ..b })
+            && smaller == minimum
     } else {
         matches!(sum, Err(QuantityError::Mismatch(_)))
             && matches!(difference, Err(QuantityError::Mismatch(_)))
             && matches!(maximum, Err(QuantityError::Mismatch(_)))
             && matches!(reverse, Err(QuantityError::Mismatch(_)))
+            && matches!(minimum, Err(QuantityError::Mismatch(_)))
+            && matches!(smaller, Err(QuantityError::Mismatch(_)))
     };
     assert!(
         right
@@ -96,10 +143,11 @@ fn cancellation() {
 fn relative_slack() {
     let (x, y): (f64, f64) = kani::any();
     kani::assume(x.is_finite() && x >= 0.0 && y.is_finite() && y >= 0.0);
-    let kind = if kani::any() {
-        Dimension::MASS
-    } else {
-        Dimension::LENGTH
+    let kind = match kani::any::<u8>() {
+        0 => Dimension::MASS,
+        1 => Dimension::LENGTH,
+        2 => Dimension::ANGLE,
+        _ => Dimension::NONE,
     };
     let a = Worked {
         value: Quantity::new(0.0, kind),
@@ -107,7 +155,7 @@ fn relative_slack() {
     };
     let b = Worked { largest: y, ..a };
     let bound = 1e-12 * x.max(y);
-    let expected = if kind == Dimension::LENGTH && bound < 1e-6 {
+    let expected = if matches!(kind, Dimension::LENGTH | Dimension::ANGLE) && bound < 1e-6 {
         1e-6
     } else {
         bound

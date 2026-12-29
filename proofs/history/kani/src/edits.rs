@@ -20,6 +20,9 @@ enum Check {
     Measured,
     Diameter,
     Distance,
+    Clearance,
+    RestsOn,
+    AssemblyOrder,
     Outside,
 }
 
@@ -89,6 +92,9 @@ fn external() {
         1 => Check::Diameter,
         2 => Check::Distance,
         3 => Check::Measured,
+        4 => Check::Clearance,
+        5 => Check::RestsOn,
+        6 => Check::AssemblyOrder,
         _ => Check::Outside,
     };
     let outside = check == Check::Outside;

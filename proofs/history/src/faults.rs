@@ -104,6 +104,15 @@ const CODE: &[Rust] = &[
     },
     Rust {
         file: FORMULA,
+        harness: "counts",
+        change: Change {
+            right: "value.fract() != 0. || ",
+            wrong: "",
+        },
+        assertion: "invalid count conversion",
+    },
+    Rust {
+        file: FORMULA,
         harness: "dimensions",
         change: Change {
             right: "a.value.plus(b.value)",
@@ -268,6 +277,13 @@ const MODELS: &[(&str, Change)] = &[
         Change {
             right: "if x = y then some x",
             wrong: "if x ≠ y then some x",
+        },
+    ),
+    (
+        "count_domain",
+        Change {
+            right: "lo ≤ whole ∧ whole ≤ hi then",
+            wrong: "lo ≤ whole ∧ whole < hi then",
         },
     ),
     (

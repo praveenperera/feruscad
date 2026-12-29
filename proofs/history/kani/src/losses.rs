@@ -3,6 +3,8 @@ include!(concat!(env!("OUT_DIR"), "/losses.rs"));
 
 enum FirstWork {
     Imported(()),
+    Shape(()),
+    Mechanical(()),
     Pad { origin: StepOrigin },
 }
 struct FirstFeature {
@@ -24,18 +26,16 @@ struct Told {
 #[kani::proof]
 #[kani::unwind(4)]
 fn provenance() {
-    let imported = kani::any();
-    let work = if imported {
-        FirstWork::Imported(())
-    } else {
-        FirstWork::Pad {
-            origin: StepOrigin::Inferred,
-        }
-    };
-    let expected = if imported {
-        Origin::Imported
-    } else {
-        Origin::Inferred
+    let (work, expected) = match kani::any::<u8>() {
+        0 => (FirstWork::Imported(()), Origin::Imported),
+        1 => (FirstWork::Shape(()), Origin::Authored),
+        2 => (FirstWork::Mechanical(()), Origin::Authored),
+        _ => (
+            FirstWork::Pad {
+                origin: StepOrigin::Inferred,
+            },
+            Origin::Inferred,
+        ),
     };
     let step = FirstFeature { work };
     assert!(step.origin() == expected, "invented authorship");

@@ -8,7 +8,7 @@ include!(concat!(env!("OUT_DIR"), "/dependencies.rs"));
 type Key = usize;
 type Worked = ();
 type ModelError = ();
-fn formula_error(_: Key, _: ()) {}
+fn formula_error(_: &Key, _: ()) {}
 
 struct BTreeMap<K, V>([Option<V>; 3], PhantomData<K>);
 impl<K: Borrow<Key>, V> BTreeMap<K, V> {
@@ -43,11 +43,24 @@ impl From<[Key; 1]> for BTreeSet {
     }
 }
 impl BTreeSet {
-    fn extend(&mut self, other: Self) {
-        self.0 |= other.0;
+    fn new() -> Self {
+        Self::default()
     }
-    fn insert(&mut self, k: Key) {
+    fn contains(&self, k: &Key) -> bool {
+        self.0 & (1 << k) != 0
+    }
+    fn iter(&self) -> impl Iterator<Item = &Key> {
+        [0, 1, 2].iter().filter(|k| self.contains(k))
+    }
+    fn extend(&mut self, other: impl IntoIterator<Item = Key>) {
+        for k in other {
+            self.insert(k);
+        }
+    }
+    fn insert(&mut self, k: Key) -> bool {
+        let fresh = !self.contains(&k);
         self.0 |= 1 << k;
+        fresh
     }
     fn is_disjoint(&self, other: &Self) -> bool {
         self.0 & other.0 == 0
@@ -124,37 +137,37 @@ mod assembly {
 
     include!(concat!(env!("OUT_DIR"), "/assembly.rs"));
 
-    // the mate and the requirement each have exactly one formula
-    struct Vec<T>(T);
-    impl<T> FromIterator<T> for Vec<T> {
-        fn from_iter<I: IntoIterator<Item = T>>(source: I) -> Self {
-            let mut items = source.into_iter();
-            let item = items.next().unwrap();
-            assert!(items.next().is_none());
-            Self(item)
+    // One part, with no transformations of previously named faces.
+    #[derive(Default)]
+    struct BTreeMap(BTreeSet);
+    impl BTreeMap {
+        fn new() -> Self {
+            Self::default()
         }
-    }
-    impl<T> IntoIterator for Vec<T> {
-        type Item = T;
-        type IntoIter = std::iter::Once<T>;
-        fn into_iter(self) -> Self::IntoIter {
-            std::iter::once(self.0)
+        fn entry(&mut self, _: &Key) -> &mut Self {
+            self
+        }
+        fn or_insert_with(&mut self, _: fn() -> BTreeSet) -> &mut BTreeSet {
+            &mut self.0
+        }
+        fn get(&self, _: &Key) -> Option<&BTreeSet> {
+            Some(&self.0)
         }
     }
 
     trait Name {
-        fn as_str(&self) -> Key;
+        fn as_str(&self) -> &Key;
     }
     impl Name for Key {
-        fn as_str(&self) -> Key {
-            *self
+        fn as_str(&self) -> &Key {
+            self
         }
     }
 
     struct FaceName(Key);
     impl FaceName {
-        fn feature_name(&self) -> Key {
-            self.0
+        fn feature_name(&self) -> &Key {
+            &self.0
         }
     }
     use steps::{Part, Step};
@@ -172,7 +185,18 @@ mod assembly {
             pub(super) inputs: BTreeSet,
             pub(super) face: Option<FaceName>,
         }
+        impl Part {
+            pub(super) fn bodies(&self) -> [&Self; 1] {
+                [self]
+            }
+            pub(super) fn moved_faces(&self, _: &BTreeSet) -> BTreeSet {
+                BTreeSet::default()
+            }
+        }
         impl Step {
+            fn construction(&self) -> Option<&Part> {
+                None
+            }
             fn sizes(&self) -> BTreeSet {
                 self.inputs
             }
@@ -185,7 +209,9 @@ mod assembly {
             inputs
         }
     }
+    type PlannedMate = Mate;
     struct Occurrence {
+        is_held: bool,
         name: Key,
         part: Key,
     }
@@ -207,7 +233,24 @@ mod assembly {
             [Size { formula: &self.gap }]
         }
     }
+    struct Insert {
+        part: Key,
+        distance: Formula,
+    }
     enum Check {
+        Clearance {
+            between: [Key; 2],
+            limit: Formula,
+        },
+        RestsOn {
+            upper: Key,
+            lower: Key,
+            limit: Formula,
+        },
+        AssemblyOrder {
+            base: [Key; 1],
+            steps: [Insert; 1],
+        },
         Measured {
             part: Key,
             limit: Formula,
@@ -230,10 +273,13 @@ mod assembly {
     impl Check {
         fn formulas(&self) -> Vec<&Formula> {
             match self {
-                Self::Measured { limit, .. }
+                Self::AssemblyOrder { steps, .. } => vec![&steps[0].distance],
+                Self::Clearance { limit, .. }
+                | Self::RestsOn { limit, .. }
+                | Self::Measured { limit, .. }
                 | Self::Diameter { limit, .. }
                 | Self::Distance { limit, .. }
-                | Self::Formula { limit } => Vec(limit),
+                | Self::Formula { limit } => vec![limit],
                 Self::Outside => unreachable!(),
             }
         }
@@ -253,12 +299,12 @@ mod assembly {
         own: Parts,
     }
     #[derive(Default)]
-    struct Features([Option<(Key, Key)>; 2]);
+    struct Features([Option<(Key, Key, Key)>; 2]);
     impl Features {
-        fn insert(&mut self, k: (Key, Key)) {
+        fn insert(&mut self, k: (Key, Key, Key)) {
             self.0[usize::from(self.0[0].is_some())] = Some(k)
         }
-        fn iter(&self) -> impl Iterator<Item = &(Key, Key)> {
+        fn iter(&self) -> impl Iterator<Item = &(Key, Key, Key)> {
             self.0.iter().flatten()
         }
     }
@@ -281,7 +327,7 @@ mod assembly {
     }
 
     #[kani::proof]
-    #[kani::unwind(4)]
+    #[kani::unwind(6)]
     fn downstream() {
         let (size, tool, gap, limit): (bool, bool, bool, bool) = kani::any();
         let direct = |b: bool| usize::from(b) << 2;
@@ -315,27 +361,51 @@ mod assembly {
             stays: side(7),
             gap: Formula(FormulaExpr, direct(gap)),
         };
-        let whole: bool = kani::any();
+        let kind: u8 = kani::any();
+        let held: bool = kani::any();
         let bound = Formula(FormulaExpr, direct(limit));
-        let check = if whole {
-            Check::Measured {
-                part: 3,
-                limit: bound,
-            }
-        } else {
-            Check::Diameter {
+        let check = match kind {
+            0 => Check::Diameter {
                 part: 3,
                 face: FaceName(4),
                 limit: bound,
-            }
+            },
+            1 => Check::Measured {
+                part: 3,
+                limit: bound,
+            },
+            2 => Check::Clearance {
+                between: [7, 6],
+                limit: bound,
+            },
+            3 => Check::RestsOn {
+                upper: 6,
+                lower: 7,
+                limit: bound,
+            },
+            _ => Check::AssemblyOrder {
+                base: [7],
+                steps: [Insert {
+                    part: 6,
+                    distance: bound,
+                }],
+            },
         };
         let model = ParametricModel {
             own: Parts {
                 parameters,
                 parts: [part],
                 occurrences: [
-                    Occurrence { name: 6, part: 3 },
-                    Occurrence { name: 7, part: 3 },
+                    Occurrence {
+                        name: 6,
+                        part: 3,
+                        is_held: held,
+                    },
+                    Occurrence {
+                        name: 7,
+                        part: 3,
+                        is_held: true,
+                    },
                 ],
                 mates: [mate],
                 requirements: [Requirement { name: 9, check }],
@@ -343,14 +413,14 @@ mod assembly {
         };
         let found = model.affected_by(&0).unwrap();
         let steps = if size {
-            [Some((3, 4)), Some((3, 5))]
+            [Some((3, 3, 4)), Some((3, 3, 5))]
         } else if tool {
-            [Some((3, 5)), None]
+            [Some((3, 3, 5)), None]
         } else {
             [None; 2]
         };
         let mates = if size || tool || gap { 1 << 8 } else { 0 };
-        let checks = if size || (whole && tool) || limit {
+        let checks = if size || (kind != 0 && tool) || (kind >= 2 && gap && !held) || limit {
             1 << 9
         } else {
             0

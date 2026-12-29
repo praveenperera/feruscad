@@ -10,12 +10,19 @@ pub const FILES: &[&str] = &[
     "history/ids.rs",
     "history/origin.rs",
     "history/parametric.rs",
+    "history/parametric/advanced.rs",
     "history/parametric/assembly.rs",
     "history/parametric/feature.rs",
+    "history/parametric/fits.rs",
     "history/parametric/formula.rs",
+    "history/parametric/frame.rs",
     "history/parametric/intent.rs",
+    "history/parametric/mechanical.rs",
     "history/parametric/output.rs",
+    "history/parametric/pattern.rs",
+    "history/parametric/profiles2d.rs",
     "history/parametric/rebuild.rs",
+    "history/parametric/shapes.rs",
     "history/parametric/sketch.rs",
 ];
 
@@ -38,7 +45,9 @@ fn stamps(root: &Path) -> Result<String> {
             let Some((head, signature)) = line.split_once("fn ") else {
                 continue;
             };
-            if !matches!(head.trim(), "" | "pub" | "pub(super)" | "pub(crate)") {
+            if !matches!(head.trim(), "" | "pub" | "pub(super)" | "pub(crate)")
+                && !head.trim().starts_with("pub(in ")
+            {
                 continue;
             }
             let name = signature.split(['(', '<']).next().unwrap();
