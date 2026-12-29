@@ -168,13 +168,15 @@ fn cleaning_moves_no_surface_over_a_crumb_or_needle_beside_it() {
     let echo = case(Family::Echo, 12580);
     let corner = case(Family::Corner, 70030312);
     for (s, shells) in [
-        (echo.p.cut(&echo.q).unwrap(), 32),
+        (echo.p.cut(&echo.q).unwrap(), 2),
         (corner.p.union(&corner.q).unwrap(), 1),
     ] {
         assert_eq!(s.shell_count(), shells);
+        assert_eq!(s.self_crossing().unwrap(), None);
         let again = s.to_mesh().to_solid().unwrap();
         assert_eq!(again.triangle_count(), s.triangle_count());
     }
+    assert_eq!(judged(Family::Echo, 12580).misnamed, 0);
 }
 
 #[test]
