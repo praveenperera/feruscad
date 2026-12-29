@@ -83,8 +83,13 @@ pub(super) fn capsule(shape: &Node) -> Option<Profile> {
     let w = shape.arg(0)?.length()?;
     let h = shape.arg(1)?.length()?;
     let r = shape.arg(2)?.length()?.positive_length();
-    let diameter = shape.arg(2)?.length()? * 2.;
-    let equal = |side: &Formula| super::sketch::is_zero(&(side.clone() - diameter.clone()));
+    let radius = shape.arg(2)?.length()?;
+    let diameter = radius.clone() * 2.;
+    // Helpers commonly pass the narrow side as either 2 * r or r * 2.
+    let equal = |side: &Formula| {
+        *side == Formula::number(2.) * radius.clone()
+            || super::sketch::is_zero(&(side.clone() - diameter.clone()))
+    };
     let (dx, dy, vertical) = match (equal(&w), equal(&h)) {
         (true, false) => (Formula::mm(0.), (h - diameter).positive_length() / 2., true),
         (false, true) => (

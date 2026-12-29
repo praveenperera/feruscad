@@ -4,7 +4,6 @@ use feruscad_files::parametric::{
     Boolean, CardinalAxis, Formula, Key, Operand, PlannedDirection, PlannedFeature, PlannedPath3D,
     PlannedPlane, PlannedSection, PlannedShape, PlannedShapeOp, StepOrigin, Work,
 };
-use feruscad_kernel::PlaneName;
 
 impl Node {
     pub(super) fn operand(&self, name: Key, names: &mut FeatureNames) -> Option<Operand> {
@@ -52,6 +51,8 @@ impl Node {
                 minor_radius: self.arg(1)?.length()?,
             },
             "revolve" => self.revolve()?,
+            // A filled free-surface loft through wires uses different geometry.
+            // Only the solid section overload replays as a ruled loft.
             "loft" if !self.extra(2) && self.arg(1).is_none_or(|c| c.call() == "Ruled") => {
                 let sections = self
                     .arg(0)?
@@ -152,13 +153,14 @@ impl Node {
             None => PlannedPlane::xy(),
         };
         // The language axis is in world coordinates. The IR axis is local to the sketch.
-        let PlannedPlane::Canonical { plane, ref offset } = on else {
+        let (origin, normal, x) = super::sketch::plane_parts(on.clone());
+        if x.is_some() {
             return None;
-        };
-        let [i, j, k] = match plane {
-            PlaneName::Xy => [0, 1, 2],
-            PlaneName::Xz => [0, 2, 1],
-            PlaneName::Yz => [1, 2, 0],
+        }
+        let [i, j, k] = match normal {
+            PlannedDirection::Cardinal(CardinalAxis::PosZ) => [0, 1, 2],
+            PlannedDirection::Cardinal(CardinalAxis::NegY) => [0, 2, 1],
+            PlannedDirection::Cardinal(CardinalAxis::PosX) => [1, 2, 0],
             _ => return None,
         };
         let axis = self.arg(1)?;
@@ -167,14 +169,7 @@ impl Node {
         } else {
             (std::array::from_fn(|_| Formula::mm(0.)), axis.direction()?)
         };
-        let mut normal = offset
-            .as_deref()
-            .cloned()
-            .unwrap_or_else(|| Formula::mm(0.));
-        if plane == PlaneName::Xz {
-            normal = -normal;
-        }
-        if point[k] != normal && !is_zero(&(point[k].clone() - normal)) {
+        if point[k] != origin[k] && !is_zero(&(point[k].clone() - origin[k].clone())) {
             return None;
         }
         let dir = match dir {
@@ -189,7 +184,10 @@ impl Node {
         Some(PlannedShape::Revolve {
             on,
             sketch: self.arg(0)?.profile_sketch()?,
-            axis_origin: [point[i].clone(), point[j].clone()],
+            axis_origin: [
+                point[i].clone() - origin[i].clone(),
+                point[j].clone() - origin[j].clone(),
+            ],
             axis_dir: [dir[i].clone(), dir[j].clone()],
             angle: match self.arg(2) {
                 Some(a) => a.scalar()?,

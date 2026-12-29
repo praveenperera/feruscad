@@ -62,7 +62,9 @@ fn canonicalize_plane(
     PlannedPlane::Facing(Box::new(FacingPlane { origin, normal, x }))
 }
 
-fn plane_parts(plane: PlannedPlane) -> ([Formula; 3], PlannedDirection, Option<PlannedDirection>) {
+pub(super) fn plane_parts(
+    plane: PlannedPlane,
+) -> ([Formula; 3], PlannedDirection, Option<PlannedDirection>) {
     match plane {
         PlannedPlane::Axial { origin, normal } => (*origin, *normal, None),
         PlannedPlane::Facing(facing) => (facing.origin, facing.normal, facing.x),
@@ -337,11 +339,13 @@ impl Node {
                 let base = self.arg(0)?.plane()?;
                 let shift = self.arg(1)?.coords::<3>()?;
                 let (origin, normal, x) = plane_parts(base);
-                let shifted = [
-                    origin[0].clone() + shift[0].clone(),
-                    origin[1].clone() + shift[1].clone(),
-                    origin[2].clone() + shift[2].clone(),
-                ];
+                let shifted = std::array::from_fn(|i| {
+                    if is_zero(&origin[i]) {
+                        shift[i].clone()
+                    } else {
+                        origin[i].clone() + shift[i].clone()
+                    }
+                });
                 Some(canonicalize_plane(shifted, normal, x))
             }
             _ => None,

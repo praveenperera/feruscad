@@ -460,14 +460,35 @@ pub(super) fn builtin(name: &str, arg: &Node) -> Option<Kind> {
 }
 
 struct Range {
+    start: Formula,
+    bounds: Bounds,
     count: Formula,
     max: i64,
 }
 
 impl Range {
-    fn new(n: &Node) -> Option<Self> {
-        let (count, max) = n.count()?;
-        Some(Self { count, max })
+    fn new(start: &Node, end: &Node, inclusive: bool) -> Option<Self> {
+        let from = start.bounds()?;
+        let to = end.bounds()?;
+        let extra = i64::from(inclusive);
+        let span = arithmetic(to, Binary::Subtract, from)?;
+        let [min, max] = arithmetic(span, Binary::Add, [extra; 2])?;
+        if min < 1 || max > MAX {
+            return None;
+        }
+        let mut count = end.scalar()?;
+        if start.integer() != Some(0) {
+            count = count - start.scalar()?;
+        }
+        if inclusive {
+            count = count + Formula::number(1.);
+        }
+        Some(Self {
+            start: start.scalar()?,
+            bounds: [from[0], to[1].checked_sub(1 - extra)?],
+            count,
+            max,
+        })
     }
 
     fn index(&self, lower: &mut Lower<'_>, span: Span, i: usize) -> Value {
@@ -476,9 +497,9 @@ impl Range {
         lower.node(
             span,
             Kind::Affine(Box::new(Affine {
-                base: Formula::number(0.),
+                base: self.start.clone(),
                 delta,
-                bounds: Some([0, self.max - 1]),
+                bounds: Some(self.bounds),
             })),
         )
     }
@@ -491,7 +512,7 @@ impl Lower<'_> {
         let e = bare(e);
         match &e.kind {
             ExprKind::Name(_) | ExprKind::Real(_) | ExprKind::Whole(_) => true,
-            ExprKind::Tuple(v) => v.iter().all(|e| self.pure(e)),
+            ExprKind::Tuple(v) | ExprKind::List(v) => v.iter().all(|e| self.pure(e)),
             ExprKind::Unary(_, a) | ExprKind::Field { target: a, .. } => self.pure(a),
             ExprKind::Binary { left, right, .. } => self.pure(left) && self.pure(right),
             _ => {
@@ -507,6 +528,7 @@ impl Lower<'_> {
                             | "box"
                             | "cylinder"
                             | "circle"
+                            | "polygon"
                             | "rectangle"
                             | "rounded_rectangle"
                             | "extrude"
@@ -521,8 +543,15 @@ impl Lower<'_> {
         }
     }
 
-    pub(super) fn lift(&mut self, step: &For, span: Span, end: &Node) -> Option<Value> {
-        let outer = Range::new(end)?;
+    pub(super) fn lift(
+        &mut self,
+        step: &For,
+        span: Span,
+        start: &Node,
+        end: &Node,
+        inclusive: bool,
+    ) -> Option<Value> {
+        let outer = Range::new(start, end, inclusive)?;
         let Target::Name(index) = &step.target else {
             return None;
         };
@@ -585,18 +614,13 @@ impl Lower<'_> {
                 (None, None) => (),
                 _ => return None,
             }
-            let Series::Range {
-                from,
-                to,
-                with_end: false,
-            } = &next.source
-            else {
+            let Series::Range { from, to, with_end } = &next.source else {
                 return None;
             };
-            if !matches!(from.kind, ExprKind::Whole(0)) || !self.pure(to) {
+            if !self.pure(from) || !self.pure(to) {
                 return None;
             }
-            let range = Range::new(&self.expr(to))?;
+            let range = Range::new(&self.expr(from), &self.expr(to), *with_end)?;
             if range.max * outer.max > MAX {
                 return None;
             }
@@ -654,23 +678,55 @@ impl Lower<'_> {
                 },
             ));
         }
-        // A sketch displacement is a world XY translation only on an XY plane.
+        // Every vertex of a compound sketch must have the same displacement.
+        // Express that displacement in the plane's world basis.
         let shape = if tool.call() == "extrude" {
-            if let Some(p) = tool.arg(2)
-                && !matches!(
-                    p.plane()?,
-                    feruscad_files::parametric::PlannedPlane::Canonical {
-                        plane: feruscad_kernel::PlaneName::Xy,
-                        ..
-                    }
-                )
-            {
-                return None;
-            }
             tool.arg(0)?
         } else {
             &tool
         };
+        let world = |[x, y, z]: [Formula; 3]| -> Option<[Formula; 3]> {
+            if tool.call() != "extrude" {
+                return Some([x, y, z]);
+            }
+            let Some(p) = tool.arg(2) else {
+                return Some([x, y, z]);
+            };
+            let (_, normal, axis) = super::sketch::plane_parts(p.plane()?);
+            if axis.is_some() {
+                return None;
+            }
+            match normal {
+                PlannedDirection::Cardinal(CardinalAxis::PosZ) => Some([x, y, z]),
+                PlannedDirection::Cardinal(CardinalAxis::NegY) => Some([x, z, y]),
+                PlannedDirection::Cardinal(CardinalAxis::PosX) => Some([z, x, y]),
+                _ => None,
+            }
+        };
+        if tool.call() == "extrude"
+            && inner.is_none()
+            && matches!(shape.call(), "join" | "cut" | "common" | "polygon")
+        {
+            let mut delta = None;
+            let profile = self.translated_profile(shape, &mut delta, &mut 1024, 0)?;
+            let [x, y] = delta?;
+            if x.is_none() && y.is_none() {
+                return None;
+            }
+            let step = world([
+                x.unwrap_or_else(|| Formula::mm(0.)),
+                y.unwrap_or_else(|| Formula::mm(0.)),
+                Formula::mm(0.),
+            ])?;
+            return Some((
+                self.replace_arg(&tool, 0, profile)?,
+                PatternLayout::Linear {
+                    count,
+                    step,
+                    centered: false,
+                },
+            ));
+        }
         let slot = match shape.call() {
             "moved" | "circle" => 1,
             "cylinder" | "rectangle" => 2,
@@ -742,6 +798,7 @@ impl Lower<'_> {
         // Grid replay is row-major. Keep the inner index fastest even
         // when the author iterates X in the outer loop.
         let [step, across] = steps;
+        let (step, across) = (world(step)?, world(across)?);
         let layout = if let Some(inner) = inner {
             PatternLayout::Grid {
                 cols: inner.count.clone(),
@@ -759,6 +816,53 @@ impl Lower<'_> {
             }
         };
         Some((seed, layout))
+    }
+
+    fn translated_profile(
+        &mut self,
+        shape: &Node,
+        delta: &mut Option<[Option<Formula>; 2]>,
+        budget: &mut usize,
+        depth: usize,
+    ) -> Option<Value> {
+        *budget = budget.checked_sub(1)?;
+        if depth > 32 {
+            return None;
+        }
+        if matches!(shape.call(), "join" | "cut" | "common") {
+            let left = self.translated_profile(shape.arg(0)?, delta, budget, depth + 1)?;
+            let right = self.translated_profile(shape.arg(1)?, delta, budget, depth + 1)?;
+            let base = self.replace_arg(shape, 0, left)?;
+            return self.replace_arg(&base, 1, right);
+        }
+        let mut point = |v: &Node| {
+            let [x, y] = v.items()? else {
+                return None;
+            };
+            let (x, y) = (Affine::of(x)?, Affine::of(y)?);
+            if x.delta[1].is_some() || y.delta[1].is_some() {
+                return None;
+            }
+            let d = [x.delta[0].clone(), y.delta[0].clone()];
+            if delta.as_ref().is_some_and(|old| *old != d) {
+                return None;
+            }
+            *delta = Some(d);
+            Some(self.point(v.span, vec![x.base, y.base]))
+        };
+        let (slot, value) = match shape.call() {
+            "polygon" => {
+                let vertices = shape.arg(0)?.items()?;
+                *budget = budget.checked_sub(vertices.len())?;
+                let points = vertices.iter().map(|v| point(v)).collect::<Option<_>>()?;
+                (0, self.node(shape.span, Kind::Items(points)))
+            }
+            "circle" | "moved" => (1, point(shape.arg(1)?)?),
+            "rectangle" => (2, point(shape.arg(2)?)?),
+            "rounded_rectangle" => (3, point(shape.arg(3)?)?),
+            _ => return None,
+        };
+        self.replace_arg(shape, slot, value)
     }
 
     fn point(&mut self, span: Span, coords: Vec<Formula>) -> Value {

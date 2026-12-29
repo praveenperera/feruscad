@@ -439,6 +439,34 @@ impl Node {
                 return wrap(a.into_iter().zip(b).map(combine).collect());
             }
         }
+        if matches!(op, Binary::Divide | Binary::Multiply) {
+            let point = |v: &Node| {
+                v.coords::<3>()
+                    .map(Vec::from)
+                    .or_else(|| v.coords::<2>().map(Vec::from))
+            };
+            let pair = point(self).zip(other.scalar()).or_else(|| {
+                if op == Binary::Multiply {
+                    point(other).zip(self.scalar())
+                } else {
+                    None
+                }
+            });
+            if let Some((coords, by)) = pair {
+                return wrap(
+                    coords
+                        .into_iter()
+                        .map(|v| {
+                            if op == Binary::Multiply {
+                                v * by.clone()
+                            } else {
+                                v / by.clone()
+                            }
+                        })
+                        .collect(),
+                );
+            }
+        }
         if op == Binary::Multiply {
             let scaled = self
                 .direction()
@@ -771,7 +799,7 @@ impl Lower<'_> {
                 .inline(helper, args, e.span)
                 .unwrap_or_else(|| Resolved::unknown(e.span).value);
         }
-        if let Some((name, args)) = syntax.builtin(e) {
+        if let Some((name, args)) = syntax.builtin(e).or_else(|| expand::additional_builtin(e)) {
             let kind = self.builtin(name, &args).unwrap_or(Kind::Unknown);
             return self.node(e.span, kind);
         }
@@ -865,7 +893,31 @@ impl Lower<'_> {
                 operator,
                 right,
                 ..
-            } => self.expr(left).binary(*operator, &self.expr(right)),
+            } => {
+                let a = self.expr(left);
+                let b = self.expr(right);
+                match a.binary(*operator, &b) {
+                    Kind::Unknown
+                        if matches!(
+                            operator,
+                            Binary::Less | Binary::More | Binary::AtLeast | Binary::AtMost
+                        ) =>
+                    {
+                        self.bounded_comparison(&a, *operator, &b)
+                            .map_or(Kind::Unknown, Kind::Truth)
+                    }
+                    kind => kind,
+                }
+            }
+            ExprKind::Index { target, index } => {
+                let list = self.expr(target);
+                let index = self.expr(index);
+                return index
+                    .integer()
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| list.items()?.get(i).cloned())
+                    .unwrap_or_else(|| Resolved::unknown(e.span).value);
+            }
             ExprKind::Field { target, name } => {
                 let v = self.expr(target);
                 let axis = ["x", "y", "z"]
@@ -907,6 +959,14 @@ impl Lower<'_> {
         };
         let node = self.node(e.span, kind);
         match node.call() {
+            "hole"
+                if syntax
+                    .signature(e)
+                    .is_some_and(|s| s.starts_with("hole(printer:")) =>
+            {
+                self.omitted(self.active.clone(), IntentKind::Equations, node.span);
+                node
+            }
             "part" | "part_of_bodies" => {
                 self.expansion.record_part(node.site(), &self.active);
                 node
@@ -941,6 +1001,22 @@ impl Lower<'_> {
         let name = match &b.target {
             Target::Name(name) => name,
             Target::Parts(names, _) => {
+                let value = self.expr(&b.value);
+                if let Some(items) = value.items().filter(|xs| {
+                    xs.len() == names.len() && xs.iter().all(|x| !matches!(x.kind, Kind::Unknown))
+                }) {
+                    value.calls(&mut self.calls, &Owner::Binding(span));
+                    for (name, item) in names.iter().zip(items) {
+                        self.definitions.insert(
+                            name.span,
+                            Resolved {
+                                written: span,
+                                value: item.clone(),
+                            },
+                        );
+                    }
+                    return;
+                }
                 let mut owner = Owner::Global;
                 for name in names.iter().filter(|name| !name.is_nothing()) {
                     owner = Owner::Binding(span);

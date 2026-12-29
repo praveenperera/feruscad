@@ -8,7 +8,7 @@ use feruscad_files::parametric::{
     PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep, PlannedMate,
     PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin, Support, Work,
 };
-use feruscad_kernel::{Direction, FaceName, Placement, v3};
+use feruscad_kernel::{Affine, Axis, Direction, FaceName, Placement, v3};
 
 // PartFit::clearance validates this tolerance before any call to within.
 const GAP_WITHIN: f64 = 0.02;
@@ -44,6 +44,29 @@ impl FeatureNames {
             name = key(&format!("feature_{}", self.next));
         }
         Some((name, shape))
+    }
+}
+
+// Occurrences store a concrete rigid frame. Only a placement built entirely
+// from constants survives arbitrary input edits without a Places omission.
+fn placement(motion: &PlannedTransform, parameters: &Parameters) -> Option<Placement> {
+    let value = |f| parameters.value_of(f).ok().map(|q| q.value);
+    match motion {
+        PlannedTransform::Translate([x, y, z]) => {
+            Placement::shift(v3(value(x)?, value(y)?, value(z)?)).ok()
+        }
+        PlannedTransform::RotateAxis { axis, angle } => Placement::new(Affine::turn(
+            value(angle)?,
+            Axis {
+                direction: axis.direction(),
+                ..Default::default()
+            },
+        ))
+        .ok(),
+        PlannedTransform::Compose(steps) => steps.iter().try_fold(Placement::STILL, |p, s| {
+            Some(p.then(placement(s, parameters)?))
+        }),
+        PlannedTransform::ShapeOp(_) => None,
     }
 }
 
@@ -185,8 +208,8 @@ impl Node {
 
     fn steps(&self) -> impl Iterator<Item = &Node> {
         std::iter::successors(Some(self), |step| match step.call() {
-            "pattern" | "moved" | "cut" | "join" | "common" | "drill" | "fillet" | "chamfer"
-            | "offset" | "shell" | "hollow" | "resized" => step.arg(0),
+            "pattern" | "moved" | "cut" | "join" | "common" | "punch" | "drill" | "fillet"
+            | "chamfer" | "offset" | "shell" | "hollow" | "resized" => step.arg(0),
             _ => None,
         })
     }
@@ -285,6 +308,14 @@ impl Node {
                     end_z = None;
                     step.arg(1)?.move_work()?
                 }
+                "punch" if !step.extra(4) => Work::Pocket {
+                    on: Support::Plane(step.arg(2)?.plane()?),
+                    sketch: step.arg(1)?.profile_sketch()?,
+                    depth: match step.arg(3) {
+                        Some(d) => Depth::Blind(d.length()?.positive_length()),
+                        None => Depth::Through,
+                    },
+                },
                 "drill" => {
                     let (on, sketch) = step.drill(end_z.as_ref())?;
                     Work::Pocket {
@@ -369,21 +400,43 @@ impl Lower<'_> {
         Some(body)
     }
 
-    fn settings(&mut self, item: &Node, part: &mut PlannedPart, owner: &Owner) -> bool {
+    fn settings(
+        &mut self,
+        item: &Node,
+        part: &mut PlannedPart,
+        owner: &Owner,
+    ) -> Option<Placement> {
         const PRINT: usize = 2;
         const PLACE: usize = 4;
         if let Some(print) = item.argument(PRINT) {
             self.reach(print.written);
             part.print = print.value.motion();
         }
-        let placed = item.arg(PLACE).is_some();
-        if placed {
-            self.omitted(owner.clone(), IntentKind::Places, item.span);
-        }
         if !self.print_settings(item, part) || (item.arg(PRINT).is_some() && part.print.is_none()) {
             self.omitted(owner.clone(), IntentKind::Requirements, item.span);
         }
-        placed
+        let Some(arg) = item.argument(PLACE) else {
+            return Some(Placement::STILL);
+        };
+        self.reach(arg.written);
+        let motion = arg.value.motion();
+        if let Some(place) = motion
+            .as_ref()
+            .and_then(|m| placement(m, &self.constants()))
+        {
+            return Some(place);
+        }
+        self.omitted(owner.clone(), IntentKind::Places, item.span);
+        // Keep the original assembly and its insertion order in a partial
+        // capture even when the placement equation itself cannot be stored.
+        let defaults = Parameters::new(
+            self.formulas
+                .iter()
+                .map(|(_, k, f)| (k.clone(), f.clone()))
+                .collect(),
+        )
+        .ok()?;
+        placement(&motion?, &defaults)
     }
 
     pub(super) fn design_parts(&mut self, design: &Node) -> BTreeMap<Site, Key> {
@@ -619,7 +672,8 @@ impl Lower<'_> {
                 self.reach(body.written);
                 if let Some(planned_body) = body.value.body(name.clone()) {
                     let mut part = PlannedPart::from_body(name, planned_body);
-                    if !self.settings(item, &mut part, &owner) {
+                    let place = self.settings(item, &mut part, &owner);
+                    if place.is_some() {
                         captured.insert(item.site(), part.name.clone());
                         let mut body = body.value.as_ref();
                         captured.insert(body.site(), part.name.clone());
@@ -634,7 +688,7 @@ impl Lower<'_> {
                     self.parts.occurrences.push(Occurrence {
                         name: part.name.clone(),
                         part: part.name.clone(),
-                        place: Placement::STILL,
+                        place: place.unwrap_or(Placement::STILL),
                         is_held,
                     });
                     self.parts.parts.push(part);
@@ -666,7 +720,8 @@ impl Lower<'_> {
                 if let Some(mut part) =
                     self.lower_multi_body_part(name, item, &bodies_arg.value, &owner)
                 {
-                    if !self.settings(item, &mut part, &owner) {
+                    let place = self.settings(item, &mut part, &owner);
+                    if place.is_some() {
                         captured.insert(item.site(), part.name.clone());
                     }
                     let is_held = held
@@ -675,7 +730,7 @@ impl Lower<'_> {
                     self.parts.occurrences.push(Occurrence {
                         name: part.name.clone(),
                         part: part.name.clone(),
-                        place: Placement::STILL,
+                        place: place.unwrap_or(Placement::STILL),
                         is_held,
                     });
                     self.parts.parts.push(part);

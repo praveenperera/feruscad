@@ -100,7 +100,7 @@ impl Node {
         }
     }
 
-    fn integer(&self) -> Option<i64> {
+    pub(super) fn integer(&self) -> Option<i64> {
         if let Kind::Whole(n) = self.kind {
             Some(n)
         } else {
@@ -154,7 +154,122 @@ pub(super) fn fits(formula: &Formula) -> bool {
     visit(formula.view(), &mut 4096, 128)
 }
 
+// Helpers are resolved first. The capture table records only a subset of
+// core calls, so recover the remaining checked argument order from CORE.
+pub(super) fn additional_builtin(e: &Expr) -> Option<(&str, Vec<&Expr>)> {
+    use super::ExprKind;
+    let (name, receiver, args) = match &e.kind {
+        ExprKind::Method {
+            target,
+            name,
+            arguments,
+        } => (name, Some(target.as_ref()), arguments),
+        ExprKind::Call { name, arguments } => (name, None, arguments),
+        _ => return None,
+    };
+    let name = name.text.as_ref();
+    if !matches!(
+        name,
+        "asin"
+            | "acos"
+            | "atan"
+            | "atan2"
+            | "exp"
+            | "ln"
+            | "pow"
+            | "floor"
+            | "ceil"
+            | "round"
+            | "clamp"
+            | "hypot"
+            | "radians"
+            | "cubed"
+            | "len"
+            | "is_empty"
+    ) {
+        return None;
+    }
+    let names: Vec<_> = crate::check::CORE
+        .iter()
+        .find(|f| f.name == name)?
+        .names()
+        .collect();
+    let mut slots = vec![None; names.len()];
+    slots[0] = receiver;
+    let mut positional = Vec::new();
+    for arg in args {
+        if let Some(n) = &arg.name {
+            slots[names.iter().position(|&s| s == n.text.as_ref())?] = Some(&arg.value);
+        }
+    }
+    for arg in args.iter().filter(|a| a.name.is_none()) {
+        if let ExprKind::Name(n) = &arg.value.kind
+            && let Some(i) = names.iter().position(|&s| s == n.text.as_ref())
+            && slots[i].is_none()
+        {
+            slots[i] = Some(&arg.value);
+        } else {
+            positional.push(&arg.value);
+        }
+    }
+    let mut rest = positional.into_iter();
+    Some((
+        name,
+        slots
+            .into_iter()
+            .map(|s| s.or_else(|| rest.next()))
+            .collect::<Option<_>>()?,
+    ))
+}
+
 impl Lower<'_> {
+    // The sign of e.g. +/-reach can select a helper branch when the
+    // comparison holds throughout the declared input domain.
+    pub(super) fn bounded_comparison(&self, left: &Node, op: Binary, right: &Node) -> Option<bool> {
+        let interval = |node: &Node| {
+            let f = node.scalar()?;
+            if let Ok(q) = self.constants().value_of(&f) {
+                return Some([q.value; 2]);
+            }
+            let (expr, negated) = match f.view() {
+                FormulaExpr::Negative(inner) => (inner.as_ref(), true),
+                e => (e, false),
+            };
+            let FormulaExpr::Parameter(key) = expr else {
+                return None;
+            };
+            let [_, lo, hi] = self
+                .syntax
+                .inputs()
+                .find(|(name, _, _)| *name == key.as_str())?
+                .2?;
+            Some(if negated {
+                [-hi.value, -lo.value]
+            } else {
+                [lo.value, hi.value]
+            })
+        };
+        let [a, b] = interval(left)?;
+        let [c, d] = interval(right)?;
+        let first = compare(&a, op, &d)?;
+        (first == compare(&b, op, &c)?).then_some(first)
+    }
+
+    // Include fixed let aliases, but never substitute an input default.
+    pub(super) fn constants(&self) -> super::Parameters {
+        let mut fixed = std::collections::BTreeSet::new();
+        let inputs: std::collections::BTreeSet<_> =
+            self.syntax.inputs().map(|(_, span, _)| span).collect();
+        let mut formulas = Vec::new();
+        for (span, name, f) in &self.formulas {
+            if !inputs.contains(span) && f.parameters().is_subset(&fixed) {
+                fixed.insert(name.clone());
+                formulas.push((name.clone(), f.clone()));
+            }
+        }
+        super::Parameters::new(formulas).unwrap_or_default()
+    }
+
     pub(super) fn reach_origin(&mut self, site: Site) {
         let super::Scope::Part { evaluated, .. } = &mut self.scope else {
             return;
@@ -209,9 +324,72 @@ impl Lower<'_> {
                     _ => Kind::Scalar(a.scalar()?.max(b.scalar()?)),
                 }
             }
+            "len" => Kind::Whole(a.items()?.len() as i64),
+            "is_empty" => Kind::Truth(a.items()?.is_empty()),
+            "radians" => {
+                Kind::Scalar(a.scalar()? / Formula::degrees(1.) * (std::f64::consts::PI / 180.))
+            }
+            "cubed" => Kind::Scalar(a.scalar()?.squared() * a.scalar()?),
+            "hypot" => Kind::Scalar(
+                (a.scalar()?.squared() + self.expr(args.get(1)?).scalar()?.squared()).sqrt(),
+            ),
+            "clamp" => {
+                let low = self.expr(args.get(1)?);
+                let high = self.expr(args.get(2)?);
+                let (lo, hi) = (low.scalar()?, high.scalar()?);
+                let p = self.constants();
+                if p.value_of(&lo).ok()?.value > p.value_of(&hi).ok()?.value {
+                    return None;
+                }
+                match (a.integer(), low.integer(), high.integer()) {
+                    (Some(x), Some(l), Some(h)) => Kind::Whole(x.clamp(l, h)),
+                    _ => Kind::Scalar(a.scalar()?.max(lo).min(hi)),
+                }
+            }
+            "floor" | "ceil" | "round" if matches!(a.kind, Kind::Whole(_) | Kind::Integer(..)) => {
+                return Some(match &a.kind {
+                    Kind::Whole(n) => Kind::Whole(*n),
+                    Kind::Integer(f, bounds) => Kind::Integer(f.clone(), *bounds),
+                    _ => unreachable!(),
+                });
+            }
+            "asin" | "acos" | "atan" | "atan2" | "exp" | "ln" | "pow" | "floor" | "ceil"
+            | "round" => {
+                use feruscad_trig::{acos, asin, atan, atan2, exp, ln, pow};
+                let p = self.constants();
+                let x = p.value_of(&a.scalar()?).ok()?.value;
+                let mut other = || Some(p.value_of(&self.expr(args.get(1)?).scalar()?).ok()?.value);
+                let value = match name {
+                    "asin" => asin(x).to_degrees(),
+                    "acos" => acos(x).to_degrees(),
+                    "atan" => atan(x).to_degrees(),
+                    "atan2" => atan2(x, other()?).to_degrees(),
+                    "exp" => exp(x),
+                    "ln" => ln(x),
+                    "pow" => pow(x, other()?),
+                    "floor" => x.floor(),
+                    "ceil" => x.ceil(),
+                    _ => x.round(),
+                };
+                if !value.is_finite() {
+                    return None;
+                }
+                match name {
+                    "floor" | "ceil" | "round" if value.abs() <= crate::lexer::MOST_INT as f64 => {
+                        Kind::Whole(value as i64)
+                    }
+                    "floor" | "ceil" | "round" => return None,
+                    "exp" | "ln" | "pow" => Kind::Scalar(Formula::number(value)),
+                    _ => Kind::Scalar(Formula::degrees(value)),
+                }
+            }
             "concat" => {
                 let b = self.expr(args.get(1)?);
-                Kind::Items(a.items()?.iter().chain(b.items()?).cloned().collect())
+                let (left, right) = (a.items()?, b.items()?);
+                if left.len() + right.len() > MAX_ITEMS {
+                    return None;
+                }
+                Kind::Items(left.iter().chain(right).cloned().collect())
             }
             "flat" => {
                 let mut flat = Vec::new();
@@ -308,11 +486,13 @@ impl Lower<'_> {
     pub(super) fn unroll(&mut self, step: &For, span: Span) -> Option<Value> {
         let values = match &step.source {
             Series::Range { from, to, with_end } => {
-                let start = self.expr(from).integer()?;
+                let start = self.expr(from);
                 let end = self.expr(to);
-                if start == 0 && !with_end && matches!(end.kind, Kind::Integer(..)) {
-                    return self.lift(step, span, &end);
+                if matches!(start.kind, Kind::Integer(..)) || matches!(end.kind, Kind::Integer(..))
+                {
+                    return self.lift(step, span, &start, &end, *with_end);
                 }
+                let start = start.integer()?;
                 let end = end.integer()?.checked_add(i64::from(*with_end))?;
                 let count = usize::try_from(end.checked_sub(start)?.max(0)).ok()?;
                 if count > MAX_ROUNDS - self.expansion.rounds {
