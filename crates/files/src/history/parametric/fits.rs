@@ -12,10 +12,16 @@ use feruscad_kernel::{
 use feruscad_units::Dimension;
 
 use super::frame::FrameError;
-use super::{Check, Formula, Key, PlannedDirection, PlannedInsertStep, Rebuilt};
+use super::{
+    Check, Formula, Key, ModelError, Parameters, PlannedDirection, PlannedInsertStep,
+    PlannedRequirement, Purpose, Rebuilt,
+};
 
 /// Parts that come free after a move this short only touch, in mm
 const TOUCH: f64 = 0.001;
+
+/// Per-side fit tolerance in mm, shared with the SDK.
+pub(super) const GAP_WITHIN: f64 = 0.02;
 
 /// How exactly a slide is measured, in mm
 const SLIDE_ERROR: f64 = 0.001;
@@ -56,16 +62,116 @@ struct Blocked<'a> {
     place: V3,
 }
 
+// The clearance fields carry the two placed names, gap and optional displacement.
+// Keep the authored interpretation beside the other lowering rules, so existing
+// consumers of Check still see the geometry and all of its dependencies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClearanceMode {
+    FitOf,
+    KeepsClear,
+}
+
+impl Parameters {
+    /// The clearance is a calibrated fit.
+    pub fn is_fit_of(&self, name: &Key) -> bool {
+        self.clearance_modes.get(name) == Some(&ClearanceMode::FitOf)
+    }
+    /// The displacement describes continuous travel.
+    pub fn is_keeps_clear(&self, name: &Key) -> bool {
+        self.clearance_modes.get(name) == Some(&ClearanceMode::KeepsClear)
+    }
+
+    /// Require the per-side gap of a named printer equation (fixed or choice-driven).
+    /// Pull the second part by the optional displacement before measuring.
+    pub fn fit_of(
+        &mut self,
+        name: Key,
+        between: [Key; 2],
+        fit_gap: Key,
+        pulled: Option<[Formula; 3]>,
+    ) -> Result<PlannedRequirement, ModelError> {
+        if self.printer_rule(&fit_gap).and_then(|r| r.fit()).is_none()
+            && !matches!(self.choice_rule(&fit_gap), Some((_, None)))
+        {
+            return Err(ModelError::Missing {
+                by: name.to_string(),
+                name: format!("printer gap {fit_gap}"),
+            });
+        }
+        self.clearance_requirement(
+            name,
+            Check::Clearance {
+                between,
+                gap: Formula::of(&fit_gap),
+                within: Formula::mm(GAP_WITHIN),
+                pulled,
+            },
+            ClearanceMode::FitOf,
+        )
+    }
+
+    /// Require a minimum gap throughout a straight displacement of the second part.
+    pub fn keeps_clear(
+        &mut self,
+        name: Key,
+        between: [Key; 2],
+        travel: [Formula; 3],
+        gap: Formula,
+    ) -> Result<PlannedRequirement, ModelError> {
+        self.clearance_requirement(
+            name,
+            Check::Clearance {
+                between,
+                gap,
+                within: Formula::mm(SLIDE_ERROR),
+                pulled: Some(travel),
+            },
+            ClearanceMode::KeepsClear,
+        )
+    }
+
+    fn clearance_requirement(
+        &mut self,
+        name: Key,
+        check: Check,
+        mode: ClearanceMode,
+    ) -> Result<PlannedRequirement, ModelError> {
+        if self.clearance_modes.contains_key(&name) {
+            return Err(ModelError::Twice { name });
+        }
+        self.clearance_modes.insert(name.clone(), mode);
+        Ok(PlannedRequirement {
+            name,
+            purpose: Purpose::Functional,
+            reason: String::new(),
+            check,
+        })
+    }
+}
+
 impl Rebuilt {
     /// Compares the placed parts that a requirement names. None for a check that names none
-    pub(super) fn fits(&self, check: &Check) -> Option<Result<(), String>> {
-        Some(match check {
+    pub(super) fn fits(&self, req: &PlannedRequirement) -> Option<Result<(), String>> {
+        let p = self.model().parameters();
+        Some(match &req.check {
+            Check::Clearance {
+                between,
+                gap,
+                pulled: Some(travel),
+                ..
+            } if p.is_keeps_clear(&req.name) => self.swept_gap(between, travel, gap),
             Check::Clearance {
                 between,
                 gap,
                 within,
                 pulled,
-            } => self.clearance(between, gap, within, pulled.as_ref()),
+            } => self.clearance(
+                between,
+                gap,
+                within,
+                pulled.as_ref(),
+                p.is_fit_of(&req.name),
+            ),
             Check::RestsOn {
                 upper,
                 lower,
@@ -81,12 +187,35 @@ impl Rebuilt {
         })
     }
 
+    fn swept_gap(
+        &self,
+        [fixed, moving]: &[Key; 2],
+        [x, y, z]: &[Formula; 3],
+        gap: &Formula,
+    ) -> Result<(), String> {
+        let by = v3(self.length(x)?, self.length(y)?, self.length(z)?);
+        let slide = PartMove::Slide {
+            along: Direction::new(by).map_err(text)?,
+            ratio: 1.,
+        };
+        let sweep = Motion::new(0., by.len())
+            .map_err(text)?
+            .with_part(fixed.as_str(), self.whole(fixed)?.solid, &[])
+            .map_err(text)?
+            .with_part(moving.as_str(), self.whole(moving)?.solid, &[slide])
+            .map_err(text)?;
+        sweep
+            .check_clearance(self.length(gap)?, SLIDE_ERROR)
+            .map_err(text)
+    }
+
     fn clearance(
         &self,
         [first, second]: &[Key; 2],
         gap: &Formula,
         within: &Formula,
         pulled: Option<&[Formula; 3]>,
+        calibrated: bool,
     ) -> Result<(), String> {
         let (gap, within) = (self.length(gap)?, self.length(within)?);
         if within <= 0.0 {
@@ -95,7 +224,7 @@ impl Rebuilt {
             ));
         }
         let (least, most) = (tidy(gap - within), tidy(gap + within));
-        if least <= 0.0 {
+        if least <= 0.0 && !calibrated {
             return Err(format!(
                 "the gap of {gap} mm may be off by {within} mm, so parts that touch would pass"
             ));
@@ -119,6 +248,26 @@ impl Rebuilt {
                 Err(format!(
                     "{first} and {second} are {gap} mm apart at {at}, {wanted}"
                 ))
+            }
+            Meeting::Overlaps { .. } if calibrated && least < 0. => {
+                use feruscad_kernel::{BallOver, PressedCorners};
+                let shared = a.intersect(&b).map_err(text)?;
+                // Prove the upper depth bound, then witness the minimum interference.
+                let upper = shared
+                    .ball_over(-least / 2., PressedCorners::LeaveOut)
+                    .map_err(text)?;
+                if matches!(
+                    upper,
+                    BallOver::Nowhere { .. } | BallOver::OnlyInCorners { .. }
+                ) && (most >= 0.
+                    || shared
+                        .widest_ball_within(-least / 2.)
+                        .is_some_and(|ball| tidy(2. * ball.radius) >= -most))
+                {
+                    Ok(())
+                } else {
+                    Err(format!("{first} and {second} fail the press fit, {wanted}"))
+                }
             }
             Meeting::Overlaps { volume } => {
                 let volume = tidy(volume);

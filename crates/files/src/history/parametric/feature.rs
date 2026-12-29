@@ -325,6 +325,8 @@ pub struct PlannedPart {
     pub print: Option<PlannedTransform>,
     /// Authored manufacturing hints.
     pub print_settings: Option<super::PlannedPrintSettings>,
+    /// Additional slicer policies, placement and manufacturing limits.
+    pub manufacturing: super::mechanical::Manufacturing,
     bodies: Vec<PlannedBody>,
     wave: Option<Box<Wave2EBody>>,
 }
@@ -341,6 +343,7 @@ impl PlannedPart {
             name,
             print: None,
             print_settings: None,
+            manufacturing: Default::default(),
             bodies: vec![],
             wave: Some(Box::new(Wave2EBody {
                 name: first_name,
@@ -359,6 +362,7 @@ impl PlannedPart {
         Self {
             print: None,
             print_settings: None,
+            manufacturing: Default::default(),
             bodies: vec![PlannedBody {
                 name: name.clone(),
                 first,
@@ -375,6 +379,7 @@ impl PlannedPart {
             name,
             print: None,
             print_settings: None,
+            manufacturing: Default::default(),
             bodies: vec![body],
             wave: None,
         }
@@ -399,6 +404,7 @@ impl PlannedPart {
             name,
             print: None,
             print_settings: None,
+            manufacturing: Default::default(),
             bodies: std::iter::once(first_body).chain(extra_bodies).collect(),
             wave: None,
         })
@@ -467,6 +473,7 @@ impl PlannedPart {
         self.print
             .iter_mut()
             .flat_map(PlannedTransform::formulas_mut)
+            .chain(self.manufacturing.formulas_mut())
             .chain(self.wave.iter_mut().flat_map(|w| w.formulas_mut()))
             .chain(
                 self.print_settings
@@ -494,10 +501,16 @@ impl PlannedPart {
         if let Some(print) = &self.print {
             keys.extend(driving(print.sizes(), None));
         }
+        keys.extend(self.manufacturing.formulas().flat_map(Formula::parameters));
         if let Some(settings) = &self.print_settings {
             keys.extend(settings.formulas().flat_map(Formula::parameters));
         }
         keys
+    }
+
+    /// Whether the part or its printing instructions depend on this driver.
+    pub fn affected_by(&self, parameters: &super::Parameters, driver: &Key) -> bool {
+        !self.parameters().is_disjoint(&parameters.driven_by(driver))
     }
 
     /// Sketch equations across all bodies, with the name and provenance of each step

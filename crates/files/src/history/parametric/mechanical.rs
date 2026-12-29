@@ -26,6 +26,105 @@ pub enum PlannedSupports {
     Everywhere,
 }
 
+/// Placement and limits beyond the original print settings.
+/// Explicit support policies, brim widths and piece counts use PlannedPrintSettings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Manufacturing {
+    /// Delegate support placement to the slicer.
+    pub auto_supports: bool,
+    /// Delegate the brim to the slicer.
+    pub auto_brim: bool,
+    /// Enable or disable a brim without specifying a width.
+    pub brim: Option<bool>,
+    /// One-based build plate.
+    pub plate: Option<u32>,
+    /// Coordinates relative to the bed center.
+    pub spot: Option<[Formula; 2]>,
+    /// Largest permitted overhanging area.
+    pub most_overhang: Option<Formula>,
+    /// Least area on the bed.
+    pub least_contact: Option<Formula>,
+    /// Maximum unsupported length.
+    pub most_reach: Option<Formula>,
+    /// Minimum separation between printed bodies.
+    pub body_gap: Option<Formula>,
+}
+
+impl Manufacturing {
+    pub(super) fn formulas(&self) -> impl Iterator<Item = &Formula> {
+        self.spot
+            .iter()
+            .flatten()
+            .chain(&self.most_overhang)
+            .chain(&self.least_contact)
+            .chain(&self.most_reach)
+            .chain(&self.body_gap)
+    }
+    pub(super) fn formulas_mut(&mut self) -> impl Iterator<Item = &mut Formula> {
+        self.spot
+            .iter_mut()
+            .flatten()
+            .chain(&mut self.most_overhang)
+            .chain(&mut self.least_contact)
+            .chain(&mut self.most_reach)
+            .chain(&mut self.body_gap)
+    }
+    fn check(&self, part: &super::PlannedPart, p: &Parameters) -> Result<(), ModelError> {
+        let of = part.name.as_str();
+        let invalid = |label, value| ModelError::InvalidSize {
+            of: of.into(),
+            label,
+            value,
+        };
+        let settings = part.print_settings.as_ref();
+        if self.auto_supports && settings.is_some_and(|s| s.supports.is_some()) {
+            return Err(invalid("conflicting support policies", 2.));
+        }
+        let widths = settings.and_then(|s| s.brim.as_ref());
+        if (self.auto_brim && self.brim.is_some())
+            || ((self.auto_brim || self.brim.is_some()) && widths.is_some())
+        {
+            return Err(invalid("conflicting brim policies", 2.));
+        }
+        if let Some(plate) = self.plate
+            && !(1..=36).contains(&plate)
+        {
+            return Err(invalid("plate", plate.into()));
+        }
+        let length = |f| {
+            p.as_kind(f, Dimension::LENGTH)
+                .map_err(|why| formula_error(of, why))
+        };
+        if let Some([x, y]) = &self.spot {
+            let spot = feruscad_kernel::v2(length(x)?, length(y)?);
+            if !spot.is_in_reach() {
+                return Err(invalid("spot", spot.x.abs().max(spot.y.abs())));
+            }
+        }
+        if let Some(f) = &self.body_gap {
+            let gap = length(f)?;
+            if gap <= super::fits::GAP_WITHIN {
+                return Err(invalid("body_gap", gap));
+            }
+        }
+        for (label, f, dimension) in [
+            ("most_overhang", &self.most_overhang, Dimension::AREA),
+            ("least_contact", &self.least_contact, Dimension::AREA),
+            ("most_reach", &self.most_reach, Dimension::LENGTH),
+        ] {
+            if let Some(f) = f {
+                let value = p
+                    .as_kind(f, dimension)
+                    .map_err(|why| formula_error(of, why))?;
+                if value < 0. {
+                    return Err(invalid(label, value));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Optional printing instructions, independent of geometric placement.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlannedPrintSettings {
@@ -112,7 +211,17 @@ impl PlannedPrintSettings {
             Rule::Count(1).check(of, "pieces", f, p)?;
         }
         if let Some(f) = &self.brim {
-            Rule::NonnegativeLength.check(of, "brim", f, p)?;
+            let width = p
+                .as_kind(f, Dimension::LENGTH)
+                .map_err(|why| formula_error(of, why))?;
+            // Existing models use zero to turn the brim off.
+            if width != 0. && !(0.5..=100.).contains(&width) {
+                return Err(ModelError::InvalidSize {
+                    of: of.into(),
+                    label: "brim",
+                    value: width,
+                });
+            }
         }
         if let Some(f) = &self.first_layer_relief {
             Rule::NonnegativeLength.check(of, "first_layer_relief", f, p)?;
@@ -188,6 +297,7 @@ impl super::PlannedPart {
         if let Some(w) = self.wave2e_body() {
             w.check(p)?;
         }
+        self.manufacturing.check(self, p)?;
         if let Some(settings) = &self.print_settings {
             settings.check(self.name.as_str(), p)?;
         }

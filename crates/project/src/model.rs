@@ -430,7 +430,9 @@ impl PortableModel {
     ) -> Option<Vec<Vec<u8>>> {
         let text = |name: &Key| {
             let mut all = self.model.requirements().map(|own| own.0);
-            let own = RequirementText::of(all.find(|own| own.name == *name)?).ok()?;
+            let own =
+                RequirementText::of(all.find(|own| own.name == *name)?, self.model.parameters())
+                    .ok()?;
             json::written(&own).ok()
         };
         names.into_iter().map(text).collect()

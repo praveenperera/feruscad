@@ -41,6 +41,8 @@ pub(super) struct ModelText {
     name: Name,
     #[serde(skip_serializing_if = "Option::is_none")]
     printer: Option<PrinterText>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    choices: Vec<ChoiceText>,
     parameters: Vec<ParameterText>,
     parts: Vec<PartText>,
     occurrences: Vec<OccurrenceText>,
@@ -70,7 +72,29 @@ enum PrinterRuleText {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ChoiceText {
+    name: Name,
+    variants: Vec<String>,
+    selected: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum ChoiceRuleText {
+    Lookup {
+        choice: Name,
+        arms: Vec<(String, FormulaText)>,
+    },
+    FitGap {
+        choice: Name,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ParameterText {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rule: Option<ChoiceRuleText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     integer: Option<[i32; 2]>,
     name: Name,
@@ -95,6 +119,8 @@ struct PartText {
     print: Option<TransformText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     print_settings: Option<PrintText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manufacturing: Option<mechanical::ManufacturingText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first: Option<FirstText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -551,6 +577,16 @@ pub(super) struct RequirementText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum CheckText {
+    FitOf {
+        between: [Name; 2],
+        fit_gap: Name,
+        pulled: Option<[FormulaText; 3]>,
+    },
+    KeepsClear {
+        between: [Name; 2],
+        travel: [FormulaText; 3],
+        gap: FormulaText,
+    },
     Measured {
         part: Name,
         measurement: MeasurementWord,
@@ -778,6 +814,15 @@ impl ModelText {
                     })
                 })
                 .transpose()?,
+            choices: model
+                .parameters()
+                .choices()
+                .map(|(name, variants, selected)| ChoiceText {
+                    name: name.into(),
+                    variants: variants.to_vec(),
+                    selected: selected.into(),
+                })
+                .collect(),
             parameters: each(
                 model
                     .parameters()
@@ -785,7 +830,20 @@ impl ModelText {
                     .iter()
                     .filter(|(name, _)| model.parameters().printer_rule(name).is_none()),
                 |(name, formula)| {
+                    let rule = match model.parameters().choice_rule(name) {
+                        None => None,
+                        Some((choice, None)) => Some(ChoiceRuleText::FitGap {
+                            choice: choice.into(),
+                        }),
+                        Some((choice, Some(arms))) => Some(ChoiceRuleText::Lookup {
+                            choice: choice.into(),
+                            arms: each(arms, |(v, f)| {
+                                Ok::<_, NotPortable>((v.clone(), FormulaText::of(f)?))
+                            })?,
+                        }),
+                    };
                     Ok::<_, NotPortable>(ParameterText {
+                        rule,
                         integer: model
                             .parameters()
                             .integer_bounds(name)
@@ -800,7 +858,9 @@ impl ModelText {
             })?,
             occurrences: model.occurrences().iter().map(OccurrenceText::of).collect(),
             mates: each(model.mates(), MateText::of)?,
-            requirements: each(model.requirements(), |(own, _)| RequirementText::of(own))?,
+            requirements: each(model.requirements(), |(own, _)| {
+                RequirementText::of(own, model.parameters())
+            })?,
             outputs: model.outputs().iter().map(OutputText::of).collect(),
         })
     }
@@ -833,7 +893,28 @@ impl ModelText {
     /// The model with the solids that were read for it. Nobody has looked at its requirements yet
     pub(super) fn model(self, solids: &BTreeMap<(Key, Key), Arc<Solid>>) -> Read<ParametricModel> {
         let mut integers = Vec::new();
+        let mut bindings = Vec::new();
+        // Bound dependency depth for future edits too, including inactive arms.
+        let mut alternatives = BTreeMap::new();
         let parameters = each(self.parameters, |own| {
+            if let Some(rule) = own.rule {
+                let (choice, arms) = match rule {
+                    ChoiceRuleText::FitGap { choice } => (choice, None),
+                    ChoiceRuleText::Lookup { choice, arms } => (
+                        choice,
+                        Some(each(arms, |(v, f)| {
+                            Ok::<_, ModelReadError>((v, f.formula()?))
+                        })?),
+                    ),
+                };
+                if let Some(table) = &arms {
+                    alternatives.insert(
+                        own.name.0.clone(),
+                        table.iter().flat_map(|(_, f)| f.parameters()).collect(),
+                    );
+                }
+                bindings.push((own.name.0.clone(), choice.0, arms));
+            }
             if let Some([min, max]) = own.integer {
                 integers.push((own.name.0.clone(), min..=max));
             }
@@ -859,21 +940,26 @@ impl ModelText {
                     .iter()
                     .map(|(name, rule)| (name.clone(), rule.equation(printer))),
             );
-            check_rows(&all)?;
+            check_rows(&all, alternatives)?;
             Parameters::for_printer(parameters, printer, rules)?
         } else {
-            check_rows(&parameters)?;
+            check_rows(&parameters, alternatives)?;
             Parameters::new(parameters)?
         };
+        for c in self.choices {
+            parameters = parameters.with_choice(c.name.0, c.variants, &c.selected)?;
+        }
+        parameters = parameters.restore_choice_rules(bindings)?;
         for (name, bounds) in integers {
             parameters = parameters.with_integer(&name, bounds)?;
         }
+        let requirements = each(self.requirements, |r| r.requirement(&mut parameters))?;
         let parts = ModelParts {
             parameters,
             parts: each(self.parts, |own| own.part(solids, MAX_TOOL_DEPTH))?,
             occurrences: each(self.occurrences, OccurrenceText::occurrence)?,
             mates: each(self.mates, MateText::mate)?,
-            requirements: each(self.requirements, RequirementText::requirement)?,
+            requirements,
             outputs: self.outputs.into_iter().map(OutputText::output).collect(),
         };
         let model = ParametricModel::new(self.name.0, parts)?;
@@ -883,10 +969,19 @@ impl ModelText {
 }
 
 /// Refuses parameters that need each other in a very long row, before anybody follows the row
-fn check_rows(all: &[(Key, feruscad_files::parametric::Formula)]) -> Read<()> {
+fn check_rows(
+    all: &[(Key, feruscad_files::parametric::Formula)],
+    mut alternatives: BTreeMap<Key, std::collections::BTreeSet<Key>>,
+) -> Read<()> {
     let needs: BTreeMap<&Key, _> = all
         .iter()
-        .map(|(name, own)| (name, own.parameters()))
+        .map(|(name, own)| {
+            let mut deps = own.parameters();
+            if let Some(others) = alternatives.remove(name) {
+                deps.extend(others);
+            }
+            (name, deps)
+        })
         .collect();
     let mut wait: BTreeMap<&Key, usize> = BTreeMap::new();
     let mut waiting: BTreeMap<&Key, Vec<&Key>> = BTreeMap::new();
@@ -1015,6 +1110,7 @@ impl PartText {
         solids: &mut BTreeMap<(Key, Key), SolidText>,
         remaining: usize,
     ) -> Written<Self> {
+        let manufacturing = mechanical::ManufacturingText::of(own)?;
         let print_settings = own.print_settings.as_ref().map(PrintText::of).transpose()?;
         let print = own.print.as_ref().map(TransformText::of).transpose()?;
         if let Some(recipe) = wave2e::RecipeText::of(own)? {
@@ -1022,6 +1118,7 @@ impl PartText {
                 name: (&own.name).into(),
                 print,
                 print_settings,
+                manufacturing,
                 recipe: Some(Box::new(recipe)),
                 first: None,
                 then: None,
@@ -1035,6 +1132,7 @@ impl PartText {
             Ok(Self {
                 print,
                 print_settings,
+                manufacturing,
                 name: body.name,
                 recipe: None,
                 first: Some(body.first),
@@ -1046,6 +1144,7 @@ impl PartText {
                 name: (&own.name).into(),
                 print,
                 print_settings,
+                manufacturing,
                 recipe: None,
                 first: None,
                 then: None,
@@ -1084,6 +1183,9 @@ impl PartText {
                 ));
             }
         };
+        if let Some(settings) = self.manufacturing {
+            settings.apply(&mut part)?;
+        }
         part.print_settings = self.print_settings.map(PrintText::settings).transpose()?;
         part.print = self.print.map(TransformText::motion).transpose()?;
         Ok(part)
@@ -1595,7 +1697,7 @@ impl MateText {
 }
 
 impl RequirementText {
-    pub(super) fn of(own: &PlannedRequirement) -> Written<Self> {
+    pub(super) fn of(own: &PlannedRequirement, p: &Parameters) -> Written<Self> {
         let check = match &own.check {
             Check::Formula { left, limit, right } => CheckText::Formula {
                 left: FormulaText::of(left)?,
@@ -1634,6 +1736,36 @@ impl RequirementText {
                 between: pair(between.each_ref(), FaceText::of)?,
                 limit: (*limit).into(),
                 size: FormulaText::of(size)?,
+            },
+            Check::Clearance {
+                between,
+                gap,
+                pulled,
+                ..
+            } if p.is_fit_of(&own.name) => {
+                let feruscad_files::parametric::FormulaExpr::Parameter(key) = gap.view() else {
+                    return Err(NotPortable::NotBack(
+                        ModelReadError::Text("fit needs a printer gap".into()).into(),
+                    ));
+                };
+                CheckText::FitOf {
+                    between: between.each_ref().map(Name::from),
+                    fit_gap: key.into(),
+                    pulled: pulled
+                        .as_ref()
+                        .map(|v| triple(v.each_ref(), FormulaText::of))
+                        .transpose()?,
+                }
+            }
+            Check::Clearance {
+                between,
+                gap,
+                pulled: Some(v),
+                ..
+            } if p.is_keeps_clear(&own.name) => CheckText::KeepsClear {
+                between: between.each_ref().map(Name::from),
+                travel: triple(v.each_ref(), FormulaText::of)?,
+                gap: FormulaText::of(gap)?,
             },
             Check::Clearance {
                 between,
@@ -1680,8 +1812,37 @@ impl RequirementText {
         })
     }
 
-    fn requirement(self) -> Read<PlannedRequirement> {
+    fn requirement(self, p: &mut Parameters) -> Read<PlannedRequirement> {
         let check = match self.check {
+            CheckText::FitOf {
+                between,
+                fit_gap,
+                pulled,
+            } => {
+                p.fit_of(
+                    self.name.0.clone(),
+                    between.map(|k| k.0),
+                    fit_gap.0,
+                    pulled
+                        .as_ref()
+                        .map(|v| triple(v.each_ref(), FormulaText::formula))
+                        .transpose()?,
+                )?
+                .check
+            }
+            CheckText::KeepsClear {
+                between,
+                travel,
+                gap,
+            } => {
+                p.keeps_clear(
+                    self.name.0.clone(),
+                    between.map(|k| k.0),
+                    triple(travel.each_ref(), FormulaText::formula)?,
+                    gap.formula()?,
+                )?
+                .check
+            }
             CheckText::Formula { left, limit, right } => Check::Formula {
                 left: left.formula()?,
                 limit: limit.into(),

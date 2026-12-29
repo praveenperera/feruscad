@@ -86,3 +86,81 @@ impl PrintText {
         })
     }
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ManufacturingText {
+    auto_supports: bool,
+    auto_brim: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brim: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spot: Option<[FormulaText; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    most_overhang: Option<FormulaText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    least_contact: Option<FormulaText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    most_reach: Option<FormulaText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body_gap: Option<FormulaText>,
+}
+
+impl ManufacturingText {
+    pub(super) fn of(part: &super::PlannedPart) -> Written<Option<Self>> {
+        let s = &part.manufacturing;
+        if *s == Default::default() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            auto_supports: s.auto_supports,
+            auto_brim: s.auto_brim,
+            brim: s.brim,
+            plate: s.plate,
+            spot: s
+                .spot
+                .as_ref()
+                .map(|v| super::pair(v.each_ref(), FormulaText::of))
+                .transpose()?,
+            most_overhang: s.most_overhang.as_ref().map(FormulaText::of).transpose()?,
+            least_contact: s.least_contact.as_ref().map(FormulaText::of).transpose()?,
+            most_reach: s.most_reach.as_ref().map(FormulaText::of).transpose()?,
+            body_gap: s.body_gap.as_ref().map(FormulaText::of).transpose()?,
+        }))
+    }
+    pub(super) fn apply(self, part: &mut super::PlannedPart) -> Read<()> {
+        let s = &mut part.manufacturing;
+        s.auto_supports = self.auto_supports;
+        s.auto_brim = self.auto_brim;
+        s.brim = self.brim;
+        s.plate = self.plate;
+        s.spot = self
+            .spot
+            .as_ref()
+            .map(|v| super::pair(v.each_ref(), FormulaText::formula))
+            .transpose()?;
+        s.most_overhang = self
+            .most_overhang
+            .as_ref()
+            .map(FormulaText::formula)
+            .transpose()?;
+        s.least_contact = self
+            .least_contact
+            .as_ref()
+            .map(FormulaText::formula)
+            .transpose()?;
+        s.most_reach = self
+            .most_reach
+            .as_ref()
+            .map(FormulaText::formula)
+            .transpose()?;
+        s.body_gap = self
+            .body_gap
+            .as_ref()
+            .map(FormulaText::formula)
+            .transpose()?;
+        Ok(())
+    }
+}

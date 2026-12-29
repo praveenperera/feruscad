@@ -8,8 +8,11 @@ use feruscad_units::{Angle, Dimension, Mismatch, Quantity, QuantityError};
 use thiserror::Error;
 
 use super::Key;
+#[path = "choices.rs"]
+mod choices;
 #[path = "printer.rs"]
 pub(crate) mod printer;
+use choices::{Binding, Choice};
 use printer::{PlannedPrinter, PrinterDerived};
 
 /// How two numbers become one
@@ -87,6 +90,9 @@ impl Worked {
 /// Why a formula has no value
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum FormulaError {
+    /// Invalid declaration, selection or lookup.
+    #[error("choice {0}: {1}")]
+    Choice(Key, &'static str),
     /// Invalid printer binding or calibration.
     #[error("printer: {0}")]
     Printer(&'static str),
@@ -619,6 +625,9 @@ impl Neg for Formula {
 /// is missing a parameter, goes in a circle or mixes units
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parameters {
+    pub(super) clearance_modes: BTreeMap<Key, super::fits::ClearanceMode>,
+    choices: BTreeMap<Key, Choice>,
+    bindings: BTreeMap<Key, Binding>,
     printer: Option<PlannedPrinter>,
     rules: BTreeMap<Key, PrinterDerived>,
     formulas: Vec<(Key, Formula)>,
@@ -640,6 +649,9 @@ impl Parameters {
             solve(name, &known, &mut values, &mut Vec::new())?;
         }
         Ok(Self {
+            clearance_modes: BTreeMap::new(),
+            choices: BTreeMap::new(),
+            bindings: BTreeMap::new(),
             printer: None,
             rules: BTreeMap::new(),
             formulas,
@@ -684,13 +696,26 @@ impl Parameters {
                 )
             })
             .collect();
-        let mut next = self.resolved(formulas)?;
+        let mut next = self.clone();
         next.printer = Some(printer);
-        Ok(next)
+        next.resolved(formulas)
     }
     fn resolved(&self, formulas: Vec<(Key, Formula)>) -> Result<Self, FormulaError> {
+        let mut formulas = formulas;
+        for (key, formula) in &mut formulas {
+            if self.choices.contains_key(key) {
+                return Err(FormulaError::Twice { name: key.clone() });
+            }
+            if let Some(binding) = self.bindings.get(key) {
+                *formula = binding.lower(self)?;
+            }
+        }
         let mut next = Self::new(formulas)?;
+        next.clearance_modes = self.clearance_modes.clone();
+        next.choices = self.choices.clone();
+        next.bindings = self.bindings.clone();
         next.printer = self.printer;
+        next.validate_bindings()?;
         next.rules = self.rules.clone();
         self.integers
             .iter()
@@ -735,6 +760,12 @@ impl Parameters {
     /// The same with another formula for a parameter that is there. It has to stay a length, an
     /// angle or whatever it is, as its places need that
     pub(super) fn with(&self, name: &Key, formula: Formula) -> Result<Self, FormulaError> {
+        if self.bindings.contains_key(name) || self.choices.contains_key(name) {
+            return Err(FormulaError::Choice(
+                name.clone(),
+                "edit the selection instead",
+            ));
+        }
         if self.rules.contains_key(name) {
             return Err(FormulaError::Printer(
                 "edit the nominal dimension or profile of a derived parameter",
@@ -757,10 +788,16 @@ impl Parameters {
         &self.formulas
     }
 
-    /// The value of a parameter
+    /// Numeric value, or the zero-based variant index for a choice.
+    /// Only active arithmetic arms enter the numeric solver.
     pub fn value(&self, name: &Key) -> Result<Quantity, FormulaError> {
-        let found = self.values.get(name).map(|own| own.value);
-        found.ok_or_else(|| FormulaError::Unknown { name: name.clone() })
+        if let Some(value) = self.values.get(name) {
+            return Ok(value.value);
+        }
+        self.choices
+            .get(name)
+            .map(|c| Quantity::number(c.index() as f64))
+            .ok_or_else(|| FormulaError::Unknown { name: name.clone() })
     }
 
     /// Proves a coordinate is zero under the current equations, for all input values
@@ -796,6 +833,11 @@ impl Parameters {
 
     /// The same with another name for a parameter, which all formulas follow
     pub(super) fn renamed(&self, from: &Key, to: &Key) -> Result<Self, FormulaError> {
+        if self.choices.contains_key(to)
+            || (self.choices.contains_key(from) && self.values.contains_key(to))
+        {
+            return Err(FormulaError::Twice { name: to.clone() });
+        }
         self.value(from)?;
         let formulas = self.formulas.iter().map(|(name, formula)| {
             let name = if name == from { to } else { name };
@@ -803,6 +845,16 @@ impl Parameters {
         });
         let mut next = Self::new(formulas.collect())?;
         next.printer = self.printer;
+        next.clearance_modes = self.clearance_modes.clone();
+        next.choices = self.choices.clone();
+        if let Some(choice) = next.choices.remove(from) {
+            next.choices.insert(to.clone(), choice);
+        }
+        for (name, binding) in &self.bindings {
+            let name = if name == from { to } else { name };
+            next.bindings
+                .insert(name.clone(), binding.renamed(from, to));
+        }
         for (key, rule) in &self.rules {
             let key = if key == from { to } else { key };
             let mut rule = rule.clone();
@@ -822,7 +874,12 @@ impl Parameters {
         loop {
             let before = found.len();
             for (own, formula) in &self.formulas {
-                if !formula.parameters().is_disjoint(&found) {
+                if !formula.parameters().is_disjoint(&found)
+                    || self
+                        .bindings
+                        .get(own)
+                        .is_some_and(|b| found.contains(&b.choice))
+                {
                     found.insert(own.clone());
                 }
             }

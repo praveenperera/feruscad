@@ -1383,7 +1383,7 @@ impl Rebuilt {
         let checked = match check {
             Check::Outside => return None,
             Check::Clearance { .. } | Check::RestsOn { .. } | Check::AssemblyOrder { .. } => {
-                self.fits(check)?
+                self.fits(&self.model.own.requirements[row])?
             }
             Check::Formula { left, limit, right } => self.compared(left, *limit, right),
             Check::Measured {
