@@ -3,11 +3,13 @@
 use super::support::{Block, Side, Spot};
 use crate::affine::Affine;
 use crate::bounds::Bounds;
+use crate::ids::Id;
 use crate::placement::Placement;
 use crate::plane::Direction;
 use crate::solid::Solid;
 use crate::tree::{BoxTree, TreeKind};
 use crate::vector::{ORIGIN, V2, V3, v2, v3};
+use crate::winding::Surrounding;
 
 /// A place where two parts share less than this across the way down holds nothing, in mm. Parts
 /// whose sides only touch share no more than rounding
@@ -51,7 +53,12 @@ pub(super) fn frame_with(up: Direction) -> Affine {
 pub(super) struct Hanging<'a> {
     solid: &'a Solid,
     tree: &'a BoxTree,
+    /// Tells what is inside of the part, where it is modeled
+    around: Surrounding,
     place: Affine,
+    /// Takes a place back to where it was before the part got to where it is
+    back: Placement,
+    points: Vec<V3>,
     faces: Vec<[V3; 3]>,
     /// For each node of the tree, a box around all of its faces
     all: Vec<Bounds>,
@@ -67,7 +74,10 @@ impl<'a> Hanging<'a> {
         let mut h = Self {
             solid,
             tree,
+            around: Surrounding::of(solid, tree),
             place: Affine::IDENTITY,
+            back: Placement::STILL,
+            points: solid.points().as_slice().to_vec(),
             all: vec![Bounds::NONE; count],
             faces: solid.places().collect(),
             lower: vec![Bounds::NONE; count],
@@ -80,8 +90,14 @@ impl<'a> Hanging<'a> {
     /// Moves the part to a place
     pub(super) fn put(&mut self, place: Affine) {
         self.place = place;
-        for (face, p) in self.faces.iter_mut().zip(self.solid.places()) {
-            *face = p.map(|x| place.point(x));
+        self.back = Placement::of_rigid(place).inverse();
+        // about six triangles share each point
+        for (there, &p) in self.points.iter_mut().zip(self.solid.points().iter()) {
+            *there = place.point(p);
+        }
+        let corners = self.solid.corners().as_slice().as_chunks::<3>().0;
+        for (face, corners) in self.faces.iter_mut().zip(corners) {
+            *face = corners.map(|p| self.points[p.row()]);
         }
         // the children of a node come after it
         for (i, node) in self.tree.nodes.iter().enumerate().rev() {
@@ -119,7 +135,12 @@ impl<'a> Hanging<'a> {
 
     /// Where a place was before the part got to where it is
     pub(super) fn modeled(&self, p: V3) -> V3 {
-        Placement::of_rigid(self.place).inverse().point(p)
+        self.back.point(p)
+    }
+
+    /// Whether a place is inside of the part where it is now
+    fn has_inside(&self, p: V3) -> bool {
+        self.around.winding(self.modeled(p), &mut Vec::new()) > 0.5
     }
 
     /// Whether this solid contains a place in the up-aligned frame
@@ -131,12 +152,28 @@ impl<'a> Hanging<'a> {
             && p.y <= all.high.y
             && p.z >= all.low.z
             && p.z <= all.high.z
-            && self.solid.contains(self.modeled(p))
+            && self.has_inside(p)
     }
 
     /// Where faces that look down are above ones of `other` that look up, by less than `limit`
     pub(super) fn spots(&self, other: &Self, limit: f64, sunk: f64) -> Vec<Spot> {
         let mut out = Vec::new();
+        let all = self.first_of_spots(other, limit, sunk, |spot| {
+            out.push(spot);
+            None::<()>
+        });
+        debug_assert!(all.is_none());
+        out
+    }
+
+    /// The first answer that `ask` has for one of the [`spots`](Self::spots)
+    pub(super) fn first_of_spots<T>(
+        &self,
+        other: &Self,
+        limit: f64,
+        sunk: f64,
+        mut ask: impl FnMut(Spot) -> Option<T>,
+    ) -> Option<T> {
         let mut open = vec![(0usize, 0usize)];
         while let Some((i, j)) = open.pop() {
             if !falls_onto(self.lower[i], other.upper[j], limit, sunk) {
@@ -155,8 +192,11 @@ impl<'a> Hanging<'a> {
                         let bounds = Bounds::of(&q);
                         for &t in &self.tree.order[TreeKind::leaf(first, count)] {
                             let p = self.faces[t as usize];
-                            if falls_onto(Bounds::of(&p), bounds, limit, sunk) {
-                                out.extend(facet_spot(p, q, limit, sunk, other));
+                            if falls_onto(Bounds::of(&p), bounds, limit, sunk)
+                                && let Some(spot) = facet_spot(p, q, limit, sunk, other)
+                                && let Some(answer) = ask(spot)
+                            {
+                                return Some(answer);
                             }
                         }
                     }
@@ -176,7 +216,7 @@ impl<'a> Hanging<'a> {
                 }
             }
         }
-        out
+        None
     }
 
     /// The middle of the highest block of nothing but material below `b.top`, if it is not below
@@ -226,8 +266,8 @@ impl<'a> Hanging<'a> {
             return None;
         }
         // no face is in the block, so one place of it tells for all of it
-        let center = self.modeled(b.at.at_height(side.height(middle)));
-        self.solid.contains(center).then_some(middle)
+        let center = b.at.at_height(side.height(middle));
+        self.has_inside(center).then_some(middle)
     }
 
     /// From where to where it is solid on the upright line through a place inside of it
@@ -395,6 +435,7 @@ fn facet_spot(p: [V3; 3], q: [V3; 3], limit: f64, sunk: f64, other: &Hanging<'_>
     let [m, n] = [p, q].map(across_if_flat);
     let (m, n) = (m.filter(|m| m.z < 0.0)?, n.filter(|n| n.z > 0.0)?);
     let shape = shared_from_above(p, q);
+    let shape = shape.corners();
     let &start = shape.first()?;
     let (mut twice, mut sum) = (0.0, v2(0.0, 0.0));
     for w in shape[1..].windows(2) {
@@ -420,7 +461,7 @@ fn facet_spot(p: [V3; 3], q: [V3; 3], limit: f64, sunk: f64, other: &Hanging<'_>
         } else {
             // an L-shelf can have a solid wall beside a thin overhang under the same top triangle
             'corners: for step in [0.05, 1e-3] {
-                for &s in &shape {
+                for &s in shape {
                     let pt = s + (at - s) * step;
                     let h = [height(p[0], m, pt), height(q[0], n, pt)];
                     let f = h[0] - h[1];
@@ -467,27 +508,72 @@ fn falls_onto(a: Bounds, b: Bounds, best: f64, sunk: f64) -> bool {
         && a.low.z - b.high.z < best
 }
 
-/// What two triangles cover together as seen from above. The second one goes around to the left
-fn shared_from_above(p: [V3; 3], q: [V3; 3]) -> Vec<V2> {
-    let flat = |x: V3| v2(x.x, x.y);
-    let mut shape = p.map(flat).to_vec();
-    for e in 0..3 {
-        let from = flat(q[e]);
-        let along = flat(q[(e + 1) % 3]) - from;
-        let mut cut = Vec::with_capacity(shape.len() + 1);
-        for (k, &here) in shape.iter().enumerate() {
-            let next = shape[(k + 1) % shape.len()];
-            let (one, two) = (along.cross(here - from), along.cross(next - from));
+/// Most corners that three cuts leave of a triangle, also when rounding bends its sides
+///
+/// A cut keeps the corners on its one side and adds one for each side that it goes through. That
+/// makes 4 out of 3, 6 out of 4 and 9 out of 6 at most
+const MOST_CORNERS: usize = 9;
+
+/// A flat shape with few corners
+struct Outline {
+    corners: [V2; MOST_CORNERS],
+    count: usize,
+}
+
+impl Outline {
+    const NOTHING: Self = Self {
+        corners: [v2(0.0, 0.0); MOST_CORNERS],
+        count: 0,
+    };
+
+    fn corners(&self) -> &[V2] {
+        &self.corners[..self.count]
+    }
+
+    fn push(&mut self, corner: V2) {
+        self.corners[self.count] = corner;
+        self.count += 1;
+    }
+
+    /// What is on the left of a line
+    fn left_of(&self, from: V2, along: V2) -> Self {
+        let corners = self.corners();
+        let mut cut = Self::NOTHING;
+        let side = |p: V2| along.cross(p - from);
+        let Some(&start) = corners.first() else {
+            return cut;
+        };
+        let first = side(start);
+        let mut one = first;
+        for (k, &here) in corners.iter().enumerate() {
+            let (next, two) = match corners.get(k + 1) {
+                Some(&next) => (next, side(next)),
+                None => (start, first),
+            };
             if one >= 0.0 {
                 cut.push(here);
             }
             if (one > 0.0 && two < 0.0) || (one < 0.0 && two > 0.0) {
                 cut.push(here + (next - here) * (one / (one - two)));
             }
+            one = two;
         }
-        shape = cut;
-        if shape.len() < 3 {
-            return Vec::new();
+        cut
+    }
+}
+
+/// What two triangles cover together as seen from above. The second one goes around to the left
+fn shared_from_above(p: [V3; 3], q: [V3; 3]) -> Outline {
+    let flat = |x: V3| v2(x.x, x.y);
+    let mut shape = Outline::NOTHING;
+    for x in p {
+        shape.push(flat(x));
+    }
+    for e in 0..3 {
+        let from = flat(q[e]);
+        shape = shape.left_of(from, flat(q[(e + 1) % 3]) - from);
+        if shape.count < 3 {
+            return Outline::NOTHING;
         }
     }
     shape
@@ -498,6 +584,7 @@ fn facet_landing(p: [V3; 3], q: [V3; 3], sunk: f64, other: &Hanging<'_>) -> Opti
     let [m, n] = [p, q].map(across_if_flat);
     let (m, n) = (m.filter(|m| m.z < 0.0)?, n.filter(|n| n.z > 0.0)?);
     let shape = shared_from_above(p, q);
+    let shape = shape.corners();
     let &start = shape.first()?;
     let (mut twice, mut long) = (0.0f64, 0.0f64);
     for (k, &here) in shape.iter().enumerate() {
@@ -509,12 +596,11 @@ fn facet_landing(p: [V3; 3], q: [V3; 3], sunk: f64, other: &Hanging<'_>) -> Opti
     if twice.abs() <= LEDGE * long {
         return None;
     }
-    let falls: Vec<f64> = shape
-        .iter()
-        .map(|&s| height(p[0], m, s) - height(q[0], n, s))
-        .collect();
-    let least = falls.iter().copied().fold(falls[0], f64::min);
-    let most = falls.iter().copied().fold(falls[0], f64::max);
+    let fall = |s: V2| height(p[0], m, s) - height(q[0], n, s);
+    let (mut least, mut most) = (fall(start), fall(start));
+    for &s in shape {
+        (least, most) = (least.min(fall(s)), most.max(fall(s)));
+    }
     if most < -sunk {
         return None;
     }
@@ -531,8 +617,8 @@ fn facet_landing(p: [V3; 3], q: [V3; 3], sunk: f64, other: &Hanging<'_>) -> Opti
     }
     // the middle of the corners that meet first
     let (mut sum, mut count) = (v2(0.0, 0.0), 0.0f64);
-    for (&at, &fall) in shape.iter().zip(&falls) {
-        if fall <= least + AT_ONCE {
+    for &at in shape {
+        if fall(at) <= least + AT_ONCE {
             sum = sum + at;
             count += 1.0;
         }

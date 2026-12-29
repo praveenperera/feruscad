@@ -152,6 +152,9 @@ impl Resting<'_> {
     fn unheld(&mut self, now: [f64; 2], goals: &[f64]) -> Result<Option<usize>, MotionError> {
         check_budget()?;
         self.put_moving(now[0]);
+        if self.all_on_held(now, goals) {
+            return Ok(None);
+        }
         let n = self.count();
         let mut falls = vec![None; n * n];
         let mut left = None;
@@ -172,18 +175,67 @@ impl Resting<'_> {
         Ok(left)
     }
 
-    /// No fall of the first part onto the second one is longer than this during a stretch, if that
-    /// is known and less than `limit`
-    fn fall_during(
+    /// Whether held parts alone keep every loose one from going deeper than its goal. That is so in
+    /// most stretches, and any place that holds a part tells it, so nobody has to find the best one
+    fn all_on_held(&mut self, now: [f64; 2], goals: &[f64]) -> bool {
+        let n = self.count();
+        let mut is_up = self.held.clone();
+        for i in 0..n {
+            for j in 0..n {
+                if is_up[i] {
+                    break;
+                }
+                if !self.held[j] || self.bodies[i] == self.bodies[j] {
+                    continue;
+                }
+                if let Some(l) = self.any_fall_during([i, j], now, goals[i]) {
+                    // what is one with this part goes no deeper than it
+                    for k in 0..n {
+                        is_up[k] |= self.bodies[k] == self.bodies[i] && l.fall <= goals[k];
+                    }
+                }
+            }
+            // a later part of the same body can still hold this one
+            let is_last = !self.bodies[i + 1..].contains(&self.bodies[i]);
+            if is_last && !is_up[i] {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The same as [`fall_during`](Self::fall_during) from the first place that tells one, which
+    /// may be longer than the one from the best place
+    fn any_fall_during(
         &mut self,
         parts @ [i, j]: [usize; 2],
         now: [f64; 2],
         limit: f64,
     ) -> Option<Touchdown> {
         if self.still[i] && self.still[j] {
-            let n = self.count();
-            return self.known.as_ref().and_then(|k| k.falls[i * n + j]);
+            return self.known_fall(parts);
         }
+        self.view(parts);
+        let sunk = self.motion.depth(parts);
+        let mut widest = 0.0;
+        self.hanging[i].first_of_spots(&self.hanging[j], limit, sunk, |spot| {
+            // a wider place has more room around it, and a few of them are enough
+            if spot.area <= widest {
+                return None;
+            }
+            widest = spot.area;
+            self.fall_at(spot, parts, now, limit)
+        })
+    }
+
+    /// The fall between two parts that never move, from the first look
+    fn known_fall(&self, [i, j]: [usize; 2]) -> Option<Touchdown> {
+        let n = self.count();
+        self.known.as_ref().and_then(|k| k.falls[i * n + j])
+    }
+
+    /// Finds out how two parts move as seen from each other, if that has not been done
+    fn view(&mut self, [i, j]: [usize; 2]) {
         let motion = self.motion;
         let up = Placement::of_rigid(self.up)
             .inverse()
@@ -193,47 +245,69 @@ impl Resting<'_> {
             let view = || View::new(motion, part, from, up);
             self.views.entry([part, from]).or_insert_with(view);
         }
+    }
+
+    /// No fall of the first part onto the second one is longer than this during a stretch, if that
+    /// is known and less than `limit`
+    fn fall_during(
+        &mut self,
+        parts @ [i, j]: [usize; 2],
+        now: [f64; 2],
+        limit: f64,
+    ) -> Option<Touchdown> {
+        if self.still[i] && self.still[j] {
+            return self.known_fall(parts);
+        }
+        self.view(parts);
         let sunk = self.motion.depth(parts);
-        let (upper, lower) = (&self.hanging[i], &self.hanging[j]);
-        let mut spots = upper.spots(lower, limit, sunk);
+        let mut spots = self.hanging[i].spots(&self.hanging[j], limit, sunk);
         if spots.len() > PLACES {
             spots.select_nth_unstable_by(PLACES, |a, b| b.area.total_cmp(&a.area));
             spots.truncate(PLACES);
         }
         let mut best: Option<Touchdown> = None;
-        for s in spots {
-            // either a place of the upper part stays above the lower one, or a place of the lower
-            // part stays below the upper one. When the upper face is sunk below the lower one,
-            // only Side::Below checks that the lower solid still reaches down to the upper face
-            let sides: &[Side] = if s.heights[0] < s.heights[1] - AT_ONCE {
-                &[Side::Below]
-            } else {
-                &[Side::Below, Side::Above]
+        for spot in spots {
+            let limit = best.map_or(limit, |b| b.fall);
+            best = self.fall_at(spot, parts, now, limit).or(best);
+        }
+        best
+    }
+
+    /// The same as [`fall_during`](Self::fall_during) from a single place
+    fn fall_at(&self, s: Spot, [i, j]: [usize; 2], now: [f64; 2], limit: f64) -> Option<Touchdown> {
+        let (upper, lower) = (&self.hanging[i], &self.hanging[j]);
+        // either a place of the upper part stays above the lower one, or a place of the lower
+        // part stays below the upper one. When the upper face is sunk below the lower one,
+        // only Side::Below checks that the lower solid still reaches down to the upper face
+        let sides: &[Side] = if s.heights[0] < s.heights[1] - AT_ONCE {
+            &[Side::Below]
+        } else {
+            &[Side::Below, Side::Above]
+        };
+        let mut best: Option<Touchdown> = None;
+        for &side in sides {
+            let ([own, other], base, [near, far]) = match side {
+                Side::Below => ([upper, lower], [i, j], s.heights),
+                Side::Above => ([lower, upper], [j, i], [s.heights[1], s.heights[0]]),
             };
-            for &side in sides {
-                let ([own, other], base, [near, far]) = match side {
-                    Side::Below => ([upper, lower], [i, j], s.heights),
-                    Side::Above => ([lower, upper], [j, i], [s.heights[1], s.heights[0]]),
-                };
-                let limit = best.map_or(limit, |b| b.fall);
-                let place = own.modeled(s.at.at_height(near));
-                let [aside, along, turn] = self.views[&base].reach(place, now, other.place());
-                let deep = (along + limit * turn * turn / 2.0).max(ROUNDING);
-                let block = Block {
-                    at: s.at,
-                    wide: (aside + limit * turn).max(ROUNDING),
-                    deep,
-                    // material must support the part at or below `near`, never strictly above it
-                    top: (side.height(near) + deep).min(side.height(far)),
-                    lowest: side.height(near) - limit,
-                };
-                if let Some(middle) = other.material(side, block) {
-                    debug_assert!(middle <= side.height(near) + 1e-9);
-                    best = Some(Touchdown {
-                        fall: (side.height(near) - middle).max(0.0),
-                        place: s.at.at_height(s.heights[1]),
-                    });
-                }
+            let limit = best.map_or(limit, |b| b.fall);
+            let place = own.modeled(s.at.at_height(near));
+            let [aside, along, turn] = self.views[&base].reach(place, now, other.place());
+            let deep = (along + limit * turn * turn / 2.0).max(ROUNDING);
+            let block = Block {
+                at: s.at,
+                wide: (aside + limit * turn).max(ROUNDING),
+                deep,
+                // material must support the part at or below `near`, never strictly above it
+                top: (side.height(near) + deep).min(side.height(far)),
+                lowest: side.height(near) - limit,
+            };
+            if let Some(middle) = other.material(side, block) {
+                debug_assert!(middle <= side.height(near) + 1e-9);
+                best = Some(Touchdown {
+                    fall: (side.height(near) - middle).max(0.0),
+                    place: s.at.at_height(s.heights[1]),
+                });
             }
         }
         best

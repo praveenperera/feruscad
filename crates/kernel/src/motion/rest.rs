@@ -15,6 +15,7 @@ use super::{Approach, Contact, LEAST_DEEP, Motion, MotionError, PartTrack, skin_
 use crate::affine::Affine;
 use crate::placement::Placement;
 use crate::plane::Direction;
+use crate::threads::in_parallel;
 use crate::vector::{ORIGIN, V3, v3};
 
 /// How many positions of the drive are looked at to find how deep each part goes
@@ -553,12 +554,17 @@ impl<'a> Resting<'a> {
         let sunk = self.sunk(there);
         let mut first = None;
         let mut until = 1.0;
-        for [i, j] in sunk.pairs() {
-            let parts = [i.0, j.0];
-            if !self.may_meet(parts) {
-                continue;
-            }
-            let apart = there[i.0].sinks - there[j.0].sinks;
+        let apart = |[i, j]: [usize; 2]| there[i].sinks - there[j].sinks;
+        let open: Vec<_> = sunk
+            .pairs()
+            .map(|pair| pair.map(|i| i.0))
+            .filter(|&parts| self.may_meet(parts) && proven.get(&parts) != Some(&apart(parts)))
+            .collect();
+        let clear = self.clear_pairs(&sunk, &open);
+        proven.extend(clear.into_iter().map(|parts| (parts, apart(parts))));
+        for parts in open {
+            let [i, j] = parts.map(PartNumber);
+            let apart = apart(parts);
             if proven.get(&parts) == Some(&apart) {
                 continue;
             }
@@ -580,6 +586,26 @@ impl<'a> Resting<'a> {
             }
         }
         Ok(first)
+    }
+
+    /// The pairs that stay clear of each other over the whole range, each found on a thread of its
+    /// own. A pair that is not in here may still stay clear before some earlier hit
+    fn clear_pairs(&self, there: &Motion, open: &[[usize; 2]]) -> Vec<[usize; 2]> {
+        // one thread would do the work for pairs that meet twice
+        if cfg!(target_arch = "wasm32") {
+            return Vec::new();
+        }
+        let free: Vec<_> = open
+            .iter()
+            .copied()
+            .filter(|parts| !there.may_touch(parts.map(PartNumber)))
+            .collect();
+        let is_clear = in_parallel(&free, |&parts| {
+            let pair = there.together(parts.map(PartNumber), parts.map(|p| &self.facets[p]));
+            matches!(pair.first_contact(1.0), Ok(None))
+        });
+        let all = free.into_iter().zip(is_clear);
+        all.filter_map(|(parts, is)| is.then_some(parts)).collect()
     }
 }
 

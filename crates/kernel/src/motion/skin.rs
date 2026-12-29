@@ -273,17 +273,23 @@ impl<'a> Skin<'a> {
     fn trim(&mut self, zones: &[Zone], raw: Vec<[V3; 3]>) {
         let tree = BoxTree::new(zones.iter().map(|z| z.around).collect());
         let (mut stack, mut found) = (Vec::new(), Vec::new());
+        let (mut left, mut next) = (Vec::new(), Vec::new());
+        let mut halves = Halves::default();
         for piece in raw {
-            let mut left = vec![piece.to_vec()];
+            left.clear();
+            left.push(piece.to_vec());
             tree.neighbors(Bounds::of(&piece), &mut stack, &mut found);
             for &z in &found {
                 let zone = &zones[z as usize];
-                left = left.into_iter().flat_map(|p| zone.without(p)).collect();
+                for shape in left.drain(..) {
+                    zone.cut_out_of(shape, &mut halves, &mut next);
+                }
+                std::mem::swap(&mut left, &mut next);
                 if left.is_empty() {
                     break;
                 }
             }
-            for shape in left {
+            for shape in &left {
                 let (Some(&first), rest) = (shape.first(), &shape[1..]) else {
                     continue;
                 };
@@ -447,59 +453,87 @@ impl Zone {
         }
     }
 
-    /// The pieces of a flat shape that are outside of at least one side
-    fn without(&self, shape: Vec<V3>) -> Vec<Vec<V3>> {
+    /// Adds the pieces of a flat shape that are outside of at least one side
+    fn cut_out_of(&self, shape: Vec<V3>, halves: &mut Halves, out: &mut Vec<Vec<V3>>) {
         // most shapes are beside the zone
         let is_beside = |c: &Cut| shape.iter().all(|&p| c.past(p) >= -SAME);
         if self.sides.iter().any(is_beside) {
-            return vec![shape];
+            out.push(shape);
+            return;
         }
-        let mut common = shape.clone();
+        let mut common = std::mem::take(&mut halves.common);
+        common.clone_from(&shape);
         for c in &self.sides {
-            common = parted(&common, c).1;
+            halves.part(&common, c);
+            std::mem::swap(&mut common, &mut halves.behind);
             if common.len() < 3 {
-                return vec![shape];
+                break;
             }
         }
-        // a side that does not touch what goes away would only make more pieces of the rest
-        let bounds_it = |c: &&Cut| common.iter().any(|&p| c.past(p) >= -SAME);
-        let mut out = Vec::new();
-        let mut inside = shape;
-        for c in self.sides.iter().filter(bounds_it) {
-            let (ahead, behind) = parted(&inside, c);
-            if ahead.len() >= 3 {
-                out.push(ahead);
+        if common.len() < 3 {
+            out.push(shape);
+        } else {
+            // a side that does not touch what goes away would only make more pieces of the rest
+            let bounds_it = |c: &&Cut| common.iter().any(|&p| c.past(p) >= -SAME);
+            let mut inside = shape;
+            for c in self.sides.iter().filter(bounds_it) {
+                halves.part(&inside, c);
+                if halves.ahead.len() >= 3 {
+                    out.push(halves.ahead.clone());
+                }
+                std::mem::swap(&mut inside, &mut halves.behind);
             }
-            inside = behind;
         }
-        out
+        halves.common = common;
     }
 }
 
-/// What of a flat shape lies ahead of a plane, and what behind it
-fn parted(shape: &[V3], c: &Cut) -> (Vec<V3>, Vec<V3>) {
-    let past: Vec<f64> = shape.iter().map(|&p| c.past(p)).collect();
-    if past.iter().all(|&x| x <= SAME) {
-        return (Vec::new(), shape.to_vec());
-    }
-    if past.iter().all(|&x| x >= -SAME) {
-        return (shape.to_vec(), Vec::new());
-    }
-    let (mut ahead, mut behind) = (Vec::new(), Vec::new());
-    for (i, &p) in shape.iter().enumerate() {
-        let j = (i + 1) % shape.len();
-        let (here, there) = (past[i], past[j]);
-        if here >= 0.0 {
-            ahead.push(p);
+/// What of a flat shape lies ahead of a plane, and what behind it. A skin takes many cuts, and all
+/// of them share the room for their corners
+#[derive(Default)]
+struct Halves {
+    ahead: Vec<V3>,
+    behind: Vec<V3>,
+    /// How far each corner of the shape is past the plane
+    past: Vec<f64>,
+    /// What of a shape is in a zone
+    common: Vec<V3>,
+}
+
+impl Halves {
+    fn part(&mut self, shape: &[V3], c: &Cut) {
+        let Self {
+            ahead,
+            behind,
+            past,
+            ..
+        } = self;
+        ahead.clear();
+        behind.clear();
+        past.clear();
+        past.extend(shape.iter().map(|&p| c.past(p)));
+        if past.iter().all(|&x| x <= SAME) {
+            behind.extend_from_slice(shape);
+            return;
         }
-        if here <= 0.0 {
-            behind.push(p);
+        if past.iter().all(|&x| x >= -SAME) {
+            ahead.extend_from_slice(shape);
+            return;
         }
-        if (here > 0.0 && there < 0.0) || (here < 0.0 && there > 0.0) {
-            let on = p + (shape[j] - p) * (here / (here - there));
-            ahead.push(on);
-            behind.push(on);
+        for (i, &p) in shape.iter().enumerate() {
+            let j = (i + 1) % shape.len();
+            let (here, there) = (past[i], past[j]);
+            if here >= 0.0 {
+                ahead.push(p);
+            }
+            if here <= 0.0 {
+                behind.push(p);
+            }
+            if (here > 0.0 && there < 0.0) || (here < 0.0 && there > 0.0) {
+                let on = p + (shape[j] - p) * (here / (here - there));
+                ahead.push(on);
+                behind.push(on);
+            }
         }
     }
-    (ahead, behind)
 }
