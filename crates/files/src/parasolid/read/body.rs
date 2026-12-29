@@ -1,13 +1,13 @@
 //! Resolve closed face loops without losing any part of a definition
 
 use super::{
-    Cycle, Limit, ParasolidReadError as Error, Reference, Result, get,
+    Cycle, Limit, ParasolidReadError as Error, Reference, Result, StepRepair, get,
     records::{Record, Records},
     shape,
 };
 use feruscad_kernel::{
     CornerNumber, EdgeCurve, EdgeNumber, EdgeUse, Solid, Tolerance, TrimmedBody, TrimmedEdge,
-    TrimmedFace, V3,
+    TrimmedErrorKind, TrimmedFace, V3,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -292,7 +292,7 @@ pub(super) fn build(
     mut edge: u32,
     own: &Contents,
     budget: &mut Budget,
-) -> Result<(Solid, Vec<u32>)> {
+) -> Result<(Solid, Vec<u32>, StepRepair)> {
     let mut b = Boundary::default();
     let mut faces = Vec::new();
     if own.faces.len() > 10_000 || own.edges > 25_000 {
@@ -336,11 +336,18 @@ pub(super) fn build(
     }
     let mut t = b.shape;
     let tol = Tolerance::STANDARD;
-    let gap = match t.off(tol) {
-        Ok(gap) => gap,
+    let (gap, repair) = match t.off(tol) {
+        Ok(gap) => (gap, StepRepair::None),
         Err(_) => {
-            t = t.sewn(GAP).with_outlines_agreeing();
-            t.off(tol)?
+            t = t.sewn(GAP);
+            match t.off(tol) {
+                Ok(gap) => (gap, StepRepair::Sewn),
+                Err(e) if e.kind == TrimmedErrorKind::OpenEdge => {
+                    t = t.with_outlines_agreeing();
+                    (t.off(tol)?, StepRepair::SewnAndReoriented)
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
     };
     if gap > GAP {
@@ -351,5 +358,5 @@ pub(super) fn build(
     if budget.triangles > 2_000_000 {
         return Err(Limit);
     }
-    Ok((solid, faces))
+    Ok((solid, faces, repair))
 }

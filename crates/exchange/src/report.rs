@@ -1,6 +1,6 @@
 //! Versioned evidence for inspection, planning, execution and refusal
 
-use feruscad_files::SvgLook;
+use feruscad_files::{StepRepair, SvgLook};
 use feruscad_kernel::Limit;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -74,6 +74,17 @@ pub struct Transfer {
 }
 
 impl Transfer {
+    pub(crate) fn boundary_repairs(item: &str, repair: StepRepair) -> impl Iterator<Item = Self> {
+        let reasons: &[&str] = match repair {
+            StepRepair::None => &[],
+            StepRepair::Sewn => &["edges_sewn"],
+            StepRepair::SewnAndReoriented => &["edges_sewn", "outlines_reoriented"],
+        };
+        reasons
+            .iter()
+            .map(move |reason| Self::imported(item, "boundary", Outcome::Fixed, reason))
+    }
+
     pub(crate) fn imported(
         item: &str,
         property: &'static str,
@@ -148,8 +159,8 @@ pub enum Refusal {
     /// Combining planes would silently flatten the drawing
     #[error("the drawing has multiple heights")]
     MultipleHeights,
-    /// A STEP repair requires explicit acceptance
-    #[error("the selected STEP geometry needs a repair")]
+    /// A boundary repair requires explicit acceptance
+    #[error("the selected geometry needs a repair")]
     RepairRequired,
     /// A number of bytes or triangles exceeds the session limit
     #[error("conversion exceeds the resource limit")]

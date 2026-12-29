@@ -418,10 +418,10 @@ impl Target {
 /// Permission for geometry repairs beyond ordinary target conversion
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
-    /// Reject STEP sewing and outline changes
+    /// Reject sewing and outline changes on selected solids
     #[default]
     Standard,
-    /// Accept the STEP reader's recorded boundary repairs
+    /// Accept recorded boundary repairs in STEP, Parasolid and SOLIDWORKS files
     AllowRepairs,
 }
 

@@ -103,6 +103,10 @@ pub(super) fn read(bytes: &[u8], found: &mut Found) -> Result<(), ExchangeError>
                         lost_colors: lost_colors.contains_key(&Some(index)),
                     },
                 );
+                found
+                    .inventory
+                    .transfers
+                    .extend(Transfer::boundary_repairs(&id, body.repair));
                 if differ > 0 {
                     let copies = if differ == 1 {
                         "copy has"

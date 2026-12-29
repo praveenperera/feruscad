@@ -463,9 +463,13 @@ pub(crate) fn editable(
         let root = body.emit(&mut planner.objects)?;
         Ok(planner.planned(own, first, root, Vec::new()))
     })?;
-    read::check_authored(&file.bytes, &planner.objects)
-        .map_err(|e| OutputError::History(format!("FreeCAD history readback failed: {e}")))?;
+    check_history(&file.bytes, &planner.objects)?;
     Ok(file)
+}
+
+fn check_history(bytes: &[u8], objects: &Objects) -> Result<(), OutputError> {
+    read::check_authored(bytes, objects)
+        .map_err(|e| OutputError::History(format!("FreeCAD history readback failed: {e}")))
 }
 
 pub(crate) fn write(
@@ -499,7 +503,9 @@ pub(crate) fn write(
     if built.placed().is_empty() {
         return Err(super::FcstdWriteError::Empty.into());
     }
-    Ok((archive(&model.name().as_str().parse()?, &planner)?, reports))
+    let bytes = archive(&model.name().as_str().parse()?, &planner)?;
+    check_history(&bytes, &planner.objects)?;
+    Ok((bytes, reports))
 }
 
 #[cfg(test)]

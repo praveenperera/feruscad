@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use feruscad_files::{MOST_TRIANGLES, StepRepair};
+use feruscad_files::MOST_TRIANGLES;
 use feruscad_kernel::{Painted, Placement};
 use serde::Serialize;
 
@@ -85,7 +85,7 @@ pub(super) struct SolidPart<'a> {
     pub item: &'a Item,
     pub shape: &'a Painted,
     pub colors: Colors,
-    pub repair: StepRepair,
+    pub repaired: bool,
     pub places: Vec<(&'a str, Placement)>,
     #[cfg(feature = "inventor")]
     pub boundary: Boundary<'a>,
@@ -137,6 +137,13 @@ impl Session {
         let mut parts = Vec::new();
         let mut solids = Vec::new();
         let mut layers = Vec::new();
+        // a repair belongs to the definition, including when only one copy is selected
+        let repaired_items: BTreeSet<_> = source
+            .transfers
+            .iter()
+            .filter(|t| t.outcome == Outcome::Fixed)
+            .map(|t| t.item.as_str())
+            .collect();
         for (index, item) in source.items.iter().enumerate() {
             let all = includes(&item.id);
             let mut positions = Vec::new();
@@ -152,6 +159,7 @@ impl Session {
                 continue;
             }
             definitions += 1;
+            let repaired = repaired_items.contains(item.id.as_str());
             match &self.model {
                 Model::Step {
                     bodies,
@@ -172,7 +180,7 @@ impl Session {
                         shape: &shape.painted,
                         colors: NonZeroUsize::new(shape.lost_face_colors)
                             .map_or(Colors::Exact, Colors::MissingFaces),
-                        repair: shape.repair,
+                        repaired,
                         places,
                         #[cfg(feature = "inventor")]
                         boundary: Boundary::Step(boundaries),
@@ -181,17 +189,17 @@ impl Session {
                 #[cfg(feature = "fusion")]
                 Model::Fusion(model) => {
                     occurrences += positions.len();
-                    solids.push(model.selected(item, positions)?);
+                    solids.push(model.selected(item, positions, repaired)?);
                 }
                 #[cfg(feature = "inventor")]
                 Model::Inventor(model) => {
                     occurrences += positions.len();
-                    solids.push(model.selected(item, positions)?);
+                    solids.push(model.selected(item, positions, repaired)?);
                 }
                 #[cfg(feature = "solidworks")]
                 Model::Solidworks(model) => {
                     occurrences += positions.len();
-                    solids.push(model.selected(item, positions)?);
+                    solids.push(model.selected(item, positions, repaired)?);
                 }
                 Model::Neutral(definitions) => {
                     let own =
@@ -208,7 +216,7 @@ impl Session {
                     solids.push(SolidPart {
                         item,
                         shape: &own.shape,
-                        repair: StepRepair::None,
+                        repaired,
                         colors: if own.lost_colors {
                             Colors::Incomplete
                         } else {
@@ -291,7 +299,7 @@ impl Geometry<'_> {
         match self {
             Self::Solids(parts) => {
                 for part in parts {
-                    if part.repair != StepRepair::None && policy != Policy::AllowRepairs {
+                    if part.repaired && policy != Policy::AllowRepairs {
                         return Err(Refusal::RepairRequired);
                     }
                     count(part.shape, part.places.len())?;
@@ -316,6 +324,7 @@ impl<B: crate::placed::BoundarySource> crate::placed::ExactAssembly<B> {
         &'a self,
         item: &'a Item,
         positions: Vec<usize>,
+        repaired: bool,
     ) -> Result<SolidPart<'a>, Refusal> {
         let (_body, shape, nodes) =
             self.definition(&item.id)
@@ -329,7 +338,7 @@ impl<B: crate::placed::BoundarySource> crate::placed::ExactAssembly<B> {
         Ok(SolidPart {
             item,
             shape,
-            repair: StepRepair::None,
+            repaired,
             colors: Colors::Exact,
             places,
             #[cfg(feature = "inventor")]

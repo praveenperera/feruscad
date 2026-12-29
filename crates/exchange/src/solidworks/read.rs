@@ -238,8 +238,12 @@ impl<'a> Import<'a> {
             ensure!(i < 16384, Refusal::LimitExceeded);
             let shape = body.painted()?;
             index.insert(body.id, i);
+            let id = format!("body{}", i + 1);
+            self.inv
+                .transfers
+                .extend(Transfer::boundary_repairs(&id, body.repair));
             self.inv.items.push(Item {
-                id: format!("body{}", i + 1),
+                id,
                 name: body.name.unwrap_or_else(|| format!("{label} #{}", n + 1)),
                 occurrences: vec![],
                 missing: None,

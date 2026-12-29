@@ -621,6 +621,71 @@ fn a_graph_says_what_drives_what_and_what_a_file_leaves_out() {
 }
 
 #[test]
+fn freecad_checks_each_placed_copy_and_its_parameter_bindings() {
+    use feruscad_files::parametric::{HistoryMode, OutputError};
+    use feruscad_files::read_fcstd;
+    use feruscad_kernel::Placement;
+    use std::io::{Cursor, Read};
+    use zip::ZipArchive;
+
+    let export = |copies| {
+        let own = ModelParts {
+            parameters: parameters(),
+            parts: vec![PlannedPart {
+                name: key("plate"),
+                first: pad("base", rectangle(of("width"), of("depth")), of("thick")),
+                then: vec![],
+            }],
+            occurrences: (0..copies)
+                .map(|i| Occurrence {
+                    name: key(&format!("copy{i}")),
+                    part: key("plate"),
+                    place: Placement::shift(v3(100. * f64::from(i), 0., 0.)).unwrap(),
+                    is_held: true,
+                })
+                .collect(),
+            outputs: vec![PlannedOutput {
+                name: key("freecad"),
+                format: OutputFormat::FreeCad,
+            }],
+            ..ModelParts::default()
+        };
+        ParametricModel::new(key("pair"), own)
+            .unwrap()
+            .rebuild()
+            .unwrap()
+            .write_with_history(&key("freecad"), HistoryMode::AllowFixed)
+    };
+    let file = export(2).unwrap();
+    let doc = read_fcstd(&file.bytes).unwrap();
+    let pads: Vec<_> = doc
+        .objects
+        .iter()
+        .filter(|o| o.kind == "PartDesign::Pad")
+        .collect();
+    assert_eq!(pads.len(), 2);
+    assert_eq!(pads[0].place, Placement::STILL);
+    assert_eq!(pads[1].place.map().origin, v3(100., 0., 0.));
+    let mut zip = ZipArchive::new(Cursor::new(file.bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("Document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert_eq!(
+        xml.matches(r#"path=".Length" expression="(Parameters.p_thick) * 1 mm""#)
+            .count(),
+        2
+    );
+    assert_eq!(xml.matches("<ConstraintList ").count(), 2);
+
+    // each copy adds a body and a part with separate origins, exceeding the
+    // reader's object limit even though all copies reuse one design
+    assert!(matches!(export(500), Err(OutputError::History(reason))
+        if reason.contains("FreeCAD history readback failed")));
+}
+
+#[test]
 fn an_imported_base_stays_imported_and_new_steps_follow_their_sizes() {
     let drilled = plate(40.0, 30.0, 8.0)
         .cut(&rod(3.0, 10.0, v3(8.0, 8.0, -1.0)))

@@ -1263,6 +1263,67 @@ fn shared_shapes_and_placed_copies_have_separate_triangle_limits() {
 }
 
 #[test]
+fn mirrored_3mf_copies_have_outward_meshes_and_only_positive_placements() {
+    use feruscad_files::{ThreeMfObject, read_threemf_scene, write_threemf};
+    use feruscad_kernel::{Affine, BoxPosition, ORIGIN, block};
+
+    let shape = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN))
+        .unwrap()
+        .painted();
+    let mirror = |x| Affine {
+        x: v3(-1., 0., 0.),
+        ..Affine::shift(v3(x, 0., 0.))
+    };
+    let shift = Affine::shift(v3(10., 0., 0.));
+    let bytes = write_threemf(&[ThreeMfObject {
+        name: "box",
+        shape: &shape,
+        places: &[mirror(21.), Affine::IDENTITY, mirror(31.), shift],
+    }])
+    .unwrap();
+    assert!(
+        read_threemf_scene(&bytes).unwrap().instances[0]
+            .place
+            .mirrors()
+    );
+    // one shared box and two independently baked boxes
+    assert!(!admitted(&bytes, 48, 35)[0]);
+    assert!(admitted(&bytes, 48, 36)[0]);
+    let session = open(&bytes);
+    let (output, report) = convert(&session, Selection::Whole, Target::Threemf);
+    let scene = read_threemf_scene(&output).unwrap();
+    assert_eq!(scene.instances.len(), 4);
+    let mut copies = Vec::new();
+    for copy in &scene.instances {
+        let at = copy.place;
+        assert!(at.x.cross(at.y).dot(at.z) > 0.);
+        let solid = copy.mesh.mesh().clone().to_solid().unwrap();
+        assert_eq!(solid.volume(), 6.);
+        copies.push((at.point(solid.bounds().low).x, copy.definition, at));
+    }
+    copies.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        copies.iter().map(|c| c.0).collect::<Vec<_>>(),
+        [0., 10., 20., 30.]
+    );
+    assert_eq!(copies[0].1, copies[1].1);
+    assert_eq!(copies[1].2, shift);
+    assert_ne!(copies[2].1, copies[3].1);
+    assert_eq!(copies[2].2, Affine::IDENTITY);
+    assert_eq!(copies[3].2, Affine::IDENTITY);
+    let transfers = report["transfers"].as_array().unwrap();
+    for (outcome, reason) in [
+        ("translated", "mirrored_transform_baked"),
+        ("preserved", "shared_meshes_and_placements"),
+    ] {
+        assert!(transfers.iter().any(|t| t["item"] == "mesh-1"
+            && t["property"] == "instances"
+            && t["outcome"] == outcome
+            && t["reason"] == reason));
+    }
+}
+
+#[test]
 fn rotated_shared_mesh_keeps_world_axes_through_glb() {
     use feruscad_files::{ThreeMfObject, read_threemf, write_threemf};
     use feruscad_kernel::{Affine, BoxPosition, ORIGIN, block};

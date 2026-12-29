@@ -103,6 +103,12 @@ impl<'a> MeshJob<'a> {
                 }
             }
             writer.describe(part, source, transfers);
+            if writer == Writer::Threemf {
+                // the writer groups build items by object. Keep the first name and
+                // use the same order for encoding and independent bounds checks
+                let first = part.places[0].at.mirrors();
+                part.places.sort_by_key(|p| p.at.mirrors() != first);
+            }
         }
         let mut document = |property, outcome, reason| {
             transfers.push(Transfer::imported("document", property, outcome, reason));
@@ -151,12 +157,11 @@ impl<'a> MeshJob<'a> {
             .fold(0, usize::saturating_add)
     }
 
-    /// Triangles that the file holds before rounding. GLB and 3MF store a shape once for all of
-    /// its copies, except a GLB copy that no rigid placement can express
+    /// Triangles stored before rounding, including a mesh for each baked placement
     pub(super) fn encoded_triangles(&self) -> usize {
         let copies = |part: &Part<'_>| match self.writer {
             Writer::Stl | Writer::Obj => part.places.len(),
-            Writer::Threemf => 1,
+            Writer::Threemf => threemf_groups(part).count(),
             Writer::Glb => {
                 let baked = part.places.iter().filter(|p| Placement::new(p.at).is_err());
                 let baked = baked.count();
@@ -182,27 +187,7 @@ impl<'a> MeshJob<'a> {
                 .collect(),
         };
         match self.writer {
-            Writer::Threemf => {
-                let definitions: Vec<_> = self
-                    .parts
-                    .iter()
-                    .map(|p| {
-                        let places: Vec<_> = p.places.iter().map(|place| place.at).collect();
-                        (threemf_name(p.places[0].name), p.shapes, places)
-                    })
-                    .collect();
-                let objects: Vec<_> = definitions
-                    .iter()
-                    .flat_map(|(name, shapes, places)| {
-                        shapes.iter().map(move |shape| ThreeMfObject {
-                            name,
-                            shape,
-                            places,
-                        })
-                    })
-                    .collect();
-                write_threemf(&objects).map(exact).map_err(encoding)
-            }
+            Writer::Threemf => self.threemf().map(exact),
             Writer::Glb => self.glb().map(exact),
             Writer::Stl => {
                 // only the writer reports a full file, a mesh can also be too large by itself
@@ -240,6 +225,34 @@ impl<'a> MeshJob<'a> {
                 })
             }
         }
+    }
+
+    fn threemf(&self) -> Result<Vec<u8>, Refusal> {
+        let mut definitions = Vec::new();
+        for part in &self.parts {
+            let name = threemf_name(part.places[0].name);
+            for shape in part.shapes {
+                for group in threemf_groups(part) {
+                    let (mesh, places) = if group[0].at.mirrors() {
+                        // moving the painted solid reverses winding with the reflection
+                        let moved = shape.moved(group[0].at).map_err(encoding)?;
+                        (Cow::Owned(moved), vec![Affine::IDENTITY])
+                    } else {
+                        (Cow::Borrowed(shape), group.iter().map(|p| p.at).collect())
+                    };
+                    definitions.push((name.clone(), mesh, places));
+                }
+            }
+        }
+        let objects: Vec<_> = definitions
+            .iter()
+            .map(|(name, shape, places)| ThreeMfObject {
+                name,
+                shape,
+                places,
+            })
+            .collect();
+        write_threemf(&objects).map_err(encoding)
     }
 
     fn glb(&self) -> Result<Vec<u8>, Refusal> {
@@ -381,6 +394,12 @@ impl<'a> MeshJob<'a> {
     }
 }
 
+// each reflected copy needs its own mesh. All other copies share one
+fn threemf_groups<'a, 'n>(part: &'a Part<'n>) -> impl Iterator<Item = &'a [Occurrence<&'n str>]> {
+    part.places
+        .chunk_by(|a, b| !a.at.mirrors() && !b.at.mirrors())
+}
+
 // six decimal places can put a true rotation outside Placement's 1e-9 limit.
 // bound the change to each axis and leave reflections and stretches for baking
 fn rounded_rotation(at: Affine) -> Option<Placement> {
@@ -444,31 +463,48 @@ impl Writer {
         use crate::select::Colors;
         use Outcome::{Approximated, Preserved, Translated, Unsupported};
         transfers.extend(part.colors.loss(part.id));
+        let (outcome, reason) = if source.has_exact_solids() {
+            (Approximated, "target_requires_triangles")
+        } else if self == Writer::Threemf {
+            (Preserved, "mesh_triangles")
+        } else {
+            (Approximated, "float32_coordinates")
+        };
+        transfers.push(Transfer::imported(
+            part.id,
+            "surface_geometry",
+            outcome,
+            reason,
+        ));
+        if part.places.len() > 1 || part.places.iter().any(|p| p.at != Affine::IDENTITY) {
+            let instances =
+                |outcome, reason| Transfer::imported(part.id, "instances", outcome, reason);
+            match self {
+                Self::Obj | Self::Stl => {
+                    transfers.push(instances(Unsupported, "placements_baked_into_triangles"))
+                }
+                Self::Glb if part.places.iter().any(|p| Placement::new(p.at).is_err()) => {
+                    transfers.push(instances(Translated, "non_rigid_transform_baked"))
+                }
+                Self::Threemf if part.places.iter().any(|p| p.at.mirrors()) => {
+                    let mirrors = part.places.iter().filter(|p| p.at.mirrors()).count();
+                    let shared = part.places.len() - mirrors;
+                    transfers.push(instances(Translated, "mirrored_transform_baked").detail(
+                        format!("Stored {mirrors} mirrored placements as outward-facing meshes"),
+                    ));
+                    if shared > 0 {
+                        transfers.push(
+                            instances(Preserved, "shared_meshes_and_placements")
+                                .detail(format!("Kept {shared} placements on the original mesh")),
+                        );
+                    }
+                }
+                _ => transfers.push(instances(Preserved, "shared_meshes_and_placements")),
+            }
+        }
         let mut add = |property, outcome, reason| {
             transfers.push(Transfer::imported(part.id, property, outcome, reason));
         };
-        if source.has_exact_solids() {
-            add(
-                "surface_geometry",
-                Approximated,
-                "target_requires_triangles",
-            );
-        } else if self == Writer::Threemf {
-            add("surface_geometry", Preserved, "mesh_triangles");
-        } else {
-            add("surface_geometry", Approximated, "float32_coordinates");
-        }
-        if part.places.len() > 1 || part.places.iter().any(|p| p.at != Affine::IDENTITY) {
-            match self {
-                Self::Obj | Self::Stl => {
-                    add("instances", Unsupported, "placements_baked_into_triangles")
-                }
-                Self::Glb if part.places.iter().any(|p| Placement::new(p.at).is_err()) => {
-                    add("instances", Translated, "non_rigid_transform_baked")
-                }
-                _ => add("instances", Preserved, "shared_meshes_and_placements"),
-            }
-        }
         let mut painted = false;
         let mut gray = false;
         for shape in part.shapes {

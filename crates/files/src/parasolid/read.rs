@@ -5,6 +5,7 @@ mod input;
 mod records;
 mod shape;
 
+use crate::StepRepair;
 use feruscad_kernel::{Color, Id, PaintError, Painted, Placement, Solid, Triangle};
 use records::{Record, Records};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -78,6 +79,8 @@ pub struct ParasolidBody {
     pub name: Option<String>,
     /// Closed, editable geometry in millimeters
     pub solid: Solid,
+    /// Boundary repairs required to close this definition, shared by all its occurrences
+    pub repair: StepRepair,
     /// Base color for faces without an explicit color
     pub color: Option<Color>,
     /// Source face records and their explicit colors, in boundary order
@@ -190,7 +193,13 @@ struct Attributes {
 }
 
 impl Attributes {
-    fn body(&mut self, id: u32, solid: Solid, faces: Vec<u32>) -> ParasolidBody {
+    fn body(
+        &mut self,
+        id: u32,
+        solid: Solid,
+        faces: Vec<u32>,
+        repair: StepRepair,
+    ) -> ParasolidBody {
         let color = self.colors.remove(&id);
         let faces: Vec<_> = faces
             .into_iter()
@@ -214,6 +223,7 @@ impl Attributes {
             id,
             name: self.names.get(&id).cloned(),
             solid,
+            repair,
             color,
             faces,
         }
@@ -364,7 +374,7 @@ fn assembly(records: &Records) -> Result<Assembly> {
 
 /// Reads XT or neutral XB and reports unsupported bodies without publishing partial solids
 ///
-/// Check the omission lists before using the model as a complete assembly
+/// Check the omission lists and each body's repairs before using the model as a complete assembly
 pub fn read_parasolid(bytes: &[u8]) -> Result<ParasolidModel> {
     let budget = feruscad_kernel::Budget {
         triangles: Some(2_000_000),
@@ -396,9 +406,9 @@ fn import(bytes: &[u8]) -> Result<ParasolidModel> {
                 Err(ParasolidReadError::NonSolid)
             };
             match result {
-                Ok((solid, faces)) => {
+                Ok((solid, faces, repair)) => {
                     accepted.insert(id);
-                    bodies.push(tags.body(id, solid, faces));
+                    bodies.push(tags.body(id, solid, faces, repair));
                 }
                 Err(reason @ (Cycle(_) | Limit)) => return Err(reason),
                 Err(reason) => missing.push(ParasolidMissing {
