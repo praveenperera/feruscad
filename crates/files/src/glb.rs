@@ -74,14 +74,19 @@ pub fn read_glb_instances(data: &[u8]) -> Result<(Vec<MeshInstance>, usize), Imp
     let mut definitions = HashMap::new();
     decode(data, FileUnit::Meter, |visit, room| {
         let at = visit.at;
+        let meter = FileUnit::Meter.millimeters();
         let local = visit.definition(&mut definitions, room, |room| {
             // some exporters store millimeters under a 0.001 root scale. Fold the
-            // common reduction into the mesh once, using the same basis for every copy
-            let scale =
-                at.x.len()
-                    .max(at.y.len())
-                    .max(at.z.len())
-                    .min(FileUnit::Meter.millimeters());
+            // common reduction into the mesh once, without folding rotation rounding
+            const UNIT_BAND: f64 = 2e-6;
+            let max = at.x.len().max(at.y.len()).max(at.z.len());
+            let scale = match visit.uniform_scale {
+                Some(u) if u < 1. - UNIT_BAND && (max / (meter * u) - 1.).abs() <= UNIT_BAND => {
+                    meter * u
+                }
+                _ if max < meter * (1. - UNIT_BAND) => max,
+                _ => meter,
+            };
             let map = cad_axes(scale);
             check_place(map)?;
             let Some((triangles, _)) = visit.place_mesh(map, room)? else {
@@ -115,13 +120,22 @@ pub fn read_glb_instances(data: &[u8]) -> Result<(Vec<MeshInstance>, usize), Imp
         if mesh.points().iter().any(|&p| !place.point(p).is_in_reach()) {
             return Err(ImportErrorKind::Shape(OutOfReach.into()).into());
         }
+        let folded_unit = local_mesh.scale / meter;
+        let scale_folded = visit
+            .uniform_scale
+            .is_some_and(|u| (u - folded_unit).abs() <= folded_unit * 1e-12);
+        let axes = if visit.axes == MeshAxes::Scaled && visit.has_matrix && scale_folded {
+            MeshAxes::Matrix
+        } else {
+            visit.axes
+        };
         Ok(Some(MeshInstance {
             definition: visit.index,
             name: visit.name.into(),
             mesh: local_mesh.mesh.clone(),
             appearance: local_mesh.appearance,
             place,
-            axes: visit.axes,
+            axes,
             collapsed: local.triangles - mesh.triangles().len(),
         }))
     })
@@ -186,6 +200,8 @@ struct Definition<T> {
 
 struct Visit<'a> {
     axes: MeshAxes,
+    has_matrix: bool,
+    uniform_scale: Option<f64>,
     body: &'a [u8],
     scene: &'a Scene,
     mesh: &'a Mesh,
@@ -235,18 +251,38 @@ fn decode<T>(
         triangles: MOST_TRIANGLES,
     };
     let mut waiting = Waiting::new(scene.nodes.len());
-    waiting.add(&scene.roots, from_file(unit), MeshAxes::Rigid, false)?;
+    waiting.add(
+        &scene.roots,
+        from_file(unit),
+        MeshAxes::Rigid,
+        false,
+        Some(1.0),
+        false,
+    )?;
     while let Some(next) = waiting.places.pop() {
         let node = &scene.nodes[next.node];
         let at = node.place.then(next.around);
         // a hidden node hides all that it holds
         let is_hidden = next.is_hidden || node.is_hidden;
+        let has_matrix = next.has_matrix || node.axes == MeshAxes::Matrix;
+        let uniform_scale = next
+            .uniform_scale
+            .zip(node.uniform_scale)
+            .map(|(a, b)| a * b)
+            .filter(|s| s.is_finite() && *s > 0.0);
         let axes = match (next.axes, node.axes) {
             (MeshAxes::Scaled, _) | (_, MeshAxes::Scaled) => MeshAxes::Scaled,
             (MeshAxes::Matrix, _) | (_, MeshAxes::Matrix) => MeshAxes::Matrix,
             _ => MeshAxes::Rigid,
         };
-        waiting.add(&node.children, at, axes, is_hidden)?;
+        waiting.add(
+            &node.children,
+            at,
+            axes,
+            has_matrix,
+            uniform_scale,
+            is_hidden,
+        )?;
         let Some(definition) = node.mesh else {
             continue;
         };
@@ -274,6 +310,8 @@ fn decode<T>(
         };
         let visit = Visit {
             axes,
+            has_matrix,
+            uniform_scale,
             body: file.body,
             scene: &scene,
             mesh,
@@ -312,6 +350,8 @@ fn cad_axes(k: f64) -> Affine {
 /// A node that still has to be placed, and what the ones around it say
 struct Next {
     axes: MeshAxes,
+    has_matrix: bool,
+    uniform_scale: Option<f64>,
     node: usize,
     around: Affine,
     is_hidden: bool,
@@ -337,6 +377,8 @@ impl Waiting {
         nodes: &[usize],
         around: Affine,
         axes: MeshAxes,
+        has_matrix: bool,
+        uniform_scale: Option<f64>,
         is_hidden: bool,
     ) -> Result<(), ImportError> {
         for &node in nodes.iter().rev() {
@@ -346,6 +388,8 @@ impl Waiting {
             }
             self.places.push(Next {
                 axes,
+                has_matrix,
+                uniform_scale,
                 node,
                 around,
                 is_hidden,

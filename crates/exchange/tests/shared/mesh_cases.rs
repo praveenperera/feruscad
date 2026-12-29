@@ -1068,3 +1068,141 @@ fn three_mf_rebases_extreme_finite_vertices_without_flattening_the_other_axes() 
     assert!((result.low - direct.low).len() < 1e-9);
     assert!((result.high - direct.high).len() < 1e-9);
 }
+
+#[test]
+fn mixed_rounded_3d_and_rigid_copies_share_one_mesh_in_threemf() {
+    let profile = Profile::new(Loop::regular(40., 5000).unwrap()).unwrap();
+    let disc = extrude(&profile, 2., Tolerance::STANDARD)
+        .unwrap()
+        .painted();
+    assert_eq!(disc.solid().triangle_count(), 19_996);
+
+    let under_one = (0..360)
+        .map(|a| rounded_3d_turn(f64::from(a), float32))
+        .find(|t| t.x.len().max(t.y.len()).max(t.z.len()) < 1.)
+        .unwrap();
+    let over_one = (0..360)
+        .map(|a| rounded_3d_turn(f64::from(a), float32))
+        .find(|t| t.x.len().min(t.y.len()).min(t.z.len()) > 1.)
+        .unwrap();
+
+    for first in [under_one, over_one] {
+        let places = [
+            first.then(Affine::shift(v3(5000., 0., 0.))),
+            Affine::shift(v3(50000., 0., 0.)),
+            Affine::IDENTITY,
+        ];
+        check_shared_rotations(&disc, &places, 1e-5);
+    }
+
+    let chip = block(v3(0.5, 0.4, 0.3), BoxPosition::Center(ORIGIN))
+        .unwrap()
+        .painted();
+    let six_digits = |n: f64| (n * 1e6).round() / 1e6;
+    let under_six = (0..360)
+        .map(|a| rounded_3d_turn(f64::from(a), six_digits))
+        .find(|t| t.x.len().max(t.y.len()).max(t.z.len()) < 1.)
+        .unwrap();
+    let over_six = (0..360)
+        .map(|a| rounded_3d_turn(f64::from(a), six_digits))
+        .find(|t| t.x.len().min(t.y.len()).min(t.z.len()) > 1.)
+        .unwrap();
+    for first in [under_six, over_six] {
+        let places = [
+            first.then(Affine::shift(v3(5000., 0., 0.))),
+            Affine::shift(v3(50000., 0., 0.)),
+            Affine::IDENTITY,
+        ];
+        check_shared_rotations(&chip, &places, 1e-5);
+    }
+}
+
+#[test]
+fn mixed_rounded_3d_and_rigid_copies_share_one_mesh_in_glb() {
+    use feruscad_files::read_glb_placements;
+
+    let profile = Profile::new(Loop::regular(40., 5000).unwrap()).unwrap();
+    let disc = extrude(&profile, 2., Tolerance::STANDARD)
+        .unwrap()
+        .painted();
+    let (glb, _) = convert(
+        &step_model(&disc, &[Affine::IDENTITY; 4]),
+        Selection::Whole,
+        Target::Glb,
+    );
+    let under_one = (0..360)
+        .map(|a| rounded_3d_turn(f64::from(a), float32))
+        .find(|t| t.x.len().max(t.y.len()).max(t.z.len()) < 1.)
+        .unwrap();
+    let mut scene = glb_json(&glb);
+    // In glTF Y-up space, node 1 gets the rounded 3D matrix and nodes 2..=4 stay rigid shifts
+    scene["nodes"][1] = json!({
+        "mesh": 0,
+        "matrix": [
+            under_one.x.x, under_one.x.y, under_one.x.z, 0.,
+            under_one.y.x, under_one.y.y, under_one.y.z, 0.,
+            under_one.z.x, under_one.z.y, under_one.z.z, 0.,
+            5., 0., 0., 1.
+        ]
+    });
+    scene["nodes"][2] = json!({ "mesh": 0, "translation": [20., 0., 0.] });
+    scene["nodes"][3] = json!({ "mesh": 0, "translation": [50., 0., 0.] });
+    scene["nodes"][4] = json!({ "mesh": 0 });
+    let input = with_scene(&glb, &scene);
+
+    let (output, report) = convert(&open(&input), Selection::Whole, Target::Glb);
+    assert_eq!(glb_json(&output)["meshes"].as_array().unwrap().len(), 1);
+    assert!(reported(&report, "mesh-1", "instances", "preserved"));
+    assert!(reported(&report, "mesh-1", "rotation", "approximated"));
+    assert!(
+        !report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "non_rigid_transform_baked")
+    );
+    let (copies, skipped) = read_glb_placements(&output, FileUnit::Meter).unwrap();
+    assert_eq!((copies.len(), skipped), (4, 0));
+    for copy in &copies {
+        assert_eq!(copy.triangles, 19_996);
+    }
+}
+
+#[test]
+fn glb_millimeter_root_scale_shares_mesh_with_rounded_3d_matrix_child() {
+    let shape = block(v3(20., 12., 8.), BoxPosition::Center(ORIGIN))
+        .unwrap()
+        .painted();
+    let (glb, _) = convert(
+        &step_model(&shape, &[Affine::IDENTITY; 2]),
+        Selection::Whole,
+        Target::Glb,
+    );
+    let six_digits = |n: f64| (n * 1e6).round() / 1e6;
+    let turn = rounded_3d_turn(37., six_digits);
+    let mut scene = glb_json(&glb);
+    scene["nodes"][0]["scale"] = json!([0.001, 0.001, 0.001]);
+    scene["nodes"][1] = json!({
+        "mesh": 0,
+        "matrix": [
+            turn.x.x, turn.x.y, turn.x.z, 0.,
+            turn.y.x, turn.y.y, turn.y.z, 0.,
+            turn.z.x, turn.z.y, turn.z.z, 0.,
+            0., 0., 0., 1.
+        ]
+    });
+    scene["nodes"][2] = json!({ "mesh": 0, "translation": [40., 0., 0.] });
+    let input = with_scene(&glb, &scene);
+
+    let (output, report) = convert(&open(&input), Selection::Whole, Target::Glb);
+    assert_eq!(glb_json(&output)["meshes"].as_array().unwrap().len(), 1);
+    assert!(reported(&report, "mesh-1", "instances", "preserved"));
+    assert!(reported(&report, "mesh-1", "rotation", "approximated"));
+    assert!(
+        !report["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["reason"] == "non_rigid_transform_baked")
+    );
+}

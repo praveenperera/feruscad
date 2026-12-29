@@ -54,13 +54,14 @@ struct Basis {
 
 impl Basis {
     fn new(definition: usize, at: Affine) -> Self {
-        // check_place excludes singular maps. Fold only a common scale, leaving
-        // stretches, reflections and rotations in the individual transforms
+        // check_place excludes singular maps. Fold only a common scale beyond
+        // rotation rounding, leaving stretches, reflections and unit rotations intact
+        const UNIT_BAND: f64 = 2e-6;
         let max = at.x.len().max(at.y.len()).max(at.z.len());
         let min = at.x.len().min(at.y.len()).min(at.z.len());
-        let scale = if min > 1. {
+        let scale = if min > 1. + UNIT_BAND {
             min
-        } else if max < 1. {
+        } else if max < 1. - UNIT_BAND {
             max
         } else {
             1.

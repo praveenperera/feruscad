@@ -43,6 +43,7 @@ pub(super) struct Node {
     pub(super) children: Vec<usize>,
     pub(super) place: Affine,
     pub(super) axes: MeshAxes,
+    pub(super) uniform_scale: Option<f64>,
     pub(super) is_hidden: bool,
     pub(super) form: Form,
 }

@@ -432,7 +432,7 @@ fn rounded_rotation(at: Affine) -> Option<Placement> {
         let Affine { x, y, z, .. } = turn;
         let cofactor = y.cross(z);
         let det = x.dot(cofactor);
-        if det <= 0. {
+        if !det.is_finite() || det <= 0. {
             return None;
         }
         turn.x = (x + cofactor * det.recip()) * 0.5;

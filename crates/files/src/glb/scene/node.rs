@@ -53,6 +53,11 @@ impl NodeEntry {
             } else {
                 MeshAxes::Rigid
             },
+            uniform_scale: match self.scale {
+                None => Some(1.0),
+                Some([x, y, z]) if x == y && y == z && x.is_finite() && x > 0.0 => Some(x),
+                Some(_) => None,
+            },
             is_hidden: self
                 .extensions
                 .0
