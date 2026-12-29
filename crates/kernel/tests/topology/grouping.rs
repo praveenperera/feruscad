@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use feruscad_kernel::{
-    Budget, Direction, Drawing, Edge, EdgeFinder, EdgeKind, Face, FaceNumber, FaceSpot, Found,
-    InspectError, InspectErrorKind, Limit, Loop, Mesh, ORIGIN, Path, RoundOptions, ShapeErrorKind,
-    Solid, Surface, Tolerance, Topology, V2, cone, cylinder, sphere, trig, v2, v3,
+    Budget, Direction, Drawing, Edge, EdgeKind, Face, FaceNumber, FaceSpot, Found, InspectError,
+    InspectErrorKind, Limit, Loop, Mesh, ORIGIN, Path, Place, RoundOptions, ShapeErrorKind, Solid,
+    Surface, Tolerance, Topology, V2, cone, cylinder, sphere, trig, v2, v3,
 };
 
 use super::support::{
@@ -401,7 +401,7 @@ fn a_run_that_was_asked_to_stop_groups_nothing() {
 }
 
 #[test]
-fn an_edge_whose_ends_the_file_put_at_one_place_runs_nowhere() {
+fn a_ridge_with_coincident_ends_is_refused_before_topology() {
     // a roof whose ridge has lost its length to cut off decimals
     let top = v3(5.0, 5.0, 100.0);
     let points = vec![
@@ -422,15 +422,10 @@ fn an_edge_whose_ends_the_file_put_at_one_place_runs_nowhere() {
         [3, 0, 4],
         [1, 2, 5],
     ];
-    let roof = Mesh::new(points, triangles).unwrap().to_solid().unwrap();
-    let t = roof.topology().unwrap();
-    let ridge = t.edges().iter().find(|e| e.length() == 0.0).unwrap();
-    let e = ridge.tangent_at(0.5).unwrap_err();
-    assert_eq!((e.kind, e.place), (InspectErrorKind::NoLength, Some(top)));
-    assert_eq!(ridge.point_at(0.5).unwrap(), top);
-    let along = |way| EdgeFinder::new().in_direction(way, 90.0);
-    let found = t.find_edges(&along(Direction::X)).unwrap().count();
-    assert_eq!(found, t.edges().len() - 1);
-    let wires = t.linear_props().unwrap();
-    assert!(wires.length > 40.0 && wires.center.is_finite());
+    let error = Mesh::new(points, triangles)
+        .unwrap()
+        .to_solid()
+        .unwrap_err();
+    assert_eq!(error.kind, ShapeErrorKind::Degenerate);
+    assert_eq!(error.place, Some(Place::Space(top)));
 }

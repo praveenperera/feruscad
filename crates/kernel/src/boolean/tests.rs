@@ -210,7 +210,7 @@ fn a_crumb_inside_of_the_material_goes_away_and_one_in_the_open_or_a_large_one_s
             .extend(crumb.pair().iter().map(|h| Id::new(h.row() + more_sides)));
         let s = Solid::from_sides(&points, weaving, None);
         assert_eq!(s.shell_count(), 2);
-        assert_eq!(s.has_outside_out(), place == above);
+        assert_eq!(s.has_outside_out(), Ok(place == above));
         let clean = Draft::from(s.clone())
             .cleaned(&all_of(&s, true), SPECK)
             .unwrap()
@@ -316,6 +316,10 @@ fn surfaces_that_cross_along_nothing_but_edges_count_only_where_the_boolean_made
             .unwrap()
     );
     assert!(!both.crosses_near(&all, &both, &next).unwrap());
+    // no nudge of a distant box can remove the crossing left between the bars
+    assert!(both.self_crossing().unwrap().is_some());
+    let far = cube(2., 30., 0., 0.);
+    assert_eq!(both.union(&far), Err(ShapeErrorKind::Tangled.into()));
     let sound = bar.union(&next).unwrap();
     assert!(
         !sound

@@ -76,6 +76,22 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
+    /// Pairs a closed triangulation before cleaning. Separate fans where sheets touch can
+    /// still have corners at the same place
+    pub(crate) fn from_triangles(
+        points: Table<PointId, V3>,
+        triangles: Vec<[PointId; 3]>,
+        faces: Faces,
+    ) -> Result<Self, ShapeError> {
+        let mut weaving = Weaving::paired(&points, triangles, |a, b| a == b)?;
+        let points = part_fans(&points, &mut weaving.corners, &weaving.pair, &Table::new());
+        Ok(Self {
+            points,
+            weaving,
+            faces,
+        })
+    }
+
     /// Gives each fan around a corner of the triangles marked in `new` a point of its own
     ///
     /// All other triangles come from solids, where every point had one fan already. A fan without a
@@ -116,9 +132,17 @@ impl From<Solid> for Draft {
 }
 
 impl Weaving {
-    /// Finds the other side of every edge. Fails unless each joins exactly two triangles in
-    /// opposite directions
+    /// Finds the other side of every edge. Each edge must have distinct endpoints and join
+    /// exactly two triangles in opposite directions
     fn of(points: &Table<PointId, V3>, triangles: Vec<[PointId; 3]>) -> Result<Self, ShapeError> {
+        Self::paired(points, triangles, |a, b| points[a] == points[b])
+    }
+
+    fn paired(
+        points: &Table<PointId, V3>,
+        triangles: Vec<[PointId; 3]>,
+        coincident: impl Fn(PointId, PointId) -> bool,
+    ) -> Result<Self, ShapeError> {
         check_budget()?;
         check_triangles(triangles.len())?;
         if triangles.len() < 4 {
@@ -136,7 +160,7 @@ impl Weaving {
             // neighbors lie anywhere in memory, so millions of them take a while
             step(EDGE)?;
             let to = corners[h.after()];
-            if from == to {
+            if coincident(from, to) {
                 return Err(Degenerate.at(points[from]));
             }
             if open.insert((from, to), h).is_some() {
@@ -170,7 +194,7 @@ impl Solid {
     ) -> Result<Self, ShapeError> {
         let weaving = Weaving::of(&points, triangles)?;
         let s = Self::from_sides(&points, weaving, faces);
-        if s.has_outside_out() {
+        if s.has_outside_out()? {
             Ok(s)
         } else {
             Err(InsideOut.into())

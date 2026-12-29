@@ -105,7 +105,7 @@ impl Solid {
             if fault.is_none() {
                 // the search above is the same one, so this only guards the promise of the result
                 let crossing = solid.self_crossing()?;
-                if !solid.has_outside_out() || crossing.is_some() {
+                if !solid.has_outside_out()? || crossing.is_some() {
                     fault = crossing;
                     break;
                 }

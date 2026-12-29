@@ -1,7 +1,7 @@
 //! Free surfaces that are rolled out flat, and the places on them nearest to a point
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::curve::halved;
 use super::surface::{SurfacePlace, SurfaceSpline};
@@ -324,7 +324,7 @@ impl SplineSheet {
             point: [p.x, p.y, p.z].map(f64::to_bits),
             guess: [guess.x, guess.y].map(f64::to_bits),
         };
-        let mut outline = self.outline.lock().unwrap();
+        let mut outline = self.outline.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(&at) = outline.get(&key) {
             return at;
         }
@@ -522,6 +522,21 @@ fn numbers_between(row: &[f64], low: f64, high: f64, closed: bool) -> Vec<f64> {
 mod tests {
     use super::{SplineSheet, SurfaceSpline, Tolerance};
     use crate::vector::{v2, v3};
+
+    #[test]
+    fn a_failed_walk_does_not_disable_projection() {
+        let rows = [0., 1.].map(|x| vec![v3(x, 0., 0.), v3(x, 1., 0.)]);
+        let knots = [0., 0., 1., 1.];
+        let spline = SurfaceSpline::new([1, 1], &rows, &knots, &knots).unwrap();
+        let sheet = SplineSheet::new(&spline, true, Tolerance::STANDARD);
+        let failed = std::panic::catch_unwind(|| {
+            let _guard = sheet.outline.lock().unwrap();
+            panic!("interrupted projection");
+        });
+        assert!(failed.is_err() && sheet.outline.is_poisoned());
+        let uv = v2(0.25, 0.5);
+        assert_eq!(sheet.nearest(v3(0.25, 0.5, 0.), Some(uv)), uv);
+    }
 
     #[test]
     fn a_point_on_a_seam_keeps_the_side_of_each_walk() {

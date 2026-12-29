@@ -25,6 +25,31 @@ fn kind(mesh: Mesh) -> ShapeErrorKind {
 }
 
 #[test]
+fn distinct_point_numbers_cannot_hide_a_collapsed_edge() {
+    // a tetrahedron with its base split at a second copy of the first corner
+    let points = vec![
+        ORIGIN,
+        v3(1., 0., 0.),
+        v3(0., 1., 0.),
+        v3(0., 0., 1.),
+        ORIGIN,
+    ];
+    let triangles = vec![
+        [0, 2, 4],
+        [4, 2, 1],
+        [1, 0, 4],
+        [0, 1, 3],
+        [1, 2, 3],
+        [2, 0, 3],
+    ];
+    let mesh = Mesh::new(points, triangles).unwrap();
+    assert_eq!(
+        mesh.to_solid().unwrap_err().kind,
+        ShapeErrorKind::Degenerate
+    );
+}
+
+#[test]
 fn a_mesh_splits_into_bodies_that_may_overlap() {
     // two that share the cube from 5 to 10, and one far away
     let two = [cube(10.0, ORIGIN), cube(10.0, v3(5.0, 5.0, 5.0))];

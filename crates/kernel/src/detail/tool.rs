@@ -125,7 +125,7 @@ impl Tool {
         if let Some(at) = solid.self_crossing()? {
             return Err(DetailErrorKind::AreasMeet.at(at));
         }
-        if !solid.has_outside_out() {
+        if !solid.has_outside_out()? {
             // an area inside of another one crosses nothing, and is the smaller one
             let start = |p: &Solid| p.points()[<PointId as crate::ids::Id>::new(0)];
             let (mut inner, mut least) = (start(&parts[0]), f64::INFINITY);

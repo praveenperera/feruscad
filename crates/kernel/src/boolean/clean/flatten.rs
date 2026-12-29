@@ -13,6 +13,7 @@ use super::{Looks, Workshop};
 use crate::boolean::cutout::ROUNDING;
 use crate::budget::{Limit, step};
 use crate::clip::{Clipper, SCANNED, Seam, Weave, settle_joins};
+use crate::error::ShapeError;
 use crate::faces::FaceNumber;
 use crate::ids::{Id, PointId, Side, Table, Triangle};
 use crate::vector::{V2, V3, v2};
@@ -151,7 +152,7 @@ impl Workshop<'_> {
     /// place. It wanders over the common plane, and the pieces between can overlap. The outline of
     /// the whole flat face is still right, so this keeps the outline and drops what is inside, but
     /// for the borders between faces
-    pub(super) fn flatten(&mut self) -> Result<Folds, Limit> {
+    pub(super) fn flatten(&mut self) -> Result<Folds, ShapeError> {
         let mut found = Folds::None;
         let mut marks: Table<Triangle, u32> = Table::new();
         let mut number = 0;
@@ -295,7 +296,7 @@ impl Workshop<'_> {
     /// The borders between the faces of the patch stay where they were, so that no triangle covers
     /// two of them. Only where they are so tangled that a triangle would turn over, the outline goes
     /// without them
-    fn refill(&mut self, patch: &Patch<'_>) -> Result<bool, Limit> {
+    fn refill(&mut self, patch: &Patch<'_>) -> Result<bool, ShapeError> {
         let Some(rim) = self.rim_of(patch) else {
             return Ok(false);
         };
@@ -362,7 +363,7 @@ impl Workshop<'_> {
         for o in &outside {
             joins.push((Seam::Side(o.side), Seam::edge(o.piece, true)));
         }
-        for (one, other) in settle_joins(&joins) {
+        for (one, other) in settle_joins(&joins)? {
             self.link(one, other);
         }
         self.settle_points(&outside, &pieces, &mut outside_move);

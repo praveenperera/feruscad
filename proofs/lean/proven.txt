@@ -46,7 +46,7 @@ crates/kernel/src/boolean/cross.rs crossed 374e65357fb718ec Pieces:changes_are
 crates/kernel/src/boolean/cross.rs pierce 1d4ad1c88bafae3f Pieces:changes_are
 crates/kernel/src/boolean/cross.rs above f69eb77179cf677a Pieces:above_is
 crates/kernel/src/boolean.rs of 9169d8503916d669 Pieces:kept_pieces Pieces:wanted_is
-crates/kernel/src/boolean.rs combine_moved 4bae8f68c8897d14 Pieces:kept_pieces
+crates/kernel/src/boolean.rs combine_moved 5be86d8a3aa116b0 Pieces:kept_pieces
 crates/kernel/src/affine.rs turn_x 2b6093c5a1972438 Space:turn_rigid Space:turn_det
 crates/kernel/src/affine.rs turn_y a07d056cd4458d77 Space:turn_rigid Space:turn_det
 crates/kernel/src/affine.rs turn_z df93da0e3abe6886 Space:turn_rigid Space:turn_det
@@ -59,7 +59,7 @@ crates/kernel/src/affine.rs then#1 44b0e56112b89a05 Space:point_next Space:det_n
 crates/kernel/src/affine.rs mirrors 5cbb3edbc5d2811a Mesh:volume_mirrored
 crates/kernel/src/mesh.rs volume_inside 5941c623f74223f1 Mesh:volume_anywhere Mesh:stays_outside_out
 crates/kernel/src/mesh.rs six_volumes 45f6e2537315bf1b Mesh:volume_anywhere
-crates/kernel/src/solid.rs moved bb7f2c838d5eab54 Mesh:stays_outside_out
+crates/kernel/src/solid.rs moved 2f2308fa81f3b9f9 Mesh:stays_outside_out
 crates/kernel/src/solid.rs mirrored b1bdc23becd29eed Mesh:swapped_closed
 crates/kernel/src/field/pattern.rs CELL_EDGES 83fc142d44d47021 Cells.Ways:ways_close
 crates/kernel/src/field/pattern.rs edge_between ca73bedfc5d9cb74 Cells.Faces:cells_meet

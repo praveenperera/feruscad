@@ -1,7 +1,7 @@
 //! A layer of even thickness over some faces of a solid
 
 use crate::bounds::Bounds;
-use crate::error::ShapeErrorKind::{InsideOut, Nothing, Tangled};
+use crate::error::ShapeErrorKind::{Degenerate, InsideOut, Nothing, Tangled};
 use crate::ids::{Side, Table, Triangle};
 use crate::offset::error::{GridWall, NoExactWall, OffsetError, WallTrouble};
 use crate::solid::Solid;
@@ -262,5 +262,6 @@ impl Solid {
 ///
 /// Which step found it says nothing to the caller, and could be taken for a fault of the part
 pub(super) fn is_apart(e: OffsetError) -> bool {
-    matches!(e, OffsetError::Shape(e) if matches!(e.kind, Tangled | InsideOut | Nothing))
+    // a collapsed edge on a generated piece also rules out this exact offset
+    matches!(e, OffsetError::Shape(e) if matches!(e.kind, Degenerate | Tangled | InsideOut | Nothing))
 }

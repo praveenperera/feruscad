@@ -80,9 +80,9 @@ enum Blemish {
     /// A file holds it where it is, but maybe not once it has moved, because rounding then goes
     /// another way
     Tight,
-    /// A file cannot hold it. A wall, gap or edge is too thin, or triangles pass through each other
-    /// too far
-    Unfit,
+    /// Only rounding to file coordinates loses the surface. The solid itself passed the full
+    /// crossing check, but another nudge may give a result that can also be exported
+    FileFold,
 }
 
 impl Blemish {
@@ -96,7 +96,7 @@ impl Blemish {
             Self::Crossed | Self::Smudged | Self::Tight => {
                 n.mover == Which::First && n.hair == Hair::Fine
             }
-            Self::Unfit => true,
+            Self::FileFold => true,
         }
     }
 }
@@ -146,8 +146,9 @@ impl Solid {
     ///
     /// Solids that stay apart end up as separate surfaces. Like the other two, this fails with
     /// `Nothing` when all that is left is thinner than a speck, and with `Tangled` instead of
-    /// returning a damaged surface. Solids thinner than about two specks may count as nothing in
-    /// all three, and this can depend on the order of the two
+    /// returning a damaged surface. A sound result can still lose thin features when rounded for
+    /// a file. Solids thinner than about two specks may count as nothing in all three, and this
+    /// can depend on the order of the two
     ///
     /// In all three, a wall thinner than a speck can vanish between two flush faces. Both keep their
     /// numbers, and the border between them stays where it was, give or take two specks. Only where
@@ -207,21 +208,21 @@ pub(crate) fn combine_marked(p: &Solid, q: &Solid, task: Task) -> Result<Settled
             continue;
         }
         check_budget()?;
-        let made = match combine_moved(p, q, task, nudge) {
-            Ok(made) => made,
-            Err(e) => {
-                let is_mild = |b| matches!(b, Blemish::Smudged | Blemish::Crossed);
-                // a wide hair takes away a film that is all there is, but only a thin result is a
-                // film
-                let goes_on = e.kind == Tangled
-                    || e.kind == Nothing && best.as_ref().is_some_and(|&(_, b)| is_mild(b));
-                if goes_on {
-                    continue;
+        let (made, blemish) =
+            match combine_moved(p, q, task, nudge).and_then(|made| made.accepted(p, q)) {
+                Ok(made) => made,
+                Err(e) => {
+                    let is_mild = |b| matches!(b, Blemish::Smudged | Blemish::Crossed);
+                    // a wide hair takes away a film that is all there is, but only a thin result is a
+                    // film
+                    let goes_on = e.kind == Tangled
+                        || e.kind == Nothing && best.as_ref().is_some_and(|&(_, b)| is_mild(b));
+                    if goes_on {
+                        continue;
+                    }
+                    return Err(e);
                 }
-                return Err(e);
-            }
-        };
-        let blemish = made.flaw(p, q, nudge)?;
+            };
         if blemish == Blemish::None {
             return Ok(made);
         }
@@ -233,24 +234,28 @@ pub(crate) fn combine_marked(p: &Solid, q: &Solid, task: Task) -> Result<Settled
 }
 
 impl Settled {
-    /// The worst that is wrong with a result of `p` and `q` that this nudge gave
-    fn flaw(&self, p: &Solid, q: &Solid, by: Nudge) -> Result<Blemish, Limit> {
+    /// Only a surface free of crossings may compete with other nudges
+    fn accepted(self, p: &Solid, q: &Solid) -> Result<(Self, Blemish), ShapeError> {
         let is_thin = |room: f64| self.solid.is_thin_near(&self.changed, room, p, q);
         let thin = if !is_thin(ROOM_TO_MOVE)? {
             Blemish::None
         } else if is_thin(1.0)? {
-            Blemish::Unfit
+            Blemish::FileFold
         } else {
             Blemish::Tight
         };
         let worst = thin.max(self.blemish);
-        // the search behind `blemish` misses surfaces that cross along nothing but their edges. A wide
-        // hair leaves such now and then, and a fine one hardly ever and only beside some other flaw. So
-        // a clean result of a fine one does not pay for the slow search
-        let is_asked = by.hair == Hair::Wide || worst != Blemish::None;
-        let crosses =
-            is_asked && worst != Blemish::Unfit && self.solid.crosses_near(&self.changed, p, q)?;
-        Ok(if crosses { Blemish::Unfit } else { worst })
+        // the first search misses crossings along edges. Only two checked inputs let us
+        // rule out crossings outside the changed triangles
+        let crosses = if p.is_at_rest() && q.is_at_rest() && worst != Blemish::FileFold {
+            self.solid.crosses_near(&self.changed, p, q)?
+        } else {
+            self.solid.self_crossing()?.is_some()
+        };
+        if crosses {
+            return Err(Tangled.into());
+        }
+        Ok((self, worst))
     }
 }
 
@@ -372,7 +377,7 @@ fn combine_moved(p: &Solid, q: &Solid, task: Task, nudge: Nudge) -> Result<Settl
         }
         together.finish(whole, &woven, &edges.rims, task.op == Operation::Cut)
     };
-    let Raw { draft, mut fresh } = assemble().ok_or(Nothing)?;
+    let Raw { draft, mut fresh } = assemble()?;
     check_triangles(fresh.len())?;
     if task.look == Look::All {
         fresh = Table::filled(fresh.len(), true);
@@ -428,6 +433,9 @@ impl Solid {
         let all = Table::filled(self.triangle_count(), true);
         let again = self.clone();
         let done = proven_clean(self.into(), || again.clone().into(), &all)?;
+        if let Some(p) = done.solid.self_crossing()? {
+            return Err(Tangled.at(p));
+        }
         Ok(done.solid)
     }
 
@@ -500,13 +508,11 @@ fn proven_clean(
         let mild = clean.solid.flaws_near(&clean.changed, limits(DEEP))?;
         if !mild.tangled {
             let far = limits(SPECK / ROOM_TO_MOVE);
-            let is_far = clean.solid.flaws_near(&clean.changed, far)?.tangled;
+            if clean.solid.flaws_near(&clean.changed, far)?.tangled {
+                continue;
+            }
             fair = Some(Settled {
-                blemish: if is_far {
-                    Blemish::Unfit
-                } else {
-                    smudge.max(Blemish::Crossed)
-                },
+                blemish: smudge.max(Blemish::Crossed),
                 solid: clean.solid,
                 skin: mild.skin,
                 changed: clean.changed,

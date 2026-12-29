@@ -2,12 +2,14 @@
 
 use std::f64::consts::PI;
 
-use crate::edge::error::{EdgeTrouble, LargestEdge, NoEdgeRoom};
+use crate::budget::Limit;
+use crate::edge::error::{EdgeTrouble, Flaw, LargestEdge, NoEdgeRoom};
 use crate::edge::narrow::{GroupId, TightSpot, narrowest};
 use crate::edge::order::both_sides;
 use crate::edge::walk::midway;
 use crate::edge::wish::{EdgeWish, Measure, thousandths};
 use crate::edge::work::{EdgeForm, EdgeShape};
+use crate::error::{ShapeError, ShapeErrorKind::OverBudget};
 use crate::ids::{Id, Side, Table};
 use crate::solid::Solid;
 use crate::tolerance::Tolerance;
@@ -81,9 +83,9 @@ impl<'a> EdgeSearch<'a> {
         }
     }
 
-    pub(super) fn refusal(mut self) -> NoEdgeRoom {
-        let Found { spot, largest } = self.limit();
-        NoEdgeRoom {
+    pub(super) fn refusal(mut self) -> Result<NoEdgeRoom, Limit> {
+        let Found { spot, largest } = self.limit()?;
+        Ok(NoEdgeRoom {
             place: v3(
                 thousandths(spot.at.x),
                 thousandths(spot.at.y),
@@ -91,16 +93,26 @@ impl<'a> EdgeSearch<'a> {
             ),
             why: spot.why,
             largest,
-        }
+        })
     }
 
-    /// Whether a size works on these sides, or `None` when to try it would take too long
-    pub(super) fn works(&mut self, sides: &[Side], wish: &EdgeWish) -> Option<bool> {
+    /// Only the local search allowance can stop a trial without failing the whole operation
+    pub(super) fn works(&mut self, sides: &[Side], wish: &EdgeWish) -> Result<Option<bool>, Limit> {
         let Ok(form) = wish.form(self.solid, sides) else {
-            return Some(false);
+            return Ok(Some(false));
         };
-        self.left = self.left.checked_sub(self.work_of(sides, &form))?;
-        Some(form.built(self.solid, sides, self.tolerance).is_ok())
+        let Some(left) = self.left.checked_sub(self.work_of(sides, &form)) else {
+            return Ok(None);
+        };
+        self.left = left;
+        match form.built(self.solid, sides, self.tolerance) {
+            Ok(_) => Ok(Some(true)),
+            Err(Flaw::Shape(ShapeError {
+                kind: OverBudget(limit),
+                ..
+            })) => Err(limit),
+            Err(_) => Ok(Some(false)),
+        }
     }
 
     /// About how much work it is to build this, in triangles of the solid that it copies
@@ -128,7 +140,7 @@ impl<'a> EdgeSearch<'a> {
     }
 
     /// The largest size that works on all edges, and what is in the way of a larger one
-    pub(super) fn limit(&mut self) -> Found {
+    pub(super) fn limit(&mut self) -> Result<Found, Limit> {
         let first = self.narrowest(self.wish, &[]);
         let share = first.map_or(1.0, |spot| spot.share);
         let Largest { size, failed } = match self.wish {
@@ -147,43 +159,44 @@ impl<'a> EdgeSearch<'a> {
                 });
                 at_spot
                     .map(|asked| self.most_that_works(Measure::InPlaceOf { asked }, share))
+                    .transpose()?
                     .filter(|one| one.size != LargestEdge::NotFound)
-                    .unwrap_or_else(|| self.most_that_works(Measure::Every, share))
+                    .map_or_else(|| self.most_that_works(Measure::Every, share), Ok)
             }
-        };
+        }?;
         // a place that has room for the size that just failed is not the one that limits it
         let spot = self
-            .limiting(&failed)
+            .limiting(&failed)?
             .or_else(|| first.filter(|_| size == LargestEdge::Unsure))
-            .unwrap_or_else(|| self.unseen(&failed));
-        Found {
+            .map_or_else(|| self.unseen(&failed), Ok)?;
+        Ok(Found {
             spot,
             largest: size,
-        }
+        })
     }
 
     /// The place that stops this size, if one is seen
     ///
     /// The look at the faces can be wrong about an edge, for example where the work goes on beyond
     /// the end of a face. So the edge also has to fail alone, as long as there is time to try it
-    fn limiting(&mut self, wish: &EdgeWish) -> Option<TightSpot> {
+    fn limiting(&mut self, wish: &EdgeWish) -> Result<Option<TightSpot>, Limit> {
         let mut cleared = Vec::new();
         while let Some(spot) = self.narrowest(wish, &cleared) {
             if spot.why == EdgeTrouble::Together || self.groups.len() == 1 {
-                return Some(spot);
+                return Ok(Some(spot));
             }
             let alone = self.groups[spot.group].clone();
-            if self.works(&alone, wish) != Some(true) {
-                return Some(spot);
+            if self.works(&alone, wish)? != Some(true) {
+                return Ok(Some(spot));
             }
             cleared.push(spot.group);
         }
-        None
+        Ok(None)
     }
 
     /// Tries whole hundredths below the size that was asked for, so that the one that it names is
     /// short and has been built. It begins at the share of the size that should fit
-    fn most_that_works(&mut self, measure: Measure, share: f64) -> Largest {
+    fn most_that_works(&mut self, measure: Measure, share: f64) -> Result<Largest, Limit> {
         let asked = measure.asked();
         // `low` works, unless it is 0, and `high` does not
         let mut low = 0_u64;
@@ -195,7 +208,7 @@ impl<'a> EdgeSearch<'a> {
                 .filter(|&g| g > low && g < high)
                 .unwrap_or(u64::midpoint(low, high));
             let wish = self.wish.with(measure, hundredths(n));
-            match self.works(self.sides, &wish) {
+            match self.works(self.sides, &wish)? {
                 None => break,
                 Some(true) => {
                     low = n;
@@ -216,17 +229,17 @@ impl<'a> EdgeSearch<'a> {
         } else {
             LargestEdge::NotFound
         };
-        Largest { size, failed }
+        Ok(Largest { size, failed })
     }
 
     /// A place on the edges that stop a size, when nothing is seen in its way
     ///
     /// Two edges that work alone and not together stop each other
-    fn unseen(&mut self, wish: &EdgeWish) -> TightSpot {
+    fn unseen(&mut self, wish: &EdgeWish) -> Result<TightSpot, Limit> {
         let s = self.solid;
         // when that takes too long, any of the edges stands for all
         let found = if self.groups.len() > 1 {
-            self.tight_groups(wish).unwrap_or_default()
+            self.tight_groups(wish)?
         } else {
             Vec::new()
         };
@@ -250,14 +263,14 @@ impl<'a> EdgeSearch<'a> {
                 spot.at = s.points()[p];
             }
         }
-        spot
+        Ok(spot)
     }
 
     /// A few groups that do not work without each other, when all of them together do not
     ///
     /// The last group of the shortest start of the list that fails is one of them. The groups before
-    /// it are searched again together with those found. Gives `None` when that takes too long
-    fn tight_groups(&mut self, wish: &EdgeWish) -> Option<Vec<GroupId>> {
+    /// it are searched again together with those found. Gives no groups when that takes too long
+    fn tight_groups(&mut self, wish: &EdgeWish) -> Result<Vec<GroupId>, Limit> {
         let mut found: Vec<GroupId> = Vec::new();
         let mut rest = self.groups.len();
         loop {
@@ -265,8 +278,15 @@ impl<'a> EdgeSearch<'a> {
                 .iter()
                 .flat_map(|&i| self.groups[i].iter().copied())
                 .collect();
-            if rest == 0 || !found.is_empty() && !self.works(&own, wish)? {
-                return Some(found);
+            if rest == 0 {
+                return Ok(found);
+            }
+            if !found.is_empty() {
+                match self.works(&own, wish)? {
+                    Some(false) => return Ok(found),
+                    None => return Ok(Vec::new()),
+                    Some(true) => {}
+                }
             }
             // the first `low` groups work and the first `high` do not
             let (mut low, mut high) = (0, rest);
@@ -274,10 +294,10 @@ impl<'a> EdgeSearch<'a> {
                 let middle = usize::midpoint(low, high);
                 let mut some = own.clone();
                 some.extend(self.groups.iter().take(middle).flatten());
-                if self.works(&some, wish)? {
-                    low = middle;
-                } else {
-                    high = middle;
+                match self.works(&some, wish)? {
+                    Some(true) => low = middle,
+                    Some(false) => high = middle,
+                    None => return Ok(Vec::new()),
                 }
             }
             rest = high - 1;
@@ -314,5 +334,40 @@ impl Solid {
             }
         }
         midway(self.corner(longest), self.corner(longest.after()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EdgeSearch, EdgeWish, Limit, Tolerance, v3};
+    use crate::budget::Budget;
+    use crate::edge::error::EdgeError;
+    use crate::test_support::stood;
+    use crate::vector::ORIGIN;
+
+    #[test]
+    fn a_triangle_limit_is_not_a_failed_radius() {
+        let s = stood(20., 10., 6., ORIGIN);
+        let edges = s.edges_at(&[v3(10., 0., 6.)]).unwrap();
+        let sides = edges.sides_on(&s).unwrap();
+        let wish = EdgeWish::Round(1.);
+        let tolerance = Tolerance::STANDARD;
+        let budget = Budget {
+            triangles: Some(12),
+            ..Budget::default()
+        };
+        // inspect the trial before Budget::run replaces its result with the latched error
+        let trial = budget.run(|| {
+            let mut search = EdgeSearch::new(&s, sides, &wish, tolerance);
+            assert_eq!(search.works(sides, &wish), Err(Limit::Triangles));
+        });
+        assert_eq!(trial, Err(Limit::Triangles));
+        let room = budget.run(|| {
+            assert_eq!(
+                s.fillet_room(&edges, 9., tolerance),
+                Err(EdgeError::from(Limit::Triangles))
+            );
+        });
+        assert_eq!(room, Err(Limit::Triangles));
     }
 }

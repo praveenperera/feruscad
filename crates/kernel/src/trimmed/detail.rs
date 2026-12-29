@@ -12,7 +12,7 @@ use super::fill::{FaceShape, INNER_SLACK};
 use super::work::Work;
 use super::{EdgeNumber, TrimmedBody};
 use crate::budget::{Limit, step};
-use crate::error::ShapeErrorKind::{Nothing, TooFine};
+use crate::error::ShapeErrorKind::{Degenerate, InsideOut, Nothing, TooFine};
 use crate::faces::{FaceGeometry, FaceNumber, Faces, SmoothPatch, SurfaceAccuracy, root_of};
 use crate::ids::{PointId, Table};
 use crate::nearest::closest_on_triangle;
@@ -355,7 +355,6 @@ impl TrimmedBody {
             _ => FaceGeometry::Plain(face.surface.record()),
         });
         let faces = Faces::with_geometries(facets.of, geometries);
-        let mut s = Solid::from_triangles(points, triangles, Some(faces))?;
         // where a body touches itself along a line, two points lie at one place, and a triangle can
         // lead from one to the other
         let is_short = |&[a, b, c]: &[V3; 3]| {
@@ -363,13 +362,15 @@ impl TrimmedBody {
                 .iter()
                 .any(|(p, q)| (*q - *p).len() <= SPECK)
         };
-        if s.places().any(|t| is_short(&t)) {
-            s = cleaned(s)?;
-        }
+        let mut s = if triangles.iter().any(|t| is_short(&t.map(|i| points[i]))) {
+            cleaned(Draft::from_triangles(points, triangles, faces)?)?
+        } else {
+            Solid::from_triangles(points, triangles, Some(faces))?
+        };
         if s.self_crossing()?.is_some() {
             // two edges that nearly run along each other leave a sliver, which may cross its
             // neighbors
-            s = cleaned(s)?;
+            s = cleaned(s.into())?;
             if let Some(p) = s.self_crossing()? {
                 return Err(Tangled.at(p));
             }
@@ -432,10 +433,18 @@ impl TrimmedBody {
 }
 
 /// The solid without slivers and lines
-fn cleaned(s: Solid) -> Result<Solid, TrimmedError> {
-    let all = Table::filled(s.triangle_count(), true);
-    let out = Draft::from(s)
+fn cleaned(draft: Draft) -> Result<Solid, TrimmedError> {
+    let all = Table::filled(draft.weaving.corners.len() / 3, true);
+    let out = draft
         .cleaned(&all, SPECK)?
         .ok_or(TrimmedError::from(Nothing))?;
+    for h in out.solid.corners().ids() {
+        if out.solid.corner(h) == out.solid.corner(h.after()) {
+            return Err(Degenerate.at(out.solid.corner(h)).into());
+        }
+    }
+    if !out.solid.has_outside_out()? {
+        return Err(InsideOut.into());
+    }
     Ok(out.solid)
 }
