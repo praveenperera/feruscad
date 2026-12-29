@@ -1002,7 +1002,7 @@ function isReturningFromStandaloneViewer() {
   try {
     if (document.referrer) {
       const ref = new URL(document.referrer);
-      if (ref.origin === location.origin && /\/demos\/[^/]+\/viewer\.html$/.test(ref.pathname)) {
+      if (ref.origin === location.origin && /\/demos\/[^/]+\/viewer(?:\.html)?\/?$/.test(ref.pathname)) {
         return true;
       }
     }

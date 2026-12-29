@@ -81,7 +81,7 @@
     const meta = doc.querySelector('meta[name="feruscad-demo"]')?.getAttribute("content")?.trim();
     if (isKnownSlug(meta)) return meta;
 
-    const match = (win.location?.pathname || "").match(/\/demos\/([^/]+)\/viewer\.html$/);
+    const match = (win.location?.pathname || "").match(/\/demos\/([^/]+)\/viewer(?:\.html)?\/?$/);
     if (match && isKnownSlug(match[1])) return match[1];
 
     const rawTitle = doc.getElementById("title")?.textContent?.trim();
@@ -98,7 +98,8 @@
     if (win.location?.protocol === "blob:") {
       return new URL(`/demos/${nextSlug}/viewer.html`, win.location.origin).href;
     }
-    return new URL(`../${nextSlug}/viewer.html`, win.location.href).href;
+    const leaf = /\/viewer\/?$/.test(win.location?.pathname || "") ? "viewer" : "viewer.html";
+    return new URL(`../${nextSlug}/${leaf}`, win.location.href).href;
   }
 
   function ensurePickerStyles(doc) {
