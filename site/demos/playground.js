@@ -1,7 +1,7 @@
 import { createModelClient, SupersededError } from "./model-client.js";
 
 const REBUILD_TIMEOUT_MS = 60_000;
-const FAST_DEBOUNCE_MS = 200;
+const FAST_DEBOUNCE_MS = 80;
 const LINE_HEIGHT_PX = 21;
 const EDITOR_PAD_TOP_PX = 12;
 

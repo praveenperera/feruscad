@@ -1886,7 +1886,7 @@ try {
         observer.observe(statusEl, { attributes: true, attributeFilter: ["data-state"], childList: true });
         window.__readyObserver = observer;
       });
-      // kick off real 88mm rebuild, then immediately drag to 92mm (debouncing 200ms while 88mm finishes in ~100ms)
+      // kick off real 88mm rebuild, then immediately drag to 92mm (debouncing 80ms while 88mm runs)
       await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
         el.value = "88";
         el.dispatchEvent(new Event("input", { bubbles: true }));
