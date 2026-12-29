@@ -175,6 +175,7 @@ impl Plan<'_> {
                         }
                     }
                 }
+                Recipe::Pattern { pattern, .. } => pattern.check_limit()?,
                 Recipe::Boolean { tools, .. } => {
                     if tools.len() > 1000 - count {
                         return Err(Error::unsupported("too many Boolean tools"));
@@ -287,7 +288,13 @@ impl Plan<'_> {
                 }
                 for tool in tools {
                     let mut local = Names::default();
-                    let plan = self.body(tool, name.clone(), &mut local)?;
+                    let (seed, pattern) = match (&**tool, op) {
+                        (Recipe::Pattern { base, pattern }, Boolean::Cut | Boolean::Join) => {
+                            (base, Some(pattern))
+                        }
+                        _ => (tool, None),
+                    };
+                    let plan = self.body(seed, name.clone(), &mut local)?;
                     let named_tool = !local.0.is_empty();
                     names.merge(local);
                     let (key, tool) = if plan.then.is_empty() && (label.is_none() || !named_tool) {
@@ -312,7 +319,10 @@ impl Plan<'_> {
                     then.push(PlannedFeature {
                         name: key,
                         origin: StepOrigin::Authored,
-                        work: Work::Boolean { op: *op, tool },
+                        work: match pattern {
+                            Some(pattern) => pattern.tool(self.sizes, *op, tool),
+                            None => Work::Boolean { op: *op, tool },
+                        },
                     });
                 }
             } else {
@@ -560,6 +570,9 @@ impl Plan<'_> {
                 });
                 Work::Move(turn?)
             }
+            Recipe::Pattern { pattern, .. } => {
+                pattern.work(sizes, feruscad_files::parametric::PatternOp::Body)
+            }
             Recipe::Placed { by, .. } => Work::Move(rigid::fixed(*by).ok_or_else(unclear_turn)?),
             _ => return Err(Error::unsupported("expected a feature on stock")),
         })
@@ -782,7 +795,10 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
                 work: FaceWork::Pocket(_),
                 ..
             } => {}
-            Recipe::Turn { .. } | Recipe::Placed { .. } | Recipe::Unsupported { .. } => {
+            Recipe::Pattern { .. }
+            | Recipe::Turn { .. }
+            | Recipe::Placed { .. }
+            | Recipe::Unsupported { .. } => {
                 return None;
             }
         }

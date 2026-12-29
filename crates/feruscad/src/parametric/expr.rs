@@ -642,6 +642,22 @@ impl ParamScope {
         Ok(param)
     }
 
+    /// Declare a dimensionless integer driver. Edits also enforce the integer range.
+    pub fn declare_count(
+        &mut self,
+        name: &str,
+        value: i32,
+        range: RangeInclusive<i32>,
+    ) -> Result<Param<f64>, ScopeError> {
+        let count = self.declare(
+            name,
+            f64::from(value),
+            f64::from(*range.start())..=f64::from(*range.end()),
+        )?;
+        self.0.parameters = self.0.parameters.clone().with_integer(count.key(), range)?;
+        Ok(count)
+    }
+
     /// Adds a size that follows from the others
     pub fn derive<Q: ScalarDim>(
         &mut self,
@@ -701,7 +717,13 @@ impl ParamScope {
             return Err(ScopeError::Taken(key));
         }
         formulas.push((key.clone(), formula));
-        self.0.parameters = Parameters::new(formulas)?;
+        let parameters = self
+            .0
+            .integers()
+            .try_fold(Parameters::new(formulas)?, |p, (key, range)| {
+                p.with_integer(&key, range)
+            })?;
+        self.0.parameters = parameters;
         Ok(Param {
             scope: self.0.id,
             value: Q::of_amount(self.0.parameters.value(&key)?.value),
@@ -711,6 +733,14 @@ impl ParamScope {
 }
 
 impl Scope {
+    pub fn integers(&self) -> impl Iterator<Item = (Key, RangeInclusive<i32>)> {
+        self.formulas().iter().filter_map(|(key, _)| {
+            self.parameters
+                .integer_bounds(key)
+                .map(|range| (key.clone(), range.clone()))
+        })
+    }
+
     pub fn is_same(&self, other: &Self) -> bool {
         self.id == other.id
     }

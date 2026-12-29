@@ -78,12 +78,14 @@ impl DimPoint2 {
 pub(super) struct Dimensions {
     keys: BTreeMap<(*const (), String), Key>,
     formulas: Vec<(Key, Formula)>,
+    integers: Vec<(Key, std::ops::RangeInclusive<i32>)>,
     ranges: Ranges,
 }
 
 impl Dimensions {
     pub fn of(scope: Option<&Scope>) -> Self {
         Self {
+            integers: scope.into_iter().flat_map(Scope::integers).collect(),
             formulas: scope.map_or_else(Vec::new, |own| own.formulas().to_vec()),
             ranges: scope
                 .into_iter()
@@ -141,7 +143,10 @@ impl Dimensions {
     }
 
     pub fn parameters(&self) -> Result<Parameters> {
-        Ok(Parameters::new(self.formulas.clone())?)
+        Ok(self.integers.iter().try_fold(
+            Parameters::new(self.formulas.clone())?,
+            |p, (key, bounds)| p.with_integer(key, bounds.clone()),
+        )?)
     }
 
     /// Whether every pair has the same length for every edit of the parameters of the scope
@@ -314,7 +319,11 @@ impl Profile {
         result
     }
 
-    fn outline(&mut self, recipe: &LoopRecipe, sizes: &mut Dimensions) -> Result<PlannedLoop> {
+    pub(super) fn outline(
+        &mut self,
+        recipe: &LoopRecipe,
+        sizes: &mut Dimensions,
+    ) -> Result<PlannedLoop> {
         let shift = &recipe.shift;
         let owner = &*recipe.outline;
         Ok(match owner {
@@ -344,6 +353,7 @@ impl Profile {
                     .collect(),
             ),
             Outline::Solved(sketch, pins) => self.solved(sketch, shift, pins, sizes),
+            Outline::Profile(p) => PlannedLoop::Profile2d(p.lower(self, shift, sizes)?),
             Outline::Unsupported => {
                 return Err(ParametricError::unsupported(
                     "drawing has no editable outline",
@@ -372,7 +382,7 @@ impl LoopRecipe {
             Outline::Polygon(points) => {
                 exact(&points.iter().map(|p| p.along(axis)).reduce(Dim::max)?)
             }
-            Outline::Solved(..) | Outline::Unsupported => return None,
+            Outline::Solved(..) | Outline::Profile(_) | Outline::Unsupported => return None,
         };
         Some(exact(&self.shift.along(axis)) + distance)
     }

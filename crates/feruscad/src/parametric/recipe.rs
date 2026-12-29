@@ -44,6 +44,7 @@ pub(crate) enum Outline {
     RoundedRectangle(Dim<Length>, Dim<Length>, Dim<Length>),
     Circle(Dim<Length>),
     Polygon(Vec<DimPoint2>),
+    Profile(Box<super::ProfileRecipe>),
     Solved(Arc<SketchRecipe>, Vec<Pin>),
     Unsupported,
 }
@@ -54,6 +55,7 @@ impl Outline {
             Self::Rectangle(width, height) => width.tag().with(height.tag()),
             Self::RoundedRectangle(w, h, r) => ScopeTag::all([w.tag(), h.tag(), r.tag()]),
             Self::Circle(radius) => radius.tag(),
+            Self::Profile(profile) => profile.tag(),
             Self::Polygon(corners) => ScopeTag::all(corners.iter().map(DimPoint2::tag)),
             Self::Solved(sketch, _) => sketch.tag(),
             Self::Unsupported => ScopeTag::Literal,
@@ -64,7 +66,10 @@ impl Outline {
     /// that are plain numbers, and coordinates only have those of their formulas
     fn is_editable(&self) -> bool {
         match self {
-            Self::Rectangle(..) | Self::RoundedRectangle(..) | Self::Circle(_) => true,
+            Self::Rectangle(..)
+            | Self::RoundedRectangle(..)
+            | Self::Circle(_)
+            | Self::Profile(_) => true,
             Self::Polygon(_) => self.tag() != ScopeTag::Literal,
             Self::Solved(sketch, _) => {
                 let is_size =
@@ -254,7 +259,8 @@ impl Drop for RecipeNode {
                     }
                     Some(base)
                 }
-                SolidRecipe::Shift { base, .. }
+                SolidRecipe::Pattern { base, .. }
+                | SolidRecipe::Shift { base, .. }
                 | SolidRecipe::Turn { base, .. }
                 | SolidRecipe::Placed { base, .. }
                 | SolidRecipe::Drill { base, .. }
@@ -273,6 +279,10 @@ impl Drop for RecipeNode {
 
 #[derive(Debug)]
 pub(crate) enum SolidRecipe {
+    Pattern {
+        base: Arc<Self>,
+        pattern: Box<super::PatternRecipe>,
+    },
     Imported(Arc<kernel::Solid>),
     Block {
         size: DimPoint3,
@@ -364,6 +374,7 @@ impl SolidRecipe {
             Self::Shift { base, .. }
             | Self::Turn { base, .. }
             | Self::Placed { base, .. }
+            | Self::Pattern { base, .. }
             | Self::Boolean { base, .. }
             | Self::Drill { base, .. }
             | Self::OnFace { base, .. }
@@ -438,6 +449,7 @@ impl SolidRecipe {
             | Self::Drill { .. }
             | Self::OnFace { .. }
             | Self::Punch { .. }
+            | Self::Pattern { .. }
             | Self::Finish { .. } => true,
             Self::Shift { by, .. } => *by != Point3::ORIGIN.into(),
             Self::Imported(_)
@@ -543,6 +555,7 @@ impl SolidRecipe {
 
     fn own_tag(&self) -> ScopeTag {
         match self {
+            Self::Pattern { pattern, .. } => pattern.tag(),
             Self::Block { size, center } => size.tag().with(center.tag()),
             Self::Cylinder {
                 radius,
@@ -619,7 +632,7 @@ impl SolidRecipe {
             Self::Placed { base: _, by } => rigid::beside(by.map().origin, normal).len() > BESIDE,
             Self::Finish { edges, .. } => !lie_evenly(edges, normal),
             // nothing tells how it is made
-            Self::Imported(_) | Self::Unsupported { .. } => true,
+            Self::Pattern { .. } | Self::Imported(_) | Self::Unsupported { .. } => true,
             Self::Boolean { .. } | Self::Named { .. } => false,
         }
     }

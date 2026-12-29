@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use crate::operation::SourceShape;
+use crate::parametric::ProfileRecipe;
 use crate::parametric::{
     Dim, DimPoint2, DrawingRecipe, LoopRecipe, Outline, ScopeTag, SolidRecipe,
 };
+use feruscad_files::parametric::ProfileBoolOp;
 use feruscad_files::{Prism, Turned};
 use feruscad_kernel::{
     self as kernel, Affine2, CornerCut, CornerJoin, RectanglePosition, Tolerance, V2,
 };
-use feruscad_units::{Angle, Area, Length, Typed};
+use feruscad_units::{Angle, Area, Length};
 
 use crate::bounds::Bounds2;
 use crate::digest::{Digested, Digester};
@@ -153,12 +155,27 @@ impl Loop {
     /// # Ok::<(), feruscad::Fault>(())
     /// ```
     pub fn regular(sides: usize, across: Length) -> Result<Self> {
+        Self::regular_dim(sides as f64, across)
+    }
+
+    /// Flat-to-flat polygon with editable side count and size.
+    pub fn regular_dim(sides: impl Into<Dim<f64>>, across: impl Into<Dim<Length>>) -> Result<Self> {
+        let (count, across) = (sides.into(), across.into());
+        count
+            .tag()
+            .with(across.tag())
+            .unmixed()
+            .step("regular outline")?;
+        let sides = crate::pattern::checked_count(&count)?;
         if sides < 3 {
             let reason = format!("an outline has at least 3 sides, not {sides}");
             return Err(Fault::new(FaultCode::BadCount, "regular outline", reason));
         }
-        let made = kernel::Loop::regular(across.in_mm(), sides);
-        Self::of_kernel(made.step("regular outline")?, "regular outline")
+        let made = kernel::Loop::regular(across.value().in_mm(), sides);
+        Ok(
+            Self::of_kernel(made.step("regular outline")?, "regular outline")?
+                .authored(ProfileRecipe::Regular(count, across).outline()),
+        )
     }
 
     /// The area inside
@@ -386,12 +403,12 @@ impl Drawing {
 
     /// Everything in either drawing
     pub fn join(&self, other: &Self) -> Result<Self> {
-        Self::made(self.0.join(&other.0), "join of drawings")
+        self.combine(other, ProfileBoolOp::Union)
     }
 
     /// What is left of it without the other
     pub fn cut(&self, other: &Self) -> Result<Self> {
-        Self::made(self.0.cut(&other.0), "cut of drawings")
+        self.combine(other, ProfileBoolOp::Difference)
     }
 
     /// Everything in any of the drawings, in one step. At least one is needed
@@ -452,15 +469,12 @@ impl Drawing {
 
     /// Everything that is in both
     pub fn common(&self, other: &Self) -> Result<Self> {
-        Self::made(self.0.common(&other.0), "common part of drawings")
+        self.combine(other, ProfileBoolOp::Intersection)
     }
 
     /// Moves all edges outward, or inward by a negative distance. Corners become round
     pub fn offset(&self, distance: Length) -> Result<Self> {
-        if distance == Length::from_stored(0.0) {
-            return Ok(self.clone());
-        }
-        Self::made(self.0.offset(distance.in_mm(), CornerJoin::Round), "offset")
+        self.offset_dim(distance, CornerJoin::Round)
     }
 
     /// Rounds all corners. A radius of zero leaves them sharp

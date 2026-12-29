@@ -5,25 +5,45 @@ use feruscad_units::{Angle, Length};
 
 use crate::drawing::Loop;
 use crate::fault::{InStep, Result};
+use crate::parametric::{DimPoint2, PathRecipe, ProfileRecipe};
 use crate::place::Plane;
 use crate::point::Point2;
 use crate::wire::Wire;
 
 /// An open row of lines and curves. [`Path::close`] makes a [`Loop`] of it, which can become a
 /// solid
-#[derive(Clone, Debug, PartialEq)]
-pub struct Path(pub(crate) kernel::Path);
+#[derive(Clone, Debug)]
+pub struct Path(pub(crate) kernel::Path, Option<PathRecipe>);
+
+impl PartialEq for Path {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
 
 impl From<kernel::Path> for Path {
     fn from(path: kernel::Path) -> Self {
-        Self(path)
+        Self(path, None)
     }
 }
 
 impl Path {
     /// Starts at a point
     pub fn start(at: impl Into<Point2>) -> Result<Self> {
-        kernel::Path::start(at.into().into()).step("path").map(Self)
+        Self::start_dim(at.into())
+    }
+
+    /// Start at a point whose coordinates may be formulas.
+    pub fn start_dim(at: impl Into<DimPoint2>) -> Result<Self> {
+        let start = at.into();
+        start.tag().unmixed().step("path")?;
+        Ok(Self(
+            kernel::Path::start(start.value().into()).step("path")?,
+            Some(PathRecipe {
+                start,
+                segments: vec![],
+            }),
+        ))
     }
 
     /// The path after one more step of the pen
@@ -34,19 +54,43 @@ impl Path {
     ) -> Result<Self> {
         let mut path = self.0.clone();
         step(&mut path).step(name)?;
-        Ok(Self(path))
+        // A curve or corner edit cannot be reconstructed from line and arc commands.
+        Ok(Self(path, None))
     }
 
     /// A straight line to a point
     pub fn line(&self, to: impl Into<Point2>) -> Result<Self> {
-        let to = to.into().into();
-        self.drawn("line", |p| p.line_to(to).map(drop))
+        self.line_dim(to.into())
+    }
+
+    /// A line to a formula-driven point.
+    pub fn line_dim(&self, to: impl Into<DimPoint2>) -> Result<Self> {
+        self.segment(None, to.into())
     }
 
     /// An arc of a circle through a point on its way to another
     pub fn arc(&self, through: impl Into<Point2>, to: impl Into<Point2>) -> Result<Self> {
-        let (through, to) = (through.into().into(), to.into().into());
-        self.drawn("arc", |p| p.arc_through(through, to).map(drop))
+        self.arc_dim(through.into(), to.into())
+    }
+
+    /// A circular arc through two formula-driven points.
+    pub fn arc_dim(&self, through: impl Into<DimPoint2>, to: impl Into<DimPoint2>) -> Result<Self> {
+        self.segment(Some(through.into()), to.into())
+    }
+
+    fn segment(&self, through: Option<DimPoint2>, to: DimPoint2) -> Result<Self> {
+        let mut next = self.clone();
+        let end = to.value().into();
+        if let Some(p) = &through {
+            next.0.arc_through(p.value().into(), end).step("arc")?;
+        } else {
+            next.0.line_to(end).step("line")?;
+        }
+        if let Some(path) = &mut next.1 {
+            path.segments.push((through, to));
+            path.tag().unmixed().step("path")?;
+        }
+        Ok(next)
     }
 
     /// An arc of a circle that goes on in the direction where the pen came from
@@ -93,6 +137,10 @@ impl Path {
     ///
     /// This is the place where an outline that crosses or touches itself is refused
     pub fn close(&self) -> Result<Loop> {
-        Loop::of_kernel(self.0.clone().close().step("close")?, "close")
+        let outline = Loop::of_kernel(self.0.clone().close().step("close")?, "close")?;
+        Ok(match &self.1 {
+            Some(recipe) => outline.authored(ProfileRecipe::Path(recipe.clone()).outline()),
+            None => outline,
+        })
     }
 }

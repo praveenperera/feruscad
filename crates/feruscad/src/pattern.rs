@@ -5,8 +5,42 @@ use feruscad_units::{Angle, Length};
 
 use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::Transform;
+use crate::parametric::{Dim, PatternRecipe, ScopeTag, SolidRecipe};
 use crate::place::{Axis, Direction, Plane};
 use crate::solid::Solid;
+
+/// A row whose count and spacing can follow parameters.
+#[derive(Clone, Debug)]
+pub struct DimRow {
+    /// Direction of successive copies.
+    pub along: Direction,
+    /// Number of copies including the seed.
+    pub count: Dim<f64>,
+    /// Signed distance between copies.
+    pub spacing: Dim<Length>,
+}
+
+impl From<Row> for DimRow {
+    fn from(row: Row) -> Self {
+        Self {
+            along: row.along,
+            count: (row.count as f64).into(),
+            spacing: row.spacing.into(),
+        }
+    }
+}
+
+pub(crate) fn checked_count(count: &Dim<f64>) -> Result<usize> {
+    let n = count.value();
+    if n.fract() != 0. || n < 1. || n >= usize::MAX as f64 {
+        return Err(Fault::new(
+            FaultCode::BadCount,
+            "copies",
+            "expected a positive integer",
+        ));
+    }
+    Ok(n as usize)
+}
 
 /// Copies at equal distances along a line
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,13 +54,12 @@ pub struct Row {
     pub spacing: Length,
 }
 
-impl Row {
-    fn checked(self) -> Result<CopyRow> {
-        has_copies(self.count)?;
+impl DimRow {
+    fn checked(&self) -> Result<CopyRow> {
         Ok(CopyRow {
             along: self.along.0,
-            count: self.count,
-            spacing: self.spacing.in_mm(),
+            count: checked_count(&self.count)?,
+            spacing: self.spacing.value().in_mm(),
         })
     }
 }
@@ -44,22 +77,49 @@ impl Solid {
     /// # Ok::<(), feruscad::Fault>(())
     /// ```
     pub fn in_row(&self, row: Row) -> Result<Self> {
+        self.in_row_dim(row.into())
+    }
+
+    /// Repeat a body with a formula for spacing or count.
+    pub fn in_row_dim(&self, row: DimRow) -> Result<Self> {
+        let pattern = PatternRecipe::Row(row.clone());
+        self.check_pattern(&pattern)?;
         let row = row.checked()?;
         let made = self.0.in_row(row).step(ROW)?;
-        Ok(self.copied(made, row.places(CopyRow::ALONE), Transform::Row, ROW))
+        Ok(self
+            .copied(made, row.places(CopyRow::ALONE), Transform::Row, ROW)
+            .with_pattern(self, pattern))
     }
 
     /// Rows and columns of copies, joined into one solid
     pub fn in_grid(&self, row: Row, column: Row) -> Result<Self> {
+        self.in_grid_dim(row.into(), column.into())
+    }
+
+    /// Repeat along two rows with independent formulas.
+    pub fn in_grid_dim(&self, row: DimRow, column: DimRow) -> Result<Self> {
+        let pattern = PatternRecipe::Grid(row.clone(), column.clone());
+        self.check_pattern(&pattern)?;
         let (row, column) = (row.checked()?, column.checked()?);
         let made = self.0.in_grid(row, column).step(ROW)?;
-        Ok(self.copied(made, row.places(column), Transform::Grid, ROW))
+        Ok(self
+            .copied(made, row.places(column), Transform::Grid, ROW)
+            .with_pattern(self, pattern))
     }
 
     /// Copies at equal angles on a full circle around an axis, joined into one solid. The solid
     /// itself counts
     pub fn in_circle(&self, around: impl Into<Axis>, count: usize) -> Result<Self> {
-        self.around(around.into(), count, Angle::degrees(FULL))
+        self.in_circle_dim(around, count as f64)
+    }
+
+    /// Full turn with an editable number of copies.
+    pub fn in_circle_dim(
+        &self,
+        around: impl Into<Axis>,
+        count: impl Into<Dim<f64>>,
+    ) -> Result<Self> {
+        self.around(around.into(), count.into(), None)
     }
 
     /// Copies from where the solid stands up to an angle around an axis, joined into one solid
@@ -68,11 +128,37 @@ impl Solid {
     /// clockwise, seen from the tip of the axis. On a full circle the last one would stand on the
     /// first, so there it is like [`in_circle`](Self::in_circle)
     pub fn in_arc(&self, around: impl Into<Axis>, count: usize, angle: Angle) -> Result<Self> {
-        self.around(around.into(), count, angle)
+        self.in_arc_dim(around, count as f64, angle)
     }
 
-    fn around(&self, axis: Axis, count: usize, angle: Angle) -> Result<Self> {
-        has_copies(count)?;
+    /// An editable sweep, including the last position unless it is a full turn.
+    pub fn in_arc_dim(
+        &self,
+        around: impl Into<Axis>,
+        count: impl Into<Dim<f64>>,
+        angle: impl Into<Dim<Angle>>,
+    ) -> Result<Self> {
+        self.around(around.into(), count.into(), Some(angle.into()))
+    }
+
+    fn check_pattern(&self, pattern: &PatternRecipe) -> Result<()> {
+        ScopeTag::all([self.recipe().tag(), pattern.tag()])
+            .unmixed()
+            .step("copies")
+    }
+
+    fn with_pattern(self, seed: &Self, pattern: PatternRecipe) -> Self {
+        self.with_recipe(SolidRecipe::Pattern {
+            base: seed.recipe().clone(),
+            pattern: Box::new(pattern),
+        })
+    }
+
+    fn around(&self, axis: Axis, count: Dim<f64>, sweep: Option<Dim<Angle>>) -> Result<Self> {
+        let angle = sweep.as_ref().map_or(Angle::degrees(FULL), Dim::value);
+        let pattern = PatternRecipe::Circle(axis, count.clone(), sweep);
+        self.check_pattern(&pattern)?;
+        let count = checked_count(&count)?;
         let circle = CopyCircle {
             axis: axis.into(),
             count,
@@ -80,7 +166,10 @@ impl Solid {
         };
         let step = "circle of copies";
         let made = self.0.in_circle(circle).step(step);
-        let made = made.map(|made| self.copied(made, circle.places(), Transform::Circle, step));
+        let made = made.map(|made| {
+            self.copied(made, circle.places(), Transform::Circle, step)
+                .with_pattern(self, pattern)
+        });
         made.map_err(|fault| match fault.code {
             FaultCode::BadAngle if circle.degrees.abs() > FULL => {
                 fault.measured(angle, Angle::degrees(FULL.copysign(circle.degrees)))
@@ -96,14 +185,6 @@ impl Solid {
         let places = [Affine::IDENTITY, Affine::mirror(through.0)];
         Ok(self.copied(made, places, Transform::Mirror, "mirror"))
     }
-}
-
-fn has_copies(count: usize) -> Result<()> {
-    if count == 0 {
-        let reason = "it has no copies, and the solid itself counts as one";
-        return Err(Fault::new(FaultCode::BadCount, "copies", reason));
-    }
-    Ok(())
 }
 
 /// A full circle in degrees

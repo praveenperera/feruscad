@@ -44,7 +44,15 @@ pub fn equivalent(solid: &Solid, model: &ParametricModel) {
         .iter()
         .map(ToString::to_string)
         .collect();
-    assert_eq!(names, solid.face_names());
+    let mut expected_names = solid.face_names();
+    // The IR also names each placement of the disjoint seed.
+    if let Some(step) = model.parts()[0].single_body().unwrap().then.last()
+        && matches!(step.work, feruscad_files::parametric::Work::Pattern(_))
+    {
+        expected_names.extend((0..solid.surface_count()).map(|i| format!("{}[{i}]", step.name)));
+        expected_names.sort();
+    }
+    assert_eq!(names, expected_names);
 }
 
 fn fixture(kind: OperationKind, size: f64) -> Solid {
@@ -84,6 +92,31 @@ fn fixture(kind: OperationKind, size: f64) -> Solid {
         ),
         Fillet => stock.fillet(&front, r),
         Chamfer => stock.chamfer(&front, r),
+        Row | Grid | Circle => {
+            let seed = Solid::cylinder(mm(1.), mm(8.), Point3::new(mm(8.), mm(0.), mm(0.)))
+                .unwrap()
+                .named("post")
+                .unwrap();
+            let count = size as usize + 2;
+            let row = feruscad::Row {
+                along: Direction::X,
+                count,
+                spacing: mm(6.),
+            };
+            return match kind {
+                Row => seed.in_row(row),
+                Grid => seed.in_grid(
+                    row,
+                    feruscad::Row {
+                        along: Direction::Y,
+                        count: 2,
+                        ..row
+                    },
+                ),
+                _ => seed.in_circle(Direction::Z, count),
+            }
+            .unwrap();
+        }
         Move => {
             let bore = feruscad::Drill::through(Point3::ORIGIN, -Direction::Z, mm(3.));
             let bored = stock.drill(bore).unwrap();
@@ -102,16 +135,27 @@ pub fn edit_and_replay(kind: OperationKind) {
     let model = capture(&solid);
     equivalent(&solid, &model);
     let part = &model.parts()[0];
+    let pattern = matches!(
+        kind,
+        OperationKind::Row | OperationKind::Grid | OperationKind::Circle
+    );
+    let value = |size: f64| {
+        if pattern {
+            Formula::number(size + 2.)
+        } else {
+            Formula::mm(size)
+        }
+    };
     let [(parameter, _)] = &model
         .parameters()
         .formulas()
         .iter()
-        .filter(|(_, f)| *f == Formula::mm(1.))
+        .filter(|(_, f)| *f == value(1.))
         .collect::<Vec<_>>()[..]
     else {
-        panic!("expected a single 1 mm dimension for {kind:?}");
+        panic!("expected a single driver for {kind:?}");
     };
-    let edited = model.with_parameter(parameter, Formula::mm(2.)).unwrap();
+    let edited = model.with_parameter(parameter, value(2.)).unwrap();
     let expected = fixture(kind, 2.);
     let grown = (expected.volume().in_mm3() - solid.volume().in_mm3()).abs();
     let moved = expected.centroid().distance_to(solid.centroid());
@@ -129,6 +173,12 @@ pub fn edit_and_replay(kind: OperationKind) {
             edited.feature_id(&part.name, &body.name, step.name),
             Some(id)
         );
+    }
+    if pattern {
+        assert!(matches!(
+            body.then.last().unwrap().work,
+            feruscad_files::parametric::Work::Pattern(_)
+        ));
     }
     let last = body.members().last().unwrap().name;
     assert_eq!(
