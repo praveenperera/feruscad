@@ -1,0 +1,19 @@
+{
+  "title": "Custom battery tray",
+  "slug": "battery-tray",
+  "summary": "Pick AAA, AA, C, or 18650 cells and choose the grid size for a compact upright battery organizer.",
+  "category": "featured",
+  "order": 3,
+  "sample_prompt": "Make an upright organizer tray for AA batteries in a 4 by 2 grid with rounded corners and beveled pocket openings. Let me switch between AAA, AA, C, and 18650 cells and adjust the columns, rows, and wall thickness.",
+  "sliders": [
+    {"name":"battery","label":"Battery size","kind":"choice","choices":["AAA","AA","C","Li18650"],"default":"AA"},
+    {"name":"cols","label":"Columns","unit":"","min":2,"max":6,"step":1,"default":4},
+    {"name":"rows","label":"Rows","unit":"","min":1,"max":4,"step":1,"default":2},
+    {"name":"wall","label":"Wall and floor thickness","unit":"mm","min":2,"max":4,"step":0.2,"default":2.4}
+  ],
+  "print_guide": {
+    "material": "PLA prints cleanly for rigid indoor drawer storage. Use PETG if the tray will sit in a warm garage or vehicle.",
+    "orientation": {"tray":"Print flat on the base with the battery cells open at the top."},
+    "constraints": "Pocket clearance is sized for standard cell sleeves; thick rewraps or oversized cells may need a looser print profile. Store lithium cells with intact insulation."
+  }
+}

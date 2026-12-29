@@ -1,0 +1,72 @@
+//! Desk cable organizer with rounded channels and snap-in retention mouths
+
+/// Cable diameter
+input cable_dia: Length = 5.5mm in 4mm..=10mm
+/// Number of cable slots
+input count: Int = 5 in 3..=8
+/// Front-to-back clip depth
+input depth: Length = 22mm in 18mm..=30mm
+/// Base thickness under the channels
+input base: Length = 4mm in 3mm..=6mm
+
+/// Solid divider width between adjacent channels
+let rib = 5mm
+/// Solid outer end wall beside the first and last channels
+let end_wall = 6.5mm
+/// Lead-in chamfer height above each retention mouth
+let lead = 1.5mm
+
+fn build() -> Result<Design> {
+    let r = cable_dia / 2
+    let pitch = cable_dia + rib
+    let width = count * cable_dia + (count - 1) * rib + 2 * end_wall
+
+    // 55 deg from vertical yields an ~82% retention mouth and avoids overhangs below 40 deg
+    let mw = r * sin(55deg)
+    let cz = base + r
+    let z_pinch = cz + r * cos(55deg)
+    let z_throat = z_pinch + 0.6mm
+    let height = z_throat + lead
+
+    let body = rounded_rectangle(width, height: depth, radius: 4mm)?.extrude(height)?
+    let cut_plane = FRONT.moved((0mm, depth / 2 + 1mm, 0mm))?
+    let slots = for i in 0..count {
+        let x = pitch * (2 * i + 1 - count) / 2
+        let channel = circle(radius: r, at: (x, cz))?
+        let mouth = polygon([
+            (x - mw, cz),
+            (x + mw, cz),
+            (x + mw, z_throat),
+            (x + mw + lead + 1mm, height + 1mm),
+            (x - mw - lead - 1mm, height + 1mm),
+            (x - mw, z_throat),
+        ])?
+        channel.join(mouth)?.extrude(depth + 2mm, on: cut_plane)?
+    }
+    design(parts: [part("organizer", body.cut_all(slots)?)?])
+}
+
+test "five cables" {
+    holds
+    part count is 1
+    size x of "organizer" between 60.49mm and 60.51mm
+    size y of "organizer" between 21.99mm and 22.01mm
+}
+
+test "wide eight-slot comb" {
+    given cable_dia = 10mm
+    given count = 8
+    given depth = 30mm
+    given base = 6mm
+    holds
+    size x of "organizer" between 127.99mm and 128.01mm
+}
+
+test "compact three-slot comb" {
+    given cable_dia = 4mm
+    given count = 3
+    given depth = 18mm
+    given base = 3mm
+    holds
+    size x of "organizer" between 34.99mm and 35.01mm
+}
