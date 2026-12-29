@@ -88,3 +88,50 @@ fn walls(wall: Length) -> kernel::PipeOptions {
         tolerance: Tolerance::STANDARD,
     }
 }
+
+impl Solid {
+    /// Sweep one profile along a polyline with tangent circular bends.
+    /// Each segment must have room for the bends at both ends.
+    pub fn rounded_pipe_along(
+        points: &[crate::DimPoint3],
+        bend: impl Into<Dim<Length>>,
+        drawing: &crate::Drawing,
+    ) -> Result<Self> {
+        use crate::parametric::Wave;
+        use kernel::{Direction, V3, Wire};
+        let bend = bend.into();
+        let recipe = Wave::RoundedPipe(points.to_vec(), bend.clone(), drawing.1.clone());
+        let step = "rounded pipe";
+        recipe.tag().unmixed().step(step)?;
+        let bad = |why: &str| crate::Fault::new(crate::FaultCode::BadOptions, step, why);
+        let [profile] = drawing.0.profiles() else {
+            return Err(bad("expected a single profile"));
+        };
+        if points.len() < 3 {
+            return Err(bad("a bend needs at least three points"));
+        }
+        let path: Vec<V3> = points.iter().map(|p| p.value().into()).collect();
+        let mut pieces = Vec::new();
+        let mut start = path[0];
+        for triple in path.windows(3) {
+            let corner = triple[1];
+            let incoming = Direction::new(corner - triple[0]).step(step)?;
+            let a = incoming.vector();
+            let b = Direction::new(triple[2] - corner).step(step)?.vector();
+            // Tangent distance from the corner is r tan(turn / 2).
+            let trim = bend.value().in_mm() * ((a - b).len() / (a + b).len());
+            if !(trim > 0. && trim < (corner - start).len() && trim < (triple[2] - corner).len()) {
+                return Err(bad("the bend does not fit this corner"));
+            }
+            let before = corner - a * trim;
+            let after = corner + b * trim;
+            pieces.push(Wire::line(start, before).step(step)?);
+            pieces.push(Wire::tangent_arc(before, incoming, after).step(step)?);
+            start = after;
+        }
+        pieces.push(Wire::line(start, path[path.len() - 1]).step(step)?);
+        let wire = Wire::joined(&pieces).step(step)?;
+        let made = kernel::sweep(profile, &wire, &Default::default()).swept(Source::RoundedPipe)?;
+        Ok(made.wave(recipe, &[]))
+    }
+}

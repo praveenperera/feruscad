@@ -11,8 +11,10 @@ use feruscad_kernel::{
 };
 use feruscad_units::{Angle, Length, Quantity};
 
-use crate::fault::{Fault, FaultCode, Result};
+use crate::fault::{Fault, FaultCode, InStep, Result};
 use crate::operation::Source;
+use crate::parametric::{Dim, Wave};
+use crate::pattern::checked_count;
 use crate::place::Move;
 use crate::solid::Solid;
 
@@ -440,4 +442,154 @@ pub struct GearMesh {
     pub gap: Length,
     /// How far the second gear turns for one turn of the first. Below zero it turns the other way
     pub ratio: f64,
+}
+
+fn drive_error(e: impl std::fmt::Display) -> Fault {
+    Fault::new(FaultCode::BadOptions, "drive", e.to_string())
+}
+
+// The shared model represents the complete drive in its assembly pose.
+fn grouped(
+    source: Source,
+    recipe: Wave,
+    assembly: std::result::Result<kernel::Assembly, kernel::AssemblyError>,
+) -> Result<Solid> {
+    recipe.tag().unmixed().step("drive")?;
+    let placed = assembly
+        .map_err(drive_error)?
+        .placed_parts()
+        .step("drive")?;
+    let solids = placed.into_iter().map(|p| p.solid).collect::<Vec<_>>();
+    let made = kernel::Solid::grouped(&solids).step("drive")?;
+    Ok(source.make(made).wave(recipe, &[]))
+}
+
+impl Solid {
+    /// A complete spur gear and rack in mesh, with backlash shared equally.
+    pub fn gear_drive(
+        teeth: usize,
+        rack: usize,
+        module: impl Into<Dim<Length>>,
+        thickness: impl Into<Dim<Length>>,
+        backlash: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        Self::gear_drive_dim(teeth as f64, rack as f64, module, thickness, backlash)
+    }
+
+    /// Like [`Self::gear_drive`], with editable integer counts.
+    pub fn gear_drive_dim(
+        teeth: impl Into<Dim<f64>>,
+        rack: impl Into<Dim<f64>>,
+        module: impl Into<Dim<Length>>,
+        thickness: impl Into<Dim<Length>>,
+        backlash: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let teeth = teeth.into();
+        let rack = rack.into();
+        let (m, t, b) = (module.into(), thickness.into(), backlash.into());
+        let flank_thinning = b.value().in_mm() / 2.;
+        let gear = kernel::external_gear(
+            GearSpec {
+                flank_thinning,
+                ..GearSpec::new(checked_count(&teeth)?, m.value().in_mm())
+            },
+            t.value().in_mm(),
+            Default::default(),
+        )
+        .map_err(drive_error)?;
+        let bar = kernel::gear_rack(
+            kernel::RackSpec {
+                flank_thinning,
+                ..kernel::RackSpec::new(checked_count(&rack)?, m.value().in_mm())
+            },
+            t.value().in_mm(),
+        )
+        .map_err(drive_error)?;
+        let drive = kernel::mesh_rack(&gear, &bar).map_err(drive_error)?;
+        grouped(
+            Source::GearDrive,
+            Wave::GearDrive(teeth, rack, m, t, b),
+            drive.assembly("drive"),
+        )
+    }
+
+    /// The crank and wheel of a Geneva drive in their starting pose.
+    pub fn step_drive(
+        steps: usize,
+        distance: impl Into<Dim<Length>>,
+        pin: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        Self::step_drive_dim(steps as f64, distance, pin)
+    }
+
+    /// Like [`Self::step_drive`], with editable integer counts.
+    pub fn step_drive_dim(
+        steps: impl Into<Dim<f64>>,
+        distance: impl Into<Dim<Length>>,
+        pin: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let steps = steps.into();
+        let (d, p) = (distance.into(), pin.into());
+        let drive = kernel::geneva_drive(kernel::GenevaSpec::new(
+            checked_count(&steps)?,
+            d.value().in_mm(),
+            p.value().in_mm(),
+        ))
+        .map_err(drive_error)?;
+        grouped(
+            Source::StepDrive,
+            Wave::StepDrive(steps, d, p),
+            drive.assembly("drive"),
+        )
+    }
+
+    /// The sun, planets and ring of a planetary drive, grouped as one solid.
+    pub fn planetary_gears(
+        sun: usize,
+        planet: usize,
+        planets: usize,
+        module: impl Into<Dim<Length>>,
+        thickness: impl Into<Dim<Length>>,
+        backlash: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        Self::planetary_gears_dim(
+            sun as f64,
+            planet as f64,
+            planets as f64,
+            module,
+            thickness,
+            backlash,
+        )
+    }
+
+    /// Like [`Self::planetary_gears`], with editable integer counts.
+    pub fn planetary_gears_dim(
+        sun: impl Into<Dim<f64>>,
+        planet: impl Into<Dim<f64>>,
+        planets: impl Into<Dim<f64>>,
+        module: impl Into<Dim<Length>>,
+        thickness: impl Into<Dim<Length>>,
+        backlash: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let sun = sun.into();
+        let planet = planet.into();
+        let planets = planets.into();
+        let (m, t, b) = (module.into(), thickness.into(), backlash.into());
+        let spec = kernel::PlanetarySpec::new(
+            m.value().in_mm(),
+            checked_count(&sun)?,
+            checked_count(&planet)?,
+            checked_count(&planets)?,
+        );
+        let drive = kernel::planetary_gear(kernel::PlanetaryGearOptions {
+            backlash: b.value().in_mm(),
+            ..kernel::PlanetaryGearOptions::new(spec, t.value().in_mm())
+        })
+        .map_err(drive_error)?;
+        grouped(
+            Source::PlanetaryGears,
+            Wave::Planetary(sun, planet, planets, m, t, b),
+            drive.assembly("drive"),
+        )
+    }
 }

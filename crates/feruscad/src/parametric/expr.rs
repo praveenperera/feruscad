@@ -12,6 +12,7 @@ use feruscad_units::{
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, InStep};
 use crate::point::{Point2, Point3};
+use crate::{Fit, Printer};
 
 mod sealed {
     pub trait Amount: Sized {
@@ -548,7 +549,7 @@ struct Guard {
 #[derive(Clone, Debug)]
 pub(crate) struct Scope {
     id: ScopeId,
-    parameters: Parameters,
+    pub(super) parameters: Parameters,
     bounds: Vec<Bounds>,
     guards: Vec<Guard>,
 }
@@ -587,6 +588,11 @@ pub(crate) enum CheckName {
 /// ```
 #[derive(Debug)]
 pub struct ParamScope(Scope);
+
+pub(super) enum PrinterRule {
+    Gap(Fit),
+    Hole(Formula),
+}
 
 impl Default for ParamScope {
     fn default() -> Self {
@@ -711,18 +717,65 @@ impl ParamScope {
         dim.formula().ok_or(ScopeError::Mixed)
     }
 
+    /// Register the compensated diameter of an upright hole.
+    pub fn printer_hole(
+        &mut self,
+        name: &str,
+        printer: &Printer,
+        nominal: impl Into<Dim<Length>>,
+    ) -> Result<Param<Length>, ScopeError> {
+        let nominal = self.formula(&nominal.into())?;
+        self.add_rule(name, printer, PrinterRule::Hole(nominal))
+    }
+
+    /// Register one side of a printer fit.
+    pub fn printer_gap(
+        &mut self,
+        name: &str,
+        printer: &Printer,
+        fit: Fit,
+    ) -> Result<Param<Length>, ScopeError> {
+        self.add_rule(name, printer, PrinterRule::Gap(fit))
+    }
+
+    fn add_rule(
+        &mut self,
+        name: &str,
+        printer: &Printer,
+        rule: PrinterRule,
+    ) -> Result<Param<Length>, ScopeError> {
+        let key: Key = name.parse()?;
+        let current = self.parameters();
+        if current.formulas().iter().any(|(k, _)| k == &key) {
+            return Err(ScopeError::Taken(key));
+        }
+        let parameters = solve(
+            current,
+            current.formulas().to_vec(),
+            Some(printer),
+            Some((key.clone(), rule)),
+        )?;
+        self.install(key, parameters)
+    }
+
     fn add<Q: ScalarDim>(&mut self, key: Key, formula: Formula) -> Result<Param<Q>, ScopeError> {
         let mut formulas = self.0.parameters.formulas().to_vec();
         if formulas.iter().any(|(own, _)| *own == key) {
             return Err(ScopeError::Taken(key));
         }
         formulas.push((key.clone(), formula));
+        let parameters = solve(self.parameters(), formulas, None, None)?;
+        self.install(key, parameters)
+    }
+    fn install<Q: ScalarDim>(
+        &mut self,
+        key: Key,
+        parameters: Parameters,
+    ) -> Result<Param<Q>, ScopeError> {
         let parameters = self
             .0
             .integers()
-            .try_fold(Parameters::new(formulas)?, |p, (key, range)| {
-                p.with_integer(&key, range)
-            })?;
+            .try_fold(parameters, |p, (key, range)| p.with_integer(&key, range))?;
         self.0.parameters = parameters;
         Ok(Param {
             scope: self.0.id,
@@ -800,6 +853,10 @@ impl Digested for Scope {
         for (key, formula) in formulas {
             d.text(key.as_str());
             d.text(&formula.to_string());
+            if let Some(rule) = self.parameters.printer_rule(key) {
+                d.text("printer");
+                d.text(rule.fit().unwrap_or("hole"));
+            }
         }
         let checks: Vec<_> = self.checks().collect();
         d.count(checks.len());
@@ -810,4 +867,51 @@ impl Digested for Scope {
             d.text(&own.reason);
         }
     }
+}
+
+// Parameters::for_printer appends its own equations. Carry the original rules
+// across additions to the scope and the automatic dimensions of a capture.
+pub(super) fn solve(
+    current: &Parameters,
+    mut formulas: Vec<(Key, Formula)>,
+    printer: Option<&Printer>,
+    extra: Option<(Key, PrinterRule)>,
+) -> Result<Parameters, FormulaError> {
+    let profile = if let Some(printer) = printer {
+        let profile = Parameters::calibration(
+            printer.nozzle().in_mm(),
+            printer.first_layer().in_mm(),
+            printer.hole(Length::ZERO).in_mm(),
+            Fit::ALL.map(|f| printer.gap(f).in_mm()),
+        )?;
+        if current.printer().is_some_and(|p| p != profile) {
+            return Err(FormulaError::Printer(
+                "the scope and design use different calibrations",
+            ));
+        }
+        profile
+    } else if let Some(profile) = current.printer() {
+        profile
+    } else {
+        return Parameters::new(formulas);
+    };
+    let mut rules = Vec::new();
+    formulas.retain(|(key, _)| {
+        if let Some(rule) = current.printer_rule(key) {
+            rules.push((key.clone(), rule.clone()));
+            false
+        } else {
+            true
+        }
+    });
+    if let Some((key, rule)) = extra {
+        rules.push((
+            key,
+            match rule {
+                PrinterRule::Gap(fit) => Parameters::gap(fit.as_str())?,
+                PrinterRule::Hole(nominal) => Parameters::hole(nominal),
+            },
+        ));
+    }
+    Parameters::for_printer(formulas, profile, rules)
 }

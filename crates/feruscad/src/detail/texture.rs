@@ -286,7 +286,7 @@ impl Solid {
             Ok(whole) => {
                 return Ok(WholeSkin {
                     length: Length::mm(whole.length),
-                    skin: Skin(Arc::new(whole.skin)),
+                    skin: Skin(Arc::new(whole.skin), None),
                 });
             }
             Err(e) => e,

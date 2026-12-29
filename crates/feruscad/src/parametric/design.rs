@@ -49,9 +49,7 @@ fn capture(root: &SolidRecipe, name: &Name, scope: Option<&Scope>) -> Result<Par
     for why in lowered.omissions {
         draft.lose(About::Model, IntentKind::Features, why);
     }
-    draft
-        .parts
-        .push(PlannedPart::from_body(name.clone(), lowered.body));
+    draft.parts.push(lowered.part);
     draft.finish(name)
 }
 
@@ -72,7 +70,7 @@ impl Design {
     /// or no brim, and explicit first-layer relief go with the part. Other fits, motions,
     /// filaments and unsupported print options stay outside the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
-    /// capture is only partial then. The [`Printer`](crate::Printer) stays with the design
+    /// capture is only partial then. The printer calibration is retained for hole and gap rules.
     ///
     /// The model follows sizes that go into a solid as a [`Dim`](crate::Dim). A plain length that was
     /// read out of a parameter or measured on a solid is a literal
@@ -114,6 +112,7 @@ impl Design {
             mating.tag().within(scope)?;
         }
         let mut draft = Draft::new(scope);
+        draft.sizes.printer = Some(printer.clone());
         for part in parts {
             draft.part(part)?;
         }
@@ -310,6 +309,15 @@ impl Draft {
         for body in &bodies {
             let recipe = body.solid().recipe();
             match lower::body(recipe, key_of(body.name())?, &mut self.sizes) {
+                Ok(own) if !is_only && own.part.wave2e_body().is_some() => {
+                    self.sizes = before;
+                    self.lose(
+                        About::Model,
+                        IntentKind::Features,
+                        "Wave 2E construction requires a single-body part",
+                    );
+                    return Ok(());
+                }
                 Ok(own) => lowered.push(own),
                 Err(Error::Unrepresentable { reason, .. }) => {
                     // without one of its bodies it would be another part
@@ -323,7 +331,7 @@ impl Draft {
         }
         let about = |own: &Lowered| About::Body {
             part: name.clone(),
-            body: own.body.name.clone(),
+            body: own.name.clone(),
         };
         for own in &lowered {
             for why in &own.omissions {
@@ -345,8 +353,17 @@ impl Draft {
                 self.lose(about(own), IntentKind::Requirements, why);
             }
         }
-        let (planned, faces) = lowered.into_iter().map(|own| (own.body, own.faces)).unzip();
-        let mut planned = PlannedPart::new_bodies(name.clone(), planned)?;
+        let (mut planned, faces) = if is_only {
+            let own = lowered.pop().unwrap();
+            (own.part, vec![own.faces])
+        } else {
+            let (planned, faces) = lowered
+                .into_iter()
+                .map(|own| (own.part.single_body().unwrap().clone(), own.faces))
+                .unzip();
+            (PlannedPart::new_bodies(name.clone(), planned)?, faces)
+        };
+        planned.name = name.clone();
         planned.print = print;
         planned.print_settings = settings;
         self.parts.push(planned);

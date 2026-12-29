@@ -49,10 +49,12 @@ impl Solid {
     /// A ball rounds every outer edge, and a block grows the solid along the axes. The solid may
     /// have any shape, although one with dents takes long. The tool may have none
     pub fn grown_by(&self, tool: &Self) -> Result<Self> {
-        self.0
-            .minkowski(&tool.0)
-            .around("Minkowski sum")
-            .map(|s| Transform::Minkowski.on(self, [tool]).named(s, "hull"))
+        self.0.minkowski(&tool.0).around("Minkowski sum").map(|s| {
+            Transform::Minkowski
+                .on(self, [tool])
+                .named(s, "hull")
+                .wave(crate::parametric::Wave::Minkowski, &[self, tool])
+        })
     }
 
     /// A solid from points and flat faces with any number of corners each

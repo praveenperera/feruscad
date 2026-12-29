@@ -21,3 +21,5 @@ pub(crate) use pattern::PatternRecipe;
 pub(crate) use profiles2d::{PathRecipe, ProfileRecipe};
 pub(crate) use recipe::*;
 pub(crate) use shapes::{ShapeOpRecipe, ShapeRecipe};
+
+pub(crate) use lower::wave::{Edit, Wave};

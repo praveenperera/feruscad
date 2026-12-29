@@ -26,7 +26,8 @@ pub(super) const POSITION_MM: f64 = 1e-6;
 
 /// A body that a model can hold, with what it lost on the way
 pub(super) struct Lowered {
-    pub body: PlannedBody,
+    pub part: feruscad_files::parametric::PlannedPart,
+    pub name: Key,
     pub omissions: Vec<String>,
     /// Where the faces of the finished solid are in the plan
     pub faces: Names,
@@ -46,10 +47,16 @@ pub(super) fn body(root: &Recipe, name: Key, sizes: &mut Dimensions) -> Result<L
     };
     let mut names = Names::default();
     plan.reserve(root)?;
-    let body = plan.body(root, name, &mut names)?;
+    let part = if wave::applies(root) {
+        plan.wave(root, name.clone(), &mut names)?
+    } else {
+        let body = plan.body(root, name.clone(), &mut names)?;
+        feruscad_files::parametric::PlannedPart::from_body(name.clone(), body)
+    };
     plan.check_mouths()?;
     Ok(Lowered {
-        body,
+        part,
+        name,
         omissions: plan.omissions,
         faces: names,
     })
@@ -177,7 +184,10 @@ impl Plan<'_> {
                     }
                 }
                 Recipe::Pattern { pattern, .. } => pattern.check_limit()?,
-                Recipe::Blend { .. } | Recipe::Hull(_) | Recipe::Boolean { .. } => {
+                Recipe::Wave { .. }
+                | Recipe::Blend { .. }
+                | Recipe::Hull(_)
+                | Recipe::Boolean { .. } => {
                     let tools = recipe.tools();
                     if tools.len() > 1000 - count {
                         return Err(Error::unsupported("too many Boolean tools or hull inputs"));
@@ -881,6 +891,8 @@ fn stock_entry(mut base: &Recipe, outward: Direction, sizes: &mut Dimensions) ->
             | Recipe::CylinderBetween { .. }
             | Recipe::Mechanical(_)
             | Recipe::Shape(_)
+            | Recipe::Wave { .. }
+            | Recipe::Edit { .. }
             | Recipe::Hull(_)
             | Recipe::Blend { .. }
             | Recipe::ShapeOp { .. }
@@ -911,3 +923,6 @@ fn datum(normal: Direction) -> Result<(PlaneName, Plane)> {
         })
         .ok_or_else(|| Error::unsupported("axis is not parallel to a principal axis"))
 }
+
+#[path = "wave.rs"]
+pub(crate) mod wave;

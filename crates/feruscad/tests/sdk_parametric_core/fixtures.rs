@@ -340,6 +340,10 @@ fn advanced_kernel(kind: OperationKind, size: f64) -> Option<feruscad_kernel::So
 }
 
 pub fn edit_and_replay(kind: OperationKind) {
+    if WAVE.contains(&kind) {
+        wave_replay(kind, |m| m);
+        return;
+    }
     let solid = fixture(kind, 1.);
     assert_eq!(solid.construction().operation(), Some(kind));
     let model = capture(&solid);
@@ -419,4 +423,220 @@ pub fn edit_and_replay(kind: OperationKind) {
         model.affected_by(parameter).unwrap().features,
         [(part.name.clone(), body.name.clone(), last.clone())].into()
     );
+}
+
+pub const WAVE: &[OperationKind] = {
+    use OperationKind::*;
+    &[
+        RoundedPipe,
+        ExtrudeTo,
+        Minkowski,
+        Bar,
+        Frame,
+        Roof,
+        GearDrive,
+        StepDrive,
+        PlanetaryGears,
+        Split,
+        FilletEach,
+        VaryingFillet,
+        UnevenChamfer,
+        RemoveFaces,
+        Raised,
+        Engraved,
+        Pierced,
+    ]
+};
+
+fn wave_fixture(kind: OperationKind, size: f64) -> Solid {
+    use OperationKind::*;
+    use feruscad::{Across, Font, RadiusAt, edges};
+    let r = mm(size);
+    let stock = || {
+        Solid::block(
+            mm(if kind == RemoveFaces { size } else { 30. }),
+            mm(20.),
+            mm(10.),
+            Point3::ORIGIN,
+        )
+        .unwrap()
+        .named("plate")
+        .unwrap()
+    };
+    let edge = |s: &Solid| s.find_edges(&edges().at(at(0., -10., 5.))).unwrap();
+    let a = Point3::ORIGIN;
+    let b = at(10., 0., 0.);
+    let c = at(10., 12., 0.);
+    match kind {
+        RoundedPipe => Solid::rounded_pipe_along(
+            &[a.into(), b.into(), c.into()],
+            r,
+            &Loop::circle(mm(0.6)).unwrap().drawing(),
+        ),
+        ExtrudeTo => Loop::rectangle(mm(4.), mm(4.))
+            .unwrap()
+            .drawing()
+            .extrude_to(Plane::level(mm(-12.)).unwrap(), &stock(), r),
+        Minkowski => stock().grown_by(&Solid::block(mm(4.), mm(3.), r, a).unwrap()),
+        Bar => feruscad::Bar::new(a, b, r).solid(),
+        Frame => Solid::frame(
+            &[feruscad::Bar::new(a, b, r), feruscad::Bar::new(b, c, r)],
+            &Default::default(),
+        ),
+        Roof => Loop::rectangle(mm(12.), mm(10.))
+            .unwrap()
+            .drawing()
+            .roof(degrees(size)),
+        GearDrive => Solid::gear_drive(20, 12, mm(2.), r, mm(0.2)),
+        StepDrive => Solid::step_drive(6, r, mm(6.)),
+        PlanetaryGears => Solid::planetary_gears(15, 12, 3, mm(3.), r, mm(0.2)),
+        Split => {
+            return stock()
+                .halved(Plane::level(r).unwrap())
+                .unwrap()
+                .front
+                .unwrap();
+        }
+        FilletEach => {
+            let s = stock();
+            s.fillet_each(&[
+                (edge(&s), r),
+                (s.find_edges(&edges().at(at(0., 10., 5.))).unwrap(), mm(0.8)),
+            ])
+        }
+        VaryingFillet => {
+            let s = stock();
+            s.fillet_varying(
+                &edge(&s),
+                &[
+                    RadiusAt {
+                        part: 0.,
+                        radius: r,
+                    },
+                    RadiusAt {
+                        part: 1.,
+                        radius: mm(2.),
+                    },
+                ],
+            )
+        }
+        UnevenChamfer => {
+            let s = stock();
+            s.chamfer_from(
+                &edge(&s),
+                &s.named_faces(&FaceName::feature("plate").end()).unwrap(),
+                r,
+                Across::Far(mm(2.)),
+            )
+        }
+        RemoveFaces => {
+            let s = stock();
+            let rounded = s
+                .fillet_each(&[(edge(&s), mm(1.))])
+                .unwrap()
+                .with_new_faces_named("round", &s)
+                .unwrap();
+            rounded.without_faces(&rounded.named_faces(&FaceName::feature("round")).unwrap())
+        }
+        Raised | Engraved | Pierced => {
+            let s = stock();
+            let skin = s.skin_at(at(-4., -4., 5.), Direction::Y).unwrap();
+            let font = Font::parse(include_bytes!(
+                "../../../../fonts/inter/Inter-Bold-subset.ttf"
+            ))
+            .unwrap();
+            let text = font.draw("H", r).unwrap();
+            match kind {
+                Raised => s.raised(&text, &skin, mm(1.)),
+                Engraved => s.engraved(&text, &skin, mm(1.)),
+                _ => s.pierced(&text, &skin),
+            }
+        }
+        _ => unreachable!(),
+    }
+    .unwrap()
+}
+
+pub fn wave_replay(kind: OperationKind, reopen: impl FnOnce(ParametricModel) -> ParametricModel) {
+    use OperationKind::*;
+    use feruscad::{Design, Part, Printer, Requirement, Status};
+    let size = match kind {
+        RemoveFaces => 30.,
+        Roof => 40.,
+        StepDrive => 50.,
+        GearDrive => 3.,
+        PlanetaryGears => 5.,
+        Raised | Engraved | Pierced => 6.,
+        RoundedPipe => 3.,
+        _ => 1.25,
+    };
+    let value = |x| {
+        if kind == Roof {
+            Formula::degrees(x)
+        } else {
+            Formula::mm(x)
+        }
+    };
+    let solid = wave_fixture(kind, size);
+    assert_eq!(solid.construction().operation(), Some(kind));
+    let part = Part::new("sample", &solid).unwrap();
+    let room = Requirement::fits_in(&part, (mm(500.), mm(500.), mm(500.))).unwrap();
+    let design = Design::new(&Printer::unmeasured(), vec![part], vec![], vec![room]).unwrap();
+    let model = reopen(design.to_parametric().unwrap().into_complete().unwrap());
+    assert!(model.parts()[0].wave2e_body().is_some());
+    let check = |model: &ParametricModel, expected: &Solid| {
+        let rebuilt = model.rebuild().unwrap();
+        let actual = &rebuilt.parts()[0].single_body().unwrap().solid;
+        assert!(
+            (actual.volume() - expected.volume().in_mm3()).abs() < 1e-5,
+            "{kind:?}"
+        );
+        assert!(
+            actual
+                .bounds()
+                .low
+                .distance_to(expected.bounds().low().into())
+                < 1e-6
+        );
+        assert!(
+            actual
+                .bounds()
+                .high
+                .distance_to(expected.bounds().high().into())
+                < 1e-6
+        );
+        assert_eq!(rebuilt.model().requirements().len(), 3);
+        assert!(
+            rebuilt
+                .model()
+                .requirements()
+                .all(|(_, s)| *s == Status::Measured)
+        );
+        rebuilt
+    };
+    let built = check(&model, &solid);
+    let keys = model
+        .parameters()
+        .formulas()
+        .iter()
+        .filter(|(_, f)| *f == value(size))
+        .map(|(k, _)| k)
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 1, "{kind:?}");
+    let changed = size * 1.2;
+    let edited = built
+        .model()
+        .with_parameter(keys[0], value(changed))
+        .unwrap();
+    assert!(
+        edited
+            .requirements()
+            .all(|(_, s)| matches!(s, Status::Invalidated { .. }))
+    );
+    let expected = wave_fixture(kind, changed);
+    assert!(
+        (expected.volume().in_mm3() - solid.volume().in_mm3()).abs() > 1e-4,
+        "{kind:?}"
+    );
+    check(&edited, &expected);
 }

@@ -169,15 +169,36 @@ impl Drawing {
     /// of its own. That gap is measured along the way, so beside a face that leans by 45 degrees it
     /// is only 0.7 times as wide. All of the drawing has to start in the open
     pub fn extrude_to(&self, plane: Plane, solid: &Solid, into: Length) -> Result<Solid> {
+        self.extrude_to_dim(plane, solid, into)
+    }
+
+    /// Extrude up to another solid with a formula for the overlap.
+    pub fn extrude_to_dim(
+        &self,
+        plane: Plane,
+        solid: &Solid,
+        into: impl Into<Dim<Length>>,
+    ) -> Result<Solid> {
+        let into = into.into();
+        self.1
+            .tag()
+            .with(solid.recipe().tag())
+            .with(into.tag())
+            .unmixed()
+            .step("extrude to")?;
         let sheet = (*self.0).clone().on(plane.0);
         sheet
-            .extrude_to(&solid.0, into.in_mm(), Tolerance::STANDARD)
+            .extrude_to(&solid.0, into.value().in_mm(), Tolerance::STANDARD)
             .map(|s| {
                 Transform::ExtrudeTo
                     .on(solid, [])
                     .with(self)
-                    .with(&(plane, into))
+                    .with(&(plane, into.value()))
                     .finish(s)
+                    .wave(
+                        crate::parametric::Wave::ExtrudeTo(plane.0, self.1.clone(), into),
+                        &[solid],
+                    )
             })
             .map_err(|e| Fault::of_sweep("extrude up to a solid", e, None))
     }
@@ -271,10 +292,31 @@ impl Solid {
     /// [`FreeSurface::loft`](crate::FreeSurface::loft) also follows guides, and can be told in which
     /// direction the walls leave the first and the last outline
     pub fn loft(sections: &[(Drawing, Plane)], options: &LoftOptions) -> Result<Self> {
+        Self::loft_dim(
+            &sections
+                .iter()
+                .map(|(d, p)| (d.clone(), (*p).into()))
+                .collect::<Vec<_>>(),
+            options,
+        )
+    }
+
+    /// Loft through symbolic elevations. Fixed planes can be passed with `.into()`.
+    pub fn loft_dim(
+        sections: &[(Drawing, crate::DimPlane)],
+        options: &LoftOptions,
+    ) -> Result<Self> {
         let step = "loft";
+        ScopeTag::all(sections.iter().map(|(d, p)| {
+            d.1.tag()
+                .with(p.height.as_ref().map_or(ScopeTag::Literal, Dim::tag))
+        }))
+        .unmixed()
+        .step(step)?;
+
         let sheets: Vec<kernel::Sheet> = sections
             .iter()
-            .map(|(drawing, plane)| (*drawing.0).clone().on(plane.0))
+            .map(|(drawing, plane)| (*drawing.0).clone().on(plane.plane.0))
             .collect();
         let [first, others @ ..] = &sheets[..] else {
             return Err(Fault::new(
@@ -305,7 +347,10 @@ impl Solid {
                 return made;
             }
             made.with_shape(ShapeRecipe::Loft(
-                sections.iter().map(|(d, p)| (d.1.clone(), p.0)).collect(),
+                sections
+                    .iter()
+                    .map(|(d, p)| (d.1.clone(), p.clone()))
+                    .collect(),
             ))
         })
         .map_err(|e| match (e, options.course) {

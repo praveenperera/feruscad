@@ -38,8 +38,14 @@ pub use texture::{HeightMap, OpenEnds, Texture, TextureSpan, Textured, WholeSkin
 /// other face that turns around an axis keeps lengths along its side and around the place. It fits
 /// the solid that it was made from and everything made from that one, so several drawings can share
 /// it
-#[derive(Clone, Debug, PartialEq)]
-pub struct Skin(Arc<kernel::Skin>);
+#[derive(Clone, Debug)]
+pub struct Skin(Arc<kernel::Skin>, Option<(Point3, Direction)>);
+
+impl PartialEq for Skin {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
 
 impl Digested for Skin {
     fn digest_into(&self, d: &mut Digester) {
@@ -64,8 +70,25 @@ impl Digested for Projection {
 }
 
 impl Skin {
+    fn record(
+        &self,
+        made: Solid,
+        base: &Solid,
+        drawing: &Drawing,
+        kind: crate::OperationKind,
+        depth: Option<Length>,
+    ) -> Solid {
+        match self.1 {
+            Some((at, up)) => made.wave_edit(
+                base,
+                crate::parametric::Edit::Letters(drawing.1.clone(), at, up, kind, depth),
+            ),
+            None => made,
+        }
+    }
+
     pub(crate) fn of_kernel(skin: &kernel::Skin) -> Self {
-        Self(Arc::new(skin.clone()))
+        Self(Arc::new(skin.clone()), None)
     }
 
     /// The place on the part for a point of the drawing, at a height over the surface
@@ -187,10 +210,11 @@ impl Solid {
     /// Works on flat faces and on all that turn around an axis: cylinders, cones, balls, rings and
     /// the sides of a vase, from outside and in a hole
     pub fn skin_at(&self, at: impl Into<Point3>, up: Direction) -> Result<Skin> {
-        let found = self.0.skin_at(at.into().into(), up.0);
+        let at = at.into();
+        let found = self.0.skin_at(at.into(), up.0);
         let other = "drop the drawing onto the face along a direction instead";
         found
-            .map(|s| Skin(Arc::new(s)))
+            .map(|s| Skin(Arc::new(s), Some((at, up))))
             .map_err(|e| self.skin_fault("place on a face", e, other))
     }
 
@@ -204,12 +228,19 @@ impl Solid {
                 self.0.raised(areas, &on.0, mm, Tolerance::STANDARD)
             })
             .map(|s| {
-                Transform::Raised
+                let made = Transform::Raised
                     .on(self, [])
                     .with(drawing)
                     .with(on)
                     .with(&height)
-                    .finish(s)
+                    .finish(s);
+                on.record(
+                    made,
+                    self,
+                    drawing,
+                    crate::OperationKind::Raised,
+                    Some(height),
+                )
             })
     }
 
@@ -224,12 +255,19 @@ impl Solid {
                 self.0.engraved(areas, &on.0, mm, Tolerance::STANDARD)
             })
             .map(|s| {
-                Transform::Engraved
+                let made = Transform::Engraved
                     .on(self, [])
                     .with(drawing)
                     .with(on)
                     .with(&depth)
-                    .finish(s)
+                    .finish(s);
+                on.record(
+                    made,
+                    self,
+                    drawing,
+                    crate::OperationKind::Engraved,
+                    Some(depth),
+                )
             })
     }
 
@@ -242,11 +280,12 @@ impl Solid {
             .0
             .pierced(drawing.0.profiles(), &on.0, Tolerance::STANDARD);
         made.map(|s| {
-            Transform::Pierced
+            let made = Transform::Pierced
                 .on(self, [])
                 .with(drawing)
                 .with(on)
-                .finish(s)
+                .finish(s);
+            on.record(made, self, drawing, crate::OperationKind::Pierced, None)
         })
         .map_err(|e| {
             let fault = Step::Pierce.fault(e);

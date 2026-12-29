@@ -121,6 +121,10 @@ impl<'a> Equations<'a> {
         if let Some(known) = self.known.get(key) {
             return known.clone();
         }
+        // A printer edit can change this equation independently of its nominal input.
+        if self.parameters.printer_rule(key).is_some() {
+            return Sum::one_of(key.to_string());
+        }
         let equation = self
             .parameters
             .formulas()

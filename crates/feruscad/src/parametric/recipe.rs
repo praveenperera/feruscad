@@ -48,6 +48,7 @@ pub(crate) enum Outline {
     Polygon(Vec<DimPoint2>),
     Profile(Box<super::ProfileRecipe>),
     Solved(Arc<SketchRecipe>, Vec<Pin>),
+    Text(String, crate::Font, Dim<Length>),
     Unsupported,
 }
 
@@ -60,6 +61,7 @@ impl Outline {
             Self::Profile(profile) => profile.tag(),
             Self::Polygon(corners) => ScopeTag::all(corners.iter().map(DimPoint2::tag)),
             Self::Solved(sketch, _) => sketch.tag(),
+            Self::Text(_, _, size) => size.tag(),
             Self::Unsupported => ScopeTag::Literal,
         }
     }
@@ -78,7 +80,7 @@ impl Outline {
                     |own: &_| matches!(own, DimSketchRule::Distance(..) | DimSketchRule::Angle(..));
                 self.tag() != ScopeTag::Literal || sketch.rules.iter().any(is_size)
             }
-            Self::Unsupported => false,
+            Self::Text(..) | Self::Unsupported => false,
         }
     }
 }
@@ -251,7 +253,7 @@ impl Drop for RecipeNode {
                 continue;
             };
             next = match recipe {
-                SolidRecipe::Hull(tools) => {
+                SolidRecipe::Wave { tools, .. } | SolidRecipe::Hull(tools) => {
                     pending.extend(tools);
                     None
                 }
@@ -269,7 +271,8 @@ impl Drop for RecipeNode {
                     }
                     Some(base)
                 }
-                SolidRecipe::Pattern { base, .. }
+                SolidRecipe::Edit { base, .. }
+                | SolidRecipe::Pattern { base, .. }
                 | SolidRecipe::ShapeOp { base, .. }
                 | SolidRecipe::Shift { base, .. }
                 | SolidRecipe::Turn { base, .. }
@@ -293,6 +296,14 @@ impl Drop for RecipeNode {
 
 #[derive(Debug)]
 pub(crate) enum SolidRecipe {
+    Wave {
+        source: Box<super::Wave>,
+        tools: Vec<Arc<Self>>,
+    },
+    Edit {
+        base: Arc<Self>,
+        edit: Box<super::Edit>,
+    },
     Blend {
         base: Arc<Self>,
         other: Arc<Self>,
@@ -404,14 +415,15 @@ impl SolidRecipe {
     pub fn tools(&self) -> &[Arc<Self>] {
         match self {
             Self::Blend { other, .. } => std::slice::from_ref(other),
-            Self::Hull(tools) | Self::Boolean { tools, .. } => tools,
+            Self::Wave { tools, .. } | Self::Hull(tools) | Self::Boolean { tools, .. } => tools,
             _ => &[],
         }
     }
 
     pub fn base(&self) -> Option<&Arc<Self>> {
         match self {
-            Self::ShapeOp { base, .. }
+            Self::Edit { base, .. }
+            | Self::ShapeOp { base, .. }
             | Self::Blend { base, .. }
             | Self::Shift { base, .. }
             | Self::Turn { base, .. }
@@ -423,7 +435,8 @@ impl SolidRecipe {
             | Self::Punch { base, .. }
             | Self::Finish { base, .. }
             | Self::Named { base, .. } => Some(base),
-            Self::Shape(_)
+            Self::Wave { .. }
+            | Self::Shape(_)
             | Self::Hull(_)
             | Self::Block { .. }
             | Self::Mechanical(_)
@@ -455,7 +468,8 @@ impl SolidRecipe {
         }
         matches!(
             own,
-            Self::Shape(_)
+            Self::Wave { .. }
+                | Self::Shape(_)
                 | Self::Hull(_)
                 | Self::ShapeOp { .. }
                 | Self::Blend { .. }
@@ -506,7 +520,8 @@ impl SolidRecipe {
     /// number
     fn is_editable(&self) -> bool {
         match self {
-            Self::Shape(_)
+            Self::Wave { .. }
+            | Self::Shape(_)
             | Self::Hull(_)
             | Self::Block { .. }
             | Self::Mechanical(_)
@@ -519,7 +534,7 @@ impl SolidRecipe {
             | Self::Punch { .. }
             | Self::Pattern { .. }
             | Self::Finish { .. } => true,
-            Self::ShapeOp { .. } | Self::Blend { .. } => true,
+            Self::Edit { .. } | Self::ShapeOp { .. } | Self::Blend { .. } => true,
             Self::Shift { by, .. } => *by != Point3::ORIGIN.into(),
             Self::Imported(_)
             | Self::Placed { .. }
@@ -620,6 +635,8 @@ impl SolidRecipe {
 
     fn own_tag(&self) -> ScopeTag {
         match self {
+            Self::Wave { source, .. } => source.tag(),
+            Self::Edit { edit, .. } => edit.tag(),
             Self::Pattern { pattern, .. } => pattern.tag(),
             Self::Mechanical(m) => m.tag(),
             Self::Shape(shape) => shape.tag(),
@@ -716,7 +733,9 @@ impl SolidRecipe {
                 matches!(edges.1, EdgeOrigin::Filter(_)) || !lie_evenly(edges, normal)
             }
             // nothing tells how it is made
-            Self::Pattern { .. }
+            Self::Edit { .. }
+            | Self::Pattern { .. }
+            | Self::Wave { .. }
             | Self::Shape(_)
             | Self::Hull(_)
             | Self::ShapeOp { .. }

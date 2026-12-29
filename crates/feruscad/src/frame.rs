@@ -10,6 +10,7 @@ use feruscad_units::{Angle, Length};
 use crate::digest::{Digested, Digester};
 use crate::fault::{Fault, FaultCode, FaultPlace, InStep, Result, coded};
 use crate::operation::{Source, Transform};
+use crate::parametric::{Dim, DimPoint3, Wave};
 use crate::point::Point3;
 use crate::solid::Solid;
 
@@ -52,15 +53,7 @@ impl Bar {
 
     /// The bar alone, with flat ends
     pub fn solid(&self) -> Result<Solid> {
-        let radius = self.radius.in_mm();
-        kernel::rod(
-            self.from.into(),
-            self.to.into(),
-            radius,
-            Tolerance::STANDARD,
-        )
-        .step("bar")
-        .map(|s| Source::Bar.make(s))
+        Solid::bar_dim(self.from, self.to, self.radius)
     }
 
     /// How far it leans from upright, from 0 to 90 degrees
@@ -75,6 +68,45 @@ impl Bar {
 }
 
 impl Solid {
+    /// A round bar with editable endpoints and radius.
+    pub fn bar_dim(
+        from: impl Into<DimPoint3>,
+        to: impl Into<DimPoint3>,
+        radius: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let (from, to, radius) = (from.into(), to.into(), radius.into());
+        let recipe = Wave::Bar(from.clone(), to.clone(), radius.clone());
+        recipe.tag().unmixed().step("bar")?;
+        let solid = kernel::rod(
+            from.value().into(),
+            to.value().into(),
+            radius.value().in_mm(),
+            Tolerance::STANDARD,
+        )
+        .step("bar")?;
+        Ok(Source::Bar.make(solid).wave(recipe, &[]))
+    }
+
+    /// Join equal-radius bars between indexed points. Each endpoint keeps its formulas.
+    pub fn frame_dim(
+        points: &[DimPoint3],
+        bars: &[(usize, usize)],
+        radius: impl Into<Dim<Length>>,
+    ) -> Result<Self> {
+        let radius = radius.into();
+        let recipe = Wave::Frame(points.to_vec(), bars.to_vec(), radius.clone());
+        recipe.tag().unmixed().step("frame")?;
+        let vertices = points.iter().map(|p| p.value().into()).collect::<Vec<_>>();
+        let solid = kernel::frame(
+            &vertices,
+            bars,
+            BarRadius::Even(radius.value().in_mm()),
+            &Default::default(),
+        )
+        .map_err(|e| of_frame(e, &FrameOptions::default()))?;
+        Ok(Source::Frame.make(solid).wave(recipe, &[]))
+    }
+
     /// Joins round bars into one solid, with a ball around each point where they end
     ///
     /// Bars that start or end at the same point meet there. They may also cross in the middle
@@ -116,7 +148,24 @@ impl Solid {
                         .on(trim, [])
                         .with(&parameters)
                         .named(s, "wire frame"),
-                    None => Source::Frame.evaluated(s, "wire frame", Some(parameters)),
+                    None => {
+                        let solid = Source::Frame.evaluated(s, "wire frame", Some(parameters));
+                        if how.ball.is_none()
+                            && how.bodies == FrameBodies::One
+                            && bars.iter().all(|b| b.radius == bars[0].radius)
+                        {
+                            solid.wave(
+                                Wave::Frame(
+                                    points.into_iter().map(|p| Point3::from(p).into()).collect(),
+                                    pairs,
+                                    bars[0].radius.into(),
+                                ),
+                                &[],
+                            )
+                        } else {
+                            solid
+                        }
+                    }
                 }
             })
             .map_err(|e| of_frame(e, how))

@@ -43,7 +43,7 @@ pub(crate) enum ShapeRecipe {
         axis: Axis,
         angle: Dim<Angle>,
     },
-    Loft(Vec<(Arc<DrawingRecipe>, Plane)>),
+    Loft(Vec<(Arc<DrawingRecipe>, crate::DimPlane)>),
     Tube {
         arm: Arc<PipeArm>,
         wall: Dim<Length>,
@@ -132,8 +132,32 @@ pub(super) fn section(
     plane: &Plane,
     sizes: &mut Dimensions,
 ) -> Result<(PlannedSection, [Formula; 2])> {
+    section_at(drawing, plane, None, sizes)
+}
+fn section_at(
+    drawing: &DrawingRecipe,
+    plane: &Plane,
+    height: Option<&Dim<Length>>,
+    sizes: &mut Dimensions,
+) -> Result<(PlannedSection, [Formula; 2])> {
     let (shift, drawing) = drawing.anchored()?;
     let [dx, dy] = [exact(&shift.x), exact(&shift.y)];
+    let on = section_plane(plane, height, [dx.clone(), dy.clone()], sizes);
+    Ok((
+        PlannedSection {
+            on,
+            sketch: drawing.sketch(sizes)?,
+        },
+        [dx, dy],
+    ))
+}
+
+pub(super) fn section_plane(
+    plane: &Plane,
+    height: Option<&Dim<Length>>,
+    [dx, dy]: [Formula; 2],
+    sizes: &mut Dimensions,
+) -> PlannedPlane {
     let V3 { x, y, z } = plane.origin();
     let u = plane.x().vector();
     let v = plane.y().vector();
@@ -143,22 +167,17 @@ pub(super) fn section(
         ("plane_z", z, u.z, v.z),
     ]
     .map(|(label, c, a, b)| {
-        let at = if c == 0. {
+        let at = if let ("plane_z", Some(h)) = (label, height) {
+            sizes.size(plane, label, h)
+        } else if c == 0. {
             Formula::mm(0.)
         } else {
             sizes.size(plane, label, &Dim::fixed(Length::mm(c)))
         };
         at + dx.clone() * a + dy.clone() * b
     });
-    let on = PlannedPlane::facing(origin, direction(Direction(plane.normal())))
-        .with_x(direction(Direction(plane.x())));
-    Ok((
-        PlannedSection {
-            on,
-            sketch: drawing.sketch(sizes)?,
-        },
-        [dx, dy],
-    ))
+    PlannedPlane::facing(origin, direction(Direction(plane.normal())))
+        .with_x(direction(Direction(plane.x())))
 }
 
 pub(super) fn centerline(path: &Wire, sizes: &mut Dimensions) -> Result<PlannedPath3D> {
@@ -216,7 +235,10 @@ impl ShapeRecipe {
                 ScopeTag::all([ring.tag(), tube.tag(), center.tag()])
             }
             Self::Revolve { drawing, angle, .. } => drawing.tag().with(angle.tag()),
-            Self::Loft(sections) => ScopeTag::all(sections.iter().map(|(d, _)| d.tag())),
+            Self::Loft(sections) => ScopeTag::all(sections.iter().map(|(d, p)| {
+                d.tag()
+                    .with(p.height.as_ref().map_or(ScopeTag::Literal, Dim::tag))
+            })),
             Self::Tube { wall, .. } => wall.tag(),
             Self::Pipe { radius, path } => radius.tag().with(path.1.tag()),
         }
@@ -266,7 +288,9 @@ impl ShapeRecipe {
             Self::Loft(sections) => PlannedShape::Loft {
                 sections: sections
                     .iter()
-                    .map(|(d, p)| section(d, p, sizes).map(|(s, _)| s))
+                    .map(|(d, p)| {
+                        section_at(d, &p.plane.0, p.height.as_ref(), sizes).map(|(s, _)| s)
+                    })
                     .collect::<Result<_>>()?,
             },
             Self::Tube { arm, wall, passage } => {

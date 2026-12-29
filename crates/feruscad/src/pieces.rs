@@ -136,11 +136,24 @@ impl Resize {
 impl Solid {
     /// Cuts it along a plane. A side without material is `None`
     pub fn halved(&self, at: Plane) -> Result<Halves> {
-        let kernel::Halves { front, back } = self.0.halved(at.0).step("halve")?;
-        let split = Transform::Split.on(self, []).with(&at).shared();
+        self.halved_dim(at.into())
+    }
+
+    /// Split at a plane whose elevation can be a formula.
+    pub fn halved_dim(&self, at: crate::DimPlane) -> Result<Halves> {
+        let kernel::Halves { front, back } = self.0.halved(at.plane.0).step("halve")?;
+        let split = Transform::Split.on(self, []).with(&at.plane).shared();
         Ok(Halves {
-            front: front.map(|s| split.piece(s)),
-            back: back.map(|s| split.piece(s)),
+            front: front.map(|s| {
+                split
+                    .piece(s)
+                    .wave_edit(self, crate::parametric::Edit::Split(at.clone(), true))
+            }),
+            back: back.map(|s| {
+                split
+                    .piece(s)
+                    .wave_edit(self, crate::parametric::Edit::Split(at, false))
+            }),
         })
     }
 
@@ -222,9 +235,19 @@ impl Drawing {
     /// Slopes over a hole rise away from it. The eaves lie on the ground, and the angle is from 1
     /// to 89 degrees
     pub fn roof(&self, slope: Angle) -> Result<Solid> {
+        self.roof_dim(slope)
+    }
+    /// A roof whose slope can be a formula.
+    pub fn roof_dim(&self, slope: impl Into<Dim<Angle>>) -> Result<Solid> {
+        let slope = slope.into();
+        slope.tag().with(self.1.tag()).unmixed().step("roof")?;
         self.0
-            .roof(slope.in_degrees(), Tolerance::STANDARD)
+            .roof(slope.value().in_degrees(), Tolerance::STANDARD)
             .step("roof")
-            .map(|s| Source::Roof.make(s))
+            .map(|s| {
+                Source::Roof
+                    .make(s)
+                    .wave(crate::parametric::Wave::Roof(self.1.clone(), slope), &[])
+            })
     }
 }

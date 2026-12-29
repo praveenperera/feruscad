@@ -5,8 +5,9 @@ use std::sync::Arc;
 use feruscad_kernel::{self as kernel, FontError, RoundLetters, TextAlign, TextError, TextSpacing};
 use feruscad_units::Length;
 
+use crate::Dim;
 use crate::drawing::Drawing;
-use crate::fault::{Fault, FaultCode, Result};
+use crate::fault::{Fault, FaultCode, InStep, Result};
 
 /// A TrueType or OpenType font
 #[derive(Clone, Debug)]
@@ -98,8 +99,19 @@ impl Font {
 
     /// The same with other spacing and alignment, or along a circle
     pub fn draw_with(&self, text: &str, size: Length, options: &TextOptions) -> Result<Drawing> {
+        self.draw_size(text, size.into(), options)
+    }
+
+    /// Text with an editable font size for raised, engraved or pierced details.
+    pub fn draw_dim(&self, text: &str, size: impl Into<Dim<Length>>) -> Result<Drawing> {
+        self.draw_size(text, size.into(), &TextOptions::default())
+    }
+
+    fn draw_size(&self, text: &str, size: Dim<Length>, options: &TextOptions) -> Result<Drawing> {
+        size.tag().unmixed().step("text")?;
+        let standard = *options == TextOptions::default();
         let options = kernel::TextOptions {
-            size: size.in_mm(),
+            size: size.value().in_mm(),
             align: options.align,
             spacing: options.spacing(),
             round_letters: options.round_letters,
@@ -107,7 +119,13 @@ impl Font {
             ..kernel::TextOptions::default()
         };
         let made = self.0.draw(text, &options).map_err(refused)?;
-        Ok(Drawing::from(made))
+        let mut drawing = Drawing::from(made);
+        if standard {
+            Arc::make_mut(&mut drawing.1).outer = crate::parametric::LoopRecipe::new(
+                crate::parametric::Outline::Text(text.into(), self.clone(), size),
+            );
+        }
+        Ok(drawing)
     }
 
     /// The room that a text takes on a straight line, without drawing it

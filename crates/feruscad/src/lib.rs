@@ -238,7 +238,7 @@ pub use pictures::{Look, LookError, LookFrom, Looked, LookedPart, Pictures};
 pub use piece::PrintedPiece;
 pub use pieces::{Halves, Resize};
 pub use pipe::PipeArm;
-pub use place::{Axis, Direction, Move, Plane};
+pub use place::{Axis, DimPlane, Direction, Move, Plane};
 pub use plates::{MovedPart, PartPlace};
 pub use point::{Point2, Point3, polar};
 pub use print::{File, Leftovers, Project, Saved, Skipped, save};

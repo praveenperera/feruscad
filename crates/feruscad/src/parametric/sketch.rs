@@ -72,6 +72,8 @@ impl DimPoint2 {
 /// The parameters of a model: those of its scope, and one for each literal size of the builder
 #[derive(Clone, Default)]
 pub(super) struct Dimensions {
+    calibration: Parameters,
+    pub(super) printer: Option<crate::Printer>,
     keys: BTreeMap<(*const (), String), Key>,
     formulas: Vec<(Key, Formula)>,
     integers: Vec<(Key, std::ops::RangeInclusive<i32>)>,
@@ -81,6 +83,7 @@ pub(super) struct Dimensions {
 impl Dimensions {
     pub fn of(scope: Option<&Scope>) -> Self {
         Self {
+            calibration: scope.map(|s| s.parameters.clone()).unwrap_or_default(),
             integers: scope.into_iter().flat_map(Scope::integers).collect(),
             formulas: scope.map_or_else(Vec::new, |own| own.formulas().to_vec()),
             ranges: scope
@@ -140,7 +143,12 @@ impl Dimensions {
 
     pub fn parameters(&self) -> Result<Parameters> {
         Ok(self.integers.iter().try_fold(
-            Parameters::new(self.formulas.clone())?,
+            super::expr::solve(
+                &self.calibration,
+                self.formulas.clone(),
+                self.printer.as_ref(),
+                None,
+            )?,
             |p, (key, bounds)| p.with_integer(key, bounds.clone()),
         )?)
     }
@@ -350,7 +358,7 @@ impl Profile {
             ),
             Outline::Solved(sketch, pins) => self.solved(sketch, shift, pins, sizes),
             Outline::Profile(p) => PlannedLoop::Profile2d(p.lower(self, shift, sizes)?),
-            Outline::Unsupported => {
+            Outline::Text(..) | Outline::Unsupported => {
                 return Err(ParametricError::unsupported(
                     "drawing has no editable outline",
                 ));
@@ -378,7 +386,10 @@ impl LoopRecipe {
             Outline::Polygon(points) => {
                 exact(&points.iter().map(|p| p.along(axis)).reduce(Dim::max)?)
             }
-            Outline::Solved(..) | Outline::Profile(_) | Outline::Unsupported => return None,
+            Outline::Solved(..)
+            | Outline::Profile(_)
+            | Outline::Text(..)
+            | Outline::Unsupported => return None,
         };
         Some(exact(&self.shift.along(axis)) + distance)
     }

@@ -134,7 +134,33 @@ const LEVEL: f64 = 1e-4;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plane(pub(crate) kernel::Plane);
 
+/// A loft section plane with an optional formula for its elevation.
+#[derive(Clone, Debug)]
+pub struct DimPlane {
+    pub(crate) plane: Plane,
+    pub(crate) height: Option<crate::Dim<Length>>,
+}
+
+impl From<Plane> for DimPlane {
+    fn from(plane: Plane) -> Self {
+        Self {
+            plane,
+            height: None,
+        }
+    }
+}
+
 impl Plane {
+    /// A horizontal section at an editable height for [`crate::Solid::loft_dim`].
+    pub fn level_dim(height: impl Into<crate::Dim<Length>>) -> Result<DimPlane> {
+        let height = height.into();
+        height.tag().unmixed().step("plane")?;
+        Ok(DimPlane {
+            plane: Self::level(height.value())?,
+            height: Some(height),
+        })
+    }
+
     /// The plane of a drawing: x to the right, y to the back, and it faces up
     pub fn ground() -> Self {
         let name = kernel::PlaneName::Xy;
