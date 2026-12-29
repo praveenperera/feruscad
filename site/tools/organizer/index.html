@@ -5,28 +5,35 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Custom drawer organizer for 3D printing · FerusCAD</title>
 <meta name="description" content="Enter your drawer size and what goes in it. Get a 3D printable organizer with a fitted compartment for every object, split to fit your printer, as .3mf and editable .fcad.">
-<link rel="canonical" href="https://feruscad.com/organizer/">
+<link rel="canonical" href="https://feruscad.com/tools/organizer/">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://feruscad.com/organizer/">
+<meta property="og:url" content="https://feruscad.com/tools/organizer/">
 <meta property="og:title" content="Custom drawer organizer for 3D printing">
 <meta property="og:description" content="Enter your drawer size and what goes in it. Get a 3D printable organizer with a fitted compartment for every object.">
 <meta property="og:image" content="https://feruscad.com/demos/drawer-organizer/render.webp">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="../icon.svg" type="image/svg+xml">
-<link rel="preload" href="../fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="../../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../../fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../style.css">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
+<script type="module" src="../../nav.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top wrap">
-  <a class="brand" href="../"><img src="../icon.svg" width="34" height="34" alt="">FerusCAD</a>
+  <a class="brand" href="../../"><img src="../../icon.svg" width="34" height="34" alt="">FerusCAD</a>
   <nav aria-label="Main">
-    <a href="../#parts">Models</a>
-    <a href="/organizer/" aria-current="page">Organizer</a>
-    <a href="/convert/">Converter</a>
-    <a href="../#install">Install</a>
+    <a href="../../#parts">Models</a>
+    <details class="tools-menu">
+      <summary>Tools <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m2 4.2 4 4 4-4"/></svg></summary>
+      <div class="tools-list">
+        <a href="/convert/"><strong>CAD converter</strong><span>Convert STEP, STL, SOLIDWORKS, and Fusion</span></a>
+        <a href="/tools/organizer/" aria-current="page"><strong>Drawer organizer</strong><span>Custom compartments split to fit your printer</span></a>
+        <a class="tools-all" href="/tools/">All tools</a>
+      </div>
+    </details>
+    <a href="../../#install">Install</a>
     <a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Docs ↗</a>
     <a class="repo" href="https://github.com/praveenperera/feruscad" aria-label="GitHub">
       <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.36-3.91-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.06-.73.08-.71.08-.71 1.16.08 1.78 1.2 1.78 1.2 1.04 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.3 1.2-3.12-.12-.29-.52-1.48.11-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.82 0c2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.79.11 3.08a4.5 4.5 0 0 1 1.2 3.12c0 4.46-2.72 5.44-5.3 5.73.42.36.78 1.07.78 2.16v3.18c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></svg>
@@ -165,12 +172,12 @@
     <div class="org-guide-grid">
       <div><h3>Measure</h3><p>Measure the drawer at its narrowest point, below any lip or rail. The trays leave 0.5 mm free on each side.</p></div>
       <div><h3>Print</h3><p>Print floor down, without supports. PLA works for most drawers. Use PETG if the drawer gets warm.</p></div>
-      <div><h3>Edit</h3><p>The <code>.fcad</code> file lists every compartment by object name. Change it with the <a href="../#install">FerusCAD command line</a> or your coding agent.</p></div>
+      <div><h3>Edit</h3><p>The <code>.fcad</code> file lists every compartment by object name. Change it with the <a href="../../#install">FerusCAD command line</a> or your coding agent.</p></div>
     </div>
   </section>
 </main>
 <footer class="wrap">
-  <a class="brand" href="../"><img src="../icon.svg" width="28" height="28" alt="">FerusCAD</a>
+  <a class="brand" href="../../"><img src="../../icon.svg" width="28" height="28" alt="">FerusCAD</a>
   <nav aria-label="Footer">
     <a href="https://github.com/praveenperera/feruscad">GitHub</a>
     <a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Documentation</a>

@@ -1,4 +1,4 @@
-import { createModelClient, SupersededError } from "../demos/model-client.js";
+import { createModelClient, SupersededError } from "../../demos/model-client.js";
 import { readChecks } from "./checks.js";
 import { BEDS, CUSTOM_BED_ID, DEFAULT_BED_ID, MAX_ROWS, PRESETS, mm, parseConfig } from "./config.js";
 import { fcadSource } from "./fcad.js";
@@ -14,8 +14,8 @@ const byId = (id) => document.getElementById(id);
 const wide = matchMedia("(min-width: 78rem)");
 const viewer = createViewer(byId("model-view"));
 const client = createModelClient({
-  workerUrl: new URL("../demos/model-worker.js", import.meta.url),
-  wasmUrl: new URL("../demos/feruscad_model.wasm.gz", import.meta.url).href,
+  workerUrl: new URL("../../demos/model-worker.js", import.meta.url),
+  wasmUrl: new URL("../../demos/feruscad_model.wasm.gz", import.meta.url).href,
   timeoutMs: BUILD_TIMEOUT_MS,
 });
 

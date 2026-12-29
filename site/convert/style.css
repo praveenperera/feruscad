@@ -1,7 +1,5 @@
 .wrap { max-width: 68rem; }
 .top { border-bottom: 1px solid var(--line); }
-.top-meta { display: flex; align-items: center; gap: clamp(.75rem, 2vw, 1.5rem); }
-.top-meta .repo { padding-left: clamp(.75rem, 2vw, 1.5rem); font-size: .95rem; font-weight: 550; }
 .local { display: flex; align-items: center; gap: .45rem; font-size: .95rem; white-space: nowrap; }
 .local svg { color: var(--mark); flex: none; }
 .heading { margin-top: clamp(1.75rem, 5vw, 4rem); }
@@ -87,14 +85,10 @@ select { display: block; width: 100%; margin-top: .25rem; padding: .5rem; }
   .plate { grid-row: 1; max-height: 9rem; }
   .panel { padding: .9rem; }
   .local { font-size: .85rem; }
-  .top-meta { gap: .75rem; }
-  .top-meta .repo { padding-left: 0; border-left: 0; }
   .pairs { gap: 1.4rem; }
 }
 @media (max-width: 24rem) {
   .wrap { width: calc(100% - 1.25rem); }
-  .local { font-size: .78rem; gap: .3rem; }
-  .top-meta { gap: .55rem; }
   table { font-size: .71rem; }
   .panel { padding: .65rem; }
 }
@@ -125,6 +119,7 @@ select { display: block; width: 100%; margin-top: .25rem; padding: .5rem; }
   body[data-preset-target] .plate { display: none; }
   body[data-preset-target] #drop { padding-block: 1.6rem; }
   body[data-preset-target] .heading { margin-top: 1.25rem; }
+  body[data-preset-target] h1 { font-size: 2rem; }
   .lead { font-size: 1.05rem; }
   .cards { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .tips { grid-template-columns: minmax(0, 1fr); gap: 1.4rem; }

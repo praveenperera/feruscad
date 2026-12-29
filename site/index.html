@@ -19,6 +19,7 @@
 <script src="demos/viewer-picker.js" defer></script>
 <script src="app.js" defer></script>
 <script type="module" src="demos/playground.js"></script>
+<script type="module" src="nav.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -26,8 +27,14 @@
   <a class="brand" href="./"><img src="icon.svg" width="34" height="34" alt="">FerusCAD</a>
   <nav aria-label="Main">
     <a href="#parts">Models</a>
-    <a href="/organizer/">Organizer</a>
-    <a href="/convert/">Converter</a>
+    <details class="tools-menu">
+      <summary>Tools <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m2 4.2 4 4 4-4"/></svg></summary>
+      <div class="tools-list">
+        <a href="/convert/"><strong>CAD converter</strong><span>Convert STEP, STL, SOLIDWORKS, and Fusion</span></a>
+        <a href="/tools/organizer/"><strong>Drawer organizer</strong><span>Custom compartments split to fit your printer</span></a>
+        <a class="tools-all" href="/tools/">All tools</a>
+      </div>
+    </details>
     <a href="#install">Install</a>
     <a href="https://github.com/praveenperera/feruscad/blob/master/docs/quick.md">Docs ↗</a>
     <a class="repo" href="https://github.com/praveenperera/feruscad" aria-label="GitHub">
@@ -92,7 +99,7 @@
     </div>
     <div id="demo" role="tabpanel" aria-labelledby="d-drawer-organizer">
       <p id="demo-about">Size the tray to your drawer and choose up to twelve equal compartments with rounded inside corners.</p>
-      <p class="organizer-link"><a href="/organizer/">Make an organizer that fits your own objects →</a></p>
+      <p class="organizer-link"><a href="/tools/organizer/">Make an organizer that fits your own objects →</a></p>
       <div class="bench">
         <div class="stage">
           <iframe id="demo-view" src="demos/drawer-organizer/viewer.html" loading="lazy" title="Interactive 3D view of the drawer organizer"></iframe>

@@ -4,10 +4,11 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `organizer/`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `nav.js`, `convert/**/index.html`, `tools/index.html`, `tools/style.css`, `agents/index.html`, `agents/style.css`, `demos/playground.js`, `demos/viewer-picker.js`, `demos/model-client.js`, `demos/model-worker.js`, `tools/organizer/`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
+| `tools/convert.webp`, `tools/organizer.webp` | Transparent renders, 1280 × 720, of meshes from `demos/feruscad_model.wasm`: a flange with smooth and with flat-sided round faces, and the kitchen preset of the drawer organizer |
 | `demos/*/downloads/` | Verified multi-format CAD downloads (`downloads.json` + STEP/FCStd/F3D/SLDPRT/IPT/Parasolid/STL), made by `build-downloads.sh` (generated locally, excluded from Git) |
 | `convert/feruscad_wasm.wasm`, `convert/feruscad_wasm_cadmpeg.wasm` and their gzip archives | `build-convert.sh` (generated locally, excluded from Git) |
 | `fonts/` | Archivo and IBM Plex Mono, under the SIL Open Font License in `fonts/LICENSE.txt` |
@@ -101,13 +102,29 @@ cannot replace the view of the last checked model.
 Viewer pages from an older template have neither side of this and open with the default view. After a change
 of the template, rebuild `demos/*/viewer.html` and `demos/feruscad_model.wasm.gz` and deploy them together.
 
+## Tools menu and gallery
+
+Every page has the same **Tools** menu in its header, written out in the HTML. `nav.js` closes it on `Escape`, on a press outside
+and when the focus leaves. It opens without JavaScript. Keep `nav.js` the last script, so it does not delay those of the page. The link of the current page has `aria-current="page"`,
+also on the pages below `/convert/`.
+
+`/tools/` shows a card for each live tool. To add a tool, put its link in the menu of every page and in `TOOLS` in the test, and
+add a card and a `sitemap.xml` entry.
+
+```sh
+node site/tests/tools.mjs
+```
+
+The test compares the menu of all pages, then checks the menu and the gallery in Chromium on desktop and phone sizes.
+`CHROMIUM` and `SCREENSHOT_DIR` work as for the homepage test below.
+
 ## Drawer organizer
 
-`/organizer/` turns a drawer and a list of objects into a program, and builds it with the same module and worker
+`/tools/organizer/` turns a drawer and a list of objects into a program, and builds it with the same module and worker
 as the homepage. It needs `demos/feruscad_model.wasm.gz`. Without the module the plan still works, but the 3D view and
 the downloads do not.
 
-| File in `organizer/` | What it does |
+| File in `tools/organizer/` | What it does |
 | --- | --- |
 | `config.js` | Presets, printers and limits. `parseConfig` reads the form once and gives lengths in hundredths of a millimeter |
 | `layout.js` | `planLayout` places the compartments and splits the trays. The same input gives the same plan |

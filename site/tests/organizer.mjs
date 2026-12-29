@@ -9,10 +9,10 @@ import { extname, join, normalize, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 import { loadModelWasm } from "../demos/model-worker.js";
-import { readChecks } from "../organizer/checks.js";
-import { BEDS, LIMITS, MAX_OBJECTS, PRESETS, cleanName, parseConfig, units } from "../organizer/config.js";
-import { fcadSource } from "../organizer/fcad.js";
-import { GRID_HEIGHT_STEP, GRID_PITCH, LARGEST_PART, planLayout } from "../organizer/layout.js";
+import { readChecks } from "../tools/organizer/checks.js";
+import { BEDS, LIMITS, MAX_OBJECTS, PRESETS, cleanName, parseConfig, units } from "../tools/organizer/config.js";
+import { fcadSource } from "../tools/organizer/fcad.js";
+import { GRID_HEIGHT_STEP, GRID_PITCH, LARGEST_PART, planLayout } from "../tools/organizer/layout.js";
 
 const SITE_DIR = resolve("site");
 const ENGINE = join(SITE_DIR, "demos", "feruscad_model.wasm.gz");
@@ -389,8 +389,8 @@ if (process.env.FERUSCAD_BIN) {
 /* ---- the page */
 
 const PAGE_FILES = ["index.html", "app.js", "layout.js", "config.js", "plan.js", "checks.js", "viewer.js", "fcad.js", "style.css"];
-for (const name of PAGE_FILES) assert.ok(existsSync(join(SITE_DIR, "organizer", name)), `site/organizer/${name}`);
-assert.match(readFileSync(join(SITE_DIR, "sitemap.xml"), "utf8"), /<loc>https:\/\/feruscad\.com\/organizer\/<\/loc>/);
+for (const name of PAGE_FILES) assert.ok(existsSync(join(SITE_DIR, "tools", "organizer", name)), `site/tools/organizer/${name}`);
+assert.match(readFileSync(join(SITE_DIR, "sitemap.xml"), "utf8"), /<loc>https:\/\/feruscad\.com\/tools\/organizer\/<\/loc>/);
 
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 
@@ -443,7 +443,7 @@ const VIEWPORTS = [
   { name: "small-phone", width: 375, height: 667, isPhone: true },
 ];
 
-async function openPage({ width, height, isPhone = false }, { colorScheme = "light", path = "/organizer/", before } = {}) {
+async function openPage({ width, height, isPhone = false }, { colorScheme = "light", path = "/tools/organizer/", before } = {}) {
   const context = await browser.newContext({
     viewport: { width, height }, colorScheme, hasTouch: isPhone, isMobile: isPhone, acceptDownloads: true,
   });
@@ -537,7 +537,7 @@ async function assertFrame(page, viewport, label) {
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.equal(wide, 0, `${label}: the page scrolls sideways`);
   assert.deepEqual(await page.locator("footer nav a").allTextContents(), ["GitHub", "Documentation", "AI agents", "License"]);
-  assert.equal(await page.locator("header nav [aria-current=page]").textContent(), "Organizer");
+  assert.equal(await page.locator("header nav [aria-current=page]").getAttribute("href"), "/tools/organizer/");
   assertPublicCopy(await page.evaluate(() => document.body.textContent), label);
   if (viewport.isPhone) {
     const small = await page.locator("#controls button:visible, #controls select:visible, #controls input:visible, .org-preset-list button, .org-downloads a").evaluateAll((all) =>
@@ -747,8 +747,8 @@ if (engine) check("files, camera and rebuilds", async () => {
 
 if (engine) check("refused model", async () => {
   const refusing = async (page) => {
-    await page.route("**/organizer/fcad.js", async (route) => {
-      const source = readFileSync(join(SITE_DIR, "organizer", "fcad.js"), "utf8").replace(
+    await page.route("**/tools/organizer/fcad.js", async (route) => {
+      const source = readFileSync(join(SITE_DIR, "tools", "organizer", "fcad.js"), "utf8").replace(
         "export function fcadSource(plan) {",
         `export function fcadSource(given) {
            const isRefused = given.parts.some((part) => part.pockets.some((own) => own.object?.name === "Refused"));
@@ -815,7 +815,7 @@ for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
   check(`from the homepage on ${viewport.name}`, async () => {
     const { page, close } = await openPage(viewport, { path: "/" });
     await page.locator(".organizer-link a").click();
-    await page.waitForURL(`${ORIGIN}/organizer/`);
+    await page.waitForURL(`${ORIGIN}/tools/organizer/`);
     await close();
   });
 }

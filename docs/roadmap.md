@@ -145,7 +145,7 @@ separately. Count reprints, hardware changes, false passes and untested cases se
 
 ## Next
 
-- **Public custom drawer organizer (`feruscad.com/organizer`).** A focused public tool for
+- **Public custom drawer organizer (`feruscad.com/tools/organizer/`).** A focused public tool for
   attracting first-time users, built from the existing drawer organizer example. Users enter
   usable drawer dimensions, object dimensions, quantities and clearance; the tool generates
   unequal compartments sized for those objects, shows a live preview, explains fit failures
