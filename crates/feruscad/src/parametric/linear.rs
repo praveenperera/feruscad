@@ -1,11 +1,11 @@
-//! Whether two formulas give the same length for every edit
+//! What a formula gives for every edit, and not only for the parameters of now
 
 use std::collections::BTreeMap;
 
 use feruscad_files::parametric::{Formula, FormulaExpr, FormulaOp, Key, Parameters};
 
-/// Differences below this come from rounding
-const SAME: f64 = 1e-9;
+/// The lowest and the highest value of each parameter that has a range
+pub(super) type Ranges = BTreeMap<String, (f64, f64)>;
 
 /// A sum of a number and of independent terms, each so many times
 #[derive(Clone, Default)]
@@ -44,10 +44,21 @@ impl Sum {
     }
 
     fn as_number(&self) -> Option<f64> {
+        // the range of a parameter can be any size, so no share of it is too small to count
         self.terms
             .values()
-            .all(|times| times.abs() <= SAME)
+            .all(|&times| times == 0.)
             .then_some(self.fixed)
+    }
+
+    fn least(&self, ranges: &Ranges) -> Option<f64> {
+        self.terms
+            .iter()
+            .filter(|&(_, &times)| times != 0.)
+            .try_fold(self.fixed, |sum, (term, times)| {
+                let &(low, high) = ranges.get(term)?;
+                Some(sum + times * if *times > 0. { low } else { high })
+            })
     }
 }
 
@@ -74,6 +85,11 @@ impl<'a> Equations<'a> {
         let gap = self.sum(one.view()).plus(self.sum(other.view()).times(-1.));
         gap.as_number()
             .is_some_and(|rest| rest.abs() <= super::lower::POSITION_MM)
+    }
+
+    /// The least that it can be while every parameter is in its range, or none where this cannot tell
+    pub fn least(&mut self, formula: &Formula, ranges: &Ranges) -> Option<f64> {
+        self.sum(formula.view()).least(ranges)
     }
 
     fn sum(&mut self, formula: &FormulaExpr) -> Sum {

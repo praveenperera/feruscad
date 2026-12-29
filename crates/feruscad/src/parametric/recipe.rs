@@ -5,11 +5,14 @@ use feruscad_files::{
     Finish,
     parametric::{Boolean, EdgeName},
 };
-use feruscad_kernel::{self as kernel, FaceName};
+use feruscad_kernel::{self as kernel, FaceName, V2, V3};
 use feruscad_units::Length;
 
 use super::expr::{Dim, DimPoint2, DimPoint3, ScopeTag};
-use crate::{BlockRecord, DimDrill, DimSketchRule, OperationKind, Pin, Point2, Point3, Solid};
+use super::lower::POSITION_MM;
+use crate::{
+    BlockRecord, DimDrill, DimSketchRule, Edges, OperationKind, Pin, Point2, Point3, Solid,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum FaceOrigin {
@@ -81,14 +84,29 @@ impl LoopRecipe {
         self.outline.tag().with(self.shift.tag())
     }
 
-    /// Whether an edit of a parameter can make one side of the origin heavier than the other
-    fn wanders(&self) -> bool {
-        let shifted = self.shift != Point2::ORIGIN.into();
-        match &*self.outline {
-            Outline::Rectangle(..) | Outline::Circle(_) | Outline::Unsupported => {
-                shifted && self.tag() != ScopeTag::Literal
+    /// Whether the other one is this one after half a turn around the origin, for every edit
+    fn is_opposite(&self, other: &Self) -> bool {
+        let shifts = [self, other].map(|own| own.shift.tag());
+        if shifts != [ScopeTag::Literal; 2] {
+            return false;
+        }
+        let [by, back] = [self, other].map(|own| V2::from(own.shift.value()));
+        let meet = |p: V2, q: V2| (p + q).len() <= POSITION_MM;
+        match (&*self.outline, &*other.outline) {
+            (Outline::Rectangle(width, height), Outline::Rectangle(w, h)) => {
+                width == w && height == h && meet(by, back)
             }
-            Outline::Polygon(_) | Outline::Solved(..) => self.tag() != ScopeTag::Literal,
+            (Outline::Circle(radius), Outline::Circle(r)) => radius == r && meet(by, back),
+            (Outline::Polygon(corners), Outline::Polygon(others)) => {
+                let is_fixed = |p: &DimPoint2| p.tag() == ScopeTag::Literal;
+                let place = |p: &DimPoint2, by: V2| V2::from(p.value()) + by;
+                corners.len() == others.len()
+                    && corners.iter().chain(others).all(is_fixed)
+                    && corners
+                        .iter()
+                        .all(|p| others.iter().any(|q| meet(place(p, by), place(q, back))))
+            }
+            _ => false,
         }
     }
 }
@@ -107,7 +125,7 @@ impl DrawingRecipe {
         }
     }
 
-    fn loops(&self) -> impl Iterator<Item = &LoopRecipe> {
+    pub(super) fn loops(&self) -> impl Iterator<Item = &LoopRecipe> {
         std::iter::once(&self.outer).chain(&self.holes)
     }
 
@@ -115,8 +133,13 @@ impl DrawingRecipe {
         ScopeTag::all(self.loops().map(LoopRecipe::tag))
     }
 
-    fn wanders(&self) -> bool {
-        self.loops().any(LoopRecipe::wanders)
+    /// Whether half a turn around the origin gives the same drawing for every edit
+    fn is_even(&self) -> bool {
+        let holes = &self.holes;
+        self.outer.is_opposite(&self.outer)
+            && holes
+                .iter()
+                .all(|own| holes.iter().any(|other| own.is_opposite(other)))
     }
 }
 
@@ -248,7 +271,7 @@ pub(crate) enum SolidRecipe {
     },
     Finish {
         base: Arc<Self>,
-        edges: EdgeOrigin,
+        edges: Edges,
         finish: FinishRecipe,
     },
     Named {
@@ -305,19 +328,26 @@ impl SolidRecipe {
 
     /// Whether an edit of a parameter could move the middle of a flat face that looks along `normal`
     ///
-    /// Only what lies evenly around the origin keeps it there for every size. Anything else counts,
-    /// also where two steps balance each other for now
+    /// Only steps that each look the same after half a turn around that direction keep it there for
+    /// every size. A step of fixed sizes counts too, as an edit elsewhere can bring it to the face or
+    /// take it away. So does one that another step balances for now
     pub fn wanders_across(&self, normal: kernel::Direction) -> bool {
-        let finishes: Vec<_> = self
-            .steps(|step| match step {
-                Self::Finish { finish, .. } => Some(finish.size()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        let uneven = finishes.iter().any(|size| !size.is_literal())
-            && finishes.windows(2).any(|pair| pair[0] != pair[1]);
-        uneven || self.steps(|step| step.own_wanders(normal)).any(|own| own)
+        self.tag() != ScopeTag::Literal
+            && !self.is_fixed_across(normal)
+            && self.steps(|step| step.is_uneven(normal)).any(|own| own)
+    }
+
+    /// Whether it is nothing but a prism whose parameters only move or stretch it along `normal`
+    fn is_fixed_across(&self, normal: kernel::Direction) -> bool {
+        self.steps(|step| match step {
+            Self::Named { .. } => true,
+            Self::Shift { base: _, by } => by.tag() == ScopeTag::Literal || !beside(by, normal),
+            Self::Extrude { drawing, plane, .. } => {
+                drawing.tag() == ScopeTag::Literal && is_level(plane.normal(), normal)
+            }
+            _ => false,
+        })
+        .all(|own| own)
     }
 
     /// What there is to tell of each step, once, however often a tool is used again
@@ -382,41 +412,58 @@ impl SolidRecipe {
         }
     }
 
-    fn own_wanders(&self, normal: kernel::Direction) -> bool {
-        let level = |way: kernel::Direction| way == normal || way.reversed() == normal;
-        let beside = |at: &DimPoint3| {
-            let normal = normal.vector();
-            [(&at.x, normal.x), (&at.y, normal.y), (&at.z, normal.z)]
-                .into_iter()
-                .any(|(size, along)| along == 0. && *size != Length::ZERO.into())
+    /// Whether half a turn around `normal` through the origin could change what this step does
+    fn is_uneven(&self, normal: kernel::Direction) -> bool {
+        let is_drawn_unevenly = |drawing: &DrawingRecipe, plane: &kernel::Plane| {
+            let origin = Point3::from(plane.origin()).into();
+            !is_level(plane.normal(), normal) || beside(&origin, normal) || !drawing.is_even()
         };
-        let drawn = |drawing: &DrawingRecipe, plane: &kernel::Plane| {
-            drawing.wanders() || !level(plane.normal()) || beside(&origin_of(plane))
-        };
-        if let Self::Shift { base, by } = self {
-            return beside(by)
-                && (by.tag() != ScopeTag::Literal || base.tag() != ScopeTag::Literal);
-        }
-        if self.own_tag() == ScopeTag::Literal {
-            return false;
-        }
         match self {
-            Self::Block { size: _, center } => beside(center),
-            Self::Cylinder { at, axis, .. } => !level(*axis) || beside(at),
-            Self::Drill { base: _, drill } => !level(drill.axis.0) || beside(&drill.at),
+            Self::Block { size: _, center } => beside(center, normal),
+            Self::Cylinder { at, axis, .. } => !is_level(*axis, normal) || beside(at, normal),
+            Self::Drill { base: _, drill } => {
+                !is_level(drill.axis.0, normal) || beside(&drill.at, normal)
+            }
             Self::Extrude { drawing, plane, .. }
             | Self::OnFace { drawing, plane, .. }
-            | Self::Punch { drawing, plane, .. } => drawn(drawing, plane),
-            Self::Shift { .. }
-            | Self::Imported(_)
-            | Self::Boolean { .. }
-            | Self::Finish { .. }
-            | Self::Named { .. }
-            | Self::Unsupported { .. } => false,
+            | Self::Punch { drawing, plane, .. } => is_drawn_unevenly(drawing, plane),
+            Self::Shift { base: _, by } => beside(by, normal),
+            Self::Finish { edges, .. } => !lie_evenly(edges, normal),
+            // nothing tells how it is made
+            Self::Imported(_) | Self::Unsupported { .. } => true,
+            Self::Boolean { .. } | Self::Named { .. } => false,
         }
     }
 }
 
-fn origin_of(plane: &kernel::Plane) -> DimPoint3 {
-    Point3::from(plane.origin()).into()
+fn is_level(way: kernel::Direction, normal: kernel::Direction) -> bool {
+    way == normal || way.reversed() == normal
+}
+
+/// Whether a place is not on the line along a principal axis through the origin, or could leave it
+fn beside(at: &DimPoint3, normal: kernel::Direction) -> bool {
+    let normal = normal.vector();
+    [(&at.x, normal.x), (&at.y, normal.y), (&at.z, normal.z)]
+        .into_iter()
+        .any(|(size, along)| {
+            along == 0. && !(size.is_literal() && size.value().in_mm().abs() <= POSITION_MM)
+        })
+}
+
+/// Whether half a turn around `normal` through the origin takes edges to each other
+fn lie_evenly(edges: &Edges, normal: kernel::Direction) -> bool {
+    let Edges(chosen, _, solid) = edges;
+    let sides = chosen.sides_on(solid).expect("edges of this solid");
+    let ends: Vec<[V3; 2]> = sides
+        .iter()
+        .map(|&side| [side, side.after()].map(|corner| solid.points()[solid.corners()[corner]]))
+        .collect();
+    let normal = normal.vector();
+    let turned = |p: V3| normal * (2. * p.dot(normal)) - p;
+    let meet = |p: V3, q: V3| p.distance_to(q) <= POSITION_MM;
+    ends.iter().all(|&own| {
+        let [a, b] = own.map(turned);
+        let mut others = ends.iter();
+        others.any(|&[c, d]| (meet(a, c) && meet(b, d)) || (meet(a, d) && meet(b, c)))
+    })
 }

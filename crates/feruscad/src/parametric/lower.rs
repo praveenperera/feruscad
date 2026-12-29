@@ -8,13 +8,13 @@ use feruscad_files::parametric::{
 use feruscad_kernel::{Direction, FaceName, FacePart, Plane, PlaneName, V3, v2};
 use feruscad_units::Length;
 
-use super::expr::{Dim, DimPoint3};
+use super::expr::{Dim, DimPoint2, DimPoint3};
 use super::sketch::{Center, Dimensions, Profile, exact};
 use super::{
     EdgeOrigin, FaceOrigin, FaceWork, FinishRecipe, NameScope, ParametricError as Error,
     SolidRecipe as Recipe,
 };
-use crate::{DrillHead, Point3};
+use crate::{DrillHead, Point2, Point3};
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -321,11 +321,10 @@ impl Plan<'_> {
         let (on, sketch, height) = match recipe {
             Recipe::Imported(stock) => return Ok(FirstWork::Imported(stock.clone())),
             Recipe::Block { size, center: at } => {
-                let w = sizes.size(recipe, "width", &size.x);
-                let d = sizes.size(recipe, "depth", &size.y);
+                let sides = sizes.sides(recipe, ["width", "depth"], [&size.x, &size.y])?;
                 let height = sizes.size(recipe, "height", &size.z);
                 let center = shifts.center(at, datum(Direction::Z)?.1, sizes);
-                let outer = profile.rectangle(center, w, d);
+                let outer = profile.rectangle(center, sides);
                 let offset = shifts.coordinate(at, Direction::Z, sizes) - height.clone() / 2.;
                 (
                     PlannedPlane::xy_offset(offset),
@@ -358,7 +357,8 @@ impl Plan<'_> {
                         "negative extrusion would reverse the named caps",
                     ));
                 }
-                let on = shifts.plane(*plane, sizes)?;
+                let (origin, drawing) = drawing.anchored()?;
+                let on = shifts.plane(*plane, &origin, sizes)?;
                 let sketch = drawing.sketch(sizes)?;
                 (on, sketch, sizes.size(recipe, "height", height))
             }
@@ -433,6 +433,12 @@ impl Plan<'_> {
                          Work on the face before the steps beside its middle",
                     ));
                 }
+                if drawing.anchored()?.0 != Point2::ORIGIN.into() {
+                    return Err(Error::unsupported(
+                        "a formula moves a solved sketch on a face, whose middle is its origin. \
+                         Punch it from a plane, or move its points with rules",
+                    ));
+                }
                 let sketch = drawing.sketch(sizes)?;
                 match work {
                     FaceWork::Pocket(d) => Work::Pocket {
@@ -453,7 +459,8 @@ impl Plan<'_> {
                 depth,
                 ..
             } => {
-                let on = Shifts::default().plane(*plane, sizes)?;
+                let (origin, drawing) = drawing.anchored()?;
+                let on = Shifts::default().plane(*plane, &origin, sizes)?;
                 let sketch = drawing.sketch(sizes)?;
                 let depth = match depth {
                     None => Depth::Through,
@@ -466,7 +473,7 @@ impl Plan<'_> {
                 }
             }
             Recipe::Finish { edges, finish, .. } => {
-                let EdgeOrigin::Named(edges) = edges else {
+                let EdgeOrigin::Named(edges) = &edges.1 else {
                     return Err(Error::unsupported(
                         "geometric edge selection has no persistent EdgeName",
                     ));
@@ -512,16 +519,23 @@ fn same_face_frame(plane: Plane) -> bool {
 struct Shifts<'a>(Vec<&'a DimPoint3>);
 
 impl Shifts<'_> {
-    fn plane(&self, plane: Plane, sizes: &mut Dimensions) -> Result<PlannedPlane> {
+    /// A plane with its origin moved along it
+    fn plane(
+        &self,
+        plane: Plane,
+        origin: &DimPoint2,
+        sizes: &mut Dimensions,
+    ) -> Result<PlannedPlane> {
         let (name, frame) = datum(plane.normal())?;
         let at = plane.origin();
-        if self.0.is_empty() && plane.x() == frame.x() && frame.to_local(at) == v2(0., 0.) {
+        let is_still = self.0.is_empty() && *origin == Point2::ORIGIN.into();
+        if is_still && plane.x() == frame.x() && frame.to_local(at) == v2(0., 0.) {
             return Ok(PlannedPlane::canonical_offset(
                 name,
                 Formula::mm(at.dot(plane.normal().vector())),
             ));
         }
-        let at = Point3::from(at).into();
+        let at = DimPoint3::from(Point3::from(at)) + origin.on(plane);
         let origin = [Direction::X, Direction::Y, Direction::Z]
             .map(|axis| self.coordinate(&at, axis, sizes));
         Ok(PlannedPlane::facing(origin, cardinal(plane.normal())?).with_x(cardinal(plane.x())?))

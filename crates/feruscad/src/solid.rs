@@ -134,7 +134,7 @@ impl Solid {
             )
             .with_recipe(SolidRecipe::Finish {
                 base: self.recipe().clone(),
-                edges: edges.1.clone(),
+                edges: edges.clone(),
                 finish,
             })
     }

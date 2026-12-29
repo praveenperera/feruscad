@@ -1,6 +1,6 @@
 //! A solid or a whole design as one model
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use feruscad_files::parametric::{
     Check, Formula, IntentKind, ItemId, Key, Limit, Measurement, ModelParts, Occurrence, Origin,
@@ -56,8 +56,9 @@ impl Design {
     ///
     /// Its [`ParamScope`] gives the parameters, and their ranges and guards become requirements.
     /// Every part of one body becomes a part at its place. The room and the volume that a part may
-    /// have are measured again by every rebuild, and an edit takes back what was known about them.
-    /// The model never says that a design is verified
+    /// have are measured again by every rebuild, and an edit takes back what was known about them. A
+    /// part with a [`Relief`](crate::Relief) or with seams prints in another shape than the one in
+    /// the model, so nothing there judges its limits. The model never says that a design is verified
     ///
     /// Anything else, such as fits, motions, filaments and options for printing, is not in the model.
     /// Each of them is one of the [omissions](crate::PartialParametricCapture::omissions), so the
@@ -161,6 +162,8 @@ struct Draft {
     parts: Vec<PlannedPart>,
     occurrences: Vec<Occurrence>,
     requirements: Vec<PlannedRequirement>,
+    /// What the shape of a part lacks in the model, which keeps every limit on it from being judged
+    misshapen: BTreeMap<Key, &'static str>,
     /// The names of requirements, also of those to come that nobody may take before
     names: BTreeSet<Key>,
     losses: Vec<Loss>,
@@ -173,6 +176,7 @@ impl Draft {
             parts: Vec::new(),
             occurrences: Vec::new(),
             requirements: Vec::new(),
+            misshapen: BTreeMap::new(),
             names: BTreeSet::new(),
             losses: Vec::new(),
         };
@@ -285,6 +289,9 @@ impl Draft {
             let why = format!("part {name}: {why}");
             self.lose(about(), IntentKind::Requirements, why);
         }
+        if let Some(lacks) = lost_shape(part) {
+            self.misshapen.insert(name.clone(), lacks);
+        }
         self.place(part, name);
         Ok(())
     }
@@ -314,7 +321,11 @@ impl Draft {
             return Ok(());
         };
         let key = key_of(part)?;
-        let is_there = self.parts.iter().any(|own| own.name == key);
+        let untold = if self.parts.iter().any(|own| own.name == key) {
+            self.misshapen.get(&key).copied()
+        } else {
+            Some("the part is not in the model")
+        };
         let limits = match *rule {
             Rule::FitsIn(room) => [
                 ("_fits_in_x", Measurement::SizeX),
@@ -357,7 +368,10 @@ impl Draft {
             }
         };
         for (tail, reason, measurement, limit, size) in limits {
-            if is_there {
+            if let Some(untold) = untold {
+                let why = format!("{reason}: {untold}");
+                self.requires_outside(part.as_str(), tail, reason, why);
+            } else {
                 let part_name = key.clone();
                 let check = Check::Measured {
                     part: part_name,
@@ -366,9 +380,6 @@ impl Draft {
                     size,
                 };
                 self.requires(part.as_str(), tail, reason, check);
-            } else {
-                let why = format!("{reason}: the part is not in the model");
-                self.requires_outside(part.as_str(), tail, reason, why);
             }
         }
         Ok(())
@@ -427,6 +438,20 @@ impl Draft {
             model = model.with_note(note)?;
         }
         Ok(ParametricCapture::from_model(model))
+    }
+}
+
+/// What gives a part another shape when it prints than the one in the model
+fn lost_shape(part: &Part) -> Option<&'static str> {
+    let Stock::Printed(own) = part.stock() else {
+        return None;
+    };
+    if matches!(own.make, Make::Split { .. }) {
+        Some("the model has the part without the seams that split it")
+    } else if own.options.relief.is_some() {
+        Some("the model has the part without its first-layer relief")
+    } else {
+        None
     }
 }
 

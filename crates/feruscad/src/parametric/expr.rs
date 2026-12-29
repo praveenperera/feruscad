@@ -711,6 +711,12 @@ impl Scope {
         })
     }
 
+    /// The ends of the range of every declared parameter
+    pub fn ranges(&self) -> impl Iterator<Item = (&Key, f64, f64)> {
+        let bounds = self.bounds.iter();
+        bounds.map(|own| (&own.key, own.low.value, own.high.value))
+    }
+
     /// The ranges and the guards, in the order in which they were given
     pub fn checks(&self) -> impl Iterator<Item = ScopeCheck> {
         let bounds = self.bounds.iter().flat_map(|Bounds { key, low, high }| {

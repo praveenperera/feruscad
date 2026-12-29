@@ -189,10 +189,8 @@ impl Design {
             }
         }
         for (name, value) in scope.declared() {
-            let own = self.inputs.iter().find(|own| own.name() == name.as_str());
-            if let Some(own) = own
-                && *own.value() != InputValue::Quantity(value)
-            {
+            let mut same = self.inputs.iter().filter(|own| own.name() == name.as_str());
+            if let Some(own) = same.find(|own| *own.value() != InputValue::Quantity(value)) {
                 return refused(format!(
                     "its input {name} is {}, and the parameter is {value}",
                     own.value()
@@ -346,6 +344,8 @@ impl Design {
 fn with_declared(mut inputs: Vec<Input>, scope: &Scope) -> Vec<Input> {
     for (name, value) in scope.declared() {
         let value = InputValue::Quantity(value);
+        let mut is_first = true;
+        inputs.retain(|own| own.name() != name.as_str() || std::mem::take(&mut is_first));
         match inputs.iter_mut().find(|own| own.name() == name.as_str()) {
             Some(own) if *own.value() == value => {}
             Some(own) => *own = Input::new(name.as_str(), value),

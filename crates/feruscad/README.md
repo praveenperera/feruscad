@@ -65,13 +65,18 @@ let capture = design.with_parameters(&scope)?.to_parametric()?;
 places, and the limits on size and volume into one model. Ranges and guards
 become requirements. `into_complete()` refuses a design with anything else, and
 `omissions()` lists it: fits, motions, weights, filaments, options for printing,
-split parts and parts with several bodies. An edit invalidates earlier results,
-and `rebuild()` measures again. Parameters of two scopes in one design are an
-error. `Solid::to_parametric_in(&name, &scope)` captures a single part.
+split parts and parts with several bodies. Limits on a part with seams or a
+first-layer relief stay open, because it prints in another shape. An edit
+invalidates earlier results, and `rebuild()` measures again. Parameters of two
+scopes in one design are an error. `Solid::to_parametric_in(&name, &scope)`
+captures a single part.
 
 A blind hole needs a mouth with the same formula as the surface of the stock.
-Put a pocket or boss on a face before parametric features beside its middle,
-because they could move the origin of its sketch.
+Put a pocket or boss on a face before cuts, posts and holes beside its middle.
+An edit could bring even one of fixed size to the face and move the origin of the
+sketch. A formula can move a solved sketch that is extruded or punched from a
+plane, but not one on a face. Where the ranges let both sides of a rectangle
+reach zero, the model limits one with `max`, which only FreeCAD files can hold.
 
 Use `parameters().formulas()` to find the dimensions, `affected_by()` to
 inspect their dependencies and `with_parameter()` to change a formula.

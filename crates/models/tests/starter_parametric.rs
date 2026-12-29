@@ -141,6 +141,8 @@ fn the_fit_and_the_turn_for_the_bed_are_named_as_missing() {
 #[test]
 fn ranges_follow_the_inputs_of_the_program() {
     let model = captured();
+    // CAD files other than those of FreeCAD have no such formula
+    assert!(!format!("{:?}", model.parts()).contains("Maximum"));
     let names: Vec<&str> = model
         .requirements()
         .map(|(own, _)| own.name.as_str())
