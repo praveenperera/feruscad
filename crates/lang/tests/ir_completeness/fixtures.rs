@@ -739,10 +739,24 @@ fn build() -> Result<Design> {{
     assert!(cases.is_empty(), "stale part option fixtures: {cases:?}");
 }
 
+pub(super) fn cover() -> Source {
+    let source = Source::new("cover.fcad", include_str!("cover.fcad"));
+    let model = lower(&source, key("model"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let Replay::Editable(plan) = replay(&model, evaluate(&source, &[]).parts()) else {
+        panic!("fixed cover")
+    };
+    check_edit(&source, &plan, "head_size", mm(3.5).into());
+    check_edit(&source, &plan, "stroke", mm(10.).into());
+    source
+}
+
 #[test]
-fn fits_and_motion_must_retain_both_part_references() {
+fn side_clearance_and_motion_still_need_path_checks() {
     for (argument, fragment) in [
-        ("fits: [a.clearance(b, gap: 1mm)?]", "clearance("),
+        ("fits: [a.clearance(b, gap: 1mm, along: X)?]", "along: X"),
         (
             "requirements: [a.slide_clearance(b, along: Z, from: 0mm, to: 2mm, gap: 1mm)?]",
             "slide_clearance(",
@@ -782,7 +796,7 @@ fn build() -> Result<Design> {
     let bottom = cover.named_face("cover".start())?.seat(of: lid)?
     let rests = top.distance(bottom, gap: space)?
     let pair = assembly("gearbox", parts: [plate,lid])?.mated([rests], held: [plate])?
-    design(parts: pair.parts()?)
+    design(parts: pair.parts()?, fits: [clearance(plate, lid, gap: space)?])
 }"#,
     )
 }
@@ -806,7 +820,7 @@ fn build() -> Result<Design> {
     let bottom = GROUND.seat(of: lid)
     let rests = top.distance(bottom, gap: 1mm)?
     let pair = assembly("gearbox", parts: [plate, lid])?.mated([rests], held: [plate])?
-    design(parts: pair.parts()?)
+    design(parts: pair.parts()?, fits: [clearance(plate, lid, gap: 1mm)?])
 }"#,
     );
     let design = evaluate(&source, &[]);
@@ -820,6 +834,11 @@ fn build() -> Result<Design> {
             .iter()
             .any(|loss| loss.kind == IntentKind::Mates && loss.outcome.is_loss()),
         "missing mate loss: {losses:?}"
+    );
+    assert!(
+        losses
+            .iter()
+            .any(|loss| loss.kind == IntentKind::Requirements && loss.text.contains("clearance("))
     );
 }
 
@@ -941,18 +960,11 @@ fn sections_guides_and_shells_need_typed_replay() {
 }
 
 #[test]
-fn off_axis_and_countersunk_drills_need_more_than_a_pocket() {
+fn off_axis_drills_need_more_than_a_top_pocket() {
     shape_gap(
         11,
         "way: -X",
         &format!("{STOCK}.drill(at: (15mm,0mm,3mm), way: -X, radius: 1mm)?"),
-    );
-    shape_gap(
-        11,
-        ".Countersink",
-        &format!(
-            "{STOCK}.drill(at: (0mm,0mm,6mm), way: -Z, radius: 1mm, head: .Countersink(2mm, 90deg))?"
-        ),
     );
 }
 

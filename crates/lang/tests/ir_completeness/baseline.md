@@ -2,7 +2,7 @@
 
 | Scope | Total | Complete | Partial | Fixed only | Failed |
 |---|---:|---:|---:|---:|---:|
-| Whole models | 94 | 5 | 14 | 0 | 75 |
+| Whole models | 94 | 7 | 12 | 0 | 75 |
 | Part selections | 191 | 7 | 18 | 0 | 166 |
 
 14 of 16 files under `examples/` are byte-identical to files under `models/`. The 94 paths and 191 selections cover 80 distinct file contents and 169 distinct content and part pairs.
@@ -14,7 +14,7 @@ Each case counts once per missing intent kind. Categories overlap.
 | features | 87 | 170 |
 | sketches | 86 | 160 |
 | equations | 44 | 46 |
-| requirements | 42 | 127 |
+| requirements | 40 | 127 |
 
 Omission numbers refer to the list for each file below. Repeated numbers retain multiplicity.
 
@@ -64,7 +64,7 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/bassinet.fcad | basket | CaptureFailed (Empty) | 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48 |
 | models/bassinet.fcad | frame-left | CaptureFailed (Empty) | 2, 5, 6, 7, 8, 9, 10, 11, 12, 49 |
 | models/bassinet.fcad | frame-right | CaptureFailed (Empty) | 3, 5, 6, 7, 8, 9, 10, 11, 12, 49 |
-| models/benchmarks/filter-wheel.fcad | (whole) | PartialEditableIr | 1, 2, 3, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 9, 10, 10, 10, 10, 11, 11, 11, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 |
+| models/benchmarks/filter-wheel.fcad | (whole) | PartialEditableIr | 1, 2, 3, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 9, 10, 10, 10, 10, 11, 11, 11, 11, 12, 13, 14, 15, 16, 18, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 |
 | models/benchmarks/filter-wheel.fcad | base | PartialEditableIr | 1, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 10, 10, 10, 10, 11, 11, 11, 11, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 |
 | models/benchmarks/filter-wheel.fcad | collar | PartialEditableIr | 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 10, 10, 10, 10, 11, 11, 11, 11, 14, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 |
 | models/benchmarks/filter-wheel.fcad | end-bolt | CaptureFailed (Empty) | 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 10, 10, 10, 10, 11, 11, 11, 11, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 |
@@ -222,7 +222,7 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/ladder/sensor-housing.fcad | plate | CompleteEditableIr |  |
 | models/ladder/shelf-bracket.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/shelf-bracket.fcad | part | CompleteEditableIr |  |
-| models/ladder/snap-cover.fcad | (whole) | PartialEditableIr | 1 |
+| models/ladder/snap-cover.fcad | (whole) | CompleteEditableIr |  |
 | models/ladder/snap-cover.fcad | cover | PartialEditableIr | 1 |
 | models/ladder/snap-cover.fcad | frame | PartialEditableIr | 1 |
 | models/ladder/split-wrist-rest.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5 |
@@ -275,8 +275,8 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | models/tube-clamp.fcad | cap | CaptureFailed (Empty) | 4, 5, 7 |
 | models/vase.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 |
 | models/vase.fcad | vase | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 |
-| site/demos/barrel-hinge/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 5, 6, 6 |
-| site/demos/barrel-hinge/model.fcad | hinge | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 5, 6, 6 |
+| site/demos/barrel-hinge/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2 |
+| site/demos/barrel-hinge/model.fcad | hinge | CaptureFailed (Empty) | 1, 2 |
 | site/demos/battery-tray/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 |
 | site/demos/battery-tray/model.fcad | tray | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 |
 | site/demos/cable-organizer/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6 |
@@ -293,7 +293,7 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | site/demos/planetary-gearbox/model.fcad | planet-c | CaptureFailed (Empty) | 1, 9, 12, 14, 15 |
 | site/demos/planetary-gearbox/model.fcad | ring | CaptureFailed (Empty) | 1, 7, 8, 14, 15 |
 | site/demos/planetary-gearbox/model.fcad | sun | CaptureFailed (Empty) | 1, 5, 6, 14, 15 |
-| site/demos/plant-pot/model.fcad | (whole) | PartialEditableIr | 1, 2, 3 |
+| site/demos/plant-pot/model.fcad | (whole) | CompleteEditableIr |  |
 | site/demos/plant-pot/model.fcad | pot | PartialEditableIr | 1, 2, 3 |
 | site/demos/plant-pot/model.fcad | tray | PartialEditableIr | 1, 2, 3 |
 | site/demos/sensor-enclosure/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 |
@@ -303,8 +303,8 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 | site/demos/spur-gears/model.fcad | frame | CaptureFailed (Empty) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 19 |
 | site/demos/spur-gears/model.fcad | pinion | CaptureFailed (Empty) | 11, 12, 16, 17, 18, 19 |
 | site/demos/spur-gears/model.fcad | wheel | CaptureFailed (Empty) | 1, 2, 10, 13, 14, 16, 17, 18, 19 |
-| site/demos/wall-bracket/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3, 4 |
-| site/demos/wall-bracket/model.fcad | bracket | CaptureFailed (Empty) | 1, 2, 3, 4 |
+| site/demos/wall-bracket/model.fcad | (whole) | CaptureFailed (Empty) | 1, 2, 3 |
+| site/demos/wall-bracket/model.fcad | bracket | CaptureFailed (Empty) | 1, 2, 3 |
 
 ## Omissions by file
 
@@ -1554,12 +1554,8 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 ### `site/demos/barrel-hinge/model.fcad`
 
 ```text
-1  L16  features  unsupported  "leaf(knuckles: [0, 2, 4], way: -1)?"
-2  L17  features  unsupported  "leaf(knuckles: [1, 3], way: 1)?"
-3  L24  features  unsupported  "part(\"hinge\", left.join(right)?, pieces: 2, body_gap: 0.35mm)"
-4  L24  sketches  unsupported  "left.join(right)"
-5  L32  features  unsupported  "rounded_rectangle(width: reach - 5.5mm, height: length, radius: 3mm, at: (way * (reach + 5.5mm) / 2, 0mm))"
-6  L33  features  unsupported  "plate.extrude(4mm)"
+1  L24  features  unsupported  "part(\"hinge\", left.join(right)?, pieces: 2, body_gap: 0.35mm)"
+2  L24  sketches  unsupported  "left.join(right)"
 ```
 
 ### `site/demos/battery-tray/model.fcad`
@@ -1695,7 +1691,6 @@ Omission numbers refer to the list for each file below. Repeated numbers retain 
 
 ```text
 1  L26  equations  unsupported  "printer.hole(4.3mm) / 2"
-2  L27  features  unsupported  "DrillHead.Countersink(radius: 4.2mm, angle: 90deg)"
-3  L31  sketches  unsupported  "body.drill(at: (x, inset - reach, thick), way: -Z, radius: hole, head)"
-4  L34  features  unsupported  "part(\"bracket\", body, print: turn(-90deg, around: X))"
+2  L31  sketches  unsupported  "body.drill(at: (x, inset - reach, thick), way: -Z, radius: hole, head)"
+3  L34  features  unsupported  "part(\"bracket\", body, print: turn(-90deg, around: X))"
 ```

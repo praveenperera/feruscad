@@ -218,7 +218,7 @@ fn build() -> Result<Design> {
     let one = part("one",box(width: 10mm, depth: 10mm, height: 2mm, center: (0mm,0mm,1mm))?)?
     let two = part("two",box(width: 10mm, depth: 10mm, height: 2mm, center: (0mm,0mm,offset))?)?
     require one.box_gap(two)? >= 1.5mm
-    design(parts: [one,two], fits: [one.clearance(two, gap: 0.5mm)?])
+    design(parts: [one,two], fits: [one.clearance(two, gap: 0.5mm, along: X)?])
 }"#,
     )
     .into_complete()

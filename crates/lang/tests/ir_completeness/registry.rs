@@ -18,6 +18,7 @@ enum Fixture {
     Washer,
     Square,
     MovingPlate,
+    Cover,
 }
 
 impl Fixture {
@@ -31,6 +32,7 @@ impl Fixture {
             Self::Washer => fixtures::washer(),
             Self::Square => fixtures::square(),
             Self::MovingPlate => fixtures::moving_plate(),
+            Self::Cover => fixtures::cover(),
         }
     }
 }
@@ -68,6 +70,12 @@ fn evidence(source: &Source, live: &[String]) -> BTreeSet<String> {
                 ExprKind::Binary { left, right, .. } => {
                     todo.push(left);
                     todo.push(right);
+                }
+                ExprKind::Case { .. } => {
+                    let signature = syntax.signature(expr).expect("checked constructor");
+                    let (case, ty) = signature.rsplit_once(" -> ").unwrap();
+                    exercised.insert(format!("{ty}.{case}"));
+                    todo.extend(syntax.call(expr).unwrap().1.into_iter().flatten());
                 }
                 ExprKind::Call { .. } | ExprKind::Method { .. } => {
                     exercised.insert(syntax.signature(expr).expect("checked overload").to_owned());
@@ -162,7 +170,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         "removed operations still classified: {table:#?}"
     );
     assert_eq!(counts, (1131, 12));
-    assert_eq!(verified.len(), 8);
+    assert_eq!(verified.len(), 9);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -171,6 +179,17 @@ use IrStatus::{Captured, PureOrMetadata, TrackedGap};
 
 // captured means a typed path exists. Restricted argument forms have separate gap fixtures
 const CLASSIFIED: &[(IrStatus, &[&str])] = &[
+    (
+        Captured(Fixture::Cover),
+        &[
+            "assembly_order(base: List<Part>, steps: List<InsertStep>) -> Result<Requirement>",
+            "clearance(first: FitSide, second: FitSide, gap: Gap, pulled: Option<Point3>, within: Option<Length>, round_hole: Option<Bool>, along: Option<Direction>, around: Option<Direction>) -> Result<PartFit>",
+            "insert_step(part: Part, approach_direction: Direction, distance: Length) -> Result<InsertStep>",
+            "rests_on(upper: FitSide, lower: FitSide, down: Option<Direction>, within: Option<Length>) -> Result<PartFit>",
+            "DrillHead.Counterbore(radius: Length, depth: Length)",
+            "DrillHead.Countersink(radius: Length, angle: Angle)",
+        ],
+    ),
     (
         Captured(Fixture::MovingPlate),
         &[
@@ -570,7 +589,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "area(solid: Solid) -> Area",
             "assembly(group: RigidGroup) -> Result<Assembly>",
             "assembly(mated: Mated) -> Assembly",
-            "assembly_order(base: List<Part>, steps: List<InsertStep>) -> Result<Requirement>",
             "balance(solid: Solid, density: Density) -> Result<Balance>",
             "balance_of(all: List<Balance>) -> Result<Balance>",
             "bearing_play(axis: Axis, radial: Length, axial: Option<Length>, tilt: Option<Angle>) -> Result<PlaySource>",
@@ -591,7 +609,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "check_texture(nozzle: Nozzle, texture: Textured, face: PrintedFace) -> Result<()>",
             "check_tolerance_stack(chain: ToleranceChain, limits: StackLimits) -> Result<StackReport>",
             "check_tolerance_stack(stack: GeometricStack) -> Result<StackReport>",
-            "clearance(first: FitSide, second: FitSide, gap: Gap, pulled: Option<Point3>, within: Option<Length>, round_hole: Option<Bool>, along: Option<Direction>, around: Option<Direction>) -> Result<PartFit>",
             "clearance_stack(name: Text, first: Part, second: Part, limits: StackLimits, tolerances: List<PartTolerance>, samples: Option<Int>, seed: Option<Int>) -> Result<GeometricStack>",
             "coaxial_stack(name: Text, first: Part, second: Part, axis: Axis, second_axis: Option<Axis>, most: Length, tolerances: List<PartTolerance>, samples: Option<Int>, seed: Option<Int>) -> Result<GeometricStack>",
             "edge_length(drawing: Drawing) -> Length",
@@ -603,7 +620,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "height(bounds: Bounds2) -> Length",
             "high(bounds: Bounds2) -> Point2",
             "inertia_around(balance: Balance, axis: Axis) -> Length^2 * Mass",
-            "insert_step(part: Part, approach_direction: Direction, distance: Length) -> Result<InsertStep>",
             "keeps_clear(motion: SlideMotion, gap: Length) -> Result<Requirement>",
             "keeps_clear(motion: TurnMotion, gap: Length) -> Result<Requirement>",
             "keeps_clear_with_play(parts: List<Part>, least: Length, play: List<PlayEnvelope>, touching: Option<List<MemberPair>>) -> Result<Requirement>",
@@ -639,7 +655,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "pushed_turn(axis: Axis, per_turn: Length) -> SlideMove",
             "reference(name: Text, solid: Solid, place: Option<Move>, color: Option<Color>) -> Result<Part>",
             "relief(nozzle: Nozzle, depth: Length, face: PrintedFace) -> ReliefPrint",
-            "rests_on(upper: FitSide, lower: FitSide, down: Option<Direction>, within: Option<Length>) -> Result<PartFit>",
             "rigid_group(assembly: Assembly, of: Member) -> Result<RigidGroup>",
             "rigid_group(mated: Mated, of: Member) -> Result<RigidGroup>",
             "rigid_group(name: Text, parts: List<Part>, groups: Option<List<RigidGroup>>, place: Option<Move>) -> Result<RigidGroup>",
@@ -1109,8 +1124,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "BoreStep.from: Length",
             "BoreStep.length: Length",
             "BoreStep.to: Length",
-            "DrillHead.Counterbore(radius: Length, depth: Length)",
-            "DrillHead.Countersink(radius: Length, angle: Angle)",
             "EdgeFinish.Chamfer(size: Length)",
             "EdgeFinish.Round(radius: Length)",
             "EdgeFinish.Sharp",

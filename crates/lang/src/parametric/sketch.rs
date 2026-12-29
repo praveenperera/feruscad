@@ -325,26 +325,35 @@ impl Node {
         }
     }
 
-    // the XY sketch keeps its coordinates only for a drill down from the top
-    pub(super) fn drill(&self, end_z: &Formula) -> Option<(PlannedPlane, PlannedSketch)> {
-        if self.extra(5) || !self.arg(2)?.is_down() {
+    pub(super) fn drill(&self, end_z: Option<&Formula>) -> Option<(PlannedPlane, PlannedSketch)> {
+        if self.extra(6) {
             return None;
         }
         let [x, y, z] = self.arg(1)?.coords()?;
-        if &z != end_z {
+        let way = self.arg(2)?;
+        let (plane, center) = if way.is_down() && Some(&z) == end_z {
+            let plane = if is_zero(&z) {
+                PlannedPlane::xy()
+            } else {
+                PlannedPlane::xy_offset(z)
+            };
+            (plane, [x, y])
+        } else if self.arg(5).is_some() {
+            // A head starts at the authored mouth even when the stock moves.
+            // The drill travels opposite the normal and PR-S1 checks the lip.
+            (
+                PlannedPlane::facing([x, y, z], way.direction()?.reversed()),
+                origin(),
+            )
+        } else {
             return None;
-        }
+        };
         let mut plan = Sketch::default();
         let outline = PlannedLoop::Circle {
-            center: plan.pin([x, y]),
+            center: plan.pin(center),
             radius: self.arg(3)?.length()?,
         };
         let sketch = PlannedSketch::new(plan.points, plan.rules, outline, vec![]).ok()?;
-        let plane = if is_zero(&z) {
-            PlannedPlane::xy()
-        } else {
-            PlannedPlane::xy_offset(z)
-        };
         Some((plane, sketch))
     }
 

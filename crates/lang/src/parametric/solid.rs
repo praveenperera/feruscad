@@ -3,12 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Kind, Lower, Node, Owner, Resolved, Scope, Site, Value, key};
 use crate::source::Span;
 use feruscad_files::parametric::{
-    Boolean, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind, Key, Limit,
-    Measurement, Occurrence, OccurrenceFace, Operand, Parameters, PlannedBody, PlannedDirection,
-    PlannedDrillHead, PlannedFeature, PlannedMate, PlannedMateRule, PlannedPart, PlannedTransform,
-    StepOrigin, Support, Work,
+    Boolean, CardinalAxis, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind,
+    Key, Limit, Measurement, Occurrence, OccurrenceFace, Operand, Parameters, PlannedBody,
+    PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep, PlannedMate,
+    PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin, Support, Work,
 };
-use feruscad_kernel::{FaceName, Placement};
+use feruscad_kernel::{Direction, FaceName, Placement, v3};
+
+// PartFit::clearance validates this tolerance before any call to within.
+const GAP_WITHIN: f64 = 0.02;
 
 // authored labels have priority over generated keys, even on later steps
 struct FeatureNames {
@@ -52,15 +55,7 @@ impl Node {
         while let Some(value) = pending.pop() {
             remaining = remaining.checked_sub(1)?;
             match value.call() {
-                "turn" => {
-                    let PlannedDirection::Cardinal(axis) = value.arg(1)?.direction()? else {
-                        return None;
-                    };
-                    steps.push(PlannedTransform::RotateAxis {
-                        axis,
-                        angle: value.arg(0)?.scalar()?,
-                    });
-                }
+                "turn" => value.turn(&mut steps)?,
                 "then" => pending.extend([value.arg(1)?, value.arg(0)?]),
                 _ => steps.push(PlannedTransform::Translate(value.coords()?)),
             }
@@ -71,6 +66,72 @@ impl Node {
             Some(PlannedTransform::Compose(steps))
         }
     }
+
+    fn turn(&self, steps: &mut Vec<PlannedTransform>) -> Option<()> {
+        use CardinalAxis::{PosY, PosZ};
+        use PlannedTransform::{RotateAxis, Translate};
+
+        let angle = self.arg(0)?.scalar()?;
+        let around = self.arg(1)?;
+        let (pivot, direction) = if around.call() == "axis" {
+            (
+                Some(around.arg(0)?.coords::<3>()?),
+                around.arg(1)?.direction()?,
+            )
+        } else {
+            (None, around.direction()?)
+        };
+        if let Some(point) = &pivot {
+            steps.push(Translate(point.clone().map(|x| -x)));
+        }
+        match direction {
+            PlannedDirection::Cardinal(axis) => steps.push(RotateAxis { axis, angle }),
+            PlannedDirection::Vector([x, y, z]) => {
+                // Align a fixed direction with Z, turn, then undo the alignment.
+                // A changing direction needs inverse trig, unavailable in Formula.
+                let fixed = |f| Parameters::default().value_of(f).ok().map(|q| q.value);
+                let dir = Direction::new(v3(fixed(&x)?, fixed(&y)?, fixed(&z)?)).ok()?;
+                let v = dir.vector();
+                let azimuth = feruscad_trig::atan2(v.y, v.x).to_degrees();
+                let tilt = Direction::Z.angle_to(dir);
+                let rotate = |axis, a| RotateAxis {
+                    axis,
+                    angle: Formula::degrees(a),
+                };
+                steps.extend([
+                    rotate(PosZ, -azimuth),
+                    rotate(PosY, -tilt),
+                    RotateAxis { axis: PosZ, angle },
+                    rotate(PosY, tilt),
+                    rotate(PosZ, azimuth),
+                ]);
+            }
+        }
+        if let Some(point) = pivot {
+            steps.push(Translate(point));
+        }
+        Some(())
+    }
+
+    fn drill_head(&self) -> Option<PlannedDrillHead> {
+        let Some(head) = self.arg(5) else {
+            return Some(PlannedDrillHead::Plain);
+        };
+        let radius = head.arg(0)?.length()?;
+        let other = head.arg(1)?;
+        match head.call() {
+            "Counterbore" if !head.extra(2) => Some(PlannedDrillHead::Counterbore {
+                radius,
+                depth: other.length()?,
+            }),
+            "Countersink" if !head.extra(2) => Some(PlannedDrillHead::Countersink {
+                radius,
+                angle: other.scalar()?,
+            }),
+            _ => None,
+        }
+    }
+
     pub(super) fn index(&self) -> Option<usize> {
         let value = Parameters::default().value_of(&self.scalar()?).ok()?.value;
         (value >= 0. && value.fract() == 0.).then_some(value as usize)
@@ -199,7 +260,7 @@ impl Node {
                     Work::Move(step.arg(1)?.motion()?)
                 }
                 "drill" => {
-                    let (on, sketch) = step.drill(end_z.as_ref()?)?;
+                    let (on, sketch) = step.drill(end_z.as_ref())?;
                     Work::Pocket {
                         on: Support::Plane(on),
                         sketch,
@@ -208,7 +269,7 @@ impl Node {
                                 Some(d) => Some(d.length()?),
                                 None => None,
                             },
-                            head: PlannedDrillHead::Plain,
+                            head: step.drill_head()?,
                         },
                     }
                 }
@@ -338,12 +399,103 @@ impl Lower<'_> {
         }
     }
 
+    fn placed_check(&self, item: &Node, captured: &BTreeMap<Site, Key>) -> Option<Check> {
+        // An omitted mate can change the final location of any connected part.
+        if self.notes.iter().any(|(_, n)| n.what == IntentKind::Mates) {
+            return None;
+        }
+        // Only the very same part call can target a placement. In particular a
+        // body selector, an uncaptured sibling or a namesake cannot stand in.
+        let target = |node: &Node| {
+            node.any_part_raw_and_key()?;
+            let part = captured.get(&node.site())?;
+            if self.parts.occurrences.is_empty() {
+                return Some(part.clone());
+            }
+            let mut places = self.parts.occurrences.iter().filter(|p| p.part == *part);
+            let place = places.next()?;
+            places.next().is_none().then(|| place.name.clone())
+        };
+        match item.call() {
+            // Only an exact length has no dependency on the caller's printer.
+            // round_hole, along and around change what the SDK measures.
+            "clearance" if !item.extra(5) => Some(Check::Clearance {
+                between: [target(item.arg(0)?)?, target(item.arg(1)?)?],
+                gap: item.arg(2)?.length()?,
+                pulled: match item.arg(3) {
+                    Some(by) => Some(by.coords()?),
+                    None => None,
+                },
+                within: match item.arg(4) {
+                    Some(limit) => limit.length()?,
+                    None => Formula::mm(GAP_WITHIN),
+                },
+            }),
+            "rests_on" if !item.extra(4) => Some(Check::RestsOn {
+                upper: target(item.arg(0)?)?,
+                lower: target(item.arg(1)?)?,
+                down: match item.arg(2) {
+                    Some(dir) => dir.direction()?,
+                    None => PlannedDirection::Cardinal(CardinalAxis::NegZ),
+                },
+                within: match item.arg(3) {
+                    Some(limit) => limit.length()?,
+                    None => Formula::fixed(feruscad::RestOptions::default().within),
+                },
+            }),
+            "assembly_order" if !item.extra(2) => {
+                let base = item
+                    .arg(0)?
+                    .items()?
+                    .iter()
+                    .map(|p| target(p))
+                    .collect::<Option<_>>()?;
+                let mut steps = Vec::new();
+                for step in item.arg(1)?.items()? {
+                    if step.call() != "insert_step" || step.extra(3) {
+                        return None;
+                    }
+                    steps.push(PlannedInsertStep {
+                        part: target(step.arg(0)?)?,
+                        approach: step.arg(1)?.direction()?,
+                        distance: step.arg(2)?.length()?,
+                    });
+                }
+                Some(Check::AssemblyOrder { base, steps })
+            }
+            _ => None,
+        }
+    }
+
     fn measure(
         &mut self,
         item: &Node,
         captured: &BTreeMap<Site, Key>,
         checks: &mut super::CheckParams,
     ) -> Option<()> {
+        if let Some(check) = self.placed_check(item, captured) {
+            if !super::keep_check(&check, checks) {
+                return None;
+            }
+            // With a tighter tolerance the default check is independent.
+            // The SDK rounds the remaining gap to the nearest 1e-6 mm.
+            if let Check::Clearance { gap, within, .. } = &check
+                && !Parameters::default()
+                    .value_of(within)
+                    .is_ok_and(|q| q.value >= GAP_WITHIN)
+            {
+                self.require(
+                    "clearance must exclude contact before applying within".into(),
+                    Check::Formula {
+                        left: gap.clone() - Formula::mm(GAP_WITHIN),
+                        limit: Limit::GreaterOrEqual,
+                        right: Formula::mm(0.5e-6),
+                    },
+                );
+            }
+            self.require(self.source.slice(item.span).into(), check);
+            return Some(());
+        }
         let part = captured.get(&item.arg(0)?.site())?;
         let bound = item.arg(1)?;
         let mut record = |measurement, limit, size| {

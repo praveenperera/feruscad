@@ -196,7 +196,7 @@ impl Syntax<'_> {
 
 fn written(expr: &Expr) -> Option<Vec<&Expr>> {
     let (receiver, arguments) = match &expr.kind {
-        ExprKind::Call { arguments, .. } => (None, arguments),
+        ExprKind::Call { arguments, .. } | ExprKind::Case { arguments, .. } => (None, arguments),
         ExprKind::Method {
             target, arguments, ..
         } => (Some(target.as_ref()), arguments),

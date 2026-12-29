@@ -1,0 +1,39 @@
+//! A cover slides down onto a drilled base
+/// Head radius
+input head_size: Length = 3mm in 1mm..=4mm
+/// Depth of the step
+input seat_depth: Length = 2mm in 0mm..=8mm
+/// Included angle
+input cone: Angle = 90deg in 0deg..=180deg
+/// Depth of the blind hole
+input plunge: Length = 6mm in 1mm..=7mm
+/// Lift off the base
+input lift: Length = 0mm in 0mm..=1mm
+/// Move to measure the gap
+input pull: Length = 1mm in 0mm..=2mm
+/// How far it can settle
+input travel: Length = 0.05mm in -1mm..=1000001mm
+/// Direction and distance of insertion
+input approach: Length = -1mm in -2mm..=2mm
+/// Insertion stroke
+input stroke: Length = 15mm in -1mm..=1000001mm
+/// Bed orientation
+input spin: Angle = 90deg in 0deg..=180deg
+fn build() -> Result<Design> {
+    let stock = rectangle(width: 30mm, height: 16mm)?.extrude(8mm)?
+    let head = DrillHead.Counterbore(depth: seat_depth, radius: head_size)
+    let bored = stock.drill(at: (-7mm,0mm,8mm), way: -Z, radius: 1mm, depth: plunge, head: head)?
+    let plate = bored.drill(at: (7mm,0mm,8mm), way: -Z, radius: 1mm, head: .Countersink(head_size, cone))?
+    let base = part("lower-plate", plate)?
+    let lid = box(width: 8mm, depth: 8mm, height: 2mm, center: (0mm,0mm,9mm + lift))?
+    let cover = part("top-cap", lid, print: turn(spin, around: -Y))?
+    let step_in = insert_step(cover, direction((0mm,0mm,approach))?, stroke)?
+    design(
+        parts: [cover, base],
+        fits: [
+            clearance(base, cover, gap: 1mm, pulled: Z * pull, within: 0.03mm)?,
+            rests_on(cover, base, down: -Z, within: travel)?,
+        ],
+        requirements: [assembly_order(base: [base], steps: [step_in])?],
+    )
+}
