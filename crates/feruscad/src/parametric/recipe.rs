@@ -5,11 +5,10 @@ use feruscad_files::{
     Finish,
     parametric::{Boolean, EdgeName},
 };
-use feruscad_kernel::{self as kernel, FaceName, V2, V3};
+use feruscad_kernel::{self as kernel, FaceName, V2, V3, v2};
 use feruscad_units::Length;
 
 use super::expr::{Dim, DimPoint2, DimPoint3, ScopeTag};
-use super::lower::POSITION_MM;
 use crate::{
     BlockRecord, DimDrill, DimSketchRule, Edges, OperationKind, Pin, Point2, Point3, Solid,
 };
@@ -85,13 +84,15 @@ impl LoopRecipe {
     }
 
     /// Whether the other one is this one after half a turn around the origin, for every edit
+    ///
+    /// No gap is too small to count, as an edit can leave little more of a face than the gap
     fn is_opposite(&self, other: &Self) -> bool {
         let shifts = [self, other].map(|own| own.shift.tag());
         if shifts != [ScopeTag::Literal; 2] {
             return false;
         }
         let [by, back] = [self, other].map(|own| V2::from(own.shift.value()));
-        let meet = |p: V2, q: V2| (p + q).len() <= POSITION_MM;
+        let meet = |p: V2, q: V2| p + q == v2(0., 0.);
         match (&*self.outline, &*other.outline) {
             (Outline::Rectangle(width, height), Outline::Rectangle(w, h)) => {
                 width == w && height == h && meet(by, back)
@@ -99,12 +100,18 @@ impl LoopRecipe {
             (Outline::Circle(radius), Outline::Circle(r)) => radius == r && meet(by, back),
             (Outline::Polygon(corners), Outline::Polygon(others)) => {
                 let is_fixed = |p: &DimPoint2| p.tag() == ScopeTag::Literal;
-                let place = |p: &DimPoint2, by: V2| V2::from(p.value()) + by;
-                corners.len() == others.len()
+                let count = corners.len();
+                let meets = |n: usize, other: usize| {
+                    let [p, q] = [&corners[n], &others[other % count]];
+                    meet(V2::from(p.value()) + by, V2::from(q.value()) + back)
+                };
+                // the corners have to follow each other alike, or other sides join them
+                count == others.len()
                     && corners.iter().chain(others).all(is_fixed)
-                    && corners
-                        .iter()
-                        .all(|p| others.iter().any(|q| meet(place(p, by), place(q, back))))
+                    && (0..count).any(|first| {
+                        (0..count).all(|n| meets(n, first + n))
+                            || (0..count).all(|n| meets(n, first + count - n))
+                    })
             }
             _ => false,
         }
@@ -415,8 +422,7 @@ impl SolidRecipe {
     /// Whether half a turn around `normal` through the origin could change what this step does
     fn is_uneven(&self, normal: kernel::Direction) -> bool {
         let is_drawn_unevenly = |drawing: &DrawingRecipe, plane: &kernel::Plane| {
-            let origin = Point3::from(plane.origin()).into();
-            !is_level(plane.normal(), normal) || beside(&origin, normal) || !drawing.is_even()
+            !is_level(plane.normal(), normal) || !drawing.is_even()
         };
         match self {
             Self::Block { size: _, center } => beside(center, normal),
@@ -424,9 +430,12 @@ impl SolidRecipe {
             Self::Drill { base: _, drill } => {
                 !is_level(drill.axis.0, normal) || beside(&drill.at, normal)
             }
-            Self::Extrude { drawing, plane, .. }
-            | Self::OnFace { drawing, plane, .. }
-            | Self::Punch { drawing, plane, .. } => is_drawn_unevenly(drawing, plane),
+            Self::Extrude { drawing, plane, .. } | Self::Punch { drawing, plane, .. } => {
+                let origin = Point3::from(plane.origin()).into();
+                beside(&origin, normal) || is_drawn_unevenly(drawing, plane)
+            }
+            // it begins in the middle of a face, which stays there if all steps before are even
+            Self::OnFace { drawing, plane, .. } => is_drawn_unevenly(drawing, plane),
             Self::Shift { base: _, by } => beside(by, normal),
             Self::Finish { edges, .. } => !lie_evenly(edges, normal),
             // nothing tells how it is made
@@ -445,9 +454,7 @@ fn beside(at: &DimPoint3, normal: kernel::Direction) -> bool {
     let normal = normal.vector();
     [(&at.x, normal.x), (&at.y, normal.y), (&at.z, normal.z)]
         .into_iter()
-        .any(|(size, along)| {
-            along == 0. && !(size.is_literal() && size.value().in_mm().abs() <= POSITION_MM)
-        })
+        .any(|(size, along)| along == 0. && !(size.is_literal() && size.value() == Length::ZERO))
 }
 
 /// Whether half a turn around `normal` through the origin takes edges to each other
@@ -460,10 +467,8 @@ fn lie_evenly(edges: &Edges, normal: kernel::Direction) -> bool {
         .collect();
     let normal = normal.vector();
     let turned = |p: V3| normal * (2. * p.dot(normal)) - p;
-    let meet = |p: V3, q: V3| p.distance_to(q) <= POSITION_MM;
     ends.iter().all(|&own| {
         let [a, b] = own.map(turned);
-        let mut others = ends.iter();
-        others.any(|&[c, d]| (meet(a, c) && meet(b, d)) || (meet(a, d) && meet(b, c)))
+        ends.contains(&[a, b]) || ends.contains(&[b, a])
     })
 }

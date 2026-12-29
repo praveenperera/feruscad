@@ -321,7 +321,7 @@ impl Plan<'_> {
         let (on, sketch, height) = match recipe {
             Recipe::Imported(stock) => return Ok(FirstWork::Imported(stock.clone())),
             Recipe::Block { size, center: at } => {
-                let sides = sizes.sides(recipe, ["width", "depth"], [&size.x, &size.y])?;
+                let sides = sizes.sides(recipe, ["width", "depth"], [&size.x, &size.y]);
                 let height = sizes.size(recipe, "height", &size.z);
                 let center = shifts.center(at, datum(Direction::Z)?.1, sizes);
                 let outer = profile.rectangle(center, sides);

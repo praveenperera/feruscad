@@ -8,7 +8,7 @@ use feruscad_kernel::{Direction, Plane, V2, V3};
 use feruscad_units::Length;
 
 use super::expr::{Dim, DimPoint2, DimPoint3, ScalarDim, Scope, ScopeTag};
-use super::linear::{Equations, Ranges};
+use super::linear::{Equations, Ranges, least};
 use super::{DrawingRecipe, LoopRecipe, Outline, ParametricError, SketchRecipe};
 use crate::{DimSketchRule, Pin, Point2};
 
@@ -116,34 +116,24 @@ impl Dimensions {
     /// The sides of a rectangle, which has no outline when one of them is not above zero
     ///
     /// Two sides below zero would turn its corners into those of a rectangle again. The first one
-    /// stops at zero then, unless the ranges of the parameters keep a side above it
+    /// stops at zero then, unless the ranges of the parameters in a side keep that above it
     pub fn sides<T>(
         &mut self,
         owner: &T,
         labels: [&str; 2],
         sides: [&Dim<Length>; 2],
-    ) -> Result<[Formula; 2]> {
+    ) -> [Formula; 2] {
         let width = self.size(owner, labels[0], sides[0]);
         let height = self.size(owner, labels[1], sides[1]);
         if sides.iter().any(|own| own.is_literal()) {
-            return Ok([width, height]);
+            return [width, height];
         }
-        let parameters = self.parameters()?;
-        let is_literal = |key: &Key| self.names_literal(key);
-        let mut equations = Equations::new(&parameters, &is_literal);
-        let is_safe = [&width, &height].into_iter().any(|side| {
-            let least = equations.least(side, &self.ranges);
-            least.is_some_and(|least| least > 0.)
-        });
-        Ok(if is_safe {
+        let is_safe = |side: &Formula| least(side, &self.ranges).is_some_and(|least| least > 0.);
+        if is_safe(&width) || is_safe(&height) {
             [width, height]
         } else {
             [width.max(Formula::mm(0.)), height]
-        })
-    }
-
-    fn names_literal(&self, key: &Key) -> bool {
-        self.keys.values().any(|own| own == key)
+        }
     }
 
     pub fn parameters(&self) -> Result<Parameters> {
@@ -156,7 +146,7 @@ impl Dimensions {
         pairs: impl IntoIterator<Item = (&'a Formula, &'a Formula)>,
     ) -> Result<bool> {
         let parameters = self.parameters()?;
-        let is_literal = |key: &Key| self.names_literal(key);
+        let is_literal = |key: &Key| self.keys.values().any(|own| own == key);
         let mut equations = Equations::new(&parameters, &is_literal);
         Ok(pairs
             .into_iter()
@@ -325,7 +315,7 @@ impl Profile {
         let owner = &*recipe.outline;
         Ok(match owner {
             Outline::Rectangle(w, h) => {
-                let sides = sizes.sides(owner, ["width", "height"], [w, h])?;
+                let sides = sizes.sides(owner, ["width", "height"], [w, h]);
                 self.rectangle(shift, sides)
             }
             Outline::Circle(r) => self.circle(shift, sizes.size(owner, "radius", r)),

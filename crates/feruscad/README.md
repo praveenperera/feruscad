@@ -75,8 +75,14 @@ A blind hole needs a mouth with the same formula as the surface of the stock.
 Put a pocket or boss on a face before cuts, posts and holes beside its middle.
 An edit could bring even one of fixed size to the face and move the origin of the
 sketch. A formula can move a solved sketch that is extruded or punched from a
-plane, but not one on a face. Where the ranges let both sides of a rectangle
-reach zero, the model limits one with `max`, which only FreeCAD files can hold.
+plane, but not one on a face. The steps under a sketch on a parametric part have
+to lie exactly around the origin, as an edit can turn any gap into a larger one.
+
+With both sides below zero, the corners of a rectangle are those of a valid one
+again. Where the ranges of the parameters in its sides don't rule that out, the
+model limits one side with `max`, which only FreeCAD files can hold, and does not
+rebuild below zero. A side from `derive()` has no range of its own, so write its
+formula in place to export it elsewhere.
 
 Use `parameters().formulas()` to find the dimensions, `affected_by()` to
 inspect their dependencies and `with_parameter()` to change a formula.

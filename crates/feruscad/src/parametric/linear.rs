@@ -87,11 +87,6 @@ impl<'a> Equations<'a> {
             .is_some_and(|rest| rest.abs() <= super::lower::POSITION_MM)
     }
 
-    /// The least that it can be while every parameter is in its range, or none where this cannot tell
-    pub fn least(&mut self, formula: &Formula, ranges: &Ranges) -> Option<f64> {
-        self.sum(formula.view()).least(ranges)
-    }
-
     fn sum(&mut self, formula: &FormulaExpr) -> Sum {
         match formula {
             FormulaExpr::Value(amount) => Sum::number(amount.value),
@@ -135,6 +130,17 @@ impl<'a> Equations<'a> {
         self.known.insert(key.clone(), sum.clone());
         sum
     }
+}
+
+/// The least that a formula can be while the parameters in it are in their ranges, or none where this
+/// cannot tell
+///
+/// A parameter with an equation has no range. An edit can replace the equation, so what it gives now
+/// tells nothing
+pub(super) fn least(formula: &Formula, ranges: &Ranges) -> Option<f64> {
+    let unknown = Parameters::default();
+    let mut equations = Equations::new(&unknown, &|_| false);
+    equations.sum(formula.view()).least(ranges)
 }
 
 fn whole(formula: &FormulaExpr) -> Sum {

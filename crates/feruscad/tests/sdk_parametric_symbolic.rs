@@ -1106,8 +1106,12 @@ fn sizes_that_their_ranges_keep_above_zero_stay_plain_formulas() {
     let wall = scope.declare("wall", mm(2.0), mm(1.0)..=mm(5.0)).unwrap();
     let room = scope.derive("room", &width - 2.0 * &wall).unwrap();
     let at = (ZERO, ZERO, ZERO);
-    let safe = Solid::block_dim(&room, &room, mm(5.0), at).unwrap();
-    assert_eq!(corner(&safe, &scope), "0mm + room * 0.5");
+    let inside = &width - 2.0 * &wall;
+    let safe = Solid::block_dim(&inside, &inside, mm(5.0), at).unwrap();
+    assert_eq!(corner(&safe, &scope), "0mm + (width - 2 * wall) * 0.5");
+    // an edit can replace the equation of a parameter
+    let derived = Solid::block_dim(&room, &room, mm(5.0), at).unwrap();
+    assert_eq!(corner(&derived, &scope), "0mm + max(room, 0mm) * 0.5");
     let thin = &width - 10.0 * &wall;
     let risky = Solid::block_dim(&thin, &thin, mm(5.0), at).unwrap();
     assert_eq!(
@@ -1117,6 +1121,40 @@ fn sizes_that_their_ranges_keep_above_zero_stay_plain_formulas() {
     // a depth that stays positive tells already when the width turns over
     let held = Solid::block_dim(&thin, &wall, mm(5.0), at).unwrap();
     assert_eq!(corner(&held, &scope), "0mm + (width - 10 * wall) * 0.5");
+}
+
+#[test]
+fn an_edit_that_replaces_an_equation_cannot_turn_a_rectangle_over() {
+    type Make = fn(&Dim<Length>) -> feruscad::Result<Solid>;
+    let mut scope = ParamScope::new();
+    let width = scope
+        .declare("width", mm(30.0), mm(20.0)..=mm(80.0))
+        .unwrap();
+    let wall = scope.declare("wall", mm(2.0), mm(1.0)..=mm(5.0)).unwrap();
+    let room = scope.derive("room", &width - 2.0 * &wall).unwrap();
+    let at = (ZERO, ZERO, ZERO);
+    let makes: [Make; 3] = [
+        |d| Solid::block_dim(d, d, mm(5.0), (ZERO, ZERO, ZERO)),
+        |d| Solid::block_dim(d, d / 2.0, mm(5.0), (ZERO, ZERO, ZERO)),
+        |d| Loop::rectangle_dim(d, d + mm(1.0))?.extrude(mm(5.0)),
+    ];
+    for make in makes {
+        let solid = make(&room.dim()).unwrap();
+        let model = complete(solid.to_parametric_in(&name("sample"), &scope).unwrap());
+        rebuilds_shape(&model, &solid);
+        rebuilds_shape(
+            &edited(&model, &[("room", 12.0)]),
+            &make(&mm(12.0).into()).unwrap(),
+        );
+        for size in [0.0, -5.0] {
+            assert!(make(&mm(size).into()).is_err());
+            assert!(edited(&model, &[("room", size)]).rebuild().is_err());
+        }
+    }
+    // the range of a side without an equation tells when both turn over
+    let held = Solid::block_dim(&room, &width, mm(5.0), at).unwrap();
+    let model = complete(held.to_parametric_in(&name("sample"), &scope).unwrap());
+    assert!(edited(&model, &[("room", -5.0)]).rebuild().is_err());
 }
 
 /// A block of some thickness with a boss in the middle of its top, after other work on it
@@ -1223,6 +1261,80 @@ fn work_evenly_around_the_middle_keeps_a_face_for_a_sketch() {
         &edited(&model, &[("thickness", 8.0), ("hole", 1.5)]),
         &made(8.0, 1.5, [-10.0, 10.0]).0,
     );
+}
+
+/// A plate almost around the middle without most of its inside, and a boss on its top
+fn nearly_centered(width: f64, off: f64) -> (Solid, ParamScope) {
+    let mut scope = ParamScope::new();
+    let width = scope
+        .declare("width", mm(width), mm(20.0)..=mm(40.0))
+        .unwrap();
+    let plate = Loop::rectangle_dim(&width, mm(20.0)).unwrap();
+    let plate = plate.moved((mm(off), ZERO)).unwrap().extrude(mm(5.0));
+    let plate = plate.unwrap().named("plate").unwrap();
+    let at = (ZERO, ZERO, mm(2.5));
+    let cutter = Solid::block(mm(19.998), mm(19.998), mm(8.0), at).unwrap();
+    let frame = plate.cut(&cutter).unwrap();
+    let top = frame.named_faces(&FaceName::feature("plate").end());
+    let pad = Loop::rectangle(mm(25.0), mm(25.0)).unwrap().drawing();
+    (frame.boss(top.unwrap(), &pad, mm(3.0)).unwrap(), scope)
+}
+
+#[test]
+fn a_plate_hardly_beside_the_middle_carries_no_sketch() {
+    let (solid, scope) = nearly_centered(40.0, 0.000_000_4);
+    refused(&solid, &scope, "could move the middle of the face");
+    let (solid, scope) = nearly_centered(40.0, 0.0);
+    let model = complete(solid.to_parametric_in(&name("plate"), &scope).unwrap());
+    rebuilds_shape(
+        &edited(&model, &[("width", 30.0)]),
+        &nearly_centered(30.0, 0.0).0,
+    );
+}
+
+/// What a square leaves of an outline with six corners, and a boss on its top
+fn trimmed(corners: &[(f64, f64); 6], size: f64) -> (Solid, ParamScope) {
+    let mut scope = ParamScope::new();
+    let size = scope.declare("size", mm(size), mm(6.0)..=mm(18.0)).unwrap();
+    let corners = corners.map(|(x, y)| (mm(x), mm(y)).into());
+    let plate = Loop::polygon(&corners).unwrap().extrude(mm(5.0)).unwrap();
+    let limit = Solid::block_dim(&size, &size, mm(20.0), (ZERO, ZERO, ZERO)).unwrap();
+    let plate = plate.named("plate").unwrap().common(&limit).unwrap();
+    let top = plate.named_faces(&FaceName::feature("plate").end());
+    let pad = Loop::circle(mm(1.0)).unwrap().drawing();
+    (plate.boss(top.unwrap(), &pad, mm(3.0)).unwrap(), scope)
+}
+
+#[test]
+fn an_outline_is_even_by_its_sides_and_not_only_by_its_corners() {
+    let paired_corners = [
+        (-10.0, -10.0),
+        (-7.0, -7.0),
+        (10.0, -10.0),
+        (7.0, 7.0),
+        (10.0, 10.0),
+        (-10.0, 10.0),
+    ];
+    let (solid, scope) = trimmed(&paired_corners, 6.0);
+    refused(&solid, &scope, "could move the middle of the face");
+    let even = [
+        (-10.0, -10.0),
+        (0.0, -7.0),
+        (10.0, -10.0),
+        (10.0, 10.0),
+        (0.0, 7.0),
+        (-10.0, 10.0),
+    ];
+    let mut clockwise = even;
+    clockwise.reverse();
+    for corners in [even, clockwise] {
+        let (solid, scope) = trimmed(&corners, 6.0);
+        let model = complete(solid.to_parametric_in(&name("plate"), &scope).unwrap());
+        rebuilds_shape(
+            &edited(&model, &[("size", 18.0)]),
+            &trimmed(&corners, 18.0).0,
+        );
+    }
 }
 
 #[test]
