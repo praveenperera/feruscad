@@ -152,7 +152,7 @@ macro_rules! primitives {
                 }
             }
 
-            fn check(&self, of: &str, p: &Parameters) -> Result<(), ModelError> {
+            pub(super) fn check(&self, of: &str, p: &Parameters) -> Result<(), ModelError> {
                 match self {
                     $(Self::$kind { $($field,)+ .. } => {
                         $($rule.check(of, stringify!($field), $field, p)?;)+

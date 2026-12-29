@@ -199,6 +199,7 @@ impl PlannedShape {
                             all.extend(sketch.sizes());
                             all.push(Sized::length("height", height));
                         }
+                        Operand::Mechanical(m) => all.extend(m.sizes()),
                         Operand::Construction(body) => body.hull_sizes(&mut all),
                     }
                 }
@@ -267,6 +268,7 @@ impl PlannedShape {
                             all.extend(sketch.formulas_mut());
                             all.push(height);
                         }
+                        Operand::Mechanical(m) => all.extend(m.formulas_mut()),
                         Operand::Construction(body) => all.extend(body.formulas_mut()),
                     }
                 }
@@ -292,6 +294,7 @@ impl PlannedShape {
                     match tool {
                         Operand::Prism { sketch, .. } => out.extend(rules(sketch)),
                         Operand::Shape(shape) => shape.constraints(name, origin, out),
+                        Operand::Mechanical(_) => {}
                         Operand::Construction(body) => body.collect_constraints(out),
                     }
                 }
@@ -534,6 +537,7 @@ impl ModelParts {
                             }
                             self.check_body(body.name.as_str(), body)?;
                         }
+                        Operand::Mechanical(m) => m.check(name.as_str(), &self.parameters)?,
                         Operand::Prism { .. } => {}
                     }
                 }
@@ -707,6 +711,7 @@ impl Build<'_> {
                             prism.solid
                         }
                         Operand::Shape(s) => Arc::new(self.solid(s, states)?),
+                        Operand::Mechanical(m) => Arc::new(m.solid(self.step, self.parameters)?),
                         Operand::Construction(body) => {
                             let built = body.built(body.name.as_str(), self.parameters)?;
                             states.extend(built.sketches);

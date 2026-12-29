@@ -158,6 +158,8 @@ impl PlannedPattern {
         if let PatternOp::Cut(t) | PatternOp::Join(t) = &mut self.op {
             match t {
                 Operand::Construction(body) => all.extend(body.formulas_mut()),
+                Operand::Mechanical(m) => all.extend(m.formulas_mut()),
+                Operand::Shape(s) => all.extend(s.formulas_mut()),
                 Operand::Prism { on, sketch, height } => {
                     all.extend(on.formulas_mut());
                     all.extend(sketch.formulas_mut());
@@ -207,9 +209,21 @@ impl PlannedPattern {
                 all.extend(step_angle.iter().map(|f| Sized::angle("step_angle", f)));
             }
         }
-        if let Some(Operand::Prism { on, height, .. }) = self.tool() {
-            all.extend(on.sizes());
-            all.push(Sized::length("height", height));
+        match self.tool() {
+            Some(Operand::Prism { on, height, .. }) => {
+                all.extend(on.sizes());
+                all.push(Sized::length("height", height));
+            }
+            Some(Operand::Mechanical(m)) => all.extend(m.sizes()),
+            Some(Operand::Shape(s)) => {
+                all.extend(s.sizes());
+                all.extend(
+                    s.sketch()
+                        .into_iter()
+                        .flat_map(super::super::PlannedSketch::sizes),
+                );
+            }
+            Some(Operand::Construction(_)) | None => {}
         }
         all
     }
