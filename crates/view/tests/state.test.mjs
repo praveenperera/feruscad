@@ -131,6 +131,24 @@ test("a motion comes back, a whole turn goes on, and an assembly ends", () => {
   near([back.time, back.way], [0.85, -1]);
   const on = FCAD.advance({ ...crank, to: 720 }, 0.9, 1, 1);
   near([on.time, on.way], [0.15, 1]);
+  const geared45 = {
+    kind: "motion", name: "gears", unit: "deg", from: 0, to: 360,
+    movers: [
+      { parts: [1], moves: [{ turn: { through: [0, 0, 0], axis: [0, 0, 1], ratio: 1 } }] },
+      { parts: [2], moves: [{ turn: { through: [63, 0, 0], axis: [0, 0, 1], ratio: -18 / 45 } }] },
+    ],
+  };
+  const gearedBack = FCAD.advance(geared45, 0.9, 1, 1);
+  near([gearedBack.time, gearedBack.way], [0.85, -1]);
+  const gearedMatched = {
+    ...geared45,
+    movers: [
+      geared45.movers[0],
+      { parts: [2], moves: [{ turn: { through: [63, 0, 0], axis: [0, 0, 1], ratio: -1 } }] },
+    ],
+  };
+  const gearedOn = FCAD.advance(gearedMatched, 0.9, 1, 1);
+  near([gearedOn.time, gearedOn.way], [0.15, 1]);
   assert.deepEqual(FCAD.advance(order, 1.9, 1, 1), { time: 2, way: 1, ends: true });
   assert.equal(FCAD.homeOf({ ...crank, from: -30, to: 90 }), 0.25);
   assert.equal(FCAD.homeOf({ ...crank, from: 30, to: 90 }), null);

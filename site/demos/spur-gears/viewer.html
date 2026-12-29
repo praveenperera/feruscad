@@ -559,10 +559,26 @@ select {
       return track.from + (track.to - track.from) * time;
     }
 
-    // a drive that ends where it began goes on, and any other one comes back
+    function sameMatrix(a, b) {
+      if (!a || !b || a.length !== b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (Math.abs(a[i] - b[i]) > 1e-5) return false;
+      }
+      return true;
+    }
+
+    // a drive that ends where every moving part began goes on, and any other one comes back
     function goesAround(track) {
       var turns = Math.abs(track.to - track.from) / 360;
-      return track.kind === "motion" && track.unit === "deg" && turns > 0 && Math.abs(turns - Math.round(turns)) < 1e-9;
+      if (!(track.kind === "motion" && track.unit === "deg" && turns > 0 && Math.abs(turns - Math.round(turns)) < 1e-9)) {
+        return false;
+      }
+      var start = placesAt(track, 0);
+      var end = placesAt(track, 1);
+      for (var part in start) {
+        if (!sameMatrix(start[part], end[part])) return false;
+      }
+      return true;
     }
 
     function moverAt(mover, value) {
@@ -1469,7 +1485,7 @@ select {
   }
 
   function setExplode(pct) {
-    var clamped = FCAD.clampExplode(pct);
+    var clamped = Math.round(FCAD.clampExplode(pct));
     state.explode = clamped / 100;
     explodeRange.value = String(clamped);
     explodeVal.textContent = fmt(clamped) + "%";

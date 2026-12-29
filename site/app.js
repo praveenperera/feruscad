@@ -172,9 +172,14 @@ function answered(text) {
 /* ---- the parts */
 const byId = (id) => document.getElementById(id);
 let shown = "";
+let selectionToken = 0;
 let sourceToken = 0;
 let checkToken = 0;
 const activeBlobUrls = { threemf: null, fcad: null };
+
+function isCurrent(slug, token) {
+  return Boolean(slug) && slug === shown && token === selectionToken;
+}
 
 function swapBlobUrl(slot, nextUrl) {
   const prev = activeBlobUrls[slot];
@@ -182,8 +187,8 @@ function swapBlobUrl(slot, nextUrl) {
   activeBlobUrls[slot] = nextUrl || null;
 }
 
-function setDownloads(slug, overrides = null) {
-  if (!slug || slug !== shown) return false;
+function setDownloads(slug, overrides = null, token = undefined) {
+  if (!isCurrent(slug, token)) return false;
   const folder = `demos/${slug}`;
   const link3mf = byId("demo-3mf");
   const linkFcad = byId("demo-get");
@@ -228,6 +233,7 @@ function show(tab) {
   if (slug === shown) return;
   const first = shown === "";
   shown = slug;
+  const mySelectionToken = ++selectionToken;
   const mySourceToken = ++sourceToken;
   const myCheckToken = ++checkToken;
   const folder = `demos/${slug}`;
@@ -236,7 +242,7 @@ function show(tab) {
   byId("demo-about").textContent = part.about;
   byId("demo-export").textContent = `feruscad export ${slug}.fcad ${part.parameter}`;
   byId("demo-open").href = `${folder}/viewer.html`;
-  setDownloads(slug, null);
+  setDownloads(slug, null, mySelectionToken);
   byId("demo-views").href = `${folder}/preview.png`;
   byId("demo-command").textContent = `feruscad check ${slug}.fcad`;
   byId("demo-prompt-badge").textContent = part.promptLabel;
@@ -248,7 +254,7 @@ function show(tab) {
   byId("demo-testing").textContent = part.guide.testing;
   fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken);
   fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken);
-  document.dispatchEvent(new CustomEvent("feruscad:demo-change", { detail: { slug, part } }));
+  document.dispatchEvent(new CustomEvent("feruscad:demo-change", { detail: { slug, part, token: mySelectionToken } }));
   if (first) return;
   const view = byId("demo-view");
   view.title = `Interactive 3D view: ${tab.textContent.trim()}`;
@@ -265,22 +271,23 @@ function show(tab) {
 window.FERUSCAD_SHOWCASE = {
   parts: PARTS,
   getActiveSlug: () => shown,
+  getSelectionToken: () => selectionToken,
   getParameters: (slug = shown) => (PARTS[slug]?.inputs || []).map((item) => ({ ...item })),
   getParamsSlot: () => byId("demo-params"),
-  setDownloads: (slug, overrides = null) => setDownloads(slug, overrides),
-  setExportCommand: (slug, text) => {
-    if (!slug || slug !== shown) return false;
+  setDownloads: (slug, overrides = null, token = undefined) => setDownloads(slug, overrides, token),
+  setExportCommand: (slug, text, token = undefined) => {
+    if (!isCurrent(slug, token)) return false;
     byId("demo-export").textContent = text;
     return true;
   },
-  setSourceText: (slug, source) => {
-    if (!slug || slug !== shown) return false;
+  setSourceText: (slug, source, token = undefined) => {
+    if (!isCurrent(slug, token)) return false;
     sourceToken += 1;
     byId("demo-source").replaceChildren(colored(source));
     return true;
   },
-  setCheckText: (slug, text) => {
-    if (!slug || slug !== shown) return false;
+  setCheckText: (slug, text, token = undefined) => {
+    if (!isCurrent(slug, token)) return false;
     checkToken += 1;
     byId("demo-check").replaceChildren(answered(text));
     return true;

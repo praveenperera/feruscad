@@ -354,6 +354,24 @@ try {
           assert.equal(await viewer.locator("#explodeVal").textContent(), "100%");
           await page.evaluate(() => {
             const win = document.getElementById("demo-view").contentWindow;
+            win.postMessage({ type: "fcad:viewer", action: "explode", percent: 0.2 }, window.location.origin);
+          });
+          await waitViewerExplode("0%");
+          assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
+          assert.equal(await viewer.locator("#explodeRange").inputValue(), "0");
+          assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
+
+          await page.evaluate(() => {
+            const win = document.getElementById("demo-view").contentWindow;
+            win.postMessage({ type: "fcad:viewer", action: "explode", percent: 0.6 }, window.location.origin);
+          });
+          await waitViewerExplode("1%");
+          assert.equal(await viewer.locator("#explodeVal").textContent(), "1%");
+          assert.equal(await viewer.locator("#explodeRange").inputValue(), "1");
+          assert.equal(await viewer.locator("#btnAssemble").isDisabled(), false);
+
+          await page.evaluate(() => {
+            const win = document.getElementById("demo-view").contentWindow;
             win.postMessage({ type: "fcad:viewer", action: "explode", percent: -25 }, window.location.origin);
           });
           await waitViewerExplode("0%");
@@ -399,10 +417,16 @@ try {
       }
     }
 
-    // verify Stage 2 FERUSCAD_SHOWCASE hook slug-guarding, atomic validation, and happy-path updates
-    const hookChecks = await page.evaluate(() => {
+    // verify Stage 2 FERUSCAD_SHOWCASE hook token/slug guarding, ABA protection, atomic validation, and happy-path updates
+    const firstToken = await page.evaluate(() => window.FERUSCAD_SHOWCASE.getSelectionToken());
+    const firstSlug = await page.evaluate(() => window.FERUSCAD_SHOWCASE.getActiveSlug());
+    await page.locator('[data-demo="wall-bracket"]').click();
+    await page.locator(`[data-demo="${firstSlug}"]`).click();
+
+    const hookChecks = await page.evaluate((staleToken) => {
       const api = window.FERUSCAD_SHOWCASE;
       const active = api.getActiveSlug();
+      const token = api.getSelectionToken();
       const origCmd = document.getElementById("demo-export").textContent;
       const orig3mf = document.getElementById("demo-3mf").getAttribute("href");
       const origFcad = document.getElementById("demo-get").getAttribute("href");
@@ -410,13 +434,21 @@ try {
       const origChk = document.getElementById("demo-check").textContent;
 
       const wrongSlugIgnored =
-        api.setExportCommand("wrong-slug", "bad") === false &&
-        api.setSourceText("wrong-slug", "bad") === false &&
-        api.setCheckText("wrong-slug", "bad") === false &&
-        api.setDownloads("wrong-slug", { threemfUrl: "blob:x", fcadUrl: "blob:y" }) === false;
+        api.setExportCommand("wrong-slug", "bad", token) === false &&
+        api.setSourceText("wrong-slug", "bad", token) === false &&
+        api.setCheckText("wrong-slug", "bad", token) === false &&
+        api.setDownloads("wrong-slug", { threemfUrl: "blob:x", fcadUrl: "blob:y" }, token) === false;
+      const staleTokenIgnored =
+        token !== staleToken &&
+        api.setExportCommand(active, "stale-cmd", staleToken) === false &&
+        api.setSourceText(active, "stale-src", staleToken) === false &&
+        api.setCheckText(active, "stale-chk", staleToken) === false &&
+        api.setDownloads(active, { threemfUrl: "blob:x", fcadUrl: "blob:y" }, staleToken) === false &&
+        api.setExportCommand(active, "missing-token") === false &&
+        document.getElementById("demo-export").textContent === origCmd;
       let partialRejected = false;
       try {
-        api.setDownloads(active, { threemfUrl: "blob:only-one" });
+        api.setDownloads(active, { threemfUrl: "blob:only-one" }, token);
       } catch (err) {
         partialRejected = err instanceof TypeError;
       }
@@ -433,35 +465,36 @@ try {
         const blobFcadA = URL.createObjectURL(new Blob(["b"]));
         const blob3mfB = URL.createObjectURL(new Blob(["c"]));
 
-        const dlSetA = api.setDownloads(active, { threemfUrl: blob3mfA, fcadUrl: blobFcadA });
+        const dlSetA = api.setDownloads(active, { threemfUrl: blob3mfA, fcadUrl: blobFcadA }, token);
         const href3mfA = document.getElementById("demo-3mf").getAttribute("href");
         const hrefFcadA = document.getElementById("demo-get").getAttribute("href");
 
         // replacing only 3mf revokes old 3mf blob but preserves unchanged fcad blob
-        const dlSetB = api.setDownloads(active, { threemfUrl: blob3mfB, fcadUrl: blobFcadA });
+        const dlSetB = api.setDownloads(active, { threemfUrl: blob3mfB, fcadUrl: blobFcadA }, token);
         const keptUnchanged = revoked.includes(blob3mfA) && !revoked.includes(blobFcadA);
 
         // clearing downloads revokes remaining blobs and restores static paths
-        const dlCleared = api.setDownloads(active, null);
+        const dlCleared = api.setDownloads(active, null, token);
         const clearedRevoked = revoked.includes(blob3mfB) && revoked.includes(blobFcadA);
         const restoredHrefs =
           document.getElementById("demo-3mf").getAttribute("href") === orig3mf &&
           document.getElementById("demo-get").getAttribute("href") === origFcad;
 
-        const cmdOk = api.setExportCommand(active, "feruscad export custom.fcad teeth=54") &&
+        const cmdOk = api.setExportCommand(active, "feruscad export custom.fcad teeth=54", token) &&
           document.getElementById("demo-export").textContent === "feruscad export custom.fcad teeth=54";
-        const srcOk = api.setSourceText(active, "// custom\ninput teeth: Int = 54 in 24..=60\n") &&
+        const srcOk = api.setSourceText(active, "// custom\ninput teeth: Int = 54 in 24..=60\n", token) &&
           document.getElementById("demo-source").textContent.includes("teeth: Int = 54");
-        const chkOk = api.setCheckText(active, "holds custom: 0\nok, checked in 1 ms\n") &&
+        const chkOk = api.setCheckText(active, "holds custom: 0\nok, checked in 1 ms\n", token) &&
           document.getElementById("demo-check").textContent.includes("holds custom: 0");
 
         // restore original text
-        api.setExportCommand(active, origCmd);
-        api.setSourceText(active, origSrc);
-        api.setCheckText(active, origChk);
+        api.setExportCommand(active, origCmd, token);
+        api.setSourceText(active, origSrc, token);
+        api.setCheckText(active, origChk, token);
 
         return {
           wrongSlugIgnored,
+          staleTokenIgnored,
           partialRejected,
           happyPath:
             dlSetA && dlSetB && dlCleared &&
@@ -472,8 +505,9 @@ try {
       } finally {
         URL.revokeObjectURL = realRevoke;
       }
-    });
+    }, firstToken);
     assert.equal(hookChecks.wrongSlugIgnored, true, "stale slug hook calls must be ignored");
+    assert.equal(hookChecks.staleTokenIgnored, true, "ABA stale selectionToken hook calls must be ignored");
     assert.equal(hookChecks.partialRejected, true, "partial setDownloads overrides must throw TypeError");
     assert.equal(hookChecks.happyPath, true, "happy-path Stage 2 hooks and blob URL cleanup must succeed");
 

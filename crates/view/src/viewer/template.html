@@ -1126,7 +1126,7 @@ __FCAD_STATE__
   }
 
   function setExplode(pct) {
-    var clamped = FCAD.clampExplode(pct);
+    var clamped = Math.round(FCAD.clampExplode(pct));
     state.explode = clamped / 100;
     explodeRange.value = String(clamped);
     explodeVal.textContent = fmt(clamped) + "%";
