@@ -28,6 +28,7 @@ enum Fixture {
     SurfaceEdits,
     Drives,
     Advanced,
+    Fits,
 }
 
 impl Fixture {
@@ -60,6 +61,7 @@ impl Fixture {
             Self::KernelShapes => fixtures::features(include_str!("wave2e.fcad"), "h", 9.),
             Self::SurfaceEdits => fixtures::features(include_str!("edits.fcad"), "h", 9.),
             Self::Drives => fixtures::features(include_str!("drives.fcad"), "h", 9.),
+            Self::Fits => fixtures::features(include_str!("wave2f.fcad"), "h", 9.),
             Self::Advanced => fixtures::features(include_str!("advanced.fcad"), "width", 14.),
             Self::Mechanical => fixtures::features(include_str!("mechanical.fcad"), "thick", 6.),
         }
@@ -202,7 +204,7 @@ fn all_live_signatures_have_exactly_one_disposition() {
         "removed operations still classified: {table:#?}"
     );
     assert_eq!(counts, (1141, 30));
-    assert_eq!(verified.len(), 18);
+    assert_eq!(verified.len(), 19);
     let plate = &verified[&Fixture::Plate];
     assert!(!plate.contains("part(set: PlanetarySet, name: Text) -> Result<Part>"));
 }
@@ -378,6 +380,22 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "solid(spring: Spring) -> Result<Solid>",
             "thread_cutter(diameter: Length, pitch: Length, length: Length, clearance: Length, crest: Option<Number>, root: Option<Number>, depth: Option<Length>, hand: Option<Hand>, lead_in: Option<Bool>) -> Result<Solid>",
             "threaded_rod(diameter: Length, pitch: Length, length: Length, clearance: Length, crest: Option<Number>, root: Option<Number>, depth: Option<Length>, hand: Option<Hand>, lead_in: Option<Bool>) -> Result<Solid>",
+        ],
+    ),
+    (
+        Captured(Fixture::Fits),
+        &[
+            "Brim.Auto",
+            "Fit.Loose",
+            "Fit.Press",
+            "Fit.Snug",
+            "fit_of(first: PartItem, second: PartItem, class: Fit, pulled: Point3) -> Result<PartFit>",
+            "keeps_clear(motion: SlideMotion, gap: Length) -> Result<Requirement>",
+            "motion(from: Length, to: Length) -> Result<SlideMotion>",
+            "pushed_slide(direction: Direction, ratio: Option<Number>) -> SlideMove",
+            "with_fixed(motion: SlideMotion, part: MotionPart) -> Result<SlideMotion>",
+            "with_moving(motion: SlideMotion, part: MotionPart, moves: List<SlideMove>) -> Result<SlideMotion>",
+            "with_part(motion: SlideMotion, part: Part, moves: Option<List<SlideMove>>) -> Result<SlideMotion>",
         ],
     ),
     (
@@ -716,9 +734,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "BoundMethod.IntervalSum",
             "BoundMethod.SeparatingPlane",
             "BoundMethod.TriangleInequality",
-            "Fit.Loose",
-            "Fit.Press",
-            "Fit.Snug",
             "Joint.Dovetails(slide: Direction, width: Option<Length>, depth: Option<Length>, count: Option<Int>, wall: Option<Length>, gap: Option<Gap>)",
             "Joint.Flat",
             "Joint.Pins(diameter: Option<Length>, depth: Option<Length>, count: Option<Int>, wall: Option<Length>, gap: Option<Gap>, upright_holes: Option<Bool>, fixed: Option<Bool>)",
@@ -798,14 +813,12 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "coaxial_stack(name: Text, first: Part, second: Part, axis: Axis, second_axis: Option<Axis>, most: Length, tolerances: List<PartTolerance>, samples: Option<Int>, seed: Option<Int>) -> Result<GeometricStack>",
             "edge_length(drawing: Drawing) -> Length",
             "filament(slot: Int, name: Text, color: Color) -> Result<Filament>",
-            "fit_of(first: PartItem, second: PartItem, class: Fit, pulled: Point3) -> Result<PartFit>",
             "freedom(mated: Mated) -> Int",
             "freedom_of(mated: Mated, of: Member) -> Result<Int>",
             "grip(nozzle: Nozzle, grip: Gripped) -> GripPrint",
             "height(bounds: Bounds2) -> Length",
             "high(bounds: Bounds2) -> Point2",
             "inertia_around(balance: Balance, axis: Axis) -> Length^2 * Mass",
-            "keeps_clear(motion: SlideMotion, gap: Length) -> Result<Requirement>",
             "keeps_clear(motion: TurnMotion, gap: Length) -> Result<Requirement>",
             "keeps_clear_with_play(parts: List<Part>, least: Length, play: List<PlayEnvelope>, touching: Option<List<MemberPair>>) -> Result<Requirement>",
             "legibility(nozzle: Nozzle, drawing: Drawing) -> Result<Legibility>",
@@ -819,7 +832,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "mass_at_most(part: Part, limit: Mass, density: Density) -> Result<Requirement>",
             "measured_variation(effect: PrintEffect, plus: Length, minus: Length) -> Result<Tolerance>",
             "motion(from: Angle, to: Angle) -> Result<TurnMotion>",
-            "motion(from: Length, to: Length) -> Result<SlideMotion>",
             "move_group(group: RigidGroup, by: Move) -> Result<RigidGroup>",
             "moved(shape: Painted, by: Move) -> Result<Painted>",
             "nearest_to(solid: Solid, point: Point3) -> Result<Point3>",
@@ -836,7 +848,6 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "press(first: PartItem, second: PartItem, overlap: Option<Length>, within: Option<Length>, round_hole: Option<Bool>) -> Result<PartFit>",
             "print_directions(solid: Solid, printer: Printer, loads: Option<List<Direction>>, goals: Option<List<PrintGoal>>, overhang: Option<Angle>, least_contact: Option<Area>, least_lean: Option<Angle>, margin: Option<Length>) -> Result<PrintDirections>",
             "printer_tolerance(effect: PrintEffect) -> Tolerance",
-            "pushed_slide(direction: Direction, ratio: Option<Number>) -> SlideMove",
             "pushed_turn(axis: Axis, per_turn: Length) -> SlideMove",
             "reference(name: Text, solid: Solid, place: Option<Move>, color: Option<Color>) -> Result<Part>",
             "relief(nozzle: Nozzle, depth: Length, face: PrintedFace) -> ReliefPrint",
@@ -871,13 +882,10 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             "width(bounds: Bounds2) -> Length",
             "with_color(shape: Painted, color: Color) -> Result<Painted>",
             "with_face_color(shape: Painted, faces: FaceChoice, color: Color) -> Result<Painted>",
-            "with_fixed(motion: SlideMotion, part: MotionPart) -> Result<SlideMotion>",
             "with_fixed(motion: TurnMotion, part: MotionPart) -> Result<TurnMotion>",
             "with_joined(motion: SlideMotion, first: Member, second: Member) -> Result<SlideMotion>",
             "with_joined(motion: TurnMotion, first: Member, second: Member) -> Result<TurnMotion>",
-            "with_moving(motion: SlideMotion, part: MotionPart, moves: List<SlideMove>) -> Result<SlideMotion>",
             "with_moving(motion: TurnMotion, part: MotionPart, moves: List<TurnMove>) -> Result<TurnMotion>",
-            "with_part(motion: SlideMotion, part: Part, moves: Option<List<SlideMove>>) -> Result<SlideMotion>",
             "with_part(motion: TurnMotion, part: Part, moves: Option<List<TurnMove>>) -> Result<TurnMotion>",
             "with_rigid_group(design: Design, group: RigidGroup) -> Result<Design>",
             "with_touching(motion: SlideMotion, first: Member, second: Member, deep: Option<Length>) -> Result<SlideMotion>",
@@ -1478,7 +1486,7 @@ const CLASSIFIED: &[(IrStatus, &[&str])] = &[
             rank: 7,
             reason: "manufacturing settings are lost during capture",
         },
-        &["Brim.Auto", "Relief.ByPrinter"],
+        &["Relief.ByPrinter"],
     ),
     (
         TrackedGap {

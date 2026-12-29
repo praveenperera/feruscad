@@ -37,6 +37,7 @@ pub(crate) struct ScalarSyntax {
     calls: BTreeMap<Span, Call>,
     // Capture uses the same overload and argument resolution as interval evaluation.
     pub capture: Option<BTreeMap<Span, ResolvedCall>>,
+    pub records: BTreeMap<Span, Vec<Rc<str>>>,
     pub helpers: BTreeMap<Span, (Rc<Function>, Vec<usize>)>,
     pub builtins: BTreeMap<Span, Builtin>,
     pub reads: BTreeMap<u32, Span>,

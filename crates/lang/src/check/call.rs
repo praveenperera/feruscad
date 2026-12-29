@@ -779,6 +779,11 @@ impl Checker<'_> {
                 name_needed: false,
             })
             .collect();
+        if let Some(ranges) = &mut self.ranges
+            && ranges.capture.is_some()
+        {
+            ranges.records.insert(span, vec![]);
+        }
         let codes = self.arguments(
             &record.name,
             &parameters,
@@ -1341,6 +1346,12 @@ impl Checker<'_> {
         }
         if let (Some(ranges), Some(host)) = (&mut self.ranges, host) {
             ranges.call(span, host, receiver.is_some(), &places);
+        } else if let Some(fields) = self.ranges.as_mut().and_then(|r| r.records.get_mut(&span)) {
+            fields.extend(
+                places
+                    .iter()
+                    .map(|slot| parameters[slot.expect("checked field")].name.clone()),
+            );
         } else if let Some(ranges) = &mut self.ranges
             && ranges.capture.is_some()
             && let Some(helper) = self.functions.get(function)

@@ -1,5 +1,5 @@
 //! Keep calibration rules live across edits and part selection.
-use super::{Formula, FormulaError, Key, Kind, Lower, Node, Parameters, Value, key};
+use super::{Formula, FormulaError, Key, Kind, Lower, Node, Parameters, Value};
 use crate::host::Registry;
 use feruscad::{Fault, FaultCode, Fit, Printer};
 
@@ -44,6 +44,8 @@ fn fit_class(name: &str) -> Option<(&'static str, Fit)> {
 pub(super) enum Rule {
     Hole(Formula),
     Gap(&'static str),
+    FitGap(Key),
+    Lookup(Key, Vec<(String, Formula)>),
 }
 
 impl Lower<'_> {
@@ -64,28 +66,17 @@ impl Lower<'_> {
                 )
             }
             "gap" => {
-                let arg = node.arg(1)?;
-                let (name, fit) = fit_class(if let Kind::Text(text) = &arg.kind {
-                    text
-                } else {
-                    arg.call()
-                })?;
-                (Rule::Gap(name), Formula::mm(self.printer.gap(fit).in_mm()))
+                let k = self.gap_key(node.arg(1)?)?;
+                return Some(self.node(node.span, Kind::Scalar(Formula::of(&k))));
             }
             _ => return None,
         };
-        let mut n = self.rules.len();
-        let k = loop {
-            let k = key(&format!("printer_{}_{n}", node.call()));
-            if self.parameter_names.insert(k.clone()) {
-                break k;
-            }
-            n += 1;
-        };
-        // Participate in the same dependency walk as local equations, even
-        // for a call nested in another expression or expanded helper.
-        self.formulas.push((node.span, k.clone(), equation));
-        self.rules.insert(k.clone(), rule);
+        let k = self.derived(
+            node.span,
+            &format!("printer_{}", node.call()),
+            rule,
+            equation,
+        );
         let value = Formula::of(&k);
         let value = if node.call() == "hole_compensation" {
             value - Formula::mm(2.)
@@ -95,26 +86,101 @@ impl Lower<'_> {
         Some(self.node(node.span, Kind::Scalar(value)))
     }
 
+    pub(super) fn gap_key(&mut self, arg: &Node) -> Option<Key> {
+        let (rule, fit) = match &arg.kind {
+            Kind::Choice(k) => {
+                let choice = self.choices.get(k)?;
+                if !choice.fit {
+                    return None;
+                }
+                (Rule::FitGap(k.clone()), fit_class(&choice.selected)?.1)
+            }
+            _ => {
+                let (name, fit) = fit_class(if let Kind::Text(text) = &arg.kind {
+                    text
+                } else {
+                    arg.call()
+                })?;
+                (Rule::Gap(name), fit)
+            }
+        };
+        Some(self.derived(
+            arg.span,
+            "printer_gap",
+            rule,
+            Formula::mm(self.printer.gap(fit).in_mm()),
+        ))
+    }
+
     pub(super) fn solve(&self, formulas: Vec<(Key, Formula)>) -> Result<Parameters, FormulaError> {
-        let mut ordinary = vec![];
+        let mut rows = vec![];
         let mut rules = vec![];
+        let mut needed = std::collections::BTreeSet::new();
+        let mut calibrated = false;
+        let mut hole = false;
         for (key, formula) in formulas {
             match self.rules.get(&key) {
-                Some(Rule::Hole(nominal)) => rules.push((key, Parameters::hole(nominal.clone()))),
+                Some(Rule::Hole(nominal)) => {
+                    hole = true;
+                    rules.push((key, Parameters::hole(nominal.clone())));
+                }
                 Some(Rule::Gap(name)) => rules.push((key, Parameters::gap(name)?)),
-                None => ordinary.push((key, formula)),
+                rule => {
+                    if let Some(Rule::Lookup(choice, _) | Rule::FitGap(choice)) = rule {
+                        needed.insert(choice);
+                        calibrated |= matches!(rule, Some(Rule::FitGap(_)));
+                    }
+                    rows.push((key, formula));
+                }
             }
         }
-        if rules.is_empty() {
-            return Parameters::new(ordinary);
+        let mut parameters = if rules.is_empty() && !calibrated {
+            Parameters::default()
+        } else {
+            let p = self.printer;
+            let printer = Parameters::calibration(
+                p.nozzle().in_mm(),
+                p.first_layer().in_mm(),
+                p.hole(feruscad::mm(0.)).in_mm(),
+                [Fit::Press, Fit::Snug, Fit::Sliding, Fit::Loose].map(|f| p.gap(f).in_mm()),
+            )?;
+
+            // Hole diameters can themselves depend on choice tables. Solve that
+            // graph together, then verify and restore its active bindings.
+            Parameters::for_printer(if hole { rows.clone() } else { vec![] }, printer, rules)?
+        };
+        for (k, c) in &self.choices {
+            if needed.contains(k) || self.scope.includes(&super::Owner::Binding(c.span)) {
+                parameters = parameters.with_choice(k.clone(), c.labels.clone(), &c.selected)?;
+            }
         }
-        let p = self.printer;
-        let printer = Parameters::calibration(
-            p.nozzle().in_mm(),
-            p.first_layer().in_mm(),
-            p.hole(feruscad::mm(0.)).in_mm(),
-            [Fit::Press, Fit::Snug, Fit::Sliding, Fit::Loose].map(|f| p.gap(f).in_mm()),
-        )?;
-        Parameters::for_printer(ordinary, printer, rules)
+        let mut ordinary = vec![];
+        let mut bindings = vec![];
+        for (key, formula) in rows {
+            let (choice, arms) = match self.rules.get(&key) {
+                Some(Rule::Lookup(choice, arms)) => (choice.clone(), Some(arms.clone())),
+                Some(Rule::FitGap(choice)) => (choice.clone(), None),
+                _ => {
+                    ordinary.push((key, formula));
+                    continue;
+                }
+            };
+            if hole {
+                bindings.push((key, choice, arms));
+                continue;
+            }
+            if !ordinary.is_empty() {
+                parameters = parameters.with_equations(std::mem::take(&mut ordinary))?;
+            }
+            parameters = match arms {
+                Some(arms) => parameters.with_lookup(key, choice, arms)?,
+                None => parameters.with_fit_gap(key, choice)?,
+            };
+        }
+        if hole {
+            parameters.restore_choice_rules(bindings)
+        } else {
+            parameters.with_equations(ordinary)
+        }
     }
 }

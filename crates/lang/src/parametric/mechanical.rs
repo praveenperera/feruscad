@@ -131,6 +131,7 @@ impl Lower<'_> {
             return false;
         };
         let mut settings = PlannedPrintSettings::default();
+        let m = &mut part.manufacturing;
         let mut complete = true;
         // Slots in sdk::part_call. Print orientation and placement are handled separately.
         for (slot, arg) in args.iter().enumerate().skip(3) {
@@ -138,6 +139,44 @@ impl Lower<'_> {
             let value = &arg.value;
             let captured = match slot {
                 4 => continue,
+                5 => {
+                    m.plate = value.integer().and_then(|v| v.try_into().ok());
+                    m.plate.is_some()
+                }
+                6 => {
+                    m.spot = value.coords();
+                    m.spot.is_some()
+                }
+                8 => {
+                    m.least_contact = value.scalar();
+                    m.least_contact.is_some()
+                }
+                9 => {
+                    m.most_overhang = value.scalar();
+                    m.most_overhang.is_some()
+                }
+                10 => {
+                    m.most_reach = value.length();
+                    m.most_reach.is_some()
+                }
+                15 => {
+                    m.body_gap = value
+                        .length()
+                        .or_else(|| self.gap_key(value).map(|k| Formula::of(&k)));
+                    m.body_gap.is_some()
+                }
+                13 if value.call() == "Auto" => {
+                    m.auto_supports = true;
+                    true
+                }
+                14 if value.call() == "Auto" => {
+                    m.auto_brim = true;
+                    true
+                }
+                14 if matches!(value.call(), "On" | "Off") => {
+                    m.brim = Some(value.call() == "On");
+                    true
+                }
                 7 => {
                     settings.pieces = value.count_formula();
                     settings.pieces.is_some()
@@ -154,7 +193,6 @@ impl Lower<'_> {
                 14 => {
                     settings.brim = match value.call() {
                         "Width" => value.arg(0).and_then(Node::length),
-                        "Off" => Some(Formula::mm(0.)),
                         _ => None,
                     };
                     settings.brim.is_some()

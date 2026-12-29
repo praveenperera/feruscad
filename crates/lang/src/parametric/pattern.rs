@@ -526,6 +526,7 @@ impl Lower<'_> {
                             | "axis"
                             | "step"
                             | "box"
+                            | "cone"
                             | "cylinder"
                             | "circle"
                             | "polygon"
@@ -650,7 +651,19 @@ impl Lower<'_> {
         } else {
             body
         };
-        let (seed, layout) = self.placement(tool, outer, inner)?;
+        // A composite tool (e.g. a cell pocket with a conical lead-in)
+        // repeats as a unit only if both solids have the same translation.
+        let (seed, layout) = if tool.call() == "join" {
+            let (a, layout) = self.placement(tool.argument(0)?.value.clone(), outer, inner)?;
+            let (b, other) = self.placement(tool.argument(1)?.value.clone(), outer, inner)?;
+            if layout != other || matches!(layout, PatternLayout::Circular { .. }) {
+                return None;
+            }
+            let seed = self.replace_arg(&tool, 0, a)?;
+            (self.replace_arg(&seed, 1, b)?, layout)
+        } else {
+            self.placement(tool, outer, inner)?
+        };
         Some((seed, layout, op, inner.is_some()))
     }
 
@@ -730,7 +743,7 @@ impl Lower<'_> {
         let slot = match shape.call() {
             "moved" | "circle" => 1,
             "cylinder" | "rectangle" => 2,
-            "box" | "rounded_rectangle" => 3,
+            "box" | "rounded_rectangle" | "cone" => 3,
             _ => return None,
         };
         let at = shape.arg(slot)?;

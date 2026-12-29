@@ -108,6 +108,9 @@ fn compare_print(part: &Part, rebuilt: &Rebuilt) {
         if let Some(f) = &print.pieces {
             actual = actual.with_pieces(number(f) as usize).unwrap();
         }
+        if planned.manufacturing.brim == Some(false) {
+            actual = actual.with_brim(Brim::Off).unwrap();
+        }
         if let Some(f) = &print.brim {
             actual = actual
                 .with_brim(if number(f) == 0. {
@@ -185,8 +188,18 @@ fn mirrored_crank_base() {
 }
 
 #[test]
+fn calibrated_bracket() {
+    compare(
+        include_str!("../../../site/demos/wall-bracket/model.fcad"),
+        "width",
+        50.,
+        &[],
+    );
+}
+
+#[test]
 fn unsupported_real_constructions_are_disclosed() {
-    // Surface lofts, adjacent-face filters, printer calibration and nonzero
+    // Surface lofts, adjacent-face filters and nonzero
     // backlash each need more than the solid primitives in this lane.
     for (name, text) in [
         (
@@ -196,10 +209,6 @@ fn unsupported_real_constructions_are_disclosed() {
         (
             "vent",
             include_str!("../../../models/ladder/vented-shell.fcad"),
-        ),
-        (
-            "bracket",
-            include_str!("../../../site/demos/wall-bracket/model.fcad"),
         ),
         (
             "gears",
@@ -237,7 +246,7 @@ fn unsupported_options_do_not_silently_use_defaults() {
 fn build() -> Result<Design> {{
     let stock = rectangle(width: 20mm, height: 12mm)?.extrude(8mm)?
     let path = wire([(0mm,0mm,0mm), (0mm,0mm,10mm)])?
-    design(parts: [part("kept", stock, supports: .Off, brim: .Auto)?,part("missing", {expression})?])
+    design(parts: [part("kept", stock, supports: .Off, brim: .Auto, most_mid_air: 2)?,part("missing", {expression})?])
 }}"#
             ),
         );

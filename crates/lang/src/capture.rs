@@ -52,6 +52,10 @@ pub fn with_syntax<T: Send>(
 }
 
 impl Syntax<'_> {
+    pub(crate) fn record_fields(&self, span: Span) -> Option<&[std::rc::Rc<str>]> {
+        self.syntax.records.get(&span).map(Vec::as_slice)
+    }
+
     /// Declaration of a variable or input at this name
     pub(crate) fn declaration(&self, name: Span) -> Option<Span> {
         self.syntax.reads.get(&name.start).copied()

@@ -1,0 +1,17 @@
+//! Sliding pair
+/// Height of both blocks
+input h: Length = 8mm in 5mm..=12mm
+/// Offset from the calibrated gap
+input extra: Length = 0mm in -0.5mm..=1mm
+/// Running fit
+input fit: Fit = .Sliding
+fn build() -> Result<Design> {
+    let depth = h + printer.gap(.Loose) + printer.gap(.Press) + printer.gap(.Snug)
+    let left = part("left", box(width: 10mm, depth, height: h, center: (0mm,0mm,0mm))?, brim: .Auto)?
+    let right = part("right", box(width: 10mm, depth, height: h, center: (10mm + printer.gap(fit) + extra, 0mm, 0mm))?)?
+    let pair = fit_of(left, right, fit, pulled: Z * 1mm)?
+    let slide = motion(0mm, h)?.with_fixed(left)?.with_moving(right, [pushed_slide(Z)])?
+    let stop = part("stop", box(width: 5mm, depth, height: h, center: (30mm, 0mm, 0mm))?)?
+    let other = motion(0mm, h)?.with_part(stop)?.with_part(right, [pushed_slide(Z)])?
+    design(parts: [left, right, stop], fits: [pair], requirements: [slide.keeps_clear(0.03mm)?, other.keeps_clear(0.03mm)?])
+}

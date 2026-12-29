@@ -485,23 +485,25 @@ impl Lower<'_> {
         }
     }
 
-    fn placed_check(&self, item: &Node, captured: &BTreeMap<Site, Key>) -> Option<Check> {
+    fn target(&self, node: &Node, captured: &BTreeMap<Site, Key>) -> Option<Key> {
         // An omitted mate can change the final location of any connected part.
         if self.notes.iter().any(|(_, n)| n.what == IntentKind::Mates) {
             return None;
         }
         // Only the very same part call can target a placement. In particular a
         // body selector, an uncaptured sibling or a namesake cannot stand in.
-        let target = |node: &Node| {
-            node.any_part_raw_and_key()?;
-            let part = captured.get(&node.site())?;
-            if self.parts.occurrences.is_empty() {
-                return Some(part.clone());
-            }
-            let mut places = self.parts.occurrences.iter().filter(|p| p.part == *part);
-            let place = places.next()?;
-            places.next().is_none().then(|| place.name.clone())
-        };
+
+        node.any_part_raw_and_key()?;
+        let part = captured.get(&node.site())?;
+        if self.parts.occurrences.is_empty() {
+            return Some(part.clone());
+        }
+        let mut places = self.parts.occurrences.iter().filter(|p| p.part == *part);
+        let place = places.next()?;
+        places.next().is_none().then(|| place.name.clone())
+    }
+    fn placed_check(&self, item: &Node, captured: &BTreeMap<Site, Key>) -> Option<Check> {
+        let target = |node| self.target(node, captured);
         match item.call() {
             // Only an exact length has no dependency on the caller's printer.
             // round_hole, along and around change what the SDK measures.
@@ -559,6 +561,25 @@ impl Lower<'_> {
         captured: &BTreeMap<Site, Key>,
         checks: &mut super::CheckParams,
     ) -> Option<()> {
+        if item.call() == "fit_of" {
+            let parts = [
+                self.target(item.arg(0)?, captured)?,
+                self.target(item.arg(1)?, captured)?,
+            ];
+            return self.fit_requirement(item, parts);
+        }
+        if item.call() == "keeps_clear" {
+            let ([fixed, moving], travel) = item.slide()?;
+            let parts = [
+                self.target(fixed, captured)?,
+                self.target(moving, captured)?,
+            ];
+            self.defer(
+                item,
+                super::choices::Clearance::Slide(parts, travel, item.arg(1)?.length()?),
+            );
+            return Some(());
+        }
         if let Some(check) = self.placed_check(item, captured) {
             if !super::keep_check(&check, checks) {
                 return None;

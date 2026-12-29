@@ -1,5 +1,6 @@
 //! Lower a checked FerusCAD build into editable model steps.
 mod advanced;
+mod choices;
 mod expand;
 mod mechanical;
 pub(crate) mod pattern;
@@ -207,6 +208,8 @@ fn capture_scope(
             printer,
             read,
             rules: BTreeMap::new(),
+            choices: BTreeMap::new(),
+            clearances: vec![],
             syntax: &syntax,
             scope,
             definitions: BTreeMap::new(),
@@ -241,6 +244,8 @@ struct Lower<'a> {
     printer: &'a feruscad::Printer,
     read: crate::ReadFile<'a>,
     rules: BTreeMap<Key, printer::Rule>,
+    choices: BTreeMap<Key, choices::Choice>,
+    clearances: Vec<(usize, choices::Clearance)>,
     syntax: &'a Syntax<'a>,
     scope: Scope,
     definitions: BTreeMap<Span, Resolved>,
@@ -317,6 +322,8 @@ enum Kind {
     Wave(bool, Box<pattern::Affine>, Option<Formula>),
     Layout(Box<feruscad_files::parametric::PatternLayout>),
     Truth(bool),
+    Choice(Key),
+    Record(BTreeMap<Rc<str>, Value>),
     Scalar(Formula),
     Extent(Site, Measurement),
     Text(String),
@@ -364,6 +371,9 @@ impl Node {
                 Kind::Call(call, args) if !seen.contains_key(&value.site()) => {
                     seen.insert(value.site(), (call, owner.clone()));
                     pending.extend(args.iter().flatten().map(|arg| arg.value.as_ref()));
+                }
+                Kind::Record(fields) if lists.insert(value.site()) => {
+                    pending.extend(fields.values().map(AsRef::as_ref));
                 }
                 Kind::Items(items) if lists.insert(value.site()) => {
                     pending.extend(items.iter().map(AsRef::as_ref));
@@ -690,7 +700,12 @@ pub(super) struct CheckParams {
 }
 
 impl CheckParams {
-    fn new(formulas: &[(Span, Key, Formula)], scope: &Scope, input_keys: &BTreeSet<Key>) -> Self {
+    fn new(
+        formulas: &[(Span, Key, Formula)],
+        scope: &Scope,
+        input_keys: &BTreeSet<Key>,
+        rules: &BTreeMap<Key, printer::Rule>,
+    ) -> Self {
         let part_scope = matches!(scope, Scope::Part { .. });
         let mut available = BTreeSet::new();
         let mut touches_body = BTreeSet::new();
@@ -704,7 +719,7 @@ impl CheckParams {
                     available.insert(key.clone());
                     touches_body.insert(key.clone());
                 } else if !input_keys.contains(key) {
-                    let deps = formula.parameters();
+                    let deps = choices::dependencies(rules, key, formula);
                     if deps.is_subset(&available) {
                         available.insert(key.clone());
                         if !deps.is_disjoint(&touches_body) {
@@ -747,13 +762,18 @@ impl CheckParams {
         true
     }
 
-    fn close_dependencies(&mut self, formulas: &[(Span, Key, Formula)]) {
+    fn close_dependencies(
+        &mut self,
+        formulas: &[(Span, Key, Formula)],
+        rules: &BTreeMap<Key, printer::Rule>,
+    ) {
         if !self.part_scope {
             return;
         }
         for (_, key, formula) in formulas.iter().rev() {
             if self.needed.contains(key) {
-                self.needed.extend(formula.parameters());
+                self.needed
+                    .extend(choices::dependencies(rules, key, formula));
             }
         }
     }
@@ -872,6 +892,24 @@ impl Lower<'_> {
                     _ => Kind::Unknown,
                 }
             }
+            ExprKind::Match { value, arms } => {
+                if let Some(v) = self.lookup(value, arms, e.span) {
+                    return v;
+                }
+                self.omitted(self.active.clone(), IntentKind::Equations, e.span);
+                Kind::Unknown
+            }
+            ExprKind::Call { arguments, .. } if syntax.record_fields(e.span).is_some() => {
+                Kind::Record(
+                    syntax
+                        .record_fields(e.span)
+                        .unwrap()
+                        .iter()
+                        .cloned()
+                        .zip(arguments.iter().map(|arg| self.expr(&arg.value)))
+                        .collect(),
+                )
+            }
             ExprKind::Bool(b) => Kind::Truth(*b),
             ExprKind::Unary(Unary::Not, x) => self
                 .expr(x)
@@ -968,6 +1006,11 @@ impl Lower<'_> {
             }
             ExprKind::Field { target, name } => {
                 let v = self.expr(target);
+                if let Kind::Record(fields) = &v.kind
+                    && let Some(value) = fields.get(&name.text)
+                {
+                    return value.clone();
+                }
                 if syntax.signature(e).is_some_and(|s| s.contains("(printer:")) {
                     if name.text.as_ref() == "hole_compensation" {
                         let call = self.node(e.span, Kind::Call("hole_compensation", vec![]));
@@ -1090,11 +1133,14 @@ impl Lower<'_> {
                 }) {
                     value.calls(&mut self.calls, &Owner::Binding(span));
                     for (name, item) in names.iter().zip(items) {
+                        let value = self
+                            .named_lookup(&b.value, name, item)
+                            .unwrap_or_else(|| item.clone());
                         self.definitions.insert(
                             name.span,
                             Resolved {
                                 written: span,
-                                value: item.clone(),
+                                value,
                             },
                         );
                     }
@@ -1118,7 +1164,9 @@ impl Lower<'_> {
         let mut v = self.expr(&b.value);
         self.active = previous;
         // an extent needs the finished solid, so it cannot be a parameter equation
-        if self.syntax.real(&b.value) && !matches!(v.kind, Kind::Extent(..)) {
+        if let Some(table) = self.named_lookup(&b.value, name, &v) {
+            v = table;
+        } else if self.syntax.real(&b.value) && !matches!(v.kind, Kind::Extent(..)) {
             if let (Ok(mut k), Some(f)) = (name.text.parse::<Key>(), v.scalar()) {
                 let mut suffix = name.span.start;
                 while !self.parameter_names.insert(k.clone()) {
@@ -1234,6 +1282,28 @@ impl Lower<'_> {
             if let Ok(k) = &key {
                 self.parameter_names.insert(k.clone());
             }
+            if let Ok(k) = &key
+                && let crate::check::InputKind::Choice(labels) = &input.kind
+            {
+                self.choices.insert(
+                    k.clone(),
+                    choices::Choice {
+                        span,
+                        labels: labels.iter().map(|(label, _)| label.to_string()).collect(),
+                        selected: input.default.clone(),
+                        fit: input.ty == "Fit",
+                    },
+                );
+                let value = self.node(span, Kind::Choice(k.clone()));
+                self.definitions.insert(
+                    span,
+                    Resolved {
+                        written: span,
+                        value,
+                    },
+                );
+                continue;
+            }
             if input.ty == "Font"
                 && let crate::check::InputKind::File(parse) = &input.kind
                 && let Ok(bytes) = (self.read)(crate::FileName::OfModel(&input.default))
@@ -1344,7 +1414,7 @@ impl Lower<'_> {
             for (span, key, formula) in self.formulas.iter().rev() {
                 if used.contains(key) {
                     reached.insert(*span);
-                    used.extend(formula.parameters());
+                    used.extend(choices::dependencies(&self.rules, key, formula));
                 }
             }
             let mut missing: Vec<_> = self
@@ -1367,7 +1437,7 @@ impl Lower<'_> {
             }
             trace(self.syntax, &self.definitions, reached, missing);
         }
-        let mut checks = CheckParams::new(&self.formulas, &self.scope, &input_keys);
+        let mut checks = CheckParams::new(&self.formulas, &self.scope, &input_keys, &self.rules);
         if let Some(design) = &design {
             self.design_requirements(design, &captured, &mut checks);
             for guard in std::mem::take(&mut self.guards) {
@@ -1387,7 +1457,7 @@ impl Lower<'_> {
             self.discarded(&seen);
         }
         let raw_formulas = std::mem::take(&mut self.formulas);
-        checks.close_dependencies(&raw_formulas);
+        checks.close_dependencies(&raw_formulas, &self.rules);
         let formulas: Vec<(Key, Formula)> = raw_formulas
             .into_iter()
             .filter(|(_, key, _)| checks.includes(key))
@@ -1402,6 +1472,7 @@ impl Lower<'_> {
             .solve(formulas)
             .and_then(|p| integers.parameters(p))
             .map_err(Error::Formula)?;
+        self.finish_clearances()?;
         Ok(())
     }
 }

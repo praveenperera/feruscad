@@ -667,6 +667,21 @@ fn build() -> Result<Design> {{
         if name == "teeth" {
             let plan = strict(&source, "sample");
             check_edit(&source, &plan, name, feruscad_units::Quantity::number(12.));
+        } else if name == "fit" {
+            let plan = strict(&source, "sample");
+            let edited = plan
+                .model()
+                .with_choice(&key(name), "Loose")
+                .unwrap()
+                .rebuild()
+                .unwrap();
+            compare(
+                &edited,
+                selected(
+                    &evaluate(&source, &[(name.into(), "Loose".into())]),
+                    "sample",
+                ),
+            );
         } else {
             gap(6, &source, Gap::NoPart(IntentKind::Equations), name);
         }
@@ -675,7 +690,7 @@ fn build() -> Result<Design> {{
 }
 
 #[test]
-fn every_optional_part_argument_discloses_its_loss() {
+fn every_optional_part_argument_replays_or_discloses_its_loss() {
     use IntentKind::{Places, Requirements};
     let mut cases = BTreeMap::from([
         ("print", ("turn(180deg, around: X)", Requirements)),
@@ -736,7 +751,42 @@ fn build() -> Result<Design> {{
             lower(&source, key("model")),
             lower_part(&source, key("model"), key("sample")),
         ] {
-            if matches!(name, "pieces" | "supports" | "brim") {
+            if matches!(
+                name,
+                "plate"
+                    | "spot"
+                    | "least_contact"
+                    | "most_overhang"
+                    | "most_reach"
+                    | "body_gap"
+                    | "brim"
+            ) {
+                let model = result.unwrap().into_complete().unwrap();
+                let m = &model.parts()[0].manufacturing;
+                match name {
+                    "plate" => assert_eq!(m.plate, Some(2)),
+                    "spot" => assert_eq!(m.spot, Some([Formula::mm(10.), Formula::mm(20.)])),
+                    "least_contact" => assert!(m.least_contact.is_some()),
+                    "most_overhang" => assert!(m.most_overhang.is_some()),
+                    "most_reach" => assert_eq!(m.most_reach, Some(Formula::mm(2.))),
+                    "body_gap" => assert_eq!(
+                        model
+                            .parameters()
+                            .value_of(m.body_gap.as_ref().unwrap())
+                            .unwrap()
+                            .value,
+                        0.3
+                    ),
+                    "brim" => assert_eq!(m.brim, Some(false)),
+                    _ => unreachable!(),
+                }
+                assert!(matches!(
+                    replay(&model, design.parts()),
+                    Replay::Editable(_)
+                ));
+                continue;
+            }
+            if matches!(name, "pieces" | "supports") {
                 let model = result.unwrap().into_complete().unwrap();
                 assert!(model.parts()[0].print_settings.is_some());
                 assert!(matches!(
@@ -1370,7 +1420,7 @@ fn real_parts_keep_live_geometry_and_disclose_cross_part_checks() {
         (
             "starter.fcad",
             include_str!("../../../../examples/starter.fcad"),
-            &["base"][..],
+            &["base", "lid"][..],
             "width",
             70.,
         ),

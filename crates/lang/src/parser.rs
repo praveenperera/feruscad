@@ -435,10 +435,9 @@ impl<'a> Parser<'a> {
             let token = self.token();
             let starts = matches!(
                 token.kind,
-                Kind::Word(
-                    Word::Let | Word::Fn | Word::Struct | Word::Enum | Word::Input | Word::Require,
-                )
-            ) || self.starts_type()
+                Kind::Word(Word::Let | Word::Fn | Word::Struct | Word::Input | Word::Require,)
+            ) || self.starts_choice()
+                || self.starts_type()
                 || self.is_test();
             if token.kind == Kind::End || token.starts_line && starts && self.indent(token) == 0 {
                 return;
@@ -521,7 +520,7 @@ impl<'a> Parser<'a> {
                 self.fields(name, false)
                     .map(|own| Item::Struct(Rc::new(own)))
             }
-            Kind::Word(Word::Enum) => self.choice().map(|own| Item::Enum(Rc::new(own))),
+            _ if self.starts_choice() => self.choice().map(|own| Item::Enum(Rc::new(own))),
             Kind::Name if self.starts_type() => {
                 self.refined().map(|own| Item::Refined(Rc::new(own)))
             }
@@ -574,6 +573,12 @@ impl<'a> Parser<'a> {
         };
         let is_named = name.kind == Kind::Name && sign.kind == Kind::Sign(Sign::Equals);
         is_named.then(|| self.slice(name.span))
+    }
+
+    // Keep `choice` contextual so it remains usable as an input or local name.
+    fn starts_choice(&self) -> bool {
+        self.is_word(Word::Enum)
+            || (self.token().kind == Kind::Name && self.slice(self.token().span) == "choice")
     }
 
     fn starts_type(&self) -> bool {

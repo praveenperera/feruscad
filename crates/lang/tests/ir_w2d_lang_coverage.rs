@@ -265,26 +265,17 @@ fn build() -> Result<Design> {
 }"#,
         "d",
         5.,
-        &[IntentKind::Requirements],
+        &[],
     );
     let print = model.parts()[0].print_settings.as_ref().unwrap();
     assert_eq!(print.pieces, Some(Formula::number(2.)));
     assert_eq!(print.supports, Some(PlannedSupports::Everywhere));
-    let omissions = model.transfers();
-    for option in [
-        "body_gap",
-        "least_contact",
-        "most_overhang",
-        "most_reach",
-        "plate:",
-        "spot:",
-    ] {
-        assert!(
-            omissions
-                .iter()
-                .any(|o| o.outcome.is_loss() && o.why.contains(option))
-        );
-    }
+    let m = &model.parts()[0].manufacturing;
+    assert_eq!(m.plate, Some(1));
+    assert_eq!(m.spot, Some([Formula::mm(0.), Formula::mm(0.)]));
+    assert_eq!(m.body_gap, Some(Formula::mm(1.)));
+    assert_eq!(m.most_reach, Some(Formula::mm(3.)));
+    assert!(m.most_overhang.is_some() && m.least_contact.is_some());
 }
 
 #[test]
