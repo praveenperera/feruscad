@@ -384,6 +384,8 @@ Inputs (declared sizes with ranges) + Printer
 - A drill keeps its counterbore or countersink in `PlannedDrillHead`. A rebuild cuts the whole tool with the drill of the kernel, and
   `History` has the shaft and the head as cuts of their own. Only a plain drill turns into a pocket for a writer. Strict export refuses
   a drill with a head, as a plain pocket would lose it without a word
+- The drill of the kernel lets a mouth lie in the open when any of the tool meets the solid further down. A rebuild is stricter with a
+  head: after an edit, `OpenMouth` and `LostHead` refuse one that would leave only the shaft or a part of the head
 - `Check::Clearance`, `Check::RestsOn` and `Check::AssemblyOrder` name occurrences, or parts where a model has no occurrences. A rebuild
   answers them with the solids at their solved places. They follow the rules and the tolerances of the SDK, but `RestsOn` looks for an
   overlap itself, as a model has no check of all parts against each other. A mate that moves a part affects every such check about it

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use feruscad_kernel::{
     Affine, Assembly, AssemblyError, Bounds, ChamferSize, ChosenEdges, Direction, Drawing,
     DrillHead, DrillOptions, DrillRod, DrillTool, EdgeError, FaceName, FaceNameError,
-    FaceNameErrorKind, FeatureError, MateError, MateFailure, MateGeometry, MatePair, MateRule,
-    Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
+    FaceNameErrorKind, FeatureError, FeatureErrorKind, MateError, MateFailure, MateGeometry,
+    MatePair, MateRule, Placement, Plane, PlaneName, ShapeError, Solid, Surface, Tolerance, V2, V3,
 };
 use feruscad_units::Dimension;
 use thiserror::Error;
@@ -29,6 +29,9 @@ use crate::history::{Finish, FixedReason, History, Primitive, PrimitiveKind, Pri
 
 /// How far a tool goes out of the part that it cuts through, in mm, so that no skin stays
 const BEYOND: f64 = 1.0;
+
+/// How far the facets of a drill are off its round wall at the standard tolerance, in mm
+const ROUND: f64 = 0.01;
 
 /// How far x of the part has to lean away from the normal of a face to be the x of its sketches
 const LEANS: f64 = 1e-3;
@@ -99,6 +102,18 @@ pub enum RebuildError {
         of: String,
         /// Why the drill failed
         why: FeatureError,
+    },
+    /// A drill head whose mouth lies in the open, so the stock would keep a part of the head or none
+    #[error("{of}: the mouth of the drill is clear of the stock, so its head would be lost")]
+    OpenMouth {
+        /// The step
+        of: String,
+    },
+    /// A drill head that finds nothing around the hole
+    #[error("{of}: the stock is no wider than the hole where the head of the drill goes")]
+    LostHead {
+        /// The step
+        of: String,
     },
     /// A round or a chamfer that does not fit
     #[error("{of}: {why}")]
@@ -441,6 +456,7 @@ impl Step<'_> {
                 let made = made
                     .with_new_faces_named(self.name.as_str(), before)
                     .map_err(self.lost())?;
+                self.check_head(before, &made, &drill)?;
                 let (rod, seats) = trace.rods.split_first().expect("a drill has a shaft");
                 // Omit travel through air above the datum so a pocket's depth starts at its sketch.
                 let from = if stock_below(before, plane) {
@@ -481,6 +497,54 @@ impl Step<'_> {
             shaft,
             seats: Vec::new(),
         })
+    }
+
+    /// Refuses a drill head that an edit has separated from the stock
+    ///
+    /// The kernel lets a mouth lie in the open when the tool meets the solid further down, and there
+    /// the shaft alone can do that
+    fn check_head(
+        &self,
+        before: &Solid,
+        made: &Solid,
+        drill: &DrillOptions,
+    ) -> Result<(), RebuildError> {
+        let (DrillHead::Counterbore { radius, .. } | DrillHead::Countersink { radius, .. }) =
+            drill.head
+        else {
+            return Ok(());
+        };
+        // a shallow hole as wide as the head misses the stock unless that begins at the mouth
+        let mouth = DrillOptions {
+            radius,
+            depth: Some(2.0 * ROUND),
+            head: DrillHead::Plain,
+            ..*drill
+        };
+        if before
+            .drill(&mouth)
+            .is_err_and(|why| why.kind == FeatureErrorKind::Missed)
+        {
+            return Err(RebuildError::OpenMouth {
+                of: self.to_string(),
+            });
+        }
+        let along = drill.axis.vector();
+        let from_axis = |p: V3| (p - drill.at).cross(along).len();
+        let shaft = drill.radius + ROUND;
+        let is_widened = made
+            .named_triangles()
+            .into_iter()
+            .filter(|(name, _)| name.feature_name() == self.name.as_str())
+            .flat_map(|(_, own)| own)
+            .any(|t| made.triangle(t).into_iter().any(|p| from_axis(p) > shaft));
+        if is_widened {
+            Ok(())
+        } else {
+            Err(RebuildError::LostHead {
+                of: self.to_string(),
+            })
+        }
     }
 
     /// The head with its sizes of now. The drill refuses one that is no wider than the hole, that goes

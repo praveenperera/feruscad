@@ -213,6 +213,29 @@ fn a_clearance_agrees_with_the_gap_that_the_kernel_measures() {
 }
 
 #[test]
+fn a_gap_that_nobody_can_measure_is_not_called_contact() {
+    let own = planned(
+        &[("lift", 0.0000005)],
+        vec![cube("low", mm(0.0)), cube("high", mm(10.0) + of("lift"))],
+        vec![("apart", clearance("low", "high", mm(0.3), mm(0.05)))],
+    );
+    let model = model(own);
+    let size = v3(10.0, 10.0, 10.0);
+    let cube_at = |z| block(size, BoxPosition::Center(v3(0.0, 0.0, z))).unwrap();
+    let met = cube_at(5.0).meeting(&cube_at(15.0000005)).unwrap();
+    assert_eq!(met, Meeting::Unclear);
+    for lift in [0.0000005, 0.0] {
+        let why = reason(&edited(&model, "lift", lift), "apart");
+        assert!(
+            why.starts_with("the gap between low and high cannot be determined at (")
+                && why.ends_with("expected a gap of 0.25 to 0.35 mm"),
+            "{why}"
+        );
+        assert!(!why.contains("touch"), "{why}");
+    }
+}
+
+#[test]
 fn a_part_rests_only_where_something_holds_it() {
     let down = |axis, within| Check::RestsOn {
         upper: key("high"),
@@ -254,7 +277,8 @@ fn a_part_rests_only_where_something_holds_it() {
     ));
     assert!(reason(&edited(&model, "lift", 0.2), "rests").contains("goes down by 0.2 mm"));
     assert!(
-        reason(&edited(&model, "lift", -0.5), "rests").contains("high and low overlap or touch")
+        reason(&edited(&model, "lift", -0.5), "rests")
+            .contains("nothing proves that high and low do not overlap")
     );
     assert!(reason(&edited(&model, "lift", 0.0), "hangs").contains("nothing holds it"));
     // sideways it slides off
@@ -918,6 +942,178 @@ fn a_drill_head_that_cannot_be_cut_is_refused() {
     }
     for size in [mm(f64::NAN), Formula::degrees(1.0)] {
         assert!(bore.with_parameter(&key("seat"), size).is_err());
+    }
+}
+
+/// A round boss on a plate, or the plate alone, with a drill from a support of its own
+fn headed(
+    on: Support,
+    depth: Option<Formula>,
+    head: PlannedDrillHead,
+    extra: Vec<PlannedFeature>,
+) -> ParametricModel {
+    let mut plate = slab(
+        "plate",
+        [0.0, 0.0],
+        [mm(30.0), mm(30.0), of("thick")],
+        mm(0.0),
+    );
+    plate.then = extra;
+    plate.then.push(PlannedFeature {
+        name: key("hole"),
+        origin: StepOrigin::Authored,
+        work: Work::Pocket {
+            on,
+            sketch: centered(of("x"), mm(0.0), |center| PlannedLoop::Circle {
+                center,
+                radius: mm(3.0),
+            }),
+            depth: Depth::Drill { depth, head },
+        },
+    });
+    let sizes = [("thick", 12.0), ("wide", 8.0), ("x", 0.0)];
+    model(planned(&sizes, vec![alone(plate)], Vec::new()))
+}
+
+fn heads() -> [PlannedDrillHead; 2] {
+    [
+        PlannedDrillHead::Counterbore {
+            radius: mm(6.0),
+            depth: mm(4.0),
+        },
+        PlannedDrillHead::Countersink {
+            radius: mm(6.0),
+            angle: Formula::degrees(90.0),
+        },
+    ]
+}
+
+fn rebuilt_with(
+    model: &ParametricModel,
+    name: &str,
+    size: f64,
+) -> Result<Arc<Solid>, RebuildError> {
+    let changed = model.with_parameter(&key(name), mm(size)).unwrap();
+    let built = changed.rebuild()?;
+    Ok(Arc::clone(&built.parts()[0].single_body().unwrap().solid))
+}
+
+#[test]
+fn stock_that_leaves_the_mouth_never_loses_the_drill_head() {
+    let datum = || Support::Plane(PlannedPlane::xy_offset(mm(12.0)));
+    let top = || Support::Face(FaceName::feature("plate").end());
+    for depth in [None, Some(mm(11.0))] {
+        for head in heads() {
+            let fixed = headed(datum(), depth.clone(), head.clone(), Vec::new());
+            let nominal = rebuilt_with(&fixed, "thick", 12.0).unwrap();
+            assert!(!nominal.contains(v3(5.0, 0.0, 11.9)));
+            // at 9 mm a part of the head would be left, and below 8 mm only the shaft
+            for thick in [11.9, 9.0, 8.0, 6.0, 2.0] {
+                let why = rebuilt_with(&fixed, "thick", thick).unwrap_err();
+                assert!(
+                    matches!(&why, RebuildError::OpenMouth { of } if of == "hole of plate"),
+                    "{thick}: {why}"
+                );
+            }
+            for thick in [12.5, 16.0] {
+                let why = rebuilt_with(&fixed, "thick", thick).unwrap_err();
+                assert!(
+                    matches!(&why, RebuildError::Drill { why, .. } if why.kind == FeatureErrorKind::Buried),
+                    "{thick}: {why}"
+                );
+            }
+            let hosted = headed(top(), depth.clone(), head, Vec::new());
+            for thick in [12.0, 13.0, 16.0] {
+                let made = rebuilt_with(&hosted, "thick", thick).unwrap();
+                assert!(!made.contains(v3(5.0, 0.0, thick - 0.1)), "{thick}");
+                assert!(made.contains(v3(5.0, 0.0, thick - 4.5)), "{thick}");
+                assert!(!made.contains(v3(2.0, 0.0, thick - 10.0)), "{thick}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_head_over_the_edge_of_its_stock_still_cuts_what_is_there() {
+    for head in heads() {
+        let model = headed(
+            Support::Face(FaceName::feature("plate").end()),
+            Some(mm(8.0)),
+            head,
+            Vec::new(),
+        );
+        // the plate ends at 15 mm: the axis is on it, then beside it
+        for x in [13.0, 16.0] {
+            let made = rebuilt_with(&model, "x", x).unwrap();
+            assert!(!made.contains(v3(x - 5.0, 0.0, 11.9)), "{x}");
+            assert!(made.contains(v3(x - 5.0, 0.0, 7.5)), "{x}");
+        }
+        let why = rebuilt_with(&model, "x", 40.0).unwrap_err();
+        assert!(
+            matches!(&why, RebuildError::Drill { why, .. } if why.kind == FeatureErrorKind::Missed),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn stock_narrower_than_the_hole_never_loses_the_drill_head() {
+    let boss = || PlannedFeature {
+        name: key("boss"),
+        origin: StepOrigin::Authored,
+        work: Work::Pad {
+            on: Support::Face(FaceName::feature("plate").end()),
+            sketch: centered(mm(0.0), mm(0.0), |center| PlannedLoop::Circle {
+                center,
+                radius: of("wide"),
+            }),
+            height: mm(6.0),
+        },
+    };
+    for depth in [None, Some(mm(11.0))] {
+        for head in heads() {
+            let on = Support::Face(FaceName::feature("boss").end());
+            let model = headed(on, depth.clone(), head, vec![boss()]);
+            for wide in [8.0, 5.0] {
+                let made = rebuilt_with(&model, "wide", wide).unwrap();
+                assert!(!made.contains(v3(4.0, 0.0, 17.5)), "{wide}");
+                assert!(made.contains(v3(4.0, 0.0, 12.5)), "{wide}");
+            }
+            // the shaft takes the whole boss away, and the head ends above the plate
+            let why = rebuilt_with(&model, "wide", 2.0).unwrap_err();
+            assert!(
+                matches!(&why, RebuildError::LostHead { of } if of == "hole of plate"),
+                "{why}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_head_can_widen_a_hole_that_is_there_already() {
+    let pilot = || PlannedFeature {
+        name: key("pilot"),
+        origin: StepOrigin::Authored,
+        work: Work::Pocket {
+            on: Support::Face(FaceName::feature("plate").end()),
+            sketch: centered(mm(0.0), mm(0.0), |center| PlannedLoop::Circle {
+                center,
+                radius: of("wide"),
+            }),
+            depth: Depth::Blind(mm(10.0)),
+        },
+    };
+    for head in heads() {
+        let on = Support::Plane(PlannedPlane::xy_offset(mm(12.0)));
+        let model = headed(on, None, head, vec![pilot()]);
+        for wide in [2.0, 4.0] {
+            let made = rebuilt_with(&model, "wide", wide).unwrap();
+            assert!(!made.contains(v3(5.0, 0.0, 11.9)), "{wide}");
+            assert!(!made.contains(v3(2.5, 0.0, 1.0)), "{wide}");
+        }
+        // the head fits into the old hole, and only the shaft reaches its floor
+        let why = rebuilt_with(&model, "wide", 8.0).unwrap_err();
+        assert!(matches!(&why, RebuildError::OpenMouth { .. }), "{why}");
     }
 }
 

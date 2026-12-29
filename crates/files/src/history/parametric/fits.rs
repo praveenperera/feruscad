@@ -124,7 +124,12 @@ impl Rebuilt {
                 let volume = tidy(volume);
                 Err(format!("{first} and {second} share {volume} mm³, {wanted}"))
             }
-            Meeting::Unclear => Err(format!("{first} and {second} touch, {wanted}")),
+            Meeting::Unclear => {
+                let at = told(a.closest_points(&b).map_err(text)?.first);
+                Err(format!(
+                    "the gap between {first} and {second} cannot be determined at {at}, {wanted}"
+                ))
+            }
         }
     }
 
@@ -145,7 +150,7 @@ impl Rebuilt {
         // a slide stops at once in a part that is sunk into the other one, just as in one that rests
         if !is_apart(&a, &b, down).map_err(text)? {
             return Err(format!(
-                "{upper} and {lower} overlap or touch on several sides, so nothing proves that one lies on the other"
+                "nothing proves that {upper} and {lower} do not overlap, so it is unknown whether one lies on the other"
             ));
         }
         match a.slide_to(&b, down).map_err(text)? {
