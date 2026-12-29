@@ -1,0 +1,16 @@
+//! Mechanical parts and print settings
+/// Stock thickness
+input thick: Length = 5mm in 4mm..=8mm
+fn build() -> Result<Design> {
+    let rod = threaded_rod(diameter: 8mm, pitch: 1.25mm, length: thick, clearance: 0.2mm, hand: .Left)?
+    let cutter = thread_cutter(diameter: 8mm, pitch: 1.25mm, length: thick, clearance: 0.2mm, hand: .Right)?
+    let wheel = gear(teeth: 24, module: 1mm, backlash: 0mm, thickness: thick, pressure_angle: 20deg, root_clearance: 0.3)?.solid()
+    let ring = ring_gear(teeth: 48, module: thick / 5, backlash: 0mm, thickness: thick, rim: 3mm)?.solid()
+    let coil = compression_spring(wire: .Round(1mm), coil: 10mm, turns: 3, rise: .Pitch(thick), shape: .Even, ends: .ClosedGround)?.solid()?
+    let nut = regular(sides: 6, across: 14mm)?.extrude(thick)?.cut(cutter)?
+    design(parts: [
+        part("rod", rod, supports: .Everywhere)?, part("cutter", cutter, supports: .Off, brim: .Off)?,
+        part("wheel", wheel)?, part("ring", ring)?, part("coil", coil)?,
+        part("nut", nut, supports: .FromBed, pieces: 2, brim: .Width(thick), relief: .By(thick / 50))?,
+    ])
+}

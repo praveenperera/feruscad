@@ -145,7 +145,7 @@ fn build() -> Result<Design> {
     let ring = outline.with_holes([hole])?.extrude(2mm)?
     require ring.size().x <= 30mm
     let washer = part("washer",ring)?
-    let ball = part("ball",sphere(radius, center: (0mm,0mm,0mm))?)?
+    let ball = part("ball",sphere(radius, center: (0mm,0mm,0mm))?.resized(x: 4mm)?)?
     design(parts: [washer,ball], requirements: [washer.fits_in((30mm,30mm,3mm))?])
 }"#,
     );
@@ -402,7 +402,7 @@ fn an_omitted_body_cannot_pass_a_volume_check() {
         r#"//! Mixed solids
 fn build() -> Result<Design> {
     let plate = part("plate", rectangle(width: 10mm, height: 10mm)?.extrude(2mm)?)?
-    let ball = part("ball", sphere(radius: 2mm, center: (0mm,0mm,0mm))?)?
+    let ball = part("ball", sphere(radius: 2mm, center: (0mm,0mm,0mm))?.resized(x: 4mm)?)?
     design(parts: [plate, ball], requirements: [ball.volume_at_most(1cm3)?])
 }"#,
     )
@@ -1568,7 +1568,7 @@ fn build() -> Result<Design> {
     let partial_program = r#"//! One unsupported body
 fn build() -> Result<Design> {
     let a = rectangle(width: 10mm, height: 10mm)?.extrude(4mm)?
-    let b = sphere(radius: 3mm, center: (20mm, 0mm, 0mm))?
+    let b = sphere(radius: 3mm, center: (20mm, 0mm, 0mm))?.resized(x: 4mm)?
     let pair = part_of_bodies("pair", [body("box", a)?, body("ball", b)?])?
     let plain = part("plain", a)?
     design(parts: [pair, plain])

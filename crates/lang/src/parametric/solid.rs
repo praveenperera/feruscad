@@ -4,9 +4,9 @@ use super::{Kind, Lower, Node, Owner, Resolved, Scope, Site, Value, key};
 use crate::source::Span;
 use feruscad_files::parametric::{
     Boolean, CardinalAxis, Check, Depth, EdgeName, FirstFeature, FirstWork, Formula, IntentKind,
-    Key, Limit, Measurement, Occurrence, OccurrenceFace, Operand, Parameters, PatternOp,
-    PlannedBody, PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep,
-    PlannedMate, PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin, Support, Work,
+    Key, Limit, Measurement, Occurrence, OccurrenceFace, Parameters, PatternOp, PlannedBody,
+    PlannedDirection, PlannedDrillHead, PlannedFeature, PlannedInsertStep, PlannedMate,
+    PlannedMateRule, PlannedPart, PlannedTransform, StepOrigin, Support, Work,
 };
 use feruscad_kernel::{Direction, FaceName, Placement, v3};
 
@@ -14,7 +14,7 @@ use feruscad_kernel::{Direction, FaceName, Placement, v3};
 const GAP_WITHIN: f64 = 0.02;
 
 // authored labels have priority over generated keys, even on later steps
-struct FeatureNames {
+pub(super) struct FeatureNames {
     reserved: BTreeSet<Key>,
     seen: BTreeSet<Key>,
     next: usize,
@@ -48,7 +48,7 @@ impl FeatureNames {
 }
 
 impl Node {
-    fn motion(&self) -> Option<PlannedTransform> {
+    pub(super) fn motion(&self) -> Option<PlannedTransform> {
         let mut pending = vec![self];
         let mut steps = Vec::new();
         let mut remaining = 4096usize;
@@ -137,7 +137,7 @@ impl Node {
         (value >= 0. && value.fract() == 0.).then_some(value as usize)
     }
 
-    fn face(&self, body: &Node) -> Option<FaceName> {
+    pub(super) fn face(&self, body: &Node) -> Option<FaceName> {
         let name = self.arg(0)?.key()?;
         // a shared label can select faces on multiple tools, never silently pick the first
         if body.feature_names()?.filter(|label| *label == name).count() != 1 {
@@ -185,9 +185,8 @@ impl Node {
 
     fn steps(&self) -> impl Iterator<Item = &Node> {
         std::iter::successors(Some(self), |step| match step.call() {
-            "pattern" | "moved" | "cut" | "join" | "common" | "drill" | "fillet" | "chamfer" => {
-                step.arg(0)
-            }
+            "pattern" | "moved" | "cut" | "join" | "common" | "drill" | "fillet" | "chamfer"
+            | "offset" | "shell" | "hollow" | "resized" => step.arg(0),
             _ => None,
         })
     }
@@ -215,7 +214,13 @@ impl Node {
             for step in body.steps() {
                 remaining = remaining.checked_sub(1)?;
                 if let Some(tool) = step.tool() {
-                    if tool.call() == "named" {
+                    if tool.call() == "hull" {
+                        let tools = tool.arg(0)?.items()?;
+                        if tools.len() > remaining {
+                            return None;
+                        }
+                        pending.extend(tools.iter().map(|v| (v.as_ref(), depth + 1)));
+                    } else if tool.call() == "named" {
                         labels.extend(tool.arg(1).and_then(Node::key));
                         pending.push((tool.arg(0)?, depth + 1));
                     } else if matches!(step.call(), "cut" | "join" | "common") {
@@ -231,30 +236,40 @@ impl Node {
         self.chain(name, &mut FeatureNames::new(self)?)
     }
 
-    fn pad_height(&self, height: Formula) -> Formula {
+    pub(super) fn pad_height(&self, height: Formula) -> Formula {
         match self.call() {
             "box" | "cylinder" => height.positive_length(),
             _ => height,
         }
     }
 
-    fn chain(&self, name: Key, names: &mut FeatureNames) -> Option<PlannedBody> {
+    pub(super) fn chain(&self, name: Key, names: &mut FeatureNames) -> Option<PlannedBody> {
         let mut steps: Vec<_> = self.steps().collect();
         let (first, base) = names.identify(steps.pop()?, key("base"))?;
-        let (on, sketch, height) = base.pad()?;
-        let mut end_z = on.is_canonical_xy().then(|| height.clone());
         let origin = StepOrigin::Authored;
-        let work = FirstWork::Pad {
-            on,
-            sketch,
-            height: base.pad_height(height),
-            origin,
+        let mut end_z = None;
+        let work = if let Some((on, sketch, height)) = base.pad() {
+            end_z = on.is_canonical_xy().then(|| height.clone());
+            FirstWork::Pad {
+                on,
+                sketch,
+                height: base.pad_height(height),
+                origin,
+            }
+        } else if let Some(m) = base.mechanical() {
+            FirstWork::Mechanical(m)
+        } else {
+            FirstWork::Shape(base.shape(names)?)
         };
         let mut body = PlannedBody {
             name,
             first: FirstFeature { name: first, work },
             then: vec![],
         };
+        if base.call() == "pipe" {
+            body.then
+                .push(base.pipe_bore(names.identify(base, key("bore"))?.0)?);
+        }
         for (i, step) in steps.into_iter().rev().enumerate() {
             let (name, tool) = names.identify(step.tool()?, key(&format!("step_{}", i + 1)))?;
             let work = match step.call() {
@@ -262,9 +277,13 @@ impl Node {
                     end_z = None;
                     step.pattern_work(PatternOp::Body)?
                 }
+                "shell" | "hollow" | "offset" | "resized" => {
+                    end_z = None;
+                    Work::ShapeOp(step.shape_op()?)
+                }
                 "moved" => {
                     end_z = None;
-                    Work::Move(step.arg(1)?.motion()?)
+                    step.arg(1)?.move_work()?
                 }
                 "drill" => {
                     let (on, sketch) = step.drill(end_z.as_ref())?;
@@ -289,15 +308,7 @@ impl Node {
                     if op != Boolean::Cut {
                         end_z = None;
                     }
-                    let tool = if let Some((on, sketch, height)) = tool.pad() {
-                        Operand::Prism {
-                            on,
-                            sketch,
-                            height: tool.pad_height(height),
-                        }
-                    } else {
-                        Operand::Construction(Box::new(tool.chain(name.clone(), names)?))
-                    };
+                    let tool = tool.operand(name.clone(), names)?;
                     step.arg(1)?.boolean_work(op, tool)?
                 }
                 "fillet" | "chamfer" if !step.extra(3) => {
@@ -369,9 +380,7 @@ impl Lower<'_> {
         if placed {
             self.omitted(owner.clone(), IntentKind::Places, item.span);
         }
-        if item.extra_except(PRINT + 1, PLACE)
-            || (item.arg(PRINT).is_some() && part.print.is_none())
-        {
+        if !self.print_settings(item, part) || (item.arg(PRINT).is_some() && part.print.is_none()) {
             self.omitted(owner.clone(), IntentKind::Requirements, item.span);
         }
         placed

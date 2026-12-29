@@ -1,0 +1,34 @@
+//! Editable solids, tools and wall operations
+/// Profile radius
+input r: Length = 2mm in 1.5mm..=3mm
+fn build() -> Result<Design> {
+    let base = (3mm, 2mm, 1mm)
+    let cone = cone(bottom: 4mm, top: r, height: 7mm, at: base)?
+    let ball = sphere(radius: r, center: base)?
+    let ring = torus(ring: 8mm, tube: r, center: base)?
+    let turned = rectangle(width: r, height: 6mm, at: (5mm, 3mm))?.revolve(around: Z, angle: 210deg, on: FRONT)?
+    let pivot = axis(through: (r, 0mm, 1mm), along: Z)
+    let spun = circle(radius: 1mm, at: (8mm, 0mm))?.revolve(around: pivot, on: FRONT)?
+    let disk = circle(radius: r)?.drawing()
+    let upper = plane(at: (1mm, 0mm, 8mm), facing: Z)?
+    let taper = loft([section(disk, on: GROUND), section(circle(radius: 4mm)?, on: upper)], course: .Ruled)?
+    let line = wire([(0mm, 0mm, 0mm), (0mm, 0mm, 8mm)])?
+    let arc = wire_arc(from: (10mm, 0mm, 0mm), through: (0mm, 10mm, 0mm), to: (-10mm, 0mm, 0mm))?
+    let tube = pipe([pipe_arm(line, bore: 2 * r)], wall: 1mm)?
+    let envelope = hull([cone, ball, ball.moved((7mm, 0mm, 0mm))?])?
+    let stock = rectangle(width: 20mm, height: 14mm)?.extrude(10mm)?.named("stock")?
+    let cup = stock.shell(open: stock.named_faces("stock".end())?, wall: r)?
+    let reflected = cone.moved(mirror(SIDE))?
+    let resized = stock.moved(stretch(x: r / 1mm, y: 1, z: 1.5, center: base))?
+    design(parts: [
+        part("cone", cone)?, part("ball", ball)?, part("ring", ring)?, part("turned", turned)?,
+        part("taper", taper)?, part("line", disk.sweep(line)?)?, part("arc", disk.sweep(arc)?)?,
+        part("spun", spun)?, part("bend", pipe([pipe_arm(arc, bore: 2 * r)], wall: 1mm)?)?,
+        part("tube", tube)?, part("envelope", envelope)?, part("cup", cup)?,
+        part("reflected", reflected)?, part("resized", resized)?,
+        part("closed", stock.hollow(wall: r)?)?, part("smaller", stock.offset(-r)?)?,
+        part("target", box(width: 10mm, depth: 5mm, height: 7mm, center: base)?.resized(x: 4 * r)?)?,
+        part("washer", disk.cut(circle(radius: 1mm)?)?.extrude(3mm)?)?,
+        part("cut", stock.cut(ball)?)?,
+    ])
+}

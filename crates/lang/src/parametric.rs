@@ -1,7 +1,9 @@
 //! Lower a checked FerusCAD build into editable model steps.
 mod expand;
+mod mechanical;
 pub(crate) mod pattern;
 mod profiles2d;
+mod shapes;
 mod sketch;
 mod solid;
 

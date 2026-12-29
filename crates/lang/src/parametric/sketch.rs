@@ -1,7 +1,8 @@
 use super::{Kind, Node, axis_step, key};
 use feruscad_files::parametric::{
     CardinalAxis, FacingPlane, Formula, Key, Measurement, Parameters, PlannedDirection,
-    PlannedLoop, PlannedPlane, PlannedPoint, PlannedRule, PlannedSketch,
+    PlannedLoop, PlannedPlane, PlannedPoint, PlannedProfile2d, PlannedRule, PlannedSketch,
+    ProfileBoolOp,
 };
 use feruscad_kernel::{PlaneName, v2};
 
@@ -271,12 +272,18 @@ impl Sketch {
                 ]);
                 Some(PlannedLoop::Polygon(corners.into()))
             }
-            "turned" | "regular" => {
-                let corners = super::pattern::regular(shape)?
-                    .into_iter()
-                    .map(|p| self.pin(p))
-                    .collect();
-                Some(PlannedLoop::UnorientedPolygon(corners))
+            "regular" => {
+                let sides = shape.arg(0)?.scalar()?;
+                let half = Formula::degrees(180.) / sides.clone();
+                // regular starts just to the right of the bottom flat. The IR starts at +Y.
+                Some(PlannedLoop::Profile2d(Box::new(
+                    PlannedProfile2d::RegularPolygon {
+                        center: at(2)?,
+                        radius: shape.arg(1)?.length()?.positive_length() / 2. / half.clone().cos(),
+                        sides,
+                        rotation: half - Formula::degrees(180.),
+                    },
+                )))
             }
             "sketch_polygon" => self.constrained(shape),
             "polygon" => {
@@ -420,19 +427,29 @@ impl Node {
             }
             _ => return None,
         };
-        let mut plan = Sketch::default();
-        let (outer, holes) = if profile.call() == "with_holes" {
-            (profile.arg(0)?, profile.arg(1)?.items()?)
+        Some((plane, profile.profile_sketch()?, height))
+    }
+
+    pub(super) fn outline(&self) -> Option<&Node> {
+        if self.call() == "drawing" {
+            self.arg(0)
         } else {
-            (profile, &[][..])
+            Some(self)
+        }
+    }
+
+    pub(super) fn profile_sketch(&self) -> Option<PlannedSketch> {
+        let mut plan = Sketch::default();
+        let (outer, holes) = match self.call() {
+            "with_holes" => (self.arg(0)?, self.arg(1)?.items()?),
+            _ => (self, &[][..]),
         };
         let outline = plan.profile(outer)?;
         let holes = holes
             .iter()
             .map(|hole| plan.profile(hole))
             .collect::<Option<_>>()?;
-        let sketch = PlannedSketch::new(plan.points, plan.rules, outline, holes).ok()?;
-        Some((plane, sketch, height))
+        PlannedSketch::new(plan.points, plan.rules, outline, holes).ok()
     }
 
     pub(super) fn component(&self, axis: usize) -> Option<Kind> {

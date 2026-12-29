@@ -830,9 +830,10 @@ impl Checker<'_> {
                 span,
                 None,
             );
-            // Plain SDK cases use the enum checker instead of call_host.
-            // Preserve their resolved constructors for typed capture too.
-            if parameters.is_empty()
+            // Closed SDK enums use the language's variant representation. Keep
+            // their checked constructors available to the capture API too.
+            if codes.is_some()
+                && parameters.is_empty()
                 && let Some(ranges) = &mut self.ranges
                 && ranges.capture.is_some()
                 && let Some(host) = self.registry.cases_of(&ty).find(|f| *f.name == *case.text)

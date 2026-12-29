@@ -32,6 +32,20 @@ pub(super) fn strict(source: &Source, name: &str) -> Rebuilt {
     rebuilt
 }
 
+pub(super) fn features(text: &str, driver: &str, value: f64) -> Source {
+    let source = Source::new("features.fcad", text);
+    let model = lower(&source, key("model"))
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    let design = evaluate(&source, &[]);
+    let Replay::Editable(initial) = replay(&model, design.parts()) else {
+        panic!("expected editable features")
+    };
+    check_edit(&source, &initial, driver, mm(value).into());
+    source
+}
+
 pub(super) fn plate() -> Source {
     let source = Source::new(
         "crates/project/tests/fixtures/plate.fcad",
@@ -205,7 +219,7 @@ fn build() -> Result<Design> {{
 
 #[test]
 fn a_live_zero_offset_moves_even_when_a_sibling_cannot_be_captured() {
-    let source = pin_with(r#"part("other", sphere(radius: 2mm, center: (15mm, 0mm, 0mm))?)?, "#);
+    let source = pin_with(r#"part("other", bolt(.M6, 16mm)?.solid()?)?, "#);
     assert!(matches!(
         lower_part(&source, key("model"), key("other")),
         Err(Error::Model(ModelError::Empty, _))
@@ -455,11 +469,11 @@ fn build() -> Result<Design> {
 }
 
 #[test]
-fn mirrors_still_need_live_transforms() {
+fn composed_mirrors_still_need_live_transforms() {
     shape_gap(
         3,
         "mirror(",
-        &format!("{STOCK}.moved(mirror(through: GROUND))?"),
+        &format!("{STOCK}.moved(mirror(through: GROUND).then(turn(20deg, around: X)))?"),
     );
 }
 
@@ -726,6 +740,15 @@ fn build() -> Result<Design> {{
             lower(&source, key("model")),
             lower_part(&source, key("model"), key("sample")),
         ] {
+            if matches!(name, "pieces" | "supports" | "brim") {
+                let model = result.unwrap().into_complete().unwrap();
+                assert!(model.parts()[0].print_settings.is_some());
+                assert!(matches!(
+                    replay(&model, design.parts()),
+                    Replay::Editable(_)
+                ));
+                continue;
+            }
             if name == "print" {
                 let model = result.unwrap().into_complete().unwrap();
                 let Replay::Editable(plan) = replay(&model, design.parts()) else {
@@ -955,7 +978,7 @@ fn gears_threads_and_hardware_need_mechanical_parameters() {
     shape_gap(
         9,
         "threaded_rod(",
-        "threaded_rod(diameter: 8mm, pitch: 1.25mm, length: 10mm, clearance: 0.1mm)?",
+        "threaded_rod(diameter: 8mm, pitch: 1.25mm, length: 10mm, clearance: 0.1mm, lead_in: true)?",
     );
     shape_gap(9, "bolt(", "bolt(.M6, 16mm)?.solid()?");
 }
@@ -965,17 +988,17 @@ fn sections_guides_and_shells_need_typed_replay() {
     shape_gap(
         10,
         ".revolve(",
-        "rectangle(width: 2mm, height: 6mm, at: (5mm,3mm))?.revolve(around: Z, on: FRONT)?",
+        "ellipse(radius_x: 2mm, radius_y: 3mm, at: (5mm,3mm))?.revolve(around: Z, on: FRONT)?",
     );
     shape_gap(
         10,
         "loft(",
-        "loft([section(circle(radius: 4mm)?, on: GROUND), section(circle(radius: 2mm)?, on: plane(at: (0mm,0mm,6mm), facing: Z)?)])?",
+        "loft([section(circle(radius: 4mm)?, on: GROUND), section(circle(radius: 2mm)?, on: plane(at: (0mm,0mm,6mm), facing: Z)?)], end: (0mm,0mm,9mm))?",
     );
     shape_gap(
         10,
         ".sweep(",
-        "circle(radius: 2mm)?.sweep(wire([(0mm,0mm,0mm),(0mm,0mm,8mm)])?)?",
+        "rectangle(width: 2mm,height: 3mm)?.sweep(wire([(0mm,0mm,0mm),(0mm,0mm,8mm)])?)?",
     );
     shape_gap(
         10,
@@ -1201,7 +1224,7 @@ fn symmetric_hole_moves_fail_even_with_unchanged_centroid() {
 
 #[test]
 fn repeated_failures_on_one_line_do_not_guess_a_byte_range() {
-    let expression = "sphere(radius: 2mm, center: (0mm,0mm,0mm))?";
+    let expression = "bolt(.M6, 16mm)?.solid()?";
     let source = Source::new(
         "repeat.fcad",
         format!(
@@ -1215,15 +1238,15 @@ fn build() -> Result<Design> {{
     let super::Fidelity::CaptureFailed(ModelError::Empty, losses) =
         super::measure(&source, design.parts(), lower(&source, key("model")))
     else {
-        panic!("expected two missing spheres")
+        panic!("expected two missing bolts")
     };
-    let spheres: Vec<_> = losses
+    let bolts: Vec<_> = losses
         .iter()
         .filter(|loss| loss.kind == IntentKind::Sketches)
         .collect();
-    assert_eq!(spheres.len(), 2);
-    for loss in spheres {
-        assert!(loss.text.starts_with("sphere("));
+    assert_eq!(bolts.len(), 2);
+    for loss in bolts {
+        assert!(loss.text.starts_with("bolt("));
         assert_eq!(loss.span, None);
     }
     let selected_part = super::measure(
@@ -1235,17 +1258,17 @@ fn build() -> Result<Design> {{
         selected_part
             .json()
             .to_string()
-            .contains(r#""start_byte":null,"end_byte":null,"source":"sphere("#)
+            .contains(r#""start_byte":null,"end_byte":null,"source":"bolt("#)
     );
     let super::Fidelity::CaptureFailed(ModelError::Empty, losses) = selected_part else {
-        panic!("expected a missing sphere")
+        panic!("expected a missing bolt")
     };
-    let sphere = losses
+    let bolt = losses
         .iter()
         .find(|loss| loss.kind == IntentKind::Sketches)
         .unwrap();
-    assert_eq!(sphere.line, 3);
-    assert_eq!(sphere.span, None);
+    assert_eq!(bolt.line, 3);
+    assert_eq!(bolt.span, None);
     let part = losses
         .iter()
         .find(|loss| loss.text.contains("\"second\""))

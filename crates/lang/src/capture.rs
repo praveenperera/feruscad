@@ -80,22 +80,6 @@ impl Syntax<'_> {
         })
     }
 
-    // Counts stay separate from real quantities. Only consumers that
-    // enforce integrality on rebuild can use them.
-    pub(crate) fn count_input(&self, span: Span) -> Option<[Quantity; 3]> {
-        let input = self.inputs.iter().find(|i| i.span == span)?;
-        let InputKind::Whole(lo, hi) = input.kind else {
-            return None;
-        };
-        if input.refinement.is_some() || lo.unsigned_abs().max(hi.unsigned_abs()) > 1 << 53 {
-            return None;
-        }
-        let (_, InputValue::Count(n)) = input.parse(&input.default).ok()? else {
-            return None;
-        };
-        Some([n, lo, hi].map(|v| Quantity::number(v as f64)))
-    }
-
     /// Input guards and their optional messages.
     pub fn rules(&self) -> impl Iterator<Item = (&Expr, Option<&str>)> {
         self.syntax
