@@ -1,11 +1,8 @@
 //! Damped least squares for the rules of a sketch
 
-use super::{Condition, MET};
+use super::{Condition, MET, has_angle};
 use crate::budget::{Limit, step};
 use crate::vector::{V2, v2};
-
-/// How far a point moves to see how the errors change, in mm
-pub(super) const NUDGE: f64 = 1e-6;
 
 /// All rules of a sketch
 pub(super) struct Conditions<'a>(pub(super) &'a [Condition]);
@@ -17,6 +14,24 @@ fn square_sum(errors: &[f64]) -> f64 {
     errors.iter().fold(0.0, |sum, e| sum + e * e)
 }
 
+/// A derivative with respect to the vector from a to b contributes at both ends
+fn leg(row: &mut [f64], a: usize, b: usize, slope: V2) {
+    row[2 * a] -= slope.x;
+    row[2 * a + 1] -= slope.y;
+    row[2 * b] += slope.x;
+    row[2 * b + 1] += slope.y;
+}
+
+/// A collapsed segment has no preferred direction in which to grow
+fn length_slope(v: V2) -> V2 {
+    let length = v.len();
+    if length > 0.0 {
+        v2(v.x / length, v.y / length)
+    } else {
+        V2::default()
+    }
+}
+
 impl Conditions<'_> {
     pub(super) fn errors(&self, at: &[V2]) -> Vec<f64> {
         self.0.iter().flat_map(|r| r.errors(at)).collect()
@@ -25,23 +40,22 @@ impl Conditions<'_> {
     /// How fast each error changes with each coordinate, one row per error
     pub(super) fn slopes(&self, at: &[V2]) -> Result<Matrix, Limit> {
         let mut rows = Matrix::new();
-        let mut moved = at.to_vec();
         for rule in self.0 {
             step(2 * at.len())?;
             let first = rows.len();
-            rows.extend(rule.errors(at).map(|_| vec![0.0; 2 * at.len()]));
-            // exact coefficients keep linear rules independent of the scale of the guesses
+            rows.push(vec![0.0; 2 * at.len()]);
+            if matches!(rule, Condition::At(..) | Condition::Midpoint(..)) {
+                rows.push(vec![0.0; 2 * at.len()]);
+            }
             match *rule {
                 Condition::At(pin, _) => {
                     rows[first][2 * pin] = 1.0;
                     rows[first + 1][2 * pin + 1] = 1.0;
-                    continue;
                 }
                 Condition::Horizontal([a, b]) | Condition::Vertical([a, b]) => {
                     let axis = usize::from(matches!(rule, Condition::Horizontal(_)));
                     rows[first][2 * a + axis] -= 1.0;
                     rows[first][2 * b + axis] += 1.0;
-                    continue;
                 }
                 Condition::Midpoint(center, [a, b]) => {
                     for axis in 0..2 {
@@ -50,20 +64,31 @@ impl Conditions<'_> {
                         row[2 * b + axis] += 1.0;
                         row[2 * center + axis] -= 2.0;
                     }
-                    continue;
                 }
-                _ => {}
-            }
-            for p in rule.rows() {
-                for (axis, way) in [v2(NUDGE, 0.0), v2(0.0, NUDGE)].into_iter().enumerate() {
-                    moved[p] = at[p] + way;
-                    let high = rule.errors(&moved);
-                    moved[p] = at[p] - way;
-                    let low = rule.errors(&moved);
-                    moved[p] = at[p];
-                    // a point can appear twice in one rule, and the second visit gives the same
-                    for (row, (high, low)) in rows[first..].iter_mut().zip(high.zip(low)) {
-                        row[2 * p + axis] = (high - low) / (2.0 * NUDGE);
+                Condition::Distance([a, b], _) => {
+                    leg(&mut rows[first], a, b, length_slope(at[b] - at[a]));
+                }
+                Condition::EqualLength([a, b, c, d]) => {
+                    leg(&mut rows[first], a, b, length_slope(at[b] - at[a]));
+                    leg(&mut rows[first], c, d, length_slope(at[c] - at[d]));
+                }
+                Condition::OnLine(pin, [a, b]) => {
+                    let line = at[b] - at[a];
+                    let square = line.dot(line);
+                    if square > 0.0 {
+                        // the projected point moves with the ends in proportion to its share
+                        let normal = length_slope(line).left();
+                        let share = (at[pin] - at[a]).dot(line) / square;
+                        leg(&mut rows[first], a, pin, normal);
+                        leg(&mut rows[first], a, b, normal * -share);
+                    }
+                }
+                Condition::Angle([a, b, c, d], _) => {
+                    let (u, v) = (at[b] - at[a], at[d] - at[c]);
+                    if has_angle(u, v) {
+                        // the signed angle is the direction of v minus the direction of u
+                        leg(&mut rows[first], a, b, u.left() * (-1.0 / u.dot(u)));
+                        leg(&mut rows[first], c, d, v.left() * (1.0 / v.dot(v)));
                     }
                 }
             }
@@ -212,8 +237,7 @@ pub(super) fn rank(mut m: Matrix) -> Result<usize, Limit> {
     for row in &mut m {
         step(row.len())?;
         let scale = row.iter().map(|x| x.abs()).fold(0.0, f64::max);
-        // differencing two collapsed lengths can leave only rounding noise
-        if scale > 1e-9 {
+        if scale > 0.0 {
             for x in row {
                 *x /= scale;
             }
@@ -245,6 +269,36 @@ pub(super) fn rank(mut m: Matrix) -> Result<usize, Limit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nonlinear_slopes_accumulate_at_shared_pins() {
+        let rules = [
+            Condition::Distance([0, 1], 5.0),
+            Condition::EqualLength([0, 1, 0, 2]),
+            Condition::OnLine(3, [0, 1]),
+            Condition::Angle([0, 1, 0, 2], 90.0),
+        ];
+        let at = [v2(0.0, 0.0), v2(3.0, 4.0), v2(-4.0, 3.0), v2(2.0, 11.0)];
+        let slopes = Conditions(&rules).slopes(&at).unwrap();
+        let expected = [
+            [-0.6, -0.8, 0.6, 0.8, 0.0, 0.0, 0.0, 0.0],
+            [-1.4, -0.2, 0.6, 0.8, 0.8, -0.6, 0.0, 0.0],
+            [-0.8, 0.6, 1.6, -1.2, 0.0, 0.0, -0.8, 0.6],
+            [-0.04, 0.28, 0.16, -0.12, -0.12, -0.16, 0.0, 0.0],
+        ];
+        assert_eq!(slopes.len(), expected.len());
+        for (row, want) in slopes.iter().zip(expected) {
+            assert_eq!(row.len(), want.len());
+            for (got, slope) in row.iter().zip(want) {
+                assert!((got - slope).abs() < 1e-14, "{row:?}");
+            }
+        }
+        let collapsed = [v2(1024.0, 0.0); 4];
+        assert_eq!(
+            Conditions(&rules).slopes(&collapsed).unwrap(),
+            vec![vec![0.0; 8]; 4]
+        );
+    }
 
     #[test]
     fn a_tiny_leading_entry_needs_a_row_swap() {

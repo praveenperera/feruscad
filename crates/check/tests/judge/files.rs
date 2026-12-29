@@ -354,7 +354,7 @@ fn a_small_file_cannot_ask_for_endless_work() {
     assert!(bomb.len() < 50_000);
     assert_eq!(
         why(&bomb, "a.3mf"),
-        "the 3MF file unpacks to more than 50000 bytes, the most that is read"
+        "unpacking the 3MF file exceeds the total read limit of 50000 bytes"
     );
     let nine: Shape = (0..9).flat_map(|_| block([1.0; 3], [0.0; 3])).collect();
     assert_eq!(
@@ -830,7 +830,7 @@ fn archives_and_unpacked_models_share_the_folder_byte_limit() {
     assert_eq!(read_parts(folder.path(), &limits).unwrap().len(), 2);
     limits.bytes -= 1;
     assert!(matches!(read_parts(folder.path(), &limits),
-        Err(ReadError::ThreeMf(ThreeMfError::TooLarge(limit))) if limit == xml.len() as u64 - 1));
+        Err(ReadError::ThreeMf(ThreeMfError::TooLarge(limit))) if limit == limits.bytes));
 
     let path = folder.path().join("a.3mf");
     limits.bytes = (data.len() + xml.len()) as u64;
@@ -842,7 +842,7 @@ fn archives_and_unpacked_models_share_the_folder_byte_limit() {
         read_project(&path, &limits).unwrap_err(),
     ] {
         assert!(matches!(why,
-            ReadError::ThreeMf(ThreeMfError::TooLarge(limit)) if limit == xml.len() as u64 - 1));
+            ReadError::ThreeMf(ThreeMfError::TooLarge(limit)) if limit == limits.bytes));
     }
 }
 
@@ -859,9 +859,17 @@ fn files_in_a_folder_share_one_byte_limit() {
     };
     assert_eq!(read_parts(folder.path(), &limits).unwrap().len(), 2);
     limits.bytes -= 1;
-    assert!(matches!(read_parts(folder.path(), &limits),
-        Err(ReadError::TooLarge { path, limit })
-            if path.ends_with("b.stl") && limit == data.len() as u64 - 1));
+    let error = read_parts(folder.path(), &limits).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "reading {} exceeds the total read limit of {} bytes",
+            folder.path().join("b.stl").display(),
+            limits.bytes
+        )
+    );
+    assert!(matches!(error, ReadError::TooLarge { path, limit }
+            if path.ends_with("b.stl") && limit == limits.bytes));
 }
 
 #[test]

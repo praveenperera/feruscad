@@ -155,17 +155,17 @@ fn named_meshes_and_their_plate_share_one_byte_limit() {
     limits.bytes -= 1;
     assert!(matches!(read_parts(folder.path(), &limits),
         Err(ReadError::TooLarge { path, limit })
-            if path.ends_with("a.stl") && limit == part.len() as u64 - 1));
+            if path.ends_with("a.stl") && limit == limits.bytes));
     assert!(matches!(check_parts(folder.path(), &limits),
         Err(ReadError::TooLarge { path, limit })
-            if path.ends_with("a.stl") && limit == part.len() as u64 - 1));
+            if path.ends_with("a.stl") && limit == limits.bytes));
 
     let plate = file(&all(&[shape, block([6.0; 3], [8.0, 0.0, 0.0])]));
     write(folder.path().join("print/all.stl"), &plate).unwrap();
     limits.bytes += plate.len() as u64;
     assert!(matches!(check_parts(folder.path(), &limits),
         Err(ReadError::TooLarge { path, limit })
-            if path.ends_with("print/all.stl") && limit == plate.len() as u64 - 1));
+            if path.ends_with("print/all.stl") && limit == limits.bytes));
     limits.bytes += 1;
     assert!(check_parts(folder.path(), &limits).unwrap().is_sound());
 }

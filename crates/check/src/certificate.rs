@@ -226,9 +226,9 @@ pub fn check_certificate(
     certificate: &Path,
     limits: &Limits,
 ) -> Result<CertificateReport, CertificateError> {
-    let mut left = *limits;
-    let certificate = Certificate::parse(&left.read(certificate)?)?;
-    let list = PartList::read(folder, &mut left)?;
+    let mut budget = limits.budget();
+    let certificate = Certificate::parse(&budget.read(certificate)?)?;
+    let list = PartList::read(folder, &mut budget)?;
     if !list.is_known() {
         return Err(ReadError::from(PartsError::Format).into());
     }
@@ -242,7 +242,7 @@ pub fn check_certificate(
             .ok_or_else(|| ReadError::from(PartsError::NoBodies(part.id.clone())))?;
         let mut bodies = Vec::new();
         for body in files.all() {
-            let data = listed_bytes(folder, &body.mesh, &mut left)?;
+            let data = listed_bytes(folder, &body.mesh, &mut budget)?;
             if digest(&data) != body.sha256 {
                 return Err(ReadError::from(PartsError::Changed(body.mesh.clone())).into());
             }
@@ -256,7 +256,7 @@ pub fn check_certificate(
             bodies,
         };
         // check the triangle limit and release the file bytes before reading the next part
-        parts.push(Placed::new(&files, &mut left)?);
+        parts.push(Placed::new(&files, &mut budget.left)?);
     }
     Ok(certificate.judge_placed(&parts, limits))
 }
