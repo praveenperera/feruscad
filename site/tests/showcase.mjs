@@ -2877,8 +2877,15 @@ try {
         window.modelWorkers = 0;
         window.modelSteps = [];
         window.heldChecks = [];
+        const { createObjectURL } = URL;
+        URL.createObjectURL = (blob) => {
+          const url = createObjectURL.call(URL, blob);
+          if (blob.type.startsWith("text/html")) window.newestViewer = url;
+          return url;
+        };
         window.releaseChecks = () => {
           window.holdChecks = false;
+          window.holdPreviews = false;
           for (const send of window.heldChecks.splice(0)) send();
         };
         window.Worker = class GatedWorker extends RealWorker {
@@ -2890,13 +2897,19 @@ try {
           postMessage(message) {
             window.modelSteps.push(message.op);
             const send = () => {
+              if (message.op === "finish" && window.failChecks) {
+                window.failChecks = false;
+                this.onmessage({ data: { protocol: message.protocol, id: message.id, op: message.op, error: "worker timed out" } });
+                return;
+              }
               if (message.op !== "finish" || !window.refuseChecks) return super.postMessage(message);
               window.refuseChecks = false;
               const summary = { check_text: "refused: walls too thin\n", errors: ["walls too thin"] };
               const result = { ok: false, viewerHtml: "", threemfBytes: new Uint8Array(0), patchedSource: "", summary };
               this.onmessage({ data: { protocol: message.protocol, id: message.id, op: message.op, result } });
             };
-            if (message.op === "finish" && window.holdChecks) window.heldChecks.push(send);
+            const isHeld = (message.op === "finish" && window.holdChecks) || (message.op === "preview" && window.holdPreviews);
+            if (isHeld) window.heldChecks.push(send);
             else send();
           }
         };
@@ -2904,12 +2917,12 @@ try {
       await page.goto(`${origin}/`, { waitUntil: "networkidle" });
 
       const label = (text) => `${vp.name} early preview: ${text}`;
-      const slide = (value, { release = true, name = "width" } = {}) =>
-        page.locator(`#demo-params input[data-param="${name}"]`).evaluate((el, { value, release }) => {
+      const slide = (value, { move = true, release = true, name = "width" } = {}) =>
+        page.locator(`#demo-params input[data-param="${name}"]`).evaluate((el, { value, move, release }) => {
           el.value = String(value);
-          el.dispatchEvent(new Event("input", { bubbles: true }));
+          if (move) el.dispatchEvent(new Event("input", { bubbles: true }));
           if (release) el.dispatchEvent(new Event("change", { bubbles: true }));
-        }, { value, release });
+        }, { value, move, release });
       const hold = () => page.evaluate(() => { window.holdChecks = true; });
       const statusIs = (state) => page.waitForFunction(
         (state) => document.getElementById("playground-status").dataset.state === state, state);
@@ -2918,25 +2931,39 @@ try {
         return frame.location.href.includes(part) && frame.document.readyState === "complete" &&
           Boolean(frame.document.querySelector("canvas"));
       }, part);
-      const look = () => page.evaluate(async () => {
-        const link = (id) => document.getElementById(id);
-        return {
-          status: link("playground-status").textContent,
-          barShown: getComputedStyle(link("playground-status-bar")).display !== "none",
-          busy: link("demo-workbench").getAttribute("aria-busy"),
-          width: document.querySelector('#demo-params input[data-param="width"]')?.value,
-          viewer: link("demo-view").contentWindow.location.href,
-          page: await (await fetch(link("demo-open").href)).text(),
-          files: ["demo-3mf", "demo-get"].map((id) => link(id).getAttribute("href")),
-          disabled: ["demo-3mf", "demo-get"].map((id) => link(id).getAttribute("aria-disabled")),
-          error: link("playground-error").hidden ? null : link("playground-error-text").textContent,
-          checks: link("demo-check").textContent,
-          exportCmd: link("demo-export").textContent,
-          editor: link("demo-editor").value,
-          steps: window.modelSteps.splice(0),
-          overflow: document.documentElement.scrollWidth > innerWidth,
-        };
-      });
+      const look = async () => {
+        // the view must reach the page that Full screen opens, or the preview while that link is off
+        await page.waitForFunction(() => {
+          const open = document.getElementById("demo-open");
+          const frame = document.getElementById("demo-view").contentWindow;
+          return frame.location.href === (open.hasAttribute("href") ? open.href : window.newestViewer) &&
+            frame.document.readyState === "complete";
+        });
+        return page.evaluate(async () => {
+          const link = (id) => document.getElementById(id);
+          const viewer = link("demo-view").contentWindow.location.href;
+          return {
+            status: link("playground-status").textContent,
+            barShown: getComputedStyle(link("playground-status-bar")).display !== "none",
+            busy: link("demo-workbench").getAttribute("aria-busy"),
+            width: document.querySelector('#demo-params input[data-param="width"]')?.value,
+            viewer,
+            page: await (await fetch(viewer)).text(),
+            fullScreen: { href: link("demo-open").getAttribute("href"), disabled: link("demo-open").getAttribute("aria-disabled") },
+            files: ["demo-3mf", "demo-get"].map((id) => link(id).getAttribute("href")),
+            disabled: ["demo-3mf", "demo-get"].map((id) => link(id).getAttribute("aria-disabled")),
+            error: link("playground-error").hidden ? null : link("playground-error-text").textContent,
+            checks: link("demo-check").textContent,
+            exportCmd: link("demo-export").textContent,
+            editor: link("demo-editor").value,
+            steps: window.modelSteps.splice(0),
+            overflow: document.documentElement.scrollWidth > innerWidth,
+          };
+        });
+      };
+      const fullScreenOff = { href: null, disabled: "true" };
+      const assertFullScreen = (seen, href, when) =>
+        assert.deepEqual(seen.fullScreen, { href, disabled: null }, label(`Full screen opens the checked model ${when}`));
       const assertLocked = (seen, when) => {
         assert.deepEqual(seen.disabled, ["true", "true"], label(`downloads stay off ${when}`));
         assert.deepEqual(seen.files, [null, null], label(`no file is linked ${when}`));
@@ -2955,6 +2982,10 @@ try {
       const firstPreview = await look();
       assert.notEqual(firstPreview.page, example.page);
       assertLocked(firstPreview, "before the first checks");
+      assert.deepEqual(firstPreview.fullScreen, fullScreenOff, label("an unchecked model has no Full screen"));
+      await page.evaluate(() => document.getElementById("demo-open").click());
+      await page.waitForTimeout(200);
+      assert.equal(context.pages().length, 1, label("an unchecked model must not open in another tab"));
       await page.evaluate(() => window.releaseChecks());
       await statusIs("error");
       await viewerShows("/demos/phone-stand/viewer.html");
@@ -2962,6 +2993,7 @@ try {
       assert.equal(firstRefusal.error, "walls too thin");
       assert.equal(firstRefusal.width, "89", label("the refused edit stays"));
       assertLocked(firstRefusal, "after a refusal");
+      assertFullScreen(firstRefusal, "demos/phone-stand/viewer.html", "after a refusal");
 
       // the preview shows while its checks are held, and passing checks do not reload it
       await hold();
@@ -2976,17 +3008,43 @@ try {
       assert.equal(preview.error, null);
       assert.notEqual(preview.page, firstPreview.page);
       assertLocked(preview, "during the checks");
+      assert.deepEqual(preview.fullScreen, fullScreenOff);
       assert.equal(preview.overflow, false);
       await assertCleanPublicCopy(page, label("checking"));
       await page.evaluate(() => window.releaseChecks());
       await statusIs("ready");
       const passed = await look();
       assert.equal(passed.viewer, preview.viewer, label("passing checks must keep the open view"));
+      assertFullScreen(passed, passed.viewer, "after its checks");
       assert.deepEqual(passed.disabled, [null, null]);
       assert.ok(passed.files.every((href) => href.startsWith("blob:")));
       assert.equal(passed.exportCmd, "feruscad export phone-stand.fcad width=86mm");
 
+      // a newer value takes the unchecked preview away before its own is ready, by a drag or by one step
+      for (const [value, newer, how] of [[89, 85, { release: false }], [90, 84, { move: false }]]) {
+        await hold();
+        await slide(value);
+        await statusIs("checking");
+        const unchecked = await look();
+        assert.notEqual(unchecked.page, passed.page);
+        assert.deepEqual(unchecked.fullScreen, fullScreenOff);
+        await page.evaluate(() => { window.holdPreviews = true; });
+        await slide(newer, how);
+        await statusIs("rebuilding");
+        const replaced = await look();
+        assert.equal(replaced.page, passed.page, label(`the last good view returns while ${newer} mm builds`));
+        assertFullScreen(replaced, replaced.viewer, "during a newer build");
+        assertLocked(replaced, "during a newer build");
+        await page.evaluate(() => window.releaseChecks());
+        await statusIs("ready");
+        assert.equal((await look()).exportCmd, `feruscad export phone-stand.fcad width=${newer}mm`);
+        await slide(86);
+        await statusIs("ready");
+        assert.equal((await look()).page, passed.page);
+      }
+
       // a newer edit replaces held checks, without another download of the modeler
+      const workersBefore = await page.evaluate(() => window.modelWorkers);
       await page.evaluate(() => {
         window.readyExports = [];
         const status = document.getElementById("playground-status");
@@ -2998,21 +3056,28 @@ try {
       await slide(84);
       await statusIs("checking");
       await page.evaluate(() => { window.holdChecks = false; });
-      for (const width of [83, 81, 80]) await slide(width, { release: false });
-      await slide(82);
+      // one drag within a single task, so that no pause in it can start a build
+      await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+        for (const width of [83, 81, 80, 82]) {
+          el.value = String(width);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
       await statusIs("ready");
       await page.evaluate(() => window.releaseChecks());
       const newest = await look();
       assert.equal(newest.exportCmd, "feruscad export phone-stand.fcad width=82mm");
       assert.deepEqual(newest.steps, ["preview", "finish", "preview", "finish"], label("skipped edits never build"));
       assert.deepEqual([...new Set(await page.evaluate(() => window.readyExports))], [newest.exportCmd]);
-      assert.equal(await page.evaluate(() => window.modelWorkers), 2, label("held checks give way"));
+      assert.equal(await page.evaluate(() => window.modelWorkers), workersBefore + 1, label("held checks give way"));
       assert.equal(wasmRequests.length, 1, label("the modeler downloads once"));
 
       // a refusal goes back to the last model that passed, and keeps the edit
       const refusedBack = async (seen) => {
         assert.equal(seen.page, newest.page, label("the last good view returns"));
         assertLocked(seen, "after a refusal");
+        assertFullScreen(seen, seen.viewer, "after a refusal");
         assert.equal(seen.busy, "false");
         assert.equal(seen.overflow, false);
         await assertCleanPublicCopy(page, label("refused"));
@@ -3032,6 +3097,21 @@ try {
       assert.deepEqual(returned.files, newest.files);
       assert.equal(returned.page, newest.page);
       assert.equal(returned.checks, newest.checks);
+
+      // checks that never answer leave no older report behind
+      assert.match(returned.checks, /ok/);
+      await page.evaluate(() => { window.failChecks = true; });
+      await slide(87);
+      await statusIs("error");
+      const failed = await look();
+      const tooLong = "This model took too long to update. Try simpler dimensions or click Reset to example.";
+      assert.equal(failed.error, tooLong);
+      assert.equal(failed.checks.trim(), `error: ${tooLong}`, label("Checks tells the same error"));
+      assert.doesNotMatch(await page.textContent("#demo-check-summary"), /\bmm\b|passed/i);
+      await refusedBack(failed);
+      await slide(82);
+      await statusIs("ready");
+      assert.equal((await look()).checks, newest.checks);
 
       // parts that really lie in each other show, fail their checks and leave the code alone
       const clash = `/// Width
@@ -3083,6 +3163,7 @@ fn build() -> Result<Design> {
       await page.waitForTimeout(300);
       const switched = await look();
       assert.equal(switched.barShown, false);
+      assertFullScreen(switched, "demos/drawer-organizer/viewer.html", "after a switch of models");
       assert.deepEqual(switched.disabled, [null, null]);
       assert.deepEqual(switched.files, ["demos/drawer-organizer/drawer-organizer.3mf", "demos/drawer-organizer/model.fcad"]);
       assert.match(switched.viewer, /\/demos\/drawer-organizer\/viewer\.html$/);
@@ -3106,7 +3187,7 @@ fn build() -> Result<Design> {
       assert.equal(wasmRequests.length, 1);
       assert.deepEqual(errors, [], `${vp.name} early preview errors: ${errors.join("; ")}`);
       await context.close();
-      console.log(`PASS early preview ${vp.name} (${vp.width}x${vp.height}): order, locked downloads, newer edits, refusals`);
+      console.log(`PASS early preview ${vp.name} (${vp.width}x${vp.height}): order, locked files, newer edits, refusals, failures`);
     };
     await Promise.all([VIEWPORTS[0], ...SHORT_IPHONE_VIEWPORTS].map(checkEarlyPreview));
   }

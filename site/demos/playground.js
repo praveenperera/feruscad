@@ -616,11 +616,12 @@ function mountPlayground(api) {
     updateResetButton(state);
   }
 
-  // the preview stays unchecked until its build passes, and only one that passed may stay on screen
+  // an unchecked preview is on screen only while its own checks run
   function showPreview(state, viewerHtml) {
     if (viewerHtml) {
       state.previewUnchecked = true;
       api.setViewerHtml(state.slug, viewerHtml, state.token);
+      api.setViewerPending(state.slug, true, state.token);
     }
     setStatus(state, "checking", checkingMessage());
   }
@@ -629,6 +630,14 @@ function mountPlayground(api) {
     if (!state.previewUnchecked) return;
     state.previewUnchecked = false;
     api.setViewerHtml(state.slug, state.applied?.viewerHtml ?? null, state.token);
+    api.setViewerPending(state.slug, false, state.token);
+  }
+
+  function showBuildFailure(state, error) {
+    const message = friendlyErrorMessage(error instanceof Error ? error.message : String(error));
+    api.setCheckText(state.slug, `error: ${message}`, state.token);
+    showErrorBanner(state, parseDiagnostic([message], ""));
+    setStatus(state, "error", "Could not update model");
   }
 
   function invalidateInFlight(state) {
@@ -724,6 +733,7 @@ function mountPlayground(api) {
     const mySeq = ++state.requestSeq;
     state.inFlightKey = mode === "slider" ? sliderKey : "";
     state.inFlightSource = source;
+    restoreCheckedViewer(state);
     markDownloadsPending(state);
     clearErrorBanner(state);
     setStatus(state, "rebuilding", rebuildingMessage());
@@ -758,10 +768,8 @@ function mountPlayground(api) {
         const diagnostic = parseDiagnostic(errors, checkText);
         restoreCheckedViewer(state);
         markDownloadsPending(state);
-        if (checkText) {
-          const publicText = friendlyErrorMessage(checkText);
-          api.setCheckText(state.slug, publicText === checkText.trim() ? checkText : `error: ${publicText}`, state.token);
-        }
+        const publicText = friendlyErrorMessage(checkText);
+        api.setCheckText(state.slug, publicText === checkText.trim() ? checkText : `error: ${publicText}`, state.token);
         showErrorBanner(state, diagnostic);
         if (diagnostic.line != null && document.getElementById("code-tab")?.getAttribute("aria-selected") === "true") {
           editor.scrollTop = Math.max(0, (diagnostic.line - 1) * LINE_HEIGHT_PX - Math.floor(editor.clientHeight / 3));
@@ -805,6 +813,7 @@ function mountPlayground(api) {
       state.downloadsPending = false;
       state.codeDirty = false;
       state.previewUnchecked = false;
+      api.setViewerPending(state.slug, false, state.token);
 
       if (shouldInspect) {
         state.inspectedWidth = nextInspectedWidth;
@@ -858,10 +867,7 @@ function mountPlayground(api) {
       state.inFlightSource = "";
       restoreCheckedViewer(state);
       markDownloadsPending(state);
-      const message = friendlyErrorMessage(error instanceof Error ? error.message : "");
-      const diagnostic = parseDiagnostic([message], "");
-      showErrorBanner(state, diagnostic);
-      setStatus(state, "error", "Could not update model");
+      showBuildFailure(state, error);
       updateResetButton(state);
     }
   }
@@ -905,9 +911,7 @@ function mountPlayground(api) {
         if (!isStillActive(state, loadSeq) || state.codeDirty) {
           return;
         }
-        const message = friendlyErrorMessage(error instanceof Error ? error.message : String(error));
-        showErrorBanner(state, parseDiagnostic([message], ""));
-        setStatus(state, "error", "Could not update model");
+        showBuildFailure(state, error);
         return;
       }
     }
@@ -940,9 +944,7 @@ function mountPlayground(api) {
         if (!isStillActive(state, loadSeq) || state.codeDirty) {
           return;
         }
-        const message = friendlyErrorMessage(error instanceof Error ? error.message : String(error));
-        showErrorBanner(state, parseDiagnostic([message], ""));
-        setStatus(state, "error", "Could not update model");
+        showBuildFailure(state, error);
         return;
       }
     }
@@ -1093,13 +1095,11 @@ function mountPlayground(api) {
 
         // invalidate any older in-flight rebuild immediately whenever slider values move
         invalidateInFlight(state);
+        restoreCheckedViewer(state);
         markDownloadsPending(state);
 
         setStatus(state, "idle", idleMessage());
-        if (state.part?.slowRebuild) {
-          restoreCheckedViewer(state);
-          return;
-        }
+        if (state.part?.slowRebuild) return;
         state.debounceTimer = setTimeout(() => {
           state.debounceTimer = null;
           if (active === state) void runControlRebuild(state);

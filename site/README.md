@@ -57,9 +57,11 @@ above the controls until you scroll past the model.
 - **Checks** shows problems first, then dimensions and geometry results. Expand **Show technical details**
   to read the check log.
 - A change shows the new model first and checks it afterwards, on the same evaluated build. Downloads
-  stay disabled until the checks pass. If they fail, the last model that passed returns to the 3D view,
-  the error appears above the controls and in **Checks**, and your edit stays.
-- A newer change drops older previews and checks. The gearbox updates only when you release a slider.
+  and **Full screen** stay disabled until the checks pass. If they fail or cannot finish, the last model
+  that passed returns to the 3D view, the error appears above the controls and in **Checks**, and your
+  edit stays.
+- A newer change drops older previews and checks. The last model that passed returns until the new one is
+  ready. The gearbox updates only when you release a slider.
 - The new `.3mf` and `.fcad` files replace the original ones after the checks pass. The extra CAD
   formats are for the original model. Return to the default values or use **Reset to example**
   to restore those files. Run the export command from the download folder.

@@ -219,7 +219,10 @@ Inputs (declared sizes with ranges) + Printer
         │ build: no files, no clock, no network, no randomness
         ▼
       Design (named parts, fits, movements, requirements)
-        │ verify, consumes the design
+        │ prepare, consumes the design
+        ▼
+     Prepared (the design with its pieces cut and laid on plates, not checked yet)
+        │ verify, consumes the prepared design
         ▼
    Verified (the design, its report, a digest of name + inputs + printer + geometry + requirements)
         │ export
@@ -227,6 +230,8 @@ Inputs (declared sizes with ranges) + Printer
    3MF, STL, parts.json, report.json with the digest
 ```
 
+- `Design::verify` takes both steps at once. `Design::prepare` stops between them, and `Prepared::viewer` shows the design before
+  its checks. `Prepared::verify` then checks that same build, and `Prepared` itself has no export
 - Only `Verified` can be exported, and it cannot be changed. Changing a part starts from a new `Design`. So a report about
   an older shape cannot travel with a newer one
 - `Verified` also holds which piece lies on which plate. OrcaSlicer knows a part by its place in the list, so `part-order.json`
@@ -383,7 +388,7 @@ Inputs (declared sizes with ranges) + Printer
 - `Origin` says who knows something (authored, imported, inferred, generated), and `Outcome` what became of it (preserved, translated, approximated, fixed,
   unsupported, missing, invalidated). They are two questions with an answer for each thing, and there is no number for a whole file
 - A rule that is read out of a drawing is `Origin::Inferred`. FreeCAD gets it, as a sketch without it falls apart, under a name that says so
-- Only `Design::verify` of the SDK makes a `Verified`, and it takes no answer from a `ParametricModel` or a file. There a requirement is `Measured` by a
+- Only `Prepared::verify` of the SDK makes a `Verified`, also inside `Design::verify`, and it takes no answer from a `ParametricModel` or a file. There a requirement is `Measured` by a
   rebuild, or `Claimed` by somebody with their name, and a claim leaves it open. The model has no word for a verified whole
 - Every way to change a `ParametricModel` goes through one place that turns each answer into `Status::Invalidated`, with the change that did it. No file
   carries an answer over
@@ -443,7 +448,7 @@ The SDK has four separately versioned identities.
   geometry and check inputs in `Verified::identity()`. A binding can compare a file with a verification.
   It cannot grant permission to export.
 
-Only `Design::verify` creates a `Verified`. An edit leaves the original verification with its original design.
+Only `Prepared::verify` creates a `Verified`, also inside `Design::verify`. An edit leaves the original verification with its original design.
 A document, report or artifact cannot restore it. Existing reports and export folders use the unchanged
 legacy `digest()`.
 

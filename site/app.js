@@ -611,30 +611,39 @@ function clearCadDownloads() {
   list.replaceChildren();
 }
 
+function setLinkDisabled(id, disabled, href) {
+  const link = byId(id);
+  if (!link) return;
+  if (disabled) {
+    // a disabled link must not offer a stale file in its context menu
+    link.removeAttribute("href");
+    link.setAttribute("aria-disabled", "true");
+    link.tabIndex = -1;
+    link.dataset.pending = "true";
+  } else {
+    link.href = href;
+    link.removeAttribute("aria-disabled");
+    link.removeAttribute("tabindex");
+    delete link.dataset.pending;
+  }
+}
+
 function setDownloadLinksDisabled(disabled) {
   const links = [
     ["demo-3mf", activeBlobUrls.threemf || `demos/${shown}/${shown}.3mf`],
     ["demo-get", activeBlobUrls.fcad || `demos/${shown}/model.fcad`],
   ];
-  for (const [id, href] of links) {
-    const link = byId(id);
-    if (!link) continue;
-    if (disabled) {
-      // a disabled link must not offer a stale file in its context menu
-      link.removeAttribute("href");
-      link.setAttribute("aria-disabled", "true");
-      link.tabIndex = -1;
-      link.dataset.pending = "true";
-    } else {
-      link.href = href;
-      link.removeAttribute("aria-disabled");
-      link.removeAttribute("tabindex");
-      delete link.dataset.pending;
-    }
-  }
+  for (const [id, href] of links) setLinkDisabled(id, disabled, href);
 }
 
-for (const id of ["demo-3mf", "demo-get"]) {
+// Full screen opens a page of its own, which could not take back a model that its checks refuse
+function setViewerPending(slug, pending, token = undefined) {
+  if (!isCurrent(slug, token)) return false;
+  setLinkDisabled("demo-open", pending, activeBlobUrls.viewer || `demos/${slug}/viewer.html`);
+  return true;
+}
+
+for (const id of ["demo-3mf", "demo-get", "demo-open"]) {
   const link = byId(id);
   if (!link) continue;
   link.addEventListener("click", (event) => {
@@ -767,6 +776,7 @@ function restoreDefaults(slug, token = undefined) {
   byId("demo-export").textContent = `feruscad export ${slug}.fcad ${part.parameter}`;
   setDownloads(slug, null, token);
   setViewerHtml(slug, null, token);
+  setViewerPending(slug, false, token);
   const mySourceToken = ++sourceToken;
   const myCheckToken = ++checkToken;
   const effectiveToken = token ?? selectionToken;
@@ -861,7 +871,7 @@ function show(tab) {
   const part = PARTS[slug];
   byId("demo-about").textContent = part.about;
   byId("demo-export").textContent = `feruscad export ${slug}.fcad ${part.parameter}`;
-  byId("demo-open").href = `${folder}/viewer.html`;
+  setViewerPending(slug, false, mySelectionToken);
   setDownloads(slug, null, mySelectionToken);
   byId("demo-views").href = `${folder}/preview.png`;
   byId("demo-command").textContent = `feruscad check ${slug}.fcad`;
@@ -900,6 +910,7 @@ window.FERUSCAD_SHOWCASE = {
   setDownloads: (slug, overrides = null, token = undefined) => setDownloads(slug, overrides, token),
   setDownloadsPending: (slug, pending, token = undefined) => setDownloadsPending(slug, pending, token),
   setViewerHtml: (slug, html = null, token = undefined) => setViewerHtml(slug, html, token),
+  setViewerPending: (slug, pending, token = undefined) => setViewerPending(slug, pending, token),
   restoreDefaults: (slug, token = undefined) => restoreDefaults(slug, token),
   setExportCommand: (slug, text, token = undefined) => {
     if (!isCurrent(slug, token)) return false;
