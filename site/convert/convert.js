@@ -11,12 +11,23 @@ const sourceNames = {
   f3d: "a Fusion 360 file",
   ipt: "an Inventor part",
   dxf: "a DXF drawing",
+  fcstd: "a FreeCAD document",
+  xt: "a Parasolid file",
+  iges: "an IGES file",
+  stl: "an STL file",
+  svg: "an SVG file",
 };
 const ring = "0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES " +
   "0 CIRCLE 8 flange 10 0 20 0 40 32 0 CIRCLE 8 bore 10 0 20 0 40 16 " +
   "0 CIRCLE 8 bolts 10 24 20 0 40 3 0 CIRCLE 8 bolts 10 -24 20 0 40 3 " +
   "0 CIRCLE 8 bolts 10 0 20 24 40 3 0 CIRCLE 8 bolts 10 0 20 -24 40 3 0 ENDSEC 0 EOF";
-const samples = { drawing: { name: "flange.dxf", content: ring.replaceAll(" ", "\n") + "\n" } };
+const vectorRing = '<svg xmlns="http://www.w3.org/2000/svg" width="64mm" height="64mm" viewBox="-32 -32 64 64">' +
+  '<g id="flange"><circle r="32"/></g><g id="bore"><circle r="16"/></g>' +
+  '<g id="bolts"><circle cx="24" r="3"/><circle cx="-24" r="3"/><circle cy="24" r="3"/><circle cy="-24" r="3"/></g></svg>\n';
+const samples = {
+  drawing: { name: "flange.dxf", content: ring.replaceAll(" ", "\n") + "\n" },
+  vector: { name: "flange.svg", content: vectorRing },
+};
 const pickers = document.querySelectorAll("#choose, [data-sample-kind]");
 const urls = [];
 let dispose;

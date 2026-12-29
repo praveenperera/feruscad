@@ -133,3 +133,7 @@ select { display: block; width: 100%; margin-top: .25rem; padding: .5rem; }
   .compare th, .compare td { width: 39%; padding-right: .6rem; }
   .compare tr > :first-child { width: 22%; }
 }
+.route-group { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 1rem; align-items: baseline; margin-top: 1.25rem; }
+.route-group h3 { font-size: 1.05rem; }
+.route-group ul { margin: 0; }
+@media (max-width: 51rem) { .route-group { grid-template-columns: minmax(0, 1fr); gap: .6rem; } }
