@@ -39,7 +39,7 @@
     <div class="wrap">
       <div class="pitch">
         <h1>Parametric CAD<br>for 3D printing<span>.</span></h1>
-        <p>Write parts in code, by hand or with a coding agent. FerusCAD checks overhangs, thin walls, and clearances before exporting 3MF, STL, STEP, and CAD files for FreeCAD, Inventor, SOLIDWORKS, and Fusion 360. CAD files keep editable history where supported, export as fixed solids otherwise, and have not been test-opened in those desktop apps yet.</p>
+        <p>Write parts in code, by hand or with a coding agent. FerusCAD checks overhangs, thin walls, and clearances before exporting 3MF, STL, STEP, and CAD files for FreeCAD, Inventor, SOLIDWORKS, and Fusion 360. CAD files keep editable history where supported. Other formats use fixed solids.</p>
         <div class="actions">
           <a class="button primary" href="/convert/">Try the converter <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h15m-6-6 6 6-6 6"/></svg></a>
           <a class="button" href="#install"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="m2 4 6 6-6 6m8 0h8"/></svg>Install FerusCAD</a>
@@ -69,16 +69,19 @@
       <div class="parts-tabs">
         <button type="button" role="tab" id="d-drawer-organizer" data-demo="drawer-organizer" aria-controls="demo" aria-selected="true">
           <img src="demos/drawer-organizer/render.webp" width="1600" height="1152" alt="">Drawer organizer</button>
-        <button type="button" role="tab" id="d-phone-stand" data-demo="phone-stand" aria-controls="demo" aria-selected="false" tabindex="-1">
-          <img src="demos/phone-stand/render.webp" width="1600" height="1152" alt="">Adjustable phone stand</button>
-        <button type="button" role="tab" id="d-sensor-enclosure" data-demo="sensor-enclosure" aria-controls="demo" aria-selected="false" tabindex="-1">
-          <img src="demos/sensor-enclosure/render.webp" width="550" height="396" alt="">Snap enclosure</button>
-        <button type="button" role="tab" id="d-planetary-gearbox" data-demo="planetary-gearbox" aria-controls="demo" aria-selected="false" tabindex="-1">
-          <img src="demos/planetary-gearbox/render.webp" width="1600" height="1152" alt="">Planetary gearbox</button>
+        <button type="button" role="tab" id="d-cable-organizer" data-demo="cable-organizer" aria-controls="demo" aria-selected="false" tabindex="-1">
+          <img src="demos/cable-organizer/render.webp" width="1600" height="1152" alt="">Cable organizer</button>
+        <button type="button" role="tab" id="d-battery-tray" data-demo="battery-tray" aria-controls="demo" aria-selected="false" tabindex="-1">
+          <img src="demos/battery-tray/render.webp" width="1600" height="1152" alt="">Battery tray</button>
+        <button type="button" role="tab" id="d-plant-pot" data-demo="plant-pot" aria-controls="demo" aria-selected="false" tabindex="-1">
+          <img src="demos/plant-pot/render.webp" width="1600" height="1152" alt="">Plant pot &amp; tray</button>
       </div>
       <div class="more-demos" id="more-examples">
         <span class="more-label">More examples</span>
         <div class="more-pills">
+          <button type="button" role="tab" id="d-phone-stand" data-demo="phone-stand" aria-controls="demo" aria-selected="false" tabindex="-1">Adjustable phone stand</button>
+          <button type="button" role="tab" id="d-sensor-enclosure" data-demo="sensor-enclosure" aria-controls="demo" aria-selected="false" tabindex="-1">Snap enclosure</button>
+          <button type="button" role="tab" id="d-planetary-gearbox" data-demo="planetary-gearbox" aria-controls="demo" aria-selected="false" tabindex="-1">Planetary gearbox</button>
           <button type="button" role="tab" id="d-wall-bracket" data-demo="wall-bracket" aria-controls="demo" aria-selected="false" tabindex="-1">Wall bracket</button>
           <button type="button" role="tab" id="d-barrel-hinge" data-demo="barrel-hinge" aria-controls="demo" aria-selected="false" tabindex="-1">Barrel hinge</button>
           <button type="button" role="tab" id="d-spur-gears" data-demo="spur-gears" aria-controls="demo" aria-selected="false" tabindex="-1">Spur gears</button>
@@ -123,7 +126,7 @@
               <div class="editor-stage" id="playground-editor-stage">
                 <div class="editor-line-highlight" id="playground-error-line" hidden aria-hidden="true"></div>
                 <pre class="editor-highlight" id="playground-highlight" aria-hidden="true"><code id="demo-source"><a href="demos/drawer-organizer/model.fcad">model.fcad</a></code><span class="editor-eol"> </span></pre>
-                <textarea id="demo-editor" class="editor-input" aria-label="FerusCAD .fcad source code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea>
+                <textarea id="demo-editor" class="editor-input" aria-label="FerusCAD .fcad source code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
               </div>
             </div>
           </div>
@@ -234,7 +237,7 @@
       <details id="demo-cad-menu" class="cad-menu" hidden>
         <summary><span>More CAD formats (<span id="demo-cad-count">0</span>)</span></summary>
         <div class="cad-menu-body">
-          <p id="demo-cad-note" class="cad-note">These files have not been test-opened in desktop CAD apps yet. They contain fixed solids—change dimensions with the sliders above or in the .fcad file.</p>
+          <p id="demo-cad-note" class="cad-note">Use Customize or edit the .fcad file to change dimensions.</p>
           <ul id="demo-cad-list" class="cad-list"></ul>
         </div>
       </details>
@@ -254,6 +257,7 @@
           <dl class="guide-list">
             <div><dt>Recommended filament</dt><dd id="demo-filament">PLA shrinks little as it cools, which helps the wide base stay flat; switch to PETG if the drawer gets warm.</dd></div>
             <div><dt>Print orientation</dt><dd id="demo-orientation">tray: print with the floor flat on the bed and the compartments open at the top with zero overhangs.</dd></div>
+            <div hidden><dt>Assembly</dt><dd id="demo-assembly"></dd></div>
             <div><dt>Material constraints</dt><dd id="demo-constraints">Leave clearance around the tray and check your usable build volume. Keep the first layer clean and even to limit corner lift on wide trays.</dd></div>
           </dl>
         </section>

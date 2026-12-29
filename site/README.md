@@ -42,8 +42,29 @@ The model tabs fetch their source and check results over HTTP.
 
 Use **View in 3D** to open the gear assembly. Try **Explode**, **Cross-section** and the build plate.
 On a touch screen, tap the viewer to enable rotation. Scroll it out of view to restore page scrolling over the model.
-Switch between models with the arrow keys or the top-left model dropdown inside the 3D view. On mobile, the 3D view stays pinned above the sliders while you customize a model and unsticks once you scroll past it. Use the **Customize**, **Code**, and **Checks** tabs beside the 3D view to drag parameter sliders, edit the `.fcad` program directly, and run it locally with **Run** or `Cmd/Ctrl+Enter` (rebuilds geometry, printability checks, synced sliders, and matching `.3mf`/`.fcad` downloads in WebAssembly, loaded lazily on first edit or run; requires `site/build-showcase-wasm.sh` for local preview). Selecting the adjustable phone stand also shows its live width-matched M6 hardware list and illustrated assembly steps. Use **Reset to example** to restore the default model.
-Download the model and run the export command below it from the download folder.
+The four featured models are **Drawer organizer** (selected on load), **Cable organizer**,
+**Battery tray**, and **Plant pot & tray**. **More examples** lists **Adjustable phone stand**,
+**Snap enclosure**, **Planetary gearbox**, **Wall bracket**, **Barrel hinge**, and **Spur gears**.
+Use the arrow keys on the model tabs or the dropdown in the top left of the 3D view.
+The dropdown uses the same two groups in the same order. On mobile the viewer stays
+above the controls until you scroll past the model.
+
+- **Customize** has sliders for numbers and buttons for choices. Battery size defaults to AA.
+  The **18650** button sets `battery=Li18650` in the export command and `.Li18650` in the source.
+- **Code** lets you edit the program. **Run** or `Cmd/Ctrl+Enter` updates the model and controls.
+  For known choices the editor also accepts a bare variant such as `input battery: Battery = Li18650;`
+  and adds the dot for the downloaded file.
+- **Checks** shows problems first, then dimensions and geometry results. Expand **Show technical details**
+  to read the check log.
+- A change disables downloads until the new `.3mf` and `.fcad` files are ready. The extra CAD
+  formats are for the original model. Return to the default values or use **Reset to example**
+  to restore those files. Run the export command from the download folder.
+- The plant pot guide shows how to seat the pot on the tray. The phone stand guide shows
+  the hinge parts and assembly steps. The M6 bolt length varies from 80 to 110 mm with the stand width.
+
+The page loads the model module and starts its worker only on a control change or **Run**.
+Build it with `site/build-showcase-wasm.sh` for live local previews. Browsing models or editing
+text alone does not load it.
 
 ## Rebuild the demos and the docs
 
@@ -60,7 +81,8 @@ The guide includes the public command options and links back to the repository f
 After a geometry change, refresh the corresponding WebP image from the exported mesh.
 The gear annotations in `index.html` use the same camera angle and 25:18 frame as the image.
 For a new example, add a model tab in `index.html` and its description, example parameter, sample prompt,
-print/material `guide` (`filament`, `orientation`, `constraints`), and `inputs` metadata to `PARTS` in `app.js`.
+print/material `guide` (`filament`, `orientation`, `constraints`, optional `assembly`), and `inputs` metadata to `PARTS` in `app.js`.
+For `kind: "choice"`, set `choices` and `defaultValue` to the exact variant names. Use `choiceLabels` for display names only.
 
 To run the desktop and mobile homepage showcase verification suite (with `playwright-core` and Chromium installed):
 
@@ -69,6 +91,9 @@ node site/tests/showcase.mjs
 ```
 
 Set `CHROMIUM` if the browser executable is outside the Playwright cache, and `SCREENSHOT_DIR` to save viewport screenshots.
+The suite checks all ten examples in a clean checkout. With `demos/feruscad_model.wasm.gz`
+present, it also runs live edits and checks the resulting downloads. Stage `demos/*/downloads/`
+with `site/build-downloads.sh` to test the extra CAD formats and their return after reset.
 
 ## Deploy
 

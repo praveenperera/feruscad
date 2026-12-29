@@ -74,11 +74,14 @@ const MIME = {
   ".gz": "application/gzip",
 };
 
-const FEATURED_SLUGS = ["drawer-organizer", "phone-stand", "sensor-enclosure", "planetary-gearbox"];
-const MORE_SLUGS = ["wall-bracket", "barrel-hinge", "spur-gears"];
+const FEATURED_SLUGS = ["drawer-organizer", "cable-organizer", "battery-tray", "plant-pot"];
+const MORE_SLUGS = ["phone-stand", "sensor-enclosure", "planetary-gearbox", "wall-bracket", "barrel-hinge", "spur-gears"];
 
 const DEMOS = [
   { slug: "drawer-organizer", moving: false, multiPart: false },
+  { slug: "cable-organizer", moving: false, multiPart: false },
+  { slug: "battery-tray", moving: false, multiPart: false },
+  { slug: "plant-pot", moving: true, multiPart: true },
   { slug: "phone-stand", moving: true, multiPart: true },
   { slug: "sensor-enclosure", moving: false, multiPart: true },
   { slug: "planetary-gearbox", moving: true, multiPart: true },
@@ -105,7 +108,7 @@ const VIEWPORTS = [
   assert.match(hingeCheck, /^holds body-gap:hinge:/m, "barrel-hinge check.txt must verify body-gap:hinge");
 }
 
-const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli|physical\s+testing|unprinted|verified\s+in\s+cad|no\s+printed\s+photos|not\s+(?:yet\s+)?physically\s+printed|not\s+a\s+recorded\s+user\s+prompt|reconstructed|press\s+play|drag\s+explode|click\s+reassemble|turn\s+on\s+cross-section|drag\s+a\s+slider\s+and\s+release|adjust\s+sliders\s+or\s+edit\s+code)\b|~?\d+[–-]\d+\s*s\b|\(\d+\s*ms\)/i;
+const FORBIDDEN_PUBLIC_COPY = /\b(?:webassembly|wasm|web\s*worker|worker|cadmpeg|codegen|lto|readback|read-back|native_verified|allow-fixed|srcdoc|blob:|buffer\s+limit|protocol\s+mismatch|showcase\s+modeler|local\s+cli|physical\s+testing|unprinted|verified\s+in\s+cad|no\s+printed\s+photos|not\s+(?:yet\s+)?physically\s+printed|not\s+a\s+recorded\s+user\s+prompt|reconstructed|press\s+play|drag\s+explode|click\s+reassemble|turn\s+on\s+cross-section|test-opened|will\s+print\s+successfully|guaranteed\s+to\s+print|checked\s+in\s+[\d.]+\s*ms|drag\s+a\s+slider|adjust\s+sliders\s+or\s+edit\s+code)\b|~?\d+[–-]\d+\s*s\b|\(\d+\s*ms\)/i;
 
 function assertPublicPlaygroundCopy(text, label) {
   const match = FORBIDDEN_PUBLIC_COPY.exec(text || "");
@@ -135,6 +138,8 @@ async function assertCleanPublicCopy(page, label) {
       const text = node.textContent.trim();
       if (text) chunks.push(text);
     }
+    const viewer = document.getElementById("demo-view")?.contentDocument;
+    if (viewer?.body) chunks.push(viewer.body.innerText);
     return chunks.join("\n");
   });
   const match = FORBIDDEN_PUBLIC_COPY.exec(prose);
@@ -142,6 +147,9 @@ async function assertCleanPublicCopy(page, label) {
 }
 
 const EXPECTED_TITLES = {
+  "cable-organizer": "Cable organizer",
+  "battery-tray": "Battery tray",
+  "plant-pot": "Plant pot & tray",
   "phone-stand": "Adjustable phone stand",
   "sensor-enclosure": "Snap enclosure",
   "planetary-gearbox": "Planetary gearbox",
@@ -217,7 +225,13 @@ try {
     // allow a single test-flagged refusal reply without altering normal WASM worker execution
     await page.addInitScript(() => {
       const RealWorker = window.Worker;
+      window.modelWorkerCount = 0;
       window.Worker = class TestModelWorker extends RealWorker {
+        constructor(...args) {
+          super(...args);
+          window.modelWorkerCount += 1;
+        }
+
         postMessage(message, transfer) {
           if (window.__delayNextRebuildMs && message?.op === "rebuild") {
             const delay = window.__delayNextRebuildMs;
@@ -308,11 +322,17 @@ try {
     // verify approved featured 4-model order (drawer-organizer first & selected) and More examples lineup
     const lineup = await page.evaluate(() => ({
       featured: [...document.querySelectorAll(".parts-tabs [data-demo]")].map((el) => el.dataset.demo),
-      more: [...document.querySelectorAll(".more-demos [data-demo]")].map((el) => el.dataset.demo),
+      more: [...document.querySelectorAll(".more-pills [data-demo]")].map((el) => el.dataset.demo),
+      pillHeight: Math.min(...Array.from(document.querySelectorAll(".more-pills button"), (el) => el.getBoundingClientRect().height)),
+      renders: Array.from(document.querySelectorAll(".parts-tabs img"), (img) => [
+        img.getAttribute("src"), img.naturalWidth, img.naturalHeight, img.getAttribute("width"), img.getAttribute("height"),
+      ]),
       initialActive: document.querySelector("[data-demo][aria-selected=true]")?.dataset.demo,
     }));
     assert.deepEqual(lineup.featured, FEATURED_SLUGS, "featured lineup order mismatch");
     assert.deepEqual(lineup.more, MORE_SLUGS, "more examples lineup mismatch");
+    assert.ok(lineup.pillHeight >= 44);
+    assert.deepEqual(lineup.renders, FEATURED_SLUGS.map((slug) => [`demos/${slug}/render.webp`, 1600, 1152, "1600", "1152"]));
     assert.equal(lineup.initialActive, "drawer-organizer", "drawer-organizer should be active on load");
 
     for (const demo of DEMOS) {
@@ -329,7 +349,7 @@ try {
           const src = document.querySelector("#demo-source")?.textContent || "";
           const chk = document.querySelector("#demo-check")?.textContent || "";
           const cmd = document.querySelector("#demo-command")?.textContent || "";
-          return cmd.includes(`${slug}.fcad`) && src.includes("fn build") && chk.includes("ok,");
+          return cmd.includes(`${slug}.fcad`) && src.includes("fn build") && chk.includes("ok");
         },
         demo.slug,
       );
@@ -412,12 +432,37 @@ try {
 
       const expectedInputs = parseFcadInputs(textFcad);
       assert.deepEqual(
-        meta.inputs.map(({ name, kind, defaultValue, min, max, unit }) => ({
+        meta.inputs.filter((p) => p.kind !== "choice").map(({ name, kind, defaultValue, min, max, unit }) => ({
           name, kind, defaultValue, min, max, unit,
         })),
         expectedInputs,
         `${demo.slug} Stage 2 input metadata must match model.fcad declarations`,
       );
+
+      assert.equal(await page.isVisible("#demo-assembly"), demo.slug === "plant-pot");
+      if (["cable-organizer", "battery-tray", "plant-pot"].includes(demo.slug)) {
+        const data = JSON.parse(readFileSync(join(SITE_DIR, "demos", demo.slug, "meta.json"), "utf8"));
+        assert.equal(await page.textContent("#demo-about"), data.summary);
+        assert.equal(meta.prompt, data.sample_prompt);
+        assert.equal(meta.filament, data.print_guide.material);
+        assert.equal(meta.constraints, data.print_guide.constraints);
+        for (const instruction of Object.values(data.print_guide.orientation)) assert.ok(meta.orientation.includes(instruction));
+        assert.equal(await page.textContent("#demo-assembly"), data.print_guide.assembly ?? "");
+        assert.deepEqual(meta.inputs.map((p) => [p.name, p.label, p.defaultValue, p.step, p.choices]),
+          data.sliders.map((p) => [p.name, p.label, p.default, p.step, p.choices]));
+      }
+      if (demo.slug === "battery-tray") {
+        assert.match(textFcad, /input battery: Battery = \.AA\b/);
+        const group = page.getByRole("group", { name: "Battery size" });
+        const choices = await group.getByRole("button").evaluateAll((buttons) => buttons.map((b) => [
+          b.value, b.textContent, b.getAttribute("aria-pressed"), b.getBoundingClientRect().height >= 44,
+        ]));
+        assert.deepEqual(choices, [
+          ["AAA", "AAA", "false", true], ["AA", "AA", "true", true],
+          ["C", "C", "false", true], ["Li18650", "18650", "false", true],
+        ]);
+        await group.getByRole("button", { name: "AA", exact: true }).click();
+      }
 
       const readPlaygroundChromeText = async () =>
         page.evaluate(() => {
@@ -552,6 +597,7 @@ try {
           partsText,
         };
       });
+      assertPublicPlaygroundCopy(await page.textContent("#demo-check"), `${vp.name} ${demo.slug} technical details`);
       assert.equal(checkSummary.detailsOpen, false, `${demo.slug}: technical check details must start collapsed`);
       assert.equal(checkSummary.summaryBtn, "Show technical details");
       assert.match(checkSummary.badgeText, /\d+ geometry checks passed/i);
@@ -627,6 +673,7 @@ try {
           rawTitleHidden: win.getComputedStyle(rawTitle).display === "none",
           selectedValue: select.value,
           selectedText: select.options[select.selectedIndex]?.textContent.trim() || "",
+          groups: Array.from(select.querySelectorAll("optgroup"), (group) => Array.from(group.children, (o) => o.value)),
           optionValues: [...select.options].map((o) => o.value),
           optionLabels: [...select.options].map((o) => o.textContent.trim()),
           fontSize: parseFloat(win.getComputedStyle(select).fontSize),
@@ -638,7 +685,8 @@ try {
       assert.equal(pickerCheck.rawTitleHidden, true, `${vp.name} (${demo.slug}): raw slug #title must be hidden`);
       assert.equal(pickerCheck.selectedValue, demo.slug, `${vp.name} (${demo.slug}): dropdown value mismatch`);
       assert.equal(pickerCheck.selectedText, EXPECTED_TITLES[demo.slug], `${vp.name} (${demo.slug}): dropdown label must be human-readable`);
-      assert.deepEqual(pickerCheck.optionValues, DEMOS.map((d) => d.slug), `${vp.name}: dropdown must include all 7 models`);
+      assert.deepEqual(pickerCheck.groups, [FEATURED_SLUGS, MORE_SLUGS]);
+      assert.deepEqual(pickerCheck.optionValues, DEMOS.map((d) => d.slug), `${vp.name}: dropdown must include all 10 models`);
       assert.ok(pickerCheck.optionLabels.every((lbl, idx) => lbl === EXPECTED_TITLES[pickerCheck.optionValues[idx]]),
         `${vp.name}: dropdown labels must all be human-readable`);
       if (vp.isMobile) {
@@ -814,21 +862,27 @@ try {
         `${vp.name} (${demo.slug}) horizontal overflow: ${overflow.scrollWidth} > ${overflow.innerWidth}`,
       );
 
-      if (SCREENSHOT_DIR && (demo.slug === "phone-stand" || demo.slug === "planetary-gearbox" || demo.slug === "sensor-enclosure")) {
-        if (demo.slug === "phone-stand" && !vp.isMobile) {
-          await page.locator(".bench").scrollIntoViewIfNeeded();
-          await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-phone-stand-guide.png`), fullPage: false });
-        } else {
-          await page.locator("#parts").scrollIntoViewIfNeeded();
-          await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-${demo.slug}.png`), fullPage: false });
+      if (SCREENSHOT_DIR && (FEATURED_SLUGS.includes(demo.slug) || demo.slug === "phone-stand")) {
+        await viewer.locator("#controls").evaluate((controls) => { controls.scrollLeft = 0; });
+        const capture = async (selector, name) => {
+          await page.locator(selector).evaluate((el) => el.scrollIntoView({ block: "start" }));
+          await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-${name}.png`), animations: "disabled" });
+        };
+        if (demo.slug === "drawer-organizer") await capture(".demo-picker", "lineup");
+        await capture(vp.isMobile ? ".bench" : "#demo-about", demo.slug);
+        if (demo.slug === "battery-tray") {
+          await page.emulateMedia({ colorScheme: "dark" });
+          await capture(".bench", "battery-dark");
+          await page.emulateMedia({ colorScheme: "light" });
         }
+        if (demo.slug === "phone-stand") await capture("#phone-stand-guide", "phone-stand-guide");
       }
     }
 
-    // verify top-left viewer dropdown switches all 7 models IN PLACE without scrolling back up and syncs page UI
+    // verify top-left viewer dropdown switches all 10 models IN PLACE without scrolling back up and syncs page UI
     await page.locator(".bench").scrollIntoViewIfNeeded();
     const scrollBeforeDropdown = await page.evaluate(() => window.scrollY);
-    for (const targetSlug of ["drawer-organizer", "phone-stand", "sensor-enclosure", "planetary-gearbox", "wall-bracket", "barrel-hinge", "spur-gears"]) {
+    for (const { slug: targetSlug } of DEMOS) {
       await page.waitForFunction(() => !!document.getElementById("demo-view").contentDocument?.getElementById("fcad-model-select"));
       await page.evaluate((slug) => {
         const select = document.getElementById("demo-view").contentDocument.getElementById("fcad-model-select");
@@ -854,13 +908,29 @@ try {
         activeSlug: window.FERUSCAD_SHOWCASE.getActiveSlug(),
         href3mf: document.getElementById("demo-3mf").getAttribute("href"),
         guideHidden: document.getElementById("phone-stand-guide").hidden,
-        sliderCount: document.querySelectorAll("#demo-params input.param-range").length,
-        expectedSliders: window.FERUSCAD_SHOWCASE.getParameters(slug).length,
+        params: Array.from(document.querySelectorAll("#demo-params .param-field"), (field) => field.dataset.param),
+        expectedParams: window.FERUSCAD_SHOWCASE.getParameters(slug).map((p) => p.name),
+        editor: document.getElementById("demo-editor").value,
+        checks: document.getElementById("demo-check").textContent,
+        filament: document.getElementById("demo-filament").textContent,
+        expectedFilament: window.FERUSCAD_SHOWCASE.parts[slug].guide.filament,
       }), targetSlug);
       assert.equal(inPlace.activeSlug, targetSlug);
       assert.equal(inPlace.href3mf, `demos/${targetSlug}/${targetSlug}.3mf`);
       assert.equal(inPlace.guideHidden, targetSlug !== "phone-stand");
-      assert.equal(inPlace.sliderCount, inPlace.expectedSliders);
+      assert.deepEqual(inPlace.params, inPlace.expectedParams);
+      assert.equal(inPlace.editor, readFileSync(join(SITE_DIR, "demos", targetSlug, "model.fcad"), "utf8"));
+      assert.equal(inPlace.checks.trim(), readFileSync(join(SITE_DIR, "demos", targetSlug, "check.txt"), "utf8").replace(/^ok, checked in .*$/gm, "ok").trim());
+      assert.equal(inPlace.filament, inPlace.expectedFilament);
+      await page.evaluate(() => {
+        const editor = document.getElementById("demo-editor");
+        editor.value += "\n";
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      assert.equal(await page.textContent("#playground-status"), "Unsaved edits");
+      await assertCleanPublicCopy(page, `${vp.name} ${targetSlug} edited`);
+      await page.evaluate(() => document.getElementById("playground-reset").click());
+      assert.equal(await page.inputValue("#demo-editor"), inPlace.editor);
       assert.ok(
         Math.abs(inPlace.scrollY - scrollBeforeDropdown) < 120,
         `${vp.name}: viewer dropdown switch to ${targetSlug} jumped scroll (${scrollBeforeDropdown} -> ${inPlace.scrollY})`,
@@ -902,9 +972,10 @@ try {
       assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} tab #${tabId}`);
     }
 
-    // switching through all 7 demos and workspace tabs must not fetch WASM or instantiate the worker
+    // switching through all 10 demos and workspace tabs must not fetch WASM or instantiate the worker
     assert.deepEqual(wasmRequests, [], `${vp.name}: tab switching must not fetch WASM`);
     assert.deepEqual(workerRequests, [], `${vp.name}: tab switching must not spawn model worker`);
+    assert.equal(await page.evaluate(() => window.modelWorkerCount), 0);
 
     // planetary-gearbox input drag updates readout live, disables stale default downloads & hides CAD menu immediately without spawning WASM
     await page.click("#d-planetary-gearbox");
@@ -1526,6 +1597,127 @@ try {
       assert.equal(afterFullReset.href3mf, "demos/drawer-organizer/drawer-organizer.3mf");
       assert.equal(afterFullReset.disabled3mf, null);
 
+      const checkCustomModel = async (slug, args, dimensions) => {
+        await page.waitForFunction((slug) => {
+          const frame = document.getElementById("demo-view");
+          return document.getElementById("playground-status").dataset.state === "ready" &&
+            frame.contentWindow.location.href === document.getElementById("demo-open").href &&
+            frame.contentDocument?.getElementById("fcad-model-select")?.value === slug;
+        }, slug);
+        assert.equal(await page.textContent("#playground-status"), "Updated");
+        assert.equal(await page.textContent("#demo-export"), `feruscad export ${slug}.fcad ${args}`);
+        assert.match(await page.getAttribute("#demo-open", "href"), /^blob:/);
+        assert.equal(await page.isVisible("#demo-cad-menu"), false);
+        for (const selector of ["#demo-3mf", "#demo-get"]) {
+          assert.equal(await page.getAttribute(selector, "aria-disabled"), null);
+          assert.match(await page.getAttribute(selector, "href"), /^blob:/);
+        }
+        const fcad = await readBlobText(await page.getAttribute("#demo-get", "href"));
+        assert.equal(fcad, await page.inputValue("#demo-editor"));
+        assert.deepEqual(await page.locator(".check-part-dims").allTextContents(), dimensions);
+        assert.equal(await page.getAttribute("#demo-check-details", "open"), null);
+        assertPublicPlaygroundCopy(await readWorkbenchUiText(), `${vp.name} ${slug} rebuilt checks`);
+        await assertCleanPublicCopy(page, `${vp.name} ${slug} rebuilt`);
+        return fcad;
+      };
+
+      await page.click("#d-cable-organizer");
+      await page.locator('input[name="count"]').press("ArrowRight");
+      assert.match(await checkCustomModel("cable-organizer", "count=6", ["71 × 22 × 10.43 mm"]), /input count: Int = 6 /);
+
+      await page.click("#d-plant-pot");
+      await page.locator('input[name="diameter"]').evaluate((input) => {
+        input.value = "110";
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const pot = await checkCustomModel("plant-pot", "diameter=110mm", ["130 × 130 × 16 mm", "110 × 110 × 85 mm"]);
+      assert.match(pot, /input diameter: Length = 110mm /);
+      assert.deepEqual(await page.locator(".check-part-name").allTextContents(), ["tray", "pot"]);
+      assert.match(await page.textContent("#demo-check-summary"), /2 separate solid parts/);
+
+      await page.click("#d-battery-tray");
+      const batterySource = await page.inputValue("#demo-editor");
+      const batteryButton = (name) => page.getByRole("group", { name: "Battery size" }).getByRole("button", { name, exact: true });
+      const selectedBattery = () => page.locator('.param-choices [aria-pressed="true"]').getAttribute("value");
+      const assertBatteryDefault = async () => {
+        if (existsSync(join(SITE_DIR, "demos/battery-tray/downloads/downloads.json"))) {
+          await page.waitForSelector("#demo-cad-menu");
+          assert.ok(await page.locator("#demo-cad-list a").count() >= 6);
+        }
+        assert.equal(await selectedBattery(), "AA");
+        assert.equal(await page.textContent("#demo-export"), "feruscad export battery-tray.fcad battery=AA");
+        assert.equal(await page.inputValue("#demo-editor"), batterySource);
+        assert.equal(await page.getAttribute("#demo-3mf", "href"), "demos/battery-tray/battery-tray.3mf");
+        assert.equal(await page.getAttribute("#demo-get", "href"), "demos/battery-tray/model.fcad");
+        assert.equal(await page.getAttribute("#demo-open", "href"), "demos/battery-tray/viewer.html");
+        await page.waitForFunction(() => {
+          const frame = document.getElementById("demo-view");
+          return frame.contentWindow.location.pathname.endsWith("/battery-tray/viewer.html") &&
+            frame.contentDocument?.getElementById("fcad-model-select")?.value === "battery-tray";
+        });
+        assert.equal(await page.textContent(".check-part-dims"), "72.4 × 37.4 × 32.4 mm");
+        assert.equal(await page.isVisible("#playground-status-bar"), false);
+        assert.equal(await page.isDisabled("#playground-reset"), true);
+      };
+      await assertBatteryDefault();
+      await page.evaluate(() => { window.__delayNextRebuildMs = 450; });
+      await batteryButton("18650").click();
+      assert.equal(await page.textContent("#playground-status"), "Updating…");
+      assert.equal(await page.getAttribute("#demo-3mf", "href"), null);
+      assert.equal(await page.getAttribute("#demo-get", "href"), null);
+      assert.equal(await page.getAttribute("#demo-3mf", "aria-disabled"), "true");
+      assert.equal(await page.getAttribute("#demo-get", "aria-disabled"), "true");
+      assert.equal(await page.isVisible("#demo-cad-menu"), false);
+      await assertCleanPublicCopy(page, `${vp.name} battery pending`);
+      const lithium = await checkCustomModel("battery-tray", "battery=Li18650", ["88.8 × 45.6 × 38.4 mm"]);
+      assert.match(lithium, /input battery: Battery = \.Li18650\b/);
+      const batteryBytes = await readBlobBytes(await page.getAttribute("#demo-3mf", "href"));
+      assert.equal(batteryBytes.readUInt32LE(0), 0x04034b50);
+      assert.ok(!batteryBytes.equals(readFileSync(join(SITE_DIR, "demos/battery-tray/battery-tray.3mf"))));
+      await batteryButton("AA").click();
+      await assertBatteryDefault();
+
+      await batteryButton("AAA").click();
+      await checkCustomModel("battery-tray", "battery=AAA", ["56.4 × 29.4 × 28.4 mm"]);
+      await page.locator('input[name="cols"]').press("ArrowRight");
+      await checkCustomModel("battery-tray", "battery=AAA cols=5", ["69.9 × 29.4 × 28.4 mm"]);
+      await batteryButton("AA").click();
+      await checkCustomModel("battery-tray", "cols=5", ["89.9 × 37.4 × 32.4 mm"]);
+      await page.locator('input[name="cols"]').press("ArrowLeft");
+      await assertBatteryDefault();
+      await batteryButton("C").click();
+      await checkCustomModel("battery-tray", "battery=C", ["119.6 × 61 × 32.4 mm"]);
+      await page.click("#playground-reset");
+      await assertBatteryDefault();
+
+      await page.click("#code-tab");
+      await page.fill("#demo-editor", batterySource.replace("= .AA\n", "= Li18650;\n"));
+      await page.click("#playground-run");
+      await checkCustomModel("battery-tray", "battery=Li18650", ["88.8 × 45.6 × 38.4 mm"]);
+      await page.click("#customize-tab");
+      assert.equal(await selectedBattery(), "Li18650");
+      await batteryButton("AA").click();
+      await assertBatteryDefault();
+
+      // a quick return to AA must cancel the pending choice without publishing stale files
+      await page.evaluate(() => { window.__delayNextRebuildMs = 300; });
+      await batteryButton("C").click();
+      await batteryButton("AA").click();
+      await assertBatteryDefault();
+
+      // renamed enums in custom programs must come from inspection
+      await page.click("#code-tab");
+      await page.fill("#demo-editor", batterySource.replaceAll("Li18650", "LongCell").replace("= .AA\n", "= .LongCell\n"));
+      await page.click("#playground-run");
+      await page.waitForFunction(() => document.getElementById("playground-status").dataset.state === "ready");
+      await page.click("#customize-tab");
+      assert.equal(await selectedBattery(), "LongCell");
+      await batteryButton("AAA").click();
+      const edited = await checkCustomModel("battery-tray", "battery=AAA", ["56.4 × 29.4 × 28.4 mm"]);
+      assert.match(edited, /enum Battery \{ AAA, AA, C, LongCell \}/);
+      await page.click("#playground-reset");
+      await assertBatteryDefault();
+
       // 3) phone-stand live rebuild: width=90mm + postMessage check on rebuilt viewer + return-to-default via slider
       await page.click("#d-phone-stand");
       await page.waitForFunction(
@@ -1974,6 +2166,9 @@ try {
 
     for (const check of [
       { slug: "drawer-organizer", lastParam: "wall", nextVal: "3.4", nextDisplay: "3.4 mm" },
+      { slug: "cable-organizer", lastParam: "base", nextVal: "5", nextDisplay: "5 mm" },
+      { slug: "battery-tray", lastParam: "wall", nextVal: "3", nextDisplay: "3 mm" },
+      { slug: "plant-pot", lastParam: "wall", nextVal: "3.4", nextDisplay: "3.4 mm" },
       { slug: "phone-stand", lastParam: "lip", nextVal: "16", nextDisplay: "16 mm" },
     ]) {
       await page.click(`#d-${check.slug}`);
@@ -1994,6 +2189,7 @@ try {
         const panel = document.getElementById("customize-panel");
         const field = document.querySelector(`#demo-params .param-field[data-param="${param}"]`);
         const stage = document.querySelector(".bench > .stage");
+        if (field.nextElementSibling) throw new Error(`${param} must be the last control`);
         const fieldDocTop = field.getBoundingClientRect().top + window.scrollY;
         const fieldHeight = field.getBoundingClientRect().height;
         const targetScroll = Math.max(0, fieldDocTop + fieldHeight - window.innerHeight + 16);
@@ -2047,6 +2243,13 @@ try {
           { timeout: 30000 },
         );
       }
+      const afterChange = await page.evaluate(() => {
+        const stage = document.querySelector(".bench > .stage").getBoundingClientRect();
+        const last = document.querySelector(".params-grid .param-field:last-child").getBoundingClientRect();
+        return stage.top >= -1 && stage.top <= 4 && last.top >= stage.bottom && last.bottom <= innerHeight &&
+          document.documentElement.scrollWidth <= innerWidth;
+      });
+      assert.ok(afterChange, `${vp.name} ${check.slug}: viewer and last control must stay visible after input`);
       const readout = await page.locator(`#demo-params .param-field[data-param="${check.lastParam}"] .param-value`).textContent();
       assert.equal(readout.trim(), check.nextDisplay, `${vp.name} (${check.slug}): last slider readout mismatch`);
 
@@ -2169,7 +2372,7 @@ try {
     assert.equal(lateState.statusState, "dirty", "late source fetch must not launch stale slider rebuild over dirty code");
     assert.equal(lateState.disabled3mf, "true", "downloads must remain disabled for unrun dirty code");
     assert.equal(lateState.disabledFcad, "true");
-    assert.ok(!lateState.href3mf.startsWith("blob:"), "stale slider build must not attach a 200mm blob download");
+    assert.equal(lateState.href3mf, null, "dirty edits must leave no stale download link");
     assert.deepEqual(errors, [], `late-source regression errors: ${errors.join("; ")}`);
     await context.close();
     console.log("PASS late-source regression: delayed fetch did not clobber newer Code edits");
