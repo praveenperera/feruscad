@@ -4,7 +4,7 @@ use std::io::{Cursor, Write};
 
 use feruscad_files::{
     FilePlace::Line, ImportError, ImportErrorKind as Kind, ThreeMf, ThreeMfPart,
-    read_slicer_objects, read_threemf,
+    read_slicer_objects, read_threemf, read_threemf_scene_within,
 };
 use feruscad_kernel::{
     Color, Id,
@@ -801,4 +801,33 @@ fn only_what_stands_in_an_object_of_the_list_itself_is_about_it() {
     );
     let own = r#"<object id="1"><metadata key="extruder" value="2"/></object>"#;
     assert_eq!(slots(&main, &format!("{own}{stray}")), [2]);
+}
+
+#[test]
+fn expanded_byte_limit_stops_a_compressible_3mf_archive() {
+    let pad = " ".repeat(2 << 20);
+    let bloated = model(
+        &format!(
+            r#"<!--{pad}--><object id="1">{}</object>"#,
+            brick(1.0, 1.0, 1.0)
+        ),
+        ONE,
+    );
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let deflated =
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, text) in [("_rels/.rels", RELS), (MAIN, bloated.as_str())] {
+        zip.start_file(name, deflated).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    assert!(bytes.len() < 64 << 10, "compressed size {}", bytes.len());
+    let err = read_threemf_scene_within(&bytes, 128 << 10).unwrap_err();
+    assert!(
+        matches!(err.kind, Kind::TooLong { most: 131_072, .. }),
+        "{err:?}"
+    );
+    // within budget, the same archive decodes cleanly
+    let ok = read_threemf_scene_within(&bytes, 4 << 20).unwrap();
+    assert_eq!(ok.instances.len(), 1);
 }

@@ -1,5 +1,6 @@
 use feruscad_files::{
     FileUnit, ImportError, ImportErrorKind, MeshPart, PartName, read_obj, write_obj,
+    write_obj_with_counts_within,
 };
 use feruscad_kernel::{FileError, ShapeErrorKind, Solid, v3};
 
@@ -151,4 +152,22 @@ fn numbers_that_no_product_can_hold_make_no_wrong_hull() {
     let points = PYRAMID.map(|at| format!("v {}\n", at.join(" "))).concat();
     let sides = PYRAMID_SIDES.map(|[a, b, c]| format!("f {} {} {}\n", a + 1, b + 1, c + 1));
     assert_pyramid(&read(points + &sides.concat())[0].mesh);
+}
+
+#[test]
+fn bounded_obj_writer_stops_before_exceeding_byte_limit() {
+    let parts = [(PartName::default(), plate(1.0, 2.0, 3.0))];
+    let full = write_obj(&parts).unwrap();
+    assert_eq!(
+        write_obj_with_counts_within(&parts, full.len()).unwrap().0,
+        full
+    );
+    assert_eq!(
+        write_obj_with_counts_within(&parts, full.len() - 1),
+        Err(FileError::TooLarge)
+    );
+    assert_eq!(
+        write_obj_with_counts_within(&parts, 10),
+        Err(FileError::TooLarge)
+    );
 }

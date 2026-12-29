@@ -49,7 +49,8 @@ async function handle({ protocol: version, file, ...request }) {
     }
     const open = { ...request, name: file.name };
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (extendedSources.includes(file.name.split(".").pop().toLowerCase())) engine = await extended();
+    const extension = file.name.includes(".") ? file.name.split(".").pop().toLowerCase() : "";
+    if (extendedSources.includes(extension)) engine = await extended();
     let reply = engine.call(open, bytes);
     if (!engine.extended && unrecognizedArchive(bytes, reply.report)) {
       try {
@@ -72,10 +73,12 @@ async function handle({ protocol: version, file, ...request }) {
   if (session.snapshot && request.target?.format === "ipt") {
     const next = await extended();
     const { open, bytes } = session.snapshot;
-    const reopened = next.call(open, bytes);
-    if (!reopened.handle) return reopened;
+    // release the core session before extended decodes a second copy in its own WASM heap
     engine.call({ op: "close", handle: session.local });
     engine = next;
+    session = null;
+    const reopened = engine.call(open, bytes);
+    if (!reopened.handle) return reopened;
     session = { local: reopened.handle, snapshot: null };
   }
   const reply = engine.call({ ...request, handle: session.local });

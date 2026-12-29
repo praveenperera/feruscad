@@ -974,3 +974,109 @@ fn packages_with_129_linked_parts_and_long_utf8_names_open() {
     assert_eq!(s_jp.inspect().occurrences.known, 1);
     assert!(s_jp.inspect().fusion_history.is_some());
 }
+
+#[test]
+fn fusion_enforces_expanded_bytes_handles_uppercase_paramesh_and_avoids_f3z_double_count() {
+    use feruscad_exchange::Refusal;
+    use zip::CompressionMethod;
+
+    // 1. uppercase .PARAMESH inside Fusion archive is recognized and reported
+    let part = rewrite(&plate(), |_, _| {}, &[("BODY.PARAMESH", b"omitted")]);
+    let session = open("upper.f3z", &fusion::assembly(&fusion::cube(), Some(&part))).unwrap();
+    assert!(
+        session
+            .inspect()
+            .transfers
+            .iter()
+            .any(|t| t.item == "BODY.PARAMESH" && t.reason == "fusion_mesh_omitted")
+    );
+
+    // 2. lowered expanded_bytes is enforced on .f3d and .f3z
+    let cube = fusion::cube();
+    let tight = Limits {
+        expanded_bytes: 1024,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        Exchange::open(Inputs::new("cube.f3d", &cube), tight.clone()),
+        Err(ExchangeError::InvalidSource {
+            reason: Refusal::LimitExceeded,
+            ..
+        })
+    ));
+    let pkg = fusion::assembly(&cube, Some(&part));
+    assert!(matches!(
+        Exchange::open(Inputs::new("pkg.f3z", &pkg), tight),
+        Err(ExchangeError::InvalidSource {
+            reason: Refusal::LimitExceeded,
+            ..
+        })
+    ));
+
+    // 3. nested .f3d container bytes are not double-counted against leaf bytes and may exceed 8 MiB
+    let stored_pad = vec![0u8; 9 << 20];
+    let mut padded_part = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut src = ZipArchive::new(Cursor::new(&cube)).unwrap();
+    for i in 0..src.len() {
+        let mut entry = src.by_index(i).unwrap();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        padded_part
+            .start_file(entry.name().unwrap(), SimpleFileOptions::default())
+            .unwrap();
+        padded_part.write_all(&data).unwrap();
+    }
+    padded_part
+        .start_file(
+            "Preview/thumbnail.png",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+    padded_part.write_all(&stored_pad).unwrap();
+    let large_f3d = padded_part.finish().unwrap().into_inner();
+    assert!(large_f3d.len() > 8 << 20);
+    let large_pkg = fusion::assembly(&cube, Some(&large_f3d));
+    // deflated in .f3z so the archive itself is tiny while nested .f3d exceeds 8 MiB
+    assert!(large_pkg.len() < 1 << 20);
+    let opened = open("large_nested.f3z", &large_pkg).unwrap();
+    assert_eq!(opened.inspect().occurrences.known, 2);
+
+    // 4. budget tighter than container+leaves but above max(container, leaves) succeeds (no double-count)
+    let mut archive = ZipArchive::new(Cursor::new(&pkg)).unwrap();
+    let mut container_bytes = 0usize;
+    let mut leaf_bytes = 0usize;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        if name.to_ascii_lowercase().ends_with(".f3d") {
+            container_bytes += entry.size() as usize;
+            let mut inner_bytes = Vec::new();
+            entry.read_to_end(&mut inner_bytes).unwrap();
+            let mut inner = ZipArchive::new(Cursor::new(&inner_bytes)).unwrap();
+            for j in 0..inner.len() {
+                let item = inner.by_index_raw(j).unwrap();
+                if !item
+                    .name()
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .ends_with(".paramesh")
+                {
+                    leaf_bytes += item.size() as usize;
+                }
+            }
+        } else {
+            leaf_bytes += entry.size() as usize;
+        }
+    }
+    let ceiling = container_bytes.max(leaf_bytes) + 4096;
+    assert!(
+        ceiling < container_bytes + leaf_bytes,
+        "expected ceiling {ceiling} < double-counted {}",
+        container_bytes + leaf_bytes
+    );
+    let exact = Limits {
+        expanded_bytes: ceiling,
+        ..Limits::default()
+    };
+    assert!(Exchange::open(Inputs::new("pkg.f3z", &pkg), exact).is_ok());
+}

@@ -21,8 +21,8 @@ pub(super) fn split(data: &[u8]) -> Result<Chunks<'_>, ImportError> {
     if !data.starts_with(b"glTF") {
         return Err(syntax.on_line(1));
     }
-    let wrong = |wanted: usize| ImportErrorKind::WrongLength {
-        wanted: wanted as u64,
+    let wrong = |wanted: u64| ImportErrorKind::WrongLength {
+        wanted,
         found: data.len() as u64,
     };
     if data.len() < 20 {
@@ -33,15 +33,18 @@ pub(super) fn split(data: &[u8]) -> Result<Chunks<'_>, ImportError> {
     }
     let whole = word(data, 8) as usize;
     if whole != data.len() {
-        return Err(wrong(whole).into());
+        return Err(wrong(whole as u64).into());
     }
-    let mut end = 12;
+    let mut end = 12usize;
     // the kind of the next chunk and its content
     let mut next = || {
-        let head = data.get(end..end + 8).ok_or(wrong(end + 8))?;
-        let start = end + 8;
-        end = start + word(head, 0) as usize;
-        let content = data.get(start..end).ok_or(wrong(end))?;
+        let start = end.checked_add(8).ok_or(wrong(end as u64 + 8))?;
+        let head = data.get(end..start).ok_or(wrong(start as u64))?;
+        let chunk = word(head, 0);
+        end = start
+            .checked_add(chunk as usize)
+            .ok_or(wrong(start as u64 + u64::from(chunk)))?;
+        let content = data.get(start..end).ok_or(wrong(end as u64))?;
         Ok::<_, ImportErrorKind>((&head[4..], content, end < data.len()))
     };
     let (kind, text, mut has_more) = next()?;

@@ -1,6 +1,6 @@
 //! Proofs that Kani checks about the numbers in the binary part of a GLB file
 
-use super::{Accessor, BufferView, Extensions, IndexRows, Object, PlaceRows, Run, Whole};
+use super::{Accessor, BufferView, Extensions, IndexRows, Object, PlaceRows, Run, Whole, rows_fit};
 use crate::text::MOST_BYTES;
 
 fn any_whole() -> Whole {
@@ -51,6 +51,25 @@ fn rows_end_before_their_buffer_does() {
     assert!(last + row <= length);
     assert!(rows.count <= length);
     kani::cover!(last + row == length && rows.count > 1000 && width == 3);
+}
+
+/// On 32-bit targets (such as wasm32), checked span arithmetic prevents u32 multiplication wrap
+#[kani::proof]
+fn u32_rows_end_before_their_buffer_does() {
+    let count: u32 = kani::any();
+    let stride: u32 = kani::any();
+    let size: u32 = kani::any();
+    let len: u32 = kani::any();
+    let skip: u32 = kani::any();
+    kani::assume(len <= MOST_BYTES as u32);
+    kani::assume(size >= 1 && size <= 12);
+    if rows_fit(count, stride, size, len, skip) {
+        let last = u64::from(skip) + u64::from(count - 1) * u64::from(stride) + u64::from(size);
+        assert!(last <= u64::from(len));
+        kani::cover!(len == 20_000_000 && stride == 252 && size == 12);
+    } else {
+        kani::cover!(count == 17_043_522 && stride == 252 && size == 12 && len == 20_000_000);
+    }
 }
 
 /// Bytes of a small binary part

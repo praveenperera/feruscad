@@ -1049,3 +1049,135 @@ fn a_document_limit_keeps_completed_objects() {
         ));
     }
 }
+
+#[test]
+fn compound_location_applies_inner_datum_before_outer_datum() {
+    let mut zip = ZipArchive::new(Cursor::new(include_bytes!("samples/shift3.FCStd"))).unwrap();
+    let mut brp = String::new();
+    zip.by_name("PartShape.brp")
+        .unwrap()
+        .read_to_string(&mut brp)
+        .unwrap();
+    let old_locs = "Locations 1\n1\n              1               0               0               5 \n              0               1               0               6 \n              0               0               1               7 \n";
+    // D1 = 90 deg Z rotation, D2 = shift (10, 0, 0); OCCT 2 1 1 2 1 0 means D1 * D2
+    let new_locs =
+        "Locations 3\n1\n0 -1 0 0\n1 0 0 0\n0 0 1 0\n1\n1 0 0 10\n0 1 0 0\n0 0 1 0\n2 1 1 2 1 0\n";
+    assert!(brp.contains(old_locs));
+    let brp = brp.replace(old_locs, new_locs);
+    let brp = brp.replacen("\n+1 1", "\n+1 3", 1);
+    let xml = br#"<Document><Objects><Object name="Box" type="Part::Feature"/></Objects>
+    <ObjectData><Object name="Box"><Properties>
+    <Property name="Shape"><Part file="Box.brp"/></Property>
+    </Properties></Object></ObjectData></Document>"#;
+    let file = zipped([
+        ("Document.xml", xml.as_slice()),
+        ("Box.brp", brp.as_bytes()),
+    ])
+    .unwrap();
+    let doc = read_fcstd(&file).unwrap();
+    let [solid] = cached(&doc) else {
+        panic!("one box")
+    };
+    // R_z(90) * T(10, 0, 0) maps [0,2] x [0,3] x [0,4] to [-3,0] x [10,12] x [0,4] (origin -> (0,10,0))
+    assert!((solid.volume() - 24.).abs() < 1e-8);
+    assert!(
+        solid.bounds().low.distance_to(v3(-3., 10., 0.)) < 1e-9,
+        "{:?}",
+        solid.bounds()
+    );
+    assert!(
+        solid.bounds().high.distance_to(v3(0., 12., 4.)) < 1e-9,
+        "{:?}",
+        solid.bounds()
+    );
+}
+
+#[test]
+fn compound_location_inverse_cancels_child_datum_and_welds_shared_vertices() {
+    let mut zip = ZipArchive::new(Cursor::new(include_bytes!("samples/shift3.FCStd"))).unwrap();
+    let mut brp = String::new();
+    zip.by_name("PartShape.brp")
+        .unwrap()
+        .read_to_string(&mut brp)
+        .unwrap();
+    let old_locs = "Locations 1\n1\n              1               0               0               5 \n              0               1               0               6 \n              0               0               1               7 \n";
+    // D1 = 90 deg Z rotation, D2 = shift (10, 0, 0); loc 3 = D2 * D1^-1
+    let new_locs =
+        "Locations 3\n1\n0 -1 0 0\n1 0 0 0\n0 0 1 0\n1\n1 0 0 10\n0 1 0 0\n0 0 1 0\n2 2 1 1 -1 0\n";
+    assert!(brp.contains(old_locs));
+    let brp = brp
+        .replace(old_locs, new_locs)
+        // face -25 has surface and wire at child D1 under parent loc 3 (D2 * D1^-1) -> cancels to D2
+        .replacen(
+            "Fa\n0  1e-07 1 0\n\n0111000\n+26 0 *",
+            "Fa\n0  1e-07 1 1\n\n0111000\n+26 1 *",
+            1,
+        )
+        .replacen(
+            "-25 0 +15 0 -11 0 +7 0 -5 0 +3 0 *",
+            "-25 3 +15 2 -11 2 +7 2 -5 2 +3 2 *",
+            1,
+        )
+        .replacen("\n+1 1", "\n+1 0", 1);
+    let xml = br#"<Document><Objects><Object name="Box" type="Part::Feature"/></Objects>
+    <ObjectData><Object name="Box"><Properties>
+    <Property name="Shape"><Part file="Box.brp"/></Property>
+    </Properties></Object></ObjectData></Document>"#;
+    let file = zipped([
+        ("Document.xml", xml.as_slice()),
+        ("Box.brp", brp.as_bytes()),
+    ])
+    .unwrap();
+    let doc = read_fcstd(&file).unwrap();
+    let [solid] = cached(&doc) else {
+        panic!("one welded box")
+    };
+    assert_eq!(solid.face_count(), 6);
+    assert!((solid.volume() - 24.).abs() < 1e-8);
+    assert!(
+        solid.bounds().low.distance_to(v3(10., 0., 0.)) < 1e-9,
+        "{:?}",
+        solid.bounds()
+    );
+    assert!(
+        solid.bounds().high.distance_to(v3(12., 3., 4.)) < 1e-9,
+        "{:?}",
+        solid.bounds()
+    );
+}
+
+#[test]
+fn fcstd_timeout_and_archive_errors_are_classified_cleanly() {
+    use feruscad_kernel::Budget;
+    use std::time::Duration;
+
+    let sample = include_bytes!("samples/shift3.FCStd");
+    // an expired budget must mark an interrupted shape as Fault(Limit), never Unrecomputed
+    let expired = Budget {
+        time: Some(Duration::ZERO),
+        ..Budget::default()
+    };
+    let doc = read::read_fcstd_budgeted(sample, 64 << 20, expired).unwrap();
+    assert!(matches!(
+        doc.objects[0].cache,
+        FcstdCache::Fault(FcstdShapeError::Limit)
+    ));
+
+    // lowering max_expanded below the unpacked shape size returns Err(Limit)
+    assert!(matches!(
+        read_fcstd_within(sample, 1024),
+        Err(FcstdReadError::Limit)
+    ));
+
+    // corrupting the compressed stream of PartShape.brp returns Err(Archive), never Unrecomputed
+    let mut damaged = sample.to_vec();
+    let marker = b"PartShape.brp";
+    let local = damaged
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    let payload = local + marker.len() + 8;
+    damaged[payload] ^= 0xff;
+    damaged[payload + 1] ^= 0xff;
+    assert!(matches!(read_fcstd(&damaged), Err(FcstdReadError::Archive)));
+}

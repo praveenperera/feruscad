@@ -87,16 +87,25 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Whole(pub(super) usize);
 
-impl<'de> Deserialize<'de> for Whole {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+impl Whole {
+    fn from_f64(n: f64, max_usize: usize) -> Option<usize> {
         // above this, neighbors of a whole number are lost, and no list or file is as long
         const MOST: f64 = 9_007_199_254_740_991.0;
-        let n = f64::deserialize(d)?;
-        if (0.0..=MOST).contains(&n) && n == n.floor() {
-            Ok(Self(n as usize))
+        let max = (max_usize as f64).min(MOST);
+        if (0.0..=max).contains(&n) && n == n.floor() {
+            Some(n as usize)
         } else {
-            Err(D::Error::custom("no whole number"))
+            None
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for Whole {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = f64::deserialize(d)?;
+        Self::from_f64(n, usize::MAX)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom("no whole number"))
     }
 }
 
@@ -117,4 +126,21 @@ where
     T: Deserialize<'de> + Default,
 {
     Option::deserialize(d).map(Option::unwrap_or_default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Whole;
+
+    #[test]
+    fn whole_rejects_values_above_32_bit_usize_limit() {
+        assert_eq!(
+            Whole::from_f64(f64::from(u32::MAX), u32::MAX as usize),
+            Some(u32::MAX as usize)
+        );
+        assert_eq!(
+            Whole::from_f64(f64::from(u32::MAX) + 1.0, u32::MAX as usize),
+            None
+        );
+    }
 }

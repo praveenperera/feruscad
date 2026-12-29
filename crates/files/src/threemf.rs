@@ -16,7 +16,7 @@ use feruscad_kernel::Color;
 
 use crate::colored::ColoredMesh;
 use crate::error::{ImportError, ImportErrorKind};
-use crate::text::{check_length, without_mark};
+use crate::text::{MOST_BYTES, check_length, without_mark};
 use crate::xml::{Element, Step, Walk};
 
 use archive::Archive;
@@ -68,7 +68,9 @@ pub struct ThreeMfPart {
 /// Reads the files of slicers that keep each mesh in a file of its own too. Fails when an extension
 /// that the file requires is unknown, since part of the shape would be lost
 pub fn read_threemf(data: &[u8]) -> Result<ThreeMf, ImportError> {
-    decode(data, |build, start, _, _| build.place_all(start))
+    decode_within(data, MOST_BYTES, |build, start, _, _| {
+        build.place_all(start)
+    })
 }
 
 /// The shared definitions and transforms of a 3MF build
@@ -86,23 +88,37 @@ pub struct ThreeMfScene {
 
 /// Reads local geometry and accumulated component transforms without baking placements into vertices
 pub fn read_threemf_scene(data: &[u8]) -> Result<ThreeMfScene, ImportError> {
-    decode(data, |build, start, millimeters_per_unit, metadata| {
-        let (instances, skipped) = build.instances(start)?;
-        Ok(ThreeMfScene {
-            instances,
-            skipped,
-            millimeters_per_unit,
-            metadata,
-        })
-    })
+    read_threemf_scene_within(data, MOST_BYTES)
 }
 
-fn decode<T>(
+/// Reads local geometry and accumulated component transforms while capping unpacked archive bytes
+/// to `max_expanded` (clamped to [`MOST_BYTES`])
+pub fn read_threemf_scene_within(
     data: &[u8],
+    max_expanded: usize,
+) -> Result<ThreeMfScene, ImportError> {
+    decode_within(
+        data,
+        max_expanded,
+        |build, start, millimeters_per_unit, metadata| {
+            let (instances, skipped) = build.instances(start)?;
+            Ok(ThreeMfScene {
+                instances,
+                skipped,
+                millimeters_per_unit,
+                metadata,
+            })
+        },
+    )
+}
+
+fn decode_within<T>(
+    data: &[u8],
+    max_expanded: usize,
     read: impl for<'a> FnOnce(Build<'a>, &'a Arc<str>, f64, bool) -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
     check_length(data)?;
-    let mut archive = Archive::open(data)?;
+    let mut archive = Archive::open_within(data, max_expanded.min(MOST_BYTES))?;
     let start = start_of(&mut archive)?;
     let models = models(&mut archive, &start)?;
     let names = match archive.read(SLICER_NAMES)? {

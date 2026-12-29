@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use feruscad_files::{
     FileUnit, GlbPlacement, PartName, StepChild, StepGroup, StepPart, StlWriter, ThreeMfObject,
     read_glb_placements, read_obj, read_stl_bounds, read_threemf, threemf_name, write_glb,
-    write_obj_with_counts, write_threemf,
+    write_obj_with_counts_within, write_threemf,
 };
 use feruscad_kernel::{
     Affine, Bounds, FileError, FileMesh, Mesh, Painted, Placement, Solid, V3, limit_now,
@@ -222,6 +222,10 @@ impl<'a> MeshJob<'a> {
                 Ok(Encoded { bytes, counts })
             }
             Writer::Obj => {
+                let full = |e| match e {
+                    FileError::TooLarge => Refusal::LimitExceeded,
+                    e => encoding(e),
+                };
                 let mut solids = Vec::new();
                 for (part, shape, place) in self.occurrences() {
                     solids.push((
@@ -229,7 +233,7 @@ impl<'a> MeshJob<'a> {
                         placed(shape.solid(), place.at)?.into_owned(),
                     ));
                 }
-                let (text, counts) = write_obj_with_counts(&solids).map_err(encoding)?;
+                let (text, counts) = write_obj_with_counts_within(&solids, limit).map_err(full)?;
                 Ok(Encoded {
                     bytes: text.into_bytes(),
                     counts,
@@ -644,5 +648,19 @@ mod tests {
         assert!(
             matches!(job.check(&file), Err(Refusal::ReadbackFailed { message }) if message == "missing output occurrence")
         );
+    }
+
+    #[test]
+    fn obj_writer_enforces_output_byte_limit_incrementally() {
+        let solid = block(v3(1., 2., 3.), BoxPosition::Corner(ORIGIN))
+            .unwrap()
+            .painted();
+        let job = job(Writer::Obj, &solid, &[("box", 0.)]);
+        let full = job.encode(1 << 20).unwrap();
+        assert_eq!(
+            job.encode(full.bytes.len() - 1).err(),
+            Some(Refusal::LimitExceeded)
+        );
+        assert_eq!(job.encode(32).err(), Some(Refusal::LimitExceeded));
     }
 }

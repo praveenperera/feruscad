@@ -108,7 +108,7 @@ impl<'a> Inputs<'a> {
 pub struct Limits {
     /// Total bytes across all supplied files
     pub input_bytes: usize,
-    /// Maximum unpacked stream bytes read by the Inventor and SOLIDWORKS readers
+    /// Maximum unpacked stream bytes read from compressed archives
     pub expanded_bytes: usize,
     /// Maximum encoded artifact size
     pub output_bytes: usize,
@@ -587,7 +587,7 @@ impl Exchange {
                 .unwrap_or(bytes)
                 .trim_ascii_start();
             if let Some(format) = neutral::detect(bytes) {
-                return neutral::open(name, bytes, format, unit);
+                return neutral::open(name, bytes, format, unit, limits.expanded_bytes);
             }
             #[cfg(feature = "fusion")]
             if let Some(format) = fusion::detect(name, bytes) {
@@ -597,16 +597,16 @@ impl Exchange {
                     }
                     .into());
                 }
-                return fusion::open(name, bytes, format);
+                return fusion::open(name, bytes, format, limits.expanded_bytes);
             }
             // an unreadable archive says nothing else about itself
             if bytes.starts_with(b"PK")
                 && let Some(format) = neutral::claimed(name, bytes)
             {
-                return neutral::open(name, bytes, format, unit);
+                return neutral::open(name, bytes, format, unit, limits.expanded_bytes);
             }
             if let Some(format) = mesh::detect(name, bytes, data) {
-                mesh::open(name, bytes, format, unit)
+                mesh::open(name, bytes, format, unit, limits.expanded_bytes)
             } else if data.starts_with(b"ISO-10303-21") || data.starts_with(b"/*") {
                 if unit.is_some() {
                     return Err(Refusal::InvalidInput {
@@ -621,7 +621,7 @@ impl Exchange {
             } else if data.starts_with(b"0") || data.starts_with(b"999") {
                 drawing::dxf(name, bytes, unit)
             } else if let Some(format) = neutral::claimed(name, bytes) {
-                neutral::open(name, bytes, format, unit)
+                neutral::open(name, bytes, format, unit, limits.expanded_bytes)
             } else {
                 Err(Refusal::UnsupportedFormat.into())
             }

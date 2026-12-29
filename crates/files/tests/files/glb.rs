@@ -835,3 +835,31 @@ fn shared_mesh_copies_count_against_the_triangle_limit() {
     );
     assert_eq!(read(&data).unwrap_err(), expected);
 }
+
+#[test]
+fn wrapping_accessor_span_and_chunk_length_fail_cleanly() {
+    // reproduces the 32-bit usize wrap where (17_043_522 - 1) * 252 + 12 mod 2^32 == 8 <= 20_000_000
+    let body = vec![0u8; 20_000_000];
+    let text = concat!(
+        r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":20000000}],"#,
+        r#""bufferViews":[{"buffer":0,"byteLength":20000000,"byteStride":252}],"#,
+        r#""accessors":[{"bufferView":0,"componentType":5126,"count":17043522,"type":"VEC3"}],"#,
+        r#""meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"#,
+        r#""nodes":[{"mesh":0}]}"#
+    );
+    let data = file(text, &body);
+    assert_eq!(read(&data).unwrap_err(), Kind::BadEntry.at(Accessor, 0));
+
+    // a chunk length of u32::MAX overflows start + chunk on 32-bit usize without checked_add
+    let mut bad_chunk = one_brick();
+    bad_chunk[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+    let found = bad_chunk.len() as u64;
+    assert_eq!(
+        read(&bad_chunk).unwrap_err(),
+        Kind::WrongLength {
+            wanted: 20 + u64::from(u32::MAX),
+            found,
+        }
+        .into()
+    );
+}

@@ -277,7 +277,7 @@ impl Drawing<'_> {
             EdgeCurve::Ellipse { .. } | EdgeCurve::Spline(_) => {}
         }
         // a whole turn has nine times the controls of its curve
-        self.count_work(r, 5 * (self.work - before))?;
+        self.count_work(r, 5usize.saturating_mul(self.work.saturating_sub(before)))?;
         match sweep {
             Sweep::Extruded => {
                 let (along, length) = self.book.vector(r.id(2)?)?;

@@ -94,6 +94,7 @@ pub(super) fn open(
     bytes: &[u8],
     format: Format,
     unit: Option<FileUnit>,
+    expanded_bytes: usize,
 ) -> Result<(Inventory, Model), ExchangeError> {
     let label = match format {
         Format::Iges => "IGES",
@@ -112,7 +113,7 @@ pub(super) fn open(
     };
     match format {
         Format::Iges => iges::read(bytes, &mut found)?,
-        Format::Fcstd => fcstd::read(bytes, &mut found)?,
+        Format::Fcstd => fcstd::read(bytes, expanded_bytes, &mut found)?,
         _ => parasolid::read(bytes, &mut found)?,
     }
     let Found {

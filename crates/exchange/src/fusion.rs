@@ -120,6 +120,7 @@ pub(super) fn open(
     name: &str,
     bytes: &[u8],
     format: Format,
+    expanded_bytes: usize,
 ) -> Result<(Inventory, Model), ExchangeError> {
     let mut inv = Inventory::new(name, format, Some(10.));
     inv.transfers.push(
@@ -157,14 +158,19 @@ pub(super) fn open(
         )
         .detail("Fusion stores lengths in cm. The decoded geometry uses mm."),
     );
-    match inspect(bytes, &mut inv) {
+    match inspect(bytes, expanded_bytes, &mut inv) {
         Ok(model) => Ok((inv, Model::Fusion(Box::new(model)))),
         Err(error) => Err(ExchangeError::InvalidSource {
             reason: if error.is::<archive::ExpansionLimit>()
                 || matches!(
                     error.downcast_ref::<crate::Refusal>(),
                     Some(crate::Refusal::LimitExceeded)
-                ) {
+                )
+                || error.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<cadmpeg_core::CodecError>()
+                        .is_some_and(|e| matches!(e, cadmpeg_core::CodecError::ResourceLimit(_)))
+                }) {
                 crate::Refusal::LimitExceeded
             } else {
                 crate::Refusal::InvalidInput {
@@ -176,15 +182,23 @@ pub(super) fn open(
     }
 }
 
-fn inspect(bytes: &[u8], inv: &mut Inventory) -> Result<ExactAssembly> {
-    let archive::Structural { data, meshes } = archive::structural(bytes)?;
+fn inspect(bytes: &[u8], expanded_bytes: usize, inv: &mut Inventory) -> Result<ExactAssembly> {
+    let archive::Structural { data, meshes } = archive::structural(bytes, expanded_bytes)?;
     for mesh in &meshes {
         omit_mesh(inv, mesh, "Fusion .paramesh container omitted");
     }
-    let decoded = F3dCodec.decode(&mut Cursor::new(data), &archive::options()).map_err(|error| {
-        if meshes.is_empty() { eyre::Report::new(error) }
-        else { eyre::eyre!("Unsupported .paramesh bodies omitted. Cannot decode the remaining Fusion data: {error}") }
-    })?;
+    let decoded = F3dCodec
+        .decode(
+            &mut Cursor::new(data),
+            &archive::options_within(expanded_bytes),
+        )
+        .map_err(|error| {
+            if meshes.is_empty() {
+                eyre::Report::new(error)
+            } else {
+                eyre::eyre!("Unsupported .paramesh bodies omitted. Cannot decode the remaining Fusion data: {error}")
+            }
+        })?;
     let ir = decoded.ir();
     let rolled_back = history::inspect(ir, inv)?;
     let assembly = assembly::Assembly::resolve(ir)?;

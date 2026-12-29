@@ -434,21 +434,80 @@ impl Accessor {
         };
         let size = width * kind.bytes();
         let stride = stride.unwrap_or(size);
-        // the first check keeps the product small, whatever the file says
-        if count == 0 || count > len || !(size..=252).contains(&stride) || skip > len {
+        if !rows_fit(count, stride, size, len, skip) {
             return None;
         }
-        if (count - 1) * stride + size > len - skip {
-            return None;
-        }
+        let start = start.checked_add(skip)?;
         Some(run(Rows {
-            start: start + skip,
+            start,
             stride,
             count,
             kind,
             are_shares: self.normalized,
         }))
     }
+}
+
+trait SpanWidth: Copy + Ord {
+    const ZERO: Self;
+    const ONE: Self;
+    const MAX_STRIDE: Self;
+
+    fn checked_mul(self, other: Self) -> Option<Self>;
+    fn checked_add(self, other: Self) -> Option<Self>;
+    fn sub(self, other: Self) -> Self;
+}
+
+impl SpanWidth for usize {
+    const ZERO: Self = 0;
+    const ONE: Self = 1;
+    const MAX_STRIDE: Self = 252;
+
+    fn checked_mul(self, other: Self) -> Option<Self> {
+        usize::checked_mul(self, other)
+    }
+
+    fn checked_add(self, other: Self) -> Option<Self> {
+        usize::checked_add(self, other)
+    }
+
+    fn sub(self, other: Self) -> Self {
+        self - other
+    }
+}
+
+#[cfg(any(test, kani))]
+impl SpanWidth for u32 {
+    const ZERO: Self = 0;
+    const ONE: Self = 1;
+    const MAX_STRIDE: Self = 252;
+
+    fn checked_mul(self, other: Self) -> Option<Self> {
+        u32::checked_mul(self, other)
+    }
+
+    fn checked_add(self, other: Self) -> Option<Self> {
+        u32::checked_add(self, other)
+    }
+
+    fn sub(self, other: Self) -> Self {
+        self - other
+    }
+}
+
+// checked arithmetic prevents 32-bit usize wrap when count * stride exceeds u32::MAX
+fn rows_fit<W: SpanWidth>(count: W, stride: W, size: W, len: W, skip: W) -> bool {
+    if count == W::ZERO || count > len || stride < size || stride > W::MAX_STRIDE || skip > len {
+        return false;
+    }
+    let Some(span) = count
+        .sub(W::ONE)
+        .checked_mul(stride)
+        .and_then(|offset| offset.checked_add(size))
+    else {
+        return false;
+    };
+    span <= len.sub(skip)
 }
 
 #[derive(Deserialize)]
@@ -611,5 +670,31 @@ impl Primitive {
             appearance,
             is_packed: self.extensions.0.draco.is_some(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rows_fit;
+
+    #[test]
+    fn u32_row_span_rejects_wrapping_stride_product() {
+        // on 32-bit wasm32, unchecked (count - 1) * 252 + 12 wraps modulo 2^32 to 8 <= 20_000_000
+        let count = 17_043_522u32;
+        let stride = 252u32;
+        let size = 12u32;
+        let len = 20_000_000u32;
+        assert_eq!((count - 1).wrapping_mul(stride).wrapping_add(size), 8);
+        assert!(!rows_fit(count, stride, size, len, 0));
+        assert!(!rows_fit(
+            count as usize,
+            stride as usize,
+            size as usize,
+            len as usize,
+            0
+        ));
+        assert!(rows_fit(2u32, 252, 12, 264, 0));
+        assert!(!rows_fit(2u32, 252, 12, 263, 0));
+        assert!(!rows_fit(2u32, 252, 12, 264, 1));
     }
 }

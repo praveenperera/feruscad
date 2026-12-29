@@ -17,12 +17,18 @@ pub(super) struct Archive<'a> {
     /// The place of each file by its name in small letters, as packages do not tell capitals from
     /// them
     places: HashMap<String, usize>,
+    /// Maximum unpacked bytes allowed across the archive
+    limit: usize,
     /// How many more bytes may be unpacked
     room: usize,
 }
 
 impl<'a> Archive<'a> {
     pub(super) fn open(data: &'a [u8]) -> Result<Self, ImportError> {
+        Self::open_within(data, MOST_BYTES)
+    }
+
+    pub(super) fn open_within(data: &'a [u8], max_expanded: usize) -> Result<Self, ImportError> {
         let bad = |_| ImportErrorKind::BadArchive;
         // each file has such a mark in the list at the end, so there are never more files than
         // marks. The archive itself says how many only when all of them are in memory
@@ -42,10 +48,12 @@ impl<'a> Archive<'a> {
         if zip.has_duplicate_names() {
             return Err(ImportErrorKind::BadArchive.into());
         }
+        let limit = max_expanded.min(MOST_BYTES);
         Ok(Self {
             zip,
             places,
-            room: MOST_BYTES,
+            limit,
+            room: limit,
         })
     }
 
@@ -62,21 +70,21 @@ impl<'a> Archive<'a> {
         let file = self.zip.by_index(i).map_err(|_| bad)?;
         let too_long = |bytes| ImportErrorKind::TooLong {
             bytes,
-            most: MOST_BYTES,
+            most: self.limit,
         };
-        let taken = MOST_BYTES - self.room;
+        let taken = self.limit - self.room;
         let said = usize::try_from(file.size()).unwrap_or(usize::MAX);
         if said > self.room {
             return Err(too_long(taken.saturating_add(said)).into());
         }
         // what the archive says about its size may be a lie
         let mut out = Vec::new();
-        let most = self.room as u64 + 1;
+        let most = (self.room as u64).saturating_add(1);
         file.take(most).read_to_end(&mut out).map_err(|_| bad)?;
         self.room = self
             .room
             .checked_sub(out.len())
-            .ok_or(too_long(taken + out.len()))?;
+            .ok_or(too_long(taken.saturating_add(out.len())))?;
         Ok(Some(out))
     }
 }

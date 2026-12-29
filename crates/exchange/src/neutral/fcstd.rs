@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use feruscad_files::{FcstdCache, FcstdObject, FcstdReadError, read_fcstd};
+use feruscad_files::{FcstdCache, FcstdObject, FcstdReadError, read_fcstd_within};
 use feruscad_kernel::Placement;
 
 use super::{Definition, Found, Role, damaged};
@@ -59,8 +59,12 @@ fn usage(objects: &[FcstdObject], object: &FcstdObject) -> Use {
     }
 }
 
-pub(super) fn read(bytes: &[u8], found: &mut Found) -> Result<(), ExchangeError> {
-    let file = read_fcstd(bytes).map_err(|error| match error {
+pub(super) fn read(
+    bytes: &[u8],
+    expanded_bytes: usize,
+    found: &mut Found,
+) -> Result<(), ExchangeError> {
+    let file = read_fcstd_within(bytes, expanded_bytes).map_err(|error| match error {
         FcstdReadError::Limit => Refusal::LimitExceeded.into(),
         error => damaged(error),
     })?;

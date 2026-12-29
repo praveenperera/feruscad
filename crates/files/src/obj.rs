@@ -42,24 +42,42 @@ pub fn write_obj(parts: &[(PartName, Solid)]) -> Result<String, FileError> {
 pub fn write_obj_with_counts(
     parts: &[(PartName, Solid)],
 ) -> Result<(String, Vec<usize>), FileError> {
+    write_obj_with_counts_within(parts, usize::MAX)
+}
+
+/// Writes OBJ and stops with [`FileError::TooLarge`] as soon as output exceeds `limit` bytes
+pub fn write_obj_with_counts_within(
+    parts: &[(PartName, Solid)],
+    limit: usize,
+) -> Result<(String, Vec<usize>), FileError> {
     if parts.is_empty() {
         return Err(FileError::Empty);
     }
     let mut counts = Vec::with_capacity(parts.len());
     let mut out = String::from("# FerusCAD, millimeters\n");
+    if out.len() > limit {
+        return Err(FileError::TooLarge);
+    }
     // points and normals are numbered from 1 through the whole file
     let (mut first_point, mut first_normal) = (1, 1);
     for (name, solid) in parts {
         let m = FileMesh::new([solid])?;
         counts.push(m.triangles().len());
         writeln!(out, "o {name}").expect("a string takes everything");
-        let mut line = |start: &str, numbers| {
+        if out.len() > limit {
+            return Err(FileError::TooLarge);
+        }
+        let mut line = |start: &str, numbers| -> Result<(), FileError> {
             out.push_str(start);
             push_numbers(&mut out, numbers);
             out.push('\n');
+            if out.len() > limit {
+                return Err(FileError::TooLarge);
+            }
+            Ok(())
         };
         for &p in m.points() {
-            line("v", p);
+            line("v", p)?;
         }
         let mut seen: HashMap<[u32; 3], usize> = HashMap::new();
         let mut used = Vec::with_capacity(m.normals().len());
@@ -68,7 +86,7 @@ pub fn write_obj_with_counts(
             let next = seen.len();
             let id = *seen.entry(n.map(f32::to_bits)).or_insert(next);
             if id == next {
-                line("vn", n);
+                line("vn", n)?;
             }
             used.push(first_normal + id);
         }
@@ -79,6 +97,9 @@ pub fn write_obj_with_counts(
                 write!(out, " {point}//{normal}").expect("a string takes everything");
             }
             out.push('\n');
+            if out.len() > limit {
+                return Err(FileError::TooLarge);
+            }
         }
         first_point += m.points().len();
         first_normal += seen.len();

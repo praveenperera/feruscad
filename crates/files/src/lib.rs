@@ -38,7 +38,7 @@ pub use error::{FilePlace, GlbList, ImportError, ImportErrorKind};
 pub use fcstd::{
     FcstdBody, FcstdBodyReport, FcstdCache, FcstdFile, FcstdForm, FcstdModel, FcstdObject,
     FcstdPaint, FcstdPart, FcstdRead, FcstdReadError, FcstdShapeError, FcstdWriteError, read_fcstd,
-    write_fcstd,
+    read_fcstd_within, write_fcstd,
 };
 pub use glb::{
     Glb, GlbFile, GlbPart, GlbPlacement, GlbWriteError, read_glb, read_glb_instances,
@@ -55,7 +55,9 @@ pub use iges::{
     IgesWriteError, read_iges, write_iges,
 };
 pub use mesh::{MOST_TRIANGLES, MeshPart, mesh_of};
-pub use obj::{Obj, read_obj, read_obj_details, write_obj, write_obj_with_counts};
+pub use obj::{
+    Obj, read_obj, read_obj_details, write_obj, write_obj_with_counts, write_obj_with_counts_within,
+};
 pub use outline::{MOST_CURVES, drawing_of};
 pub use parasolid::{
     ParasolidAssembly, ParasolidBody, ParasolidFault, ParasolidFile, ParasolidInstance,
@@ -80,7 +82,8 @@ pub use svg::{Svg, SvgLook, SvgScale, SvgShape, read_svg, read_svg_path, write_s
 pub use text::MOST_BYTES;
 pub use threemf::{
     SlicerObject, SlicerPart, ThreeMf, ThreeMfObject, ThreeMfPart, ThreeMfScene, ThreeMfWriteError,
-    read_slicer_objects, read_threemf, read_threemf_scene, threemf_name, write_threemf,
+    read_slicer_objects, read_threemf, read_threemf_scene, read_threemf_scene_within, threemf_name,
+    write_threemf,
 };
 pub use unit::{FileUnit, Scale, ScaleSource};
 

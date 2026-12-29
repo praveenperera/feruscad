@@ -104,6 +104,10 @@ struct Package<'a> {
 
 impl<'a> Package<'a> {
     fn open(data: &'a [u8]) -> Result<Self> {
+        Self::open_within(data, BYTES)
+    }
+
+    fn open_within(data: &'a [u8], max_expanded: usize) -> Result<Self> {
         // bound the central directory before the ZIP reader allocates its index
         if data.len() > BYTES
             || data
@@ -123,22 +127,19 @@ impl<'a> Package<'a> {
         }
         Ok(Self {
             zip,
-            remaining: BYTES,
+            remaining: max_expanded.min(BYTES),
         })
     }
 
     fn cache(
         &mut self,
-        file: String,
+        file: &str,
         place: &mut Placement,
         group: Placement,
         room: &mut topology::Room,
     ) -> Result<FcstdCache> {
-        let data = match self.entry(&file, BYTES) {
-            Err(Limit) => return Ok(FcstdCache::Fault(FcstdShapeError::Limit)),
-            Err(error) => return Err(error),
-            Ok(None) => return Ok(FcstdCache::Missing(file)),
-            Ok(Some(data)) => data,
+        let Some(data) = self.entry(file, BYTES)? else {
+            return Ok(FcstdCache::Missing(file.to_owned()));
         };
         if data.is_empty() {
             return Ok(FcstdCache::Unrecomputed);
@@ -463,7 +464,25 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
 /// its own, including intermediate features. A body and its tip may describe the same
 /// material. No editable steps, materials or verification results transfer
 pub fn read_fcstd(bytes: &[u8]) -> Result<FcstdRead> {
-    let mut zip = Package::open(bytes)?;
+    read_fcstd_within(bytes, BYTES)
+}
+
+/// Reads cached ASCII Open CASCADE solids while capping unpacked archive bytes to
+/// `max_expanded` (clamped to the built-in 64 MiB ceiling)
+pub fn read_fcstd_within(bytes: &[u8], max_expanded: usize) -> Result<FcstdRead> {
+    let budget = Budget {
+        time: Some(Duration::from_secs(30)),
+        ..Budget::default()
+    };
+    read_fcstd_budgeted(bytes, max_expanded, budget)
+}
+
+pub(super) fn read_fcstd_budgeted(
+    bytes: &[u8],
+    max_expanded: usize,
+    budget: Budget,
+) -> Result<FcstdRead> {
+    let mut zip = Package::open_within(bytes, max_expanded)?;
     let xml = zip.entry("Document.xml", XML)?.ok_or(Document)?;
     let mut records = records(
         std::str::from_utf8(&xml).map_err(|_| Document)?,
@@ -480,31 +499,35 @@ pub fn read_fcstd(bytes: &[u8]) -> Result<FcstdRead> {
         parents.push(group);
     }
     let mut room = topology::Room::new();
-    // keep the snapshot outside the timed run. An expired budget cancels
-    // further conversions without erasing objects that already completed
-    let budget = Budget {
-        time: Some(Duration::from_secs(30)),
-        ..Budget::default()
-    };
-    let result = budget.run(|| -> Result<()> {
+    // keep the snapshot and archive errors outside the timed run so an expired budget
+    // cancels further conversions without masking a corrupt archive or completed objects
+    let mut fault = None;
+    let _ = budget.run(|| {
         for (record, &group) in records.iter_mut().zip(&parents) {
             if check_budget().is_err() || room.exhausted() {
                 break;
             }
-            if let Some(file) = record.file.take() {
-                record.object.cache =
-                    zip.cache(file, &mut record.object.place, group, &mut room)?;
+            if let Some(file) = record.file.as_deref() {
+                match zip.cache(file, &mut record.object.place, group, &mut room) {
+                    Ok(cache) => {
+                        record.object.cache = cache;
+                        record.file = None;
+                    }
+                    Err(error) => {
+                        fault = Some(error);
+                        break;
+                    }
+                }
             }
         }
-        Ok(())
     });
-    if let Ok(done) = result {
-        done?;
+    if let Some(error) = fault {
+        return Err(error);
     }
     let mut objects = Vec::with_capacity(records.len());
     for (record, group) in records.into_iter().zip(parents) {
         let mut object = record.object;
-        // unconsumed references never entered the decoder
+        // unconsumed references never finished decoding
         if record.file.is_some() {
             object.cache = FcstdCache::Fault(FcstdShapeError::Limit);
         }

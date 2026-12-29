@@ -12,6 +12,7 @@ use serde_json::json;
 const CLI_INPUT: usize = 64 << 20;
 const MAX_INPUT: usize = 25 * 1024 * 1024;
 const MAX_EXPANDED: usize = 128 * 1024 * 1024;
+const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 const MAX_TRIANGLES: usize = 500_000;
 
 #[derive(Deserialize)]
@@ -135,17 +136,19 @@ struct Bounds {
 
 impl Bounds {
     fn limits(self) -> Limits {
+        let triangles = self.triangles.unwrap_or(MAX_TRIANGLES).min(MAX_TRIANGLES);
         let mut limits = Limits {
             input_bytes: self.input_bytes.unwrap_or(MAX_INPUT).min(MAX_INPUT),
             expanded_bytes: self
                 .expanded_bytes
                 .unwrap_or(MAX_EXPANDED)
                 .min(MAX_EXPANDED),
-            triangles: self.triangles.unwrap_or(MAX_TRIANGLES).min(MAX_TRIANGLES),
-            encoded_triangles: MAX_TRIANGLES,
+            output_bytes: MAX_OUTPUT,
+            triangles,
+            encoded_triangles: triangles,
             ..Limits::default()
         };
-        limits.budget.triangles = Some(MAX_TRIANGLES);
+        limits.budget.triangles = Some(triangles);
         limits
     }
 }
@@ -351,6 +354,13 @@ fn preview(output: Target, bytes: &[u8]) -> Result<Option<(Target, Vec<u8>)>, Ex
         Target::Fcstd => ("preview.fcstd", None, Target::Glb),
         Target::Glb | Target::StlBinary | Target::Svg(_) => return Ok(None),
     };
+    if bytes.len() > MAX_INPUT {
+        return Err(Refusal::InvalidInput {
+            message: "output exceeds the 25 MiB browser preview limit; download the converted file directly"
+                .into(),
+        }
+        .into());
+    }
     let mut inputs = Inputs::new(file, bytes);
     inputs.unit = unit;
     let session = Exchange::open(inputs, Bounds::default().limits())?;
@@ -899,5 +909,160 @@ mod tests {
         );
         assert_eq!(refused["report"]["code"], "limit_exceeded", "{refused}");
         assert_eq!(refused["open_limit"], "browser_input", "{refused}");
+    }
+
+    #[test]
+    fn bounds_apply_lowered_triangles_and_cap_output_bytes() {
+        let defaults = Bounds::default().limits();
+        assert_eq!(defaults.output_bytes, MAX_OUTPUT);
+        let lowered = Bounds {
+            triangles: Some(10),
+            ..Bounds::default()
+        }
+        .limits();
+        assert_eq!(
+            (
+                lowered.triangles,
+                lowered.encoded_triangles,
+                lowered.budget.triangles,
+                lowered.output_bytes,
+            ),
+            (10, 10, Some(10), MAX_OUTPUT)
+        );
+
+        // a 12-triangle box is refused at open when limits.triangles is lowered to 10
+        let mut worker = Worker::default();
+        let sldprt = solidworks::plate();
+        let refused = call(
+            &mut worker,
+            json!({"op":"open","name":"plate.sldprt","limits":{"triangles": 10}}),
+            &sldprt,
+        );
+        assert_eq!(refused["report"]["code"], "limit_exceeded", "{refused}");
+        assert_eq!(refused["open_limit"], "browser_triangles", "{refused}");
+    }
+
+    #[test]
+    fn preview_handles_artifacts_above_input_limit_cleanly() {
+        let oversized = vec![b' '; MAX_INPUT + 1];
+        // native preview formats skip re-parsing regardless of size
+        assert!(preview(Target::Glb, &oversized).unwrap().is_none());
+        assert!(preview(Target::StlBinary, &oversized).unwrap().is_none());
+        // derived formats return a clear non-LimitExceeded preview error
+        for target in [Target::Obj, Target::Step] {
+            let err = preview(target, &oversized).unwrap_err();
+            assert!(
+                !matches!(err, ExchangeError::Refused(Refusal::LimitExceeded)),
+                "{err:?}"
+            );
+            assert!(err.to_string().contains("25 MiB"), "{err}");
+        }
+    }
+
+    #[test]
+    fn worker_rejects_wrapping_glb_and_3mf_zip_bomb() {
+        use flate2::{Compression, Crc, write::DeflateEncoder};
+        use std::io::Write;
+
+        let mut worker = Worker::default();
+        // GLB with 32-bit wrapping accessor span (count=17_043_522, stride=252, VEC3, len=20_000_000)
+        let text = concat!(
+            r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":20000000}],"#,
+            r#""bufferViews":[{"buffer":0,"byteLength":20000000,"byteStride":252}],"#,
+            r#""accessors":[{"bufferView":0,"componentType":5126,"count":17043522,"type":"VEC3"}],"#,
+            r#""meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"#,
+            r#""nodes":[{"mesh":0}]}"#
+        );
+        let text_len = text.len().next_multiple_of(4);
+        let body_len = 20_000_000usize;
+        let mut glb = Vec::with_capacity(28 + text_len + body_len);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((28 + text_len + body_len) as u32).to_le_bytes());
+        glb.extend_from_slice(&(text_len as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(text.as_bytes());
+        glb.resize(20 + text_len, b' ');
+        glb.extend_from_slice(&(body_len as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.resize(28 + text_len + body_len, 0);
+        let reply = call(&mut worker, json!({"op":"open","name":"wrap.glb"}), &glb);
+        assert_eq!(reply["report"]["code"], "invalid_input", "{reply}");
+
+        // small compressed 3MF ZIP expanding beyond a tight expanded_bytes limit
+        let pad = " ".repeat(2 << 20);
+        let model = format!(
+            "<?xml version=\"1.0\"?>\n\
+             <model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\
+             <!--{pad}--><resources/><build/></model>"
+        );
+        let rels = concat!(
+            r#"<Relationships><Relationship Id="a" "#,
+            r#"Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" "#,
+            r#"Target="/3D/3dmodel.model"/></Relationships>"#
+        );
+        let mut bomb = Vec::new();
+        let mut central = Vec::new();
+        let entries = [
+            ("_rels/.rels", rels.as_bytes()),
+            ("3D/3dmodel.model", model.as_bytes()),
+        ];
+        for (name, raw) in entries {
+            let offset = bomb.len() as u32;
+            let mut crc = Crc::new();
+            crc.update(raw);
+            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+            encoder.write_all(raw).unwrap();
+            let packed = encoder.finish().unwrap();
+            let name_bytes = name.as_bytes();
+            bomb.extend_from_slice(b"PK\x03\x04");
+            bomb.extend_from_slice(&20u16.to_le_bytes());
+            bomb.extend_from_slice(&0u16.to_le_bytes());
+            bomb.extend_from_slice(&8u16.to_le_bytes());
+            bomb.extend_from_slice(&0u32.to_le_bytes());
+            bomb.extend_from_slice(&crc.sum().to_le_bytes());
+            bomb.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+            bomb.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            bomb.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            bomb.extend_from_slice(&0u16.to_le_bytes());
+            bomb.extend_from_slice(name_bytes);
+            bomb.extend_from_slice(&packed);
+
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&8u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&crc.sum().to_le_bytes());
+            central.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = bomb.len() as u32;
+        let cd_size = central.len() as u32;
+        bomb.extend_from_slice(&central);
+        bomb.extend_from_slice(b"PK\x05\x06");
+        bomb.extend_from_slice(&0u32.to_le_bytes());
+        bomb.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        bomb.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        bomb.extend_from_slice(&cd_size.to_le_bytes());
+        bomb.extend_from_slice(&cd_offset.to_le_bytes());
+        bomb.extend_from_slice(&0u16.to_le_bytes());
+
+        assert!(bomb.len() < 64 << 10);
+        let reply = call(
+            &mut worker,
+            json!({"op":"open","name":"bomb.3mf","limits":{"expanded_bytes": 131_072}}),
+            &bomb,
+        );
+        assert_eq!(reply["report"]["code"], "limit_exceeded", "{reply}");
     }
 }

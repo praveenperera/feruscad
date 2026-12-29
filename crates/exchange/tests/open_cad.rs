@@ -835,6 +835,53 @@ fn limits_and_cancellation_hold_for_every_new_source_and_target() {
     }
 }
 
+#[test]
+fn expanded_byte_limits_apply_to_3mf_and_fcstd() {
+    use std::io::{Cursor, Write};
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    let source = open(pair().as_bytes());
+    let (threemf, _) = convert(&source, Selection::Whole, Target::Threemf);
+    let files = unzip(&threemf);
+    let pad = " ".repeat(2 << 20);
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for (name, mut data) in files {
+        if name.eq_ignore_ascii_case("3d/3dmodel.model") {
+            let xml = String::from_utf8(data).unwrap();
+            let bloated = xml.replace("<resources>", &format!("<!--{pad}--><resources>"));
+            data = bloated.into_bytes();
+        }
+        writer.start_file(&name, deflated).unwrap();
+        writer.write_all(&data).unwrap();
+    }
+    let bomb = writer.finish().unwrap().into_inner();
+    assert!(bomb.len() < 64 << 10, "compressed 3MF size {}", bomb.len());
+    let tight = Limits {
+        expanded_bytes: 128 << 10,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        Exchange::open(Inputs::new("bomb.3mf", &bomb), tight.clone()),
+        Err(ExchangeError::Refused(Refusal::LimitExceeded))
+    ));
+    let wide = Limits {
+        expanded_bytes: 4 << 20,
+        ..Limits::default()
+    };
+    assert!(Exchange::open(Inputs::new("bomb.3mf", &bomb), wide).is_ok());
+
+    let (fcstd, _) = convert(&source, Selection::Whole, Target::Fcstd);
+    let tiny = Limits {
+        expanded_bytes: 1024,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        Exchange::open(Inputs::new("part.FCStd", &fcstd), tiny),
+        Err(ExchangeError::Refused(Refusal::LimitExceeded))
+    ));
+}
+
 #[cfg(all(feature = "fusion", feature = "inventor"))]
 #[path = "../../cli/tests/shared/fusion.rs"]
 mod fusion;

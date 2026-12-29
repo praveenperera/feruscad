@@ -221,23 +221,26 @@ impl Tokens<'_> {
                     .map_err(|_| Unsupported)?
                 }
                 "2" => {
-                    let mut product = Placement::STILL;
-                    let mut terms = 0;
+                    let mut terms = Vec::new();
                     loop {
                         let id = self.count()?;
                         if id == 0 {
                             break;
                         }
-                        terms += 1;
-                        if terms > DEPTH {
+                        if terms.len() >= DEPTH {
                             return Err(Limit);
                         }
                         let entry = entries.get(id).ok_or(Bad)?;
-                        let p = entry.place;
                         let power: i32 = self.word()?.parse().map_err(|_| Bad)?;
                         let &[(datum, 1)] = entry.chain.as_ref() else {
                             return Err(Unsupported);
                         };
+                        terms.push((datum, entry.place, power));
+                    }
+                    let mut product = Placement::STILL;
+                    // OCCT writes D1^p1 * D2^p2 outer-to-inner; fold inner-to-outer so
+                    // Placement::then and Link::within share one order
+                    for (datum, p, power) in terms.into_iter().rev() {
                         append(&mut chain, datum, power)?;
                         let mut n = power.unsigned_abs();
                         let mut factor = if power < 0 { p.inverse() } else { p };

@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use feruscad_files::{
-    ColoredMesh, FileUnit, ImportError, MeshAppearance, MeshInstance, mesh_of, read_glb_instances,
-    read_obj_details, read_stl_details, read_threemf_scene,
+    ColoredMesh, FileUnit, ImportError, ImportErrorKind, MeshAppearance, MeshInstance, mesh_of,
+    read_glb_instances, read_obj_details, read_stl_details, read_threemf_scene_within,
 };
 use feruscad_kernel::{Affine, Mesh, Painted, ShapeError, ShapeErrorKind, limit_now};
 
@@ -83,6 +83,7 @@ pub(super) fn open(
     bytes: &[u8],
     format: Format,
     unit: Option<FileUnit>,
+    expanded_bytes: usize,
 ) -> Result<(Inventory, Model), ExchangeError> {
     let mut inv = Inventory::new(name, format, None);
     if matches!(format, Format::Glb | Format::Threemf) && unit.is_some() {
@@ -98,7 +99,13 @@ pub(super) fn open(
     };
     let (instances, skipped, scale) = match format {
         Format::Threemf => {
-            let file = read_threemf_scene(bytes)?;
+            let file = read_threemf_scene_within(bytes, expanded_bytes).map_err(|error| {
+                if matches!(error.kind, ImportErrorKind::TooLong { .. }) {
+                    Refusal::LimitExceeded.into()
+                } else {
+                    ExchangeError::from(error)
+                }
+            })?;
             if file.metadata {
                 inv.transfers.push(
                     Transfer::imported(

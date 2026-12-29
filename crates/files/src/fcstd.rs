@@ -30,7 +30,10 @@ use self::plan::Planner;
 use crate::history::sketch::Sketched;
 use crate::history::{FixedReason, History};
 use crate::{PartName, StepWriteError};
-pub use read::{FcstdCache, FcstdObject, FcstdRead, FcstdReadError, FcstdShapeError, read_fcstd};
+pub use read::{
+    FcstdCache, FcstdObject, FcstdRead, FcstdReadError, FcstdShapeError, read_fcstd,
+    read_fcstd_within,
+};
 
 /// The parts of a FreeCAD document
 #[derive(Clone, Debug)]

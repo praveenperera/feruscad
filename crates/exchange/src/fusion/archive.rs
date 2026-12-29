@@ -14,12 +14,40 @@ const TOTAL: u64 = 32 << 20;
 // real Fusion .f3d archives include explicit folder entries alongside files (~19+ entries per part)
 const MAX_ENTRIES: usize = 4096;
 
+fn total_limit(expanded_bytes: usize) -> u64 {
+    u64::try_from(expanded_bytes).unwrap_or(u64::MAX).min(TOTAL)
+}
+
+fn has_suffix(name: &str, suffix: &str) -> bool {
+    name.len()
+        .checked_sub(suffix.len())
+        .and_then(|start| name.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
 pub(super) fn options() -> DecodeOptions {
+    options_within(TOTAL as usize)
+}
+
+pub(super) fn options_within(expanded_bytes: usize) -> DecodeOptions {
+    let total = total_limit(expanded_bytes);
     let mut options = crate::geometry::decode_options();
     let limits = &mut options.policy.limits;
     limits.max_input_bytes = INPUT;
-    limits.max_decompressed_bytes_per_expand = MEMBER;
-    limits.max_decompressed_bytes_total = TOTAL;
+    limits.max_decompressed_bytes_per_expand = MEMBER.min(total);
+    limits.max_decompressed_bytes_total = total;
+    options
+}
+
+fn structural_options(expanded_bytes: usize) -> DecodeOptions {
+    let total = total_limit(expanded_bytes);
+    let mut options = crate::geometry::decode_options();
+    let limits = &mut options.policy.limits;
+    limits.max_input_bytes = INPUT;
+    // nested .f3d containers may exceed MEMBER while leaf streams stay capped at MEMBER
+    limits.max_decompressed_bytes_per_expand = total;
+    // container extraction and leaf stream extraction each have an independent `total` budget
+    limits.max_decompressed_bytes_total = total.saturating_mul(2);
     options
 }
 
@@ -52,7 +80,9 @@ fn identify(bytes: &[u8]) -> Option<Format> {
         if name == "DesignDescription.json" {
             return Some(Format::F3z);
         }
-        if name == "Manifest.dat" || name.starts_with("FusionAssetName[") || name.ends_with(".smb")
+        if name == "Manifest.dat"
+            || name.starts_with("FusionAssetName[")
+            || has_suffix(name, ".smb")
         {
             format = Some(Format::F3d);
         }
@@ -69,11 +99,15 @@ pub(super) struct Structural {
     pub meshes: Vec<String>,
 }
 
-pub(super) fn structural(bytes: &[u8]) -> Result<Structural> {
+pub(super) fn structural(bytes: &[u8], expanded_bytes: usize) -> Result<Structural> {
+    let total = total_limit(expanded_bytes);
     let arena = DecodeArena::new();
-    let (ctx, root) = DecodeContext::from_root_bytes(bytes, &arena, &options().policy)?;
+    let (ctx, root) =
+        DecodeContext::from_root_bytes(bytes, &arena, &structural_options(expanded_bytes).policy)?;
     let mut budget = Budget {
-        bytes: TOTAL,
+        limit: total,
+        bytes: total,
+        containers: total,
         entries: MAX_ENTRIES,
         meshes: Vec::new(),
     };
@@ -86,7 +120,9 @@ pub(super) fn structural(bytes: &[u8]) -> Result<Structural> {
 }
 
 struct Budget {
+    limit: u64,
     bytes: u64,
+    containers: u64,
     entries: usize,
     meshes: Vec<String>,
 }
@@ -112,29 +148,28 @@ impl Budget {
         let package = archive
             .entries()
             .iter()
-            .any(|e| e.name.ends_with(".f3d") || e.name == "DesignDescription.json");
+            .any(|e| has_suffix(&e.name, ".f3d") || e.name == "DesignDescription.json");
         let mut documents = 0;
         for entry in archive.entries() {
             let name = &entry.name;
-            let nested = name.ends_with(".f3d");
+            let nested = has_suffix(name, ".f3d");
             ensure!(
                 ![".sat", ".sab", "BinaryFile8"]
                     .iter()
-                    .any(|s| name.ends_with(s)),
+                    .any(|s| has_suffix(name, s)),
                 "standalone stream without active-body evidence: {name}"
             );
             ensure!(
-                !name.ends_with(".f3z") && (!nested || top),
+                !has_suffix(name, ".f3z") && (!nested || top),
                 "Nested Fusion archive"
             );
-            if name.ends_with(".paramesh") {
+            if has_suffix(name, ".paramesh") {
                 self.meshes.push(name.clone());
                 continue;
             }
-            if !nested
-                && ![
-                    ".smb",
-                    ".smbh",
+            let keep = nested
+                || [".smb", ".smbh"].iter().any(|s| has_suffix(name, s))
+                || [
                     "Manifest.dat",
                     "Properties.dat",
                     "MetaStream.dat",
@@ -145,15 +180,24 @@ impl Budget {
                     "DesignDescription.json",
                 ]
                 .iter()
-                .any(|s| name.ends_with(s))
-            {
+                .any(|s| name.ends_with(s));
+            if !keep {
                 continue;
             }
             // the decoder must never open thumbnails, materials, or other embedded assets
-            if entry.uncompressed_size > MEMBER || entry.uncompressed_size > self.bytes {
-                return Err(ExpansionLimit.into());
+            if nested {
+                // bound container extraction separately so inner leaf streams are not double-counted
+                if entry.uncompressed_size > self.containers {
+                    return Err(ExpansionLimit.into());
+                }
+                self.containers -= entry.uncompressed_size;
+            } else {
+                let member = MEMBER.min(self.limit);
+                if entry.uncompressed_size > member || entry.uncompressed_size > self.bytes {
+                    return Err(ExpansionLimit.into());
+                }
+                self.bytes -= entry.uncompressed_size;
             }
-            self.bytes -= entry.uncompressed_size;
             let data = archive.open(ctx, name)?;
             zip.start_file(name.as_str(), member_options(CompressionMethod::Stored))?;
             if nested {

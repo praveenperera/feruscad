@@ -233,6 +233,21 @@ fn a_small_file_that_asks_for_very_much_work_is_refused_and_so_is_a_face_without
     }
 }
 
+#[test]
+fn high_degree_surface_work_counter_saturates_above_u32_max() {
+    // 26 * 362 = 9,412 controls at degree [25, 25] gives 9,412 * (26*26)^2 = 4,301,058,112 > u32::MAX
+    let mut s = walled(&[3.0, 3.0], &listed("(2,2)"));
+    let p = s.point(0.0, 0.0, 0.0);
+    let wall = s.all("(BOUNDED_SURFACE")[0];
+    let one_row = format!("({})", row(&vec![p; 362]));
+    let grid = vec![one_row; 26].join(",");
+    s.set(
+        wall,
+        format!("UNIFORM_SURFACE('',25,25,({grid}),.UNSPECIFIED.,.F.,.F.,.F.)"),
+    );
+    assert_eq!(damage_of(&s.read(), "Wall"), Shape(TooFine.into()));
+}
+
 /// What a wall that a curve leaves behind is made of, in the first records of a file: the profile of
 /// a barrel in 1 to 3, the origin in 4, up in 5, the profile in 6, the axis in 7 and the way in 9
 fn profiled(profile: &str) -> Sample {

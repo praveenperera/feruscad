@@ -211,11 +211,11 @@ impl<'b> Drawing<'b> {
         degrees: [usize; 2],
     ) -> Result<(), ImportError> {
         let [u, v] = degrees.map(|d| d.min(25) + 1);
-        self.count_work(r, controls * (u * v).pow(2))
+        self.count_work(r, controls.saturating_mul((u * v).saturating_pow(2)))
     }
 
     pub(super) fn count_work(&mut self, r: &Record<'_>, work: usize) -> Result<(), ImportError> {
-        self.work += work;
+        self.work = self.work.saturating_add(work);
         if self.work > MOST_WORK {
             return Err(r.fault(Shape(TooFine.into())));
         }
@@ -236,7 +236,7 @@ impl<'b> Drawing<'b> {
                 // an edge that has no places is told when the body closes
                 if let Ok(row) = edge.places(&self.body.corners, Tolerance::STANDARD) {
                     let r = self.book.record(bound)?;
-                    self.count_work(&r, PLACE_WORK * row.len())?;
+                    self.count_work(&r, PLACE_WORK.saturating_mul(row.len()))?;
                     out.extend(row);
                 }
             }
