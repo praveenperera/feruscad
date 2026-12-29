@@ -1,22 +1,23 @@
 "use strict";
 
 const PARTS = {
-  "wall-bracket": {
-    about: "Countersunk M4 holes stay 10 mm from the edges as you change the bracket width.",
-    parameter: "width=60mm",
+  "phone-stand": {
+    about: "Tilt the backrest from 45° to 75°. Press Play to run the hinge motion or assembly order, or drag Explode and click Reassemble to return. Two front stops leave room for a charging cable.",
+    parameter: "width=82mm",
     promptLabel: "Sample prompt",
-    prompt: "Make a gusseted L-shaped wall bracket with parametric width (40–100 mm), reach (45–80 mm), and height (55–100 mm). Use 5 mm plates, a 6 mm center gusset with a 4 mm inside fillet, and pairs of countersunk M4 screw holes kept 10 mm from the side edges. Orient it flat on the backplate for support-free printing.",
+    prompt: "Make a 76 mm wide desk stand for my phone. Give it an adjustable backrest, a split front lip and space for a charging cable. Use an M6 bolt for the hinge.",
     guide: {
       status: "Unprinted · Verified in CAD",
-      filament: "PETG or ASA with extra walls/perimeters for sustained wall loads (less creep under constant weight than PLA); PLA works for light indoor shelving.",
-      orientation: "bracket: backplate flat on the build bed (turned -90° around X) so the gusset prints support-free. This puts layer lines perpendicular to the arm root, which is the weak direction under vertical arm loads; print on its side with supports if high arm load is needed.",
-      constraints: "With the backplate flat on the bed, vertical arm loads pull across layer lines at the arm root — use PETG or ASA with 4+ perimeters, or reorient on its side with supports for heavier loads. Avoid PLA near heat sources and check horizontal hole fit on your printer before final install.",
-      testing: "Not physically printed or load-tested yet. Verified in CAD with default printer tolerances; no printed photos yet.",
+      filament: "PETG can flex slightly when you tighten the hinge; PLA works for lighter desk use with gentle clamping tension.",
+      orientation: "base: put the flat underside on the bed, with the stops up. arm: put the flat face that touches the phone on the bed (turned 180° around X).",
+      constraints: "Fit a 0.5 mm friction washer on each side of the arm and an M6 bolt with flat washers and locknut (hardware separate). Check bolt-hole bridging, clear loose strands before assembly, and avoid overtightening the hinge; holding torque is not physically tested.",
+      testing: "Not physically printed or verified yet. Hinge clearance (0.3 mm min across 45°–75°) and drop-in assembly are verified in CAD; no printed photos yet.",
     },
     inputs: [
-      { name: "width", doc: "Bracket width along the wall", kind: "length", defaultValue: 44, min: 40, max: 100, unit: "mm" },
-      { name: "reach", doc: "Arm depth from the wall", kind: "length", defaultValue: 55, min: 45, max: 80, unit: "mm" },
-      { name: "height", doc: "Backplate height along the wall", kind: "length", defaultValue: 65, min: 55, max: 100, unit: "mm" },
+      { name: "width", doc: "Overall width", kind: "length", defaultValue: 76, min: 65, max: 95, unit: "mm" },
+      { name: "angle", doc: "Backrest angle above the desk", kind: "angle", defaultValue: 60, min: 45, max: 75, unit: "deg" },
+      { name: "thickness", doc: "Base and backrest thickness", kind: "length", defaultValue: 4, min: 3, max: 5, unit: "mm" },
+      { name: "lip", doc: "Phone stop above the deck", kind: "length", defaultValue: 13, min: 10, max: 18, unit: "mm" },
     ],
   },
   "sensor-enclosure": {
@@ -35,6 +36,63 @@ const PARTS = {
       { name: "board_x", doc: "Board width (X)", kind: "length", defaultValue: 50, min: 36, max: 100, unit: "mm" },
       { name: "board_y", doc: "Board depth (Y)", kind: "length", defaultValue: 30, min: 26, max: 70, unit: "mm" },
       { name: "room", doc: "Interior height from floor to lid", kind: "length", defaultValue: 20, min: 18, max: 40, unit: "mm" },
+    ],
+  },
+  "planetary-gearbox": {
+    about: "Hold the outer 54-tooth ring still and turn the 18-tooth sun gear for 4:1 reduction. Press Play to watch the planets orbit on the carrier or step through the assembly order, or drag Explode and click Reassemble.",
+    parameter: "thickness=10mm",
+    promptLabel: "Sample prompt",
+    prompt: "Build a 4 to 1 planetary gearbox with three planets on a carrier. Show the planets turning as they travel around the sun. Let me adjust the tooth size, gear thickness and backlash.",
+    guide: {
+      status: "Unprinted · Verified in CAD",
+      filament: "PLA holds fine tooth detail and works well for a hand-driven demonstration; use PETG or wear-resistant blends if heat or load increases.",
+      orientation: "carrier: print with the pins up. ring, sun, and planets: lay all five gears flat on the bed with bores vertical and zero overhangs.",
+      constraints: "Use an external support to hold the ring concentric (4 mm above the desk) and center the sun shaft. Check tooth edges and bores for stringing, keep gears upright, and run light loads since PLA softens under friction.",
+      testing: "Not physically printed or run-in tested yet. Both gear meshes (0.28 mm min gap), upright support, and five-step assembly order are verified in CAD; no printed photos yet.",
+    },
+    inputs: [
+      { name: "module", doc: "Tooth size", kind: "length", defaultValue: 1.6, min: 1.5, max: 2, unit: "mm" },
+      { name: "thickness", doc: "Gear face width", kind: "length", defaultValue: 8, min: 6, max: 12, unit: "mm" },
+      { name: "backlash", doc: "Backlash at the pitch circle", kind: "length", defaultValue: 0.3, min: 0.25, max: 0.4, unit: "mm" },
+    ],
+  },
+  "drawer-organizer": {
+    about: "Size the tray to your drawer and choose up to twelve equal compartments with rounded inside corners.",
+    parameter: "width=180mm cols=4",
+    promptLabel: "Sample prompt",
+    prompt: "Make a drawer tray 140 mm wide, 100 mm deep and 40 mm high with three columns and two rows. Round the corners and let me change the dimensions and wall thickness.",
+    guide: {
+      status: "Unprinted · Verified in CAD",
+      filament: "PLA shrinks little as it cools, which helps the wide base stay flat; switch to PETG if the drawer gets warm.",
+      orientation: "tray: print with the floor flat on the bed and the compartments open at the top with zero overhangs.",
+      constraints: "Leave clearance around the tray and check your usable build volume. Keep the first layer clean and even to limit corner lift on wide trays.",
+      testing: "Not physically printed or verified yet. Printability and volume across parameter ranges are verified in CAD; no printed photos yet.",
+    },
+    inputs: [
+      { name: "width", doc: "Overall width", kind: "length", defaultValue: 140, min: 80, max: 220, unit: "mm" },
+      { name: "depth", doc: "Overall depth", kind: "length", defaultValue: 100, min: 80, max: 220, unit: "mm" },
+      { name: "height", doc: "Overall height", kind: "length", defaultValue: 40, min: 25, max: 65, unit: "mm" },
+      { name: "cols", doc: "Compartments across", kind: "int", defaultValue: 3, min: 1, max: 4, unit: "" },
+      { name: "rows", doc: "Compartments front to back", kind: "int", defaultValue: 2, min: 1, max: 3, unit: "" },
+      { name: "wall", doc: "Floor, sides and dividers", kind: "length", defaultValue: 2.4, min: 2, max: 4, unit: "mm" },
+    ],
+  },
+  "wall-bracket": {
+    about: "Countersunk M4 holes stay 10 mm from the edges as you change the bracket width.",
+    parameter: "width=60mm",
+    promptLabel: "Sample prompt",
+    prompt: "Make a gusseted L-shaped wall bracket with parametric width (40–100 mm), reach (45–80 mm), and height (55–100 mm). Use 5 mm plates, a 6 mm center gusset with a 4 mm inside fillet, and pairs of countersunk M4 screw holes kept 10 mm from the side edges. Orient it flat on the backplate for support-free printing.",
+    guide: {
+      status: "Unprinted · Verified in CAD",
+      filament: "PETG or ASA with extra walls/perimeters for sustained wall loads (less creep under constant weight than PLA); PLA works for light indoor shelving.",
+      orientation: "bracket: backplate flat on the build bed (turned -90° around X) so the gusset prints support-free. This puts layer lines perpendicular to the arm root, which is the weak direction under vertical arm loads; print on its side with supports if high arm load is needed.",
+      constraints: "With the backplate flat on the bed, vertical arm loads pull across layer lines at the arm root — use PETG or ASA with 4+ perimeters, or reorient on its side with supports for heavier loads. Avoid PLA near heat sources and check horizontal hole fit on your printer before final install.",
+      testing: "Not physically printed or load-tested yet. Verified in CAD with default printer tolerances; no printed photos yet.",
+    },
+    inputs: [
+      { name: "width", doc: "Bracket width along the wall", kind: "length", defaultValue: 44, min: 40, max: 100, unit: "mm" },
+      { name: "reach", doc: "Arm depth from the wall", kind: "length", defaultValue: 55, min: 45, max: 80, unit: "mm" },
+      { name: "height", doc: "Backplate height along the wall", kind: "length", defaultValue: 65, min: 55, max: 100, unit: "mm" },
     ],
   },
   "barrel-hinge": {
@@ -228,6 +286,74 @@ async function fill(node, slug, file, paint, getToken, expectedToken) {
   if (shown === slug && getToken() === expectedToken) node.parentElement.scrollTo(0, 0);
 }
 
+const FORMAT_LABELS = {
+  step: "STEP",
+  fcstd: "FreeCAD",
+  f3d: "Fusion 360",
+  sldprt: "SOLIDWORKS",
+  ipt: "Inventor",
+  xt: "Parasolid (.x_t)",
+  xb: "Parasolid (.x_b)",
+  stl: "STL",
+};
+
+const EDITABILITY_LABELS = {
+  editable_history: "Editable history",
+  fixed_solid: "Fixed solid",
+  mesh: "Mesh",
+  source: "Source",
+};
+
+async function loadCadDownloads(slug, expectedToken) {
+  const menu = byId("demo-cad-menu");
+  const count = byId("demo-cad-count");
+  const list = byId("demo-cad-list");
+  const note = byId("demo-cad-note");
+  if (!menu || !count || !list || !note) return;
+  menu.open = false;
+  menu.hidden = true;
+  list.replaceChildren();
+  try {
+    const answer = await fetch(`demos/${slug}/downloads/downloads.json`);
+    if (!answer.ok) return;
+    const manifest = await answer.json();
+    if (!isCurrent(slug, expectedToken)) return;
+    const items = (manifest.downloads || []).filter((entry) => entry.format !== "fcad" && entry.format !== "3mf");
+    if (!items.length) return;
+    const fragment = document.createDocumentFragment();
+    for (const entry of items) {
+      const li = document.createElement("li");
+      const link = document.createElement("a");
+      link.href = `demos/${slug}/downloads/${entry.file}`;
+      link.download = entry.file;
+      const formatName = entry.format === "step" && entry.schema
+        ? `${FORMAT_LABELS.step} ${entry.schema}`
+        : (FORMAT_LABELS[entry.format] || entry.format.toUpperCase());
+      const scopeName = entry.scope === "assembly"
+        ? "Full assembly"
+        : (entry.part ? `Part: ${entry.part}` : "Part");
+      const editName = EDITABILITY_LABELS[entry.editability] || entry.editability;
+      const title = document.createElement("strong");
+      title.textContent = formatName;
+      const detail = document.createElement("span");
+      detail.className = "cad-meta";
+      detail.textContent = `${scopeName} · ${editName} · ${entry.file}`;
+      link.append(title, detail);
+      li.append(link);
+      fragment.append(li);
+    }
+    list.replaceChildren(fragment);
+    count.textContent = String(items.length);
+    const hasPartOnly = items.some((entry) => entry.scope === "part") && items.some((entry) => entry.scope === "assembly");
+    note.textContent = hasPartOnly
+      ? "Verified offline readback; native desktop CAD app opening not yet verified. Multi-part models include full assemblies where supported and individual parts where a format accepts one solid. CAD files contain fixed solids—use the .fcad source to change dimensions."
+      : "Verified offline readback; native desktop CAD app opening not yet verified. CAD files below contain fixed solids—use the .fcad source to change dimensions.";
+    menu.hidden = false;
+  } catch {
+    if (isCurrent(slug, expectedToken)) menu.hidden = true;
+  }
+}
+
 function show(tab) {
   const slug = tab.dataset.demo;
   if (slug === shown) return;
@@ -254,6 +380,7 @@ function show(tab) {
   byId("demo-testing").textContent = part.guide.testing;
   fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken);
   fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken);
+  loadCadDownloads(slug, mySelectionToken);
   document.dispatchEvent(new CustomEvent("feruscad:demo-change", { detail: { slug, part, token: mySelectionToken } }));
   if (first) return;
   const view = byId("demo-view");

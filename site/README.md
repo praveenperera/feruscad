@@ -7,6 +7,7 @@ Static pages with no framework. Build the converter before serving or deploying 
 | `index.html`, `style.css`, `app.js`, `llms.txt`, `demos/*/model.fcad` | hand |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
+| `demos/*/downloads/` | Verified multi-format CAD downloads (`downloads.json` + STEP/FCStd/F3D/SLDPRT/IPT/Parasolid/STL), made by `build-downloads.sh` (generated locally, excluded from Git) |
 | `convert/feruscad_wasm.wasm`, `convert/feruscad_wasm_cadmpeg.wasm` and their gzip archives | `build-convert.sh` (generated locally, excluded from Git) |
 | `fonts/` | Archivo and IBM Plex Mono, under the SIL Open Font License in `fonts/LICENSE.txt` |
 

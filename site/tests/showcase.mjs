@@ -65,14 +65,23 @@ const MIME = {
   ".woff2": "font/woff2",
   ".webp": "image/webp",
   ".png": "image/png",
+  ".json": "application/json; charset=utf-8",
   ".fcad": "text/plain; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
   ".3mf": "model/3mf",
+  ".step": "application/step",
+  ".stl": "model/stl",
 };
 
+const FEATURED_SLUGS = ["phone-stand", "sensor-enclosure", "planetary-gearbox", "drawer-organizer"];
+const MORE_SLUGS = ["wall-bracket", "barrel-hinge", "spur-gears"];
+
 const DEMOS = [
-  { slug: "wall-bracket", moving: false, multiPart: false },
+  { slug: "phone-stand", moving: true, multiPart: true },
   { slug: "sensor-enclosure", moving: false, multiPart: true },
+  { slug: "planetary-gearbox", moving: true, multiPart: true },
+  { slug: "drawer-organizer", moving: false, multiPart: false },
+  { slug: "wall-bracket", moving: false, multiPart: false },
   { slug: "barrel-hinge", moving: false, multiPart: false },
   { slug: "spur-gears", moving: true, multiPart: true },
 ];
@@ -155,6 +164,16 @@ try {
     assert.equal(await page.getAttribute("#demo-view", "loading"), "lazy");
     assert.ok(await page.isHidden("#demo-params"), "stage 1 must not render fake sliders");
 
+    // verify approved featured 4-model order and More examples lineup
+    const lineup = await page.evaluate(() => ({
+      featured: [...document.querySelectorAll(".parts-tabs [data-demo]")].map((el) => el.dataset.demo),
+      more: [...document.querySelectorAll(".more-demos [data-demo]")].map((el) => el.dataset.demo),
+      initialActive: document.querySelector("[data-demo][aria-selected=true]")?.dataset.demo,
+    }));
+    assert.deepEqual(lineup.featured, FEATURED_SLUGS, "featured lineup order mismatch");
+    assert.deepEqual(lineup.more, MORE_SLUGS, "more examples lineup mismatch");
+    assert.equal(lineup.initialActive, "phone-stand", "first featured model should be active on load");
+
     for (const demo of DEMOS) {
       const tabSelector = `#d-${demo.slug}`;
       await page.click(tabSelector);
@@ -198,6 +217,36 @@ try {
       assert.equal(resFcad.status(), 200, `${demo.slug} .fcad status`);
       const textFcad = await resFcad.text();
       assert.ok(textFcad.includes("fn build()"), `${demo.slug} .fcad missing fn build()`);
+
+      // if verified multi-format CAD downloads are staged, verify menu opens and all listed files resolve
+      if (existsSync(join(SITE_DIR, "demos", demo.slug, "downloads", "downloads.json"))) {
+        await page.waitForFunction(
+          () => {
+            const menu = document.getElementById("demo-cad-menu");
+            return menu && !menu.hidden && document.querySelectorAll("#demo-cad-list a").length > 0;
+          },
+        );
+        const cadLinks = await page.evaluate(() =>
+          [...document.querySelectorAll("#demo-cad-list a")].map((a) => ({
+            href: a.getAttribute("href"),
+            download: a.getAttribute("download"),
+          }))
+        );
+        assert.ok(cadLinks.length >= 6, `${demo.slug} expected >=6 extra CAD downloads, got ${cadLinks.length}`);
+        for (const item of cadLinks) {
+          const resCad = await context.request.get(new URL(item.href, `${origin}/`).href);
+          assert.equal(resCad.status(), 200, `${demo.slug} ${item.download} HTTP status`);
+          const bytes = await resCad.body();
+          assert.ok(bytes.length > 200, `${demo.slug} ${item.download} too small (${bytes.length})`);
+          if (/\.(f3d|fcstd)$/i.test(item.download)) {
+            assert.deepEqual(
+              [bytes[0], bytes[1], bytes[2], bytes[3]],
+              [0x50, 0x4b, 0x03, 0x04],
+              `${demo.slug} ${item.download} must start with ZIP magic`,
+            );
+          }
+        }
+      }
 
       // check prompt transparency, material guidance, and exact Stage 2 parameter parity against model.fcad
       const meta = await page.evaluate((slug) => ({
@@ -271,25 +320,27 @@ try {
       assert.equal(playVisible, demo.moving, `${demo.slug} #playGroup visibility mismatch`);
       if (demo.moving) {
         assert.equal(await viewer.locator("#playVal").textContent(), "Assembled");
+        const restPlayValue = await viewer.locator("#playRange").inputValue();
+        const scrubTarget = restPlayValue === "500" ? "750" : "500";
         await viewer.locator("#btnPlay").click();
         assert.equal(await viewer.locator("#btnPlay").textContent(), "Pause");
         await page.waitForTimeout(250);
         const playingVal = await viewer.locator("#playVal").textContent();
         assert.notEqual(playingVal, "Assembled", `${demo.slug} playback should advance`);
 
-        // scrub playRange and verify update
-        await viewer.locator("#playRange").evaluate((el) => {
-          el.value = "500";
+        // scrub playRange away from its assembled position and verify update
+        await viewer.locator("#playRange").evaluate((el, target) => {
+          el.value = target;
           el.dispatchEvent(new Event("input", { bubbles: true }));
-        });
+        }, scrubTarget);
         assert.equal(await viewer.locator("#btnPlay").textContent(), "Play");
         const scrubbedVal = await viewer.locator("#playVal").textContent();
         assert.notEqual(scrubbedVal, "Assembled", `${demo.slug} scrub should update playVal`);
 
-        // reset playback cleanly back to Assembled / 0
+        // reset playback cleanly back to Assembled / restPlayValue
         await viewer.locator("#btnRewind").click();
         assert.equal(await viewer.locator("#playVal").textContent(), "Assembled");
-        assert.equal(await viewer.locator("#playRange").inputValue(), "0");
+        assert.equal(await viewer.locator("#playRange").inputValue(), restPlayValue);
       }
 
       // verify explode + explicit Reassemble button on multi-part demos
@@ -321,13 +372,16 @@ try {
         const hash = await page.evaluate(() => document.getElementById("demo-view").contentWindow.location.hash);
         assert.ok(!hash.includes("explode="), `${demo.slug} hash still contains explode=: ${hash}`);
 
-        // combined motion + explode -> Reassemble + postMessage checks on spur-gears
+        // combined motion + explode -> Reassemble + postMessage checks on moving demos
         if (demo.moving) {
-          // scrub track to 60% (216deg) + explode to 65% -> click Reassemble -> BOTH reset to 0
-          await viewer.locator("#playRange").evaluate((el) => {
-            el.value = "600";
+          const restPlayValue = await viewer.locator("#playRange").inputValue();
+          const scrubA = restPlayValue === "600" ? "800" : "600";
+          const scrubB = restPlayValue === "400" ? "200" : "400";
+          // scrub track + explode to 65% -> click Reassemble -> BOTH reset to assembled
+          await viewer.locator("#playRange").evaluate((el, target) => {
+            el.value = target;
             el.dispatchEvent(new Event("input", { bubbles: true }));
-          });
+          }, scrubA);
           await viewer.locator("#explodeRange").evaluate((el) => {
             el.value = "65";
             el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -337,7 +391,7 @@ try {
           assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
           assert.equal(await viewer.locator("#explodeRange").inputValue(), "0");
           assert.equal(await viewer.locator("#playVal").textContent(), "Assembled");
-          assert.equal(await viewer.locator("#playRange").inputValue(), "0");
+          assert.equal(await viewer.locator("#playRange").inputValue(), restPlayValue);
           assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
 
           // same-origin postMessage explode clamping & full assemble reset
@@ -378,10 +432,10 @@ try {
           assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
 
           // postMessage assemble resets BOTH active track and explode
-          await viewer.locator("#playRange").evaluate((el) => {
-            el.value = "400";
+          await viewer.locator("#playRange").evaluate((el, target) => {
+            el.value = target;
             el.dispatchEvent(new Event("input", { bubbles: true }));
-          });
+          }, scrubB);
           await page.evaluate(() => {
             const win = document.getElementById("demo-view").contentWindow;
             win.postMessage({ type: "fcad:viewer", action: "explode", percent: 50 }, window.location.origin);
@@ -396,7 +450,7 @@ try {
           await waitViewerExplode("0%");
           assert.equal(await viewer.locator("#explodeVal").textContent(), "0%");
           assert.equal(await viewer.locator("#playVal").textContent(), "Assembled");
-          assert.equal(await viewer.locator("#playRange").inputValue(), "0");
+          assert.equal(await viewer.locator("#playRange").inputValue(), restPlayValue);
           assert.equal(await viewer.locator("#btnAssemble").isDisabled(), true);
         }
       }
@@ -411,7 +465,7 @@ try {
         `${vp.name} (${demo.slug}) horizontal overflow: ${overflow.scrollWidth} > ${overflow.innerWidth}`,
       );
 
-      if (SCREENSHOT_DIR && (demo.slug === "spur-gears" || demo.slug === "sensor-enclosure")) {
+      if (SCREENSHOT_DIR && (demo.slug === "phone-stand" || demo.slug === "planetary-gearbox" || demo.slug === "sensor-enclosure")) {
         await page.locator("#parts").scrollIntoViewIfNeeded();
         await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-${demo.slug}.png`), fullPage: false });
       }
