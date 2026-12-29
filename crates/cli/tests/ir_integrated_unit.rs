@@ -84,6 +84,14 @@ fn projects_on_disk() {
 
 #[cfg(not(test))]
 fn main() {
+    check_recovery();
+    sdk_patterns();
+    sdk_profiles();
+    sdk_shapes();
+    sdk_mechanical();
+    wave_2c_corpus();
+    wave_2c_fcad_features();
+    partial_corpus();
     complete_fcad_corpus();
     range_check_is_invalidated();
     snap_cover_is_complete_with_live_clearance();
@@ -115,6 +123,11 @@ fn reopen(model: &ParametricModel, source: &Source) -> feruscad_project::Project
     assert_eq!(project.model_digest(), back.project.model_digest());
     assert_eq!(model.transfers(), back.project.model().transfers());
     let opened = back.project.model();
+    assert_eq!(model.parts().len(), opened.parts().len());
+    for (before, after) in model.parts().iter().zip(opened.parts()) {
+        assert_eq!(before.name, after.name);
+        assert_eq!(before.print_settings, after.print_settings);
+    }
     assert_eq!(model.requirements().len(), opened.requirements().len());
     for ((before, _), (after, _)) in model.requirements().zip(opened.requirements()) {
         assert_eq!(before, after);
@@ -167,33 +180,39 @@ fn edited(before: &ParametricModel, edits: Edits<'_>) -> ParametricModel {
     model
 }
 
+fn assert_part_geometry(built: &Rebuilt, expected: &Part) {
+    let name = key(expected.name().as_str());
+    let part = built.part(&name).unwrap();
+    let actual = &part.single_body().unwrap().solid;
+    let bodies = expected.bodies();
+    assert_eq!(bodies.len(), 1);
+    let wanted = bodies[0].solid().kernel();
+    let (a, b) = (actual.bounds(), wanted.bounds());
+    assert!(
+        (actual.volume() - wanted.volume()).abs() < 1e-5,
+        "{name}: volume {} vs {}",
+        actual.volume(),
+        wanted.volume()
+    );
+    for (label, p, q) in [
+        ("low", a.low, b.low),
+        ("high", a.high, b.high),
+        ("centroid", actual.centroid(), wanted.centroid()),
+    ] {
+        assert!(p.distance_to(q) < 1e-6, "{name} {label}: {p:?} vs {q:?}");
+    }
+    // Also catch different cuts with identical volume, bounds and centroid.
+    assert!(part.matches_solid(wanted), "{name}: different solids");
+}
+
 fn assert_geometry(built: &Rebuilt, fresh: &Design) {
     assert_eq!(built.parts().len(), fresh.parts().len());
     assert_eq!(built.placed().len(), fresh.parts().len());
     for expected in fresh.parts() {
+        assert_part_geometry(built, expected);
         let name = key(expected.name().as_str());
         let part = built.part(&name).unwrap();
         let actual = &part.single_body().unwrap().solid;
-        let bodies = expected.bodies();
-        assert_eq!(bodies.len(), 1);
-        let wanted = bodies[0].solid().kernel();
-        let (a, b) = (actual.bounds(), wanted.bounds());
-        assert!(
-            (actual.volume() - wanted.volume()).abs() < 1e-5,
-            "{name}: volume {} vs {}",
-            actual.volume(),
-            wanted.volume()
-        );
-        for (label, p, q) in [
-            ("low", a.low, b.low),
-            ("high", a.high, b.high),
-            ("centroid", actual.centroid(), wanted.centroid()),
-        ] {
-            assert!(p.distance_to(q) < 1e-6, "{name} {label}: {p:?} vs {q:?}");
-        }
-        // Also catch different cuts with identical volume, bounds and centroid.
-        assert!(part.matches_solid(wanted), "{name}: different solids");
-
         // Compare both frames even for symmetric parts. The SDK also drops the
         // turned solid onto the bed, whereas the IR stores the authored turn.
         let occurrence = built.placed().iter().find(|p| p.name == name).unwrap();
@@ -221,10 +240,14 @@ fn assert_geometry(built: &Rebuilt, fresh: &Design) {
     }
 }
 
-fn evaluate(source: &Source, edits: Edits<'_>) -> feruscad_lang::Outcome {
+fn evaluate(source: &Source, model: &ParametricModel, edits: Edits<'_>) -> feruscad_lang::Outcome {
     let sizes = edits
         .iter()
-        .map(|(k, v)| (k.to_string(), format!("{v}mm")))
+        .map(|&(name, value)| {
+            let mut amount = model.parameters().value(&key(name)).unwrap();
+            amount.value = value;
+            (name.to_owned(), amount.to_string())
+        })
         .collect::<Vec<_>>();
     capture::run(&Job {
         source,
@@ -249,7 +272,7 @@ fn assert_fcad_integrated_roundtrip(
     let initial = nominal(model, source);
     for changes in std::iter::once(&[][..]).chain(edits.iter().copied()) {
         eprintln!("{} {changes:?}", source.name());
-        let mut outcome = evaluate(source, changes);
+        let mut outcome = evaluate(source, initial.model(), changes);
         let fresh = match outcome.take_result() {
             BuildOutcome::Design(design) => design,
             other => panic!("{other:?}"),
@@ -278,7 +301,7 @@ fn assert_fcad_integrated_roundtrip(
     }
     for &(changes, reason) in invalid_edits {
         assert!(!matches!(
-            evaluate(source, changes).result(),
+            evaluate(source, initial.model(), changes).result(),
             BuildOutcome::Design(_)
         ));
         let (req, _) = initial
@@ -629,4 +652,412 @@ fn moved_and_printed_part() {
     };
     let cases = [[30., 0., 2.], [30., 45., -5.], [40., 90., 6.]];
     assert_sdk_integrated_roundtrip(make(cases[0]), ["width", "turn", "lift"], &cases, make);
+}
+
+fn replay_fcad(path: &str, changes: Edits<'_>, retained: &[&str]) {
+    let file = std::path::Path::new(env!("FERUSCAD_ROOT")).join(path);
+    let source = Source::new(path, std::fs::read_to_string(file).unwrap());
+    let capture = lower(&source, key("design")).unwrap().into_complete();
+    let model = if retained.is_empty() {
+        capture.unwrap()
+    } else {
+        let partial = capture.unwrap_err();
+        assert!(
+            partial
+                .omissions()
+                .iter()
+                .any(|note| note.what == IntentKind::Requirements
+                    && note.outcome == Outcome::Unsupported)
+        );
+        let notes = partial.omissions().to_vec();
+        let model = partial.into_partial_model();
+        assert_eq!(model.transfers(), notes);
+        model
+    };
+    let notes = model.transfers().to_vec();
+    assert_eq!(notes.is_empty(), retained.is_empty());
+    let initial = nominal(model, &source);
+    let after = edited(initial.model(), changes).rebuild().unwrap();
+    for (built, edits) in [(&initial, &[][..]), (&after, changes)] {
+        eprintln!("{path} {edits:?}");
+        assert_eq!(built.model().transfers(), notes);
+        let fresh = match evaluate(&source, initial.model(), edits).take_result() {
+            BuildOutcome::Design(design) => design,
+            other => panic!("{path} {edits:?}: {other:?}"),
+        };
+        if retained.is_empty() {
+            assert_geometry(built, &fresh);
+        } else {
+            // The phone stand explicitly omits the arm placement.
+            assert_eq!(built.parts().len(), retained.len());
+            for &name in retained {
+                let part = fresh
+                    .parts()
+                    .iter()
+                    .find(|p| p.name().as_str() == name)
+                    .unwrap();
+                assert_part_geometry(built, part);
+            }
+        }
+        if path.ends_with("/mechanical.fcad") {
+            let thick = built
+                .model()
+                .parameters()
+                .value(&key("thick"))
+                .unwrap()
+                .value;
+            assert_print(built, "nut", thick);
+        }
+    }
+}
+
+fn assert_print(built: &Rebuilt, name: &str, width: f64) {
+    use feruscad_files::parametric::PlannedSupports;
+    let model = built.model();
+    let part = model.parts().iter().find(|p| p.name == key(name)).unwrap();
+    let settings = part.print_settings.as_ref().unwrap();
+    assert_eq!(settings.supports, Some(PlannedSupports::FromBed));
+    for (formula, expected) in [
+        (&settings.pieces, 2.),
+        (&settings.brim, width),
+        (&settings.first_layer_relief, width / 50.),
+    ] {
+        let value = model
+            .parameters()
+            .value_of(formula.as_ref().unwrap())
+            .unwrap()
+            .value;
+        assert!((value - expected).abs() < 1e-9);
+    }
+}
+
+#[cfg_attr(test, test)]
+fn wave_2c_fcad_features() {
+    let cases: &[(&str, Edits<'_>)] = &[
+        ("patterns", &[("count", 6.), ("pitch", 5.5)]),
+        ("profiles2d", &[("size", 3.5)]),
+        ("shapes", &[("r", 2.5)]),
+        ("mechanical", &[("thick", 6.)]),
+    ];
+    for (fixture, edits) in cases {
+        replay_fcad(
+            &format!("crates/lang/tests/ir_completeness/{fixture}.fcad"),
+            edits,
+            &[],
+        );
+    }
+}
+
+#[cfg_attr(test, test)]
+fn wave_2c_corpus() {
+    // ribbed-cover is exercised by complete_fcad_corpus, including a rejected edit.
+    for (path, input, value) in [
+        ("examples/funnel.fcad", "width", 90.),
+        ("examples/screw.fcad", "diameter", 10.),
+        ("models/ladder/crank-slider.fcad", "throw", 12.),
+        ("models/ladder/flanged-hub.fcad", "screws", 4.),
+        ("models/ladder/lidded-box.fcad", "height", 50.),
+        ("models/ladder/parts-tray.fcad", "columns", 4.),
+        ("models/ladder/pipe-saddle.fcad", "pipe", 30.),
+        ("models/ladder/scalloped-knob.fcad", "grooves", 6.),
+        ("models/ladder/wall-plate.fcad", "apart", 80.),
+        ("site/demos/drawer-organizer/model.fcad", "cols", 4.),
+    ] {
+        replay_fcad(path, &[(input, value)], &[]);
+    }
+}
+
+#[cfg_attr(test, test)]
+fn partial_corpus() {
+    replay_fcad("examples/starter.fcad", &[("width", 72.)], &["base"]);
+    replay_fcad(
+        "site/demos/phone-stand/model.fcad",
+        &[("width", 84.)],
+        &["base", "arm"],
+    );
+}
+
+fn sdk_design(parts: Vec<Part>) -> Design {
+    Design::new(&Printer::unmeasured(), parts, vec![], vec![]).unwrap()
+}
+
+fn sdk_initial(design: Design) -> Rebuilt {
+    let model = design.to_parametric().unwrap().into_complete().unwrap();
+    assert!(model.transfers().is_empty());
+    nominal(
+        model,
+        &Source::new(
+            "ir_integrated_unit.rs",
+            include_str!("ir_integrated_unit.rs"),
+        ),
+    )
+}
+
+fn sdk_features<const N: usize>(
+    names: [&str; N],
+    defaults: [f64; N],
+    changes: [f64; N],
+    make: impl Fn([f64; N]) -> feruscad::Result<Design>,
+) {
+    let initial = sdk_initial(make(defaults).unwrap());
+    assert_geometry(&initial, &make(defaults).unwrap());
+    let edits: Vec<_> = names.into_iter().zip(changes).collect();
+    let after = edited(initial.model(), &edits).rebuild().unwrap();
+    assert_eq!(after.model().open_requirements().count(), 0);
+    assert_geometry(&after, &make(changes).unwrap());
+}
+
+#[cfg_attr(test, test)]
+fn sdk_patterns() {
+    use feruscad::{Axis, DimRow};
+    sdk_features(["copies", "pitch"], [3., 6.], [5., 8.], |[n, pitch]| {
+        let mut scope = ParamScope::new();
+        let count = scope.declare_count("copies", n as i32, 2..=8)?;
+        let pitch = scope.declare("pitch", mm(pitch), mm(4.)..=mm(10.))?;
+        let seed = Solid::cylinder_dim(mm(1.), mm(5.), (&pitch, mm(0.), mm(0.)))?;
+        let row = |along| DimRow {
+            along,
+            count: count.dim(),
+            spacing: pitch.dim(),
+        };
+        let axis = Axis {
+            through: Point3::ORIGIN,
+            direction: Direction::Z,
+        };
+        sdk_design(vec![
+            Part::new("row", &seed.in_row_dim(row(Direction::X))?)?,
+            Part::new(
+                "grid",
+                &seed.in_grid_dim(row(Direction::X), row(Direction::Y))?,
+            )?,
+            Part::new("circle", &seed.in_circle_dim(axis, &count)?)?,
+        ])
+        .with_parameters(&scope)
+    });
+}
+
+#[cfg_attr(test, test)]
+fn sdk_profiles() {
+    use feruscad::{CornerJoin, Loop, Path, Point2};
+    sdk_features(["width"], [5.], [7.], |[size]| {
+        let mut scope = ParamScope::new();
+        let w = scope.declare("width", mm(size), mm(4.)..=mm(8.))?;
+        let outline = Path::start(Point2::ORIGIN)?
+            .line_dim((&w, mm(0.)))?
+            .arc_dim((&w + mm(2.), mm(2.)), (&w, mm(4.)))?
+            .line((mm(0.), mm(4.)))?
+            .close()?
+            .drawing();
+        let slot = Loop::slot_dim((mm(-3.), mm(1.)), (mm(5.), mm(3.)), &w)?.drawing();
+        let polygon = Loop::regular_dim(6., &w)?.drawing();
+        let a = Loop::rectangle_dim(&w, mm(8.))?.drawing();
+        let b = Loop::circle(mm(3.))?.drawing().moved((mm(3.), mm(0.5)))?;
+        let mut parts = Vec::new();
+        for (name, drawing) in [
+            ("path", outline),
+            ("slot", slot),
+            ("polygon", polygon),
+            ("union", a.join(&b)?),
+            ("cut", a.cut(&b)?),
+            ("common", a.common(&b)?),
+            ("round", a.offset_dim(&w / 5., CornerJoin::Round)?),
+            ("miter", a.offset_dim(&w / 5., CornerJoin::Miter)?),
+            ("bevel", a.offset_dim(&w / 5., CornerJoin::Bevel)?),
+        ] {
+            parts.push(Part::new(name, &drawing.extrude(mm(2.))?)?);
+        }
+        sdk_design(parts).with_parameters(&scope)
+    });
+}
+
+#[cfg_attr(test, test)]
+fn sdk_shapes() {
+    use feruscad::{Axis, LoftOptions, Loop, Plane, Resize, Wire};
+    sdk_features(["radius"], [1.5], [2.], |[radius]| {
+        let mut scope = ParamScope::new();
+        let r = scope.declare("radius", mm(radius), mm(1.)..=mm(3.))?;
+        let origin = Point3::ORIGIN;
+        let end = Point3::new(mm(0.), mm(0.), mm(8.));
+        let cone = Solid::cone_dim(mm(4.), &r, mm(9.), origin)?;
+        let ball = Solid::sphere_dim(&r, end)?;
+        let disk = Loop::circle_dim(&r)?.drawing();
+        let plane = Plane::level(mm(0.))?;
+        let axis = Axis {
+            through: origin,
+            direction: Direction::Y,
+        };
+        let turned = disk
+            .moved((mm(6.), mm(0.)))?
+            .revolve_on(plane, axis, degrees(145.))?;
+        let sections = [
+            (disk, plane),
+            (Loop::circle(mm(4.))?.drawing(), Plane::level(mm(8.))?),
+        ];
+        let wire = Wire::lines(&[origin, end])?;
+        let block = Solid::block(mm(20.), mm(16.), mm(10.), origin)?.named("stock")?;
+        let stock = Solid::block_dim(&r, mm(4.), mm(5.), origin)?;
+        let top = block.named_faces(&FaceName::feature("stock").end())?;
+        sdk_design(vec![
+            Part::new("cone", &cone)?,
+            Part::new("sphere", &ball)?,
+            Part::new("torus", &Solid::torus_dim(mm(6.), &r, origin)?)?,
+            Part::new("revolve", &turned)?,
+            Part::new("loft", &Solid::loft(&sections, &LoftOptions::default())?)?,
+            Part::new("pipe", &Solid::pipe_along_dim(&wire, &r)?)?,
+            Part::new("hull", &Solid::hull(&[ball, cone.clone()])?)?,
+            Part::new("mirror", &cone.mirrored_dim(Direction::X, &r)?)?,
+            Part::new(
+                "resize",
+                &stock.resized(Resize::x(mm(12.)).in_proportion())?,
+            )?,
+            Part::new("shell", &block.shell_dim(top, &r)?)?,
+            Part::new("hollow", &block.hollow_dim(&r)?)?,
+            Part::new("offset", &block.offset_dim(&r)?)?,
+        ])
+        .with_parameters(&scope)
+    });
+}
+
+#[cfg_attr(test, test)]
+fn sdk_mechanical() {
+    use feruscad::{
+        Brim, CompressionSpring, Gear, GearOptions, Relief, SpringRise, SpringWire, Supports,
+        ThreadSize,
+    };
+    // Each primitive exposes its own captured dimension under a generated prefix.
+    for (name, dimension) in [
+        ("rod", "length"),
+        ("cutter", "length"),
+        ("gear", "thickness"),
+        ("spring", "pitch"),
+    ] {
+        let make = |width: f64| -> feruscad::Result<Design> {
+            let thread = ThreadSize {
+                diameter: mm(8.),
+                pitch: mm(1.25),
+                length: mm(width),
+                clearance: mm(0.2),
+            };
+            let solid = match name {
+                "rod" => Solid::threaded_rod(thread, &Default::default())?,
+                "cutter" => Solid::thread_cutter(thread, &Default::default())?,
+                "gear" => Gear::external(&GearOptions::new(24, mm(1.), mm(0.)), mm(width), None)?
+                    .solid()
+                    .clone(),
+                "spring" => CompressionSpring::new(
+                    SpringWire::Round(mm(1.)),
+                    mm(10.),
+                    3.,
+                    SpringRise::Pitch(mm(width)),
+                )
+                .wind()?
+                .solid()?,
+                _ => unreachable!(),
+            };
+            let part = Part::new(name, &solid)?
+                .with_supports(Supports::FromBed)?
+                .with_pieces(2)?
+                .with_brim(Brim::Width(mm(width)))?
+                .with_relief(Relief::By(mm(width / 50.)))?;
+            Ok(sdk_design(vec![part]))
+        };
+        let initial = sdk_initial(make(5.).unwrap());
+        let mut model = initial.model().clone();
+        for (label, value) in [(dimension, 6.), ("brim", 6.), ("first_layer_relief", 0.12)] {
+            let mut keys = model.parameters().formulas().iter().filter(|(k, _)| {
+                k.as_str()
+                    .split_once('_')
+                    .is_some_and(|(_, suffix)| suffix == label)
+            });
+            let input = &keys.next().unwrap().0;
+            assert!(keys.next().is_none());
+            model = model.with_parameter(input, Formula::mm(value)).unwrap();
+        }
+        let after = model.rebuild().unwrap();
+        for (built, width) in [(&initial, 5.), (&after, 6.)] {
+            assert_geometry(built, &make(width).unwrap());
+            assert_print(built, name, width);
+        }
+    }
+}
+
+#[cfg_attr(test, test)]
+fn check_recovery() {
+    use feruscad::{AssemblyOrder, InsertStep, PartFit};
+    let mut scope = ParamScope::new();
+    let gap = scope.declare("gap", mm(0.3), mm(0.1)..=mm(1.)).unwrap();
+    let travel = scope.declare("travel", mm(0.4), mm(0.)..=mm(1.)).unwrap();
+    let offset = scope.declare("offset", mm(12.), mm(0.)..=mm(30.)).unwrap();
+    let width = scope.declare("width", mm(10.), mm(5.)..=mm(20.)).unwrap();
+    let z = mm(0.);
+    let block = Solid::block(mm(10.), mm(10.), mm(4.), Point3::ORIGIN).unwrap();
+    let base = Part::new("base", &block).unwrap();
+    let cap = Part::new("cap", &block)
+        .unwrap()
+        .with_place((z, z, mm(4.3)))
+        .unwrap();
+    let bar = Solid::block_dim(&width, mm(10.), mm(4.), (&offset, z, mm(8.))).unwrap();
+    let bar = Part::new("bar", &bar).unwrap();
+    let fits = vec![
+        PartFit::clearance_dim(&base, &cap, &gap).unwrap(),
+        PartFit::rests_on_dim(&cap, &base, -Direction::Z, &travel).unwrap(),
+    ];
+    // The bar finishes above the base, but can collide on its way up.
+    let step = InsertStep::new(&bar, Direction::Z, mm(16.)).unwrap();
+    let order = AssemblyOrder::new(&[&base], vec![step]).unwrap();
+    let limit = Requirement::volume_at_most(&bar, Volume::mm3(450.)).unwrap();
+    let design = Design::new(
+        &Printer::unmeasured(),
+        vec![base, cap, bar],
+        fits,
+        vec![order.into(), limit],
+    )
+    .unwrap()
+    .with_parameters(&scope)
+    .unwrap();
+    let initial = sdk_initial(design);
+    let model = initial.model();
+    assert_eq!(model.open_requirements().count(), 0);
+    let mut exercised = 0;
+    for (req, status) in model.requirements() {
+        let (input, bad) = match req.check {
+            Check::Clearance { .. } => ("gap", 0.6),
+            Check::RestsOn { .. } => ("travel", 0.1),
+            Check::AssemblyOrder { .. } => ("offset", 0.),
+            Check::Measured { .. } => ("width", 12.),
+            Check::Formula { .. } if req.name == key("offset_max") => ("offset", 31.),
+            _ => continue,
+        };
+        assert_eq!(*status, Status::Measured);
+        let failed = edited(model, &[(input, bad)]).rebuild().unwrap();
+        assert!(
+            matches!(
+                failed.model().status(&req.name).unwrap(),
+                Status::Failed { .. }
+            ),
+            "{req:?}"
+        );
+        assert_eq!(failed.model().open_requirements().count(), 1);
+        let input = key(input);
+        let original = model.parameters().value(&input).unwrap();
+        let restored = failed
+            .model()
+            .with_parameter(&input, Formula::fixed(original))
+            .unwrap();
+        assert!(matches!(
+            restored.status(&req.name).unwrap(),
+            Status::Invalidated {
+                held_before: false,
+                ..
+            }
+        ));
+        let rebuilt = restored.rebuild().unwrap();
+        assert_eq!(
+            *rebuilt.model().status(&req.name).unwrap(),
+            Status::Measured
+        );
+        assert_eq!(rebuilt.model().open_requirements().count(), 0);
+        exercised += 1;
+    }
+    assert_eq!(exercised, 5);
 }
