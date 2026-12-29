@@ -71,6 +71,7 @@ const MIME = {
   ".3mf": "model/3mf",
   ".step": "application/step",
   ".stl": "model/stl",
+  ".gz": "application/gzip",
 };
 
 const FEATURED_SLUGS = ["phone-stand", "sensor-enclosure", "planetary-gearbox", "drawer-organizer"];
@@ -139,6 +140,8 @@ try {
 
   for (const vp of VIEWPORTS) {
     const errors = [];
+    const wasmRequests = [];
+    const workerRequests = [];
     const context = await browser.newContext({
       viewport: { width: vp.width, height: vp.height },
       hasTouch: vp.hasTouch,
@@ -146,12 +149,14 @@ try {
     });
     context.on("request", (req) => {
       const url = req.url();
+      if (url.includes("feruscad_model.wasm")) wasmRequests.push(url);
+      if (url.includes("model-worker.js")) workerRequests.push(url);
       if (!url.startsWith(`${origin}/`) && !url.startsWith("data:") && !url.startsWith("blob:")) {
         errors.push(`external request: ${url}`);
       }
     });
     const page = await context.newPage();
-    page.setDefaultTimeout(10000);
+    page.setDefaultTimeout(15000);
     page.on("console", (msg) => {
       if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
     });
@@ -162,7 +167,9 @@ try {
 
     await page.goto(`${origin}/`, { waitUntil: "networkidle" });
     assert.equal(await page.getAttribute("#demo-view", "loading"), "lazy");
-    assert.ok(await page.isHidden("#demo-params"), "stage 1 must not render fake sliders");
+    assert.ok(await page.isVisible("#demo-params"), "stage 2 must render live parameter sliders");
+    assert.deepEqual(wasmRequests, [], `${vp.name}: initial load must not fetch WASM`);
+    assert.deepEqual(workerRequests, [], `${vp.name}: initial load must not spawn model worker`);
 
     // verify approved featured 4-model order and More examples lineup
     const lineup = await page.evaluate(() => ({
@@ -275,6 +282,43 @@ try {
         expectedInputs,
         `${demo.slug} Stage 2 input metadata must match model.fcad declarations`,
       );
+
+      // verify rendered slider DOM matches model.fcad parameters and accessibility/touch requirements
+      const sliderDom = await page.evaluate(() => {
+        const inputs = [...document.querySelectorAll("#demo-params input.param-range")];
+        const reset = document.getElementById("demo-params-reset");
+        return {
+          resetDisabled: reset?.disabled ?? null,
+          resetHeight: reset?.getBoundingClientRect().height ?? 0,
+          statusState: document.getElementById("demo-params-status")?.dataset.state ?? "",
+          sliders: inputs.map((el) => ({
+            name: el.dataset.param,
+            min: Number(el.min),
+            max: Number(el.max),
+            value: Number(el.value),
+            step: Number(el.step),
+            hasLabel: Boolean(document.querySelector(`label[for="${el.id}"]`)),
+            height: el.getBoundingClientRect().height,
+          })),
+        };
+      });
+      assert.equal(sliderDom.resetDisabled, true, `${demo.slug} Reset button must start disabled`);
+      assert.equal(sliderDom.statusState, "idle", `${demo.slug} status must start idle`);
+      assert.deepEqual(
+        sliderDom.sliders.map(({ name, min, max, value }) => ({ name, min, max, defaultValue: value })),
+        expectedInputs.map(({ name, min, max, defaultValue }) => ({ name, min, max, defaultValue })),
+        `${demo.slug} rendered sliders must match model.fcad`,
+      );
+      for (const s of sliderDom.sliders) {
+        assert.equal(s.hasLabel, true, `${demo.slug} slider ${s.name} missing associated <label>`);
+        assert.ok(s.step > 0, `${demo.slug} slider ${s.name} step must be positive`);
+        if (vp.isMobile) {
+          assert.ok(s.height >= 44, `${demo.slug} mobile slider ${s.name} touch target too small (${s.height}px)`);
+        }
+      }
+      if (vp.isMobile) {
+        assert.ok(sliderDom.resetHeight >= 44, `${demo.slug} mobile Reset button touch target too small (${sliderDom.resetHeight}px)`);
+      }
 
       if (demo.slug === "wall-bracket") {
         assert.match(meta.orientation, /perpendicular to the arm root/i);
@@ -471,10 +515,285 @@ try {
       }
     }
 
+    // switching through all 7 demos must not fetch WASM or instantiate the worker
+    assert.deepEqual(wasmRequests, [], `${vp.name}: tab switching must not fetch WASM`);
+    assert.deepEqual(workerRequests, [], `${vp.name}: tab switching must not spawn model worker`);
+
+    // planetary-gearbox input drag updates readout live without triggering WASM until change/release
+    await page.click("#d-planetary-gearbox");
+    await page.waitForFunction(() => document.querySelector("#d-planetary-gearbox")?.getAttribute("aria-selected") === "true");
+    await page.locator('#demo-params input[data-param="thickness"]').evaluate((el) => {
+      el.value = "10";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    assert.equal(
+      await page.locator('#demo-params .param-field[data-param="thickness"] .param-value').textContent(),
+      "10 mm",
+      `${vp.name}: planetary-gearbox readout should update live on input`,
+    );
+    assert.equal(
+      await page.locator("#demo-params-status").getAttribute("data-state"),
+      "pending",
+      `${vp.name}: planetary-gearbox should wait for release on input`,
+    );
+    assert.deepEqual(wasmRequests, [], `${vp.name}: planetary-gearbox input must not spawn WASM before release`);
+    await page.click("#demo-params-reset");
+    assert.equal(await page.locator("#demo-params-status").getAttribute("data-state"), "idle");
+    assert.equal(await page.locator("#demo-params-reset").isDisabled(), true);
+
+    // live WASM slider rebuild tests (requires staged feruscad_model.wasm.gz)
+    if (existsSync(join(SITE_DIR, "demos", "feruscad_model.wasm.gz"))) {
+      const readBlobBytes = async (href) => {
+        const arr = await page.evaluate(async (url) => {
+          const res = await fetch(url);
+          return [...new Uint8Array(await res.arrayBuffer())];
+        }, href);
+        return Buffer.from(arr);
+      };
+      const readBlobText = async (href) =>
+        page.evaluate(async (url) => (await fetch(url)).text(), href);
+
+      // 1) drawer-organizer live rebuild: width=200mm, cols=4
+      await page.click("#d-drawer-organizer");
+      await page.waitForFunction(
+        () => document.querySelector("#d-drawer-organizer")?.getAttribute("aria-selected") === "true" &&
+          (document.getElementById("demo-source")?.textContent || "").includes("input width: Length = 140mm"),
+      );
+      const staticTray3mf = readFileSync(join(SITE_DIR, "demos", "drawer-organizer", "drawer-organizer.3mf"));
+
+      await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+        el.value = "200";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await page.locator('#demo-params input[data-param="cols"]').evaluate((el) => {
+        el.value = "4";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      await page.waitForFunction(
+        () => document.getElementById("demo-params-status")?.dataset.state === "ready",
+        null,
+        { timeout: 30000 },
+      );
+
+      assert.equal(wasmRequests.length, 1, `${vp.name}: WASM should be fetched lazily exactly once`);
+      assert.equal(workerRequests.length, 1, `${vp.name}: worker should be spawned lazily exactly once`);
+      assert.match(await page.locator("#demo-params-status").textContent(), /Updated locally \(\d+ ms\)/);
+      assert.equal(await page.locator("#demo-params-reset").isDisabled(), false);
+
+      const trayAfter = await page.evaluate(() => ({
+        href3mf: document.getElementById("demo-3mf").getAttribute("href"),
+        hrefFcad: document.getElementById("demo-get").getAttribute("href"),
+        exportCmd: document.getElementById("demo-export").textContent,
+        source: document.getElementById("demo-source").textContent,
+        check: document.getElementById("demo-check").textContent,
+        cadHidden: document.getElementById("demo-cad-menu").hidden,
+        cadNote: document.getElementById("demo-cad-note").textContent,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      assert.ok(trayAfter.href3mf.startsWith("blob:"), `${vp.name}: drawer-organizer .3mf must be a blob URL`);
+      assert.ok(trayAfter.hrefFcad.startsWith("blob:"), `${vp.name}: drawer-organizer .fcad must be a blob URL`);
+      assert.equal(trayAfter.exportCmd, "feruscad export drawer-organizer.fcad width=200mm cols=4");
+      assert.ok(trayAfter.source.includes("input width: Length = 200mm"), "patched source must reflect width=200mm");
+      assert.ok(trayAfter.source.includes("input cols: Int = 4"), "patched source must reflect cols=4");
+      assert.ok(trayAfter.check.includes("ok"), "live check output must include ok");
+      assert.ok(trayAfter.scrollWidth <= trayAfter.innerWidth, `${vp.name}: drawer-organizer overflow after rebuild`);
+      if (!trayAfter.cadHidden) {
+        assert.match(trayAfter.cadNote, /current slider settings/i);
+        assert.match(trayAfter.cadNote, /default dimensions/i);
+      }
+
+      const trayBlob3mf = await readBlobBytes(trayAfter.href3mf);
+      assert.ok(trayBlob3mf.length > 500, "rebuilt drawer-organizer .3mf too small");
+      assert.deepEqual(
+        [trayBlob3mf[0], trayBlob3mf[1], trayBlob3mf[2], trayBlob3mf[3]],
+        [0x50, 0x4b, 0x03, 0x04],
+        "rebuilt drawer-organizer .3mf must start with ZIP magic",
+      );
+      assert.ok(!trayBlob3mf.equals(staticTray3mf), "rebuilt drawer-organizer .3mf bytes must differ from static .3mf");
+
+      const trayBlobFcad = await readBlobText(trayAfter.hrefFcad);
+      assert.ok(trayBlobFcad.includes("input width: Length = 200mm"), "downloaded .fcad must contain width=200mm");
+      assert.ok(trayBlobFcad.includes("input cols: Int = 4"), "downloaded .fcad must contain cols=4");
+
+      await page.waitForFunction(() => {
+        const frame = document.getElementById("demo-view");
+        try {
+          const doc = frame.contentDocument;
+          return frame.contentWindow.location.protocol === "blob:" &&
+            doc?.readyState === "complete" &&
+            !!doc.getElementById("controls") &&
+            !doc.getElementById("fallback")?.classList.contains("show");
+        } catch {
+          return false;
+        }
+      });
+
+      if (SCREENSHOT_DIR) {
+        await page.locator("#demo-params").scrollIntoViewIfNeeded();
+        await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-drawer-organizer-rebuilt.png`), fullPage: false });
+      }
+
+      // Reset restores static downloads, viewer, source, export command, and CAD note
+      await page.click("#demo-params-reset");
+      await page.waitForFunction(() => {
+        const frame = document.getElementById("demo-view");
+        try {
+          return frame.contentWindow.location.pathname.endsWith("/demos/drawer-organizer/viewer.html") &&
+            frame.contentDocument?.readyState === "complete";
+        } catch {
+          return false;
+        }
+      });
+      const trayReset = await page.evaluate(() => ({
+        resetDisabled: document.getElementById("demo-params-reset").disabled,
+        statusState: document.getElementById("demo-params-status").dataset.state,
+        widthVal: document.querySelector('#demo-params input[data-param="width"]').value,
+        colsVal: document.querySelector('#demo-params input[data-param="cols"]').value,
+        href3mf: document.getElementById("demo-3mf").getAttribute("href"),
+        hrefFcad: document.getElementById("demo-get").getAttribute("href"),
+        exportCmd: document.getElementById("demo-export").textContent,
+        source: document.getElementById("demo-source").textContent,
+        cadHidden: document.getElementById("demo-cad-menu").hidden,
+        cadNote: document.getElementById("demo-cad-note").textContent,
+      }));
+      assert.equal(trayReset.resetDisabled, true);
+      assert.equal(trayReset.statusState, "idle");
+      assert.equal(trayReset.widthVal, "140");
+      assert.equal(trayReset.colsVal, "3");
+      assert.equal(trayReset.href3mf, "demos/drawer-organizer/drawer-organizer.3mf");
+      assert.equal(trayReset.hrefFcad, "demos/drawer-organizer/model.fcad");
+      assert.equal(trayReset.exportCmd, "feruscad export drawer-organizer.fcad width=180mm cols=4");
+      assert.ok(trayReset.source.includes("input width: Length = 140mm"));
+      if (!trayReset.cadHidden) {
+        assert.doesNotMatch(trayReset.cadNote, /current slider settings/i);
+      }
+
+      // 2) phone-stand live rebuild: width=90mm + postMessage check on rebuilt viewer + return-to-default via slider
+      await page.click("#d-phone-stand");
+      await page.waitForFunction(
+        () => document.querySelector("#d-phone-stand")?.getAttribute("aria-selected") === "true" &&
+          (document.getElementById("demo-source")?.textContent || "").includes("input width: Length = 76mm"),
+      );
+      const staticStand3mf = readFileSync(join(SITE_DIR, "demos", "phone-stand", "phone-stand.3mf"));
+
+      await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+        el.value = "90";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await page.waitForFunction(
+        () => document.getElementById("demo-params-status")?.dataset.state === "ready",
+        null,
+        { timeout: 30000 },
+      );
+
+      assert.equal(wasmRequests.length, 1, `${vp.name}: WASM must remain cached across demos`);
+      const standAfter = await page.evaluate(() => ({
+        href3mf: document.getElementById("demo-3mf").getAttribute("href"),
+        hrefFcad: document.getElementById("demo-get").getAttribute("href"),
+        exportCmd: document.getElementById("demo-export").textContent,
+        source: document.getElementById("demo-source").textContent,
+        check: document.getElementById("demo-check").textContent,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      assert.ok(standAfter.href3mf.startsWith("blob:"));
+      assert.ok(standAfter.hrefFcad.startsWith("blob:"));
+      assert.equal(standAfter.exportCmd, "feruscad export phone-stand.fcad width=90mm");
+      assert.ok(standAfter.source.includes("input width: Length = 90mm"));
+      assert.ok(standAfter.check.includes("ok"));
+      assert.ok(standAfter.scrollWidth <= standAfter.innerWidth, `${vp.name}: phone-stand overflow after rebuild`);
+
+      const standBlob3mf = await readBlobBytes(standAfter.href3mf);
+      assert.ok(standBlob3mf.length > 500);
+      assert.deepEqual([standBlob3mf[0], standBlob3mf[1], standBlob3mf[2], standBlob3mf[3]], [0x50, 0x4b, 0x03, 0x04]);
+      assert.ok(!standBlob3mf.equals(staticStand3mf), "rebuilt phone-stand .3mf bytes must differ from static .3mf");
+
+      const standBlobFcad = await readBlobText(standAfter.hrefFcad);
+      assert.ok(standBlobFcad.includes("input width: Length = 90mm"));
+
+      await page.waitForFunction(() => {
+        const frame = document.getElementById("demo-view");
+        try {
+          const doc = frame.contentDocument;
+          return frame.contentWindow.location.protocol === "blob:" &&
+            doc?.readyState === "complete" &&
+            !!doc.getElementById("explodeVal") &&
+            !doc.getElementById("fallback")?.classList.contains("show");
+        } catch {
+          return false;
+        }
+      });
+
+      // confirm same-origin postMessage still controls the rebuilt multi-part viewer
+      await page.evaluate(() => {
+        document.getElementById("demo-view").contentWindow.postMessage(
+          { type: "fcad:viewer", action: "explode", percent: 50 },
+          window.location.origin,
+        );
+      });
+      await page.waitForFunction(
+        () => document.getElementById("demo-view").contentDocument?.getElementById("explodeVal")?.textContent === "50%",
+      );
+      await page.evaluate(() => {
+        document.getElementById("demo-view").contentWindow.postMessage(
+          { type: "fcad:viewer", action: "assemble" },
+          window.location.origin,
+        );
+      });
+      await page.waitForFunction(
+        () => document.getElementById("demo-view").contentDocument?.getElementById("explodeVal")?.textContent === "0%",
+      );
+
+      if (SCREENSHOT_DIR) {
+        await page.locator("#demo-params").scrollIntoViewIfNeeded();
+        await page.screenshot({ path: join(SCREENSHOT_DIR, `${vp.name}-phone-stand-rebuilt.png`), fullPage: false });
+      }
+
+      // returning slider to default restores static files automatically
+      await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+        el.value = "76";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await page.waitForFunction(() => document.getElementById("demo-3mf")?.getAttribute("href") === "demos/phone-stand/phone-stand.3mf");
+      assert.equal(await page.locator("#demo-params-reset").isDisabled(), true);
+      assert.equal(await page.locator("#demo-params-status").getAttribute("data-state"), "idle");
+
+      // 3) stale-switch safety: start a rebuild on phone-stand and immediately switch to wall-bracket
+      await page.locator('#demo-params input[data-param="width"]').evaluate((el) => {
+        el.value = "88";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await page.click("#d-wall-bracket");
+      await page.waitForFunction(
+        () => document.querySelector("#d-wall-bracket")?.getAttribute("aria-selected") === "true" &&
+          (document.getElementById("demo-source")?.textContent || "").includes("input width: Length = 44mm"),
+      );
+      await page.waitForTimeout(500);
+      const staleCheck = await page.evaluate(() => ({
+        slug: window.FERUSCAD_SHOWCASE.getActiveSlug(),
+        href3mf: document.getElementById("demo-3mf").getAttribute("href"),
+        hrefFcad: document.getElementById("demo-get").getAttribute("href"),
+        exportCmd: document.getElementById("demo-export").textContent,
+        statusState: document.getElementById("demo-params-status").dataset.state,
+        resetDisabled: document.getElementById("demo-params-reset").disabled,
+      }));
+      assert.equal(staleCheck.slug, "wall-bracket");
+      assert.equal(staleCheck.href3mf, "demos/wall-bracket/wall-bracket.3mf", "stale rebuild must not overwrite wall-bracket .3mf");
+      assert.equal(staleCheck.hrefFcad, "demos/wall-bracket/model.fcad", "stale rebuild must not overwrite wall-bracket .fcad");
+      assert.equal(staleCheck.exportCmd, "feruscad export wall-bracket.fcad width=60mm");
+      assert.equal(staleCheck.statusState, "idle");
+      assert.equal(staleCheck.resetDisabled, true);
+    }
+
     // verify Stage 2 FERUSCAD_SHOWCASE hook token/slug guarding, ABA protection, atomic validation, and happy-path updates
     const firstToken = await page.evaluate(() => window.FERUSCAD_SHOWCASE.getSelectionToken());
     const firstSlug = await page.evaluate(() => window.FERUSCAD_SHOWCASE.getActiveSlug());
-    await page.locator('[data-demo="wall-bracket"]').click();
+    const otherSlug = firstSlug === "wall-bracket" ? "spur-gears" : "wall-bracket";
+    await page.locator(`[data-demo="${otherSlug}"]`).click();
     await page.locator(`[data-demo="${firstSlug}"]`).click();
 
     const hookChecks = await page.evaluate((staleToken) => {
@@ -491,12 +810,18 @@ try {
         api.setExportCommand("wrong-slug", "bad", token) === false &&
         api.setSourceText("wrong-slug", "bad", token) === false &&
         api.setCheckText("wrong-slug", "bad", token) === false &&
+        api.setViewerHtml("wrong-slug", "<html></html>", token) === false &&
+        api.setCustomCadNote("wrong-slug", true, token) === false &&
+        api.restoreDefaults("wrong-slug", token) === false &&
         api.setDownloads("wrong-slug", { threemfUrl: "blob:x", fcadUrl: "blob:y" }, token) === false;
       const staleTokenIgnored =
         token !== staleToken &&
         api.setExportCommand(active, "stale-cmd", staleToken) === false &&
         api.setSourceText(active, "stale-src", staleToken) === false &&
         api.setCheckText(active, "stale-chk", staleToken) === false &&
+        api.setViewerHtml(active, "<html></html>", staleToken) === false &&
+        api.setCustomCadNote(active, true, staleToken) === false &&
+        api.restoreDefaults(active, staleToken) === false &&
         api.setDownloads(active, { threemfUrl: "blob:x", fcadUrl: "blob:y" }, staleToken) === false &&
         api.setExportCommand(active, "missing-token") === false &&
         document.getElementById("demo-export").textContent === origCmd;

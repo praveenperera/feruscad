@@ -4,7 +4,8 @@ Static pages with no framework. Build the converter before serving or deploying 
 
 | File | Made by |
 | --- | --- |
-| `index.html`, `style.css`, `app.js`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `index.html`, `style.css`, `app.js`, `demos/sliders.js`, `demos/model-client.js`, `demos/model-worker.js`, `llms.txt`, `demos/*/model.fcad` | hand |
+| `demos/feruscad_model.wasm`, `demos/feruscad_model.wasm.gz` | `build-showcase-wasm.sh` (generated locally, excluded from Git) |
 | `demos/*/viewer.html`, `demos/*/check.txt`, `demos/*/preview.png`, `demos/*/<slug>.3mf`, `llms-full.txt` | `build.sh` |
 | `demos/*/render.webp` | Studio render of the assembled mesh from the corresponding viewer, with the enclosure lid raised |
 | `demos/*/downloads/` | Verified multi-format CAD downloads (`downloads.json` + STEP/FCStd/F3D/SLDPRT/IPT/Parasolid/STL), made by `build-downloads.sh` (generated locally, excluded from Git) |
@@ -42,6 +43,7 @@ The model tabs fetch their source and check results over HTTP.
 Use **View in 3D** to open the gear assembly. Try **Explode**, **Cross-section** and the build plate.
 On a touch screen, tap the viewer to enable rotation. Scroll it out of view to restore page scrolling over the model.
 Switch between models with the arrow keys. For each model, compare **Source** and **Check results** with the files in its demo folder.
+Adjust the parameter sliders below the 3D view to rebuild geometry, printability checks, and matching `.3mf`/`.fcad` downloads locally in WebAssembly (loaded lazily on first slider edit; requires `site/build-showcase-wasm.sh` for local preview).
 Download the model and run the export command below it from the download folder.
 
 ## Rebuild the demos and the docs
@@ -73,9 +75,9 @@ Set `CHROMIUM` if the browser executable is outside the Playwright cache, and `S
 
 Production uses Cloudflare Workers static assets on `feruscad.com` and `www.feruscad.com`.
 Build the converter from the same revision as the site. Stage the committed HTML, CSS, JavaScript,
-icon, fonts with their license, agent guides and demos together with `convert/feruscad_wasm.wasm.gz`
-and `convert/feruscad_wasm_cadmpeg.wasm.gz`.
-Exclude both raw `.wasm` files. The build checks the [25 MiB limit per static asset](https://developers.cloudflare.com/workers/platform/limits/#static-assets).
+icon, fonts with their license, agent guides and demos together with `convert/feruscad_wasm.wasm.gz`,
+`convert/feruscad_wasm_cadmpeg.wasm.gz`, and `demos/feruscad_model.wasm.gz`.
+Exclude raw `.wasm` files. The build checks the [25 MiB limit per static asset](https://developers.cloudflare.com/workers/platform/limits/#static-assets).
 Keep the directory layout and leave out build scripts, dotfiles and this README.
 
 Run `wrangler deploy` with the existing worker configuration pointing at the staged directory.

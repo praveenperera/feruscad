@@ -14,10 +14,10 @@ const PARTS = {
       testing: "Not physically printed or verified yet. Hinge clearance (0.3 mm min across 45°–75°) and drop-in assembly are verified in CAD; no printed photos yet.",
     },
     inputs: [
-      { name: "width", doc: "Overall width", kind: "length", defaultValue: 76, min: 65, max: 95, unit: "mm" },
-      { name: "angle", doc: "Backrest angle above the desk", kind: "angle", defaultValue: 60, min: 45, max: 75, unit: "deg" },
-      { name: "thickness", doc: "Base and backrest thickness", kind: "length", defaultValue: 4, min: 3, max: 5, unit: "mm" },
-      { name: "lip", doc: "Phone stop above the deck", kind: "length", defaultValue: 13, min: 10, max: 18, unit: "mm" },
+      { name: "width", label: "Width", doc: "Overall width", kind: "length", defaultValue: 76, min: 65, max: 95, step: 1, unit: "mm" },
+      { name: "angle", label: "Backrest angle", doc: "Backrest angle above the desk", kind: "angle", defaultValue: 60, min: 45, max: 75, step: 1, unit: "deg" },
+      { name: "thickness", label: "Plate thickness", doc: "Base and backrest thickness", kind: "length", defaultValue: 4, min: 3, max: 5, step: 0.5, unit: "mm" },
+      { name: "lip", label: "Lip height", doc: "Phone stop above the deck", kind: "length", defaultValue: 13, min: 10, max: 18, step: 1, unit: "mm" },
     ],
   },
   "sensor-enclosure": {
@@ -33,9 +33,9 @@ const PARTS = {
       testing: "Neither PLA nor PETG has been physically verified yet. Seated clearances and printability are verified in CAD; no printed photos yet.",
     },
     inputs: [
-      { name: "board_x", doc: "Board width (X)", kind: "length", defaultValue: 50, min: 36, max: 100, unit: "mm" },
-      { name: "board_y", doc: "Board depth (Y)", kind: "length", defaultValue: 30, min: 26, max: 70, unit: "mm" },
-      { name: "room", doc: "Interior height from floor to lid", kind: "length", defaultValue: 20, min: 18, max: 40, unit: "mm" },
+      { name: "board_x", label: "Board width", doc: "Board width (X)", kind: "length", defaultValue: 50, min: 36, max: 100, step: 1, unit: "mm" },
+      { name: "board_y", label: "Board depth", doc: "Board depth (Y)", kind: "length", defaultValue: 30, min: 26, max: 70, step: 1, unit: "mm" },
+      { name: "room", label: "Interior height", doc: "Interior height from floor to lid", kind: "length", defaultValue: 20, min: 18, max: 40, step: 1, unit: "mm" },
     ],
   },
   "planetary-gearbox": {
@@ -50,10 +50,11 @@ const PARTS = {
       constraints: "Use an external support to hold the ring concentric (4 mm above the desk) and center the sun shaft. Check tooth edges and bores for stringing, keep gears upright, and run light loads since PLA softens under friction.",
       testing: "Not physically printed or run-in tested yet. Both gear meshes (0.28 mm min gap), upright support, and five-step assembly order are verified in CAD; no printed photos yet.",
     },
+    slowRebuild: true,
     inputs: [
-      { name: "module", doc: "Tooth size", kind: "length", defaultValue: 1.6, min: 1.5, max: 2, unit: "mm" },
-      { name: "thickness", doc: "Gear face width", kind: "length", defaultValue: 8, min: 6, max: 12, unit: "mm" },
-      { name: "backlash", doc: "Backlash at the pitch circle", kind: "length", defaultValue: 0.3, min: 0.25, max: 0.4, unit: "mm" },
+      { name: "module", label: "Gear module", doc: "Tooth size", kind: "length", defaultValue: 1.6, min: 1.5, max: 2, step: 0.1, unit: "mm" },
+      { name: "thickness", label: "Gear thickness", doc: "Gear face width", kind: "length", defaultValue: 8, min: 6, max: 12, step: 1, unit: "mm" },
+      { name: "backlash", label: "Backlash", doc: "Backlash at the pitch circle", kind: "length", defaultValue: 0.3, min: 0.25, max: 0.4, step: 0.05, unit: "mm" },
     ],
   },
   "drawer-organizer": {
@@ -69,12 +70,12 @@ const PARTS = {
       testing: "Not physically printed or verified yet. Printability and volume across parameter ranges are verified in CAD; no printed photos yet.",
     },
     inputs: [
-      { name: "width", doc: "Overall width", kind: "length", defaultValue: 140, min: 80, max: 220, unit: "mm" },
-      { name: "depth", doc: "Overall depth", kind: "length", defaultValue: 100, min: 80, max: 220, unit: "mm" },
-      { name: "height", doc: "Overall height", kind: "length", defaultValue: 40, min: 25, max: 65, unit: "mm" },
-      { name: "cols", doc: "Compartments across", kind: "int", defaultValue: 3, min: 1, max: 4, unit: "" },
-      { name: "rows", doc: "Compartments front to back", kind: "int", defaultValue: 2, min: 1, max: 3, unit: "" },
-      { name: "wall", doc: "Floor, sides and dividers", kind: "length", defaultValue: 2.4, min: 2, max: 4, unit: "mm" },
+      { name: "width", label: "Width", doc: "Overall width", kind: "length", defaultValue: 140, min: 80, max: 220, step: 1, unit: "mm" },
+      { name: "depth", label: "Depth", doc: "Overall depth", kind: "length", defaultValue: 100, min: 80, max: 220, step: 1, unit: "mm" },
+      { name: "height", label: "Height", doc: "Overall height", kind: "length", defaultValue: 40, min: 25, max: 65, step: 1, unit: "mm" },
+      { name: "cols", label: "Columns", doc: "Compartments across", kind: "int", defaultValue: 3, min: 1, max: 4, step: 1, unit: "" },
+      { name: "rows", label: "Rows", doc: "Compartments front to back", kind: "int", defaultValue: 2, min: 1, max: 3, step: 1, unit: "" },
+      { name: "wall", label: "Wall thickness", doc: "Floor, sides and dividers", kind: "length", defaultValue: 2.4, min: 2, max: 4, step: 0.2, unit: "mm" },
     ],
   },
   "wall-bracket": {
@@ -90,9 +91,9 @@ const PARTS = {
       testing: "Not physically printed or load-tested yet. Verified in CAD with default printer tolerances; no printed photos yet.",
     },
     inputs: [
-      { name: "width", doc: "Bracket width along the wall", kind: "length", defaultValue: 44, min: 40, max: 100, unit: "mm" },
-      { name: "reach", doc: "Arm depth from the wall", kind: "length", defaultValue: 55, min: 45, max: 80, unit: "mm" },
-      { name: "height", doc: "Backplate height along the wall", kind: "length", defaultValue: 65, min: 55, max: 100, unit: "mm" },
+      { name: "width", label: "Width", doc: "Bracket width along the wall", kind: "length", defaultValue: 44, min: 40, max: 100, step: 1, unit: "mm" },
+      { name: "reach", label: "Reach", doc: "Arm depth from the wall", kind: "length", defaultValue: 55, min: 45, max: 80, step: 1, unit: "mm" },
+      { name: "height", label: "Height", doc: "Backplate height along the wall", kind: "length", defaultValue: 65, min: 55, max: 100, step: 1, unit: "mm" },
     ],
   },
   "barrel-hinge": {
@@ -108,7 +109,7 @@ const PARTS = {
       testing: "Not physically printed or break-free tested yet. Two-body separation (0.35 mm gap) and first-layer bed clearance are verified in CAD; no printed photos yet.",
     },
     inputs: [
-      { name: "reach", doc: "Distance from the hinge axis to each leaf edge", kind: "length", defaultValue: 32, min: 28, max: 60, unit: "mm" },
+      { name: "reach", label: "Leaf reach", doc: "Distance from the hinge axis to each leaf edge", kind: "length", defaultValue: 32, min: 28, max: 60, step: 1, unit: "mm" },
     ],
   },
   "spur-gears": {
@@ -124,8 +125,8 @@ const PARTS = {
       testing: "Not physically printed or run-in tested yet. Full 360° tooth clearance (0.19 mm min) and two-step assembly order are verified in CAD; no printed photos yet.",
     },
     inputs: [
-      { name: "teeth", doc: "Teeth on the larger gear", kind: "int", defaultValue: 36, min: 24, max: 60, unit: "" },
-      { name: "thickness", doc: "Gear thickness", kind: "length", defaultValue: 8, min: 5, max: 15, unit: "mm" },
+      { name: "teeth", label: "Wheel teeth", doc: "Teeth on the larger gear", kind: "int", defaultValue: 36, min: 24, max: 60, step: 1, unit: "" },
+      { name: "thickness", label: "Gear thickness", doc: "Gear thickness", kind: "length", defaultValue: 8, min: 5, max: 15, step: 1, unit: "mm" },
     ],
   },
 };
@@ -233,7 +234,12 @@ let shown = "";
 let selectionToken = 0;
 let sourceToken = 0;
 let checkToken = 0;
-const activeBlobUrls = { threemf: null, fcad: null };
+let viewerCustomized = false;
+let cadNoteBase = "Verified offline readback; native desktop CAD app opening not yet verified. CAD files below contain fixed solids—use the .fcad source to change dimensions.";
+let cadHasPartOnly = false;
+let cadCustomActive = false;
+const activeBlobUrls = { threemf: null, fcad: null, viewer: null };
+const staticTextCache = new Map();
 
 function isCurrent(slug, token) {
   return Boolean(slug) && slug === shown && token === selectionToken;
@@ -243,6 +249,58 @@ function swapBlobUrl(slot, nextUrl) {
   const prev = activeBlobUrls[slot];
   if (prev && prev !== nextUrl) URL.revokeObjectURL(prev);
   activeBlobUrls[slot] = nextUrl || null;
+}
+
+function navigateViewer(view, url) {
+  view.removeAttribute("srcdoc");
+  // keep viewer updates out of the browser history
+  try {
+    view.contentWindow.location.replace(url);
+  } catch {
+    view.src = url;
+  }
+}
+
+function renderCadNote() {
+  const note = byId("demo-cad-note");
+  if (!note) return;
+  if (!cadCustomActive) {
+    note.textContent = cadNoteBase;
+    return;
+  }
+  note.textContent = cadHasPartOnly
+    ? "Download .3mf and Download .fcad above reflect your current slider settings. Static multi-format CAD files below reflect default dimensions (full assemblies where supported and individual parts where a format accepts one solid; fixed solids; verified offline readback; native desktop CAD app opening not yet verified)."
+    : "Download .3mf and Download .fcad above reflect your current slider settings. Static multi-format CAD files below reflect default dimensions and contain fixed solids (verified offline readback; native desktop CAD app opening not yet verified).";
+}
+
+function setCustomCadNote(slug, isCustom, token = undefined) {
+  if (!isCurrent(slug, token)) return false;
+  cadCustomActive = Boolean(isCustom);
+  renderCadNote();
+  return true;
+}
+
+function setViewerHtml(slug, html = null, token = undefined) {
+  if (!isCurrent(slug, token)) return false;
+  const view = byId("demo-view");
+  const openLink = byId("demo-open");
+  if (html != null) {
+    // use a same-origin blob URL so contentDocument, postMessage, and Full screen all work
+    const viewerUrl = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    swapBlobUrl("viewer", viewerUrl);
+    viewerCustomized = true;
+    openLink.href = viewerUrl;
+    navigateViewer(view, viewerUrl);
+    return true;
+  }
+  const staticPath = `demos/${slug}/viewer.html`;
+  swapBlobUrl("viewer", null);
+  openLink.href = staticPath;
+  if (viewerCustomized) {
+    viewerCustomized = false;
+    navigateViewer(view, new URL(staticPath, location.href).href);
+  }
+  return true;
 }
 
 function setDownloads(slug, overrides = null, token = undefined) {
@@ -270,11 +328,20 @@ function setDownloads(slug, overrides = null, token = undefined) {
 }
 
 async function fill(node, slug, file, paint, getToken, expectedToken) {
+  const key = `${slug}/${file}`;
+  if (staticTextCache.has(key)) {
+    if (shown === slug && getToken() === expectedToken) {
+      node.replaceChildren(paint(staticTextCache.get(key)));
+      node.parentElement.scrollTo(0, 0);
+    }
+    return;
+  }
   try {
     node.textContent = "Loading…";
     const answer = await fetch(`demos/${slug}/${file}`);
     if (!answer.ok) throw new Error(String(answer.status));
     const text = await answer.text();
+    staticTextCache.set(key, text);
     if (shown === slug && getToken() === expectedToken) node.replaceChildren(paint(text));
   } catch {
     if (shown !== slug || getToken() !== expectedToken) return;
@@ -284,6 +351,20 @@ async function fill(node, slug, file, paint, getToken, expectedToken) {
     node.replaceChildren("Could not load ", link, ". Open it directly.");
   }
   if (shown === slug && getToken() === expectedToken) node.parentElement.scrollTo(0, 0);
+}
+
+function restoreDefaults(slug, token = undefined) {
+  if (!isCurrent(slug, token)) return false;
+  const part = PARTS[slug];
+  byId("demo-export").textContent = `feruscad export ${slug}.fcad ${part.parameter}`;
+  setDownloads(slug, null, token);
+  setViewerHtml(slug, null, token);
+  setCustomCadNote(slug, false, token);
+  const mySourceToken = ++sourceToken;
+  const myCheckToken = ++checkToken;
+  fill(byId("demo-source"), slug, "model.fcad", colored, () => sourceToken, mySourceToken);
+  fill(byId("demo-check"), slug, "check.txt", answered, () => checkToken, myCheckToken);
+  return true;
 }
 
 const FORMAT_LABELS = {
@@ -345,9 +426,11 @@ async function loadCadDownloads(slug, expectedToken) {
     list.replaceChildren(fragment);
     count.textContent = String(items.length);
     const hasPartOnly = items.some((entry) => entry.scope === "part") && items.some((entry) => entry.scope === "assembly");
-    note.textContent = hasPartOnly
+    cadHasPartOnly = hasPartOnly;
+    cadNoteBase = hasPartOnly
       ? "Verified offline readback; native desktop CAD app opening not yet verified. Multi-part models include full assemblies where supported and individual parts where a format accepts one solid. CAD files contain fixed solids—use the .fcad source to change dimensions."
       : "Verified offline readback; native desktop CAD app opening not yet verified. CAD files below contain fixed solids—use the .fcad source to change dimensions.";
+    renderCadNote();
     menu.hidden = false;
   } catch {
     if (isCurrent(slug, expectedToken)) menu.hidden = true;
@@ -362,6 +445,9 @@ function show(tab) {
   const mySelectionToken = ++selectionToken;
   const mySourceToken = ++sourceToken;
   const myCheckToken = ++checkToken;
+  cadCustomActive = false;
+  swapBlobUrl("viewer", null);
+  viewerCustomized = false;
   const folder = `demos/${slug}`;
   byId("demo").setAttribute("aria-labelledby", tab.id);
   const part = PARTS[slug];
@@ -386,12 +472,7 @@ function show(tab) {
   const view = byId("demo-view");
   view.title = `Interactive 3D view: ${tab.textContent.trim()}`;
   view.closest(".stage").querySelector(".shield")?.removeAttribute("hidden");
-  // keep tab changes out of the browser history
-  try {
-    view.contentWindow.location.replace(new URL(`${folder}/viewer.html`, location.href));
-  } catch {
-    view.src = `${folder}/viewer.html`;
-  }
+  navigateViewer(view, new URL(`${folder}/viewer.html`, location.href).href);
 }
 
 // clean integration surface for interactive parameter sliders in stage 2
@@ -401,7 +482,11 @@ window.FERUSCAD_SHOWCASE = {
   getSelectionToken: () => selectionToken,
   getParameters: (slug = shown) => (PARTS[slug]?.inputs || []).map((item) => ({ ...item })),
   getParamsSlot: () => byId("demo-params"),
+  getCachedStaticText: (slug, file) => staticTextCache.get(`${slug}/${file}`),
   setDownloads: (slug, overrides = null, token = undefined) => setDownloads(slug, overrides, token),
+  setViewerHtml: (slug, html = null, token = undefined) => setViewerHtml(slug, html, token),
+  setCustomCadNote: (slug, isCustom, token = undefined) => setCustomCadNote(slug, isCustom, token),
+  restoreDefaults: (slug, token = undefined) => restoreDefaults(slug, token),
   setExportCommand: (slug, text, token = undefined) => {
     if (!isCurrent(slug, token)) return false;
     byId("demo-export").textContent = text;
