@@ -53,12 +53,8 @@ async function handle({ protocol: version, file, ...request }) {
     if (extendedSources.includes(extension)) engine = await extended();
     let reply = engine.call(open, bytes);
     if (!engine.extended && unrecognizedArchive(bytes, reply.report)) {
-      try {
-        engine = await extended();
-        reply = engine.call(open, bytes);
-      } catch (error) {
-        if (!(error instanceof DownloadError)) throw error;
-      }
+      engine = await extended();
+      reply = engine.call(open, bytes);
     }
     if (reply.handle) {
       // only retain a snapshot when this input format can switch to the IPT writer

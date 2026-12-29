@@ -89,8 +89,11 @@ function restart(reason, replacement) {
         text("status", "Loading Inventor and Fusion 360 support…");
         break;
       case "unavailable": {
-        showCommand(current?.command);
-        const advice = current?.command
+        const command = current?.command || (current?.file
+          ? destination(current.file.name, { target: { format: "glb" } }, current.unit).command
+          : null);
+        showCommand(command);
+        const advice = command
           ? "Check your connection and try again, or use the local command below."
           : "Check your connection and try again.";
         state("refused", "Could not load Inventor and Fusion 360 support. " + advice);
@@ -302,12 +305,6 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
     list.append(entry);
   }
   if (refused) {
-    const isTriangleLimit = /triangle/i.test(message || "");
-    const limitMessage = isTriangleLimit
-      ? "The browser limit is 500,000 triangles."
-      : message
-        ? message[0].toUpperCase() + message.slice(1).replace(/\.?$/, ".")
-        : "Conversion exceeded a browser resource limit.";
     const limitAdvice = current?.command
       ? " Select fewer parts or use the local command below."
       : " Select fewer parts or export a smaller file.";
@@ -316,7 +313,7 @@ function showReport({ report, message, artifact, preview: buffer, preview_format
         ? "None of the items in this file can be converted."
         : "Some parts are missing. Select complete items to export a subset.",
       one_solid_required: "For Inventor IPT, select one solid and only one placement.",
-      limit_exceeded: limitMessage + limitAdvice,
+      limit_exceeded: "The browser limit is 500,000 triangles." + limitAdvice,
       unit_required: "Choose a drawing unit to set the file scale.",
       repair_required: 'Review the STEP repairs in the conversion plan, then check "Accept listed STEP repairs" above the Convert button to continue.',
     };

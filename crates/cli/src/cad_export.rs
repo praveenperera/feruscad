@@ -155,9 +155,9 @@ impl<'a> CadRequest<'a> {
             let loss = multi_body_transfer(name, &bodies, bodies_merged);
             if self.mode == HistoryMode::Strict {
                 let hint = if disconnected && any_single_solid_only {
-                    "Use --step or --fcstd to keep separate bodies and colors, or export with --f3d --cad-history allow-fixed (Inventor and SOLIDWORKS require one connected solid)."
+                    "Export --step without --cad-history strict, or use --fcstd or --f3d with --cad-history allow-fixed (Inventor and SOLIDWORKS require one connected solid)."
                 } else {
-                    "Pass --cad-history allow-fixed (the default) to write a checked fixed solid, or use --step or --fcstd to keep separate bodies and colors."
+                    "Pass --cad-history allow-fixed (the default) to write a checked fixed solid, or export --step without --cad-history strict (or --fcstd with --cad-history allow-fixed) to keep separate bodies and colors."
                 };
                 return Err(ExportFailure::cad_history_refused(
                     refusal(
@@ -178,7 +178,7 @@ impl<'a> CadRequest<'a> {
                 },
                 Err(losses) if self.mode == HistoryMode::Strict => {
                     let hint = if disconnected && any_single_solid_only {
-                        "Use --step or --fcstd, or export with --f3d --cad-history allow-fixed (Inventor and SOLIDWORKS require one connected solid)."
+                        "Export --step without --cad-history strict, or use --fcstd or --f3d with --cad-history allow-fixed (Inventor and SOLIDWORKS require one connected solid)."
                     } else {
                         "Pass --cad-history allow-fixed (the default) to allow checked intermediate or fixed solids."
                     };

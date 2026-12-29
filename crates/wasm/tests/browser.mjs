@@ -11,6 +11,21 @@ import { assertMatchesCli, assemblyFiles, denseGlb, fusionFiles, plateFiles } fr
 const cli = resolve(process.argv[2] || "target/debug/feruscad");
 const motor = readFileSync("crates/feruscad/tests/samples/motor.step", "utf8");
 const none = motor.replaceAll("CYLINDRICAL_SURFACE", "OFFSET_SURFACE").replaceAll(" = PLANE(", " = OFFSET_SURFACE(");
+function placed(count, shape, product) {
+  const placements = Array.from({ length: count }, (_, i) => 2000 + 7 * i);
+  const extra = placements.map((id, i) => `#${id} = AXIS2_PLACEMENT_3D('',#${id + 1},#1367,#1368);
+#${id + 1} = CARTESIAN_POINT('',(${50 * (i + 1)}.,8.,2.));
+#${id + 2} = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#${id + 3},#${id + 5});
+#${id + 3} = ( REPRESENTATION_RELATIONSHIP('','',#${shape},#1364)
+REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#${id + 4})
+SHAPE_REPRESENTATION_RELATIONSHIP() );
+#${id + 4} = ITEM_DEFINED_TRANSFORMATION('','',#11,#${id});
+#${id + 5} = PRODUCT_DEFINITION_SHAPE('Placement','Placement of an item',#${id + 6});
+#${id + 6} = NEXT_ASSEMBLY_USAGE_OCCURRENCE('${2 + i}','part','',#1359,#${product},$);
+`).join("");
+  return motor.replace("(#11,#1365)", "(#11,#1365,#" + placements.join(",#") + ")")
+    .replace("#1723 =", extra + "#1723 =");
+}
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
   ".gz": "application/gzip", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const requests = [], errors = [];
@@ -383,7 +398,15 @@ try {
   assert.equal(await page.isChecked("#repair"), false);
   assert.doesNotMatch(await page.innerText("#command"), /--allow-repairs/);
 
-  // exercise lazy WASM load failure: local CLI fallback stays available
+  // post-open plan triangle limit on 401-placement STEP must mention 500,000 triangles and CLI fallback
+  await upload("many.step", placed(400, 10, 5));
+  await status("500,000 triangles");
+  assert.match(await page.innerText("#status"), /local command below/);
+  assert.ok(await page.isVisible("#terminal"));
+  assert.equal(await page.innerText("#command"), "feruscad convert many.step --to glb -o many.glb");
+  assert.ok(await page.isDisabled("#convert"));
+
+  // exercise lazy WASM load failure: local CLI fallback stays available (with or without extension)
   const failCadmpeg = route => route.fulfill({ status: 200, contentType: "application/gzip", body: "not-gzip" });
   await context.route("**/convert/feruscad_wasm_cadmpeg.wasm.gz", failCadmpeg);
   await page.reload();
@@ -393,6 +416,11 @@ try {
   assert.match(await page.innerText("#status"), /local command below/);
   assert.ok(await page.isVisible("#terminal"));
   assert.equal(await page.innerText("#command"), "feruscad convert plate.IPT --to glb -o plate.glb");
+  await upload("plate", plate.ipt);
+  await status("Could not load Inventor and Fusion 360 support");
+  assert.match(await page.innerText("#status"), /local command below/);
+  assert.ok(await page.isVisible("#terminal"));
+  assert.equal(await page.innerText("#command"), "feruscad convert plate --to glb -o plate.glb");
   await context.unroute("**/convert/feruscad_wasm_cadmpeg.wasm.gz", failCadmpeg);
 
   // exercise worker traps at the WASM boundary

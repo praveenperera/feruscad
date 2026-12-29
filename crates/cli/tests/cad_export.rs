@@ -655,7 +655,8 @@ fn build() -> Result<Design> {
             "error[cad_history_refused]",
             "strict CAD history refused for part pair",
             "body_metadata_omitted",
-            "use --step or --fcstd",
+            "export --step without --cad-history strict",
+            "--fcstd with --cad-history allow-fixed",
             "Pass --cad-history allow-fixed",
         ],
     );
@@ -677,8 +678,8 @@ fn build() -> Result<Design> {
                 "error[cad_history_refused]",
                 "strict CAD history refused for part pair",
                 "body_metadata_omitted",
-                "--step or --fcstd",
-                "--f3d --cad-history allow-fixed",
+                "Export --step without --cad-history strict",
+                "--fcstd or --f3d with --cad-history allow-fixed",
                 "one connected solid",
             ],
         );
@@ -686,6 +687,28 @@ fn build() -> Result<Design> {
             !text.contains("Pass --cad-history allow-fixed"),
             "disconnected {args:?} strict refusal must not suggest bare allow-fixed: {text}"
         );
+    }
+    for working in [
+        &["export", "model.fcad", "--step", "pair.step"][..],
+        &[
+            "export",
+            "model.fcad",
+            "--fcstd",
+            "pair.FCStd",
+            "--cad-history",
+            "allow-fixed",
+        ][..],
+        &[
+            "export",
+            "model.fcad",
+            "--f3d",
+            "pair-fixed.F3D",
+            "--cad-history",
+            "allow-fixed",
+        ][..],
+    ] {
+        let (exit, text) = folder.told(working);
+        assert_eq!(exit, 0, "hinted command {working:?} should succeed: {text}");
     }
 
     let report = export(&folder, &["--f3d", "pair.F3D"]);
