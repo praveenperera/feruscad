@@ -1,6 +1,7 @@
 //! Write authored constraints and dimensions before considering fixed geometry
 
 mod sketch;
+mod solid;
 
 use std::collections::HashMap;
 
@@ -13,21 +14,21 @@ use crate::PartName;
 use crate::history::sketch::Sketched;
 use crate::history::{Finish, Similarity, Step};
 use crate::parametric::{
-    Depth, FirstWork, Formula, FormulaExpr, FormulaOp, HistoryMode, Key, OutputError, Parameters,
-    PlannedBody, PlannedDrillHead, PlannedPlane, PlannedTransform, Rebuilt, RebuiltBody,
-    SketchState, Support, Work,
+    Depth, FirstWork, Formula, FormulaExpr, FormulaOp, HistoryMode, Key, Operand, OutputError,
+    Parameters, PatternLayout, PlannedBody, PlannedDrillHead, PlannedLoop, PlannedPlane,
+    PlannedShapeOp, PlannedTransform, Rebuilt, RebuiltBody, Support, Work,
 };
 
 type Bindings = Vec<(String, String)>;
 
 // parameters use the model's storage units, with units attached at the consuming property
-fn expression(expr: &FormulaExpr, owner: &str) -> Result<String, Reason> {
-    let render = |e: &FormulaExpr| expression(e, owner);
+fn expression(expr: &FormulaExpr, prefix: &str) -> Result<String, Reason> {
+    let render = |e: &FormulaExpr| expression(e, prefix);
     Ok(match expr {
         // Parameters checks the domain before we serialize the driving value.
         FormulaExpr::PositiveLength(inner) => render(inner)?,
         FormulaExpr::Value(q) => q.value.to_string(),
-        FormulaExpr::Parameter(key) => format!("{owner}.p_{key}"),
+        FormulaExpr::Parameter(key) => format!("{prefix}p_{key}"),
         FormulaExpr::Negative(e) => format!("(-{})", render(e)?),
         FormulaExpr::Absolute(e) => format!("abs({})", render(e)?),
         FormulaExpr::Sin(e) => format!("sin({})", render(e)?),
@@ -54,7 +55,7 @@ fn bind(bindings: &mut Bindings, path: String, formula: &Formula) -> Result<(), 
     if !formula.is_fixed() {
         bindings.push((
             path,
-            format!("({}) * 1 mm", expression(formula.view(), "Parameters")?),
+            format!("({}) * 1 mm", expression(formula.view(), "Parameters.")?),
         ));
     }
     Ok(())
@@ -62,11 +63,11 @@ fn bind(bindings: &mut Bindings, path: String, formula: &Formula) -> Result<(), 
 
 fn bind_along_normal(
     bindings: &mut Bindings,
-    state: &SketchState,
+    plane: feruscad_kernel::Plane,
     offset: &Formula,
 ) -> Result<(), Reason> {
     if !offset.is_fixed() {
-        let v = state.plane.normal().vector();
+        let v = plane.normal().vector();
         for (axis, n) in [("x", v.x), ("y", v.y), ("z", v.z)] {
             if n != 0. {
                 bind(
@@ -82,13 +83,13 @@ fn bind_along_normal(
 
 fn bind_plane(
     plane: &PlannedPlane,
-    state: &SketchState,
+    resolved: feruscad_kernel::Plane,
     bindings: &mut Bindings,
 ) -> Result<(), Reason> {
     match plane {
         PlannedPlane::Canonical { offset, .. } => {
             if let Some(offset) = offset.as_deref() {
-                bind_along_normal(bindings, state, offset)?;
+                bind_along_normal(bindings, resolved, offset)?;
             }
             Ok(())
         }
@@ -109,8 +110,55 @@ fn bind_plane(
     }
 }
 
-fn variables(objects: &mut Objects, parameters: &Parameters) -> Result<(), OutputError> {
+fn variables(objects: &mut Objects, built: &Rebuilt) -> Result<(), OutputError> {
+    let model = built.model();
+    let parameters = model.parameters();
     if parameters.formulas().is_empty() {
+        return Ok(());
+    }
+    // Existing pad-only documents expose a VarSet to FreeCAD scripts.
+    let sheet = model
+        .parts()
+        .iter()
+        .flat_map(|part| part.bodies())
+        .any(|body| {
+            matches!(
+                body.first.work,
+                FirstWork::Shape(_) | FirstWork::Mechanical(_)
+            ) || body.then.iter().any(|s| {
+                matches!(
+                    s.work,
+                    Work::Pattern(_)
+                        | Work::Move(PlannedTransform::ShapeOp(_))
+                        | Work::Boolean {
+                            tool: Operand::Shape(_) | Operand::Mechanical(_),
+                            ..
+                        }
+                )
+            }) || body.members().iter().filter_map(|m| m.sketch).any(|s| {
+                std::iter::once(s.outline())
+                    .chain(s.holes())
+                    .any(|l| matches!(l, PlannedLoop::Profile2d(_)))
+            })
+        });
+    if sheet {
+        let mut cells = Vec::new();
+        for (key, f) in parameters.formulas() {
+            let content = if f.is_fixed() {
+                parameters
+                    .value(key)
+                    .map_err(|e| OutputError::History(e.to_string()))?
+                    .value
+                    .to_string()
+            } else {
+                format!(
+                    "={}",
+                    expression(f.view(), "").map_err(|why| OutputError::History(why.into()))?
+                )
+            };
+            cells.push((format!("p_{key}"), content));
+        }
+        objects.add_hidden(Kind::Sheet(cells));
         return Ok(());
     }
     let mut values = Vec::new();
@@ -124,7 +172,7 @@ fn variables(objects: &mut Objects, parameters: &Parameters) -> Result<(), Outpu
         if !f.is_fixed() {
             bindings.push((
                 property,
-                expression(f.view(), "").map_err(|why| OutputError::History(why.into()))?,
+                expression(f.view(), ".").map_err(|why| OutputError::History(why.into()))?,
             ));
         }
     }
@@ -145,6 +193,7 @@ struct Profile {
 }
 
 enum Feature {
+    Part(Box<solid::Native>),
     Move {
         place: Placement,
         bindings: Bindings,
@@ -180,6 +229,70 @@ fn feature(
     parameters: &Parameters,
 ) -> Result<Feature, Reason> {
     let stage = &part.steps[row];
+    if row == 0 {
+        match &plan.first.work {
+            FirstWork::Mechanical(m) => return Err(solid::mechanical(m)),
+            FirstWork::Shape(shape) => {
+                return solid::shape(shape, part, parameters)
+                    .map(Box::new)
+                    .map(Feature::Part);
+            }
+            _ => {}
+        }
+    } else {
+        match &plan.then[row - 1].work {
+            Work::Pattern(pattern) => {
+                return Err(match pattern.layout.as_ref() {
+                    PatternLayout::Linear { .. } => {
+                        "linear pattern fixed because repetition and spacing cannot be bound"
+                    }
+                    PatternLayout::Grid { .. } => {
+                        "grid pattern fixed because row and column dependencies cannot be bound"
+                    }
+                    PatternLayout::Circular { .. } => {
+                        "circular pattern fixed because count and angular placement cannot be bound"
+                    }
+                });
+            }
+            Work::Move(PlannedTransform::ShapeOp(op)) => {
+                return Err(match op.as_ref() {
+                    PlannedShapeOp::Resize { .. } => {
+                        "resize fixed because axis scaling cannot be bound"
+                    }
+                    PlannedShapeOp::Shell { .. } => {
+                        "shell fixed because open faces lack stable FreeCAD references"
+                    }
+                    PlannedShapeOp::Hollow { .. } => {
+                        "hollow fixed because closed internal walls require a separate tool"
+                    }
+                    PlannedShapeOp::Offset { .. } => {
+                        "offset fixed because corner joins may differ in FreeCAD"
+                    }
+                    PlannedShapeOp::Mirror(_) => {
+                        "intermediate mirror fixed because it cannot be a PartDesign tip"
+                    }
+                });
+            }
+            Work::Boolean {
+                tool: Operand::Mechanical(m),
+                ..
+            } => return Err(solid::mechanical(m)),
+            Work::Boolean {
+                tool: Operand::Shape(_),
+                ..
+            } => {
+                return Err(
+                    "Boolean with a free shape tool fixed because the tool is not a PartDesign extrusion",
+                );
+            }
+            _ => {}
+        }
+        if fixed == 0 && matches!(plan.first.work, FirstWork::Shape(_)) {
+            return Err(
+                "Part feature and dependent operation fixed because the source is outside PartDesign",
+            );
+        }
+    }
     if !matches!(stage.solid.bodies(), Ok(bodies) if bodies.len()==1) {
         return Err("PartDesign needs a single connected solid");
     }
@@ -288,10 +401,10 @@ fn feature(
         .iter()
         .find(|s| s.feature == *name)
         .ok_or("missing solved sketch")?;
-    let (drawn, mut rules) = sketch::translate(sketch, state, &tool.drawing, origin)
-        .ok_or("sketch constraints could not be mapped independently to unique geometry")?;
+    let (drawn, mut rules) = sketch::translate(sketch, state, &tool.drawing, origin, parameters)
+        .ok_or_else(|| sketch::loss(sketch))?;
     if let Some(plane) = support_plane {
-        bind_plane(plane, state, &mut rules)?;
+        bind_plane(plane, state.plane, &mut rules)?;
     } else if let Some((face, face_offset)) = support_face {
         let broken = "broken dependency: sketch support is not a unique, transferable face";
         if fixed != 0
@@ -361,7 +474,7 @@ fn feature(
             }
             _ => return Err(broken),
         };
-        bind_along_normal(&mut rules, state, &(distance + extra))?;
+        bind_along_normal(&mut rules, state.plane, &(distance + extra))?;
     }
     let profile = Profile {
         place: Placement::onto(state.plane),
@@ -406,6 +519,7 @@ fn move_bindings(by: &PlannedTransform) -> Result<Bindings, Reason> {
 }
 
 struct Body {
+    mirror: Option<solid::Mirror>,
     base: Option<brep::Surface>,
     editable: Vec<(Key, Feature)>,
     report: Report,
@@ -418,13 +532,28 @@ impl Body {
         parameters: &Parameters,
         mode: HistoryMode,
     ) -> Result<Self, OutputError> {
+        let mut mirror = None;
         let mut editable = Vec::new();
         let mut losses = Vec::new();
         for row in 0..part.steps.len() {
             let (name, _) = plan
                 .step(row)
                 .ok_or_else(|| OutputError::History("missing feature".into()))?;
-            match feature(plan, part, row, losses.len(), parameters) {
+            let result = if row > 0
+                && row == plan.then.len()
+                && let Some(PlannedShapeOp::Mirror(on)) = plan.then[row - 1].work.shape_op()
+            {
+                match solid::mirror(on, parameters) {
+                    Ok(m) => {
+                        mirror = Some(m);
+                        continue;
+                    }
+                    Err(reason) => Err(reason),
+                }
+            } else {
+                feature(plan, part, row, losses.len(), parameters)
+            };
+            match result {
                 Ok(f) => {
                     // Shape proved the dressing clear of intervening tools on the original pad
                     let at = if matches!(f, Feature::Dress { .. }) {
@@ -453,12 +582,15 @@ impl Body {
         let mut base = None;
         if let Some(last) = losses.len().checked_sub(1) {
             base = checked(&part.steps[last].solid);
-            if base.is_none() && !editable.is_empty() {
+            if base.is_none() && (!editable.is_empty() || mirror.is_some()) {
                 losses.extend(
                     editable
                         .drain(..)
                         .map(|_| "broken dependency: intermediate solid failed readback".into()),
                 );
+                if mirror.take().is_some() {
+                    losses.push("mirror fixed because its source failed readback".into());
+                }
                 base = checked(&part.solid);
             }
             if base.is_none() {
@@ -469,6 +601,7 @@ impl Body {
             }
         }
         Ok(Self {
+            mirror,
             base,
             editable,
             report: Report { losses },
@@ -476,10 +609,22 @@ impl Body {
     }
 
     fn emit(&self, objects: &mut Objects) -> Result<Id, OutputError> {
+        let id = self.source(objects)?;
+        let id = match &self.mirror {
+            Some(mirror) => mirror.emit(id, objects),
+            None => id,
+        };
+        objects.show(id);
+        Ok(id)
+    }
+
+    fn source(&self, objects: &mut Objects) -> Result<Id, OutputError> {
+        if let [(_, Feature::Part(native))] = self.editable.as_slice() {
+            return Ok(native.emit(objects));
+        }
         let missing = || OutputError::History("no stock for the requested feature".into());
         if self.editable.is_empty() {
             let id = objects.add_hidden(Kind::Fixed(self.base.clone().ok_or_else(missing)?));
-            objects.show(id);
             return Ok(id);
         }
         let origin = objects.add_origin();
@@ -498,6 +643,7 @@ impl Body {
         let mut placement_bindings = Vec::new();
         for (name, feature) in &self.editable {
             let (kind, bindings) = match feature {
+                Feature::Part(_) => return Err(missing()),
                 Feature::Move {
                     place: by,
                     bindings,
@@ -511,14 +657,7 @@ impl Body {
                     action,
                     bindings,
                 } => {
-                    let sketch = objects.add_placed(
-                        Kind::Sketch {
-                            drawn: profile.sketch.clone(),
-                            rides: None,
-                        },
-                        profile.place,
-                    );
-                    objects.bind(sketch, profile.bindings.clone());
+                    let sketch = profile.emit(objects);
                     children.push(sketch);
                     let kind = match action {
                         Action::Pad(length) => Kind::Pad {
@@ -566,7 +705,6 @@ impl Body {
             place,
         );
         objects.bind(id, placement_bindings);
-        objects.show(id);
         Ok(id)
     }
 }
@@ -578,7 +716,7 @@ pub(crate) fn editable(
 ) -> Result<FcstdFile, OutputError> {
     let model = built.model();
     let mut planner = Planner::default();
-    variables(&mut planner.objects, model.parameters())?;
+    variables(&mut planner.objects, built)?;
     let mut definitions = HashMap::with_capacity(built.parts().len());
     for occurrence in built.placed() {
         let plan = &model.parts()[occurrence.part];
@@ -667,7 +805,7 @@ pub(crate) fn write(
 ) -> Result<(Vec<u8>, PartReports), OutputError> {
     let model = built.model();
     let mut planner = Planner::default();
-    variables(&mut planner.objects, model.parameters())?;
+    variables(&mut planner.objects, built)?;
     let mut reports = Vec::new();
     for (row, (plan, part)) in model.parts().iter().zip(built.parts()).enumerate() {
         let mut places = built.placed().iter().filter(|p| p.part == row).peekable();

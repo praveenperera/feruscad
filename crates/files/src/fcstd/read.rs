@@ -397,6 +397,14 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
             .iter()
             .map(move |(path, formula)| (id.row(), path, formula))
     });
+    let mut cells = expected
+        .all()
+        .find_map(|(_, object)| match &object.kind {
+            Kind::Sheet(cells) => Some(cells.iter().enumerate()),
+            _ => None,
+        })
+        .into_iter()
+        .flatten();
     let mut variables = expected
         .all()
         .find_map(|(_, object)| match &object.kind {
@@ -413,6 +421,16 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
         });
     let actual = records(text, |row, property, element| {
         match (property, element.name()) {
+            (Some("cells"), "Cell") => {
+                let (index, (alias, content)) = cells.next().ok_or(Document)?;
+                if row != 0
+                    || required(element, "alias")? != *alias
+                    || required(element, "content")? != *content
+                    || required(element, "address")? != format!("A{}", index + 1)
+                {
+                    return Err(Document);
+                }
+            }
             (Some("ExpressionEngine"), "Expression") => {
                 let (owner, path, formula) = expressions.next().ok_or(Document)?;
                 if row != owner
@@ -438,6 +456,7 @@ pub(super) fn check_authored(bytes: &[u8], expected: &Objects) -> Result<()> {
         Ok(())
     })?;
     if expressions.next().is_some()
+        || cells.next().is_some()
         || variables.next().is_some()
         || constraints.next().is_some()
         || actual.len() != expected.len()

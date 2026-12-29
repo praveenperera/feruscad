@@ -50,6 +50,7 @@ enum Value<'a> {
     Rules(&'a [Ruled]),
     /// A formula for the place of the object
     Ride(Ride),
+    Cells(&'a [(String, String)]),
     Variable(f64),
     Expressions(&'a [(String, String)]),
 }
@@ -67,6 +68,9 @@ impl Kind {
     /// The type in FreeCAD, and the name that its objects get
     pub(super) fn names(&self) -> (&'static str, &'static str) {
         match self {
+            Self::Sheet(_) => ("Spreadsheet::Sheet", "Parameters"),
+            Self::Loft(_) => ("Part::Loft", "Loft"),
+            Self::Mirror { .. } => ("Part::Mirroring", "Mirror"),
             Self::Variables(_) => ("App::VarSet", "Parameters"),
             Self::Base(_) => ("PartDesign::Feature", "BaseFeature"),
             Self::Group { .. } => ("App::Part", "Part"),
@@ -122,6 +126,9 @@ impl Kind {
             | Self::Common { .. }
             | Self::Finished { .. }
             | Self::Base(_)
+            | Self::Sheet(_)
+            | Self::Loft(_)
+            | Self::Mirror { .. }
             | Self::Variables(_)
             | Self::Fixed(_) => None,
         }
@@ -131,7 +138,11 @@ impl Kind {
     fn has_shape(&self) -> bool {
         !matches!(
             self,
-            Self::Variables(_) | Self::Group { .. } | Self::Origin(_) | Self::Datum(_)
+            Self::Sheet(_)
+                | Self::Variables(_)
+                | Self::Group { .. }
+                | Self::Origin(_)
+                | Self::Datum(_)
         )
     }
 
@@ -283,6 +294,22 @@ impl Kind {
                 all.extend(file.map(|file| with("Edges", Value::Edges(file))));
                 all
             }
+            Self::Sheet(cells) => vec![with("cells", Value::Cells(cells))],
+            Self::Loft(sections) => vec![
+                with("Sections", Value::Links(sections.clone())),
+                with("Solid", Value::Bool(true)),
+                with("Ruled", Value::Bool(true)),
+                with("Closed", Value::Bool(false)),
+            ],
+            Self::Mirror {
+                source,
+                base,
+                normal,
+            } => vec![
+                with("Source", Value::Link(Some(*source))),
+                with("Base", Value::Vector(*base)),
+                with("Normal", Value::Vector(*normal)),
+            ],
             Self::Variables(values) => values
                 .iter()
                 .map(|(name, value)| with(name, Value::Variable(*value)))
@@ -351,6 +378,7 @@ impl Value<'_> {
             Self::Edges(_) => "Part::PropertyFilletEdges",
             Self::Geometry(_) => "Part::PropertyGeometryList",
             Self::Rules(_) => "Sketcher::PropertyConstraintList",
+            Self::Cells(_) => "Spreadsheet::PropertySheet",
             Self::Variable(_) => "App::PropertyFloat",
             Self::Expressions(_) | Self::Ride(_) => "App::PropertyExpressionEngine",
         }
@@ -428,6 +456,19 @@ impl Xml<'_> {
         let line = match value {
             Value::Bool(yes) => format!("<Bool value=\"{yes}\"/>"),
             Value::Choice(number) => format!("<Integer value=\"{number}\"/>"),
+            Value::Cells(cells) => {
+                let mut text = format!(r#"<Cells Count="{}">"#, cells.len());
+                for (row, (alias, content)) in cells.iter().enumerate() {
+                    let _ = writeln!(
+                        text,
+                        r#"<Cell address="A{}" content="{}" alias="{}"/>"#,
+                        row + 1,
+                        escaped(content),
+                        escaped(alias)
+                    );
+                }
+                text + "</Cells>"
+            }
             Value::Expressions(bindings) => {
                 let mut text = format!("<ExpressionEngine count=\"{}\">\n", bindings.len());
                 for (path, expr) in *bindings {
@@ -775,7 +816,10 @@ fn properties<'a>(
             Value::Expressions(&own.expressions),
         ));
     }
-    if !matches!(own.kind, Kind::Origin(_) | Kind::Variables(_)) {
+    if !matches!(
+        own.kind,
+        Kind::Origin(_) | Kind::Variables(_) | Kind::Sheet(_)
+    ) {
         all.push(with("Placement", Value::Place(own.place)));
     }
     if own.kind.has_shape() {
@@ -811,11 +855,11 @@ fn document(
         let all = properties(id, own, names, files);
         let mut needs: Vec<Id> = all.iter().flat_map(|own| own.value.needs()).collect();
         if !own.expressions.is_empty()
-            && !matches!(own.kind, Kind::Variables(_))
+            && !matches!(own.kind, Kind::Variables(_) | Kind::Sheet(_))
             && let Some((id, _)) = objects
                 .all()
                 .next()
-                .filter(|(_, o)| matches!(o.kind, Kind::Variables(_)))
+                .filter(|(_, o)| matches!(o.kind, Kind::Variables(_) | Kind::Sheet(_)))
         {
             needs.push(id);
         }

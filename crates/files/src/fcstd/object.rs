@@ -77,6 +77,13 @@ pub(super) enum Seams {
 /// What an object is
 #[derive(Clone, Debug)]
 pub(super) enum Kind {
+    Sheet(Vec<(String, String)>),
+    Loft(Vec<Id>),
+    Mirror {
+        source: Id,
+        base: V3,
+        normal: V3,
+    },
     Variables(Vec<(String, f64)>),
     Base(super::brep::Surface),
     /// `App::Part`, which holds other objects at its place
@@ -324,6 +331,7 @@ impl Object {
             | Kind::Origin(_)
             | Kind::Datum(_)
             | Kind::Sketch { .. }
+            | Kind::Sheet(_)
             | Kind::Variables(_)
             | Kind::Base(_)
             | Kind::Fixed(_) => false,
@@ -332,6 +340,8 @@ impl Object {
             | Kind::Revolution { .. }
             | Kind::Groove { .. }
             | Kind::Dressed { .. }
+            | Kind::Loft(_)
+            | Kind::Mirror { .. }
             | Kind::Primitive(_)
             | Kind::Extrusion { .. }
             | Kind::Turned { .. }

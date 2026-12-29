@@ -4,12 +4,15 @@ use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 use std::ops::Range;
 
-use feruscad_kernel::{Drawing, V2};
+use feruscad_kernel::{Drawing, Loop, Path, V2, v2};
 
 use super::{Bindings, bind};
 use crate::history::Origin;
 use crate::history::sketch::{Element, Rule, Ruled, Sketched, Spot, Subject, independent};
-use crate::parametric::{Formula, PlannedLoop, PlannedRule, PlannedSketch, SketchState};
+use crate::parametric::{
+    Formula, Parameters, PlannedLoop, PlannedProfile2d as Outline, PlannedRule, PlannedSegment2d,
+    PlannedSketch, SketchState,
+};
 
 type Dimension = (Rule, Option<Formula>, bool);
 
@@ -108,17 +111,45 @@ pub(super) fn translate(
     state: &SketchState,
     drawing: &Drawing,
     origin: Origin,
+    parameters: &Parameters,
 ) -> Option<(Sketched, Bindings)> {
     let mut drawn = Sketched::geometry(drawing).ok()?;
     let mut points = BTreeMap::new();
     let mut centers = BTreeMap::new();
     let mut lines = BTreeMap::new();
     let mut rules = Vec::new();
+    // An untrimmed difference can be drawn as an outer wire and a hole.
+    // Both complete boundaries must still match the rebuilt geometry.
     let mut outlines = std::iter::once(sketch.outline()).chain(sketch.holes());
+    let mut ranges = drawn.loops.iter();
+    if let PlannedLoop::Profile2d(profile) = sketch.outline()
+        && let Outline::Boolean {
+            op: crate::parametric::ProfileBoolOp::Difference,
+            left,
+            right,
+        } = profile.as_ref()
+        && sketch.holes().is_empty()
+        && drawn.loops.len() == 2
+    {
+        for (profile, range) in [left, right].into_iter().zip(&mut ranges) {
+            profile_rules(profile, parameters, &drawn, range.clone(), &mut rules)?;
+        }
+        outlines.next();
+    }
     let positions: BTreeMap<_, _> = state.places.iter().map(|(name, p)| (name, *p)).collect();
-    for range in &drawn.loops {
-        match outlines.next()? {
-            PlannedLoop::Profile2d(_) => return None,
+    for range in ranges {
+        let outline = outlines.next()?;
+        let outline = if let PlannedLoop::Profile2d(p) = outline
+            && let Outline::Loop(l) = p.as_ref()
+        {
+            l.as_ref()
+        } else {
+            outline
+        };
+        match outline {
+            PlannedLoop::Profile2d(profile) => {
+                profile_rules(profile, parameters, &drawn, range.clone(), &mut rules)?
+            }
             PlannedLoop::RoundedRectangle {
                 center,
                 width,
@@ -266,4 +297,261 @@ pub(super) fn translate(
         drawn.rules.push(Ruled { rule, origin });
     }
     Some((drawn, expressions))
+}
+
+pub(super) fn loss(sketch: &PlannedSketch) -> super::Reason {
+    for outline in std::iter::once(sketch.outline()).chain(sketch.holes()) {
+        if let PlannedLoop::Profile2d(profile) = outline {
+            return match profile.as_ref() {
+                Outline::Offset { .. } => {
+                    "2D offset fixed because boundary joins cannot be bound in Sketcher"
+                }
+                Outline::Boolean { .. } => {
+                    "2D Boolean fixed because trimming and intersections cannot be bound in Sketcher"
+                }
+                Outline::RegularPolygon { .. } => {
+                    "regular polygon fixed because side count or vertex constraints cannot be bound"
+                }
+                Outline::Path { .. } => {
+                    "path fixed because its strokes cannot be mapped independently to Sketcher"
+                }
+                Outline::Slot { .. } => "slot fixed because its end constraints cannot be bound",
+                Outline::Loop(_) => "nested outline fixed because its constraints cannot be bound",
+            };
+        }
+    }
+    "sketch constraints could not be mapped independently to unique geometry"
+}
+
+type Point = [Formula; 2];
+
+// Endpoints supply four dimensions of an arc. Constrain the remaining degree
+// of freedom along the perpendicular bisector using its circumcenter.
+fn center(a: &Point, b: &Point, c: &Point) -> Point {
+    let [u, v] = [b[0].clone() - a[0].clone(), b[1].clone() - a[1].clone()];
+    let [x, y] = [c[0].clone() - a[0].clone(), c[1].clone() - a[1].clone()];
+    let d = (u.clone() * y.clone() - v.clone() * x.clone()) * 2.;
+    let r = u.clone().squared() + v.clone().squared();
+    let s = x.clone().squared() + y.clone().squared();
+    [
+        a[0].clone() + (r.clone() * y - s.clone() * v) / d.clone(),
+        a[1].clone() + (s * u - r * x) / d,
+    ]
+}
+
+// Each vertex carries the center of the arc leaving it, if any.
+fn vertices(profile: &Outline, count: usize) -> Option<Vec<(Point, Option<Point>)>> {
+    match profile {
+        Outline::Offset { base, distance, .. } => {
+            let Outline::Slot { from, to, width } = base.as_ref() else {
+                return None;
+            };
+            vertices(
+                &Outline::Slot {
+                    from: from.clone(),
+                    to: to.clone(),
+                    width: width.clone() + distance.clone() * 2.,
+                },
+                count,
+            )
+        }
+
+        Outline::RegularPolygon {
+            center: [x, y],
+            radius,
+            sides,
+            rotation,
+        } if sides.is_fixed() => Some(
+            (0..count)
+                .map(|i| {
+                    let angle =
+                        rotation.clone() + Formula::degrees(90. + 360. * i as f64 / count as f64);
+                    (
+                        [
+                            x.clone() + radius.clone() * angle.clone().cos(),
+                            y.clone() + radius.clone() * angle.sin(),
+                        ],
+                        None,
+                    )
+                })
+                .collect(),
+        ),
+        Outline::Slot {
+            from: a,
+            to: b,
+            width,
+        } => {
+            let dx = b[0].clone() - a[0].clone();
+            let dy = b[1].clone() - a[1].clone();
+            let scale = width.clone() / 2. / (dx.clone().squared() + dy.clone().squared()).sqrt();
+            let side = |point: &Point, sign: f64| {
+                [
+                    point[0].clone() - dy.clone() * scale.clone() * sign,
+                    point[1].clone() + dx.clone() * scale.clone() * sign,
+                ]
+            };
+            Some(vec![
+                (side(a, -1.), None),
+                (side(b, -1.), Some(b.clone())),
+                (side(b, 1.), None),
+                (side(a, 1.), Some(a.clone())),
+            ])
+        }
+        Outline::Path {
+            start, segments, ..
+        } => {
+            let mut result = vec![];
+            let mut previous = start.clone();
+            for segment in segments {
+                let (end, through) = match segment {
+                    PlannedSegment2d::LineTo { x, y } => ([x.clone(), y.clone()], None),
+                    PlannedSegment2d::ArcTo { through, x, y } => {
+                        ([x.clone(), y.clone()], Some(through))
+                    }
+                };
+                let arc = through.map(|b| center(&previous, b, &end));
+                result.push((previous, arc));
+                previous = end;
+            }
+            if previous != *start {
+                result.push((previous, None));
+            }
+            Some(result)
+        }
+        _ => None,
+    }
+}
+
+fn profile_rules(
+    profile: &Outline,
+    p: &Parameters,
+    drawn: &Sketched,
+    range: Range<usize>,
+    rules: &mut Vec<Dimension>,
+) -> Option<()> {
+    let vertices = vertices(profile, range.len())?;
+    if vertices.len() != range.len()
+        || matches!(profile,Outline::RegularPolygon{sides,..} if p.value_of(sides).ok()?.value != range.len() as f64)
+    {
+        return None;
+    }
+    let value = |f: &Formula| p.value_of(f).ok().map(|q| q.value);
+    let mut used = vec![false; range.len()];
+    let mut ends = vec![];
+    for (([x, y], arc), (next, _)) in vertices.iter().zip(vertices.iter().cycle().skip(1)) {
+        let a = v2(value(x)?, value(y)?);
+        let b = v2(value(&next[0])?, value(&next[1])?);
+        let mut matches = range.clone().filter_map(|i| {
+            let e = &drawn.elements[i].element;
+            if !matches!(
+                (e, arc),
+                (Element::Line { .. }, None) | (Element::Arc { .. }, Some(_))
+            ) {
+                return None;
+            }
+            [(Spot::Start, Spot::End), (Spot::End, Spot::Start)]
+                .into_iter()
+                .find(|&(s, t)| {
+                    e.place(s).distance_to(a) < 1e-8 && e.place(t).distance_to(b) < 1e-8
+                })
+                .map(|(s, t)| (i, s, t))
+        });
+        let (i, s, t) = matches.next()?;
+        if matches.next().is_some() || used[i - range.start] {
+            return None;
+        }
+        used[i - range.start] = true;
+        let start = Subject::On(i, s);
+        ends.push((start, Subject::On(i, t)));
+        rules.push((
+            Rule::DistanceX(Subject::Origin, start, a.x),
+            Some(x.clone()),
+            false,
+        ));
+        rules.push((
+            Rule::DistanceY(Subject::Origin, start, a.y),
+            Some(y.clone()),
+            false,
+        ));
+        if let Some([cx, cy]) = arc {
+            let c = drawn.elements[i].element.place(Spot::Middle);
+            if c.distance_to(v2(value(cx)?, value(cy)?)) > 1e-8 {
+                return None;
+            }
+            let middle = Subject::On(i, Spot::Middle);
+            rules.push(if (b.y - a.y).abs() > (b.x - a.x).abs() {
+                (
+                    Rule::DistanceX(Subject::Origin, middle, c.x),
+                    Some(cx.clone()),
+                    false,
+                )
+            } else {
+                (
+                    Rule::DistanceY(Subject::Origin, middle, c.y),
+                    Some(cy.clone()),
+                    false,
+                )
+            });
+        }
+    }
+    for ((_, end), (start, _)) in ends.iter().zip(ends.iter().cycle().skip(1)) {
+        rules.push((Rule::Coincident(*end, *start), None, false));
+    }
+    Some(())
+}
+
+// Free shapes have solved sketch points but no cached prism drawing. Use
+// the same authored vertices as the constraints, preserving arc travel.
+pub(super) fn wire(profile: &Outline, p: &Parameters) -> Option<Loop> {
+    let value = |f: &Formula| p.value_of(f).ok().map(|q| q.value);
+    let point = |[x, y]: &Point| Some(v2(value(x)?, value(y)?));
+    let path = match profile {
+        Outline::Path {
+            start, segments, ..
+        } => {
+            let mut path = Path::start(point(start)?).ok()?;
+            for stroke in segments {
+                match stroke {
+                    PlannedSegment2d::LineTo { x, y } => path.line_to(v2(value(x)?, value(y)?)),
+                    PlannedSegment2d::ArcTo { through, x, y } => {
+                        path.arc_through(point(through)?, v2(value(x)?, value(y)?))
+                    }
+                }
+                .ok()?;
+            }
+            path
+        }
+        Outline::Slot { .. } => {
+            let corners = vertices(profile, 4)?;
+            let [(a, _), (b, _), (c, _), (d, _)] = corners.as_slice() else {
+                return None;
+            };
+            let mut path = Path::start(point(a)?).ok()?;
+            path.line_to(point(b)?)
+                .ok()?
+                .tangent_arc_to(point(c)?)
+                .ok()?
+                .line_to(point(d)?)
+                .ok()?
+                .tangent_arc_to(point(a)?)
+                .ok()?;
+            path
+        }
+        Outline::RegularPolygon {
+            center,
+            radius,
+            sides,
+            rotation,
+        } if sides.is_fixed() => {
+            let at = point(center)?;
+            let map = feruscad_kernel::Affine2::turn(value(rotation)?)
+                .then(feruscad_kernel::Affine2::shift(at.x, at.y));
+            return Loop::polysides(value(radius)?, value(sides)? as usize, 0.)
+                .ok()?
+                .moved(map)
+                .ok();
+        }
+        _ => return None,
+    };
+    path.close().ok()
 }

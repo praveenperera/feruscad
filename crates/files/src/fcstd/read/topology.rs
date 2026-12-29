@@ -673,7 +673,31 @@ pub(super) fn read(
         version_two,
         shapes: Vec::new(),
     };
-    let n = tokens.table("TShapes")?.len();
+    // A faceted spring has separate vertex, edge, wire and face records
+    // for each small patch. Allow more topology for line/plane tables only.
+    // Keep the document, meshing, geometry and work budgets unchanged.
+    let n = if !t.geometry.sheets.is_empty()
+        && t.geometry
+            .sheets
+            .iter()
+            .all(|(s, _)| matches!(s, super::geometry::Sheet::Plane(_)))
+        && t.geometry
+            .curves
+            .iter()
+            .all(|c| matches!(c, super::geometry::Curve::Line(..)))
+    {
+        tokens.expect("TShapes")?;
+        let count = tokens.count()?;
+        if count > 250_000 {
+            return Err(Limit);
+        }
+        // A closed triangulated shell charges about 6.5 uses per record:
+        // links, visits and two endpoint samples per edge and per edge use.
+        room.shape.uses = room.shape.uses.max(7 * count);
+        count
+    } else {
+        tokens.table("TShapes")?.len()
+    };
     room.take(n)?;
     for _ in 0..n {
         let shape = tokens.shape(n, &t, room)?;
