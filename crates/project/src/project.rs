@@ -345,23 +345,40 @@ impl Project {
         model: ParametricModel,
         imports: BTreeMap<Key, ImportedFile>,
     ) -> Result<Self, ProjectError> {
-        let solid_of = |model: &ParametricModel, part: &Key| {
+        let solid_of = |model: &ParametricModel, part: &Key, body_name: &Key| {
             let own = model.parts().iter().find(|own| own.name == *part)?;
-            let body = own.single_body()?;
+            let body = own.bodies().find(|body| body.name == *body_name)?;
             match &body.first.work {
                 FirstWork::Imported(solid) => Some(solid.clone()),
                 FirstWork::Pad { .. } => None,
             }
         };
-        let known = self.model.imports().iter();
+        let known = self.model.body_imports().iter();
         // a file that gave the solid before says nothing about another one
-        let mut all: BTreeMap<Key, ImportedFile> = known
-            .filter(|(part, _)| solid_of(&model, part) == solid_of(self.model(), part))
-            .map(|(part, own)| (part.clone(), own.clone()))
+        let mut all: BTreeMap<(Key, Key), ImportedFile> = known
+            .filter(|((part, body), _)| {
+                !imports.contains_key(part)
+                    && solid_of(&model, part, body) == solid_of(self.model(), part, body)
+            })
+            .map(|(key, own)| (key.clone(), own.clone()))
             .collect();
-        all.extend(imports);
+        for (part, own) in imports {
+            let bodies: Vec<Key> = model
+                .parts()
+                .iter()
+                .find(|p| p.name == part)
+                .into_iter()
+                .flat_map(|p| p.bodies())
+                .filter(|b| matches!(b.first.work, FirstWork::Imported(_)))
+                .map(|b| b.name.clone())
+                .collect();
+            if bodies.len() != 1 {
+                return Err(NotPortable::NoImport { part }.into());
+            }
+            all.insert((part, bodies[0].clone()), own);
+        }
         Ok(Self {
-            model: portable(model, all)?,
+            model: portable_by_body(model, all)?,
             model_source: self.sources.digest(),
             ..self
         }
@@ -377,7 +394,7 @@ impl Project {
         let before = self.model_digest();
         let model = self.model.rebuild_clearing_verdict_notes()?;
         let mut made = Self {
-            model: portable(model, self.model.imports().clone())?,
+            model: portable_by_body(model, self.model.body_imports().clone())?,
             ..self
         };
         if made.model_digest() != before {
@@ -578,12 +595,11 @@ fn word_of(own: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(own).expect("a word is always written")
 }
 
-fn portable(
-    model: ParametricModel,
-    imports: BTreeMap<Key, ImportedFile>,
-) -> Result<PortableModel, ProjectError> {
+fn check_import_files<'a>(
+    imports: impl Iterator<Item = &'a ImportedFile>,
+) -> Result<(), ProjectError> {
     let mut known: BTreeMap<&FileName, &ImportedFile> = BTreeMap::new();
-    for own in imports.values() {
+    for own in imports {
         // several bodies can come from one file, but not from two files with one name
         if let Some(other) = known.insert(&own.name, own)
             && other.contents != own.contents
@@ -591,6 +607,21 @@ fn portable(
             return Err(ProjectError::Clash(own.name.clone(), own.name.clone()));
         }
     }
-    check_names(known.into_keys())?;
+    check_names(known.into_keys())
+}
+
+fn portable(
+    model: ParametricModel,
+    imports: BTreeMap<Key, ImportedFile>,
+) -> Result<PortableModel, ProjectError> {
+    check_import_files(imports.values())?;
     Ok(PortableModel::new(model, imports)?)
+}
+
+fn portable_by_body(
+    model: ParametricModel,
+    imports: BTreeMap<(Key, Key), ImportedFile>,
+) -> Result<PortableModel, ProjectError> {
+    check_import_files(imports.values())?;
+    Ok(PortableModel::new_by_body(model, imports)?)
 }

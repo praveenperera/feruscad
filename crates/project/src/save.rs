@@ -57,7 +57,7 @@ pub fn save_project_bytes_within(
         put(&place, Role::Metadata(own.kind), own.contents.clone());
     }
     let model = project.portable_model();
-    for own in model.imports().values() {
+    for own in model.body_imports().values() {
         let place = Place::Import(own.name.clone());
         put(&place, Role::Import, own.contents.clone());
     }
