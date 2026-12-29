@@ -47,7 +47,9 @@ pub use mechanical::{PlannedMechanical, PlannedPrintSettings, PlannedSupports};
 pub use output::{HistoryMode, OutputError, OutputFormat, PlannedOutput, WrittenOutput};
 pub use profiles2d::{PlannedCornerJoin, PlannedProfile2d, PlannedSegment2d, ProfileBoolOp};
 pub use rebuild::pattern::{MAX_PATTERN_INSTANCES, PatternLayout, PatternOp, PlannedPattern};
-pub use rebuild::{PlacedPart, RebuildError, Rebuilt, RebuiltBody, RebuiltPart, SketchState};
+pub use rebuild::{
+    PlacedPart, RebuildError, RebuildReport, Rebuilt, RebuiltBody, RebuiltPart, SketchState,
+};
 pub use shapes::{PlannedPath3D, PlannedSection, PlannedShape, PlannedShapeOp};
 pub(crate) use sketch::Sized;
 pub use sketch::{

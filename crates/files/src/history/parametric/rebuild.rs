@@ -1,5 +1,9 @@
 //! Builds the solids of a parametric model from its sizes of now
 
+#[path = "incremental.rs"]
+mod incremental;
+pub use incremental::RebuildReport;
+
 #[path = "pattern.rs"]
 pub(super) mod pattern;
 
