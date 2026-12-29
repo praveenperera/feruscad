@@ -17,7 +17,7 @@ use crate::history::parametric::{
     PlannedSketch, Rebuilt, RebuiltBody, RebuiltPart, Sized, SketchState, Status, Work,
     WrittenOutput,
 };
-use crate::history::{Origin, Transfer};
+use crate::history::{History, Origin, Step, Transfer};
 
 /// The text of an id. Everything in a model has one
 fn text(id: Option<impl ToString>) -> String {
@@ -322,11 +322,11 @@ fn chain(
         place: own.map(place_of),
         sketch: own.zip(first.sketch()).map(|(own, plan)| GraphSketch {
             id: sketch_id(&first.name),
-            ..sketch(plan, own, known, first.origin())
+            ..sketch(plan, own, known, first.origin(), &built.steps[0].history)
         }),
         note: None,
     }];
-    for own in &plan.then {
+    for (row, own) in plan.then.iter().enumerate() {
         let mut needs: Vec<String> = features
             .last()
             .map(|own| own.name.clone())
@@ -389,7 +389,13 @@ fn chain(
             },
             sketch: state.zip(own.sketch()).map(|(state, plan)| GraphSketch {
                 id: sketch_id(&own.name),
-                ..sketch(plan, state, known, own.origin.into())
+                ..sketch(
+                    plan,
+                    state,
+                    known,
+                    own.origin.into(),
+                    &built.steps[row + 1].history,
+                )
             }),
             note,
         });
@@ -406,6 +412,7 @@ fn sketch(
     state: &SketchState,
     known: &Parameters,
     origin: Origin,
+    history: &History,
 ) -> GraphSketch {
     let places: BTreeMap<&str, V2> = state
         .places
@@ -416,6 +423,20 @@ fn sketch(
     let mut elements = Vec::new();
     for own in [plan.outline()].into_iter().chain(plan.holes()) {
         match own {
+            PlannedLoop::Profile2d(_) => {
+                // Computed boundaries can split and merge. Use the whole finished drawing.
+                let tool = match history.step() {
+                    Step::Join(tools) | Step::Cut { tools, .. } => tools.last().map(History::step),
+                    step => Some(step),
+                };
+                elements.clear();
+                if let Some(Step::Prism(prism)) = tool
+                    && let Ok(geometry) = crate::history::sketch::Sketched::geometry(&prism.drawing)
+                {
+                    elements = super::recorded::elements(&geometry);
+                }
+                break;
+            }
             PlannedLoop::Polygon(points) | PlannedLoop::UnorientedPolygon(points) => {
                 let next = points.iter().cycle().skip(1);
                 elements.extend(points.iter().zip(next).map(|(a, b)| GraphElement::Line {
@@ -453,6 +474,12 @@ fn sketch(
         .into_iter()
         .chain(plan.holes())
         .filter_map(|own| match own {
+            PlannedLoop::Profile2d(_) => Some(GraphConstraint {
+                kind: "profile2d",
+                origin: origin.as_str(),
+                of: own.points().into_iter().map(ToString::to_string).collect(),
+                sizes: sizes(own.sizes(), known),
+            }),
             PlannedLoop::RoundedRectangle { center, .. } => Some(GraphConstraint {
                 kind: "rounded_rectangle",
                 origin: origin.as_str(),

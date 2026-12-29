@@ -478,7 +478,7 @@ impl Node {
                     let size = if sketch_dim == 0 { width } else { height };
                     Some((pos.clone() - size.clone() / 2., size.clone()))
                 }
-                PlannedLoop::UnorientedPolygon(_) => None,
+                PlannedLoop::Profile2d(_) | PlannedLoop::UnorientedPolygon(_) => None,
                 PlannedLoop::Polygon(_) => {
                     if !matches!(body.call(), "box") && body.arg(0)?.call() != "rectangle" {
                         return None;

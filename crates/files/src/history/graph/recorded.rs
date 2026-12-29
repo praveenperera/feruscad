@@ -427,6 +427,15 @@ fn element_name(row: usize) -> String {
 /// A drawing with the rules that it shows. None where it has too many lines for that
 fn sketch_of(drawing: &feruscad_kernel::Drawing) -> Option<GraphSketch> {
     let sketched = Sketched::of(drawing).ok()?;
+    Some(GraphSketch {
+        id: None,
+        elements: elements(&sketched),
+        constraints: sketched.rules.iter().map(constraint_of).collect(),
+        freedom: sketched.freedom,
+    })
+}
+
+pub(super) fn elements(sketched: &Sketched) -> Vec<GraphElement> {
     let elements = sketched.elements.iter().enumerate().map(|(row, own)| {
         let name = element_name(row);
         match &own.element {
@@ -459,12 +468,7 @@ fn sketch_of(drawing: &feruscad_kernel::Drawing) -> Option<GraphSketch> {
             },
         }
     });
-    Some(GraphSketch {
-        id: None,
-        elements: elements.collect(),
-        constraints: sketched.rules.iter().map(constraint_of).collect(),
-        freedom: sketched.freedom,
-    })
+    elements.collect()
 }
 
 fn spot_name((row, spot): (usize, Spot)) -> String {

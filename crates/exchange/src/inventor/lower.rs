@@ -231,6 +231,7 @@ impl Drawing<'_, '_> {
 
     fn ring(&mut self, ring: &PlannedLoop) -> Result<Ring> {
         match ring {
+            PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
             PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
             PlannedLoop::Circle { center, radius } => {
                 let radius = self.size(&format!("{center}_radius"), radius, |it| it)?;

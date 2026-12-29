@@ -79,6 +79,7 @@ pub(super) fn preflight(
             Ok::<_, eyre::Report>(v2(at.x, at.y))
         };
         Ok(match path {
+            PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
             PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
             PlannedLoop::Circle { center, radius } => {
                 let r = model.parameters().value_of(radius)?.value;
@@ -452,6 +453,7 @@ impl<'a> Translation<'a> {
                 let corners = names.iter().map(|name| drawing.point(name));
                 corners.collect::<Result<_, _>>()?
             }
+            PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
             PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
             PlannedLoop::Circle { .. } => Vec::new(),
         };
@@ -695,6 +697,7 @@ impl<'a> Translation<'a> {
                     drawing.lines.push(([start, end], line));
                 }
             }
+            PlannedLoop::Profile2d(_) => bail!("computed profiles are unsupported"),
             PlannedLoop::RoundedRectangle { .. } => bail!("rounded rectangles are unsupported"),
             PlannedLoop::Circle { center, radius } => {
                 let center = drawing.point(center)?;

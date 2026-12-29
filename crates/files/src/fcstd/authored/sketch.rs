@@ -118,6 +118,7 @@ pub(super) fn translate(
     let positions: BTreeMap<_, _> = state.places.iter().map(|(name, p)| (name, *p)).collect();
     for range in &drawn.loops {
         match outlines.next()? {
+            PlannedLoop::Profile2d(_) => return None,
             PlannedLoop::RoundedRectangle {
                 center,
                 width,

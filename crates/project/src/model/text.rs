@@ -1,6 +1,7 @@
 //! A parametric model in JSON, and the way back to one that is checked
 
 mod mechanical;
+mod profiles2d;
 mod shapes;
 use mechanical::{MechanicalText, PrintText};
 use shapes::{ShapeOpText, ShapeText};
@@ -26,6 +27,7 @@ use super::words::{
 };
 use super::{MAX_TOOL_DEPTH, ModelReadError, NotPortable};
 use crate::json::{Name, Number};
+use profiles2d::ProfileText;
 
 /// Most parameters that need each other in a row. Working them out goes one call deeper for each
 const MOST_IN_A_ROW: usize = 256;
@@ -461,6 +463,7 @@ enum RuleText {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum LoopText {
+    Profile2d(Box<ProfileText>),
     RoundedRectangle {
         center: Name,
         width: FormulaText,
@@ -1367,6 +1370,7 @@ impl RuleText {
 impl LoopText {
     fn of(own: &PlannedLoop) -> Written<Self> {
         Ok(match own {
+            PlannedLoop::Profile2d(profile) => Self::Profile2d(Box::new(ProfileText::of(profile)?)),
             PlannedLoop::UnorientedPolygon(points) => {
                 Self::UnorientedPolygon(points.iter().map(Name::from).collect())
             }
@@ -1391,6 +1395,7 @@ impl LoopText {
 
     fn outline(self) -> Read<PlannedLoop> {
         Ok(match self {
+            Self::Profile2d(profile) => PlannedLoop::Profile2d(Box::new(profile.profile()?)),
             Self::UnorientedPolygon(points) => {
                 PlannedLoop::UnorientedPolygon(points.into_iter().map(|own| own.0).collect())
             }

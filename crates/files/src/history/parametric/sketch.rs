@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use feruscad_kernel::{Affine2, Drawing, Loop, Pin, Profile, Sketch, SketchRule, V2, v2};
+use feruscad_kernel::{Affine2, Drawing, Loop, Pin, Sketch, SketchRule, V2, v2};
 use feruscad_units::Dimension;
 use thiserror::Error;
 
 use super::formula::Parameters;
-use super::{Formula, FormulaError, Key};
+use super::profiles2d::{Boundary, drawing_with_holes};
+use super::{Formula, FormulaError, Key, PlannedProfile2d};
 
 /// A condition between the points of a sketch
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +42,8 @@ pub enum PlannedRule {
 #[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs, reason = "the variants explain their fields")]
 pub enum PlannedLoop {
+    /// A computed drawing, possibly with several separate areas
+    Profile2d(Box<PlannedProfile2d>),
     /// Straight sides from point to point, counterclockwise, and back to the first one. Side 0 of
     /// the feature starts at the first point
     Polygon(Vec<Key>),
@@ -95,6 +98,12 @@ pub enum SketchPlanError {
     /// An outline of fewer than three points
     #[error("an outline needs three points")]
     TooFewPoints,
+    /// A path used as a profile must enclose an area
+    #[error("a profile needs a closed path with at least one segment")]
+    InvalidPath,
+    /// Limit recursive evaluation of nested profiles
+    #[error("too many nested profile operations")]
+    ProfileNesting,
 }
 
 /// What the rules of a sketch give for the sizes of now
@@ -259,6 +268,7 @@ impl PlannedLoop {
     /// The points that it goes through or around
     pub fn points(&self) -> Vec<&Key> {
         match self {
+            Self::Profile2d(profile) => profile.points(),
             Self::Polygon(points) | Self::UnorientedPolygon(points) => points.iter().collect(),
             Self::RoundedRectangle { center, .. } | Self::Circle { center, .. } => vec![center],
         }
@@ -266,6 +276,7 @@ impl PlannedLoop {
 
     pub(crate) fn sizes(&self) -> Vec<Sized<'_>> {
         match self {
+            Self::Profile2d(profile) => profile.sizes(),
             Self::Polygon(_) | Self::UnorientedPolygon(_) => Vec::new(),
             Self::RoundedRectangle {
                 width,
@@ -281,12 +292,29 @@ impl PlannedLoop {
         }
     }
 
-    fn drawn(
+    pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
+        match self {
+            Self::Profile2d(profile) => profile.formulas_mut(),
+            Self::Polygon(_) | Self::UnorientedPolygon(_) => vec![],
+            Self::Circle { radius, .. } => vec![radius],
+            Self::RoundedRectangle {
+                width,
+                height,
+                radius,
+                ..
+            } => vec![width, height, radius],
+        }
+    }
+
+    pub(super) fn drawn(
         &self,
         places: &BTreeMap<&Key, V2>,
         parameters: &Parameters,
-    ) -> Result<Loop, NoDrawing> {
-        match self {
+    ) -> Result<Boundary, NoDrawing> {
+        let outline = match self {
+            Self::Profile2d(profile) => {
+                return profile.drawn(places, parameters).map(Boundary::Computed);
+            }
             Self::Polygon(points) | Self::UnorientedPolygon(points) => {
                 let corners: Vec<V2> = points.iter().map(|name| places[name]).collect();
                 // a fixed winding protects named sides from changing places after an edit
@@ -297,7 +325,7 @@ impl PlannedLoop {
                         return Err(NoDrawing::TurnedOver);
                     }
                 }
-                Loop::polygon(&corners).map_err(NoDrawing::shape)
+                Loop::polygon(&corners)
             }
             Self::RoundedRectangle {
                 center,
@@ -313,16 +341,14 @@ impl PlannedLoop {
                     radius,
                     feruscad_kernel::RectanglePosition::Center(places[center]),
                 )
-                .map_err(NoDrawing::shape)
             }
             Self::Circle { center, radius } => {
                 let radius = parameters.as_kind(radius, Dimension::LENGTH)?;
                 let V2 { x, y } = places[center];
-                Loop::circle(radius)
-                    .and_then(|own| own.moved(Affine2::shift(x, y)))
-                    .map_err(NoDrawing::shape)
+                Loop::circle(radius).and_then(|own| own.moved(Affine2::shift(x, y)))
             }
-        }
+        }?;
+        Ok(Boundary::Simple(outline))
     }
 }
 
@@ -344,12 +370,6 @@ pub enum NoDrawing {
     Shape(String),
 }
 
-impl NoDrawing {
-    fn shape(why: impl ToString) -> Self {
-        Self::Shape(why.to_string())
-    }
-}
-
 impl PlannedSketch {
     /// A sketch with material inside of `outline` and none inside of the holes
     pub fn new(
@@ -366,6 +386,9 @@ impl PlannedSketch {
             }
         }
         let loops = || [&outline].into_iter().chain(&holes);
+        for own in loops() {
+            own.validate(0)?;
+        }
         let named = rules
             .iter()
             .flat_map(PlannedRule::points)
@@ -375,15 +398,6 @@ impl PlannedSketch {
                 let point = point.clone();
                 return Err(SketchPlanError::NoPoint { point });
             }
-        }
-        let is_too_short = |own: &PlannedLoop| match own {
-            PlannedLoop::Polygon(points) | PlannedLoop::UnorientedPolygon(points) => {
-                points.len() < 3
-            }
-            PlannedLoop::RoundedRectangle { .. } | PlannedLoop::Circle { .. } => false,
-        };
-        if loops().any(is_too_short) {
-            return Err(SketchPlanError::TooFewPoints);
         }
         Ok(Self {
             points,
@@ -422,16 +436,7 @@ impl PlannedSketch {
     pub(super) fn formulas_mut(&mut self) -> Vec<&mut Formula> {
         let dimensions = std::iter::once(self.outline.as_mut())
             .chain(&mut self.holes)
-            .flat_map(|own| match own {
-                PlannedLoop::Polygon(_) | PlannedLoop::UnorientedPolygon(_) => vec![],
-                PlannedLoop::Circle { radius, .. } => vec![radius],
-                PlannedLoop::RoundedRectangle {
-                    width,
-                    height,
-                    radius,
-                    ..
-                } => vec![width, height, radius],
-            });
+            .flat_map(PlannedLoop::formulas_mut);
         let rules = self.rules.iter_mut().flat_map(PlannedRule::formulas_mut);
         rules.chain(dimensions).collect()
     }
@@ -475,16 +480,10 @@ impl PlannedSketch {
         for group in self.groups() {
             freedom += group.solve(parameters, &mut places)?;
         }
-        let outline = self.outline.drawn(&places, parameters)?;
-        let holes = self
-            .holes
-            .iter()
-            .map(|own| own.drawn(&places, parameters))
-            .collect::<Result<Vec<_>, _>>()?;
-        let profile = Profile::with_holes(outline, holes).map_err(NoDrawing::shape)?;
+        let drawing = drawing_with_holes(&self.outline, &self.holes, &places, parameters)?;
         let named = |own: &PlannedPoint| (own.name.clone(), places[&own.name]);
         Ok(SolvedPlan {
-            drawing: profile.into(),
+            drawing,
             places: self.points.iter().map(named).collect(),
             freedom,
         })

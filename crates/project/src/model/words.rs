@@ -5,7 +5,8 @@
 
 use feruscad_files::StepSchema;
 use feruscad_files::parametric::{
-    CardinalAxis, IntentKind, Limit, Measurement, Origin, Outcome, Purpose, StepOrigin,
+    CardinalAxis, IntentKind, Limit, Measurement, Origin, Outcome, PlannedCornerJoin,
+    ProfileBoolOp, Purpose, StepOrigin,
 };
 use feruscad_kernel::PlaneName;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,8 @@ words! {
     LimitWord for Limit { AtLeast, AtMost, Greater, Less, Equal, NotEqual, GreaterOrEqual, LessOrEqual }
     /// The measured property of a finished part
     MeasurementWord for Measurement { SizeX, SizeY, SizeZ, Volume }
+    ProfileBoolWord for ProfileBoolOp { Union, Difference, Intersection }
+    CornerJoinWord for PlannedCornerJoin { Round, Bevel, Miter }
     /// A plane through the origin
     PlaneWord for PlaneName { Xy, Yz, Zx, Xz, Yx, Zy }
     /// A signed world axis
