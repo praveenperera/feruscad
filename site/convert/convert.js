@@ -4,6 +4,20 @@ import { preview } from "./preview.js";
 const byId = id => document.getElementById(id);
 const text = (id, value) => { byId(id).textContent = value; };
 const solidFormats = new Set(["step", "xt", "xb", "iges", "fcstd", "f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "3mf", "glb", "stl", "obj"]);
+const { presetSource, presetTarget } = document.body.dataset;
+const sourceNames = {
+  step: "a STEP file",
+  sldprt: "a SOLIDWORKS part",
+  f3d: "a Fusion 360 file",
+  ipt: "an Inventor part",
+  dxf: "a DXF drawing",
+};
+const ring = "0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES " +
+  "0 CIRCLE 8 flange 10 0 20 0 40 32 0 CIRCLE 8 bore 10 0 20 0 40 16 " +
+  "0 CIRCLE 8 bolts 10 24 20 0 40 3 0 CIRCLE 8 bolts 10 -24 20 0 40 3 " +
+  "0 CIRCLE 8 bolts 10 0 20 24 40 3 0 CIRCLE 8 bolts 10 0 20 -24 40 3 0 ENDSEC 0 EOF";
+const samples = { drawing: { name: "flange.dxf", content: ring.replaceAll(" ", "\n") + "\n" } };
+const pickers = document.querySelectorAll("#choose, [data-sample-kind]");
 const urls = [];
 let dispose;
 let worker;
@@ -24,7 +38,7 @@ function state(next, message) {
   byId("cancel").hidden = !running;
   byId("convert").disabled = next !== "planned";
   text("convert", next === "written" ? "Converted" : "Convert");
-  byId("choose").disabled = byId("sample").disabled = next !== "idle" && next !== "recovered";
+  for (const picker of pickers) picker.disabled = next !== "idle" && next !== "recovered";
 }
 
 function clearResults() {
@@ -58,6 +72,10 @@ function sourcePair(file, detected) {
   return formats.find(pair => pair.source === format);
 }
 
+function initialTarget(pair) {
+  return pair?.targets.includes(presetTarget) ? presetTarget : pair?.targets[0];
+}
+
 function restart(reason, replacement) {
   const command = reason === "crash" && current?.command;
   worker?.terminate();
@@ -70,7 +88,7 @@ function restart(reason, replacement) {
   byId("download").download = "";
   byId("start").hidden = false;
   state("loading", "Loading converter…");
-  const next = worker = new Worker("./worker.js", { type: "module" });
+  const next = worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
   function failed() {
     if (next !== worker) return;
     if (phase === "loading") state("refused", "The converter could not load. Reload the page to try again.");
@@ -90,7 +108,7 @@ function restart(reason, replacement) {
         break;
       case "unavailable": {
         const command = current?.command || (current?.file
-          ? destination(current.file.name, { target: { format: "glb" } }, current.unit).command
+          ? destination(current.file.name, { target: { format: initialTarget(formats.find(pair => pair.source === "ipt")) } }, current.unit).command
           : null);
         showCommand(command);
         const advice = command
@@ -109,7 +127,7 @@ function restart(reason, replacement) {
           state("recovered", "Conversion stopped or ran out of memory. " + advice);
         } else {
           state("idle", reason === "cancel" ? "Cancelled. Choose another file."
-            : "Ready. Drop a file or choose one below.");
+            : `Ready. Drop ${sourceNames[presetSource] ?? "a file"} or choose one below.`);
         }
         break;
       case "open":
@@ -131,7 +149,7 @@ function open(file, unit = null) {
   const previous = current?.file === file ? byId("target").value : null;
   current = { file, unit, previous };
   // inspection itself can fail before a target is available from the inventory
-  const format = sourcePair(file)?.targets[0];
+  const format = initialTarget(sourcePair(file));
   if (format) current.command = destination(file.name, { target: { format } }, unit).command;
   byId("file").value = "";
   byId("unit").value = unit || "";
@@ -163,7 +181,7 @@ function opened(data) {
   const labels = { stl: "Binary STL", xt: "Parasolid XT", xb: "Parasolid XB", fcstd: "FCStd", ipt: "Inventor IPT" };
   byId("target").replaceChildren(...(pair?.targets ?? []).map(t =>
     new Option(labels[t] ?? t.toUpperCase(), t)));
-  if (pair?.targets.includes(current.previous)) byId("target").value = current.previous;
+  if (pair) byId("target").value = pair.targets.includes(current.previous) ? current.previous : initialTarget(pair);
   byId("units").hidden = !needsUnit && !unitless && !["dxf", "svg"].includes(format);
   byId("unit").options[0].textContent = unitless || needsUnit ? "Choose unit" : "From file";
   byId("looks").hidden = byId("target").value !== "svg";
@@ -376,11 +394,8 @@ window.ondrop = e => {
   if (busy() || !formats) restart("replace", file);
   else open(file);
 };
-byId("sample").onclick = () => {
-  const ring = "0 SECTION 2 HEADER 9 $INSUNITS 70 4 0 ENDSEC 0 SECTION 2 ENTITIES " +
-    "0 CIRCLE 8 flange 10 0 20 0 40 32 0 CIRCLE 8 bore 10 0 20 0 40 16 " +
-    "0 CIRCLE 8 bolts 10 24 20 0 40 3 0 CIRCLE 8 bolts 10 -24 20 0 40 3 " +
-    "0 CIRCLE 8 bolts 10 0 20 24 40 3 0 CIRCLE 8 bolts 10 0 20 -24 40 3 0 ENDSEC 0 EOF";
-  open(new File([ring.replaceAll(" ", "\n") + "\n"], "flange.dxf"));
-};
+for (const button of document.querySelectorAll("[data-sample-kind]")) {
+  const { name, content } = samples[button.dataset.sampleKind];
+  button.onclick = () => open(new File([content], name));
+}
 restart();

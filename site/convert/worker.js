@@ -5,8 +5,8 @@ let limits;
 let session;
 let generation = 0;
 
-async function download(path) {
-  const response = await fetch(path, { mode: "same-origin", redirect: "error" });
+async function download(url) {
+  const response = await fetch(url, { mode: "same-origin", redirect: "error" });
   if (!response.ok) throw new Error("The converter could not load.");
   const bytes = response.body.pipeThrough(new DecompressionStream("gzip"));
   return load(await new Response(bytes).arrayBuffer());
@@ -18,7 +18,7 @@ async function extended() {
   if (engine.extended) return engine;
   self.postMessage({ protocol, op: "loading" });
   try {
-    const module = await download("./feruscad_wasm_cadmpeg.wasm.gz");
+    const module = await download(new URL("./feruscad_wasm_cadmpeg.wasm.gz", import.meta.url));
     return { ...module, extended: true };
   } catch {
     throw new DownloadError();
@@ -37,7 +37,7 @@ function unrecognizedArchive(bytes, report) {
 async function handle({ protocol: version, file, ...request }) {
   if (version !== protocol) throw new Error("Reload the page to refresh the converter.");
   if (request.op === "init") {
-    engine = withLazyFormats(await download("./feruscad_wasm.wasm.gz"));
+    engine = withLazyFormats(await download(new URL("./feruscad_wasm.wasm.gz", import.meta.url)));
     limits = engine.call(request);
     return limits;
   }

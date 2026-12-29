@@ -98,3 +98,38 @@ select { display: block; width: 100%; margin-top: .25rem; padding: .5rem; }
   table { font-size: .71rem; }
   .panel { padding: .65rem; }
 }
+.lead { max-width: 44rem; margin-top: .9rem; color: var(--soft); font-size: 1.12rem; }
+.guide { margin-top: 2.75rem; }
+.guide h2, .routes h2 { font-size: clamp(1.5rem, 2.6vw, 1.95rem); }
+.guide h3 { font-size: 1.12rem; line-height: 1.3; }
+.cards, .tips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; margin-top: 1.25rem; }
+.cards .panel + .panel { margin-top: 0; }
+.guide ul { margin: .7rem 0 0; padding-left: 1.15rem; }
+.guide li + li { margin-top: .5rem; }
+.guide li::marker { color: var(--soft); }
+.tips { gap: 1.6rem 6%; }
+.tips p, .guide > p { margin-top: .4rem; color: var(--soft); }
+.guide > p { max-width: 44rem; margin-top: 1rem; }
+.compare { margin: 1.25rem 0 0; text-align: left; font-size: .98rem; border-top: 1px solid var(--line); }
+.compare th, .compare td { width: 38%; padding: .65rem 1rem .65rem 0; vertical-align: top; }
+.compare tr > :first-child { width: 24%; }
+.compare tbody th { font-weight: 600; }
+.routes { display: block; margin: 2.75rem 0 3rem; }
+.routes ul { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+.routes a {
+  display: inline-flex; align-items: center; min-height: 44px; padding: .4rem 1rem; text-decoration: none;
+  font-weight: 560; background: var(--sheet); border: 1px solid var(--line); border-radius: 6px;
+}
+.routes a:hover { border-color: var(--mark); }
+@media (max-width: 51rem) {
+  body[data-preset-target] .plate { display: none; }
+  body[data-preset-target] #drop { padding-block: 1.6rem; }
+  body[data-preset-target] .heading { margin-top: 1.25rem; }
+  .lead { font-size: 1.05rem; }
+  .cards { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .tips { grid-template-columns: minmax(0, 1fr); gap: 1.4rem; }
+  .guide { margin-top: 2.25rem; }
+  .compare { font-size: .92rem; }
+  .compare th, .compare td { width: 39%; padding-right: .6rem; }
+  .compare tr > :first-child { width: 22%; }
+}
